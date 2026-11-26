@@ -305,6 +305,57 @@ defmodule SymphonyElixir.TicketJourneyTest do
       end
     end
 
+    test "record_walked/4 proves a walked check through the step the pass's own plan gave it, whatever its words (TP-1679)" do
+      # TP-1642's pass named its steps "Step 5: ..." and never the check's id.
+      results = [
+        %{name: "Step 2: the panel folds to one line", status: "pass", details: "It folded."},
+        %{name: "Step 4: Open the panel", status: "pass", details: "It matches."}
+      ]
+
+      opts = [actor: {:agent, "qa-1", "qa"}, run_id: "qa-1", head_sha: "def5678"]
+      assert TicketJourney.record_walked(@repo_key, issue(), results, opts) == :ok
+
+      assert %{state: :proved, proved_by: %{by: "qa", details: "It folded."}} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c2"))
+      assert %{state: :proved, proved_by: %{by: "design"}} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c4"))
+      assert TicketJourney.owed_by_qa(issue()) == []
+    end
+
+    test "record_walked/4 proves nothing for a check whose steps did not all pass" do
+      results = [%{name: "Walkthrough step 2 (check c2)", status: "pass"}, %{name: "Step 2", status: "fail", details: "It did not fold."}]
+      assert TicketJourney.record_walked(@repo_key, issue(), results, run_id: "qa-1", head_sha: "def5678") == :ok
+      assert %{state: :open} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c2"))
+    end
+
+    test "record_walked/4 proves the design checks a passing Design check judged, by their id, whatever it wrote (TP-1679)" do
+      # TP-1688: the walk named nothing of c4, and the Design check passed, judging it.
+      opts = [actor: {:agent, "qa-1", "qa"}, run_id: "qa-1", head_sha: "def5678"]
+      design = %{status: "pass", checks: [" c4 ", "c2", 7], details: "The panel matches the approved design."}
+
+      assert TicketJourney.record_walked(@repo_key, issue(), [], opts ++ [design: design, design_evidence: "01EVENT"]) == :ok
+
+      checks = TicketChecks.list(@issue_id)
+      assert %{state: :proved, proved_by: %{by: "design", evidence: "01EVENT", details: "The panel matches the approved design."}} = Enum.find(checks, &(&1.id == "c4"))
+      # A check the plan proves by QA is not the Design check's to prove.
+      assert %{state: :open} = Enum.find(checks, &(&1.id == "c2"))
+    end
+
+    test "record_walked/4 proves no design check when the Design check failed, did not run or did not judge it" do
+      opts = [run_id: "qa-1", head_sha: "def5678"]
+      assert TicketJourney.record_walked(@repo_key, issue(), [], opts ++ [design: %{status: "fail", checks: ["c4"]}]) == :ok
+      assert TicketJourney.record_walked(@repo_key, issue(), [], opts ++ [design: %{status: "pass", checks: []}]) == :ok
+      assert TicketJourney.record_walked(@repo_key, issue(), [], opts ++ [design: %{status: "pass"}]) == :ok
+      assert TicketJourney.record_walked(@repo_key, issue(), [], opts ++ [design: nil]) == :ok
+      assert %{state: :open} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c4"))
+    end
+
+    test "design_checks/1 lists the plan's design checks no test proves and nobody waived" do
+      assert [%{id: "c4"}] = TicketJourney.design_checks(issue())
+      assert TicketJourney.design_checks(nil) == []
+
+      {:ok, _waived} = TicketChecks.waive(@repo_key, @issue_id, "c4", "Nothing to compare.")
+      assert TicketJourney.design_checks(issue()) == []
+    end
+
     test "record_walked/4 proves the checks QA saw pass, by their id in the step's name" do
       prove!(%{check_id: "c1", by: "test", test: "plan_test.exs"})
       {:ok, _waived} = TicketChecks.waive(@repo_key, @issue_id, "c3", "Nothing can be attached.")
@@ -411,6 +462,15 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
       started!(:rework)
       assert TicketJourney.outdated(@issue_id) == nil
+    end
+
+    test "outdated/1: a plan version the QA state check wrote only corrects where a check is walked, and outdates nothing (TP-1679)" do
+      plan!()
+      started!(:implementation)
+      corrected = %TicketEvents.Event{type: "plan.written", payload: %{signal: "qa_state"}, seq: 999_999}
+      events = RunStore.list_ticket_events(@issue_id, types: ["run.started", "plan.written", "conductor.instructions"])
+      assert TicketJourney.outdated(events ++ [corrected]) == nil
+      assert TicketJourney.outdated(events ++ [%{corrected | payload: %{}}]) == :rewritten
     end
 
     test "outdated/1: a hold counts with no coding run, a plan version does not" do

@@ -791,6 +791,32 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
   end
 
+  describe "proofs from QA's record (TP-1679)" do
+    defp proving(prove, opts \\ [prove: true]), do: Answer.parse(Jason.encode!(%{"instructions" => "Go on.", "prove" => prove}), opts)
+
+    test "are read where a turn may prove, one per check, and a malformed one is dropped" do
+      id = "01JQAEVENT0000000000000001"
+
+      assert {:ok, %{prove: [%{check_id: "c2", evidence: ^id, details: "Step 2 passed."}]}} =
+               proving([%{"check_id" => " c2 ", "evidence" => id, "details" => "Step 2 passed."}])
+
+      assert {:ok, %{prove: [%{check_id: "c2", evidence: ^id} = proof]}} = proving([%{"check_id" => "c2", "evidence" => id}])
+      refute Map.has_key?(proof, :details)
+      assert {:ok, %{prove: []}} = proving([%{"check_id" => "c2", "evidence" => id}], [])
+      assert {:ok, %{prove: []}} = proving("c2")
+      assert {:ok, %{prove: []}} = proving(nil)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{prove: [%{check_id: "c1"}]}} =
+                   proving([%{"check_id" => "c1", "evidence" => id}, %{"check_id" => "c1", "evidence" => "other"}, %{"check_id" => "c3"}, "c4"])
+        end)
+
+      assert log =~ "`prove[3]` was dropped"
+      assert log =~ "`prove[4]` was dropped"
+    end
+  end
+
   describe "a QA check's setting and walked-on state (TP-1673)" do
     @outcome %{"kind" => "outcome", "statement" => "The filter is kept after a reload.", "proof" => "test"}
     @setting %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => "Tickets", "window" => %{"width" => 1440, "height" => 900}, "appearance" => "light"}

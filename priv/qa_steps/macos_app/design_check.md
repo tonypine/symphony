@@ -49,5 +49,6 @@ it in `actual`: never `pass`, never `fail`.
 Answer with `status` (`pass`, `fail`, `blocked`, `unprovable` when the check needs a QA tool, a
 fixture page or the live server this pass does not have, with what it needed in `actual`, or
 `plan_mismatch` when the plan named a screen or entry that does not exist), `expected` (the designs you compared with, and the appearance and size),
-`actual` (what you saw, entry by entry), `details`, and `evidence` (every screenshot and gallery
-picture path under `qa-evidence/`).
+`actual` (what you saw, entry by entry), `details`, `evidence` (every screenshot and gallery
+picture path under `qa-evidence/`), and, when Symphony names the plan's design checks below,
+`checks`: the ids of those you judged.

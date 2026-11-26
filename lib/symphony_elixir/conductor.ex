@@ -11,11 +11,18 @@ defmodule SymphonyElixir.Conductor do
       writes it (`SymphonyElixir.Conductor.Grooming`, below);
     * `sub_ticket_ended` and `final_check`: a sub-ticket of a groomed ticket ended (below);
     * `after_coding`: an implementation run handed off, before Code Review or QA;
-    * `after_qa_fail`: QA's verdict was fail, before rework;
+    * `after_qa_fail`: before a rework run, whatever sent the ticket to Rework (QA's fail, Code
+      Review's request for changes, Symphony's own check before QA, a person's move);
     * `after_qa_blocked`: a QA pass could not judge the change (`blocked` or `inconclusive`, on the
       QA agent's own account), before Symphony retries it or asks the person (`route_blocked_qa/3`);
     * `after_rework`: a rework run handed off, before Code Review or QA again;
-    * `before_merge`: QA passed or was skipped, before Merging.
+    * `before_merge`: QA passed or was skipped, before Merging; and when the merge gate holds a
+      passing QA pass on open checks, before any move to Rework (`before_merge_held/3`), where its
+      answer may prove a check from the pass's own record (`prove`).
+
+  Besides them, the turn before the idle park asks the person (`before_park/4`, junction
+  `before_park`, whenever the Conductor is on): its answer may move the ticket on, and the park
+  then asks nothing.
 
   The orchestrator plans a turn as it dispatches the next run (`plan/4`): the newest run that ended
   and the kind about to start name the junction. The turn runs in the run's own task before its
@@ -199,6 +206,11 @@ defmodule SymphonyElixir.Conductor do
   @waive_junctions ["message", "after_coding", "after_rework", "before_merge", "sub_ticket_ended", "final_check", "during_run"]
   # The junctions whose answer may hold the ticket's merge.
   @hold_junctions ["before_merge", "message", "during_run"]
+  # The junctions whose answer may prove an open check from a QA run's own record (`prove`).
+  @prove_junctions ["before_merge", "before_park"]
+  # The turn before the idle park asks the person (`before_park/4`): not a configured junction, it
+  # runs whenever the Conductor is on.
+  @before_park "before_park"
   # The junctions that waive a check on a ticket without sub-tickets, where an outcome that rested on
   # a check nobody can prove is dropped by writing the plan again, with its reason (`Facts.waive_rule/0`).
   @plan_drop_junctions ["after_coding", "after_rework", "before_merge", "during_run"]
@@ -209,11 +221,12 @@ defmodule SymphonyElixir.Conductor do
     "final_check" => "the last sub-ticket ended; you check that the plan was delivered, and close the ticket when it was",
     "child_message" => "a person sent a message on a sub-ticket of this ticket",
     "after_coding" => "an implementation run handed off; Code Review or QA judges it next",
-    "after_qa_fail" => "QA failed; a rework run answers its findings next",
+    "after_qa_fail" => "the ticket went back to Rework (QA failed, or another route sent it there: the newest verdicts and moves say which); a rework run answers what sent it back next",
     "after_qa_blocked" => "QA could not judge the change; you decide how the ticket gets a real QA result",
     "after_rework" => "a rework run handed off; Code Review or QA judges it again next",
     "before_merge" => "QA passed or was skipped; the pull request merges next",
-    "during_run" => "a run is working on the ticket now"
+    "during_run" => "a run is working on the ticket now",
+    "before_park" => "the run's last turns changed nothing; Symphony parks the ticket and asks the person next, unless you route it"
   }
   @review_kinds ["code_review", "qa"]
   @blocked_qa "after_qa_blocked"
@@ -286,13 +299,17 @@ defmodule SymphonyElixir.Conductor do
   The junction a dispatch of `next_kind` meets, read from the ticket's `events` (oldest first):
   `grooming` before the first run of a ticket with no plan (`Grooming.due?/2`); else the
   newest run that ended other than the Conductor's names it (`after_coding` after an implementation
-  run, `after_rework` after a rework run, before a Code Review or QA run; `after_qa_fail` after a QA
-  run whose newest verdict failed, before rework; `before_merge` after a Code Review or QA run,
-  before landing). Nil when none, and when a Conductor turn already ran since that run ended.
-  `after_qa_blocked` is never a dispatch's: its turn runs inside the QA run (`route_blocked_qa/3`),
-  so the rework its route sends the ticket to meets no junction (the newest QA verdict is the
-  block, not a fail, and the move is `qa_blocked_rework`'s), and the rework run reads that turn's
-  instructions.
+  run, `after_rework` after a rework run, before a Code Review or QA run; `before_merge` after a
+  Code Review or QA run, before landing). Every route into Rework meets a junction before the rework
+  run starts (TP-1679): `after_qa_fail` after a QA run whose newest verdict failed, and after any
+  other run that is not a rework (Code Review's request for changes, a CI fix's substantive repair,
+  Symphony's own check before QA, a person's move); `before_merge` after a QA pass the merge gate
+  sent to Rework for open checks; `after_qa_fail` after a QA pass that could not judge the change.
+  Nil when none, and when a Conductor turn already ran since that run ended. A turn the QA run held
+  inside it stands for its junction too: the merge gate's `before_merge` turn
+  (`before_merge_held/3`) for the rework after a held pass, the `after_qa_blocked` turn
+  (`route_blocked_qa/3`) for the rework after a blocked pass, whose instructions the rework run
+  reads. A rework after a rework meets none.
   """
   @spec dispatch_junction(atom() | String.t(), [Event.t()]) :: String.t() | nil
   def dispatch_junction(next_kind, events) when is_list(events) do
@@ -301,29 +318,48 @@ defmodule SymphonyElixir.Conductor do
 
   defp junction_after_run(next_kind, events) do
     with %Event{} = last <- Facts.last_run(events),
-         false <- conducted_since?(events, last) do
-      junction_for(to_string(next_kind), payload(last, :run_kind), events)
+         {junction, since} when is_binary(junction) <- junction_for(to_string(next_kind), payload(last, :run_kind), events),
+         false <- conducted?(since, events, last) do
+      junction
     else
       _none -> nil
     end
   end
 
-  defp junction_for(next, "implementation", _events) when next in @review_kinds, do: "after_coding"
-  defp junction_for(next, "rework", _events) when next in @review_kinds, do: "after_rework"
-  defp junction_for("rework", "qa", events), do: if(newest_qa_outcome(events) == "fail", do: "after_qa_fail")
-  defp junction_for("landing", last, _events) when last in @review_kinds, do: "before_merge"
+  # The junction, and which Conductor turn already stands for it: one since the run ended (`:ended`),
+  # or one since it started (`:started`), for a turn the run held inside it.
+  defp junction_for(next, "implementation", _events) when next in @review_kinds, do: {"after_coding", :ended}
+  defp junction_for(next, "rework", _events) when next in @review_kinds, do: {"after_rework", :ended}
+  defp junction_for("landing", last, _events) when last in @review_kinds, do: {"before_merge", :ended}
+  defp junction_for("rework", "rework", _events), do: nil
+  defp junction_for("rework", "qa", events), do: rework_after_qa(newest_qa_outcome(events))
+  # Every other route into Rework (Code Review's request for changes, a CI fix's substantive
+  # repair, a person's move, Symphony's own check before QA) meets the turn before a rework run.
+  defp junction_for("rework", _last, _events), do: {"after_qa_fail", :ended}
   defp junction_for(_next, _last, _events), do: nil
+
+  # QA failed: the turn before rework. QA passed and the merge gate sent the ticket back for open
+  # checks: `before_merge`, which the gate's own turn inside the QA run stands for
+  # (`before_merge_held/3`). QA could not judge: the `after_qa_blocked` turn inside the QA run
+  # stands for it, else the turn before rework.
+  defp rework_after_qa("fail"), do: {"after_qa_fail", :ended}
+  defp rework_after_qa("pass"), do: {"before_merge", {:during, "before_merge"}}
+  defp rework_after_qa(_blocked), do: {"after_qa_fail", {:during, @blocked_qa}}
+
+  defp conducted?(:ended, events, last), do: conducted_since?(events, last)
+  defp conducted?({:during, junction}, events, last), do: conducted_since?(events, last) or conducted_during?(events, last, junction)
 
   @doc """
   The junction the end of a run of `ended_kind` meets: `before_merge` when a Code Review or QA run
-  left its ticket in Merging (`record`'s phase), and no Conductor turn ran since it ended.
+  left its ticket in Merging (`record`'s phase), and no Conductor turn ran since it ended, nor a
+  `before_merge` turn inside it (the merge gate's, `before_merge_held/3`).
   """
   @spec run_end_junction(atom() | String.t(), map(), [Event.t()]) :: String.t() | nil
   def run_end_junction(ended_kind, record, events) when is_list(events) do
     with true <- to_string(ended_kind) in @review_kinds,
          @merging <- TicketState.normalize(record).phase,
          %Event{} = last <- Facts.last_run(events),
-         false <- conducted_since?(events, last) do
+         false <- conducted_since?(events, last) or conducted_during?(events, last, "before_merge") do
       "before_merge"
     else
       _none -> nil
@@ -344,8 +380,21 @@ defmodule SymphonyElixir.Conductor do
   defp conducted_since?(events, %Event{} = last) do
     events
     |> Enum.drop_while(&(&1.id != last.id))
-    |> Enum.any?(&(&1.type == "run.started" and payload(&1, :run_kind) == "conductor"))
+    |> Enum.any?(&conductor_started?/1)
   end
+
+  # A Conductor turn at `junction` started while the run that `last` ended ran: the turn it held
+  # inside it (the merge gate's `before_merge` turn, the `after_qa_blocked` turn).
+  defp conducted_during?(events, %Event{} = last, junction) do
+    run_id = payload(last, :run_id)
+
+    events
+    |> Enum.drop_while(&(not (&1.type == "run.started" and payload(&1, :run_id) == run_id)))
+    |> Enum.take_while(&(&1.id != last.id))
+    |> Enum.any?(&(conductor_started?(&1) and payload(&1, :junction) == junction))
+  end
+
+  defp conductor_started?(event), do: event.type == "run.started" and payload(event, :run_kind) == "conductor"
 
   @doc """
   The turn the dispatch of a run of `next_kind` on `issue` plans, or nil: when the Conductor is off,
@@ -412,6 +461,93 @@ defmodule SymphonyElixir.Conductor do
     error ->
       Logger.warning("Conductor turn failed issue_id=#{issue_id} issue_identifier=#{issue.identifier} repo_key=#{repo_key}: #{Exception.message(error)}; QA goes on without it")
       :none
+  end
+
+  @typedoc """
+  What a gate's turn answered (`before_merge_held/3`, `before_park/4`): it moved the ticket
+  (`:moved`), asked the person or held it (`:held`), or neither, with the instructions it wrote
+  (`{:none, text}`, nil when none, the Conductor is off or the turn failed).
+  """
+  @type gate_turn :: :moved | :held | {:none, String.t() | nil}
+
+  @doc """
+  The `before_merge` turn of a QA pass the merge gate holds: the pass ended `pass`, but checks of
+  the plan the move into Merging waits on are still open (`SymphonyElixir.QaVerification`). It runs
+  in the QA run's own task, before any move to Rework. Its facts hold the open checks and the
+  ticket's events with the pass's evidence; its answer may prove a check from that evidence
+  (`prove`), move the ticket, or name what is missing in its instructions, which the caller gives
+  as the reason of the move to Rework. `{:none, nil}` when the Conductor is off, `before_merge` is
+  not one of its junctions, no provider can take the turn, or the turn failed: the gate goes on as
+  if the Conductor were off. `opts`: `plan/4`'s and `run/3`'s.
+  """
+  @spec before_merge_held(Issue.t(), String.t() | nil, keyword()) :: gate_turn()
+  def before_merge_held(%Issue{id: issue_id} = issue, repo_key, opts \\ []) do
+    gate_turn(plan_with(issue_id, repo_key, opts, fn _events -> "before_merge" end), issue, opts)
+  end
+
+  @doc """
+  The turn before the idle park asks the person (`SymphonyElixir.AgentRunner`): the run's last
+  turns changed nothing, and the ticket is about to be paused with a question. Its facts say so
+  (`parking`: the stage and why), with the checks and their proofs and the last runs; its answer may
+  move the ticket through the same guarded path as any turn's move, prove a check from QA's own
+  record, or leave it, and the park then asks. One turn per park: none runs when a turn at this
+  junction already ran on the same head since the ticket last entered its stage, so a ticket the
+  Conductor routed that idles again is parked with the question. It runs whenever the Conductor is
+  on (`before_park` is not a configured junction); `{:none, nil}` when it is off, no provider can
+  take the turn, or the turn failed.
+  """
+  @spec before_park(Issue.t(), String.t() | nil, map(), keyword()) :: gate_turn()
+  def before_park(%Issue{id: issue_id} = issue, repo_key, parking, opts \\ []) when is_map(parking) do
+    settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
+
+    with true <- enabled?(settings) and is_binary(issue_id) and is_binary(repo_key),
+         {:ok, events} <- read_events(issue_id, opts),
+         false <- parked_turn_ran?(events, Map.get(parking, :head)),
+         {:ok, run_profile} <- profile(repo_key, Keyword.get(opts, :available?, fn _profile -> true end), opts) do
+      plan = %{junction: @before_park, issue_id: issue_id, repo_key: repo_key, timeout_ms: settings.timeout_ms, run_profile: run_profile, parking: parking}
+      gate_turn(plan, issue, opts)
+    else
+      _none -> {:none, nil}
+    end
+  rescue
+    error ->
+      Logger.warning("Conductor could not run the turn before the park issue_id=#{issue_id} repo_key=#{repo_key}: #{Exception.message(error)}")
+      {:none, nil}
+  end
+
+  # A turn before the park already ran on `head` since the ticket last entered a stage.
+  defp parked_turn_ran?(events, head) do
+    events
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1.type != "phase.entered"))
+    |> Enum.any?(&(conductor_started?(&1) and payload(&1, :junction) == @before_park and (is_nil(head) or payload(&1, :head) in [nil, head])))
+  end
+
+  defp gate_turn(nil, _issue, _opts), do: {:none, nil}
+
+  defp gate_turn(%{issue_id: issue_id} = plan, issue, opts) do
+    since = DateTime.utc_now()
+
+    case exclusive(issue_id, :wait, fn -> conduct(plan, issue, opts) end) do
+      {:ok, {:moved, _route}} -> :moved
+      {:ok, {:held, _route}} -> :held
+      {:ok, {_ok, _route}} -> {:none, instructions_since(issue_id, plan.junction, since)}
+    end
+  rescue
+    error ->
+      Logger.warning("Conductor turn failed #{context(issue, plan)}: #{Exception.message(error)}; Symphony goes on without it")
+      {:none, nil}
+  end
+
+  defp instructions_since(issue_id, junction, since) do
+    issue_id
+    |> Facts.events()
+    |> Enum.filter(&(&1.type == "conductor.instructions" and payload(&1, :junction) == junction and DateTime.compare(&1.at, since) != :lt))
+    |> List.last()
+    |> case do
+      %Event{} = event -> payload(event, :text)
+      nil -> nil
+    end
   end
 
   defp blocked_qa_route({:held, _route}), do: :held
@@ -877,7 +1013,12 @@ defmodule SymphonyElixir.Conductor do
     started_at = DateTime.utc_now()
     record = record(issue_id, opts)
     phase = record.phase || issue.state
-    facts = opts |> Keyword.get_lazy(:facts, fn -> record |> Facts.build(junction) |> with_routes(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) end) |> with_stages()
+
+    facts =
+      opts
+      |> Keyword.get_lazy(:facts, fn -> record |> Facts.build(junction) |> with_routes(plan) |> with_parking(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) end)
+      |> with_stages()
+
     record_run_started(plan, run_id, phase)
     Logger.info("Conductor turn started #{context(issue, plan)} run_id=#{run_id} junction=#{junction} model=#{plan.run_profile.model}")
 
@@ -982,6 +1123,10 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp with_code(facts, _plan), do: facts
+
+  # Why the ticket is about to be parked, for the turn before the park (`before_park/4`).
+  defp with_parking(facts, %{parking: parking}), do: Map.put(facts, :parking, parking)
+  defp with_parking(facts, _plan), do: facts
 
   # The routes Symphony takes now, for a turn that may route the ticket.
   defp with_routes(facts, %{routes: routes}), do: Map.put(facts, :routes, routes)
@@ -1100,6 +1245,7 @@ defmodule SymphonyElixir.Conductor do
       message: reply_read(plan),
       new_ticket: match?(%{message: %{finished: true}}, plan),
       waive: junction in @waive_junctions,
+      prove: junction in @prove_junctions,
       hold: junction in @hold_junctions
     ]
   end
@@ -1153,6 +1299,7 @@ defmodule SymphonyElixir.Conductor do
   defp record_outcome({:ok, answer, _tokens}, plan, issue, run_id, {facts, record, opts}) do
     {route, filed} = answer |> route_taken(plan, issue) |> ticket_route(plan, issue, run_id, opts)
     record_instructions(answer, plan, issue, route, run_id)
+    prove(Map.get(answer, :prove, []), plan, issue, run_id)
     waive(answer.waive, plan, issue)
     # The question goes first: the update's `question` block names the decision it opened.
     asked = ask_person(answer.ask_person, plan, issue, run_id)
@@ -1204,6 +1351,39 @@ defmodule SymphonyElixir.Conductor do
       [] -> answer
       whys -> %{answer | update: Facts.fit(update_with(answer.update, "Symphony did not carry out: " <> Enum.join(whys, "; ") <> "."), Answer.update_max())}
     end
+  end
+
+  # The checks the answer proves from a QA run's own record: each one the plan proves by QA or by
+  # design and that is still open, resting on an event a QA run recorded, is recorded as
+  # `check.proved` on the head that event was recorded on; any other is dropped and logged. A
+  # waiver is never a proof.
+  defp prove([], _plan, _issue, _run_id), do: :ok
+
+  defp prove(proofs, plan, issue, run_id) do
+    checks = TicketChecks.list(plan.issue_id)
+    events = Facts.events(plan.issue_id)
+
+    for %{check_id: check_id, evidence: evidence} = proof <- proofs do
+      with %{proof: kind, state: :open} when kind in ["qa", "design"] <- Enum.find(checks, &(&1.id == check_id)) || {:not_open, check_id},
+           %Event{} = event <- qa_event(events, evidence) || {:not_qa_evidence, evidence},
+           payload = Map.merge(%{check_id: check_id, by: kind, evidence: evidence}, Map.take(proof, [:details])),
+           {:ok, _event} <- TicketChecks.prove(plan.repo_key, plan.issue_id, payload, run_id: run_id, head_sha: event.head_sha) do
+        Logger.info("Conductor proved check #{check_id} from QA's record #{context(issue, plan)} junction=#{plan.junction} evidence=#{evidence}")
+      else
+        why -> Logger.warning("Conductor's proof of #{check_id} was dropped #{context(issue, plan)}: #{inspect(why)}")
+      end
+    end
+
+    :ok
+  end
+
+  # The event `id` when a QA run recorded it: its actor is a QA run, or its run is one.
+  defp qa_event(events, id) do
+    qa_runs = for %Event{type: "run.started"} = event <- events, payload(event, :run_kind) == "qa", into: MapSet.new(), do: payload(event, :run_id)
+
+    Enum.find(events, fn event ->
+      event.id == id and (match?(%{run_kind: "qa"}, event.actor) or MapSet.member?(qa_runs, event.run_id))
+    end)
   end
 
   # The checks the answer waives, each recorded with its reason; one the plan does not hold is dropped.
@@ -1564,7 +1744,16 @@ defmodule SymphonyElixir.Conductor do
     number = plan.issue_id |> Facts.events() |> Enum.count(&(&1.type == "run.started" and payload(&1, :run_kind) == "conductor"))
 
     payload =
-      %{run_id: run_id, run_kind: "conductor", run_number: number + 1, state: phase, head: head(plan), model: plan.run_profile.model, effort: plan.run_profile.effort}
+      %{
+        run_id: run_id,
+        run_kind: "conductor",
+        run_number: number + 1,
+        state: phase,
+        head: head(plan),
+        junction: plan.junction,
+        model: plan.run_profile.model,
+        effort: plan.run_profile.effort
+      }
       |> compact()
 
     record_event(plan, "run.started", payload, run_id)

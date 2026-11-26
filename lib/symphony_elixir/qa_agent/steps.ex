@@ -113,10 +113,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.QaAgent.{PlanCheck, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaDriver.Pages
   alias SymphonyElixir.QaPreCheck
-  alias SymphonyElixir.Walkthrough
+  alias SymphonyElixir.{TicketJourney, Walkthrough}
 
   @plan "plan"
   @review "review"
+  # The design check: what it judged of the plan's `proof: design` checks rides on the result (`design`).
+  @design_check "design_check"
   @launch "symphony:qa_launch"
   @quit "symphony:qa_quit"
   @attach "symphony:qa_attach"
@@ -1418,6 +1420,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
     |> Enum.join("\n\n")
   end
 
+  defp context_for(state, %Step{id: @design_check}) do
+    [check_context(state), design_checks_text(state)]
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
+  end
+
   defp context_for(state, step) do
     case Map.get(state.checks, step.id) do
       [_, _ | _] = walked -> group_context(state, walked)
@@ -1520,6 +1528,25 @@ defmodule SymphonyElixir.QaAgent.Steps do
     ]
     |> Enum.join("\n\n")
   end
+
+  # The plan's design checks this check judges, by id: its answer's `checks` names those it judged,
+  # and a passing design check proves them (`TicketJourney.record_walked/4`).
+  defp design_checks_text(state) do
+    case TicketJourney.design_checks(state.job.issue) do
+      [] ->
+        ""
+
+      checks ->
+        lines = Enum.map_join(checks, "\n", &"- #{&1.id}: #{one_line(&1.statement)}")
+
+        "The plan's design checks, which you judge with the design:\n" <>
+          PromptSafety.linear_block(lines, "design_checks", @fact_bytes) <>
+          "\nAdd `checks` to your answer: the ids of those you judged, each one only when you saw and compared all it names. " <>
+          "A check you could not judge is left out."
+    end
+  end
+
+  defp one_line(text), do: text |> to_string() |> String.split() |> Enum.join(" ")
 
   defp app_line(%{session: {:launched, %{pid: pid, root: root} = app}}) do
     "The app: Symphony launched it for this session as PID #{pid} (QA root #{root}), running now, #{where_text(app)} " <>
@@ -1670,7 +1697,21 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp finish(state), do: {:error, {:malformed_qa_response, :no_verdict_object}, state.tokens}
 
-  defp run_result(state, result), do: %{result: with_marked(result, state.marked), tokens: state.tokens, session_id: state.session_id}
+  defp run_result(state, result), do: %{result: result |> with_marked(state.marked) |> with_design(state), tokens: state.tokens, session_id: state.session_id}
+
+  # What the design check judged of the plan's design checks: its status and the ids it named in
+  # `checks`, for `SymphonyElixir.QaVerification` to prove (`TicketJourney.record_walked/4`). A
+  # design check that gave no answer Symphony took is not there, and proves nothing.
+  defp with_design(result, state) do
+    case Enum.find(state.answers, fn {step, _answer} -> step.id == @design_check end) do
+      {_step, %{"status" => status} = answer} when is_binary(status) ->
+        checks = for id <- List.wrap(answer["checks"]), is_binary(id), do: String.trim(id)
+        Map.put(result, :design, %{status: status, checks: checks, details: Map.get(answer, "details")})
+
+      _none ->
+        result
+    end
+  end
 
   # The steps Symphony marked are in the verdict once, as it settled them: whatever the review wrote
   # for the same walkthrough step, under Symphony's name or its own, is dropped.

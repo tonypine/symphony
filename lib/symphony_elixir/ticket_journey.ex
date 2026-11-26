@@ -27,6 +27,7 @@ defmodule SymphonyElixir.TicketJourney do
   """
 
   alias SymphonyElixir.{PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
+  alias SymphonyElixir.QaAgent.PlanCheck
   alias SymphonyElixir.TicketEvents.Event
 
   @screen_layers ["screen", "gallery"]
@@ -304,31 +305,73 @@ defmodule SymphonyElixir.TicketJourney do
   defp invalid(message), do: {:error, {:invalid_walkthrough_proof, message}}
 
   @doc """
-  Records what QA saw of a groomed ticket's checks: a `check.proved` (`by: qa`, or `design` for a
-  check the plan proves against a design) for each step of `results` that passed and names a check
-  by its id, unless a test already proves that check. `results` are a QA verdict's steps (`name`,
-  `status`, `details`); `opts` are `SymphonyElixir.TicketChecks.prove/4`'s. Nothing is recorded for
-  a ticket that is not groomed.
+  Records what a QA pass that ended with a pass verdict proved of a groomed ticket's checks: a
+  `check.proved` (`by: qa`, or `design` for a check the plan proves against a design) for each
+  check QA walked whose verdict steps passed, unless a test already proves that check or it is
+  waived. A check's verdict steps are those that name it by its id, or that the pass's own plan
+  gave it: its walkthrough step's number, which is the check's place in the plan
+  (`SymphonyElixir.QaAgent.PlanCheck.names_step?/2`), so a verdict that names its steps `Step 5:
+  ...` proves check 5 whatever its words say. A check is proved when one of its steps passed and
+  none failed. `results` are a QA verdict's steps (`name`, `status`, `details`).
+
+  `opts[:design]` is what the pass's Design check judged (`%{status, checks}`): when it passed,
+  each `proof: design` check among the ids it judged is proved `by: design`, whatever its words
+  name, resting on `opts[:design_evidence]` (the Design check's own event) when given. A Design
+  check that failed or did not run proves nothing, and a design check it did not judge stays open.
+  The other `opts` are `SymphonyElixir.TicketChecks.prove/4`'s. Nothing is recorded for a ticket
+  that is not groomed.
   """
   @spec record_walked(String.t() | nil, ticket(), [map()], keyword()) :: :ok
   def record_walked(repo_key, ticket, results, opts \\ []) when is_list(results) do
-    for {%{state: state} = check, _number} <- numbered(ticket),
+    {design, opts} = Keyword.pop(opts, :design)
+    {design_evidence, opts} = Keyword.pop(opts, :design_evidence)
+    judged = judged_by_design(design)
+
+    for {%{state: state} = check, number} <- numbered(ticket),
         state != :waived and not test_proved?(check),
-        result = Enum.find(results, &passed?(&1, check.id)) do
-      proof = %{check_id: check.id, by: if(check.proof == "design", do: "design", else: "qa"), details: details(result)}
+        proof = proof(check, Enum.filter(results, &names_check?(&1, check.id, number)), judged, {design, design_evidence}) do
       TicketChecks.prove(repo_key, id(ticket), proof, opts)
     end
 
     :ok
   end
 
+  # Its walked steps, when the pass's verdict holds some: proved when they all passed, and a step
+  # that failed is never outweighed by the Design check. Else the Design check's judgement.
+  defp proof(check, [], judged, {design, evidence}), do: design_proof(check, judged, design, evidence)
+
+  defp proof(check, named, _judged, _design) do
+    if Enum.all?(named, &passed?/1),
+      do: %{check_id: check.id, by: if(check.proof == "design", do: "design", else: "qa"), details: details(hd(named))}
+  end
+
+  defp design_proof(%{proof: "design", id: id}, judged, design, evidence) do
+    if id in judged do
+      %{check_id: id, by: "design", details: details(design), evidence: evidence}
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.new()
+    end
+  end
+
+  defp design_proof(_check, _judged, _design, _evidence), do: nil
+
+  defp judged_by_design(%{status: status, checks: ids}) when is_list(ids) do
+    if to_string(status) == "pass", do: for(id <- ids, is_binary(id), do: String.trim(id)), else: []
+  end
+
+  defp judged_by_design(_design), do: []
+
   defp test_proved?(%{proved_by: %{by: "test"}}), do: true
   defp test_proved?(_check), do: false
 
-  defp passed?(%{name: name, status: status}, check_id) when is_binary(name),
-    do: to_string(status) == "pass" and Regex.match?(~r/(?<![\w-])#{Regex.escape(check_id)}(?![\w-])/u, name)
+  defp names_check?(%{name: name}, check_id, number) when is_binary(name) do
+    Regex.match?(~r/(?<![\w-])#{Regex.escape(check_id)}(?![\w-])/u, name) or
+      PlanCheck.names_step?(name, %{number: number, check_id: check_id})
+  end
 
-  defp passed?(_result, _check_id), do: false
+  defp names_check?(_result, _check_id, _number), do: false
+
+  defp passed?(%{status: status}), do: to_string(status) == "pass"
 
   defp details(result) do
     case Map.get(result, :details) do
@@ -349,6 +392,16 @@ defmodule SymphonyElixir.TicketJourney do
       nil -> []
       id -> TicketChecks.open(id, proof: @handoff_proofs)
     end
+  end
+
+  @doc """
+  The checks of a groomed ticket's plan a QA pass's Design check judges: every `proof: design`
+  check that is not waived and that no test proves, in the plan's order. None for a ticket that is
+  not groomed.
+  """
+  @spec design_checks(ticket()) :: [TicketChecks.check()]
+  def design_checks(ticket) do
+    for {%{proof: "design", state: state} = check, _number} <- numbered(ticket), state != :waived, not test_proved?(check), do: check
   end
 
   @doc """
@@ -404,7 +457,8 @@ defmodule SymphonyElixir.TicketJourney do
   Whether the code on the ticket's pull request no longer stands for what is asked, so no approval
   of it carries it to the merge: `:held` when the Conductor held its merge (a
   `conductor.instructions` routed `hold`) since the newest implementation or rework run started,
-  `:rewritten` when a plan version was written since then, nil otherwise. A plan written before any
+  `:rewritten` when a plan version was written since then (but for one Symphony's QA state check
+  wrote, which only corrects where a check is walked), nil otherwise. A plan written before any
   coding run started is the one the code was written from; a hold counts with no coding run too.
   Read from the ticket's events, in their order (`seq`).
   """
@@ -414,7 +468,7 @@ defmodule SymphonyElixir.TicketJourney do
 
     cond do
       Enum.any?(events, &(hold?(&1) and later?(&1, since))) -> :held
-      since >= 0 and Enum.any?(events, &(&1.type == "plan.written" and later?(&1, since))) -> :rewritten
+      since >= 0 and Enum.any?(events, &(rewrite?(&1) and later?(&1, since))) -> :rewritten
       true -> nil
     end
   end
@@ -429,6 +483,11 @@ defmodule SymphonyElixir.TicketJourney do
 
   defp coding_start?(%Event{type: "run.started", payload: payload}), do: field(payload, :run_kind) in @coding_kinds
   defp coding_start?(_event), do: false
+
+  # A plan version Symphony's QA state check wrote only corrects where a check is walked
+  # (`SymphonyElixir.QaState`): the code was not written from anything it changes.
+  defp rewrite?(%Event{type: "plan.written", payload: payload}), do: field(payload, :signal) != "qa_state"
+  defp rewrite?(_event), do: false
 
   defp hold?(%Event{type: "conductor.instructions", payload: payload}), do: field(payload, :route) == "hold"
   defp hold?(_event), do: false

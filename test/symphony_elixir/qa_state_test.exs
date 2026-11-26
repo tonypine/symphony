@@ -134,17 +134,19 @@ defmodule SymphonyElixir.QaStateTest do
              ]
     end
 
-    test "an added path is held only when the pull request changes it" do
+    test "an added path is held when the pull request changes it, or when the head holds it already (named added by mistake)" do
       {dir, head} = workspace!(%{"priv/qa_seed/demo/split/ticket.json" => ~s({"split": true})})
 
       plan!([
         qa_check("c1", %{walked_on: [walked("priv/qa_seed/demo/split", "added"), walked("priv/qa_seed/demo/split/ticket.json", "added")]}),
-        qa_check("c2", %{walked_on: [walked("priv/qa_seed/demo/seed.json", "added")]})
+        qa_check("c2", %{walked_on: [walked("priv/qa_seed/demo/seed.json", "added")]}),
+        qa_check("c3", %{walked_on: [walked("priv/qa_seed/demo/split.json", "added")]})
       ])
 
-      assert {:ok, [c1, c2]} = QaState.judge(issue(), dir, head, repo_key: @repo_key)
+      assert {:ok, [c1, c2, c3]} = QaState.judge(issue(), dir, head, repo_key: @repo_key)
       assert %{status: "held", paths: [%{held: true}, %{held: true}]} = c1
-      assert %{status: "missing", paths: [%{path: "priv/qa_seed/demo/seed.json", holds: "added", held: false, why: "unchanged"}]} = c2
+      assert %{status: "held", paths: [%{path: "priv/qa_seed/demo/seed.json", holds: "present", held: true, corrected: true}]} = c2
+      assert %{status: "missing", paths: [%{path: "priv/qa_seed/demo/split.json", holds: "added", held: false, why: "absent"}]} = c3
     end
 
     test "a fixture setting whose directory the head does not hold is missing" do
@@ -229,7 +231,7 @@ defmodule SymphonyElixir.QaStateTest do
                  status: "missing",
                  paths: [%{held: true}, %{path: "priv/qa_seed/demo/split.json", holds: "present", held: false, why: "absent"}]
                },
-               %{check_id: "c2", status: "missing", paths: [%{holds: "added", why: "unchanged"}, %{holds: "fixture", why: "absent"}]},
+               %{check_id: "c2", status: "missing", paths: [%{holds: "present", held: true}, %{holds: "fixture", why: "absent"}]},
                %{check_id: "c3", status: "held"},
                %{check_id: "c4", status: "unjudged", paths: []}
              ] = state
@@ -241,8 +243,50 @@ defmodule SymphonyElixir.QaStateTest do
       assert d1 ==
                "QA check c1 (The panel shows c1.) is walked on state the pull request's head does not hold: priv/qa_seed/demo/split.json (the plan says the seed or fixtures hold it already; the head does not hold it). Add it to the QA seed or the fixtures in this pull request, or correct the paths the plan names."
 
-      assert f2.payload.description =~
-               "priv/qa_seed/demo/seed.json (the plan says this change adds it; the pull request does not change it); macos/Tests/Fixtures/demo/split (the check's fixture setting; the head does not hold it)"
+      assert f2.payload.description =~ "is walked on state the pull request's head does not hold: macos/Tests/Fixtures/demo/split (the check's fixture setting; the head does not hold it)."
+      refute f2.payload.description =~ "seed.json"
+    end
+
+    test "an added path the pull request does not change but its head holds is corrected in the plan, and raises no finding (TP-1679)" do
+      # TP-1688: the Gallery's launch-folder marker exists already, and the plan said the change adds it.
+      {dir, head} = workspace!()
+      plan!([qa_check("c1", %{walked_on: [walked("priv/qa_seed/demo/seed.json", "added"), walked("priv/qa_seed/demo/empty.json", "present")]}), qa_check("c2", %{})])
+      {:ok, _proved} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c2", by: "qa"}, head_sha: head)
+
+      log = capture_log(fn -> send(self(), {:gate, QaState.gate(issue(), dir, head, repo_key: @repo_key, run_id: "run-cr-1")}) end)
+      # The empty path is still missing: only the wrongly marked one is corrected.
+      assert_received {:gate, {:rework, _reason}}
+      assert log =~ "the plan said the change adds it, and now says it is present"
+
+      assert %{version: 2, by: "recalibration", checks: [%{id: "c1", walked_on: walked_on} | _]} = TicketPlan.current(@issue_id)
+      assert [%{path: "priv/qa_seed/demo/seed.json", holds: "present"}, %{path: "priv/qa_seed/demo/empty.json", holds: "present"}] = walked_on
+      # The correction keeps every check's proof and outdates no code.
+      assert %{state: :proved} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c2"))
+      assert SymphonyElixir.TicketJourney.outdated(@issue_id) == nil
+
+      assert [%{payload: %{text: "Symphony's QA state check found priv/qa_seed/demo/seed.json (check c1) on the head " <> _rest}}] =
+               RunStore.list_ticket_events(@issue_id, types: ["note"])
+
+      assert [%{finding: %{payload: %{description: description}}}] = findings()
+      refute description =~ "seed.json"
+    end
+
+    test "a plan whose added path the head holds goes on to QA with no finding (TP-1679)" do
+      {dir, head} = workspace!()
+      plan!([qa_check("c1", %{walked_on: [walked("priv/qa_seed/demo/seed.json", "added")]})])
+
+      capture_log(fn -> assert QaState.gate(issue(), dir, head, repo_key: @repo_key, run_id: "run-cr-1") == :go end)
+      assert findings() == []
+      assert [_started, %{payload: %{outcome: "passed", qa_state: [%{check_id: "c1", status: "held", paths: [%{holds: "present", held: true}]}]}}] = step_events()
+    end
+
+    test "a correction Symphony cannot write is logged, and the head still goes on to QA" do
+      {dir, head} = workspace!()
+      plan!([qa_check("c1", %{walked_on: [walked("priv/qa_seed/demo/seed.json", "added")]})])
+      refused = fn _repo_key, _issue_id, _plan, _opts -> {:error, :refused} end
+      log = capture_log(fn -> assert QaState.gate(issue(), dir, head, repo_key: @repo_key, run_id: "run-cr-1", plan_writer: refused) == :go end)
+      assert log =~ "could not correct the plan's walked_on entries"
+      assert %{version: 1} = TicketPlan.current(@issue_id)
     end
 
     test "state the head holds ends the step passed, and a head it passed on is not checked again" do

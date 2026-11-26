@@ -20,6 +20,7 @@ defmodule SymphonyElixir.AgentRunner do
     CiPoller,
     ClosedPullRequest,
     CodeReview,
+    Conductor,
     Conductor.Steer,
     Config,
     Connected,
@@ -1124,8 +1125,8 @@ defmodule SymphonyElixir.AgentRunner do
       merging_ci_pending?(issue, run_context) ->
         :ok
 
-      rework_answered?(issue, run_context) ->
-        return_answered_rework_to_qa(issue, run_context)
+      answered = answered_rework(issue, run_context) ->
+        return_answered_rework(issue, answered, run_context)
 
       rework_finished?(issue, run_context) ->
         hand_off_finished_rework(issue, run_context)
@@ -1549,8 +1550,8 @@ defmodule SymphonyElixir.AgentRunner do
     # An answered rework goes back to QA ahead of the Code Review handoff, as after a turn
     # (`end_run_after_turn/2`); a hold or a person's move while the steps ran wins over both.
     cond do
-      not waiting_on_hold?(issue, opts) and rework_answered?(issue, run_context) ->
-        return_answered_rework_to_qa(issue, run_context)
+      answered = if(waiting_on_hold?(issue, opts), do: nil, else: answered_rework(issue, run_context)) ->
+        return_answered_rework(issue, answered, run_context)
 
       machine_head_handed_off?(issue, run_context) ->
         hand_off_handed_machine_head(issue, head, run_context)
@@ -2145,7 +2146,7 @@ defmodule SymphonyElixir.AgentRunner do
 
   # Nothing moves an issue out of `Rework` once its rework is done: the post-PR move skips `Rework`.
   # A rework that answered every finding of the ticket without a code change goes back to QA on the
-  # same head instead (`rework_answered?/2`), ahead of these rules.
+  # same head instead (`answered_rework/2`), ahead of these rules.
   #
   # The rework is done once the workspace HEAD has moved past the head the Rework started from (by
   # this run or an earlier one), that HEAD is the attached PR's head, and no review, CI, QA or
@@ -2189,26 +2190,90 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  # A Rework whose findings are all answered without a code change (a proof recorded again, TP-1579;
-  # a finding the rework run ruled needs no change, such as one a blocked QA pass's Conductor route
-  # filed for a check it waived, TP-1655) has nothing for Code Review to read: the head it leaves is
-  # the one QA judged. So once the workspace HEAD is still the head the Rework started from, with a
-  # clean tree, and that HEAD is the attached PR's head, QA failed or could not judge (`blocked`)
-  # that head after Code Review approved it, the ticket has at least one finding and none still open
-  # or reopened, no plan check a test proves is open (`TicketJourney.unproved/1`) and no reviewer
-  # comment, CI failure or conflict is pending, the run moves the ticket to QA, which runs again on
-  # that head (only a pass carries over a head). This wins over the Code Review handoff even when
-  # the run pushed the unchanged head, called the PR tool or ended on the step list's machine
-  # `handoff` step (`hand_off_machine_head/2`), and over the idle park: such a run is never parked
-  # for no progress, so no hold and no question. A Rework with no finding, a finding left open or a
-  # new head keeps the rules below, and an idle one is parked as before.
-  defp rework_answered?(%Issue{id: issue_id} = issue, %{progress: %{head: head} = progress} = run_context) do
-    unchanged_clean_rework_head?(issue, head, progress) and attached_pr?(issue, run_context.opts) and
-      findings_answered?(issue_id) and
-      qa_failed_approved_head?(run_repo_key(issue, run_context.opts), issue_id, head) and
-      TicketJourney.unproved(issue_id) == [] and
-      no_pending_rework_signal?(issue, run_context.opts) and
-      pr_head?(issue, head, run_context)
+  # A Rework answered with no code change leaves the head it started from: there is nothing for Code
+  # Review to read, so the ticket moves on to the stage that head is owed (`answered_rework/2`,
+  # `:qa` or `:merging`), or nil to keep the rules below. It needs the workspace HEAD still the head
+  # the Rework started from, with a clean tree, that HEAD the attached PR's head, and no reviewer
+  # comment, CI failure or conflict pending. Then:
+  #
+  #   * `:merging` (TP-1679): the merge gate sent the ticket to Rework only because plan checks were
+  #     open after QA passed (the ticket's newest entry into Rework is QA's `merge_held` move, read
+  #     from the ticket's events), no check the move into Merging waits on is open any more
+  #     (`TicketJourney.owed_into_merging/1`), no finding is open or reopened, and the repo's manual
+  #     review does not ask a person to confirm the step into Merging. The ticket goes to Merging.
+  #   * `:qa`: every finding of the ticket is resolved (a proof recorded again, TP-1579; a finding the
+  #     rework run ruled needs no change, TP-1655), and there is at least one, no plan check a test
+  #     proves is open (`TicketJourney.unproved/1`), and the findings came from QA on that head after
+  #     Code Review approved it (`qa_failed_approved_head?/3`) or from Symphony's own check of the QA
+  #     state before QA (a `qa_state` finding on that head after the approve, TP-1679). The ticket
+  #     goes back to QA, which runs again on that head (only a pass carries over a head).
+  #
+  # This wins over the Code Review handoff even when the run pushed the unchanged head, called the
+  # PR tool or ended on the step list's machine `handoff` step (`hand_off_machine_head/2`), and over
+  # the idle park: such a run is never parked for no progress, so no hold and no question. A Rework
+  # Code Review sent back (its request-changes posts no finding), with a finding left open or a new
+  # head keeps the rules below, and an idle one is parked as before.
+  defp answered_rework(%Issue{id: issue_id} = issue, %{progress: %{head: head} = progress} = run_context) do
+    with true <- unchanged_clean_rework_head?(issue, head, progress) and attached_pr?(issue, run_context.opts),
+         events when is_list(events) <- RunStore.list_ticket_events(issue_id, []),
+         target when not is_nil(target) <- answered_target(issue, head, events, run_context.opts),
+         true <- no_pending_rework_signal?(issue, run_context.opts) and pr_head?(issue, head, run_context) do
+      target
+    else
+      _not_answered -> nil
+    end
+  end
+
+  defp answered_target(%Issue{id: issue_id} = issue, head, events, opts) do
+    repo_key = run_repo_key(issue, opts)
+    states = events |> TicketEvents.findings() |> Enum.map(& &1.state)
+
+    cond do
+      entered_rework_on_merge_held?(events) and Enum.all?(states, &(&1 in [:resolved, :confirmed])) and
+        TicketJourney.owed_into_merging(issue_id) == [] and not merge_confirmation?(opts) ->
+        :merging
+
+      states != [] and Enum.all?(states, &(&1 in [:resolved, :confirmed])) and TicketJourney.unproved(issue_id) == [] and
+          (qa_failed_approved_head?(repo_key, issue_id, head) or qa_state_before_qa?(repo_key, issue_id, head, events)) ->
+        :qa
+
+      true ->
+        nil
+    end
+  end
+
+  # The ticket's newest phase entry is QA's `merge_held` move into Rework: the merge gate held a
+  # passing QA pass on open checks (`SymphonyElixir.QaVerification`), not the PR watcher's hold on a
+  # rewritten plan, which enters under its own signal.
+  defp entered_rework_on_merge_held?(events) do
+    case events |> Enum.filter(&(Map.get(&1, :type) == "phase.entered")) |> List.last() do
+      nil -> false
+      entry -> rework_state?(event_payload(entry, :to)) and event_payload(entry, :via) == "merge_held" and event_payload(entry, :signal) == "qa"
+    end
+  end
+
+  defp merge_confirmation?(opts), do: TransitionGuard.confirmation_required?(:qa_pass, %{settings: Keyword.fetch!(opts, :settings)})
+
+  # Symphony's own check of the QA state sent the ticket to Rework before QA ran on `head`: Code
+  # Review's newest verdict approves `head`, no QA verdict is newer, and a `qa_state` finding was
+  # recorded on `head` after the approve.
+  defp qa_state_before_qa?(repo_key, issue_id, head, events) do
+    with %{outcome: "approve", head_sha: ^head, recorded_at: %DateTime{} = approved_at} <- List.first(Handoff.verdicts(repo_key, issue_id, "code_review")),
+         true <- no_qa_verdict_since?(repo_key, issue_id, approved_at) do
+      Enum.any?(events, fn event ->
+        Map.get(event, :type) == "finding.recorded" and event_payload(event, :class) == "qa_state" and Map.get(event, :head_sha) == head and
+          match?(%DateTime{}, Map.get(event, :at)) and DateTime.compare(event.at, approved_at) == :gt
+      end)
+    else
+      _other -> false
+    end
+  end
+
+  defp no_qa_verdict_since?(repo_key, issue_id, since) do
+    case List.first(Handoff.verdicts(repo_key, issue_id, "qa")) do
+      %{recorded_at: %DateTime{} = at} -> DateTime.compare(at, since) != :gt
+      _none -> true
+    end
   end
 
   defp unchanged_clean_rework_head?(%Issue{state: state}, head, progress) do
@@ -2233,13 +2298,26 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp clean_tree?(%{fingerprint: {_head, tree, _state, _pr_url}}), do: is_nil(tree)
 
-  # Every finding of the ticket's events is resolved or confirmed, and there is at least one; an
-  # unreadable ledger answers nothing.
-  defp findings_answered?(issue_id) do
-    events = RunStore.list_ticket_events(issue_id, [])
-    states = if is_list(events), do: events |> TicketEvents.findings() |> Enum.map(& &1.state), else: []
-    states != [] and Enum.all?(states, &(&1 in [:resolved, :confirmed]))
+  # Checks held the merge and are proved now, with no code change: the ticket goes to Merging through
+  # the guard (`:merge_ready`), which still decides.
+  defp return_answered_rework(%Issue{id: issue_id} = issue, :merging, %{progress: %{head: head}} = run_context) do
+    Logger.info("Rework for #{issue_context(issue)} proved the checks that held its merge on its unchanged PR head #{head}; moving to #{@merging_state}")
+
+    ctx = %{settings: Keyword.fetch!(run_context.opts, :settings), repo_key: run_repo_key(issue, run_context.opts)}
+    move = fn -> TransitionGuard.perform(issue_id, :merge_ready, ctx) end
+
+    case with_linear_retry(move, "moving #{issue_context(issue)} to #{@merging_state} after an answered rework", run_context.opts) do
+      :ok ->
+        record_move_signal(issue, "rework answered", %{to: @merging_state, head: head, move: true}, run_context.opts)
+        forget_rework_base(issue, run_context.opts)
+        :ok
+
+      {:error, reason} ->
+        {:error, {:rework_handoff_failed, reason}}
+    end
   end
+
+  defp return_answered_rework(issue, :qa, run_context), do: return_answered_rework_to_qa(issue, run_context)
 
   defp return_answered_rework_to_qa(%Issue{id: issue_id} = issue, %{progress: %{head: head}} = run_context) do
     settings = Keyword.fetch!(run_context.opts, :settings)
@@ -2627,7 +2705,7 @@ defmodule SymphonyElixir.AgentRunner do
   # attached PR's head, no reviewer comment, CI failure or conflict is pending and a question on the
   # ticket was answered since it last entered Rework, the run hands that head back to Code Review
   # with the answer as the move's reason. The newest such answer, or nil. An answered QA rework
-  # (`rework_answered?/2`) already went back to QA ahead of this; a run with changes, another head,
+  # (`answered_rework/2`) already went back to QA ahead of this; a run with changes, another head,
   # or no answer is parked as before.
   defp rework_answer(%Issue{id: issue_id} = issue, %{progress: %{head: head} = progress} = run_context) do
     with true <- unchanged_clean_rework_head?(issue, head, progress) and attached_pr?(issue, run_context.opts),
@@ -2723,7 +2801,29 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
+  # Before the park asks the person, the Conductor gets a turn (`Conductor.before_park/4`,
+  # `opts[:park_conductor]`): one that moved the ticket, or asked the person itself, routed it, so
+  # the ticket is not paused and the park asks nothing. One that did not route it (no move, a move
+  # the guard refused, a failed turn, the Conductor off) leaves the park as it was. One turn per
+  # park: a ticket that idles again on the same head after it is parked with the question.
   defp park_idle_run(%Issue{} = issue, run_context) do
+    case conduct_before_park(issue, run_context) do
+      routed when routed in [:moved, :held] ->
+        Logger.info("Not parking #{issue_context(issue)}: the Conductor's turn before the park routed it")
+        forget_rework_base(issue, run_context.opts)
+        :ok
+
+      _not_routed ->
+        park_unrouted_idle_run(issue, run_context)
+    end
+  end
+
+  defp conduct_before_park(%Issue{} = issue, %{opts: opts, progress: progress}) do
+    parking = %{stage: issue.state, head: Map.get(progress, :head), why: "its last #{@max_empty_turns} turns changed nothing"}
+    Keyword.get(opts, :park_conductor, &Conductor.before_park/3).(issue, run_repo_key(issue, opts), parking)
+  end
+
+  defp park_unrouted_idle_run(%Issue{} = issue, run_context) do
     forget_rework_base(issue, run_context.opts)
     committed = commit_parked_work(issue, run_context)
     pushed = push_parked_work(issue, run_context)

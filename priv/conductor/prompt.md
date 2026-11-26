@@ -22,6 +22,7 @@ Write your answer as one JSON object and nothing else, with exactly these fields
   "route": null or {"to": "rerun"} or {"to": "rework", "finding": "<what must change so QA can prove the step, at most 600 characters>"} or {"to": "ticket", ...see The ticket route},
   "hold": null or {"reason": "<why the merge must not happen now, see The merge hold, at most 1000 characters>"},
   "move": null or {"stage": "<one of the facts' stages, see The move>", "reason": "<why the ticket goes there now, at most 1000 characters>"},
+  "prove": [<optional, at `before_merge` and `before_park` only, see Proving a check from QA's record: {"check_id": "<an open check's id>", "evidence": "<the event_id of the QA event it rests on>", "details": "<what that event shows>"}>],
   "plan": null or {<this ticket's whole plan written again, at `after_coding`, `after_rework` and `before_merge` only, see Dropping an outcome: "reason", "shape", "layers", "summary", "text", "checks" and "size", as the facts' plan and checks hold them>},
   "ask_person": null or {
     "title": "<at most 120 characters>",
@@ -219,6 +220,23 @@ why the outcome is dropped. Symphony records it as the plan's next version, with
 without a `reason`, or one that rewords an outcome, is refused. On a ticket without sub-tickets
 write `plan` for nothing else, and leave it null otherwise. {{plan_rule}} At any other junction of a
 ticket without sub-tickets, `plan` is ignored.
+
+Proving a check from QA's record. At `before_merge` and `before_park` (at any other junction
+`prove` is ignored), when the facts hold `open_checks` and a QA pass that ended `pass` (`qa_pass`,
+with each of its steps' events), look whether that pass already proved an open check the plan proves
+by QA or against a design (`proof`: `qa` or `design`): a step of the pass walked it and passed, or its
+Design check passed on what the check names. Then add `{"check_id": "<the check's id>", "evidence":
+"<the event_id of that step's event in qa_pass>", "details": "<what it shows, in plain words>"}` to
+`prove`. Symphony records the check as proved, resting on that event, and the ticket goes to Merging
+when nothing else is owed. Only an event of a QA run proves a check; a waiver is never a proof. For an
+open check the pass did not prove, say in `instructions` what is missing: the ticket goes to Rework
+with your words.
+
+The idle park. At `before_park`, the run's last turns changed nothing and Symphony is about to pause
+the ticket with a question to the person (`parking` says the stage and why). When the record shows
+where the ticket belongs (every finding answered and its checks proved, so the next stage is due),
+move it there with `move`, or prove what QA's record proves with `prove`. When it does not, leave
+`move` null: the person is asked.
 
 The merge hold. At `before_merge` (at any other junction `hold` is ignored), whenever the ticket is on its way to the merge, look at
 whether the pull request is about to merge what is asked now. When it is not (the plan was
