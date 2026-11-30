@@ -1183,7 +1183,7 @@ defmodule SymphonyElixir.Conductor do
 
     PromptBuilder.two_parts(
       Enum.join(instructions, "\n\n"),
-      facts_paragraphs |> Enum.join("\n\n") |> String.replace("{{facts}}", facts)
+      facts_paragraphs |> Enum.map_join("\n\n", &String.trim/1) |> String.replace("{{facts}}", facts)
     )
   end
 
