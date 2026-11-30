@@ -320,6 +320,16 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.owed_by_qa(issue()) == []
     end
 
+    test "record_walked/4 never proves through a step number a check a test or an attachment proves" do
+      # c1 is a `proof: test` outcome and c3 a `proof: attached` check: QA never walks them, so a
+      # verdict step that only carries their number proves neither.
+      results = [%{name: "Step 1: the page shows the plan", status: "pass"}, %{name: "Step 3: compared", status: "pass"}]
+      assert TicketJourney.record_walked(@repo_key, issue(), results, run_id: "qa-1", head_sha: "def5678") == :ok
+
+      assert %{state: :open} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c1"))
+      assert %{state: :open} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c3"))
+    end
+
     test "record_walked/4 proves nothing for a check whose steps did not all pass" do
       results = [%{name: "Walkthrough step 2 (check c2)", status: "pass"}, %{name: "Step 2", status: "fail", details: "It did not fold."}]
       assert TicketJourney.record_walked(@repo_key, issue(), results, run_id: "qa-1", head_sha: "def5678") == :ok

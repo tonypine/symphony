@@ -308,8 +308,9 @@ defmodule SymphonyElixir.TicketJourney do
   Records what a QA pass that ended with a pass verdict proved of a groomed ticket's checks: a
   `check.proved` (`by: qa`, or `design` for a check the plan proves against a design) for each
   check QA walked whose verdict steps passed, unless a test already proves that check or it is
-  waived. A check's verdict steps are those that name it by its id, or that the pass's own plan
-  gave it: its walkthrough step's number, which is the check's place in the plan
+  waived. A check's verdict steps are those that name it by its id, or, for a check QA walks (a
+  `qa` check, or one the plan proves by QA or against a design), that the pass's own plan gave it:
+  its walkthrough step's number, which is the check's place in the plan
   (`SymphonyElixir.QaAgent.PlanCheck.names_step?/2`), so a verdict that names its steps `Step 5:
   ...` proves check 5 whatever its words say. A check is proved when one of its steps passed and
   none failed. `results` are a QA verdict's steps (`name`, `status`, `details`).
@@ -329,7 +330,7 @@ defmodule SymphonyElixir.TicketJourney do
 
     for {%{state: state} = check, number} <- numbered(ticket),
         state != :waived and not test_proved?(check),
-        proof = proof(check, Enum.filter(results, &names_check?(&1, check.id, number)), judged, {design, design_evidence}) do
+        proof = proof(check, Enum.filter(results, &names_check?(&1, check, number)), judged, {design, design_evidence}) do
       TicketChecks.prove(repo_key, id(ticket), proof, opts)
     end
 
@@ -364,12 +365,14 @@ defmodule SymphonyElixir.TicketJourney do
   defp test_proved?(%{proved_by: %{by: "test"}}), do: true
   defp test_proved?(_check), do: false
 
-  defp names_check?(%{name: name}, check_id, number) when is_binary(name) do
+  # A step number is the pass's own plan step, so it names only a check QA walks: a check a test,
+  # CI or an attachment proves is never proved through `Step N`.
+  defp names_check?(%{name: name}, %{id: check_id} = check, number) when is_binary(name) do
     Regex.match?(~r/(?<![\w-])#{Regex.escape(check_id)}(?![\w-])/u, name) or
-      PlanCheck.names_step?(name, %{number: number, check_id: check_id})
+      (qa_walks?(check) and PlanCheck.names_step?(name, %{number: number, check_id: check_id}))
   end
 
-  defp names_check?(_result, _check_id, _number), do: false
+  defp names_check?(_result, _check, _number), do: false
 
   defp passed?(%{status: status}), do: to_string(status) == "pass"
 
