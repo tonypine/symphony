@@ -1050,7 +1050,7 @@ defmodule SymphonyElixir.AgentRunner do
 
     agent_module.run_turn(
       app_session,
-      prompt,
+      harness_prompt(agent_module, prompt),
       issue,
       [
         on_message: remembering_turn_session(codex_message_handler(codex_update_recipient, issue)),
@@ -1067,6 +1067,11 @@ defmodule SymphonyElixir.AgentRunner do
       ] ++ resume_opts(run_context)
     )
   end
+
+  # `claude` takes the part of a prompt that is the same for every ticket as a system prompt
+  # (`SymphonyElixir.ClaudeCode.AppServer`); every other harness takes the prompt as one text.
+  defp harness_prompt(SymphonyElixir.ClaudeCode.AppServer, prompt), do: prompt
+  defp harness_prompt(_agent_module, prompt), do: PromptBuilder.join(prompt)
 
   # A turn that fails returns no session, and what it added to the transcript still belongs to its step.
   defp remembering_turn_session(on_message) do

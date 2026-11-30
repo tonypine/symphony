@@ -15,6 +15,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.OpenRouter.Models, as: OpenRouterModels
   alias SymphonyElixir.PhaseSteps.Transcript
   alias SymphonyElixir.ProjectGuidePrompt
+  alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.Secret
   alias SymphonyElixir.SharedSkills
   alias SymphonyElixir.UsageLimit
@@ -888,11 +889,18 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     end
   end
 
+  # The part of a prompt that is the same for every ticket (`PromptBuilder.split/1`) goes to
+  # `claude` as a system prompt file beside the message's. `claude` caches its system prompt apart
+  # from the conversation, and with its per-machine sections (the workspace path, the memory paths)
+  # moved out of it, the next ticket's session reads that text from the cache instead of paying
+  # for it again. A resumed session keeps the system prompt its first turn recorded.
   defp start_port(workspace, command, prompt, nil, session) do
+    {system, message} = PromptBuilder.split(prompt)
+
     with {:ok, provider_env} <- provider_env(Map.get(session, :run_profile)),
          {:ok, {executable, command_args}} <- local_command(workspace, command),
-         {:ok, prompt_path} <- write_local_prompt_file(workspace, prompt) do
-      base_args = command_args ++ claude_settings_args(session)
+         {:ok, prompt_path, system_paths} <- write_local_prompt_file(workspace, message, system) do
+      base_args = command_args ++ claude_settings_args(session) ++ ["--exclude-dynamic-system-prompt-sections"] ++ Enum.flat_map(system_paths, &["--append-system-prompt-file", &1])
       args = base_args ++ claude_stream_json_args(base_args) ++ run_profile_args(session) ++ resume_args(session)
 
       env = background_wait_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env)
@@ -901,18 +909,19 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
         {:ok, port, priority} ->
           :ok = AgentProcesses.track(port, workspace: workspace)
           :ok = AgentPriority.log_started(port, command, Map.get(session, :run_id), priority)
-          {:ok, port, [prompt_path]}
+          {:ok, port, system_paths ++ [prompt_path]}
 
         {:error, reason} ->
-          remove_local_prompt_files([prompt_path])
+          remove_local_prompt_files(system_paths ++ [prompt_path])
           {:error, reason}
       end
     end
   end
 
+  # A remote worker takes the prompt as one text on its standard input.
   defp start_port(workspace, command, prompt, worker_host, session) do
     with {:ok, command_words} <- command_words(command),
-         {:ok, prompt_path} <- write_local_prompt_file(workspace, prompt) do
+         {:ok, prompt_path, []} <- write_local_prompt_file(workspace, PromptBuilder.join(prompt), nil) do
       reverse_forwards = mcp_reverse_forwards(session)
 
       case ssh_module().start_port(
@@ -1230,16 +1239,27 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     |> Enum.join(" && ")
   end
 
-  defp write_local_prompt_file(workspace, prompt) when is_binary(prompt) do
+  defp write_local_prompt_file(workspace, prompt, system) when is_binary(prompt) do
     with {:ok, temp_root} <- prompt_temp_root(workspace),
          {:ok, prompt_dir} <- create_prompt_dir(temp_root),
          prompt_path <- Path.join(prompt_dir, "prompt"),
          :ok <- File.write(prompt_path, prompt, [:write, :exclusive]),
-         :ok <- File.chmod(prompt_path, 0o600) do
-      {:ok, prompt_path}
+         :ok <- File.chmod(prompt_path, 0o600),
+         {:ok, system_paths} <- write_local_system_file(prompt_dir, system) do
+      {:ok, prompt_path, system_paths}
     else
       {:error, reason} -> {:error, {:claude_prompt_write_failed, reason}}
     end
+  end
+
+  defp write_local_system_file(_prompt_dir, nil), do: {:ok, []}
+
+  defp write_local_system_file(prompt_dir, system) do
+    system_path = Path.join(prompt_dir, "system")
+
+    with :ok <- File.write(system_path, system, [:write, :exclusive]),
+         :ok <- File.chmod(system_path, 0o600),
+         do: {:ok, [system_path]}
   end
 
   defp create_prompt_dir(temp_root, attempts_remaining \\ 10)

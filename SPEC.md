@@ -2583,6 +2583,17 @@ Playbook line:
   workpad_template 140), merged with the repo's instruction files, ordered by number. Sections are
   joined with a blank line. `ticket_types` renders with a left-trimming tag (`{%- render %}`), so it
   adds nothing, not even a blank line, for an untyped ticket.
+- The expansion MUST put the sections that read no ticket first, in slot order, then a line
+  holding the `{{ ticket_marker }}` variable, then the sections that read the ticket, in slot order:
+  a partial whose `vars` name `issue` or `attempt`, and an instruction file that names `issue`,
+  `attempt`, `pr`, `reviewer_comments`, `ci_failure` or `pr_conflict` in a Liquid tag. What stands
+  before the marker is the same text for every ticket of a repo and run kind.
+- A prompt built from such a workflow has two parts: the managed context, the ticket tools and the
+  sections before the marker; then what the run's kind records, the ticket's sections and
+  everything appended for the ticket. The marker renders as a value no ticket's text can hold,
+  and the built prompt carries the line `<!-- symphony:ticket -->` between the parts. A marker
+  written in a ticket's own text MUST be removed. A harness that caches its system prompt SHOULD
+  send the first part as one; any other harness MUST get the two parts as one text.
 - Instruction files are the files named `<digits>-<name>.md` in the directory
   `playbook.instructions` names, relative to the workflow file (default `.symphony/instructions`).
   A file's number is its slot; on a tie the partial comes first, and files with the same number
@@ -5136,6 +5147,12 @@ Notes:
   `--verbose --output-format stream-json --print`, feeding prompt input over stdin from a private
   temporary file. Claude remote launch streams the prompt over SSH stdin into a remote `0600`
   temporary file before running the equivalent escaped shell command.
+- Claude local launch passes `--exclude-dynamic-system-prompt-sections`, and, for a prompt in two
+  parts (Section 5.5), writes the first part to a `0600` file beside the prompt file and passes it
+  with `--append-system-prompt-file`; only the second part goes to stdin. Only the file's path is
+  in argv, and the file is removed after the turn with the prompt file. A resumed conversation
+  keeps the system prompt its first turn recorded. Claude remote launch sends the two parts as one
+  text on stdin.
 - Claude prompt text MUST NOT be embedded in local process argv or remote SSH argv. The Elixir
   adapter writes a local prompt file with directory mode `0700` and file mode `0600`, redirects it
   to stdin, and removes it after the turn; remote launch uses stdin to create a remote `0600`

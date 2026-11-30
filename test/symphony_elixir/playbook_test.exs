@@ -367,11 +367,15 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   describe "ticket_types" do
-    test "the playbook aggregate renders ticket_types right after the repo's Step 0, left-trimmed" do
+    test "the playbook aggregate renders ticket_types with the ticket's sections, right after its context, left-trimmed" do
       assert {"ticket_types", 52} in Playbook.aggregate()
 
       {:ok, %{prompt_template: body}} = Workflow.load(@workflow_path)
-      assert body =~ @ticket_types_anchor <> "\n\n" <> @ticket_types_tag <> "\n\n## Step 1: "
+      [static, ticket] = String.split(body, "{{ ticket_marker }}")
+
+      # What every ticket shares goes from Step 0 straight to Step 1.
+      assert static =~ @ticket_types_anchor <> "\n\n## Step 1: "
+      assert ticket =~ ~s({% render "issue_context", issue: issue %}\n\n) <> @ticket_types_tag <> "\n\n" <> @plan_pipeline_tag
     end
 
     # Blank lines included: the left-trimmed tag takes the blank line before it, and the
@@ -386,13 +390,19 @@ defmodule SymphonyElixir.PlaybookTest do
       end
     end
 
-    test "a typed ticket gets its section between Step 0 and Step 1 of WORKFLOW.md" do
+    test "a typed ticket gets its section after its context, and the text every ticket shares stays the same" do
       {:ok, workflow} = Workflow.load(@workflow_path)
       issue = %{WorkflowPreview.sample_issue() | labels: ["type:bug"]}
-      prompt = PromptBuilder.build_prompt(issue, workflow: workflow, prompt_mode: :issue, agent_kind: "claude")
+      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "claude"]
+      prompt = PromptBuilder.build_prompt(issue, opts)
 
-      assert prompt =~ "still apply.\n\n## Ticket type: bug\n"
-      assert prompt =~ ~r/as the regression test\.\n4\. Name the root cause[^\n]*\n\n## Step 1: /
+      {static, ticket} = PromptBuilder.split(prompt)
+      assert ticket =~ ~r/Issue context:.*<\/linear_issue_body>\n\n## Ticket type: bug\n/s
+      assert ticket =~ ~r/as the regression test\.\n4\. Name the root cause[^\n]*\n\nViewports/
+      refute static =~ "## Ticket type:"
+
+      untyped = PromptBuilder.build_prompt(WorkflowPreview.sample_issue(), opts)
+      assert {^static, _ticket} = PromptBuilder.split(untyped)
     end
 
     test "a bug checks Observed, Expected and Steps to reproduce, then starts with a failing test" do
@@ -456,7 +466,7 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   describe "plan_pipeline" do
-    test "the playbook aggregate renders plan_pipeline after the repo's Step 4, right before review_brief, left-trimmed" do
+    test "the playbook aggregate renders plan_pipeline with the ticket's sections, after ticket_types, left-trimmed" do
       assert {"plan_pipeline", 94} in Playbook.aggregate()
 
       slots = Map.new(Playbook.aggregate())
@@ -464,9 +474,10 @@ defmodule SymphonyElixir.PlaybookTest do
 
       {:ok, %{prompt_template: body}} = Workflow.load(@workflow_path)
 
-      # The repo's Step 4 closes with its Restart line; `{%-` left-trims the blank line before the
-      # tag, and the partial renders its own when it renders anything.
-      assert body =~ "rather than starting over on your own.\n\n" <> @plan_pipeline_tag <> ~s(\n\n{% render "review_brief" %})
+      # `{%-` left-trims the blank line before the tag, and the partial renders its own when it
+      # renders anything. The repo's Step 4 goes straight to the review brief.
+      assert body =~ @ticket_types_tag <> "\n\n" <> @plan_pipeline_tag <> "\n"
+      assert body =~ ~s(rather than starting over on your own.\n\n{% render "review_brief" %})
     end
 
     # A plan written before the templates (no `Artifacts wanted`) keeps today's plain split.
@@ -488,8 +499,8 @@ defmodule SymphonyElixir.PlaybookTest do
 
       for label <- ["plan", "breakdown"] do
         prompt = render(body, [label], @plan_description)
-        assert prompt =~ ~r/starting over on your own\.\n\n## Plan pipeline\n/
-        assert prompt =~ ~r/updates the brief\.\n\n## Review brief\n/
+        assert prompt =~ ~r/Issue context:.*\n\n## Plan pipeline\n/s
+        assert prompt =~ ~r/starting over on your own\.\n\n## Review brief\n/
       end
     end
 
@@ -682,7 +693,8 @@ defmodule SymphonyElixir.PlaybookTest do
       "attempt" => nil,
       "agent" => %{"workpad_heading" => "## Symphony Workpad"},
       "run" => %{"kind" => nil, "step_runner" => false},
-      "state_machine" => "designed"
+      "state_machine" => "designed",
+      "ticket_marker" => "<!-- symphony:ticket -->"
     }
 
     assert {:ok, rendered, []} = Solid.render(Solid.parse!(source), assigns, @render_opts)
