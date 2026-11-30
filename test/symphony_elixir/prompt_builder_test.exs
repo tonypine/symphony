@@ -395,6 +395,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     assert prompt =~ "Sub-issues:\n- ACME-3306 (<linear_linked_issue_state>\nBacklog\n</linear_linked_issue_state>)"
     refute PromptBuilder.build_prompt(%{issue | sub_issues: []}) =~ "Sub-issues:"
+    refute PromptBuilder.build_prompt(%{issue | sub_issues: :unknown}) =~ "ACME-3306"
   end
 
   test "prompt builder leaves Symphony's summary block out of the issue_context description" do
