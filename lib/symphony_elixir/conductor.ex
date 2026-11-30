@@ -48,8 +48,18 @@ defmodule SymphonyElixir.Conductor do
   records only why in a status note (which the next turn reads), and the next run starts as if the
   Conductor were off; the
   mechanical guard on the merge (the plan's open checks and a plan version written after the code,
-  `SymphonyElixir.PrDecision`'s R9a) holds without it. It never changes the ticket's plan; its
-  instructions are advice added to the next run's prompt.
+  `SymphonyElixir.PrDecision`'s R9a) holds without it. Its instructions, written only when the
+  next run needs direction, are advice added to that run's prompt.
+
+  The Conductor has the same powers at every junction (`priv/conductor/powers.md`, the one text
+  every prompt but Grooming's holds): what its answer may do follows from the ticket's state, never
+  from the kind of turn. Its move, route, hold, waivers, proofs, plan, sub-ticket operations, steer,
+  stop and question are read at each one. What the state does not allow (a steer with no run
+  working, a rerun with no QA pass waiting, a proof that rests on no QA event, a move its path
+  refuses) is left out, with the rest of the answer kept, and said on the ticket
+  (`SymphonyElixir.Conductor.Tree.not_done/5`): the turn's update names it and the next turn reads
+  it (`earlier_tries`). It may write the ticket's plan again at any turn; a version that changes an
+  outcome needs the reason it gives, and the turn's update always tells the person that reason.
 
   At every junction its answer may move the ticket to a stage (`move`, with a reason), as a person
   may: Symphony makes the move through the person's free move (`SymphonyElixir.DirectorMoves`,
@@ -65,14 +75,15 @@ defmodule SymphonyElixir.Conductor do
 
   Its answer also routes the ticket in two ways. At `after_qa_blocked` its answer may route the
   ticket (`route`), back to Rework with a finding or to one more QA pass, within bounds Symphony
-  keeps from the ticket's events (`open_routes/1`); such a route given beside a `move` is dropped,
-  and the move decides. At `before_merge`, at `message` and on a watch turn its answer may hold the
+  keeps from the ticket's events (`open_routes/1`), and the QA pass follows the route; at any other
+  turn a `rework` route records its finding and moves the ticket to Rework as a person's decision
+  does (`SymphonyElixir.DecisionMove`). Such a route given beside a `move` is dropped,
+  and the move decides. At any turn its answer may hold the
   ticket's merge (`hold`, with a reason) when the pull request is about to merge work that is not
   what is asked now: Symphony records the reason as the next run's instructions routed `hold`, and
   the PR and CI watcher, asked to read the ticket at once, turns auto-merge off and moves the ticket
   to Rework (R9a), from Merging too, since the `before_merge` turn can run after the ticket entered
-  it (`plan_after_run/4`). At `after_qa_blocked`, `after_qa_fail`,
-  `after_rework` and `during_run` its route may file a ticket for a problem that is not this
+  it (`plan_after_run/4`). At any turn its route may file a ticket for a problem that is not this
   ticket's to solve (`SymphonyElixir.Conductor.Filing`): one that `blocks` holds the ticket on it, as
   a question does (the run the turn came before does not start, and the QA pass asks nothing of
   its own), and a `follow_up` leaves it going; the update then names the ticket. On a groomed
@@ -192,6 +203,11 @@ defmodule SymphonyElixir.Conductor do
   @form_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "sub_tickets_form.md"]))
   @external_resource @form_path
   @form File.read!(@form_path)
+  # What the Conductor can do, the same at every turn: the one text every prompt but Grooming's
+  # holds (`{{powers}}`).
+  @powers_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "powers.md"]))
+  @external_resource @powers_path
+  @powers File.read!(@powers_path)
   @grooming "grooming"
   # How a turn ends that `SymphonyElixir.ConductorGate` did not let start.
   @closed "closed"
@@ -202,18 +218,9 @@ defmodule SymphonyElixir.Conductor do
   @message "message"
   @child_message "child_message"
   @message_junctions [@message, @child_message]
-  # The junctions whose answer may waive a check of the plan.
-  @waive_junctions ["message", "after_coding", "after_rework", "before_merge", "sub_ticket_ended", "final_check", "during_run"]
-  # The junctions whose answer may hold the ticket's merge.
-  @hold_junctions ["before_merge", "message", "during_run"]
-  # The junctions whose answer may prove an open check from a QA run's own record (`prove`).
-  @prove_junctions ["before_merge", "before_park"]
   # The turn before the idle park asks the person (`before_park/4`): not a configured junction, it
   # runs whenever the Conductor is on.
   @before_park "before_park"
-  # The junctions that waive a check on a ticket without sub-tickets, where an outcome that rested on
-  # a check nobody can prove is dropped by writing the plan again, with its reason (`Facts.waive_rule/0`).
-  @plan_drop_junctions ["after_coding", "after_rework", "before_merge", "during_run"]
   @junction_words %{
     "grooming" => "the ticket is new; you write its plan before any work starts",
     "message" => "a person sent a message on the ticket; you answer it",
@@ -231,8 +238,6 @@ defmodule SymphonyElixir.Conductor do
   @review_kinds ["code_review", "qa"]
   @blocked_qa "after_qa_blocked"
   @routes ["rerun", "rework"]
-  # The junctions whose answer may file a ticket, besides `after_qa_blocked`, which takes every route.
-  @ticket_junctions ["after_qa_fail", "after_rework", "during_run"]
   @max_rework_routes 2
   @max_passes_without_result 3
   @merging "Merging"
@@ -1037,6 +1042,7 @@ defmodule SymphonyElixir.Conductor do
     seen_usage_limit(outcome, issue, opts)
     {exit, held, route} = record_outcome(outcome, plan, %{issue | state: phase}, run_id, {facts, record, opts})
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: tokens, started_at: started_at, phase: phase})
+    held = rerouted(route, held, plan, issue, run_id, opts)
     # The move goes last, once the turn is recorded: a move into Backlog or a closed stage stops the
     # ticket's running run, which may be the one this turn runs in.
     held = moved(outcome, held, plan, issue, run_id, opts)
@@ -1076,6 +1082,7 @@ defmodule SymphonyElixir.Conductor do
 
       {:error, why} ->
         Logger.warning("Conductor's move to #{stage} was refused #{context(issue, plan)} run_id=#{run_id}: #{inspect(why)}")
+        not_carried(plan, run_id, "the move to #{stage} was refused: #{inspect(why)}")
         held
     end
   end
@@ -1087,8 +1094,10 @@ defmodule SymphonyElixir.Conductor do
   # one inside a QA pass). The stop then ends this process, and the move still records its
   # `ticket.moved`, its audit record and the release of the stop's pause. A move that crashes is a
   # refused one.
-  defp own_move(target, attrs, moves) do
-    task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn -> DirectorMoves.move(:move, target, attrs, moves) end)
+  defp own_move(target, attrs, moves), do: in_own_task(fn -> DirectorMoves.move(:move, target, attrs, moves) end)
+
+  defp in_own_task(move) do
+    task = Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, move)
 
     case Task.yield(task, :infinity) do
       {:ok, answer} -> answer
@@ -1157,6 +1166,7 @@ defmodule SymphonyElixir.Conductor do
     |> prompt_text()
     |> String.replace("{{junction}}", junction)
     |> String.replace("{{junction_words}}", Map.get(@junction_words, junction, junction))
+    |> String.replace("{{powers}}", @powers)
     |> String.replace("{{sub_tickets_form}}", form(junction, facts))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
@@ -1240,12 +1250,15 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  # What the answer of a turn at the plan's junction is read for (`Answer.parse/2`). Outside
-  # Grooming a plan never needs to list the sub-tickets, which are Symphony's to keep.
+  # What the answer of a turn is read for (`Answer.parse/2`). The Conductor has the same powers at
+  # every junction: its route, waivers, proofs, hold, plan and sub-ticket operations are read
+  # whatever the turn, and what the ticket's state does not allow is left out and said on the
+  # ticket (`not_carried/3`). Outside Grooming a plan never needs to list the sub-tickets, which are
+  # Symphony's to keep.
   defp read_opts(%{junction: junction} = plan) do
     [
       watch: Map.has_key?(plan, :watch),
-      route: route_read(junction),
+      route: true,
       plan: plan_read(plan),
       sub_tickets: sub_tickets_read(plan),
       # Grooming's QA checks say where they are walked and on what state; a later turn may keep the stored ones.
@@ -1253,19 +1266,17 @@ defmodule SymphonyElixir.Conductor do
       tree: tree_turn?(plan),
       message: reply_read(plan),
       new_ticket: match?(%{message: %{finished: true}}, plan),
-      waive: junction in @waive_junctions,
-      prove: junction in @prove_junctions,
-      hold: junction in @hold_junctions
+      waive: true,
+      prove: true,
+      hold: true
     ]
   end
 
   defp plan_read(%{junction: @grooming}), do: true
   defp plan_read(%{message: %{event: %Event{type: "ask.recorded"}}}), do: true
   defp plan_read(%{junction: @child_message}), do: :optional
-  # On a ticket with sub-tickets every turn may write the plan again.
-  defp plan_read(%{family: true}), do: :optional
-  defp plan_read(%{junction: junction}) when junction in @plan_drop_junctions, do: :optional
-  defp plan_read(_plan), do: false
+  # Every other turn may write the plan again.
+  defp plan_read(_plan), do: :optional
 
   # Grooming's plan lists the sub-tickets a split creates; on a ticket with sub-tickets a plan that
   # lists them is read as changes to them (`Tree.intent/2`); elsewhere the list is Symphony's alone.
@@ -1273,9 +1284,9 @@ defmodule SymphonyElixir.Conductor do
   defp sub_tickets_read(%{family: true}), do: :kept
   defp sub_tickets_read(_plan), do: :ignored
 
-  # Whether the turn's answer may change the ticket's sub-tickets (`tree`): every turn on a ticket
-  # that has some, whatever its junction, and the turns that are about the tree or a message.
-  defp tree_turn?(%{junction: junction} = plan), do: junction in @tree_junctions or junction in @message_junctions or Map.get(plan, :family) == true
+  # Whether the turn's answer may change the ticket's sub-tickets (`tree`): every turn but
+  # Grooming, whose plan lists the sub-tickets a split creates.
+  defp tree_turn?(%{junction: junction}), do: junction != @grooming
 
   # A person's message is owed a reply; on a finished ticket the reply is all that is read of it.
   defp reply_read(%{junction: @message, message: %{event: %Event{type: "message.sent"}, finished: finished}}), do: if(finished, do: :reply, else: true)
@@ -1289,12 +1300,6 @@ defmodule SymphonyElixir.Conductor do
 
   defp limited(outcome, _plan), do: outcome
 
-  # Which routes a junction's answer may hold: every one at `after_qa_blocked`, a ticket route only
-  # where the Conductor may file one, none elsewhere.
-  defp route_read(@blocked_qa), do: true
-  defp route_read(junction) when junction in @ticket_junctions, do: :ticket
-  defp route_read(_junction), do: false
-
   defp answer(texts, tokens, read_opts) do
     case Answer.read(texts, read_opts) do
       {:ok, answer} -> {:ok, answer, tokens}
@@ -1306,10 +1311,10 @@ defmodule SymphonyElixir.Conductor do
   # takes one), its update for the person and its question. A turn that failed writes nothing and
   # only logs why.
   defp record_outcome({:ok, answer, _tokens}, plan, issue, run_id, {facts, record, opts}) do
-    {route, filed} = answer |> route_taken(plan, issue) |> ticket_route(plan, issue, run_id, opts)
+    {route, filed} = answer |> route_taken(plan, issue, run_id) |> ticket_route(plan, issue, run_id, opts)
     record_instructions(answer, plan, issue, route, run_id)
     prove(Map.get(answer, :prove, []), plan, issue, run_id)
-    waive(answer.waive, plan, issue)
+    waive(answer.waive, plan, issue, run_id)
     # The question goes first: the update's `question` block names the decision it opened.
     asked = ask_person(answer.ask_person, plan, issue, run_id)
     # What the answer's `tree` left out is said on the ticket, as what Symphony could not carry out is.
@@ -1318,9 +1323,9 @@ defmodule SymphonyElixir.Conductor do
     held = if holds?(filed), do: :held, else: tend_tree(answer, plan, issue, run_id, asked, opts)
     # A sub-ticket Symphony refused because the ticket reached a bound: the person is asked, once.
     held = if held == :ok and ask_about(Tree.limit_ask(plan.issue_id), plan, issue) == :held, do: :held, else: held
-    answer = answer |> Message.acted(plan, issue, run_id, opts) |> with_not_done(plan, run_id)
+    answer = answer |> Message.acted(plan, issue, run_id, opts) |> with_plan_change(plan) |> with_not_done(plan, run_id)
     record_update(with_filed(answer, filed, route), plan, run_id, {facts, record})
-    steer(plan, answer, asked)
+    steer(plan, answer, asked, run_id)
 
     Logger.info(
       "Conductor turn wrote #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction} update=#{answer.update != nil} " <>
@@ -1353,6 +1358,14 @@ defmodule SymphonyElixir.Conductor do
   defp why_unanswered({:plan_refused, why}), do: why
   defp why_unanswered(_reason), do: "the turn failed"
 
+  # A plan the turn wrote again for a reason of its own is always said to the person, with that
+  # reason, before the update's `Next:` paragraph: a turn never changes what the ticket must reach
+  # silently. Grooming's plan is the first, and a message turn's reply already says what it changed.
+  defp with_plan_change(%{plan: %{reason: reason}} = answer, %{junction: junction}) when is_binary(reason) and junction != @grooming and junction not in @message_junctions,
+    do: %{answer | update: Facts.fit(update_with(answer.update, "I changed the plan: " <> reason), Answer.update_max())}
+
+  defp with_plan_change(answer, _plan), do: answer
+
   # The reply says what Symphony did not carry out of the answer (`Tree.not_done/2`), before its
   # `Next:` paragraph, and is written even when the answer had none.
   defp with_not_done(answer, plan, run_id) do
@@ -1379,12 +1392,18 @@ defmodule SymphonyElixir.Conductor do
            {:ok, _event} <- TicketChecks.prove(plan.repo_key, plan.issue_id, payload, run_id: run_id, head_sha: event.head_sha) do
         Logger.info("Conductor proved check #{check_id} from QA's record #{context(issue, plan)} junction=#{plan.junction} evidence=#{evidence}")
       else
-        why -> Logger.warning("Conductor's proof of #{check_id} was dropped #{context(issue, plan)}: #{inspect(why)}")
+        why ->
+          Logger.warning("Conductor's proof of #{check_id} was dropped #{context(issue, plan)}: #{inspect(why)}")
+          not_carried(plan, run_id, "the proof of check #{check_id} was not recorded: #{proof_refusal(why)}")
       end
     end
 
     :ok
   end
+
+  defp proof_refusal({:not_open, _check_id}), do: "it is not an open check the plan proves by QA or against a design"
+  defp proof_refusal({:not_qa_evidence, evidence}), do: "#{evidence} is not an event a QA run recorded"
+  defp proof_refusal(why), do: inspect(why)
 
   # The event `id` when a QA run recorded it: its actor is a QA run, or its run is one.
   defp qa_event(events, id) do
@@ -1396,11 +1415,15 @@ defmodule SymphonyElixir.Conductor do
   end
 
   # The checks the answer waives, each recorded with its reason; one the plan does not hold is dropped.
-  defp waive(waivers, plan, issue) do
+  defp waive(waivers, plan, issue, run_id) do
     for %{check_id: check_id, reason: reason} <- waivers do
       case TicketChecks.waive(plan.repo_key, plan.issue_id, check_id, reason) do
-        {:ok, _event} -> Logger.info("Conductor waived check #{check_id} #{context(issue, plan)} junction=#{plan.junction}")
-        {:error, reason} -> Logger.warning("Conductor's waiver of #{check_id} was dropped #{context(issue, plan)}: #{inspect(reason)}")
+        {:ok, _event} ->
+          Logger.info("Conductor waived check #{check_id} #{context(issue, plan)} junction=#{plan.junction}")
+
+        {:error, reason} ->
+          Logger.warning("Conductor's waiver of #{check_id} was dropped #{context(issue, plan)}: #{inspect(reason)}")
+          not_carried(plan, run_id, "the waiver of check #{check_id} was refused: #{inspect(reason)}")
       end
     end
   end
@@ -1426,32 +1449,70 @@ defmodule SymphonyElixir.Conductor do
 
   # The answer's route when Symphony takes it now: one of the plan's open routes, and never beside a
   # question, which leaves the choice to the person. A route past its bound is dropped and logged.
-  defp route_taken(%{route: nil}, _plan, _issue), do: nil
+  defp route_taken(%{route: nil}, _plan, _issue, _run_id), do: nil
 
-  defp route_taken(%{route: %{to: to}, ask_person: %{}}, plan, issue) do
+  defp route_taken(%{route: %{to: to}, ask_person: %{}}, plan, issue, _run_id) do
     Logger.info("Conductor's route #{to} dropped #{context(issue, plan)}: the turn asked the person, who decides")
     nil
   end
 
   # A rerun or a rework decides where the ticket goes, as a move does: the move decides.
-  defp route_taken(%{route: %{to: to}, move: %{stage: stage}}, plan, issue) when to in @routes do
+  defp route_taken(%{route: %{to: to}, move: %{stage: stage}}, plan, issue, _run_id) when to in @routes do
     Logger.info("Conductor's route #{to} dropped #{context(issue, plan)}: the turn moves the ticket to #{stage}")
     nil
   end
 
   # A ticket route's bounds are `Filing`'s, which names why it refuses one.
-  defp route_taken(%{route: %{to: "ticket"} = route}, _plan, _issue), do: route
+  defp route_taken(%{route: %{to: "ticket"} = route}, _plan, _issue, _run_id), do: route
 
-  defp route_taken(%{route: %{to: to} = route}, plan, issue) do
-    open = Map.get(plan, :routes, [])
-
+  # After a QA pass that could not judge the change, the pass itself follows the route
+  # (`route_blocked_qa/3`), within the bounds of `open_routes/1`.
+  defp route_taken(%{route: %{to: to} = route}, %{routes: open} = plan, issue, run_id) do
     if to in open do
       route
     else
-      Logger.info("Conductor's route #{to} dropped #{context(issue, plan)}: Symphony takes #{if open == [], do: "no route", else: Enum.join(open, " or ")} now")
-      nil
+      takes = if open == [], do: "no route", else: Enum.join(open, " or ")
+      Logger.info("Conductor's route #{to} dropped #{context(issue, plan)}: Symphony takes #{takes} now")
+      not_carried(plan, run_id, "the route `#{to}` was not taken: after this QA pass Symphony takes #{takes}")
     end
   end
+
+  # At any other turn a rework route sends the ticket to Rework with its finding (`rerouted/6`), and
+  # there is no pass to run again: the stage's next run starts anyway.
+  defp route_taken(%{route: %{to: "rework"} = route}, plan, %Issue{state: state}, run_id) do
+    if state == @rework, do: not_carried(plan, run_id, "the route `rework` was not taken: the ticket is in Rework already"), else: route
+  end
+
+  defp route_taken(%{route: %{to: to}}, plan, _issue, run_id),
+    do: not_carried(plan, run_id, "the route `#{to}` was not taken: no QA pass waits to run again, and the stage's next run starts anyway")
+
+  # What Symphony did not carry out of the answer, said on the ticket: the turn's reply names it and
+  # the next turn reads it in its facts (`Tree.not_done/5`). Nil, as a route not taken is.
+  defp not_carried(plan, run_id, why) do
+    Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, [why])
+    nil
+  end
+
+  # A rework route outside a QA pass's own flow is made here, as a person's "Send it to Rework"
+  # is (`SymphonyElixir.DecisionMove`): the finding is recorded as this turn's, then the ticket moves.
+  # `opts[:reroute]` replaces the move.
+  defp rerouted(%{to: "rework", finding: finding}, held, plan, issue, run_id, opts) when not is_map_key(plan, :routes) do
+    move = %{to: @rework, finding: %{description: finding, run_id: run_id, run_kind: "conductor"}}
+    reroute = Keyword.get(opts, :reroute, &DecisionMove.perform/4)
+
+    case in_own_task(fn -> reroute.(plan.repo_key, plan.issue_id, move, issue_identifier: issue.identifier) end) do
+      {:ok, state} ->
+        Logger.info("Conductor routed the ticket to #{state} #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction}")
+        if held == :ok, do: :moved, else: held
+
+      {:error, why} ->
+        Logger.warning("Conductor's route to Rework was refused #{context(issue, plan)} run_id=#{run_id}: #{inspect(why)}")
+        not_carried(plan, run_id, "the route `rework` was refused: #{inspect(why)}")
+        held
+    end
+  end
+
+  defp rerouted(_route, held, _plan, _issue, _run_id, _opts), do: held
 
   # The ticket a ticket route files or links (`Filing`), with the route kept for the instructions; a
   # route `Filing` refuses is dropped and logged, and the turn's message is kept without it. A ticket
@@ -1618,12 +1679,18 @@ defmodule SymphonyElixir.Conductor do
   # turn it is in, on the Claude harness, which resumes its session; elsewhere it waits too. A stop
   # needs `conductor.watch.allow_stop` and a question asked with it, which paused the ticket: then
   # the run ends through the run-stop path.
-  defp steer(%{watch: watch} = plan, answer, held) do
+  defp steer(%{watch: watch} = plan, answer, held, _run_id) do
     steer_run(answer.steer, plan, watch)
     stop_run(answer.stop, held, plan, watch)
   end
 
-  defp steer(_plan, _answer, _held), do: :ok
+  # A message turn's steer and stop are `Message.acted/5`'s; at any other turn no run is working.
+  defp steer(%{junction: junction}, _answer, _held, _run_id) when junction in @message_junctions, do: :ok
+
+  defp steer(plan, answer, _held, run_id) do
+    for {field, %{}} <- [steer: answer.steer, stop: answer.stop], do: not_carried(plan, run_id, "`#{field}` was left out: no run is working on the ticket at this turn")
+    :ok
+  end
 
   defp steer_run(nil, _plan, _watch), do: :ok
 
