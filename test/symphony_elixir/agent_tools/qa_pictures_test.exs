@@ -30,7 +30,7 @@ defmodule SymphonyElixir.AgentTools.QaPicturesTest do
 
   defp context(ctx, extra \\ %{}) do
     issue = %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key}
-    Map.merge(%{issue: issue, workspace: ctx.workspace, run_id: @run_id, run_kind: "qa"}, extra)
+    Map.merge(%{issue: issue, repo_key: @repo_key, workspace: ctx.workspace, run_id: @run_id, run_kind: "qa"}, extra)
   end
 
   # Stands in for the driver: saves `files` under qa-evidence/ and answers as the tool does.
@@ -194,7 +194,7 @@ defmodule SymphonyElixir.AgentTools.QaPicturesTest do
 
     test "the qa_* tools dispatch their pictures through the record, and their descriptions say so", ctx do
       issue = %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key}
-      opts = [issue: issue, workspace: ctx.workspace, run_id: @run_id, tool_scope: :qa]
+      opts = [issue: issue, repo_key: @repo_key, workspace: ctx.workspace, run_id: @run_id, tool_scope: :qa]
 
       for tool <- ["qa_screenshot", "qa_crop"] do
         # No driver: the call reaches the driver once the ticket is known.

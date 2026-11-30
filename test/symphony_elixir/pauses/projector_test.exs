@@ -453,6 +453,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
 
       DynamicTool.execute("linear_record_walkthrough_proofs", %{"proofs" => [%{"step" => 1, "test" => "test/a_test.exs"}]},
         issue: issue,
+        repo_key: @repo_key,
         linear_client: client,
         run_id: "run-1",
         run_kind: "implementation"

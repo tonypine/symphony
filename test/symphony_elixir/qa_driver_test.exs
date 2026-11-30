@@ -1447,6 +1447,7 @@ defmodule SymphonyElixir.QaDriverTest do
         tool_scope: :qa,
         qa_driver: driver,
         issue: %Issue{id: issue_id, identifier: "TP-9", repo_key: "demo"},
+        repo_key: "demo",
         workspace: worktree,
         run_id: run_id
       ]
