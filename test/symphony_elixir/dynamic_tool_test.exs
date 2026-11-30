@@ -1450,7 +1450,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     test "no Linear read returns the title or description of the current issue, its parent, siblings, sub-issues or blockers" do
       # TP-10 depends on TP-3, as Symphony stores it, and Symphony's record of TP-3 holds a title.
       for {id, identifier} <- [{"issue-fv", "TP-10"}, {"issue-3", "TP-3"}] do
-        :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, title: "Record title", phase: "Todo"})
+        :ok =
+          RunStore.put_ticket_state(%{
+            repo_key: "repo-a",
+            issue_id: id,
+            issue_identifier: identifier,
+            title: "Record title",
+            phase: "Todo"
+          })
       end
 
       :ok = RunStore.add_dependency("issue-fv", "issue-3", :done)
