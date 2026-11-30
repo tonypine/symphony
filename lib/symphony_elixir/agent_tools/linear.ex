@@ -2204,13 +2204,17 @@ defmodule SymphonyElixir.AgentTools.Linear do
     if normalized == "" do
       {:error, :invalid_state}
     else
-      with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts),
-           {:ok, repo_key} <- TicketRepo.resolve(context) do
-        # The guard reads the settings of the ticket's own repository, never the default one's.
-        settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
-        ticket = %{ticket: {:ticket, repo_key, issue_id}, issue_identifier: issue_identifier(context)}
-        guard_state(state, settings, issue, ticket)
-      end
+      guard_team_state(context, issue_id, normalized, opts)
+    end
+  end
+
+  defp guard_team_state(context, issue_id, normalized, opts) do
+    with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts),
+         {:ok, repo_key} <- TicketRepo.resolve(context) do
+      # The guard reads the settings of the ticket's own repository, never the default one's.
+      settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
+      ticket = %{ticket: {:ticket, repo_key, issue_id}, issue_identifier: issue_identifier(context)}
+      guard_state(state, settings, issue, ticket)
     end
   end
 

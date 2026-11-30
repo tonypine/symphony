@@ -2,6 +2,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentTools.Linear
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.Collector, as: HumanActionsCollector
@@ -58,7 +59,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   # A tool session for a ticket whose record belongs to `repo_key`, as production keeps it: neither
   # the session nor its ticket copy carries a repo key (`SymphonyElixir.AgentTools.TicketRepo`).
   defp on_record(repo_key, context) do
-    {:ok, issue_id} = SymphonyElixir.AgentTools.TicketRepo.issue_id(context)
+    {:ok, issue_id} = TicketRepo.issue_id(context)
     :ok = put_ticket_record(issue_id, repo_key)
     context
   end
@@ -3551,7 +3552,13 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a move for a ticket whose record names no repository, or one not configured, is the tool's error and pauses nothing (TP-1708)" do
       :ok = SymphonyElixir.RunStore.clear()
       :ok = put_ticket_record("issue-2", "repo-unconfigured")
-      opts = [linear_client: team_client("In Progress", [relation("blocks", "TP-997", "Todo")]), settings: designed_settings(), store: SymphonyElixir.RunStore, tracker: HoldTracker]
+
+      opts = [
+        linear_client: team_client("In Progress", [relation("blocks", "TP-997", "Todo")]),
+        settings: designed_settings(),
+        store: SymphonyElixir.RunStore,
+        tracker: HoldTracker
+      ]
 
       log =
         capture_log(fn ->

@@ -11,8 +11,8 @@ defmodule SymphonyElixir.DependencyGate do
 
   require Logger
 
-  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketSignals, Tracker}
   alias SymphonyElixir.AgentTools.TicketRepo
+  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketSignals, Tracker}
   alias SymphonyElixir.HumanActions.PlainWords
 
   @type gate :: %{

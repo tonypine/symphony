@@ -2198,10 +2198,13 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     workspace = tmp_workspace!("github-agent-ticket-pr")
 
     # The ticket's record belongs to a repository other than the primary one, as production keeps it.
+    workflow_dir = Path.dirname(Workflow.workflow_file_path())
+    workflow_name = Path.basename(Workflow.workflow_file_path())
+
     write_workflow_file!(Workflow.workflow_file_path(),
       repos: [
-        %{"name" => "default", "path" => Path.dirname(Workflow.workflow_file_path()), "workflow" => Path.basename(Workflow.workflow_file_path()), "team" => "Test"},
-        %{"name" => repo_key, "path" => Path.dirname(Workflow.workflow_file_path()), "workflow" => Path.basename(Workflow.workflow_file_path()), "team" => "Other"}
+        %{"name" => "default", "path" => workflow_dir, "workflow" => workflow_name, "team" => "Test"},
+        %{"name" => repo_key, "path" => workflow_dir, "workflow" => workflow_name, "team" => "Other"}
       ]
     )
 
