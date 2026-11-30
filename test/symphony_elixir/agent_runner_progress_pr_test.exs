@@ -307,7 +307,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
         if turns() == 2, do: :ok = TicketPullRequest.record_created(issue.repo_key, issue.id, opened, "auto/TP-337")
       end)
 
-      capture_log(fn -> run_issue!("In Progress", heads: ["sha-dirty", "sha-wip", "sha-fixed"], pr_url: nil, max_turns: 2) end)
+      capture_log(fn -> run_issue!("In Progress", heads: ["sha-dirty", "sha-wip", "sha-fixed"], handoff: "sha-fixed", pr_url: nil, max_turns: 2) end)
 
       assert turns() == 2
       assert_received {:turn_ticket, 2, "default", "In Progress"}

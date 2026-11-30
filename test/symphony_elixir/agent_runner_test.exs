@@ -444,9 +444,10 @@ defmodule SymphonyElixir.AgentRunnerTest do
     refute_received {:session_started, 2}
 
     {:ok, _cleared} = Pauses.clear_reason(@ticket, %{kind: :person, waits_on: %{action: "unblock"}})
-    :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", @issue_id, phase: "Rework"))
     task = start_run(ctx, [], 5)
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, _step, question_id}}, 5_000
+    # The ticket moves on while its question waits.
+    :ok = put_ticket_phase("default", @issue_id, "Rework")
     {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
     send(runner, {:run_step_turn, @issue_id})
     assert :ok = Task.await(task, 10_000)
