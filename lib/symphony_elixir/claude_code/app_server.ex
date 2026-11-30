@@ -47,7 +47,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
           mcp_remote_shim_path: Path.t() | nil,
           run_profile: SymphonyElixir.Config.Runs.Run.t() | nil,
           extra_env: %{optional(String.t()) => String.t()},
-          no_tools: boolean()
+          builtin_tools: boolean()
         }
 
   # --- AgentBehaviour callbacks ---
@@ -74,9 +74,10 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
-      # A `no_tools: true` session is a turn that answers from its prompt alone (a Conductor turn at a
-      # junction): Claude starts without tools, skills or MCP servers, so no turn pays for their listings.
-      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{}), no_tools: Keyword.get(opts, :no_tools, false)})}
+      # A `builtin_tools: false` session is a turn that answers from its prompt (a Conductor turn at a
+      # junction): Claude starts with Symphony's own tools only, without its built-in tools or any
+      # skill, so no turn pays for their listings.
+      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{}), builtin_tools: Keyword.get(opts, :builtin_tools, true)})}
     end
   end
 
@@ -1082,8 +1083,10 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
   defp remote_path_cleanup_command(_path), do: nil
 
-  defp claude_settings_args(%{settings_path: settings_path, no_tools: true}) when is_binary(settings_path) do
-    ["--setting-sources", "", "--settings", settings_path, "--strict-mcp-config", "--tools", "", "--disable-slash-commands"]
+  defp claude_settings_args(%{settings_path: settings_path, mcp_config_path: mcp_config_path, builtin_tools: false})
+       when is_binary(settings_path) and is_binary(mcp_config_path) do
+    ["--setting-sources", "", "--settings", settings_path, "--mcp-config", mcp_config_path, "--strict-mcp-config"] ++
+      ["--tools", "", "--disable-slash-commands"]
   end
 
   defp claude_settings_args(%{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir})

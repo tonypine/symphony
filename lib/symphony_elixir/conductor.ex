@@ -35,8 +35,8 @@ defmodule SymphonyElixir.Conductor do
 
   A turn is a run of kind `conductor` (`runs.conductor` picks its harness, provider and model), in
   an empty folder under the workspace root, with read-only tools and no issue, so it can neither
-  write nor read the repository; the facts are its prompt (`priv/conductor/prompt.md`), and a turn
-  between two runs or a watch turn, which answer from the facts alone, start with no tools. It is
+  write nor read the repository; the facts are its prompt (`priv/conductor/prompt.md`), and its only
+  tools are Symphony's own, which read the ticket's record. It is
   recorded as a run (`run.started`, `run.ended` with its tokens and model, `counted: false` so the
   dispatch-loop guard never counts it, and a run record whose tokens count toward the ticket), and
   writes `conductor.instructions` and, when it has one, `conductor.update` on the ticket's record.
@@ -1886,17 +1886,13 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  # The two prompts that say "Do not call any tool": a turn between two runs and a watch turn. A
-  # turn on sub-tickets or on a message may still read the ticket's tools, and Grooming the code.
-  defp no_tools?(junction), do: prompt_text(junction) in [@prompt, @watch_prompt]
-
   defp head(plan), do: with(%{commit_sha: head} <- CiPoller.observed_head(plan.issue_id, repo_key: plan.repo_key), do: head)
 
   # One turn in a harness session of `runs.conductor`'s profile, in an empty folder under the
-  # workspace root, with read-only tools and no issue: its text candidates and its tokens. A turn
-  # whose prompt tells it to answer from the facts alone starts with no tools (`no_tools?/1`). A
-  # Grooming turn runs in the ticket's workspace when it has one, which is kept, and is not held to
-  # one model turn, so it can read the code before it answers.
+  # workspace root, with Symphony's read-only tools alone and no issue: its text candidates and its
+  # tokens. A Grooming turn runs in the ticket's workspace when it has one, which is kept, with
+  # Claude's own tools too, and is not held to one model turn, so it can read the code before it
+  # answers.
   defp harness_turn(plan, issue, run_id, prompt, agent_module) do
     settings = plan.repo_key |> Config.settings_for_repo!() |> Config.for_run(plan.run_profile)
     max_turns = if plan.junction == @grooming, do: settings.execution.max_turns, else: 1
@@ -1908,7 +1904,7 @@ defmodule SymphonyElixir.Conductor do
     owner = self()
     on_message = fn message -> send(owner, {:conductor_message, message}) end
     common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: :read_only]
-    tools = [read_only: true, no_tools: no_tools?(plan.junction)]
+    tools = [read_only: true, builtin_tools: plan.junction == @grooming]
     session_opts = [worker_host: nil, run_profile: plan.run_profile] ++ tools ++ common
     turn_opts = [on_message: on_message, run_kind: "conductor"] ++ common
 

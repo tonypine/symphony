@@ -455,8 +455,8 @@ defmodule SymphonyElixir.ConductorTest do
       assert Conductor.run(plan(ctx), ctx.issue, agent_module: FakeAgent, facts: %{ticket: %{title: "Fix login"}}) == :ok
       assert_received {:session, folder, true, session_opts}
       assert session_opts[:tool_scope] == :read_only and session_opts[:read_only] == true
-      # Its prompt says to call no tool, so the session starts with none.
-      assert session_opts[:no_tools] == true
+      # Symphony's own tools only: Claude's built-in tools and skills stay out.
+      assert session_opts[:builtin_tools] == false
       refute Keyword.has_key?(session_opts, :issue)
       refute File.exists?(folder)
       assert_received {:turn, prompt, turn_opts}
@@ -465,13 +465,6 @@ defmodule SymphonyElixir.ConductorTest do
       assert turn_opts[:run_kind] == "conductor"
       assert [%{payload: %{text: "Ready for review."}}] = events(ctx.issue_id, "conductor.update")
       assert [%{payload: %{tokens: 321}}] = events(ctx.issue_id, "run.ended")
-
-      # A watch turn has none either; a turn on a message keeps the ticket's tools.
-      for {junction, no_tools} <- [{"during_run", true}, {"message", false}] do
-        capture_log(fn -> Conductor.run(plan(ctx, %{junction: junction}), ctx.issue, agent_module: FakeAgent, facts: %{}) end)
-        assert_received {:session, _folder, true, session_opts}
-        assert session_opts[:no_tools] == no_tools, junction
-      end
 
       Application.put_env(:symphony_elixir, :conductor_fake_agent, %{pid: self(), turn: {:error, :turn_failed}})
       capture_log(fn -> Conductor.run(plan(ctx), ctx.issue, agent_module: FakeAgent, facts: %{}) end)

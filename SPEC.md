@@ -5153,10 +5153,10 @@ Notes:
   in argv, and the file is removed after the turn with the prompt file. A resumed conversation
   keeps the system prompt its first turn recorded. Claude remote launch sends the two parts as one
   text on stdin.
-- A Conductor turn's prompt is in two parts too: its instructions, then the facts. A Conductor
-  turn between two runs and a watch turn, whose prompts say to call no tool, start Claude with
-  `--tools "" --disable-slash-commands` and no MCP server or plugin, so no turn carries their
-  listings; a turn on sub-tickets, on a message or at Grooming keeps its read-only tools.
+- A Conductor turn's prompt is in two parts too: its instructions, then the facts. Every Conductor
+  turn but Grooming starts Claude with `--tools "" --disable-slash-commands` and no plugin, so it
+  carries no listing of built-in tools or skills; it keeps Symphony's own read-only tools (the MCP
+  config), which read the ticket's record. Grooming keeps Claude's read-only tools, to read the code.
 - Claude prompt text MUST NOT be embedded in local process argv or remote SSH argv. The Elixir
   adapter writes a local prompt file with directory mode `0700` and file mode `0600`, redirects it
   to stdin, and removes it after the turn; remote launch uses stdin to create a remote `0600`

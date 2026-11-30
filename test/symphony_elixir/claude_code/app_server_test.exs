@@ -2730,7 +2730,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       end
     end
 
-    test "a session with no tools starts Claude without tools, skills or MCP servers" do
+    test "a session without built-in tools starts Claude with Symphony's own tools only, and no skills" do
       test_root = Path.join(System.tmp_dir!(), "symphony-elixir-claude-code-no-tools-#{System.unique_integer([:positive])}")
 
       try do
@@ -2748,12 +2748,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
           agent_command: fake_claude
         )
 
-        {:ok, session} = AppServer.start_session(workspace, no_tools: true)
+        {:ok, session} = AppServer.start_session(workspace, builtin_tools: false)
         assert {:ok, _result} = AppServer.run_turn(session, "Answer from the facts.", %{identifier: "ACME-NO-TOOLS"}, [])
 
         argv = workspace |> Path.join("argv.trace") |> File.read!() |> String.split("\n")
-        assert ["--setting-sources", "", "--settings", session.settings_path, "--strict-mcp-config", "--tools", "", "--disable-slash-commands"] == Enum.slice(argv, 0, 8)
-        refute "--mcp-config" in argv
+        settings = ["--setting-sources", "", "--settings", session.settings_path, "--mcp-config", session.mcp_config_path, "--strict-mcp-config"]
+        assert settings ++ ["--tools", "", "--disable-slash-commands"] == Enum.slice(argv, 0, 10)
         refute "--plugin-dir" in argv
 
         {:ok, with_tools} = AppServer.start_session(workspace)
