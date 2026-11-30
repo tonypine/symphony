@@ -641,13 +641,20 @@ defmodule SymphonyElixir.TicketObservationTest do
       :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
       rewritten = "## Ask\n\nSee [TP-1](https://linear.app/acme/issue/TP-1)\n\n* one\n* two"
 
-      edited = delivery(%{title: "Renamed in Linear", description: rewritten, updated_at: DateTime.add(@linear_at, 60)})
+      edited = delivery(%{title: "Renamed in Linear", description: rewritten})
       assert TicketObservation.observe_delivery(edited, now: DateTime.add(@now, 60), orchestrator: self()) == :unchanged
 
       assert RunStore.get_ticket_state("issue-observed") == stored
       assert RunStore.list_ticket_events("issue-observed", []) == []
       refute_received {:"$gen_cast", _request}
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
+
+      # Linear's newer updatedAt is written, and the title and description still stay as filed.
+      newer = delivery(%{title: "Renamed in Linear", description: rewritten, updated_at: DateTime.add(@linear_at, 60)})
+      TicketObservation.observe_delivery(newer, now: DateTime.add(@now, 120), orchestrator: self())
+      assert %{title: title, description: description} = RunStore.get_ticket_state("issue-observed")
+      assert {title, description} == {stored.title, stored.description}
+      assert RunStore.list_ticket_events("issue-observed", []) == []
     end
 
     test "a delivery Symphony doesn't read is not observed" do
@@ -664,15 +671,11 @@ defmodule SymphonyElixir.TicketObservationTest do
           hang = fn _parsed, _opts -> Process.sleep(:infinity) end
           removal = {:issue_removed, "issue-observed", nil}
           assert TicketObservation.observe_delivery(removal, observe_fun: hang, timeout_ms: 10) == :error
-
-          comment = {:comment, :create, "issue-commented", %{id: "c1", created_at: @now}}
-          assert TicketObservation.observe_delivery(comment, observe_fun: crash) == :error
         end)
 
       assert log =~ "Linear webhook observation failed for issue_id=issue-observed: {:exit, {%RuntimeError{message: \"boom\"}"
       assert log =~ "Linear webhook observation failed for issue_id=issue-observed: :timeout"
-      assert log =~ "Linear webhook observation failed for issue_id=issue-commented: {:exit, {%RuntimeError{message: \"boom\"}"
-      assert counts().errors == 3
+      assert counts().errors == 2
     end
   end
 

@@ -363,7 +363,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
     end
 
-    test "a plan parent under review takes its newest comment from its record, and a delivered comment sends it to Rework", ctx do
+    test "a plan parent under review takes its newest comment from its record, and a newer comment sends it to Rework", ctx do
       commented_at = ~U[2026-10-29 09:10:00Z]
       parent = issue(ctx.repo_key, 1, state: "Plan Review", labels: ["plan"])
       other = issue(ctx.repo_key, 2, state: "Plan Review")
@@ -386,9 +386,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert Orchestrator.act_on_plan_comments_for_test(state, watched) == state
       refute_received {:memory_tracker_plan_comments, _issue_id}
 
-      # A person comments on the plan: the delivery writes the comment's time into its record.
+      # A person comments on the plan: a read that carries the comment writes its time into the record.
       comment = %{id: "c1", author: "Tony", body: "Split the history screen out", created_at: commented_at}
-      assert TicketObservation.observe_delivery({:comment, :create, parent_id, comment}, repos: ctx.repos) == :updated
+      assert {:ok, :updated} = TicketObservation.observe(ctx.repo_key, %{parent | comments: [comment]}, source: :poll)
 
       {result, state} = Orchestrator.run_repo_poll_task_for_test(state, [], 50)
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}

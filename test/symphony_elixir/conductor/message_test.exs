@@ -820,6 +820,27 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       answered_in_state!(ctx, %{phase: "In Progress"}, started, running: running)
     end
 
+    # TP-1700 c6: a message through the control API is how a filed ticket's ask changes: it is
+    # recorded, reaches the Conductor, and its answer records the message as the ask.
+    test "a message through the control API reaches the Conductor, whose answer makes it the ask", ctx do
+      text = "Keep the search text too."
+      params = %{"repo_key" => "default", "issue_identifier" => ctx.record.issue_identifier, "text" => text}
+      answer = reply(%{"ask" => true, "plan" => answered_plan()})
+      more = [settings: @on, turn: turns(%{"message" => answer}), start: fn task -> task.() end]
+
+      conn =
+        Plug.Test.conn(:post, "/api/v1/control/message", Jason.encode!(params))
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> Plug.Conn.assign(:conductor_message, Keyword.put(more, :running, fn _id -> nil end))
+        |> Map.put(:body_params, params)
+        |> SymphonyElixirWeb.ControlApiController.message(params)
+
+      assert %{"event" => %{"id" => message_id, "type" => "message.sent"}} = Jason.decode!(conn.resp_body)
+      assert_received {:turn, "message", _prompt}
+      assert [%{parent: ^message_id}] = events(ctx.issue_id, "conductor.update")
+      assert [_linear, %{source: "message", from: ^message_id, text: "Keep the search text too."}] = TicketPlan.ask(ctx.issue_id)
+    end
+
     test "waiting on sub-tickets", ctx do
       subs = [%{id: "msg-sub-#{ctx.n}", identifier: "MSG-SUB-#{ctx.n}", state: "Todo"}]
       answered_in_state!(ctx, %{phase: "Waiting on sub-tickets", sub_issues: subs}, fn _record -> :ok end)
