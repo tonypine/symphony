@@ -785,10 +785,8 @@ defmodule SymphonyElixir.ReviewAgentTest do
       end
     end
 
-    # Answers the description read with the node's description and sends the write back.
+    # Sends the description write back.
     defmodule RulingTracker do
-      def fetch_issue_description(_issue_id), do: {:ok, "Reviewer findings need quoted evidence."}
-
       def update_issue_description(issue_id, description) do
         send(self(), {:description_written, issue_id, description})
         :ok

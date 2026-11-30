@@ -25,7 +25,6 @@ defmodule SymphonyElixir.TicketObservationTest do
     def clear_machine_label(issue_id, name), do: answer({:clear_machine_label, issue_id, name}, :ok)
     def fetch_issue_states_by_ids(issue_ids), do: answer({:fetch_issue_states_by_ids, issue_ids}, {:ok, []})
     def create_reply(issue_id, comment_id, body), do: answer({:create_reply, issue_id, comment_id, body}, :ok)
-    def fetch_issue_description(issue_id), do: answer({:fetch_issue_description, issue_id}, {:ok, "Do the work."})
     def update_issue_description(issue_id, description), do: answer({:update_issue_description, issue_id, description}, :ok)
 
     defp answer(call, default) do
@@ -1108,7 +1107,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
     test "the labels and section the pause projector could not write are written once Linear answers (TP-1243)", %{repo_key: repo_key} do
       ticket = {:ticket, repo_key, "issue-observed"}
-      on_exit(fn -> for call <- [:fetch_issue_description, :update_issue_description], do: :persistent_term.erase({ReconcileTracker, call}) end)
+      on_exit(fn -> for call <- [:update_issue_description], do: :persistent_term.erase({ReconcileTracker, call}) end)
 
       # Answered while Linear was down: the record is right, its projection pending.
       marked!(repo_key, "In Progress", :pause)

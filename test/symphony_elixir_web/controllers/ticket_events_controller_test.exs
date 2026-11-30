@@ -423,21 +423,6 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
     assert %{"error" => %{"code" => "method_not_allowed"}} = json_response(post(build_conn(), @path, %{}), 405)
   end
 
-  # TP-1700 c5: a message an older Symphony recorded from the Linear description, and the reply
-  # under it, stay in the record and are not in the ticket's timeline, in either shape of the feed.
-  test "a stored Linear description echo and its reply are absent from the timeline, and kept in the record" do
-    echo = record!("message.sent", %{text: "## Ask\n\nSee [TP-2](x).", source: "linear_description"}, at(1), actor: {:person, "a person, in the Linear description"})
-    reply = record!("conductor.update", %{junction: "message", text: "Nothing new in the edit."}, at(2), parent: echo.id)
-    said = record!("message.sent", %{text: "Keep the old style."}, at(3), actor: {:person, "the Director"})
-
-    assert %{"events" => [%{"id" => id}], "next_since" => _since} = json_response(get(build_conn(), @path), 200)
-    assert id == said.id
-    assert %{"timeline" => [%{"id" => ^id}]} = json_response(get(build_conn(), @path <> "?group=run"), 200)
-    assert [%{"id" => ^id}] = List.flatten(page([], nil))
-
-    assert Enum.map(RunStore.list_ticket_events(@issue_id, []), & &1.id) == [echo.id, reply.id, said.id]
-  end
-
   defp page(pages, since) do
     query = if since, do: "?limit=2&since=#{URI.encode_www_form(since)}", else: "?limit=2"
 

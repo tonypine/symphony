@@ -31,7 +31,7 @@ defmodule SymphonyElixir.TicketEvents do
   written, and no reader reads them.
   """
 
-  alias SymphonyElixir.{Messages, RunStore}
+  alias SymphonyElixir.RunStore
   alias SymphonyElixir.TicketEvents.{Event, Summary, Types}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -98,7 +98,6 @@ defmodule SymphonyElixir.TicketEvents do
           | {:open_findings, boolean()}
           | {:open_decisions, boolean()}
           | {:limit, pos_integer() | :all}
-          | {:without_echoes, boolean()}
 
   @doc """
   Records an event of `type` with `payload` on `repo_key`'s ticket `issue_id` (see
@@ -259,8 +258,6 @@ defmodule SymphonyElixir.TicketEvents do
   fixed (`findings/1`): open, resolved awaiting QA, or reopened; `open_decisions: true` keeps the `decision.requested` and `question.asked`
   events no `decision.recorded` or `decision.withdrawn` names in `request`, and, for a question, no
   `question.answered` or `question.withdrawn` names in `question_id` (both together keep either).
-  `without_echoes: true` leaves out the messages an older Symphony recorded from the Linear
-  description, with the replies under them (`SymphonyElixir.Messages.without_echoes/1`).
 
   A page holds `limit` events, and more when its last event shares its `at` with the next ones: a
   page never ends inside a group of events that share one `at`, so a reader that pages with
@@ -296,10 +293,8 @@ defmodule SymphonyElixir.TicketEvents do
   @spec query_subject(:symphony | {:repository, String.t()}, [query_opt()]) :: [Event.t()] | {:error, term()}
   def query_subject(subject, opts \\ []), do: subject |> RunStore.list_subject_events([]) |> read(opts)
 
-  defp read(events, opts) when is_list(events), do: events |> open(opts) |> shown(opts) |> Enum.filter(&matches?(&1, opts)) |> page(limit(opts))
+  defp read(events, opts) when is_list(events), do: events |> open(opts) |> Enum.filter(&matches?(&1, opts)) |> page(limit(opts))
   defp read({:error, reason}, _opts), do: {:error, reason}
-
-  defp shown(events, opts), do: if(Keyword.get(opts, :without_echoes) == true, do: Messages.without_echoes(events), else: events)
 
   @doc """
   Sends the live channel's notice of `event`, as `record/5` does once it writes one: for a writer

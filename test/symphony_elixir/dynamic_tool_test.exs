@@ -1660,17 +1660,16 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => ["description"]}} = Jason.decode!(response["output"])
     end
 
-    test "writes the block through AgentTools.Linear, while no other writer has the description" do
+    test "writes the block through AgentTools.Linear, from the record, while no other writer has the description" do
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
+
       client = fn query, variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription" do
-          # Between the read and the write, another writer of the same description waits.
-          other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked("issue-current", fn -> :wrote_after end) end)
-          send(self(), {:other_writer, other, Task.yield(other, 100)})
-          {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => "Goal"}}}}
-        else
-          send(self(), {:description, variables.description})
-          {:ok, %{"data" => %{"issueUpdate" => %{"success" => true, "issue" => %{"id" => "issue-current", "url" => "https://linear.app/acme/issue/TP-7"}}}}}
-        end
+        refute query =~ "SymphonyAgentIssueDescription"
+        # While the write is in flight, another writer of the same description waits.
+        other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked("issue-current", fn -> :wrote_after end) end)
+        send(self(), {:other_writer, other, Task.yield(other, 100)})
+        send(self(), {:description, variables.description})
+        {:ok, %{"data" => %{"issueUpdate" => %{"success" => true, "issue" => %{"id" => "issue-current", "url" => "https://linear.app/acme/issue/TP-7"}}}}}
       end
 
       args = %{
@@ -1704,11 +1703,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         assert is_binary(message)
       end
 
-      unterminated = fn _query, _variables, _opts ->
-        {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => "Goal <!-- symphony:summary:start -->"}}}}
-      end
-
-      response = DynamicTool.execute("linear_update_issue_summary", base, Keyword.put(opts, :linear_client, unterminated))
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", shown_description: "Goal <!-- symphony:summary:start -->"})
+      response = DynamicTool.execute("linear_update_issue_summary", base, opts)
       assert %{"error" => %{"code" => "summary_block_unterminated"}} = Jason.decode!(response["output"])
     end
   end

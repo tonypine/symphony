@@ -28,8 +28,8 @@ defmodule SymphonyElixir.Decisions do
   The ticket's store record (`SymphonyElixir.TicketState`'s `decisions`, kept by
   `SymphonyElixir.RunStore`) is the source of truth, and the section is its projection: every write
   goes to the store first, then the section is projected into the description.
-  A ticket whose store record holds no decision yet while its description has a section is
-  backfilled from the section, once.
+  `stored/2` backfills a record that holds no decision yet from the section of the description it is
+  given, once; `record/3` never reads the description.
 
   A decision is recorded when the Director answers it: the Director's Decide writes its picks
   (`SymphonyElixir.DirectorMoves`) through `record/3`, and Record a decision on a ticket's page
@@ -53,7 +53,7 @@ defmodule SymphonyElixir.Decisions do
 
   require Logger
 
-  alias SymphonyElixir.{Config, IssueSummary, PathUnlock, PromptSafety, RunStore, TicketState, Tracker}
+  alias SymphonyElixir.{Config, DescriptionLock, IssueSummary, PathUnlock, PromptSafety, RunStore, TicketDescription, TicketState, Tracker}
   alias SymphonyElixir.Pauses.Projector
 
   @start_marker "<!-- symphony:decisions:start -->"
@@ -416,15 +416,15 @@ defmodule SymphonyElixir.Decisions do
 
   @doc """
   Records `entries` on the issue: the ones its store record lacks go into it, then the record is
-  projected into the description's section, read through the tracker right before the write so a
-  person's edit since the last read survives. Nothing is written to the description when its section
-  already shows every recorded decision, each once. `opts[:repo_key]` names the ticket's repo (else
-  the configured one), `opts[:tracker]` overrides the tracker and `opts[:description]` is a
-  description already read, checked before any Linear read.
+  projected into the description's section, built from the record and never read from Linear
+  (`SymphonyElixir.TicketDescription`): by the pause projector while it owns the section
+  (`Projector.project_now/2`), else here. Nothing is written when the section already shows every
+  recorded decision, each once. `opts[:repo_key]` names the ticket's repo (else the configured one),
+  and `opts[:tracker]` and `opts[:store]` override the tracker and the store.
   """
   @spec record(String.t(), [entry()], keyword()) :: :ok | {:error, term()}
   def record(issue_id, entries, opts) when is_binary(issue_id) and is_list(entries) do
-    write = if Projector.owns?(), do: &store_and_project/3, else: &project_decisions/3
+    write = if Projector.owns?(), do: &store_and_project/3, else: &store_and_write/3
 
     case logged(issue_id, write.(issue_id, entries, opts)) do
       {:ok, _written} -> :ok
@@ -439,28 +439,43 @@ defmodule SymphonyElixir.Decisions do
 
   defp logged(_issue_id, result), do: result
 
-  # The store first, then the description.
-  defp project_decisions(issue_id, entries, opts) do
-    tracker = Keyword.get(opts, :tracker, Tracker)
-    read? = Keyword.has_key?(opts, :description)
-
+  # The store first; the projector writes the section from the record. A projection Linear refuses
+  # is pending on the record, which the reconciler applies again, so the decision is recorded.
+  defp store_and_project(issue_id, entries, opts) do
     with {:ok, repo_key} <- repo_key(opts),
-         {:ok, description} <- description(tracker, issue_id, opts),
-         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, description, opts) do
-      project(tracker, issue_id, description, decisions, not read?)
+         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, "", opts) do
+      _ = Projector.project_now({:ticket, repo_key, issue_id}, Keyword.take(opts, [:tracker, :store]))
+      {:ok, :stored}
     end
   end
 
-  # The store only; the projector writes the section from the record. A projection Linear refuses
-  # is pending on the record, which the reconciler applies again, so the decision is recorded.
-  defp store_and_project(issue_id, entries, opts) do
+  # The store first, then the section into the description Symphony last wrote, under the
+  # description's lock (`DescriptionLock`): a run's summary tool writes it too.
+  defp store_and_write(issue_id, entries, opts) do
     tracker = Keyword.get(opts, :tracker, Tracker)
+    store = Keyword.get(opts, :store, RunStore)
 
     with {:ok, repo_key} <- repo_key(opts),
-         {:ok, description} <- description(tracker, issue_id, opts),
-         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, description, opts) do
-      _ = Projector.project_now({:ticket, repo_key, issue_id}, Keyword.take(opts, [:tracker, :store]))
-      {:ok, :stored}
+         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, "", opts) do
+      DescriptionLock.locked(issue_id, fn -> write_section(tracker, store, issue_id, decisions) end)
+    end
+  end
+
+  defp write_section(tracker, store, issue_id, decisions) do
+    base = TicketDescription.read(issue_id, store)
+
+    case put(base, decisions) do
+      {:ok, ^base} ->
+        {:ok, :unchanged}
+
+      {:ok, updated} ->
+        with :ok <- tracker.update_issue_description(issue_id, updated) do
+          _ = TicketDescription.remember(issue_id, updated, store)
+          {:ok, :written}
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -469,17 +484,6 @@ defmodule SymphonyElixir.Decisions do
       repo_key when is_binary(repo_key) and repo_key != "" -> {:ok, repo_key}
       _none -> {:error, :missing_repo_key}
     end
-  end
-
-  defp description(tracker, issue_id, opts) do
-    case Keyword.fetch(opts, :description) do
-      {:ok, description} -> {:ok, description || ""}
-      :error -> fresh_description(tracker, issue_id)
-    end
-  end
-
-  defp fresh_description(tracker, issue_id) do
-    with {:ok, description} <- tracker.fetch_issue_description(issue_id), do: {:ok, description || ""}
   end
 
   # The record's decisions once `entries` are in it. A record that holds none takes the ones
@@ -520,25 +524,6 @@ defmodule SymphonyElixir.Decisions do
     case Date.from_iso8601(text) do
       {:ok, date} -> date
       {:error, _invalid} -> text
-    end
-  end
-
-  # Projects the record's decisions into `description`. A description read earlier is checked
-  # first and read again before any write, so a person's edit since that read survives.
-  defp project(tracker, issue_id, description, decisions, fresh?) do
-    case put(description, decisions) do
-      {:ok, ^description} ->
-        {:ok, :unchanged}
-
-      {:ok, updated} when fresh? ->
-        with :ok <- tracker.update_issue_description(issue_id, updated), do: {:ok, :written}
-
-      {:ok, _stale} ->
-        with {:ok, fresh} <- fresh_description(tracker, issue_id),
-             do: project(tracker, issue_id, fresh, decisions, true)
-
-      {:error, _reason} = error ->
-        error
     end
   end
 

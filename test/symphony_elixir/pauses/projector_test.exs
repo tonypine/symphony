@@ -30,20 +30,18 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
   defmodule RaisingTracker do
     def set_machine_label(_issue_id, _name), do: raise("Linear is down")
     def clear_machine_label(_issue_id, _name), do: raise("Linear is down")
-    def fetch_issue_description(_issue_id), do: raise("Linear is down")
+    def update_issue_description(_issue_id, _description), do: raise("Linear is down")
     def fetch_plan_comments(_issue_id), do: raise("Linear is down")
   end
 
-  # A tracker whose read of the description shows whether another writer can have it meanwhile.
+  # A tracker whose write of the description shows whether another writer can have it meanwhile.
   defmodule LockProbeTracker do
     @moduledoc false
-    def fetch_issue_description(issue_id) do
+    def update_issue_description(issue_id, _description) do
       other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked(issue_id, fn -> :wrote_after end) end)
       send(self(), {:other_writer, other, Task.yield(other, 100)})
-      {:ok, "Words."}
+      :ok
     end
-
-    def update_issue_description(_issue_id, _description), do: :ok
   end
 
   defmodule FailingStore do
@@ -201,12 +199,15 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
   end
 
   describe "the Decisions section" do
-    test "a recorded decision is written into the description once, as the decision store wrote it" do
+    test "a recorded decision is written once into the description the record took at filing, with no Linear read" do
       entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
       {:ok, expected} = Decisions.put(@description, [entry])
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @description}))
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: "Edited in Linear."}])
 
       assert Decisions.record(@issue_id, [entry], repo_key: @repo_key) == :ok
       assert_received {:memory_tracker_description_update, @issue_id, ^expected}
+      assert stored().shown_description == expected
       assert %{section: section} = stored().projected
       assert section == Projector.desired(stored()).section
 
@@ -215,12 +216,12 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       refute_received {:memory_tracker_description_update, _issue_id, _description}
     end
 
-    test "a section already in the description is not written again" do
+    test "a section already in the description Symphony last wrote is not written again" do
       entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
       {:ok, written} = Decisions.put(@description, [entry])
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: written}])
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{shown_description: written}))
 
-      assert Decisions.record(@issue_id, [entry], repo_key: @repo_key, description: written) == :ok
+      assert Decisions.record(@issue_id, [entry], repo_key: @repo_key) == :ok
       refute_received {:memory_tracker_description_update, _issue_id, _description}
       assert stored().projected.section == Projector.desired(stored()).section
     end
@@ -255,8 +256,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     test "is the ask, the plan's summary and the checks, above Symphony's own blocks, and is written again as they change" do
       {:ok, summary} = IssueSummary.new(%{"status" => "PR open", "changelog_entry" => "Opened the PR"})
       {:ok, description} = IssueSummary.put(@ask <> "\n\n## User walkthrough\n\n1. Run it.", summary, ~D[2026-11-04])
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: description}])
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{shown_description: description}))
       proof = %{caption: "step 1", proof: %{step: 1, test: "test/a_test.exs"}}
       {:ok, _event} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "evidence", proof, actor: {:agent, "run-1", "implementation"})
 
@@ -306,7 +306,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert waived =~ "- [waived] c3: A file."
       assert asked =~ "1. Run it.\n\nAnd the changelog.\n\n## Plan"
 
-      # A person's edit in Linear is ignored, and overwritten at the next projection.
+      # A person's edit in Linear is never read, and overwritten at the next projection.
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: "I rewrote it.\n\n" <> asked}])
       assert Projector.project_now(@ticket) == :ok
       assert description_writes() == []
@@ -317,11 +317,10 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert length(TicketPlan.ask(@issue_id)) == 2
     end
 
-    # TP-1700: the description is read only to keep Symphony's own blocks in place; what a person
-    # typed there is never recorded as an ask, and the first projection writes over it.
+    # TP-1700: what a person typed in the description beyond the ask is never recorded as one, and
+    # the first projection writes over it.
     test "words a person typed in the description are never recorded as an ask" do
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: @ask <> "\n\nAnd keep the old ones."}])
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @ask <> "\n\nAnd keep the old ones."}))
       groom!()
 
       assert [%{text: @ask}] = TicketPlan.ask(@issue_id)
@@ -330,10 +329,11 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert stored().projected.described
     end
 
-    test "is read and written while no other writer has the description" do
+    test "is built and written while no other writer has the description" do
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
       groom!("Words.")
       _ = description_writes()
+      :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: nil})
 
       assert Projector.apply(stored(), tracker: LockProbeTracker, force: true) == :ok
       assert_received {:other_writer, other, nil}
@@ -348,7 +348,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert TicketProjection.render([]) == nil
 
       decisions = Decisions.start_marker() <> "\n## Decisions\n\nKept.\n" <> Decisions.end_marker()
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: "Old words.\n\n" <> decisions <> "\n\nMore old words."}])
+      :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: "Old words.\n\n" <> decisions <> "\n\nMore old words."})
       groom!()
       written = List.last(description_writes())
       assert written =~ ~r/\A## Ask\n\nShip the release notes\.\n\nShip the release notes\.\n\n## Acceptance/
@@ -379,8 +379,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     test "is rendered from the proof events in the description pass, once, with the summary block's push and verdict lines" do
       {:ok, summary} = SymphonyElixir.IssueSummary.new(%{"status" => "PR open", "changelog_entry" => "Opened the PR"})
       {:ok, description} = SymphonyElixir.IssueSummary.put(@walkthrough, summary, ~D[2026-11-04])
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: description}])
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{shown_description: description}))
       {:ok, _event} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "attempt.pushed", %{head: "abc1234def", attempt: 1}, [])
       record_proof!(1, "test/a_test.exs")
 
@@ -406,15 +405,14 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     test "a push or a verdict on a ticket with no question and no proof adds its line to the summary block" do
       {:ok, summary} = SymphonyElixir.IssueSummary.new(%{"status" => "PR open", "changelog_entry" => "Opened the PR"})
       {:ok, description} = SymphonyElixir.IssueSummary.put(@description, summary, ~D[2026-11-04])
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: description}])
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{shown_description: description}))
 
       assert :ok = SymphonyElixir.TicketSignals.record(@repo_key, @issue_id, "handoff", %{head: "abc1234def"})
       assert_received {:memory_tracker_description_update, @issue_id, pushed}
       assert pushed =~ ~r/- 20\d\d-\d\d-\d\d: Attempt 1 pushed \(abc1234\)\n/
       refute pushed =~ "verdict"
 
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: pushed}])
+      assert stored().shown_description == pushed
       assert :ok = SymphonyElixir.TicketSignals.record_verdict(@repo_key, @issue_id, "code_review", "abc1234def", "approve")
       assert_received {:memory_tracker_description_update, @issue_id, judged}
       assert judged =~ ~r/- 20\d\d-\d\d-\d\d: Code Review verdict: approve \(abc1234\)\n/
@@ -422,8 +420,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     end
 
     test "linear_record_walkthrough_proofs projects the block it recorded" do
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: @walkthrough}])
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @walkthrough}))
 
       client = fn query, _variables, _opts ->
         if query =~ "SymphonyAgentIssueDescription",
@@ -469,7 +466,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert [%{type: :pause}] = stored().pending_projection
     end
 
-    test "a description Linear can't read, write or hold a section in is pending" do
+    test "a description Linear can't write, or a section Symphony's text can't hold, is pending" do
       entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{decisions: [entry]}))
 
@@ -477,9 +474,10 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       capture_log(fn -> assert Projector.apply(stored()) == {:error, :linear_down} end)
       assert stored().projected.section == nil
 
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: "<!-- symphony:decisions:start -->\nunterminated"}])
+      :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: "<!-- symphony:decisions:start -->\nunterminated"})
       capture_log(fn -> assert Projector.apply(stored()) == {:error, :decisions_block_unterminated} end)
 
+      :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: nil})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
       capture_log(fn -> assert Projector.apply(stored()) == {:error, :issue_not_found} end)
       assert [%{type: :pause, error: ":issue_not_found"}] = stored().pending_projection

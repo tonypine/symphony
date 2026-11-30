@@ -13,7 +13,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   reader that pages with `until:` the last event's `at` (`next_until`) never skips an event.
   """
 
-  alias SymphonyElixir.{Messages, RunStore, TicketState}
+  alias SymphonyElixir.{RunStore, TicketState}
   alias SymphonyElixir.TicketEvents.{Event, Notable}
 
   @default_limit 50
@@ -127,7 +127,6 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   def read(opts \\ []) do
     with events when is_list(events) <- RunStore.list_all_ticket_events([]),
          records when is_list(records) <- RunStore.list_all_ticket_states() do
-      events = Messages.without_echoes(events)
       records = records |> Enum.map(&TicketState.normalize/1) |> Map.new(&{&1.issue_id, &1})
       now = Keyword.get(opts, :now) || DateTime.utc_now()
       streams = events |> Enum.sort_by(&{at_key(&1), &1.seq || 0}) |> Enum.group_by(& &1.issue_id)

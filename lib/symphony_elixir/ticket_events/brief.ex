@@ -85,7 +85,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
   def render(issue_id, opts \\ []) do
     with state when not is_tuple(state) <- RunStore.get_ticket_state(issue_id),
          events when is_list(events) <- RunStore.list_ticket_events(issue_id, []) do
-      {:ok, build(state, Messages.without_echoes(events), opts)}
+      {:ok, build(state, events, opts)}
     end
   end
 

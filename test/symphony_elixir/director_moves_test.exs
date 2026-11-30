@@ -1590,8 +1590,10 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
 
     test "writes the answer into the description's Decisions section, so the next run reads it", %{opts: opts} do
-      put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Add checkout."}])
+      put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Edited in Linear."}])
       set_decision_hold()
+      # The section is written into the description the record took at filing, never read from Linear.
+      :ok = RunStore.update_ticket_state("pr", %{description: "Add checkout."})
 
       assert {:ok, %{move: "decide"}} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), request_comment_id: "comment-1"}, opts)
 

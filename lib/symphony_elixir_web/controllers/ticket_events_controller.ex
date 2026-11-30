@@ -5,8 +5,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
 
       GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events?since=&types=&run_id=&limit=&group=
 
-  answers `{"events": [...], "next_since": iso8601}`: the events oldest first, without the messages an
-  older Symphony recorded from the Linear description (`SymphonyElixir.Messages.without_echoes/1`), each with its
+  answers `{"events": [...], "next_since": iso8601}`: the events oldest first, each with its
   summary and its artifacts (`SymphonyElixirWeb.Presenter.ticket_events_json/3`), and the `at` of
   the last one returned, which the next page passes as `since` (exclusive). A page never ends inside
   a group of events that share one `at`, so paging returns every event once. `types` is a
@@ -46,7 +45,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
     with {:ok, record} <- ticket(repo_key, issue_identifier),
          {:ok, opts} <- query_opts(params),
          {:ok, group} <- group(params["group"]),
-         events when is_list(events) <- TicketEvents.query(record.issue_id, [without_echoes: true] ++ opts) do
+         events when is_list(events) <- TicketEvents.query(record.issue_id, opts) do
       json(conn, conn |> page_json(record, events, group) |> Map.put(:next_since, next_since(events, opts[:since])))
     else
       # A store error that is neither raises, as any read of a store that failed does.

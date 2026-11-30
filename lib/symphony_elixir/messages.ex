@@ -177,7 +177,7 @@ defmodule SymphonyElixir.Messages do
   def prepend_unread(prompt, _repo_key, _issue_id, _run_id), do: prompt
 
   defp prepend_for_run(prompt, repo_key, issue_id, run_id) do
-    events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event)) |> without_echoes()
+    events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
 
     case for_run(events, run_id) do
       [] ->
@@ -226,23 +226,6 @@ defmodule SymphonyElixir.Messages do
       ],
       "\n"
     )
-  end
-
-  @doc """
-  `events` without the messages an older Symphony recorded from a ticket's Linear description
-  (`source: linear_description`, which nothing writes any more) and the Conductor's replies to
-  them. They stay in the record; neither the Conductor, the ticket's timeline and marks nor a run's
-  prompt reads them.
-  """
-  @spec without_echoes([Event.t()]) :: [Event.t()]
-  def without_echoes(events) when is_list(events) do
-    echoes =
-      for %Event{type: "message.sent", id: id, payload: payload} <- events,
-          Map.get(payload, :source, Map.get(payload, "source")) == "linear_description",
-          into: MapSet.new(),
-          do: id
-
-    Enum.reject(events, &(MapSet.member?(echoes, &1.id) or MapSet.member?(echoes, &1.parent)))
   end
 
   @doc "Whether `event` is a message a person wrote."

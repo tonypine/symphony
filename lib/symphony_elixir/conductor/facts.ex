@@ -505,7 +505,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @doc "The events of the ticket `issue_id`, oldest first, or why the store could not read them."
   @spec read_events(String.t() | nil) :: {:ok, [Event.t()]} | {:error, term()}
   def read_events(issue_id) do
-    case TicketEvents.query(issue_id, limit: :all, without_echoes: true) do
+    case TicketEvents.query(issue_id, limit: :all) do
       events when is_list(events) -> {:ok, events}
       {:error, reason} -> {:error, reason}
     end

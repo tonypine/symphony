@@ -877,6 +877,27 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Deletes the ticket's stored events whose `id` is among `ids`, in one durable transaction: a
+  one-time cleanup of events an earlier release wrote (`SymphonyElixir.TicketEvents.EchoCleanup`).
+  Every other event stays as it is, with its `seq`, and an id the ticket does not hold is ignored.
+  """
+  @spec delete_ticket_events(String.t(), [String.t()]) :: :ok | {:error, term()}
+  def delete_ticket_events(_issue_id, []), do: :ok
+
+  def delete_ticket_events(issue_id, ids) when is_binary(issue_id) and is_list(ids) do
+    ids = MapSet.new(ids)
+
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        @ticket_events_table
+        |> :mnesia.read(issue_id, :write)
+        |> Enum.filter(fn {@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record} -> MapSet.member?(ids, Event.normalize(record).id) end)
+        |> Enum.each(&:mnesia.delete_object/1)
+      end)
+    end
+  end
+
+  @doc """
   Adds `artifact_ids` to the artifacts of the ticket's stored event `seq`, in one durable transaction:
   files that exist only after the event was written (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
   Everything else about the event stays, an id it already holds is not added twice, and a `seq` the

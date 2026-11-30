@@ -619,18 +619,5 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       ungroomed = %{ctx.record | issue_id: ctx.issue_id <> "-plain"}
       assert %{ticket: %{problem: _problem}} = Facts.build(ungroomed, "message", token_cap: nil)
     end
-
-    # TP-1700 c5: a message an older Symphony recorded from the Linear description stays in the
-    # record and is not in the Conductor's facts.
-    test "a stored Linear description echo is not in the conversation, and stays in the record", ctx do
-      echo_payload = %{text: "## Ask\n\nMake the login [button](x) work.", source: "linear_description"}
-      {:ok, echo} = TicketEvents.record(ctx.repo, ctx.issue_id, "message.sent", echo_payload, actor: {:person, "a person, in the Linear description"})
-      {:ok, said} = SymphonyElixir.Messages.send_message(ctx.repo, ctx.issue_id, "Keep the old style.")
-
-      assert [%{kind: "ask"}, %{kind: "message", event_id: id}] = Facts.build(ctx.record, "message", token_cap: nil, records: []).conversation
-      assert id == said.id
-      refute echo.id in Enum.map(Facts.events(ctx.issue_id), & &1.id)
-      assert echo.id in Enum.map(RunStore.list_ticket_events(ctx.issue_id, types: ["message.sent"]), & &1.id)
-    end
   end
 end

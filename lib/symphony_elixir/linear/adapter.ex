@@ -24,14 +24,6 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
-  @issue_description_query """
-  query SymphonyIssueDescription($issueId: String!) {
-    issue(id: $issueId) {
-      description
-    }
-  }
-  """
-
   @update_description_mutation """
   mutation SymphonyUpdateIssueDescription($issueId: String!, $description: String!) {
     issueUpdate(id: $issueId, input: {description: $description}) {
@@ -433,15 +425,6 @@ defmodule SymphonyElixir.Linear.Adapter do
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :comment_create_failed}
-    end
-  end
-
-  @spec fetch_issue_description(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def fetch_issue_description(issue_id) when is_binary(issue_id) do
-    case client_module().graphql(@issue_description_query, %{issueId: issue_id}) do
-      {:ok, %{"data" => %{"issue" => %{} = issue}}} -> {:ok, issue["description"]}
-      {:ok, _response} -> {:error, :issue_not_found}
-      {:error, reason} -> {:error, reason}
     end
   end
 

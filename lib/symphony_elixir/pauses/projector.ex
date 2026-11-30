@@ -25,15 +25,16 @@ defmodule SymphonyElixir.Pauses.Projector do
   A groomed ticket's description is Symphony's whole (`SymphonyElixir.TicketProjection`): the same
   pass writes `## Ask`, `## Plan` and `## Checks` in place of everything but Symphony's own blocks,
   each time that text changes, so a person's edit of it in Linear is overwritten then. The write
-  is one-way: the projector never records an ask, or anything else, from the description it reads.
+  is one-way: the projector never reads the description from Linear.
   A ticket that holds no ask gets no such text. The walkthrough's `Proved by:` block is not written
   there: the checks say what is proved.
 
   `apply/2` writes only what differs from what it last applied, which the record keeps
   (`projected`: the labels and the section's hash). A record it never projected compares its labels
-  with the ones the last observation of the ticket in Linear saw. The section is written into the
-  description read right before the write (`Decisions.put/2`), so a person's text since stays, and
-  an entry already there is never written twice. That read and write hold the description's lock
+  with the ones the last observation of the ticket in Linear saw. The description is never read
+  from Linear: the section is written into the description Symphony last wrote, else the one the
+  record took at filing (`SymphonyElixir.TicketDescription`), and the whole text is written and kept
+  on the record. That build and write hold the description's lock
   (`SymphonyElixir.DescriptionLock`), which a run's summary tool holds for its own, so neither
   writes over the other. A write Linear refuses leaves the record as it is,
   keeps what did land in `projected`, and marks the projection pending (`pending_projection`,
@@ -69,7 +70,7 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   alias SymphonyElixir.{DecisionRequest, Decisions, DescriptionLock, IssueSummary, RunStore}
   alias SymphonyElixir.HumanActions.Request
-  alias SymphonyElixir.{TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
+  alias SymphonyElixir.{TicketDescription, TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
 
   @blocked "Blocked"
   @question_label "Needs Decision"
@@ -219,11 +220,12 @@ defmodule SymphonyElixir.Pauses.Projector do
     last = last_applied(record, opts)
 
     {labels, label_errors} = apply_labels(tracker, record.issue_id, last.labels, desired.labels)
-    {section, described, section_errors} = apply_section(tracker, record, last.section, desired, events)
+    store = Keyword.get(opts, :store, RunStore)
+    {section, described, section_errors} = apply_section({tracker, store}, record, last.section, desired, events)
     {comments, comment_errors} = apply_comments(tracker, record.issue_id, last.comments, desired.comments)
     projected = %{labels: labels, section: section, comments: comments}
     projected = if described, do: Map.put(projected, :described, true), else: projected
-    remember(record, projected, Keyword.get(opts, :store, RunStore))
+    remember(record, projected, store)
 
     case label_errors ++ section_errors ++ comment_errors do
       [] ->
@@ -294,22 +296,35 @@ defmodule SymphonyElixir.Pauses.Projector do
   defp apply_section(_tracker, record, last, %{section: section}, _events) when section in [nil, last],
     do: {last, described?(record), []}
 
-  # The read and the write are one turn at the description (`DescriptionLock`): a run's summary
-  # tool writes it too.
-  defp apply_section(tracker, record, last, desired, events) do
-    DescriptionLock.locked(record.issue_id, fn -> write_section(tracker, record, last, desired, events) end)
+  # The base, the write and keeping what was written are one turn at the description
+  # (`DescriptionLock`): a run's summary tool writes it too.
+  defp apply_section(writers, record, last, desired, events) do
+    DescriptionLock.locked(record.issue_id, fn -> write_section(writers, record, last, desired, events) end)
   end
 
-  defp write_section(tracker, record, last, desired, events) do
+  # The description is built from the record (`TicketDescription.base/1`), never read from Linear;
+  # a text Symphony already wrote is not written again.
+  defp write_section({tracker, store}, record, last, desired, events) do
     issue_id = record.issue_id
+    current = store.get_ticket_state(issue_id)
 
-    with {:ok, description} <- call(fn -> tracker.fetch_issue_description(issue_id) end),
-         {:ok, updated} <- Decisions.put(projected(description, desired), desired.entries),
+    with {:ok, updated} <- Decisions.put(projected(TicketDescription.base(current), desired), desired.entries),
          updated = updated |> put_proofs(desired) |> IssueSummary.put_changelog(events),
-         :ok <- write_description(tracker, issue_id, description || "", updated) do
+         :ok <- write_description({tracker, store}, issue_id, current, updated) do
       {desired.section, described?(record) or is_binary(desired.projection), []}
     else
       {:error, reason} -> {last, described?(record), [reason]}
+    end
+  end
+
+  defp write_description({tracker, store}, issue_id, current, updated) do
+    if TicketDescription.written?(current, updated) do
+      :ok
+    else
+      with :ok <- call(fn -> tracker.update_issue_description(issue_id, updated) end) do
+        _ = TicketDescription.remember(issue_id, updated, store)
+        :ok
+      end
     end
   end
 
@@ -420,9 +435,6 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   defp after?(%DateTime{} = at, %DateTime{} = since), do: DateTime.compare(at, since) == :gt
   defp after?(_at, _since), do: true
-
-  defp write_description(_tracker, _issue_id, description, description), do: :ok
-  defp write_description(tracker, issue_id, _description, updated), do: call(fn -> tracker.update_issue_description(issue_id, updated) end)
 
   defp remember(%{projected: projected}, projected, _store), do: :ok
 

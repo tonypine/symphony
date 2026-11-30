@@ -2,7 +2,9 @@ defmodule SymphonyElixir.DescriptionLock do
   @moduledoc """
   One writer of a ticket's Linear description at a time.
 
-  Every writer reads the description, changes its own part and writes the whole text back: the
+  Every writer takes the description Symphony last wrote from the ticket's record
+  (`SymphonyElixir.TicketDescription`, never from Linear), changes its own part, writes the whole
+  text and keeps it on the record: the
   projector (`SymphonyElixir.Pauses.Projector`: the Decisions section, a groomed ticket's ask, plan
   and checks, the summary block's changelog) and a run's summary tool
   (`SymphonyElixir.AgentTools.Linear.update_issue_summary/3`). Two of them at once would each write

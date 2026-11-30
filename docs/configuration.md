@@ -3706,12 +3706,11 @@ exactly as before.
   (one line per check: `[open]`, `[proved]` or `[waived]`, its id and its statement), above
   Symphony's own blocks (the summary block and the Decisions section), which stay. It is written
   again each time an ask, a plan version, a proof or a waiver is recorded, by the same pass that
-  writes the Decisions section. Before the first such write Symphony reads the description once
-  more: words a person typed there since the ask was recorded are recorded as a further
-  `ask.recorded` (`source: linear`), and the description is written with them. After it, text a
-  person types into the description is overwritten at the next write: on such a ticket the ask
-  changes through a message. A ticket that holds no ask keeps its description as the person wrote
-  it. The walkthrough's `Proved by:` block is not written there.
+  writes the Decisions section. Symphony never reads the description back from Linear: every write
+  (this pass, and a run's summary block) starts from the description Symphony last wrote, kept on
+  the ticket's record, else the one the record took when the ticket was filed. Text a person types
+  into the description is overwritten at the next write: the ask changes through a message. The
+  walkthrough's `Proved by:` block is not written there.
 
 **The tree** (`sub_ticket_ended`, `final_check`). A groomed ticket and the sub-tickets under it.
 
