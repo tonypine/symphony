@@ -3,7 +3,7 @@ defmodule SymphonyElixir.QaDriverTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{AgentEnv, Artifacts, Paths, PathSafety, QaDriver, RunStore, TicketEvents}
+  alias SymphonyElixir.{AgentEnv, Artifacts, Config, Paths, PathSafety, QaDriver, RunStore, TicketEvents}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaDriver.{DevServerLease, Host, Picture, ReleasePair}
@@ -1442,7 +1442,7 @@ defmodule SymphonyElixir.QaDriverTest do
       run_id = "qa-run-#{issue_id}"
       step = %{step_id: "walk_1", title: "Walk step 1", mode: "delegated"}
       # The ticket's record, which this event creates, belongs to the test's configured repository.
-      {:ok, started} = TicketEvents.record("default", issue_id, "step.started", step, actor: {:agent, run_id, "qa"})
+      {:ok, started} = TicketEvents.record(Config.repo_key!(), issue_id, "step.started", step, actor: {:agent, run_id, "qa"})
 
       opts = [
         tool_scope: :qa,

@@ -222,6 +222,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state resolves against the current issue team and updates current issue only" do
+    :ok = put_ticket_record("issue-current")
     test_pid = self()
     issue = %Issue{id: "issue-current", identifier: "ACME-1"}
 
@@ -310,6 +311,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state resolves a UUID state id against the current issue team" do
+    :ok = put_ticket_record("issue-current")
     test_pid = self()
     state_uuid = "11111111-2222-3333-4444-555555555555"
 
@@ -434,6 +436,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state lets a breakdown parent hand its plan to Plan Review" do
+    :ok = put_ticket_record("issue-current")
     response =
       DynamicTool.execute(
         "linear_update_state",
@@ -502,6 +505,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses Code Review: entering it is the handoff signal's job" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     designed = settings
 
@@ -526,6 +530,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses the retired In Review: the push hands the work to Code Review" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     designed = settings
 
@@ -549,6 +554,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses Plan Review from a ticket that is not a plan parent" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     designed = settings
 
@@ -728,6 +734,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "never changes a sub-issue a person promoted, or an issue that is not a sub-issue" do
+      :ok = put_ticket_record("issue-current")
       opts = update_subissue_opts()
 
       for args <- [%{"identifier" => "TP-4", "blocked_by" => []}, %{"identifier" => "TP-4", "cancel_reason" => "Dropped"}] do
@@ -750,6 +757,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "returns explicit error payloads for invalid input and failed writes" do
+      :ok = put_ticket_record("issue-current")
       no_linear = [issue: %Issue{id: "issue-current"}, linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
 
       for {args, code} <- [
@@ -1257,6 +1265,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "returns explicit error payloads for blocked_by refusals and failed links" do
+      :ok = put_ticket_record("issue-current")
       {:ok, registry} = CommentRegistry.start_link()
 
       client = fn create_result, relation_result ->
@@ -1787,7 +1796,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       args = %{"proofs" => [%{"step" => 1, "test" => "test/x_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
 
-      assert %{"error" => %{"reason" => "no_ticket"}} = Jason.decode!(response["output"])
+      # The ticket has no record, so the ledger knows no repository to write under.
+      assert %{"error" => %{"reason" => "no_repo"}} = Jason.decode!(response["output"])
     end
 
     test "refuses a check name before writing, with the reason" do

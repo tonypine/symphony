@@ -1291,6 +1291,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "a child filed without a priority inherits the parent's, and an explicit one wins" do
+      :ok = put_ticket_record("issue-parent")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       states = [%{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}]
       scope = Map.put(subissue_scope(states), "priority", 1)
@@ -1311,6 +1312,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "a state the team does not have names the state it asked for, and does not fall back to Backlog" do
+      :ok = put_ticket_record("issue-parent")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       states = [%{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}]
 
@@ -1375,6 +1377,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "names the created issue when the issue that split it off cannot be made to depend on it" do
+      :ok = put_ticket_record("issue-parent")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       scope = Map.delete(split_scope(), "identifier")
 
@@ -1390,6 +1393,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "a ticket that is not a plan refuses to file when its team has no Todo state" do
+      :ok = put_ticket_record("issue-parent")
       {:ok, registry} = Linear.CommentRegistry.start_link()
 
       assert {:error, {:child_state_not_found, "Todo", ["Backlog"]}} =
@@ -1403,6 +1407,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "creates a Backlog child of the current issue in its team, project and assignee" do
+      :ok = put_ticket_record("issue-parent")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       test_pid = self()
 
@@ -1605,6 +1610,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "refuses a blocked_by outside the parent's sub-issues before creating anything" do
+      :ok = put_ticket_record("issue-parent")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       {:ok, linear} = Agent.start_link(fn -> %{children: [%{"id" => "issue-old", "identifier" => "TP-50"}], relations: []} end)
 
@@ -2293,7 +2299,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert {:error, {:invalid_walkthrough_proof, "the walkthrough has no step 2"}} = Linear.record_walkthrough_proofs(context, missing, opts)
 
       attrs = %{"proofs" => [%{"step" => 1, "test" => "test/x_test.exs"}]}
-      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = Linear.record_walkthrough_proofs(context, attrs, opts)
+      assert {:error, {:ticket_ledger, %{"reason" => "no_repo"}}} = Linear.record_walkthrough_proofs(context, attrs, opts)
     end
   end
 
@@ -2579,6 +2585,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "refuses secrets in any field, invalid input, a run past its cap, and a repository that turned it off" do
+      :ok = put_ticket_record("issue-secret")
       workspace = tmp_workspace!("linear-agent-human-action-secret")
       audit_dir = Path.join(workspace, "audit")
       {:ok, registry} = Linear.CommentRegistry.start_link()
@@ -2696,6 +2703,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "every other run kind keeps the limit of five, an epic parent's review too" do
+      :ok = put_ticket_record("issue-24")
       for issue <- [
             %Issue{id: "issue-24", state: "In Progress"},
             %Issue{id: "issue-24", state: "Epic Review", labels: ["plan"], sub_issues: [%{id: "issue-25", identifier: "MOT-25", state: "Done"}]}
@@ -2935,6 +2943,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "refuses a secret in the reason, invalid input, and a repository that turned human actions off" do
+      :ok = put_ticket_record("issue-secret")
       workspace = tmp_workspace!("linear-agent-human-action-withdraw-secret")
       audit_dir = Path.join(workspace, "audit")
       context = secret_context(workspace)
