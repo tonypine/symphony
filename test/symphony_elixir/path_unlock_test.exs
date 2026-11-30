@@ -27,7 +27,7 @@ defmodule SymphonyElixir.PathUnlockTest do
 
   describe "grants/1" do
     test "reads a grant from a recorded decision, and from a ruling the poll read before it is recorded" do
-      issue = issue("TP-760", description([entry("comment-1", "Teach Symphony to unlock the list."), entry("ruling-c2", @grant)]))
+      issue = issue("TP-760", [entry("comment-1", "Teach Symphony to unlock the list."), entry("ruling-c2", @grant)])
 
       assert [%{id: "ruling-c2:" <> @path, decision: "D2", path: @path, answer: @grant}] = PathUnlock.grants(issue)
 
@@ -58,7 +58,7 @@ defmodule SymphonyElixir.PathUnlockTest do
           ] do
         assert PathUnlock.granted_paths(text, "TP-760") == [], text
         refute PathUnlock.grant_text?(text), text
-        assert PathUnlock.grants(issue("TP-760", description([entry("ruling-c1", text)]))) == []
+        assert PathUnlock.grants(issue("TP-760", [entry("ruling-c1", text)])) == []
       end
 
       # Even a list handed straight to the sandbox can only lift workspace-protected paths.
@@ -116,10 +116,10 @@ defmodule SymphonyElixir.PathUnlockTest do
     end
 
     test "a grant names its own ticket: a decision copied onto another ticket unlocks nothing there" do
-      assert PathUnlock.grants(issue("TP-761", description([entry("ruling-c1", @grant)]))) == []
+      assert PathUnlock.grants(issue("TP-761", [entry("ruling-c1", @grant)])) == []
       assert PathUnlock.granted_paths(@grant, "TP-761") == []
       assert PathUnlock.granted_paths(nil, "TP-760") == []
-      assert PathUnlock.grants(%{description: description([entry("ruling-c1", @grant)])}) == []
+      assert PathUnlock.grants(%{id: issue("TP-760", [entry("ruling-c1", @grant)]).id}) == []
     end
 
     test "grant_text?/1 tells a grant apart from a mention of the path" do
@@ -134,7 +134,7 @@ defmodule SymphonyElixir.PathUnlockTest do
       request = %{options: [%{label: "Allow this ticket to change the workflow settings file", unlocks: ["WORKFLOW.md"]}, %{label: "Keep it as it is"}]}
       unlocks = PathUnlock.picked_paths(request, ["Allow this ticket to change the workflow settings file"])
       picked = Decisions.entry("comment-1", ~D[2026-10-20], "Change the workflow settings", "Allow it?", "Allow this ticket to change the workflow settings file", unlocks)
-      issue = issue("TP-760", description([picked]))
+      issue = issue("TP-760", [picked])
 
       assert [%{id: "comment-1:WORKFLOW.md", decision: "D1", path: "WORKFLOW.md"}] = PathUnlock.grants(issue)
       assert PathUnlock.grants(%{issue | identifier: "TP-761"}) == PathUnlock.grants(issue)
@@ -182,7 +182,7 @@ defmodule SymphonyElixir.PathUnlockTest do
 
     test "only the protected paths a recorded option names count" do
       picked = Map.put(Decisions.entry("comment-1", ~D[2026-10-20], "t", "q", "Allow it"), :unlocks, ["lib/app.ex", ".git", "WORKFLOW.md"])
-      assert [%{path: "WORKFLOW.md"}] = PathUnlock.grants(issue("TP-760", description([picked])))
+      assert [%{path: "WORKFLOW.md"}] = PathUnlock.grants(issue("TP-760", [picked]))
     end
 
     test "picked_paths/2 reads the one option an answer picks, by label or by number alone" do
@@ -246,8 +246,8 @@ defmodule SymphonyElixir.PathUnlockTest do
 
   describe "claim/3" do
     test "a ticket with a recorded unlock decision builds sandbox settings without that path, and another ticket's still deny it" do
-      granted = PathUnlock.claim(issue("TP-760", description([entry("ruling-c1", @grant)])), "repo-a", run_id: "run-1")
-      other = PathUnlock.claim(issue("TP-761", description([entry("ruling-c1", @grant)])), "repo-a", run_id: "run-2")
+      granted = PathUnlock.claim(issue("TP-760", [entry("ruling-c1", @grant)]), "repo-a", run_id: "run-1")
+      other = PathUnlock.claim(issue("TP-761", [entry("ruling-c1", @grant)]), "repo-a", run_id: "run-2")
 
       assert PathUnlock.paths(granted) == [@path]
       assert other == []
@@ -257,7 +257,7 @@ defmodule SymphonyElixir.PathUnlockTest do
     end
 
     test "the unlock is the ticket's: every later run keeps it, and the record names the run that first used it" do
-      issue = issue("TP-760", description([entry("ruling-c1", @grant)]))
+      issue = issue("TP-760", [entry("ruling-c1", @grant)])
 
       assert [%{path: @path}] = PathUnlock.claim(issue, "repo-a", run_id: "run-1")
       assert [%{path: @path}] = PathUnlock.claim(issue, "repo-a", run_id: "run-2")
@@ -273,7 +273,7 @@ defmodule SymphonyElixir.PathUnlockTest do
 
       log =
         capture_log(fn ->
-          assert PathUnlock.claim(issue("TP-760", description([entry("ruling-c1", @grant)])), "repo-a", run_store: FailingStore) == []
+          assert PathUnlock.claim(issue("TP-760", [entry("ruling-c1", @grant)]), "repo-a", run_store: FailingStore) == []
         end)
 
       assert log =~ "Failed to claim path unlocks; the run keeps every protection issue_identifier=TP-760 reason=:store_down"
@@ -317,13 +317,12 @@ defmodule SymphonyElixir.PathUnlockTest do
     hd(checks)
   end
 
-  defp issue(identifier, description),
-    do: %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Remove the label", state: "Rework", description: description}
+  # The ticket, with `decisions` recorded in its store record when it has any.
+  defp issue(identifier, decisions) do
+    issue = %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Remove the label", state: "Rework", description: "## Why\n\nDrop the setting."}
+    if is_list(decisions), do: {:ok, _recorded} = RunStore.record_ticket_decisions("repo-a", issue.id, decisions)
+    issue
+  end
 
   defp entry(key, answer), do: Decisions.entry(key, ~D[2026-10-14], nil, "Ruling given in a comment.", answer)
-
-  defp description(entries) do
-    {:ok, description} = Decisions.put("## Why\n\nDrop the setting.", entries)
-    description
-  end
 end

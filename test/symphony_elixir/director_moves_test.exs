@@ -1633,7 +1633,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       refute description =~ "**Unlocks"
       assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = SymphonyElixir.Decisions.recorded(description)
       assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = RunStore.get_ticket_state("pr").decisions
-      assert [%{path: "WORKFLOW.md", decision: "D1"}] = SymphonyElixir.PathUnlock.grants(%{pr("In Progress") | description: description})
+      assert [%{path: "WORKFLOW.md", decision: "D1"}] = SymphonyElixir.PathUnlock.grants(pr("In Progress"))
     end
 
     test "Decide answers the Question the ticket waits on with the Director's pick", %{opts: opts} do

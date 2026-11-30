@@ -26,11 +26,10 @@ defmodule SymphonyElixir.PathUnlock do
   under every name (`AgentSandboxConfig.aliases/0`). Each path has a plain description
   (`describe/1`) that a request shows the Director instead of the path.
 
-  The decision is read from the ticket's state, whichever way the Director answered: the Decisions
-  section (`SymphonyElixir.Decisions`), and the ticket's answered Questions in its store record
+  The decision is read from the ticket's store record, whichever way the Director answered: its
+  recorded decisions (`SymphonyElixir.Decisions.stored/2`), and its answered Questions
   (`SymphonyElixir.Questions`), whose answer names the option it picked. So a Question answered by
-  its id, by its request comment or in the Inbox grants the same paths, even before the section is
-  projected into the description the run reads.
+  its id, by its request comment or in the Inbox grants the same paths.
 
   A grant is bound to the ticket, not to one run: each implementation run of the ticket claims its
   grants (`claim/3`) before its session starts, the claim recording in the ticket's store record the
@@ -86,14 +85,14 @@ defmodule SymphonyElixir.PathUnlock do
   @type grant :: %{id: String.t(), decision: String.t(), path: String.t(), answer: String.t()}
 
   @doc """
-  The grants the decisions recorded in `issue`'s description give it, plus the ones its poll-read
-  rulings give before the poll writes them there, each once: the paths a picked option unlocks
+  The grants the decisions recorded in `issue`'s store record give it, plus the ones its rulings
+  give before they are recorded there, each once: the paths a picked option unlocks
   (the decision's `unlocks`) and the ones a typed grant names for this issue's own identifier. Only
   a protected path counts.
   """
   @spec grants(map()) :: [grant()]
   def grants(%{identifier: identifier} = issue) when is_binary(identifier) do
-    recorded = Decisions.recorded(Map.get(issue, :description))
+    recorded = Decisions.stored(issue)
     recorded_keys = MapSet.new(recorded, & &1.key)
 
     rulings =

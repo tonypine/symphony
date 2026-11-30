@@ -15,8 +15,8 @@ defmodule SymphonyElixir.Decisions do
         - **Scope:** Deferred to TP-891
 
   An answer that picks an option unlocking agent-protected paths (`SymphonyElixir.PathUnlock`)
-  records them in a hidden line under its entry, `<!-- symphony:unlocks WORKFLOW.md -->`, which
-  `PathUnlock.grants/1` reads back.
+  records them with the decision in the store record, which `PathUnlock.grants/1` reads, and the
+  section shows them in a hidden line under its entry, `<!-- symphony:unlocks WORKFLOW.md -->`.
 
   An entry carries the id of the request comment it answers, so writing the same answer again
   changes nothing. The id is read from its marker wherever it stands in the section, since Linear
