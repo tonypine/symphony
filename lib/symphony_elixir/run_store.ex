@@ -73,6 +73,7 @@ defmodule SymphonyElixir.RunStore do
   @queue_keyed_marker "queue_keys_v1"
   @director %{kind: :person, name: "Director"}
   @usage_limits_key :usage_limits
+  @headroom_lifts_key :headroom_lifts
   @unpaused %{paused: false, reason: nil, paused_at: nil}
   @quality_gate_cache_key :quality_gate_cache
   @quality_gate_comment_keys_key :quality_gate_comment_keys
@@ -1632,6 +1633,25 @@ defmodule SymphonyElixir.RunStore do
   def get_usage_limits do
     with :ok <- ensure_started() do
       transaction(&read_usage_limits/0)
+    end
+  end
+
+  @doc """
+  Replaces the reserve holds a person lifted, keyed by `{provider, scope}` like the holds, each with
+  the window it was lifted on and that window's `resets_at`. Kept beside the holds, so a lift
+  outlives a restart as a hold does.
+  """
+  @spec put_headroom_lifts(map()) :: :ok | {:error, term()}
+  def put_headroom_lifts(lifts) when is_map(lifts) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn -> write_pause_entry(@headroom_lifts_key, lifts) end)
+    end
+  end
+
+  @spec get_headroom_lifts() :: map() | {:error, term()}
+  def get_headroom_lifts do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_pause_entry(@headroom_lifts_key) end)
     end
   end
 
@@ -3211,6 +3231,23 @@ defmodule SymphonyElixir.RunStore do
   defp write_usage_limits(usage_limits) do
     :mnesia.write({@pause_table, @usage_limits_key, usage_limits})
     :ok
+  end
+
+  defp write_pause_entry(key, value) when map_size(value) == 0 do
+    :mnesia.delete({@pause_table, key})
+    :ok
+  end
+
+  defp write_pause_entry(key, value) do
+    :mnesia.write({@pause_table, key, value})
+    :ok
+  end
+
+  defp read_pause_entry(key) do
+    case :mnesia.read(@pause_table, key) do
+      [{@pause_table, ^key, value}] when is_map(value) -> value
+      _ -> %{}
+    end
   end
 
   defp read_usage_limits do

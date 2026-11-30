@@ -34,6 +34,8 @@ public struct DispatchControl: Equatable {
     public var limits: [String]
     /// The paused usage-limit hold **Try Now** checks at once, nil when none is paused.
     public var tryNow: StateSnapshot.UsageLimit?
+    /// The reserve hold **Lift Hold** lifts at once (TP-1604), nil when none stands.
+    public var lift: StateSnapshot.UsageLimit?
     /// The update under way (S3a, S3b): it takes the place of Pause and Resume Dispatch with the menu's update
     /// actions.
     public var update: UpdateHold?
@@ -44,6 +46,7 @@ public struct DispatchControl: Equatable {
     public static let pauseTitle = "Pause Dispatch…"
     public static let resumeTitle = Overview.resumeTitle
     public static let tryNowTitle = StatusMenu.tryNowTitle
+    public static let liftHoldTitle = StatusMenu.liftHoldTitle
     public static let startTitle = StatusMenu.startTitle
     public static let cancelUpdateTitle = UpdateMenu.cancelUpdateTitle
     public static let updateNowTitle = UpdateMenu.updateNowTitle
@@ -55,6 +58,8 @@ public struct DispatchControl: Equatable {
     public var canResume: Bool { update?.isReady != false && mode == .paused }
     /// Try Now sits beside the limits it checks; a stopped Symphony has none.
     public var canTryNow: Bool { mode != .stopped && tryNow != nil }
+    /// Lift Hold sits beside the limits too, while a provider is at its reserve.
+    public var canLift: Bool { mode != .stopped && lift != nil }
     /// Cancel Update, before and after the restart timeout; never while the release downloads or Symphony stops.
     public var canCancelUpdate: Bool { update?.canCancel == true }
     /// Update Now Anyway, once the agent runs outlast the restart timeout.
@@ -119,6 +124,7 @@ public struct DispatchControl: Equatable {
         let holds = (state?.snapshot.usageLimits ?? []).filter { $0.phase != .canary }
         limits = holds.map { StatusMenu.usageLimitLine($0, now: reference, timeZone: timeZone) }
         tryNow = holds.first(where: \.canTryNow)
+        lift = holds.first(where: \.canLift)
         if state?.snapshot.budget?.dailyPaused == true { limits.append("Daily token budget used up, resets at midnight UTC") }
 
         if let pause = state?.snapshot.pause ?? (paused ? StateSnapshot.Pause() : nil) {

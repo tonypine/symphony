@@ -423,6 +423,19 @@ final class StatusMenuTests: XCTestCase {
         XCTAssertEqual(StatusMenu.tryNowTitle, "Try Now")
     }
 
+    /// Lift Hold is offered for the first reserve hold, and for nothing while Symphony doesn't answer (TP-1604).
+    func testLiftHoldLiftsTheFirstReserveHold() {
+        let headroom = StateSnapshot.UsageLimit(phase: .headroom, reserve: 0.9)
+        let snapshot = StateSnapshot(usageLimits: [claudeLimit, headroom])
+
+        XCTAssertEqual(StatusMenu.liftHoldLimit(.running(snapshot, external: false)), headroom)
+        XCTAssertEqual(StatusMenu.liftHoldLimit(.paused(snapshot, external: true))?.condition, "usage_limit:anthropic:all")
+        XCTAssertNil(StatusMenu.liftHoldLimit(.running(StateSnapshot(usageLimits: [claudeLimit]), external: false)))
+        XCTAssertNil(StatusMenu.liftHoldLimit(.stopped))
+        XCTAssertNil(StatusMenu.liftHoldLimit(.error("down")))
+        XCTAssertEqual(StatusMenu.liftHoldTitle, "Lift Hold")
+    }
+
     func testUsageLimitLines() {
         let sameDay = pausedAt.addingTimeInterval(-3600)
         let dayBefore = pausedAt.addingTimeInterval(-86_400)

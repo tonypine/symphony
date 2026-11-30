@@ -481,6 +481,22 @@ public enum StatusMenu {
         }
     }
 
+    /// Title of Lift Hold, wherever a reserve hold offers it (TP-1604), and its title while the request is under way.
+    public static let liftHoldTitle = "Lift Hold"
+    public static let liftingHoldTitle = "Lifting the Hold…"
+    /// What Lift Hold does, for its tooltip and accessibility hint.
+    public static let liftHoldHelp = "Start new runs again now. Symphony won't hold them at this reserve until the window resets or you change the reserve."
+
+    /// The reserve hold Lift Hold lifts: the first one, nil when none stands or Symphony doesn't answer.
+    public static func liftHoldLimit(_ status: SymphonyStatus) -> StateSnapshot.UsageLimit? {
+        switch status {
+        case let .running(snapshot, _), let .paused(snapshot, _):
+            return snapshot.usageLimits.first(where: \.canLift)
+        case .stopped, .starting, .error:
+            return nil
+        }
+    }
+
     /// Heading of the providers in use (TP-1536), shown only while there are some.
     public static let providersTitle = "Providers"
 

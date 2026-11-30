@@ -1771,7 +1771,54 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       assert :sys.get_state(pid).usage_limits == %{}
     end
 
-    test "a hold already checking answers as it stands; a headroom hold or no hold is refused", ctx do
+    # TP-1604, the 2026-11-22 case: a paused hold from the provider's refusal, and the person raises
+    # the reserve in Settings. The reload is the trigger: the hold is checked at once as Try Now does.
+    test "a reserve change in the settings checks a paused hold at once: the canary goes out and the hold lifts when allowed", ctx do
+      reset = DateTime.add(ctx.now, 5 * 3600)
+      refusing_claude!(ctx, [reset])
+      issue = issue("issue-reserve-paused", "MT-RESERVE-PAUSED", %{state: "Todo"})
+
+      log =
+        capture_log(fn ->
+          pid = held_run!(ctx, :ReserveChangePausedOrchestrator, issue)
+          assert %{phase: :paused, resume_at: ^reset} = :sys.get_state(pid).usage_limits[@anthropic]
+
+          write_usage_workflow!(%{ctx | fake_claude: Path.join(ctx.test_root, "fake-claude-refusing")},
+            agent_usage_limit: %{resume_margin_seconds: 0},
+            tracker_active_states: ["Todo"],
+            execution_providers: %{anthropic: %{reserve: 0.95}}
+          )
+
+          send(pid, {:config_reloaded, Workflow.symphony_file_path()})
+          assert %{phase: :canary} = :sys.get_state(pid).usage_limits[@anthropic]
+
+          wait_until(fn -> :sys.get_state(pid).usage_limits == %{} end)
+          wait_until(fn -> Enum.find(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status != "usage_limited")) end)
+        end)
+
+      assert log =~ "Reserve changed provider=anthropic reserve=0.95; deciding its holds again"
+      assert log =~ "Usage limit check requested provider=anthropic scope=all"
+      assert log =~ "Usage limit canary provider=anthropic scope=all issue_identifier=MT-RESERVE-PAUSED"
+      assert log =~ "Usage limit resumed provider=anthropic scope=all"
+      assert Pauses.get(:symphony) == {:ok, nil}
+    end
+
+    test "a reserve change leaves an outage hold and a hold already checking as they are", ctx do
+      write_usage_workflow!(ctx)
+      pid = start_orchestrator(ctx, :ReserveChangeLeavesOrchestrator)
+      checking = hold(ctx, %{phase: :canary, canary_issue_id: "issue-checking"})
+      outage = hold(ctx, %{provider: "opencode-go", reason: "model_api_unreachable", source: :api_unreachable, error: "connect refused"})
+      :sys.replace_state(pid, &%{&1 | usage_limits: %{@anthropic => checking, {"opencode-go", :all} => outage}})
+
+      write_usage_workflow!(ctx, execution_providers: %{anthropic: %{reserve: 0.9}, "opencode-go": %{reserve: 0.8}})
+      send(pid, {:config_reloaded, Workflow.symphony_file_path()})
+
+      state = :sys.get_state(pid)
+      assert state.usage_limits == %{@anthropic => checking, {"opencode-go", :all} => outage}
+      assert state.reserves == %{"anthropic" => 0.9, "opencode-go" => 0.8}
+    end
+
+    test "a hold already checking answers as it stands; no hold is refused", ctx do
       write_usage_workflow!(ctx)
       pid = start_orchestrator(ctx, :TryNowRefusalsOrchestrator)
       checking = hold(ctx, %{phase: :canary, canary_issue_id: "issue-checking"})
@@ -1780,8 +1827,6 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       assert {:ok, %{usage_limit: %{phase: :canary}}} = Orchestrator.try_usage_limit_now(pid, @condition)
       assert :sys.get_state(pid).usage_limits == %{@anthropic => checking}
 
-      :sys.replace_state(pid, &%{&1 | usage_limits: %{@anthropic => hold(ctx, %{phase: :headroom})}})
-      assert {:error, {:usage_limit_headroom, @condition}} = Orchestrator.try_usage_limit_now(pid, @condition)
       assert {:error, {:usage_limit_not_found, "usage_limit:openai:all"}} = Orchestrator.try_usage_limit_now(pid, "usage_limit:openai:all")
       assert Orchestrator.try_usage_limit_now(Module.concat(__MODULE__, :NoSuchOrchestrator), @condition) == :unavailable
     end

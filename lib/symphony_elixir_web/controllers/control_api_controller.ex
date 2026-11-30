@@ -34,8 +34,9 @@ defmodule SymphonyElixirWeb.ControlApiController do
   `usage_limit:anthropic:all`) `resume` is Try Now (`SymphonyElixir.Orchestrator.try_usage_limit_now/2`):
   the paused hold starts its canary at once, and the answer is Symphony's pause with the hold as it
   now stands (`usage_limit`, null once it cleared). No hold on `condition` is 404
-  `usage_limit_not_found`; a headroom hold, which the provider never refused, is 409
-  `usage_limit_headroom`.
+  `usage_limit_not_found`. A reserve (headroom) hold, which the provider never refused, is lifted
+  by the person at once: the held runs dispatch, the answer carries `lifted_by: "person"`, and the
+  hold is not placed again on that window until it resets or the reserve setting changes.
 
   `update_ready` (with `version`, a release's version) tells Symphony the menu bar app has that
   update downloaded and verified (`SymphonyElixir.Orchestrator.update_ready/2`): dispatch goes on,
@@ -231,9 +232,6 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   defp respond_resume(conn, {:error, {:usage_limit_not_found, condition}}),
     do: error_response(conn, 404, "usage_limit_not_found", "No usage limit holds Symphony on #{condition}")
-
-  defp respond_resume(conn, {:error, {:usage_limit_headroom, condition}}),
-    do: error_response(conn, 409, "usage_limit_headroom", "The hold on #{condition} keeps headroom; the provider never refused a run, so there is nothing to try")
 
   defp respond_resume(conn, result), do: respond(conn, result)
 

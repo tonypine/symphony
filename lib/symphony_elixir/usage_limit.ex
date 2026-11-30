@@ -28,7 +28,11 @@ defmodule SymphonyElixir.UsageLimit do
   above it puts a hold in `phase: :headroom` on new runs of the provider until the window resets,
   so the rest of the limit is left for interactive sessions: the provider is at its reserve. The
   hold keeps the `reserve` it was set at. It holds no landing run and no continuation, and clears
-  at `resume_at` without a canary.
+  at `resume_at` without a canary. A change of the provider's reserve in the settings decides the
+  hold again at once with the usage last read (the orchestrator, on the config reload): it clears
+  under the new reserve and otherwise takes it, so its text names the reserve in force. A person may
+  lift it (Try Now on a headroom hold), and it stays lifted on that window until the window resets,
+  the reserve changes, or the provider refuses a run.
 
   A run whose agent could not reach the model API at all (`source: :api_unreachable`, reason
   `model_api_unreachable`) holds the provider the same way, with a canary as the probe: the
