@@ -307,9 +307,6 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "each option carries the move its action makes once picked", _ctx do
-      # A turn that wrote nothing leaves no words for the move to Rework.
-      capture_log(fn -> assert Conductor.before_merge_held(ctx.issue, "default", turn: turn({:error, :boom, 0}), settings: @on) == {:none, nil} end)
-
       fresh = fresh_ticket!("QA")
       Conductor.run(plan(fresh), fresh.issue, turn: turn({:ok, [answer(%{"ask_person" => acting_question()})], 10}), facts: %{})
 
@@ -803,7 +800,7 @@ defmodule SymphonyElixir.ConductorTest do
       plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
       {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
       record!(ctx.issue_id, "run.started", %{run_id: "qa-1", run_kind: "qa"}, run_id: "qa-1")
-      step_payload = %{caption: "Step 1: usage: pass", step: "Step 1: usage", status: "pass"}
+      step_payload = %{caption: "Step 1: usage: pass", step: "Step 1: usage", result: %{status: "pass"}}
       step = record!(ctx.issue_id, "evidence", step_payload, actor: {:agent, "qa-1", "qa"}, run_id: "qa-1", head_sha: "abc1234")
       design_payload = %{step_id: "design_check", title: "Design check", mode: "orchestrated", outcome: "passed", result: %{status: "pass"}}
       design = record!(ctx.issue_id, "step.completed", design_payload, run_id: "qa-1")
@@ -879,6 +876,10 @@ defmodule SymphonyElixir.ConductorTest do
       fresh = fresh_ticket!("QA")
       log = capture_log(fn -> assert Conductor.before_merge_held(fresh.issue, "default", turn: turn({:ok, [answer()], 10}), facts: :broken, settings: @on) == {:none, nil} end)
       assert log =~ "Conductor turn failed"
+
+      # A turn that wrote nothing leaves no words for the move to Rework.
+      other = fresh_ticket!("QA")
+      capture_log(fn -> assert Conductor.before_merge_held(other.issue, "default", turn: turn({:error, :boom, 0}), settings: @on) == {:none, nil} end)
     end
 
     test "the turn before the park reads why, and one turn per park on the same head", ctx do

@@ -453,7 +453,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   end
 
   defp pass_step(%Event{type: "evidence"} = evidence) do
-    [drop_nil(%{event_id: evidence.id, step: payload(evidence, :step), status: payload(evidence, :status), details: cut(payload(evidence, :details), @step_text_max)})]
+    result = payload(evidence, :result) || %{}
+    [drop_nil(%{event_id: evidence.id, step: payload(evidence, :step), status: field(result, :status), details: cut(field(result, :actual), @step_text_max)})]
   end
 
   defp pass_step(_event), do: []
