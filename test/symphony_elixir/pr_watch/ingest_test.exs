@@ -10,6 +10,7 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
   import SymphonyElixir.PrWatchParity,
     only: [check_failed: 2, check_passed: 2, synchronize: 2, merged: 1, push: 0, push: 1, red: 0]
 
+  alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.PrWatch.{Health, Ingest, Release, Repo}
@@ -61,7 +62,10 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
     )
   end
 
-  defp opened(branch, url) do
+  # The head repository defaults to the one the PR was opened in: a PR from the ticket's own branch.
+  defp opened(branch, url, head_repo \\ :own) do
+    head_repo = if head_repo == :own, do: GitHubRepo.gh_repo_from_url(Ingest.repository_of(url)), else: head_repo
+
     {:ci,
      %{
        event: "pull_request",
@@ -72,7 +76,8 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
        pr_urls: [url],
        merged: false,
        base_ref: "main",
-       head_branch: branch
+       head_branch: branch,
+       head_repo: head_repo
      }}
   end
 
@@ -229,6 +234,35 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
       assert TicketPullRequest.get("repo-unconfigured", "issue-unconfigured") == nil
       assert log =~ ~s(in "stranger/fork": no ticket TP-77 of that repository; nothing recorded)
       assert log =~ ~s(issue_id="issue-unconfigured": {:repo_not_configured, "repo-unconfigured"})
+    end
+
+    test "a fork's pull request on a ticket's branch, delivered with the ticket's repository URL, records nothing and logs it (TP-1708)" do
+      opened_repos!()
+      :ok = RunStore.put_ticket_state(%{repo_key: "app", issue_id: "issue-held", issue_identifier: "TP-77", phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "app", issue_id: "issue-bare", issue_identifier: "TP-79", phase: "In Progress"})
+      pr_url = "#{@repo_url}/pull/77"
+      assert Ingest.deliver(opened("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
+      assert %{pr_url: ^pr_url, recorded_at: recorded_at} = TicketPullRequest.get("app", "issue-held")
+
+      log =
+        capture_log(fn ->
+          # GitHub delivers a fork's PR to the base repository, its URL in the base repository; only
+          # its head repository is the fork's. A deleted fork names no head repository.
+          for head_repo <- ["mallory/app", nil] do
+            assert Ingest.deliver(opened("auto/TP-77", "#{@repo_url}/pull/90", head_repo), @repo_url, watchers: []) == :unavailable
+            assert Ingest.deliver(opened("auto/TP-79", "#{@repo_url}/pull/91", head_repo), @repo_url, watchers: []) == :unavailable
+          end
+        end)
+
+      assert %{pr_url: ^pr_url, recorded_at: ^recorded_at} = TicketPullRequest.get("app", "issue-held")
+      assert TicketPullRequest.get("app", "issue-bare") == nil
+      assert log =~ ~s(Pull request opened on auto/TP-77 in "acme/app" from head repository "mallory/app": not the ticket's own branch; nothing recorded)
+      assert log =~ ~s(Pull request opened on auto/TP-79 in "acme/app" from head repository nil: not the ticket's own branch; nothing recorded)
+
+      # The ticket's own branch in its own repository is still recorded, once.
+      own_url = "#{@repo_url}/pull/92"
+      assert Ingest.deliver(opened("auto/TP-79", own_url, "acme/app"), @repo_url, watchers: []) == :ok
+      assert %{pr_url: ^own_url} = TicketPullRequest.get("app", "issue-bare")
     end
 
     test "a finished workflow run or check suite on a commit lifts the CI wait of a ticket paused on it (TP-1376)" do

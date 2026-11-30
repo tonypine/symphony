@@ -24,6 +24,7 @@ defmodule SymphonyElixir.GitHub.Webhook do
           required(:base_ref) => String.t() | nil,
           optional(:workflow) => String.t() | nil,
           optional(:head_branch) => String.t() | nil,
+          optional(:head_repo) => String.t() | nil,
           optional(:repo) => String.t() | nil
         }
 
@@ -125,7 +126,8 @@ defmodule SymphonyElixir.GitHub.Webhook do
        Map.merge(event, %{
          merged: action == "closed" and Map.get(pull_request, "merged") == true,
          base_ref: string(get_in(pull_request, ["base", "ref"])),
-         head_branch: string(get_in(pull_request, ["head", "ref"]))
+         head_branch: string(get_in(pull_request, ["head", "ref"])),
+         head_repo: string(get_in(pull_request, ["head", "repo", "full_name"]))
        })}
     end
   end

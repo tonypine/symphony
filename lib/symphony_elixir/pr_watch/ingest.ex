@@ -13,7 +13,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | Delivery | Records it names | Patch |
   | --- | --- | --- |
   | `check_suite`, `check_run`, `workflow_run` completed | the PR it lists, or its head | a failure on the record's head: `ci: :red`; else none |
-  | `pull_request` `opened` on a ticket's branch (`auto/<identifier>`) | none | the PR goes on that ticket's record at once, through the PR tool's own path (`SymphonyElixir.TicketPullRequest.record_created/4`), under the ticket's repository resolved as the tools resolve it and only when the PR was opened in that repository's GitHub repository, whether or not a watcher runs |
+  | `pull_request` `opened` on a ticket's branch (`auto/<identifier>`) | none | the PR goes on that ticket's record at once, through the PR tool's own path (`SymphonyElixir.TicketPullRequest.record_created/4`), under the ticket's repository resolved as the tools resolve it and only when the PR was opened in that repository's GitHub repository from a branch of that repository (never a fork's), whether or not a watcher runs |
   | `pull_request` `synchronize` | the PR | the new head, `ci: :pending`, `mergeable: :unknown` |
   | `pull_request` `reopened` | the PR | `pr: :open`, its head |
   | `pull_request` `closed` | the PR | `pr: :merged` or `pr: :closed`; a merge also moves its base, as a push |
@@ -63,16 +63,33 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   # recorded as the PR tool records it, so a PR the tool already recorded is not recorded twice.
   # The ticket is the one Symphony's records name by the branch's identifier whose repository,
   # resolved as the tools resolve it (`SymphonyElixir.AgentTools.TicketRepo`), is the GitHub
-  # repository the PR was opened in. A ticket whose repository does not resolve, a PR opened in
-  # another repository, and any other branch record nothing.
-  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> id = branch, pr_urls: [pr_url | _]}}) do
-    case ticket_of(id, GitHubRepo.gh_repo_from_url(repository_of(pr_url))) do
-      %{repo_key: repo_key, issue_id: issue_id} -> TicketPullRequest.record_created(repo_key, issue_id, pr_url, branch)
-      nil -> :ignored
+  # repository the PR was opened in. The head branch must live in that repository too
+  # (`head_repo`, the delivery's `pull_request.head.repo.full_name`): a fork's PR is delivered to
+  # the base repository with the base repository's URL, so only its head repository tells it apart,
+  # and a deleted fork names none. A fork's PR, a ticket whose repository does not resolve, a PR
+  # opened in another repository, and any other branch record nothing.
+  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> id = branch, pr_urls: [pr_url | _]} = event}) do
+    github_repository = GitHubRepo.gh_repo_from_url(repository_of(pr_url))
+    head_repo = Map.get(event, :head_repo)
+
+    with true <- own_head?(branch, head_repo, github_repository),
+         %{repo_key: repo_key, issue_id: issue_id} <- ticket_of(id, github_repository) do
+      TicketPullRequest.record_created(repo_key, issue_id, pr_url, branch)
+    else
+      _other -> :ignored
     end
   end
 
   defp opened(_delivery), do: :ignored
+
+  defp own_head?(branch, head_repo, github_repository) do
+    if GitHubRepo.same?(head_repo, github_repository) do
+      true
+    else
+      Logger.warning("Pull request opened on #{branch} in #{inspect(github_repository)} from head repository #{inspect(head_repo)}: not the ticket's own branch; nothing recorded")
+      false
+    end
+  end
 
   defp ticket_of(identifier, github_repository) do
     case records_named(identifier) do

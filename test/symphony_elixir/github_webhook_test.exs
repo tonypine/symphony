@@ -177,14 +177,14 @@ defmodule SymphonyElixir.GitHubWebhookTest do
       assert {:ci, %{head_sha: "abc123", pr_urls: []}} = Webhook.parse("check_suite", payload, @events)
     end
 
-    test "a pull request that opened, moved its head, closed or reopened names its URL and its head branch" do
+    test "a pull request that opened, moved its head, closed or reopened names its URL, its head branch and the repository that branch lives in" do
       for action <- ["opened", "synchronize", "closed", "reopened"] do
         payload = %{
           "action" => action,
           "repository" => @repository,
           "pull_request" => %{
             "html_url" => "https://github.com/example/repo/pull/7",
-            "head" => %{"sha" => "def456", "ref" => "auto/TP-7"},
+            "head" => %{"sha" => "def456", "ref" => "auto/TP-7", "repo" => %{"full_name" => "example/repo"}},
             "base" => %{"ref" => "main"}
           }
         }
@@ -200,7 +200,8 @@ defmodule SymphonyElixir.GitHubWebhookTest do
                     pr_urls: ["https://github.com/example/repo/pull/7"],
                     merged: false,
                     base_ref: "main",
-                    head_branch: "auto/TP-7"
+                    head_branch: "auto/TP-7",
+                    head_repo: "example/repo"
                   }}
       end
     end
