@@ -413,10 +413,7 @@ defmodule SymphonyElixir.Conductor.Message do
     facts = Map.put(facts, :message, said(message))
     facts = if earlier == [], do: facts, else: Map.put(facts, :earlier_messages, earlier)
 
-    cond do
-      finished -> Map.put(facts, :rules, @finished)
-      true -> answers(facts, plan, message)
-    end
+    if finished, do: Map.put(facts, :rules, @finished), else: answers(facts, plan, message)
   end
 
   defp about(facts, _plan), do: facts

@@ -453,7 +453,8 @@ defmodule SymphonyElixirWeb.ControlApiControllerTest do
       ticket = %{repo_key: "default", issue_id: "issue-ask-#{n}", issue_identifier: "SHOP-A#{n}", phase: "In Progress", title: "Export"}
       :ok = RunStore.put_ticket_state(ticket)
       checks = [%{id: "c1", kind: "outcome", statement: "The button stays.", proof: "test"}]
-      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming", checks: checks}
+      size = %{tokens: 1, runs: 1}
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: size, reason: "Grooming", by: "grooming", checks: checks}
       {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask(ticket.repo_key, ticket.issue_id, "Keep the export button.")
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(ticket.repo_key, ticket.issue_id, plan)
 
