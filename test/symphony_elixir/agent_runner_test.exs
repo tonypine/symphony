@@ -228,6 +228,31 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert skipped == ["build", "checks", "tests", "window_tests"]
   end
 
+  test "a run starts from the ticket it was given: its prompt carries the record's description (TP-1708)", ctx do
+    write_workflow_file!(Workflow.workflow_file_path(),
+      workspace_root: Path.dirname(ctx.workspace),
+      max_turns: 6,
+      prompt: "Ticket description: {{ issue.description }}"
+    )
+
+    issue = %Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", description: "From the record", state: "In Progress"}
+    nothing_changed = fn _command, _env, _timeout -> {:ok, {"", 0}} end
+    keep_in_progress(1)
+
+    task =
+      Task.async(fn ->
+        AgentRunner.run(issue, nil, workspace_path: ctx.workspace, agent_module: WalkAgent, step_command_runner: nothing_changed, run_id: @run_id)
+      end)
+
+    assert_receive {:turn, 1, 1, first_prompt}, 5_000
+    assert first_prompt =~ "Ticket description: <linear_issue_body>\nFrom the record\n</linear_issue_body>"
+    assert :ok = Task.await(task, 10_000)
+
+    # The run-start enrichment is gone from the tracker and the Linear client alike.
+    refute function_exported?(SymphonyElixir.Tracker, :enrich_issue, 1)
+    refute function_exported?(SymphonyElixir.Linear.Client, :fetch_issue_enrichment, 1)
+  end
+
   describe "work the agent committed" do
     test "runs the machine steps when the repository names no base branch: they compare with main", ctx do
       commit_on_a_branch!(ctx.workspace, "main")
