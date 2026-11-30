@@ -154,27 +154,4 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
       assert IssueNormalizer.comments(%{}) == []
     end
   end
-
-  describe "comment_from_webhook_data/1" do
-    test "is the comment with its id, cut as the poll cuts it" do
-      data = fixture("comment_create.json")["data"]
-
-      assert IssueNormalizer.comment_from_webhook_data(data) == %{
-               id: "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
-               author: "Ada Operator",
-               body: "Ship the normaliser first, then the parser.",
-               created_at: ~U[2026-10-29 09:20:41.377Z]
-             }
-
-      long = IssueNormalizer.comment_from_webhook_data(%{"id" => "c1", "body" => String.duplicate("a", 900)})
-      assert String.length(long.body) == 800
-      assert IssueNormalizer.comment_from_webhook_data(%{"id" => "c1", "body" => nil}).body == ""
-    end
-
-    test "is nil without an id" do
-      assert IssueNormalizer.comment_from_webhook_data(%{"body" => "hi"}) == nil
-      assert IssueNormalizer.comment_from_webhook_data(%{"id" => ""}) == nil
-      assert IssueNormalizer.comment_from_webhook_data(nil) == nil
-    end
-  end
 end

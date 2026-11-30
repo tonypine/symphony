@@ -61,11 +61,14 @@ defmodule SymphonyElixir.Marks do
   @doc """
   The marks of the ticket of `record` holding `events`, as the ticket read carries them: when the
   person last looked (ISO 8601, nil when never), how many events are newer, and how many messages
-  no run read yet.
+  no run read yet. Both count what the ticket's events feed shows, so the messages an older
+  Symphony recorded from the Linear description, and the replies under them, count in neither
+  (`SymphonyElixir.Messages.without_echoes/1`).
   """
   @spec read(map() | nil, [Event.t()]) :: read()
   def read(record, events) do
     looked_at = looked_at(record)
+    events = Messages.without_echoes(events)
     unread = Messages.unread(events)
 
     %{

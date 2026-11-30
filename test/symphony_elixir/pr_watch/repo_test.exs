@@ -1475,7 +1475,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert ask_again.() == polled
 
       # A description that names no protected path recommends dropping the change, as under poll...
-      observed!(repo_key, %{ticket | description: "Add the hook."})
+      :ok = RunStore.update_ticket_state("1", %{description: "Add the hook."})
       assert ask_again.() =~ "**Drop the change in Rework** (recommended)"
 
       # ...unless a ruling the store recorded on the ticket names it.

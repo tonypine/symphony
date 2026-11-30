@@ -135,6 +135,22 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   end
 
   describe "a turn that owes nothing" do
+    # TP-1700 c5: a message an older Symphony recorded from the Linear description is owed no turn.
+    test "a stored Linear description echo is owed no turn and starts none", ctx do
+      payload = %{text: "## Ask\n\nKeep my [filter](x).", source: "linear_description"}
+      {:ok, echo} = TicketEvents.record("default", ctx.issue_id, "message.sent", payload, actor: {:person, "a person, in the Linear description"})
+
+      assert Message.owed(ctx.issue_id) == %{messages: [], asks: [], children: []}
+      refute ctx.issue_id in Message.owed_tickets(settings: @on)
+      assert Message.tend(ctx.issue_id, opts(%{})) == :done
+      refute_received {:turn, _junction, _prompt}
+      assert echo.id in Enum.map(RunStore.list_ticket_events(ctx.issue_id, types: ["message.sent"]), & &1.id)
+
+      # Nor is it given to a run as the person's words when the Conductor does not answer messages.
+      assert Messages.prepend_unread("The prompt.", "default", ctx.issue_id, "run-echo-#{ctx.n}") == "The prompt."
+      assert events(ctx.issue_id, "message.read") == []
+    end
+
     test "a failed turn of another junction counts nothing", ctx do
       before = Facts.events(ctx.issue_id)
       assert Message.unanswered(%{junction: "child_message", issue_id: ctx.issue_id}, nil, "the turn failed") == :ok
@@ -806,6 +822,27 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
       running = fn id -> %{run_id: "run-working", issue_id: id, run_profile: %{harness: "codex"}} end
       answered_in_state!(ctx, %{phase: "In Progress"}, started, running: running)
+    end
+
+    # TP-1700 c6: a message through the control API is how a filed ticket's ask changes: it is
+    # recorded, reaches the Conductor, and its answer records the message as the ask.
+    test "a message through the control API reaches the Conductor, whose answer makes it the ask", ctx do
+      text = "Keep the search text too."
+      params = %{"repo_key" => "default", "issue_identifier" => ctx.record.issue_identifier, "text" => text}
+      answer = reply(%{"ask" => true, "plan" => answered_plan()})
+      more = [settings: @on, turn: turns(%{"message" => answer}), start: fn task -> task.() end]
+
+      conn =
+        Plug.Test.conn(:post, "/api/v1/control/message", Jason.encode!(params))
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> Plug.Conn.assign(:conductor_message, Keyword.put(more, :running, fn _id -> nil end))
+        |> Map.put(:body_params, params)
+        |> SymphonyElixirWeb.ControlApiController.message(params)
+
+      assert %{"event" => %{"id" => message_id, "type" => "message.sent"}} = Jason.decode!(conn.resp_body)
+      assert_received {:turn, "message", _prompt}
+      assert [%{parent: ^message_id}] = events(ctx.issue_id, "conductor.update")
+      assert [_linear, %{source: "message", from: ^message_id, text: "Keep the search text too."}] = TicketPlan.ask(ctx.issue_id)
     end
 
     test "waiting on sub-tickets", ctx do

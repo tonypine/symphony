@@ -10,11 +10,16 @@ defmodule SymphonyElixir.TicketObservation do
   `SymphonyElixir.TicketState.observe/4` and writes the observed fields back through
   `SymphonyElixir.RunStore.update_ticket_state/3` only when one changed, so an identical poll writes
   nothing and a write never touches the record's pause, verdicts or other fields. A fact older than
-  the record's `linear_updated_at` is dropped. The record keeps which read brought its last change
-  (`observed_from`: the poll, a by-id read, the PR and CI watcher or a webhook delivery). Only
+  the record's `linear_updated_at` is dropped. A read whose only news is a newer `updatedAt` (an
+  edit of a filed ticket's title or description, which the record never takes) is unchanged: it
+  writes only the record's `linear_updated_at`, `observed_at` and `observed_from`, so an older fact
+  read after it is still dropped, and announces nothing and asks for no poll. The record keeps which
+  read it last took (`observed_from`: the poll, a by-id read, the PR and CI watcher or a webhook
+  delivery). Only
   `SymphonyElixir.Dispatch.Candidates` reads the observed fields, and an observation records no
-  ledger event, except for drift and a person's edit of a description Symphony wrote, which goes to
-  the ticket's Conductor as a message (`SymphonyElixir.Conductor.DescriptionEdit`).
+  ledger event, except for drift. A ticket's title and description are taken from the read that
+  first observes it (the read that files it); once it has a record, no read changes them: the ask is
+  Symphony's record, changed only through Symphony (`SymphonyElixir.TicketState.observe/4`).
 
   Drift: under `dispatch.source: record`, the phase of a record Symphony owns (`phase_owner:
   :symphony`, written by a move of Symphony's or the Director's) is not read back from Linear. When
@@ -56,7 +61,7 @@ defmodule SymphonyElixir.TicketObservation do
   reads' changes are not announced, since the cycle that made them dispatches from them right after.
 
   Every read other than a webhook delivery is compared with the webhook: a read that changes a field
-  the webhook carries (state, identifier, title, labels, priority, assignee, URL) of an existing
+  the webhook carries (state, identifier, labels, priority, assignee, URL) of an existing
   record, while `linear.webhooks.enabled` is on, counts as "poll first", and the last ten keep the
   ticket and the fields; a read that changes none of them while the record's last change came from a
   webhook counts as "webhook first", once for each change the webhook brought.
@@ -77,7 +82,6 @@ defmodule SymphonyElixir.TicketObservation do
 
   require Logger
 
-  alias SymphonyElixir.Conductor.DescriptionEdit
   alias SymphonyElixir.{Config, DirectorMoves, Orchestrator, RunStore, TicketSignals, TicketState, Tracker}
   alias SymphonyElixir.Linear.{Issue, Webhook}
   alias SymphonyElixir.Pauses.Projector
@@ -95,7 +99,7 @@ defmodule SymphonyElixir.TicketObservation do
   # Well under Linear's 5 s delivery timeout, which also covers the signature check and the relay.
   @delivery_timeout_ms 2_000
   # The record's fields an `Issue` webhook delivery carries, which a later read should find unchanged.
-  @webhook_fields [:issue_identifier, :phase, :title, :labels, :priority, :assignee, :url]
+  @webhook_fields [:issue_identifier, :phase, :labels, :priority, :assignee, :url]
 
   @type outcome :: :updated | :unchanged | :stale
 
@@ -208,36 +212,19 @@ defmodule SymphonyElixir.TicketObservation do
 
     result =
       with {:ok, stored} <- read(issue_id) do
-        repo_key |> observe_record(stored, issue, {now, source}, opts) |> edited(repo_key, stored, issue, opts)
+        observe_record(repo_key, stored, issue, {now, source}, opts)
       end
 
     count(result)
     result
   end
 
-  # A description a read finds changed may hold a person's edit: it goes to the ticket's Conductor
-  # (`SymphonyElixir.Conductor.DescriptionEdit`), never dropped in silence.
-  defp edited({:ok, :updated} = result, repo_key, %{} = stored, %Issue{description: description}, opts) when is_binary(description) do
-    if Map.get(stored, :description) != description do
-      Keyword.get(opts, :description_edited, &DescriptionEdit.observed/4).(repo_key, stored, description, [])
-    end
-
-    result
-  end
-
-  defp edited(result, _repo_key, _stored, _issue, _opts), do: result
-
   @doc """
   Observes what a verified Linear webhook delivery says (`SymphonyElixir.Linear.Webhook.parse/1`):
   an `Issue` create or update goes through `observe/3` with `source: :webhook`, under the repo whose
   record of the ticket the reads already keep, an `Issue` remove marks the ticket's record in
-  every configured repo removed, and a `Comment` create writes the comment's time into the record a
-  configured repo keeps of its ticket (`last_comment_at`, `TicketState.observe_comment/3`):
-  `:updated` and announced when it is newer than the record's, `:unchanged` otherwise, and
-  `:no_record` with nothing written for a ticket no configured repo keeps a record of. Under
-  `dispatch.source: record` the announcement runs a cycle of the ticket's repo, whose plan-comment
-  check reads the plan's comments when the time is newer than the last it acted on. Any other
-  delivery is not observed, and gives nil.
+  every configured repo removed. Any other delivery (a `Comment` one included) is not observed, and
+  gives nil.
 
   A ticket no configured repo has a record of yet (a new one) is filed under the one repo whose poll
   would return it, as `SymphonyElixir.Routing.PollScope.route/3` decides from the delivery's fields.
@@ -649,9 +636,11 @@ defmodule SymphonyElixir.TicketObservation do
         {:ok, :stale}
 
       {_record, :unchanged} ->
-        compare(source, stored, stored, now, opts)
-        revert(owned, stored, issue, now, opts)
-        {:ok, :unchanged}
+        with :ok <- advance(stored, issue, now, source) do
+          compare(source, stored, stored, now, opts)
+          revert(owned, stored, issue, now, opts)
+          {:ok, :unchanged}
+        end
 
       {observed, :changed} ->
         change = {repo_key, issue_id, changed(stored, observed)}
@@ -659,6 +648,18 @@ defmodule SymphonyElixir.TicketObservation do
         stored |> write_and_compare(observed, source, now, opts, revert) |> announce(change, source)
     end
   end
+
+  # Linear's newer `updatedAt` on a read that changes nothing else is kept as the record's
+  # `linear_updated_at`, with the read's time and source, so a fact older than it is dropped as stale
+  # and the record says which read it last took, with nothing announced. The read is not stale, so a
+  # different `updatedAt` is a newer one.
+  defp advance(stored, %Issue{updated_at: %DateTime{} = updated_at} = issue, now, source) do
+    if TicketState.normalize(stored).linear_updated_at == updated_at,
+      do: :ok,
+      else: RunStore.update_ticket_state(stored.issue_id, TicketState.read_stamps(issue, now, source))
+  end
+
+  defp advance(_stored, _issue, _now, _source), do: :ok
 
   # A ticket's one record follows its route: the repo poll that returns it (each repo polls its own
   # scope, the project a ticket is in) moves the same record to that repo, with its questions, pause
@@ -676,7 +677,6 @@ defmodule SymphonyElixir.TicketObservation do
 
   defp observed_delivery?({:issue, _action, %Issue{}, _updated_at}), do: true
   defp observed_delivery?({:issue_removed, issue_id, _identifier}), do: is_binary(issue_id)
-  defp observed_delivery?({:comment, :create, issue_id, %{created_at: %DateTime{}}}), do: is_binary(issue_id)
   defp observed_delivery?(_parsed), do: false
 
   # A changed record is announced (`ObservabilityPubSub.subscribe_ticket_records/0`), so dispatch from
@@ -921,7 +921,6 @@ defmodule SymphonyElixir.TicketObservation do
 
   defp parsed_issue_id({:issue, _action, %Issue{id: id}, _updated_at}), do: id
   defp parsed_issue_id({:issue_removed, id, _identifier}), do: id
-  defp parsed_issue_id({:comment, :create, id, _comment}), do: id
 
   defp observe_parsed({:issue, _action, issue, _updated_at}, opts) do
     {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
@@ -943,27 +942,6 @@ defmodule SymphonyElixir.TicketObservation do
       :error in outcomes -> :error
       :removed in outcomes -> :removed
       true -> :no_record
-    end
-  end
-
-  # A comment made on a ticket a configured repo keeps a record of: its time becomes the record's
-  # `last_comment_at`, announced like any change a delivery brings, so under `dispatch.source: record`
-  # the ticket's repo runs a cycle at once and its plan-comment check reads the comments. A ticket no
-  # repo keeps a record of gets nothing written; nor does an older comment than the record knows.
-  defp observe_parsed({:comment, :create, issue_id, %{created_at: commented_at}}, opts) do
-    {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
-    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-
-    with {:ok, %{repo_key: repo_key} = stored} <- read(issue_id),
-         true <- repo_key in repo_keys(repos),
-         {record, :changed} <- TicketState.observe_comment(stored, commented_at, now),
-         :ok <- RunStore.update_ticket_state(issue_id, Map.take(record, [:last_comment_at, :updated_at])) do
-      :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, [:last_comment_at])
-      :updated
-    else
-      {_record, :unchanged} -> :unchanged
-      {:error, reason} -> comment_failed(issue_id, reason)
-      _no_record -> :no_record
     end
   end
 
@@ -1057,12 +1035,6 @@ defmodule SymphonyElixir.TicketObservation do
       {:ok, nil} -> :no_record
       {:error, reason} -> removal_failed(repo_key, issue_id, reason)
     end
-  end
-
-  defp comment_failed(issue_id, reason) do
-    Logger.warning("Ticket comment observation failed for issue_id=#{issue_id}: #{inspect(reason)}")
-    bump(:errors)
-    :error
   end
 
   defp removal_failed(repo_key, issue_id, reason) do

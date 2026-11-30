@@ -52,13 +52,11 @@ defmodule SymphonyElixir.Messages do
   @doc """
   Records `text` as a message to `repo_key`'s ticket `issue_id`, written by `opts[:by]` (default
   the Director), as `TicketEvents.record/5` answers. `opts[:answers]` names the question the
-  message answers in the person's own words (`question_id`), `opts[:source]` where it came from
-  when no person sent it in Symphony (`linear_description`: a person's edit of the Linear
-  description, `SymphonyElixir.Conductor.DescriptionEdit`) and `opts[:idempotency]` its key.
+  message answers in the person's own words (`question_id`) and `opts[:idempotency]` its key.
   """
   @spec send_message(String.t(), String.t(), String.t(), keyword()) :: {:ok, Event.t()} | {:error, term()}
   def send_message(repo_key, issue_id, text, opts \\ []) do
-    payload = %{text: text, question_id: Keyword.get(opts, :answers), source: Keyword.get(opts, :source)}
+    payload = %{text: text, question_id: Keyword.get(opts, :answers)}
     TicketEvents.record(repo_key, issue_id, "message.sent", payload, [actor: {:person, Keyword.get(opts, :by, @person)}] ++ Keyword.take(opts, [:idempotency]))
   end
 
@@ -179,7 +177,7 @@ defmodule SymphonyElixir.Messages do
   def prepend_unread(prompt, _repo_key, _issue_id, _run_id), do: prompt
 
   defp prepend_for_run(prompt, repo_key, issue_id, run_id) do
-    events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event))
+    events = issue_id |> RunStore.list_ticket_events(types: ["run.started" | @types]) |> List.wrap() |> Enum.filter(&is_struct(&1, Event)) |> without_echoes()
 
     case for_run(events, run_id) do
       [] ->
@@ -228,6 +226,23 @@ defmodule SymphonyElixir.Messages do
       ],
       "\n"
     )
+  end
+
+  @doc """
+  `events` without the messages an older Symphony recorded from a ticket's Linear description
+  (`source: linear_description`, which nothing writes any more) and the Conductor's replies to
+  them. They stay in the record; neither the Conductor, the ticket's timeline and marks nor a run's
+  prompt reads them.
+  """
+  @spec without_echoes([Event.t()]) :: [Event.t()]
+  def without_echoes(events) when is_list(events) do
+    echoes =
+      for %Event{type: "message.sent", id: id, payload: payload} <- events,
+          Map.get(payload, :source, Map.get(payload, "source")) == "linear_description",
+          into: MapSet.new(),
+          do: id
+
+    Enum.reject(events, &(MapSet.member?(echoes, &1.id) or MapSet.member?(echoes, &1.parent)))
   end
 
   @doc "Whether `event` is a message a person wrote."

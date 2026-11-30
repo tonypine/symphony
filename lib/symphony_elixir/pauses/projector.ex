@@ -24,11 +24,10 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   A groomed ticket's description is Symphony's whole (`SymphonyElixir.TicketProjection`): the same
   pass writes `## Ask`, `## Plan` and `## Checks` in place of everything but Symphony's own blocks,
-  each time that text changes, so a person's edit of it in Linear is overwritten then. Only before
-  the first such write (`projected.described`) is the description read for words a person typed
-  that the record does not hold: they are recorded as a further `ask.recorded` first
-  (`TicketProjection.unrecorded_ask/2`). A ticket that holds no ask gets no such text. The
-  walkthrough's `Proved by:` block is not written there: the checks say what is proved.
+  each time that text changes, so a person's edit of it in Linear is overwritten then. The write
+  is one-way: the projector never records an ask, or anything else, from the description it reads.
+  A ticket that holds no ask gets no such text. The walkthrough's `Proved by:` block is not written
+  there: the checks say what is proved.
 
   `apply/2` writes only what differs from what it last applied, which the record keeps
   (`projected`: the labels and the section's hash). A record it never projected compares its labels
@@ -68,9 +67,9 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   require Logger
 
-  alias SymphonyElixir.{DecisionRequest, Decisions, DescriptionLock, IssueSummary, RunStore, TicketEvents}
+  alias SymphonyElixir.{DecisionRequest, Decisions, DescriptionLock, IssueSummary, RunStore}
   alias SymphonyElixir.HumanActions.Request
-  alias SymphonyElixir.{TicketPlan, TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
+  alias SymphonyElixir.{TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
 
   @blocked "Blocked"
   @question_label "Needs Decision"
@@ -305,7 +304,6 @@ defmodule SymphonyElixir.Pauses.Projector do
     issue_id = record.issue_id
 
     with {:ok, description} <- call(fn -> tracker.fetch_issue_description(issue_id) end),
-         {:ok, desired, events} <- with_linear_ask(record, description, desired, events),
          {:ok, updated} <- Decisions.put(projected(description, desired), desired.entries),
          updated = updated |> put_proofs(desired) |> IssueSummary.put_changelog(events),
          :ok <- write_description(tracker, issue_id, description || "", updated) do
@@ -316,30 +314,6 @@ defmodule SymphonyElixir.Pauses.Projector do
   end
 
   defp described?(record), do: match?(%{projected: %{described: true}}, record)
-
-  # Before a groomed ticket's first projection: what a person typed into the description that the
-  # record does not hold is recorded as a further ask, and the projection is rendered with it.
-  # Words too long for an ask are never cut: the description is left to the person.
-  defp with_linear_ask(record, description, %{projection: projection} = desired, events) do
-    first? = is_binary(projection) and not described?(record)
-
-    case if(first?, do: TicketProjection.unrecorded_ask(description, events)) do
-      nil -> {:ok, desired, events}
-      text -> record_linear_ask(record, text, desired)
-    end
-  end
-
-  defp record_linear_ask(record, text, desired) do
-    if String.length(text) > TicketPlan.ask_max() do
-      Logger.warning("The description of issue_id=#{record.issue_id} holds more than an ask may; it is left as the person wrote it")
-      {:ok, %{desired | projection: nil}, []}
-    else
-      with {:ok, _ask} <- TicketEvents.record(record.repo_key, record.issue_id, "ask.recorded", %{text: text, source: "linear"}) do
-        events = history(record.issue_id)
-        {:ok, desired(record, events), events}
-      end
-    end
-  end
 
   # A groomed ticket's description is its ask, plan and checks, above Symphony's own blocks.
   defp projected(description, %{projection: nil}), do: description

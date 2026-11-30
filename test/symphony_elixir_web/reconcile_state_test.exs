@@ -100,7 +100,8 @@ defmodule SymphonyElixirWeb.ReconcileStateTest do
 
     :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_events()
     hand_move = %{issue | state: "Done", updated_at: @moved_at}
-    {:ok, :updated} = TicketObservation.observe(repo_key, hand_move, now: @now, dispatch_source: "record")
+    # The record keeps its phase, so the read changes nothing in it: the move back is all it starts.
+    {:ok, :unchanged} = TicketObservation.observe(repo_key, hand_move, now: @now, dispatch_source: "record")
     # The move back runs in a task of its own and counts itself before it records its outcome.
     assert_receive {:ticket_event, %{issue_id: "issue-1", type: "drift.reverted"}}, 2_000
 

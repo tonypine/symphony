@@ -29,12 +29,6 @@ defmodule SymphonyElixir.Conductor.Message do
   answered once the plan exists: `SymphonyElixir.Conductor` says so as Grooming ends
   (`plan_written/2`).
 
-  A person's edit of a groomed ticket's Linear description, once Symphony wrote it, is a message
-  too (`source: linear_description`, `SymphonyElixir.Conductor.DescriptionEdit`): the turn reads
-  the whole edited text with `rules` that say so, and when the edit changes what is asked its
-  answer gives the words it adds (`added`), which are recorded as the ask in place of the whole
-  description; an answer that changes the ask without them is refused, and the turn tried again.
-
   `tend/2` runs what a ticket is owed. It is started as a message is written (`start/3`), as a
   parent writes a new ask (`recalibrate/3`), as a plan is first written, and by the orchestrator's
   poll for a ticket still owed one (`SymphonyElixir.Orchestrator.conductor_owed/1`), which finds
@@ -109,12 +103,6 @@ defmodule SymphonyElixir.Conductor.Message do
 
   @junction "message"
   @grooming "grooming"
-  @description_edit "linear_description"
-  @edit "This `message` is no message a person sent: it is the ticket's whole Linear description as a person edited it " <>
-          "after Symphony had written it from the asks, the plan and its checks. Read what the edit adds or changes " <>
-          "compared with the asks and the plan. When it changes what is asked, answer `\"ask\": true` with the plan " <>
-          "written again, and put in `added` (then required: an answer without it is refused) the person's own words the edit adds, word for word: Symphony records them " <>
-          "as the new ask in place of the whole description. When it changes nothing, say so in `update`."
   @child_junction "child_message"
   @finished "This ticket is finished, so nothing on it changes any more. Reply to the message. If it asks for more work, " <>
               "put that work in `new_ticket` (`title`, `ask` in the person's own words, optionally `repo`): Symphony creates it " <>
@@ -425,11 +413,7 @@ defmodule SymphonyElixir.Conductor.Message do
     facts = Map.put(facts, :message, said(message))
     facts = if earlier == [], do: facts, else: Map.put(facts, :earlier_messages, earlier)
 
-    cond do
-      finished -> Map.put(facts, :rules, @finished)
-      field(message, :source) == @description_edit -> Map.put(facts, :rules, @edit)
-      true -> answers(facts, plan, message)
-    end
+    if finished, do: Map.put(facts, :rules, @finished), else: answers(facts, plan, message)
   end
 
   defp about(facts, _plan), do: facts
@@ -448,8 +432,7 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   defp said(%Event{} = message) do
-    said = %{event_id: message.id, by: Messages.writer(message.actor), text: Facts.cut(field(message, :text), @message_max)}
-    if field(message, :source) == @description_edit, do: Map.put(said, :source, @description_edit), else: said
+    %{event_id: message.id, by: Messages.writer(message.actor), text: Facts.cut(field(message, :text), @message_max)}
   end
 
   defp child_said(%Event{} = message, child) do
@@ -501,12 +484,10 @@ defmodule SymphonyElixir.Conductor.Message do
     # A new QA check says where it is walked; one it keeps keeps the stored setting (`TicketPlan.write/4`).
     opts = [run_id: run_id, idempotency: "plan.written:#{run_id}", new_ask: answer.ask == true, drop_outcomes: drop?, qa_setting: true]
 
-    with :ok <- added_given(answer, messages),
-         {:ok, _event} <- TicketPlan.write(repo_key, issue_id, next, opts),
+    with {:ok, _event} <- TicketPlan.write(repo_key, issue_id, next, opts),
          :ok <- record_asks(answer, repo_key, issue_id, messages, run_id) do
       :ok
     else
-      {:refused, why} -> {:error, why}
       {:error, {:invalid_plan, reasons}} -> {:error, "its plan was refused: " <> Enum.join(reasons, "; ")}
       {:error, reason} -> {:error, "its plan could not be recorded: #{inspect(reason)}"}
     end
@@ -521,15 +502,14 @@ defmodule SymphonyElixir.Conductor.Message do
   defp answered(%{junction: @junction, message: %{also: also}}), do: for(%{event: %Event{type: "message.sent"} = event} <- also, do: event)
   defp answered(_plan), do: []
 
-  # Each message the turn answered is what is asked now, word for word, oldest first. Of a Linear
-  # description edit, the words the turn says it adds (`added`, `added_given/2`).
+  # Each message the turn answered is what is asked now, word for word, oldest first.
   defp record_asks(%{ask: false}, _repo_key, _issue_id, _messages, _run_id), do: :ok
 
-  defp record_asks(answer, repo_key, issue_id, messages, run_id) do
+  defp record_asks(_answer, repo_key, issue_id, messages, run_id) do
     asked =
       for %Event{id: id} = message <- messages do
         opts = [source: "message", from: id, run_id: run_id, idempotency: "ask.recorded:#{id}"]
-        TicketPlan.record_ask(repo_key, issue_id, asked_text(message, Map.get(answer, :added)), opts)
+        TicketPlan.record_ask(repo_key, issue_id, field(message, :text), opts)
       end
 
     Enum.find(asked, :ok, &match?({:error, _reason}, &1))
@@ -802,19 +782,6 @@ defmodule SymphonyElixir.Conductor.Message do
 
     :ok
   end
-
-  # A Linear description edit holds Symphony's own projection of the ask, the plan and its checks:
-  # recorded whole as an ask, the next projection would nest it inside itself. So an answer that
-  # changes the ask for one names the words the edit adds (`added`), and one that does not is refused.
-  defp added_given(%{ask: true} = answer, messages) do
-    if Enum.any?(messages, &(field(&1, :source) == @description_edit)) and not is_binary(Map.get(answer, :added)),
-      do: {:refused, "it changed the ask for a Linear description edit without `added`, the person's words the edit adds"},
-      else: :ok
-  end
-
-  defp added_given(_answer, _messages), do: :ok
-
-  defp asked_text(message, added), do: if(field(message, :source) == @description_edit, do: added, else: field(message, :text))
 
   defp field(%Event{payload: payload}, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
 end

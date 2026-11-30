@@ -11,12 +11,9 @@ defmodule SymphonyElixir.TicketProjection do
   holds no ask has no projection: the text is never written in place of words Symphony does not
   hold.
 
-  Before the first projection of a ticket the projector reads what the description holds now: words
-  a person typed there since the ask was recorded (`unrecorded_ask/2`) are recorded as a further
-  ask, and only then is the description written. After that first projection an edit a person
-  makes in Linear is never dropped in silence: a text that is none of Symphony's own (`edited/2`)
-  goes to the ticket's Conductor as a message (`SymphonyElixir.Conductor.DescriptionEdit`), which
-  answers it on the ticket, and the next projection writes the description again.
+  The write is one-way: once a ticket is filed its ask is Symphony's record, changed only through
+  Symphony (a message to its Conductor), and what Linear holds in the description is never read
+  back into it. A person's edit there is overwritten by the next projection.
 
   The one writer is `SymphonyElixir.Pauses.Projector`, in the pass that also writes the Decisions
   section: it writes when the text changed. `changed/2` runs that pass, and is called each time a
@@ -50,63 +47,6 @@ defmodule SymphonyElixir.TicketProjection do
   end
 
   defp asks(events), do: for(%{text: text} <- TicketPlan.ask(events), is_binary(text), do: String.trim(text))
-
-  @doc """
-  What a person wrote in the `description` Linear holds that the ticket's `events` do not: its
-  text without Symphony's own blocks (`person_text/1`), when it is none of the asks recorded. Nil
-  when the record holds it already, or the description holds no words of a person. The projector
-  records it as a further ask before it writes the ticket's first projection, which would
-  otherwise destroy what a person typed while Grooming ran.
-  """
-  @spec unrecorded_ask(String.t() | nil, [Event.t()]) :: String.t() | nil
-  def unrecorded_ask(description, events) when is_list(events) do
-    text = person_text(description)
-    if text == "" or text in asks(events), do: nil, else: text
-  end
-
-  @doc """
-  What a person wrote in a groomed ticket's `description` that Symphony did not write: its text
-  without Symphony's own blocks (`person_text/1`), when it is none of the projections Symphony
-  rendered from the ticket's `events` as they grew (`render/1` of each of their prefixes, so a
-  description a newer plan has not reached yet is still Symphony's), none of the asks recorded,
-  and no description edit already sent as a message. Nil otherwise, and for a ticket with no
-  projection. The text is compared whole, never diffed, in the form Linear keeps it in
-  (`comparable/1`): Linear rewrites the markdown it is given (its own list markers, backslash
-  escapes, emphasis marks, blank lines), so what it gives back of Symphony's own write is still
-  Symphony's.
-  """
-  @spec edited(String.t() | nil, [Event.t()]) :: String.t() | nil
-  def edited(description, events) when is_list(events) do
-    text = person_text(description)
-    key = comparable(text)
-    known? = key == "" or render(events) == nil or key in Enum.map(asks(events) ++ edits(events), &comparable/1)
-    if known? or MapSet.member?(rendered(events), key), do: nil, else: text
-  end
-
-  # `text` in a form that is the same for what Symphony writes and what Linear gives back of it: no
-  # list markers at the starts of lines, no backslashes, no `*` or `_` emphasis marks, every run of
-  # white space one space. Only used to compare texts, never written.
-  defp comparable(text) do
-    text
-    |> String.replace(~r/^[ \t]*[-*+][ \t]+/mu, "")
-    |> String.replace(~r/[\\*_]/u, "")
-    |> String.replace(~r/\s+/u, " ")
-    |> String.trim()
-  end
-
-  # Every projection the ticket's events rendered as they grew, comparable.
-  defp rendered(events) do
-    projected = Enum.filter(events, &(&1.type in @types))
-    for n <- 1..length(projected)//1, text = render(Enum.take(projected, n)), is_binary(text), into: MapSet.new(), do: comparable(text)
-  end
-
-  # The description edits already given to the Conductor as messages.
-  defp edits(events) do
-    for %Event{type: "message.sent", payload: payload} <- events, payload_source(payload) == "linear_description", do: String.trim(payload_text(payload))
-  end
-
-  defp payload_source(payload), do: Map.get(payload, :source, Map.get(payload, "source"))
-  defp payload_text(payload), do: to_string(Map.get(payload, :text, Map.get(payload, "text")))
 
   defp checks(events), do: Enum.map_join(TicketChecks.list(events), "\n", &"- [#{&1.state}] #{&1.id}: #{one_line(&1.statement)}")
 
