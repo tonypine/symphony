@@ -2656,7 +2656,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
       issue = %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a", state: "In Progress", labels: ["plan"]}
-      context = %{issue: issue, comment_registry: registry, run_id: "run-1"}
+      context = %{issue: issue, repo_key: "repo-a", comment_registry: registry, run_id: "run-1"}
       choice = &(@human_action |> Map.put("title", "Choice #{&1}") |> put_in(["decision", "question"], "Which way for choice #{&1}?"))
 
       ask = fn number -> request_human_action(context, human_action_scope(), %{}, choice.(number)) end

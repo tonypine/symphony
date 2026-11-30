@@ -734,7 +734,12 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       git!(workspace, ["config", "core.hooksPath", ".githooks"])
       head = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
 
-      context = %{workspace: workspace, command_security: %{origin_url: origin, workspace: workspace}}
+      context = %{
+        repo_key: "default",
+        issue_id: "issue-424",
+        workspace: workspace,
+        command_security: %{origin_url: origin, workspace: workspace}
+      }
 
       settings = %Schema{
         push_check: %Schema.PushCheck{command: ".githooks/pre-push --head", result_file: "tmp/push-check", paths: ["*.ex"]}
@@ -954,6 +959,8 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     test_pid = self()
 
     context = %{
+      repo_key: "default",
+      issue_id: "issue-3187",
       workspace: remote_workspace,
       command_security: %{
         origin_repo: "acme/symphony",
