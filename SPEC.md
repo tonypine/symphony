@@ -589,9 +589,9 @@ what the Conductor's turn at a junction wrote, naming the junction: an update fo
 entry titled Update (a watch turn's update also carries `watch`: the watched `run_id`, `trigger`, `steered`,
 `when` and `stopped`), and the `blocks` the Conductor picked, resolved from the ticket's records
 (`docs/control-api.md`); and advice for the next run, at most 3,000 characters, which the next run's
-prompt carries as its own section, marked as advice and wrapped as untrusted data, and which at
-`after_qa_blocked` carries the `route` Symphony took on the turn's answer (`rerun` or `rework`), and
-at `after_qa_blocked`, `after_qa_fail`, `after_rework` and during a watched run `ticket`, a linked ticket
+prompt carries as its own section, marked as advice and wrapped as untrusted data, and which
+carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass that could not judge
+the change, `rework` at any turn), and at any turn `ticket`, a linked ticket
 Symphony filed through the self-heal lane's filer for a problem that is not this ticket's to solve, which
 holds the ticket when it `blocks` it, filed as its sub-ticket so it runs through its slot (at most `conductor.max_filed_tickets`, 2, per ticket, never from a
 ticket the Conductor filed; `docs/configuration.md#conductor`); a
@@ -3754,7 +3754,7 @@ Rules:
   asked about it (R28a to R28e). A plan version written after the
   newest implementation or rework run started cancels every approval of the code: from `Code Review`,
   `QA`, `CI Fix` and `Merging` the ticket goes to `Rework` and no approval carries it on. So does a
-  Conductor turn's `hold` at `before_merge`, at `message` or on a watch. The PR and CI watcher turns
+  Conductor turn's `hold`, at any turn. The PR and CI watcher turns
   GitHub auto-merge off before such a move (R9a in `docs/pr-ci-decisions.md`). A pull request merged
   by hand meanwhile leaves the ticket out of `Done` until the person waives the open checks.
 - **Explicit handoff.** `In Progress` and `Rework` advance to `Code Review` only on the handoff
