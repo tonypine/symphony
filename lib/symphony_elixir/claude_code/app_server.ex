@@ -1080,7 +1080,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       "--mcp-config",
       mcp_config_path,
       "--strict-mcp-config",
-      # Session-only plugin carrying the Symphony shared skills (commit/pull/linear); discovered
+      # Session-only plugin carrying the Symphony shared skills (commit/pull); discovered
       # without writing SKILL.md files into the workspace worktree.
       "--plugin-dir",
       plugin_dir

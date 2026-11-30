@@ -4,7 +4,7 @@ defmodule SymphonyElixir.SharedSkillsTest do
   alias SymphonyElixir.SharedSkills
 
   test "names/0 lists the repo-agnostic shared skills" do
-    assert SharedSkills.names() == ["commit", "pull", "linear"]
+    assert SharedSkills.names() == ["commit", "pull"]
   end
 
   test "plugin_name/0 is stable" do
@@ -16,8 +16,7 @@ defmodule SymphonyElixir.SharedSkillsTest do
 
     assert Enum.map(files, fn {path, _contents} -> path end) == [
              "/tmp/codex-home/skills/commit/SKILL.md",
-             "/tmp/codex-home/skills/pull/SKILL.md",
-             "/tmp/codex-home/skills/linear/SKILL.md"
+             "/tmp/codex-home/skills/pull/SKILL.md"
            ]
 
     for {path, contents} <- files do
@@ -36,42 +35,22 @@ defmodule SymphonyElixir.SharedSkillsTest do
     assert pull =~ "`github_sync_base` tool"
   end
 
-  test "the linear skill names no tool or field that reads or writes a filed ticket's title or description" do
+  test "the linear guide stays in the repository and reaches no agent session" do
     root = Path.expand("../..", __DIR__)
-    skill = File.read!(Path.join(root, ".agents/skills/linear/SKILL.md"))
 
-    # The shared guide agents read, its priv copy and the one Symphony embeds are the same file.
-    assert File.read!(Path.join(root, "priv/skills/linear/SKILL.md")) == skill
-    {_path, embedded} = "/tmp/codex-home" |> SharedSkills.codex_home_files() |> Enum.find(&String.ends_with?(elem(&1, 0), "/linear/SKILL.md"))
-    assert embedded == skill
+    # The guide exists, for a person's own sessions outside the factory.
+    assert File.read!(Path.join(root, ".agents/skills/linear/SKILL.md")) =~ "name: linear"
 
-    # One bullet per tool. Only linear_create_subissue takes a ticket's title and description, for the
-    # ticket it creates; every other title is an attachment's, a document's or a request's.
-    bullets = skill |> String.split(~r/\n(?=- )/) |> Enum.map(&String.replace(&1, ~r/\s+/, " "))
-    tools = for "- `linear_" <> _rest = bullet <- bullets, into: %{}, do: {bullet |> String.split("`") |> Enum.at(1) |> String.split(" ") |> hd(), bullet}
+    # No session gets it: neither Codex's skills home nor Claude's session plugin carries it.
+    paths =
+      Enum.map(SharedSkills.codex_home_files("/tmp/codex-home") ++ SharedSkills.claude_plugin_files("/tmp/plugin"), &elem(&1, 0))
 
-    assert Map.has_key?(tools, "linear_get_current_issue")
-    assert Map.has_key?(tools, "linear_update_subissue")
+    refute Enum.any?(paths, &String.contains?(&1, "/linear/"))
+    refute SharedSkills.plugin_manifest_json() =~ "linear"
 
-    for {tool, bullet} <- tools, tool != "linear_create_subissue" do
-      refute bullet =~ ~r/description/i, "#{tool} names a description: #{bullet}"
-    end
-
-    titled = for {tool, bullet} <- tools, bullet =~ ~r/\btitles?\b/i, do: tool
-
-    assert Enum.sort(titled) == [
-             "linear_attach_file",
-             "linear_attach_url",
-             "linear_create_document",
-             "linear_create_subissue",
-             "linear_get_document",
-             "linear_request_human_action",
-             "linear_update_document",
-             "linear_withdraw_human_action"
-           ]
-
-    refute skill =~ ~r/titles?\/descriptions?/i
-    assert tools["linear_get_current_issue"] =~ "`ticket_plan`"
+    # And no instruction points a run at it.
+    related = File.read!(Path.join(root, ".symphony/instructions/042-related-skills.md"))
+    refute related =~ "`linear`"
   end
 
   test "claude_plugin_files/1 includes the manifest and one SKILL.md per skill" do
@@ -80,8 +59,7 @@ defmodule SymphonyElixir.SharedSkillsTest do
     assert Enum.map(files, fn {path, _contents} -> path end) == [
              "/tmp/plugin/.claude-plugin/plugin.json",
              "/tmp/plugin/skills/commit/SKILL.md",
-             "/tmp/plugin/skills/pull/SKILL.md",
-             "/tmp/plugin/skills/linear/SKILL.md"
+             "/tmp/plugin/skills/pull/SKILL.md"
            ]
 
     {_manifest_path, manifest_json} = hd(files)
