@@ -548,6 +548,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert identifier == ctx.issue.identifier
       assert_received {:session, ^workspace, session_opts}
       assert session_opts[:tool_scope] == :read_only and session_opts[:read_only] == true
+      assert session_opts[:builtin_tools] == true
       assert session_opts[:settings].execution.max_turns > 1
       assert session_opts[:settings].execution.turn_timeout_ms == 4_321
       assert File.dir?(workspace)

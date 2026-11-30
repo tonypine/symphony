@@ -499,7 +499,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
                )
 
       assert [argv] = argv_lines(ctx.argv_trace)
-      assert String.ends_with?(argv, "--plugin-dir #{plugin_dir_from(argv)} --verbose --output-format stream-json --print --model claude-test")
+      assert String.ends_with?(argv, "--plugin-dir #{plugin_dir_from(argv)} --exclude-dynamic-system-prompt-sections --verbose --output-format stream-json --print --model claude-test")
       refute argv =~ "--effort"
     end
   end
