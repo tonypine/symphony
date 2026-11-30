@@ -107,6 +107,10 @@ final class DispatchTests: XCTestCase {
         XCTAssertFalse(DispatchControl(window: .connected, paused: false, state: checking, now: Date()).canTryNow)
         let headroom = OverviewState(snapshot: StateSnapshot(usageLimits: [.init(phase: .headroom)]))
         XCTAssertFalse(DispatchControl(window: .connected, paused: false, state: headroom, now: Date()).canTryNow)
+        // A reserve hold offers Lift Hold instead (TP-1604).
+        XCTAssertTrue(DispatchControl(window: .connected, paused: false, state: headroom, now: Date()).canLift)
+        XCTAssertFalse(control.canLift)
+        XCTAssertEqual(DispatchControl.liftHoldTitle, "Lift Hold")
         XCTAssertFalse(DispatchControl(window: .stopped, paused: false, state: nil, now: Date()).canTryNow)
     }
 

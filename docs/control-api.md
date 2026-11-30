@@ -1152,8 +1152,12 @@ is a trigger, never a bypass: no run goes past a limit the provider still enforc
 
 The answer is Symphony's pause with `usage_limit`, the hold as `GET /api/v1/state`'s `usage_limits`
 lists it (`phase: "canary"` while it checks), or null once it cleared. A hold already checking
-answers the same, and starts nothing more. No hold on `condition` is `404` `usage_limit_not_found`;
-a headroom hold, which the provider never refused, is `409` `usage_limit_headroom`.
+answers the same, and starts nothing more. No hold on `condition` is `404` `usage_limit_not_found`.
+
+On a reserve hold (`phase: "headroom"`: the provider at its reserve, never a refusal) Resume lifts
+the hold: nothing is tried, the hold clears at once, the runs it held dispatch, and the answer
+carries `lifted_by: "person"` with `usage_limit` null. The hold is not placed again on that window
+until the window resets, the provider's reserve setting changes, or the provider refuses a run.
 
 The reason's time is local to Symphony's host and names its zone (`UTC-3`), so it reads in one clock
 beside the hold's UTC `resume_at` and `resets_at`.

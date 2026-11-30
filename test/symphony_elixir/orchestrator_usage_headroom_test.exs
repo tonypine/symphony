@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Notifications, UsageLimit}
+  alias SymphonyElixir.{Notifications, Pauses, UsageLimit}
 
   @anthropic {"anthropic", :all}
 
@@ -27,6 +27,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     on_exit(fn ->
       Application.delete_env(:symphony_elixir, :memory_tracker_issues)
       RunStore.put_usage_limits(%{})
+      RunStore.put_headroom_lifts(%{})
       File.rm_rf(test_root)
     end)
 
@@ -670,6 +671,188 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
         assert_receive {:usage_read, "opencode-go"}, 5_000
         :sys.get_state(pid)
       end)
+    end
+  end
+
+  describe "a reserve changed in the settings, or lifted by a person (TP-1604)" do
+    @condition "usage_limit:anthropic:all"
+
+    defp reload!(pid) do
+      send(pid, {:config_reloaded, Workflow.symphony_file_path()})
+      :sys.get_state(pid)
+    end
+
+    # A hold at reserve 0.9 with one retry held on it, its reason on Symphony's pause.
+    defp held_on_reserve!(ctx, name, hold_attrs \\ %{}) do
+      write_headroom_workflow!(ctx)
+      pid = start_orchestrator(ctx, name)
+      held = issue("issue-reserve-held-#{name}", "MT-HELD")
+      hold = headroom_hold(ctx, Map.merge(%{utilization: 0.93}, hold_attrs))
+      state = %{:sys.get_state(pid) | usage_limits: %{@anthropic => hold}}
+      {:noreply, state} = Orchestrator.handle_retry_issue_for_test(state, held.id, 2, %{identifier: held.identifier}, fn _ids -> {:ok, [held]} end)
+      :sys.replace_state(pid, fn _ -> state end)
+      :ok = UsageLimit.sync_reasons(state.usage_limits, ctx.now)
+      assert {:ok, %{reasons: [%{waits_on: %{condition: @condition}}]}} = Pauses.get(:symphony)
+      {pid, held}
+    end
+
+    defp reason_text do
+      {:ok, %{reasons: [%{waits_on: %{condition: @condition}, text: text}]}} = Pauses.get(:symphony)
+      text
+    end
+
+    test "raising the reserve above the usage last read clears the hold in the reload itself and releases its runs", ctx do
+      {pid, held} = held_on_reserve!(ctx, :RaisedOrchestrator)
+      :ok = Notifications.subscribe()
+      write_headroom_workflow!(ctx, execution_providers: %{anthropic: %{reserve: 0.95}})
+
+      # No timer fires and no poll runs: the clock never moves and the reload is the only message.
+      log = capture_log(fn -> reload!(pid) end)
+      state = :sys.get_state(pid)
+
+      assert state.usage_limits == %{}
+      assert state.reserves == %{"anthropic" => 0.95}
+      assert RunStore.get_usage_limits() == %{}
+      refute Map.has_key?(state.retry_attempts, held.id)
+      assert Pauses.get(:symphony) == {:ok, nil}
+      assert log =~ "Reserve changed provider=anthropic reserve=0.95; deciding its holds again"
+      assert log =~ "Usage limit resumed provider=anthropic scope=all"
+      assert_receive {:notification_event, %Notifications.Event{event: "usage_limit_resumed"}}, 1_000
+      assert Orchestrator.should_dispatch_issue_for_test(issue("issue-reserve-new", "MT-NEW"), state)
+
+      # A reload that leaves the reserve as it is decides nothing again.
+      assert reload!(pid).reserves == %{"anthropic" => 0.95}
+    end
+
+    test "a reserve still under the usage last read keeps the hold, and its text names the reserve in force", ctx do
+      {pid, _held} = held_on_reserve!(ctx, :KeptOrchestrator, %{utilization: 0.91})
+      assert reason_text() =~ "Anthropic at its 90% reserve: new runs wait until"
+
+      # The window read since is at 93%: the remembered read decides, not the hold's own.
+      :sys.replace_state(pid, &%{&1 | usage_windows: %{{"anthropic", "five_hour"} => %{resets_at: DateTime.add(ctx.now, 3600), utilization: 0.93}}})
+      write_headroom_workflow!(ctx, execution_providers: %{anthropic: %{reserve: 0.92}})
+
+      log = capture_log(fn -> reload!(pid) end)
+      state = :sys.get_state(pid)
+
+      assert %{phase: :headroom, reserve: 0.92, utilization: 0.93} = state.usage_limits[@anthropic]
+      assert %{@anthropic => %{reserve: 0.92}} = RunStore.get_usage_limits()
+      assert reason_text() =~ "Anthropic at its 92% reserve: new runs wait until"
+      assert log =~ "Reserve hold kept provider=anthropic utilization=0.93 reserve=0.92 window=five_hour"
+      refute Orchestrator.should_dispatch_issue_for_test(issue("issue-reserve-new", "MT-NEW"), state)
+    end
+
+    test "removing the reserve clears the hold; lowering it below the usage last read places one", ctx do
+      {pid, _held} = held_on_reserve!(ctx, :RemovedOrchestrator)
+      write_headroom_workflow!(ctx, execution_providers: nil)
+      state = reload!(pid)
+      assert state.usage_limits == %{}
+      assert state.reserves == %{}
+
+      :sys.replace_state(pid, &%{&1 | usage_windows: %{{"anthropic", "five_hour"} => %{resets_at: DateTime.add(ctx.now, 3600), utilization: 0.85}}})
+      write_headroom_workflow!(ctx, execution_providers: %{anthropic: %{reserve: 0.8}})
+      state = reload!(pid)
+
+      assert %{phase: :headroom, reserve: 0.8, utilization: 0.85, window: "five_hour"} = state.usage_limits[@anthropic]
+      assert reason_text() =~ "Anthropic at its 80% reserve"
+    end
+
+    test "a person lifts a reserve hold: it clears at once, its runs go, and the window's next read does not place it again", ctx do
+      {pid, held} = held_on_reserve!(ctx, :LiftOrchestrator)
+      resets_at = DateTime.add(ctx.now, 3600)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{usage_limit: nil, lifted_by: "person"}} = Orchestrator.try_usage_limit_now(pid, @condition)
+        end)
+
+      state = :sys.get_state(pid)
+      assert state.usage_limits == %{}
+      refute Map.has_key?(state.retry_attempts, held.id)
+      assert Pauses.get(:symphony) == {:ok, nil}
+      assert log =~ "Reserve hold lifted by a person condition=#{@condition} provider=anthropic reserve=0.9 window=five_hour"
+      assert %{@anthropic => %{window: "five_hour", resets_at: ^resets_at}} = RunStore.get_headroom_lifts()
+
+      # The next usage read of the same window, still over the reserve, places nothing.
+      running = issue("issue-reserve-running", "MT-RUNNING")
+      start_run!(pid, running)
+      send(pid, {:codex_worker_update, running.id, warning_update(0.95, resets_at)})
+      assert :sys.get_state(pid).usage_limits == %{}
+
+      # The lift outlives a restart, as the holds do.
+      GenServer.stop(pid)
+      pid = start_orchestrator(ctx, :LiftRestartedOrchestrator)
+      assert %{@anthropic => %{resets_at: ^resets_at}} = :sys.get_state(pid).headroom_lifts
+
+      # Once the window reset, its next window at the reserve holds again.
+      set_clock(ctx, DateTime.add(resets_at, 60))
+      start_run!(pid, running)
+      next_reset = DateTime.add(resets_at, 5 * 3600)
+      send(pid, {:codex_worker_update, running.id, warning_update(0.95, next_reset)})
+      state = :sys.get_state(pid)
+      assert %{phase: :headroom, resets_at: ^next_reset} = state.usage_limits[@anthropic]
+      assert state.headroom_lifts == %{}
+      assert RunStore.get_headroom_lifts() == %{}
+    end
+
+    test "a lifted reserve hold comes back when the reserve changes or the provider refuses a run", ctx do
+      {pid, _held} = held_on_reserve!(ctx, :LiftEndsOrchestrator)
+      resets_at = DateTime.add(ctx.now, 3600)
+      windows = %{{"anthropic", "five_hour"} => %{resets_at: resets_at, utilization: 0.93}}
+
+      # The reserve changed: the lift ends, and the window last read decides at the new reserve.
+      assert {:ok, %{lifted_by: "person"}} = Orchestrator.try_usage_limit_now(pid, @condition)
+      :sys.replace_state(pid, &%{&1 | usage_windows: windows})
+      write_headroom_workflow!(ctx, execution_providers: %{anthropic: %{reserve: 0.92}})
+      state = reload!(pid)
+      assert %{phase: :headroom, reserve: 0.92} = state.usage_limits[@anthropic]
+      assert state.headroom_lifts == %{}
+
+      # The provider refused a run after a lift: the refusal holds, and the lift is gone.
+      assert {:ok, %{lifted_by: "person"}} = Orchestrator.try_usage_limit_now(pid, @condition)
+      assert Map.has_key?(:sys.get_state(pid).headroom_lifts, @anthropic)
+      info = %{provider: "anthropic", window: "five_hour", scope: :all, resets_at: resets_at, utilization: 1.0, source: :rate_limit_event}
+      assert {:ok, %{phase: :paused}} = Orchestrator.hold_for_usage_limit(pid, info, "MT-REFUSED")
+      assert :sys.get_state(pid).headroom_lifts == %{}
+
+      # An outage on a lifted key keeps the lift: it says nothing of the reserve.
+      lift = %{window: "five_hour", resets_at: resets_at}
+      :sys.replace_state(pid, &%{&1 | usage_limits: %{}, headroom_lifts: %{@anthropic => lift}})
+      outage = %{provider: "anthropic", scope: :all, source: :api_unreachable, error: "connect refused"}
+      assert {:ok, _entry} = Orchestrator.hold_for_usage_limit(pid, outage, "MT-OUTAGE")
+      assert Map.has_key?(:sys.get_state(pid).headroom_lifts, @anthropic)
+    end
+
+    # The 2026-11-25 case end to end: the hold at 70% held a ticket; the reserve raised in Settings
+    # starts it, with the poll ten minutes away.
+    test "a ticket held on the reserve starts as soon as the raised reserve is saved, with no poll due", ctx do
+      settings = [tracker_active_states: ["Todo"], poll_interval_ms: 600_000]
+      write_headroom_workflow!(ctx, settings ++ [execution_providers: %{anthropic: %{reserve: 0.7}}])
+      hold = headroom_hold(ctx, %{window: "seven_day", reserve: 0.7, utilization: 0.72})
+      :ok = RunStore.put_usage_limits(%{@anthropic => hold})
+      queued = issue("issue-reserve-queued", "MT-QUEUED", %{state: "Todo"})
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [queued])
+      runs_for = fn issue_id -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue_id)) end
+
+      capture_log(fn ->
+        pid = start_orchestrator(ctx, :SettingsSaveOrchestrator)
+        assert runs_for.(queued.id) == []
+        assert reason_text() =~ "Anthropic at its 70% reserve: new runs wait until"
+
+        write_headroom_workflow!(ctx, settings ++ [execution_providers: %{anthropic: %{reserve: 0.8}}])
+        reload!(pid)
+
+        assert :sys.get_state(pid).usage_limits == %{}
+        wait_until(fn -> runs_for.(queued.id) != [] end)
+      end)
+    end
+
+    test "the run store keeps the lifts beside the holds, and an empty map clears them", ctx do
+      write_headroom_workflow!(ctx)
+      :ok = RunStore.put_headroom_lifts(%{@anthropic => %{window: "five_hour", resets_at: DateTime.add(ctx.now, 3600)}})
+      assert %{@anthropic => _lift} = RunStore.get_headroom_lifts()
+      assert RunStore.put_headroom_lifts(%{}) == :ok
+      assert RunStore.get_headroom_lifts() == %{}
     end
   end
 end

@@ -420,6 +420,10 @@ public struct StateSnapshot: Equatable {
         /// headroom hold the provider never refused, has nothing to try.
         public var canTryNow: Bool { phase == .paused }
 
+        /// Lift Hold lifts a reserve (headroom) hold at once (TP-1604): the provider never refused a run, so nothing is
+        /// tried, and the hold stays lifted on its window until the window resets or the reserve changes.
+        public var canLift: Bool { phase == .headroom }
+
         public init(
             provider: String = "anthropic",
             scope: String = "all",

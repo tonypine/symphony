@@ -578,7 +578,8 @@ Claude reports that share of a window used, Anthropic is at its reserve until th
 start on their fallbacks or wait, while runs in flight finish and landing runs still start. The dashboards
 show `Holding new runs: Anthropic at its 90% reserve, resets ~14:05`. Claude only reports utilization from
 about 75%, so a lower reserve acts as if set there. Only a provider whose usage Symphony reads takes a
-reserve.
+reserve. Changing the reserve decides the hold again at once from the usage last read, and Lift hold
+on Home lifts it for the rest of its window.
 
 ### Docker
 

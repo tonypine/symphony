@@ -4655,6 +4655,17 @@ operator's own sessions: the provider is at its reserve.
   situation's words.
 - At `resume_at` the hold clears without a canary, and held retries return to normal candidate
   selection. It is persisted and restored on startup as a headroom hold.
+- A config reload that changes a provider's `reserve` (raised, lowered or removed) decides that
+  provider's holds again in the handling of the reload itself, with the usage last read; no timer,
+  schedule or poll is involved. A headroom hold whose window is now under the reserve (or with no
+  reserve left) clears and its held retries dispatch at once; one still at or above it stays and
+  takes the new `reserve`, so its reason names the reserve in force. A paused hold from the
+  provider's refusal is checked at once as Try Now does; a canary already out is left to decide. A
+  reserve lowered below a window last read places the hold.
+- A person may lift a headroom hold (`POST /api/v1/control/resume` with its condition): it clears
+  at once without a canary and its held retries dispatch. The lift is persisted with the window's
+  `resets_at`, and no headroom hold is placed again on that key until the window resets, the
+  provider's reserve changes, or the provider refuses a run.
 - Log `Usage limit headroom hold provider=… utilization=… reserve=…` when the hold is created,
   moved out or raised. Emit one `usage_limit_headroom` notification when it is created and one
   `usage_limit_resumed` when it clears.

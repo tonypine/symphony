@@ -22,6 +22,9 @@ public enum ControlAction: Equatable {
     /// Try Now: the Director says a usage limit is back, so Symphony checks the hold waiting on `condition`
     /// (`usage_limit:anthropic:all`) at once, with one held run as the canary, instead of at its recorded reset.
     case tryNow(condition: String)
+    /// Lift Hold (TP-1604): the Director lifts a reserve hold on `condition` (`usage_limit:anthropic:all`). It is Resume
+    /// with the condition, as Try Now is: on a reserve hold nothing is tried, the hold clears at once and its runs start.
+    case liftHold(condition: String)
     /// Stops the agent running on the ticket.
     case stop(String)
     /// The Director's moves from the Inbox (DD4): each names the ticket; Symphony checks its state.
@@ -147,7 +150,7 @@ public enum ControlAction: Equatable {
         switch self {
         case .pause, .pauseWithReason, .pauseForUpdate:
             return "api/v1/control/pause"
-        case .resume, .resumeUpdate, .tryNow:
+        case .resume, .resumeUpdate, .tryNow, .liftHold:
             return "api/v1/control/resume"
         case .updateReady:
             return "api/v1/control/update_ready"
@@ -233,7 +236,8 @@ public enum ControlAction: Equatable {
              let .move(identifier, _, _),
              let .decide(identifier, _, _, _), let .unblock(identifier), let .undo(identifier):
             return identifier
-        case .pause, .pauseWithReason, .pauseForUpdate, .resume, .resumeUpdate, .updateReady, .handover, .tryNow, .stop, .start, .queueMove, .slots,
+        case .pause, .pauseWithReason, .pauseForUpdate, .resume, .resumeUpdate, .updateReady, .handover, .tryNow, .liftHold, .stop, .start,
+             .queueMove, .slots,
              .message, .blocker,
              .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .looked, .saveView,
              .deleteView:
@@ -260,7 +264,7 @@ public enum ControlAction: Equatable {
             return ["count": count]
         case let .saveView(draft):
             return draft.body
-        case let .tryNow(condition):
+        case let .tryNow(condition), let .liftHold(condition):
             return ["condition": condition]
         case let .pauseRepository(_, reason):
             // Without one, Symphony gives the pause its own line.
@@ -324,6 +328,8 @@ public enum ControlAction: Equatable {
             return "Symphony can't stop yet"
         case .tryNow:
             return "Couldn't check the usage limit"
+        case .liftHold:
+            return "Couldn't lift the hold"
         case let .stop(identifier):
             return "Couldn't stop \(identifier)"
         case let .approvePlan(identifier):
