@@ -19,6 +19,7 @@ defmodule SymphonyElixirWeb.TicketDecisionsTest do
   defmodule Store do
     @moduledoc false
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
+    def update_ticket_state(issue_id, attrs), do: RunStore.update_ticket_state(issue_id, attrs)
 
     def record_ticket_decisions(repo_key, issue_id, entries, backfill) do
       if Process.get(:store_down), do: {:error, :timeout}, else: RunStore.record_ticket_decisions(repo_key, issue_id, entries, backfill)
