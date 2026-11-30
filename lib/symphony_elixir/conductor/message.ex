@@ -508,7 +508,7 @@ defmodule SymphonyElixir.Conductor.Message do
   # Each message the turn answered is what is asked now, word for word, oldest first.
   defp record_asks(%{ask: false}, _repo_key, _issue_id, _messages, _run_id), do: :ok
 
-  defp record_asks(answer, repo_key, issue_id, messages, run_id) do
+  defp record_asks(_answer, repo_key, issue_id, messages, run_id) do
     asked =
       for %Event{id: id} = message <- messages do
         opts = [source: "message", from: id, run_id: run_id, idempotency: "ask.recorded:#{id}"]
