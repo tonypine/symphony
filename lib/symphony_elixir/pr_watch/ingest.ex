@@ -13,7 +13,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | Delivery | Records it names | Patch |
   | --- | --- | --- |
   | `check_suite`, `check_run`, `workflow_run` completed | the PR it lists, or its head | a failure on the record's head: `ci: :red`; else none |
-  | `pull_request` `opened` on a ticket's branch (`auto/<identifier>`) | none | the PR goes on that ticket's record at once, through the PR tool's own path (`SymphonyElixir.TicketPullRequest.record_created/4`), whether or not a watcher runs |
+  | `pull_request` `opened` on a ticket's branch (`auto/<identifier>`) | none | the PR goes on that ticket's record at once, through the PR tool's own path (`SymphonyElixir.TicketPullRequest.record_created/4`), under the ticket's repository resolved as the tools resolve it and only when the PR was opened in that repository's GitHub repository, whether or not a watcher runs |
   | `pull_request` `synchronize` | the PR | the new head, `ci: :pending`, `mergeable: :unknown` |
   | `pull_request` `reopened` | the PR | `pr: :open`, its head |
   | `pull_request` `closed` | the PR | `pr: :merged` or `pr: :closed`; a merge also moves its base, as a push |
@@ -27,7 +27,11 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   delivery whose signature failed counts as a signature failure.
   """
 
+  require Logger
+
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.CiWait
+  alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
   alias SymphonyElixir.{ReleaseBuild, RunStore, TicketPullRequest}
@@ -57,24 +61,45 @@ defmodule SymphonyElixir.PrWatch.Ingest do
 
   # A pull request opened on a ticket's branch is that ticket's PR from the moment GitHub says so:
   # recorded as the PR tool records it, so a PR the tool already recorded is not recorded twice.
-  # The ticket is the one Symphony's records name by the branch's identifier; any other branch
-  # records nothing.
-  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> id, pr_urls: [pr_url | _]}}),
-    do: record_opened(ticket_named(id), pr_url, "auto/" <> id)
-
-  defp opened(_delivery), do: :ignored
-
-  defp record_opened(ticket, pr_url, branch) do
-    case ticket do
+  # The ticket is the one Symphony's records name by the branch's identifier whose repository,
+  # resolved as the tools resolve it (`SymphonyElixir.AgentTools.TicketRepo`), is the GitHub
+  # repository the PR was opened in. A ticket whose repository does not resolve, a PR opened in
+  # another repository, and any other branch record nothing.
+  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> id = branch, pr_urls: [pr_url | _]}}) do
+    case ticket_of(id, GitHubRepo.gh_repo_from_url(repository_of(pr_url))) do
       %{repo_key: repo_key, issue_id: issue_id} -> TicketPullRequest.record_created(repo_key, issue_id, pr_url, branch)
       nil -> :ignored
     end
   end
 
+  defp opened(_delivery), do: :ignored
+
+  defp ticket_of(identifier, github_repository) do
+    case records_named(identifier) do
+      [] ->
+        nil
+
+      records ->
+        with nil <- Enum.find_value(records, &repo_ticket(&1.issue_id, github_repository)) do
+          Logger.warning("Pull request opened on auto/#{identifier} in #{inspect(github_repository)}: no ticket #{identifier} of that repository; nothing recorded")
+          nil
+        end
+    end
+  end
+
+  defp repo_ticket(issue_id, github_repository) do
+    with {:ok, %{"key" => repo_key, "github_repository" => ticket_repository}} <- TicketRepo.attributes(%{issue_id: issue_id}),
+         true <- GitHubRepo.same?(ticket_repository, github_repository) do
+      %{repo_key: repo_key, issue_id: issue_id}
+    else
+      _other -> nil
+    end
+  end
+
   # A store that cannot be read names no ticket.
-  defp ticket_named(identifier) do
+  defp records_named(identifier) do
     records = with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])
-    Enum.find(records, &(Map.get(&1, :issue_identifier) == identifier and is_binary(Map.get(&1, :repo_key))))
+    Enum.filter(records, &(Map.get(&1, :issue_identifier) == identifier and is_binary(Map.get(&1, :issue_id))))
   end
 
   # A finished workflow run on a watched commit, or a release run on main, checks that commit's

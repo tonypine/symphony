@@ -37,6 +37,45 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
     )
   end
 
+  # Two repositories besides the default: `app`, a checkout whose origin is acme/app (@repo_url),
+  # and `other`, whose origin is acme/other. A ticket belongs to one only through its record.
+  defp opened_repos! do
+    path = Workflow.workflow_file_path()
+
+    checkouts =
+      for name <- ["app", "other"] do
+        dir = Path.join(System.tmp_dir!(), "symphony-ingest-#{name}-#{System.unique_integer([:positive])}")
+        File.mkdir_p!(dir)
+        {_output, 0} = System.cmd("git", ["init", "-q", dir])
+        {_output, 0} = System.cmd("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/#{name}.git"])
+        File.cp!(path, Path.join(dir, "WORKFLOW.md"))
+        on_exit(fn -> File.rm_rf(dir) end)
+        %{"name" => name, "path" => dir, "workflow" => "WORKFLOW.md", "team" => String.capitalize(name), "workflow_source" => "local"}
+      end
+
+    write_workflow_file!(path,
+      pr_review_mode: "polling",
+      ci: %{enabled: true, log_excerpt_lines: 20},
+      github: %{webhooks: %{enabled: true, secret: "s3cret"}},
+      repos: [%{"name" => "default", "path" => Path.dirname(path), "workflow" => Path.basename(path), "team" => "Test"} | checkouts]
+    )
+  end
+
+  defp opened(branch, url) do
+    {:ci,
+     %{
+       event: "pull_request",
+       action: "opened",
+       head_sha: "head-77",
+       conclusion: nil,
+       completed_at: nil,
+       pr_urls: [url],
+       merged: false,
+       base_ref: "main",
+       head_branch: branch
+     }}
+  end
+
   defp watch(attrs \\ []) do
     Map.merge(
       %{
@@ -137,41 +176,59 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
     end
 
     test "a pull request opened on a ticket's branch records that ticket's PR at once, once, and any other branch records nothing (TP-1708)" do
-      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: "issue-opened", issue_identifier: "TP-77", phase: "In Progress"})
+      opened_repos!()
+      :ok = RunStore.put_ticket_state(%{repo_key: "app", issue_id: "issue-opened", issue_identifier: "TP-77", phase: "In Progress"})
       pr_url = "#{@repo_url}/pull/77"
 
-      opened = fn branch, url ->
-        {:ci,
-         %{
-           event: "pull_request",
-           action: "opened",
-           head_sha: "head-77",
-           conclusion: nil,
-           completed_at: nil,
-           pr_urls: [url],
-           merged: false,
-           base_ref: "main",
-           head_branch: branch
-         }}
-      end
-
       # Recorded when the delivery arrives, with no watcher running and no poll.
-      assert Ingest.deliver(opened.("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
+      assert Ingest.deliver(opened("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
 
       assert %{pr_url: ^pr_url, branch: "auto/TP-77", state: "open", source: "created", recorded_at: recorded_at} =
-               TicketPullRequest.get(@repo_key, "issue-opened")
+               TicketPullRequest.get("app", "issue-opened")
 
       # A repeat delivery of the PR already on the record records nothing again.
-      assert Ingest.deliver(opened.("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
-      assert %{pr_url: ^pr_url, recorded_at: ^recorded_at} = TicketPullRequest.get(@repo_key, "issue-opened")
+      assert Ingest.deliver(opened("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
+      assert %{pr_url: ^pr_url, recorded_at: ^recorded_at} = TicketPullRequest.get("app", "issue-opened")
 
       # A branch that is no ticket's, or names a ticket Symphony has no record of, records nothing.
       for branch <- ["feature/TP-77", "auto/TP-404", nil] do
-        assert Ingest.deliver(opened.(branch, "#{@repo_url}/pull/78"), @repo_url, watchers: []) == :unavailable
+        assert Ingest.deliver(opened(branch, "#{@repo_url}/pull/78"), @repo_url, watchers: []) == :unavailable
       end
 
-      assert %{pr_url: ^pr_url} = TicketPullRequest.get(@repo_key, "issue-opened")
-      refute Enum.any?(TicketPullRequest.list(@repo_key), &(&1.pr_url == "#{@repo_url}/pull/78"))
+      assert %{pr_url: ^pr_url} = TicketPullRequest.get("app", "issue-opened")
+      refute Enum.any?(TicketPullRequest.list("app"), &(&1.pr_url == "#{@repo_url}/pull/78"))
+    end
+
+    test "a pull request opened in another GitHub repository on a ticket's branch, or for a ticket whose repository is not configured, records nothing and logs it (TP-1708)" do
+      opened_repos!()
+      :ok = RunStore.put_ticket_state(%{repo_key: "app", issue_id: "issue-app", issue_identifier: "TP-77", phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "other", issue_id: "issue-other", issue_identifier: "TP-77", phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-unconfigured", issue_id: "issue-unconfigured", issue_identifier: "TP-88", phase: "In Progress"})
+      pr_url = "#{@repo_url}/pull/77"
+      assert Ingest.deliver(opened("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
+      assert %{pr_url: ^pr_url, recorded_at: recorded_at} = TicketPullRequest.get("app", "issue-app")
+
+      # Two tickets share the identifier across repositories: the delivery's GitHub repository decides.
+      other_url = "https://github.com/acme/other/pull/5"
+      assert Ingest.deliver(opened("auto/TP-77", other_url), "https://github.com/acme/other", watchers: []) == :ok
+      assert %{pr_url: ^other_url} = TicketPullRequest.get("other", "issue-other")
+      assert %{pr_url: ^pr_url, recorded_at: ^recorded_at} = TicketPullRequest.get("app", "issue-app")
+
+      log =
+        capture_log(fn ->
+          # A PR opened in a repository no ticket TP-77 belongs to leaves the recorded PRs as they are.
+          stranger = "https://github.com/stranger/fork/pull/9"
+          assert Ingest.deliver(opened("auto/TP-77", stranger), "https://github.com/stranger/fork", watchers: []) == :unavailable
+
+          # A ticket whose record names a repository that is not configured records nothing.
+          assert Ingest.deliver(opened("auto/TP-88", "#{@repo_url}/pull/88"), @repo_url, watchers: []) == :unavailable
+        end)
+
+      assert %{pr_url: ^pr_url, recorded_at: ^recorded_at} = TicketPullRequest.get("app", "issue-app")
+      assert %{pr_url: ^other_url} = TicketPullRequest.get("other", "issue-other")
+      assert TicketPullRequest.get("repo-unconfigured", "issue-unconfigured") == nil
+      assert log =~ ~s(in "stranger/fork": no ticket TP-77 of that repository; nothing recorded)
+      assert log =~ ~s(issue_id="issue-unconfigured": {:repo_not_configured, "repo-unconfigured"})
     end
 
     test "a finished workflow run or check suite on a commit lifts the CI wait of a ticket paused on it (TP-1376)" do
