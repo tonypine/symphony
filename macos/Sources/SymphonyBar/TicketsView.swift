@@ -90,6 +90,11 @@ extension SymphonyWindowModel {
         sendDispatch(.tryNow(condition: limit.condition)) { $0.dispatchPopoverShown = false }
     }
 
+    /// Lift Hold needs no sheet: a person's word lifts a reserve hold, which the provider never refused (TP-1604).
+    func liftReserveHold(_ limit: StateSnapshot.UsageLimit) {
+        sendDispatch(.liftHold(condition: limit.condition)) { $0.dispatchPopoverShown = false }
+    }
+
     /// Cancel Update or Update Now Anyway, from the popover: the menu's item does it, so both do the same.
     func performUpdateAction(_ action: WindowState.Action) {
         dispatchPopoverShown = false
@@ -801,6 +806,7 @@ struct DispatchControlButton: View {
                     pause: model.openPauseSheet,
                     resume: model.resumeDispatch,
                     tryNow: model.tryUsageLimitNow,
+                    lift: model.liftReserveHold,
                     cancelUpdate: { model.performUpdateAction(.cancelUpdate) },
                     updateNow: { model.performUpdateAction(.updateNow) }
                 )
@@ -816,6 +822,7 @@ struct DispatchPopover: View {
         var pause: () -> Void = {}
         var resume: () -> Void = {}
         var tryNow: (StateSnapshot.UsageLimit) -> Void = { _ in }
+        var lift: (StateSnapshot.UsageLimit) -> Void = { _ in }
         var cancelUpdate: () -> Void = {}
         var updateNow: () -> Void = {}
     }
@@ -868,6 +875,12 @@ struct DispatchPopover: View {
                         Button(DispatchControl.tryNowTitle) { actions.tryNow(limit) }
                             .help(StatusMenu.tryNowHelp)
                             .accessibilityHint(StatusMenu.tryNowHelp)
+                            .disabled(working)
+                    }
+                    if control.canLift, let limit = control.lift {
+                        Button(DispatchControl.liftHoldTitle) { actions.lift(limit) }
+                            .help(StatusMenu.liftHoldHelp)
+                            .accessibilityHint(StatusMenu.liftHoldHelp)
                             .disabled(working)
                     }
                 }

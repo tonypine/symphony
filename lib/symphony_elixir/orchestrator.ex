@@ -250,6 +250,13 @@ defmodule SymphonyElixir.Orchestrator do
       continuation_dispatch: nil,
       usage_limit_timers: %{},
       usage_windows: %{},
+      # Each provider's reserve (`execution.providers.<provider>.reserve`) as last read, so a config
+      # reload that changes one decides its reserve holds again (`reserves_changed/2`).
+      reserves: %{},
+      # The reserve holds a person lifted (`try_usage_limit_now/2` on a headroom hold), by hold key,
+      # each with the window and its `resets_at`: the hold is not placed again on that window until
+      # it resets, the provider's reserve changes, or the provider refuses a run.
+      headroom_lifts: %{},
       # When each provider whose usage Symphony reads from the provider itself last started a read
       # (`SymphonyElixir.ProviderUsage`), so a working run reads it at most once a minute.
       provider_usage_read_at: %{},
@@ -325,6 +332,8 @@ defmodule SymphonyElixir.Orchestrator do
       self_heal_opts: Keyword.get(opts, :self_heal_opts, []),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
       dispatch_settings: Settings.read(),
+      reserves: read_reserves(),
+      headroom_lifts: persisted_headroom_lifts(),
       config_reload_handler: config_reload_handler
     }
 
@@ -472,7 +481,12 @@ defmodule SymphonyElixir.Orchestrator do
   # A reload of `symphony.yml` or a repository's workflow that changes what dispatch reads (a slot
   # limit raised, a priority or an active state added, the dispatch source switched) may free a
   # ticket, so it runs a cycle at once. A reload that leaves them as they were runs none.
+  #
+  # A reload that changes a provider's reserve decides that provider's holds again in the same
+  # handling (`reserves_changed/2`): the change is the trigger, no timer or poll waits on it.
   defp handle_info_message({:config_reloaded, _path}, state) do
+    state = reserves_changed(state, read_reserves())
+
     case Settings.read() do
       settings when settings == state.dispatch_settings -> {:noreply, state}
       settings -> {:noreply, request_cycle(%{state | dispatch_settings: settings})}
@@ -9539,9 +9553,12 @@ defmodule SymphonyElixir.Orchestrator do
 
   Returns Symphony's pause with the hold as it now stands (`usage_limit`, nil once it cleared:
   nothing was held, so nothing needed a canary). A hold already checking answers as it stands.
-  `{:error, {:usage_limit_not_found, condition}}` when no hold waits on `condition`, and
-  `{:error, {:usage_limit_headroom, condition}}` for a headroom hold, which the provider never
-  refused.
+  `{:error, {:usage_limit_not_found, condition}}` when no hold waits on `condition`.
+
+  A headroom hold (the provider at its reserve, `phase: :headroom`) was never a refusal, so nothing
+  is tried: the person's word lifts it at once, the runs it held dispatch, and the answer carries
+  `lifted_by: "person"`. The hold is not placed again on that window until the window resets, the
+  provider's reserve changes, or the provider refuses a run.
   """
   @spec try_usage_limit_now(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(condition), do: try_usage_limit_now(__MODULE__, condition)
@@ -9975,8 +9992,10 @@ defmodule SymphonyElixir.Orchestrator do
       {key, %{phase: :canary}} ->
         {:reply, {:ok, usage_limit_check_payload(state, key)}, state}
 
-      {_key, _headroom} ->
-        {:reply, {:error, {:usage_limit_headroom, condition}}, state}
+      {key, %{phase: :headroom} = entry} ->
+        state = lift_usage_headroom(state, key, entry)
+        notify_dashboard()
+        {:reply, {:ok, state |> usage_limit_check_payload(key) |> Map.put(:lifted_by, "person")}, state}
 
       nil ->
         {:reply, {:error, {:usage_limit_not_found, condition}}, state}
@@ -11301,9 +11320,18 @@ defmodule SymphonyElixir.Orchestrator do
     if newly_paused?, do: emit_usage_limit_event(:usage_limit_paused, entry, issue_identifier: identifier)
     log_usage_limit_put(entry, existing || continued_outage, identifier, newly_paused?)
 
-    state = put_usage_limits(state, Map.put(state.usage_limits, key, entry))
+    state = state |> put_usage_limits(Map.put(state.usage_limits, key, entry)) |> end_lift_on_refusal(key, entry)
     ask_about_sign_in(entry, state.clock.())
     {arm_usage_limit_timer(state, key, entry), entry}
+  end
+
+  # The provider refused a run: a reserve hold a person lifted on its key is no longer lifted.
+  defp end_lift_on_refusal(%State{} = state, key, entry) do
+    refusal? = not UsageLimit.api_unreachable?(entry) and not UsageLimit.sign_in_failed?(entry)
+
+    if refusal? and Map.has_key?(state.headroom_lifts, key),
+      do: put_headroom_lifts(state, Map.delete(state.headroom_lifts, key)),
+      else: state
   end
 
   # A hold on an agent that can't sign in asks a person once it has lasted
@@ -11403,8 +11431,11 @@ defmodule SymphonyElixir.Orchestrator do
   defp hold_at_reserve(%State{} = state, provider, windows, identifier, opts) do
     case Schema.Execution.reserve(Config.settings!().execution, provider) do
       threshold when is_number(threshold) ->
+        state = drop_reset_headroom_lifts(state)
+
         windows
         |> UsageLimit.headroom_crossings(threshold, state.clock.(), [provider: provider] ++ opts)
+        |> Enum.reject(&Map.has_key?(state.headroom_lifts, UsageLimit.key(&1)))
         |> Enum.reduce(state, &put_usage_headroom(&2, &1, threshold, identifier))
 
       nil ->
@@ -11485,6 +11516,130 @@ defmodule SymphonyElixir.Orchestrator do
     else
       clear_usage_limit(state, key, entry)
     end
+  end
+
+  # A person lifted a reserve hold: the provider never refused a run, so nothing is tried. The hold
+  # clears as at its reset and the runs it held dispatch; the lift is remembered for the window.
+  defp lift_usage_headroom(%State{} = state, key, entry) do
+    Logger.warning(
+      "Reserve hold lifted by a person condition=#{UsageLimit.condition(entry)} provider=#{entry.provider} " <>
+        "reserve=#{Map.get(entry, :reserve)} window=#{entry.window} resets_at=#{format_optional_datetime(entry.resets_at)}"
+    )
+
+    lift = %{window: entry.window, resets_at: entry.resets_at, lifted_at: state.clock.()}
+
+    state
+    |> put_headroom_lifts(Map.put(state.headroom_lifts, key, lift))
+    |> clear_usage_limit(key, entry)
+  end
+
+  # A lift stands until its window resets.
+  defp drop_reset_headroom_lifts(%State{} = state) do
+    now = state.clock.()
+    kept = Map.filter(state.headroom_lifts, fn {_key, lift} -> lift_standing?(lift, now) end)
+    if kept == state.headroom_lifts, do: state, else: put_headroom_lifts(state, kept)
+  end
+
+  defp lift_standing?(%{resets_at: %DateTime{} = resets_at}, now), do: DateTime.compare(resets_at, now) == :gt
+  defp lift_standing?(_lift, _now), do: false
+
+  defp drop_headroom_lifts(%State{} = state, provider) do
+    kept = Map.reject(state.headroom_lifts, fn {{lift_provider, _scope}, _lift} -> lift_provider == provider end)
+    if kept == state.headroom_lifts, do: state, else: put_headroom_lifts(state, kept)
+  end
+
+  defp put_headroom_lifts(%State{} = state, lifts) do
+    lifts |> RunStore.put_headroom_lifts() |> log_run_store_error("persist lifted reserve holds")
+    %{state | headroom_lifts: lifts}
+  end
+
+  defp persisted_headroom_lifts do
+    case RunStore.get_headroom_lifts() do
+      %{} = lifts ->
+        lifts
+
+      {:error, reason} ->
+        Logger.warning("Failed to restore lifted reserve holds from run store: #{inspect(reason)}")
+        %{}
+    end
+  end
+
+  defp read_reserves do
+    execution = Config.settings!().execution
+
+    (execution.providers || %{})
+    |> Map.keys()
+    |> Enum.map(&{&1, Schema.Execution.reserve(execution, &1)})
+    |> Enum.reject(fn {_provider, reserve} -> is_nil(reserve) end)
+    |> Map.new()
+  end
+
+  # `execution.providers.<provider>.reserve` changed (raised, lowered or removed): each provider whose
+  # reserve changed has its holds decided again with the usage last read, and a lift a person made
+  # on it ends. Under the new reserve a reserve hold clears and the runs it held dispatch; still at or
+  # above it, the hold stays and names the reserve now in force. A hold from the provider's refusal
+  # is checked at once, as Try Now does; one already checking is left to its canary. A reserve
+  # lowered below the usage last read places the hold.
+  defp reserves_changed(%State{reserves: reserves} = state, reserves), do: state
+
+  defp reserves_changed(%State{} = state, reserves) do
+    changed =
+      (Map.keys(state.reserves) ++ Map.keys(reserves))
+      |> Enum.uniq()
+      |> Enum.filter(&(Map.get(state.reserves, &1) != Map.get(reserves, &1)))
+      |> Enum.sort()
+
+    state = Enum.reduce(changed, %{state | reserves: reserves}, &decide_reserve_again/2)
+    notify_dashboard()
+    request_cycle(state)
+  end
+
+  defp decide_reserve_again(provider, %State{} = state) do
+    reserve = Map.get(state.reserves, provider)
+    Logger.info("Reserve changed provider=#{provider} reserve=#{inspect(reserve)}; deciding its holds again")
+    state = drop_headroom_lifts(state, provider)
+
+    state =
+      state.usage_limits
+      |> Enum.filter(fn {_key, entry} -> entry.provider == provider end)
+      |> Enum.sort()
+      |> Enum.reduce(state, fn {key, entry}, acc -> decide_hold_again(acc, key, entry, reserve) end)
+
+    hold_at_reserve(state, provider, remembered_windows(state, provider), nil, [])
+  end
+
+  defp decide_hold_again(%State{} = state, key, %{phase: :headroom} = entry, reserve) do
+    utilization = remembered_utilization(state, entry)
+
+    if is_number(reserve) and is_number(utilization) and utilization >= reserve do
+      entry = Map.merge(entry, %{reserve: reserve, utilization: utilization})
+      Logger.warning("Reserve hold kept provider=#{entry.provider} utilization=#{utilization} reserve=#{reserve} window=#{entry.window}")
+      put_usage_limits(state, Map.put(state.usage_limits, key, entry))
+    else
+      clear_usage_limit(state, key, entry)
+    end
+  end
+
+  defp decide_hold_again(%State{} = state, key, %{phase: :paused} = entry, _reserve) do
+    if UsageLimit.api_unreachable?(entry) or UsageLimit.sign_in_failed?(entry),
+      do: state,
+      else: check_usage_limit_now(state, key, entry, &Tracker.fetch_issue_states_by_ids/1)
+  end
+
+  defp decide_hold_again(%State{} = state, _key, _canary, _reserve), do: state
+
+  defp remembered_utilization(%State{} = state, entry) do
+    case Map.get(state.usage_windows, {entry.provider, entry.window}) do
+      %{utilization: utilization} when is_number(utilization) -> utilization
+      _none -> Map.get(entry, :utilization)
+    end
+  end
+
+  # The windows last read for `provider`, as a usage read reports them, for `hold_at_reserve/5`.
+  defp remembered_windows(%State{} = state, provider) do
+    for {{^provider, window}, %{resets_at: %DateTime{} = resets_at, utilization: utilization}} <- state.usage_windows,
+        into: %{},
+        do: {window, %{status: "allowed", utilization: utilization, resets_at: resets_at}}
   end
 
   defp put_usage_limits(%State{} = state, usage_limits) do

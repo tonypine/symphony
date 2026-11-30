@@ -82,6 +82,18 @@ final class ControlAPITests: XCTestCase {
         )
     }
 
+    /// Lift Hold is Resume with a reserve hold's condition (TP-1604).
+    func testLiftHoldRequestNamesTheHoldsCondition() throws {
+        let action = ControlAction.liftHold(condition: "usage_limit:anthropic:all")
+        let request = ControlAPI.request(action, base: base, token: "secret")
+
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:4010/api/v1/control/resume")
+        XCTAssertEqual(try json(request), ["condition": "usage_limit:anthropic:all"])
+        XCTAssertNil(action.moveIdentifier)
+        XCTAssertEqual(action.failurePrefix, "Couldn't lift the hold")
+    }
+
     /// A Resume that lifts nothing says why, instead of succeeding quietly (TP-1471).
     func testAResumeThatLiftsNothingSaysWhy() {
         let body = #"{"error":{"code":"nothing_to_resume","message":"Nothing to resume: no pause of yours or an update's holds Symphony."}}"#
