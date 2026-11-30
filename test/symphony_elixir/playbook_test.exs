@@ -435,7 +435,7 @@ defmodule SymphonyElixir.PlaybookTest do
         assert prompt =~ "## Ticket type: plan"
         assert prompt =~ "Every run on it follows `Parent tickets`, and the `Plan pipeline` when it has an `Artifacts wanted` section."
         assert prompt =~ "A plan ticket is never sent back for missing input and has no readiness check."
-        assert prompt =~ "Do not use the clarification escape hatch for a thin or unclear description, even one with only a `Vision`."
+        assert prompt =~ "Do not use the clarification escape hatch for a thin or unclear ask, even one with only a `Vision`."
         assert prompt =~ "Turn each open question into a decision: the options, the default you recommend and why."
         assert prompt =~ "list every decision under a `Decisions` heading where the plan is handed over for review"
         assert prompt =~ "With no box checked under `Artifacts wanted`, or no such section, the plan is a plain split into sub-tickets."

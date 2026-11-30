@@ -59,7 +59,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # Any other run's sub-issue lands in Todo, in front of the ticket that split it off.
   @todo_state "Todo"
   # Where a withdrawn request's issue goes back to when its history doesn't say.
-  @subissue_update_fields [{"title", :title}, {"description", :description}, {"blocked_by", :blocked_by}, {"cancel_reason", :cancel_reason}]
+  # A filed sub-issue's title and description are not an agent's to change: Symphony's record holds
+  # its ask, so the update takes only its blockers or a cancel.
+  @subissue_update_fields [{"blocked_by", :blocked_by}, {"cancel_reason", :cancel_reason}]
   # A project update notifies everyone following the project, so a run may post only one.
   @project_update_cap_per_run 1
   @project_update_healths ["onTrack", "atRisk", "offTrack"]
@@ -84,8 +86,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     issue(id: $id) {
       id
       identifier
-      title
-      description
       priority
       state { id name type }
       team { id key name }
@@ -106,7 +106,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         nodes {
           id
           identifier
-          title
           state { id name type }
           url
         }
@@ -121,8 +120,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       parent {
         id
         identifier
-        title
-        description
         state { id name type }
         url
       }
@@ -156,14 +153,13 @@ defmodule SymphonyElixir.AgentTools.Linear do
       parent {
         id
         identifier
-        title
         state { name }
         children(first: $first) {
-          nodes { id identifier title state { name } }
+          nodes { id identifier state { name } }
         }
       }
       children(first: $first) {
-        nodes { id identifier title state { name } }
+        nodes { id identifier state { name } }
       }
     }
   }
@@ -174,8 +170,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     issue(id: $id) {
       id
       identifier
-      title
-      description
       priority
       state { id name type }
       labels { nodes { name } }
@@ -197,8 +191,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @team_states_query """
   query SymphonyAgentIssueTeamStates($id: String!) {
     issue(id: $id) {
-      title
-      description
       labels {
         nodes {
           name
@@ -408,20 +400,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @update_subissue_mutation """
-  mutation SymphonyAgentUpdateSubissue($id: String!, $input: IssueUpdateInput!) {
-    issueUpdate(id: $id, input: $input) {
-      success
-      issue {
-        id
-        identifier
-        url
-        state { name }
-      }
-    }
-  }
-  """
-
   @project_update_scope_query """
   query SymphonyAgentProjectUpdateScope($id: String!) {
     issue(id: $id) {
@@ -572,7 +550,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, body} <- signed_graphql(@current_issue_query, %{id: issue_id}, opts) do
       with {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-        {:ok, wrap_issue(issue)}
+        {:ok, issue |> without_ticket_text() |> wrap_issue()}
       end
     end
   end
@@ -582,7 +560,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, body} <- signed_graphql(@subissues_query, %{id: issue_id, first: @related_issue_first}, opts) do
       with {:ok, nodes} <- fetch_path(body, ["data", "issue", "children", "nodes"], []) do
-        {:ok, Enum.map(nodes, &wrap_issue_summary/1)}
+        {:ok, without_ticket_text(nodes)}
       end
     end
   end
@@ -591,7 +569,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   def get_parent_issue(context, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, body} <- signed_graphql(@parent_issue_query, %{id: issue_id}, opts) do
-      {:ok, wrap_issue_summary(get_in(body, ["data", "issue", "parent"]))}
+      {:ok, without_ticket_text(get_in(body, ["data", "issue", "parent"]))}
     end
   end
 
@@ -606,11 +584,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   @spec get_related_issues(context(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def get_related_issues(context, opts \\ []) do
-    with {:ok, related} <- fetch_related_issues(context, opts) do
-      {:ok, Enum.map(related, &wrap_issue_summary/1)}
-    end
-  end
+  def get_related_issues(context, opts \\ []), do: fetch_related_issues(context, opts)
 
   @doc """
   Reads one issue of the current issue's family (its parent, a sibling, a sub-issue, or an issue
@@ -624,7 +598,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, issue_id, relations} <- family_member(related, identifier),
          {:ok, body} <- signed_graphql(@related_issue_query, %{id: issue_id, limit: limit}, opts),
          {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, wrap_related_issue(issue, relations, context, opts)}
+      {:ok, issue |> without_ticket_text() |> wrap_related_issue(relations, context, opts)}
     end
   end
 
@@ -658,7 +632,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     comments = get_in(issue, ["comments", "nodes"]) || []
 
     issue
-    |> wrap_issue_summary()
     |> Map.put("labels", Enum.map(get_in(issue, ["labels", "nodes"]) || [], & &1["name"]))
     |> Map.put("relations", relations)
     |> Map.put("comments", comments |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_related_issues", opts)))
@@ -1001,8 +974,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   @doc """
   Changes a `Backlog` child of the current issue, so a breakdown run can bring its plan in line
-  with review comments. `identifier` names the sub-issue; then either `title` and/or `description`
-  replace its fields and `blocked_by` sets the complete list of sibling sub-issues that block it, as
+  with review comments. `identifier` names the sub-issue; then either `blocked_by` sets the complete
+  list of sibling sub-issues that block it, as
   its stored `:done` dependencies (dependencies on siblings left out are removed, those on other
   tickets stay; no Linear blocker link is written), or `cancel_reason` cancels
   it after posting the reason on it. A sub-issue outside `Backlog` (promoted by the plan's
@@ -1013,10 +986,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
   def update_subissue(context, attrs, opts \\ []) when is_map(attrs) do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, identifier, change} <- validate_subissue_update(attrs),
-         :ok <- reject_unlock_grant(Map.get(change, :description)),
          :ok <-
            SecretScanner.reject_fields_if_secret_pattern(
-             change |> Map.take([:title, :description, :cancel_reason]) |> Enum.to_list(),
+             change |> Map.take([:cancel_reason]) |> Enum.to_list(),
              context,
              "linear_update_subissue",
              opts
@@ -1052,18 +1024,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end)
   end
 
-  defp valid_subissue_field?(:description, value), do: is_binary(value)
   defp valid_subissue_field?(:blocked_by, value), do: valid_blocked_by?(value)
-  defp valid_subissue_field?(_title_or_cancel_reason, value), do: non_blank?(value)
+  defp valid_subissue_field?(:cancel_reason, value), do: non_blank?(value)
 
-  defp subissue_field_error(:title), do: :invalid_subissue_title
-  defp subissue_field_error(:description), do: :invalid_subissue_description
   defp subissue_field_error(:blocked_by), do: :invalid_subissue_blocked_by
   defp subissue_field_error(:cancel_reason), do: :invalid_subissue_cancel_reason
 
   defp normalize_subissue_change(change) do
     change
-    |> Map.update(:title, nil, &String.trim/1)
     |> Map.update(:blocked_by, nil, &normalize_identifiers/1)
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
@@ -1090,28 +1058,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp apply_subissue_change(parent, children, child, change, repo_key, opts) do
-    input = change |> Map.take([:title, :description]) |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
-
-    with :ok <- update_subissue_fields(child, input, opts),
-         :ok <- set_sibling_blockers({parent["id"], repo_key}, children, child, Map.get(change, :blocked_by), opts) do
-      {:ok, Map.merge(%{"identifier" => child["identifier"], "updated" => Map.keys(input) |> Enum.sort()}, blocked_by_result(change))}
+  defp apply_subissue_change(parent, children, child, %{blocked_by: blocked_by}, repo_key, opts) do
+    with :ok <- set_sibling_blockers({parent["id"], repo_key}, children, child, blocked_by, opts) do
+      {:ok, %{"identifier" => child["identifier"], "blockedBy" => blocked_by}}
     end
   end
-
-  defp blocked_by_result(%{blocked_by: blocked_by}), do: %{"blockedBy" => blocked_by}
-  defp blocked_by_result(_change), do: %{}
-
-  defp update_subissue_fields(_child, input, _opts) when map_size(input) == 0, do: :ok
-
-  defp update_subissue_fields(child, input, opts) do
-    with {:ok, response} <- graphql(@update_subissue_mutation, %{id: child["id"], input: input}, opts),
-         {:ok, _response} <- check_mutation_success(response, "issueUpdate") do
-      :ok
-    end
-  end
-
-  defp set_sibling_blockers(_scope, _children, _child, nil, _opts), do: :ok
 
   defp set_sibling_blockers({parent_id, repo_key}, children, child, blocked_by, opts) do
     siblings = children |> Enum.reject(&(&1["id"] == child["id"])) |> Map.new(&{&1["identifier"], &1["id"]})
@@ -2490,7 +2441,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       "type" => "blocks",
       "id" => id,
       "identifier" => identifier || (record && record.issue_identifier),
-      "title" => record && record.title,
       "state" => record && record.phase
     }
   end
@@ -2514,16 +2464,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
     %{
       "id" => issue["id"],
       "identifier" => issue["identifier"],
-      "title" => issue["title"],
       "state" => get_in(issue, ["state", "name"])
     }
   end
 
+  # A filed ticket's title and description are not what a run reads: its ask and plan are Symphony's
+  # record (`ticket_plan`). The reads select neither, and drop them at any depth all the same.
+  defp without_ticket_text(%{} = map), do: map |> Map.drop(["title", "description"]) |> Map.new(fn {key, value} -> {key, without_ticket_text(value)} end)
+  defp without_ticket_text(list) when is_list(list), do: Enum.map(list, &without_ticket_text/1)
+  defp without_ticket_text(value), do: value
+
   defp wrap_issue(issue) when is_map(issue) do
     issue
     |> put_assignee_id()
-    |> wrap_string_field("title", &PromptSafety.linear_issue_title/1)
-    |> wrap_string_field("description", &PromptSafety.linear_issue_body/1)
     |> wrap_nested_comment_nodes()
   end
 
@@ -2534,14 +2487,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp put_assignee_id(issue), do: issue
-
-  defp wrap_issue_summary(issue) when is_map(issue) do
-    issue
-    |> wrap_string_field("title", &PromptSafety.linear_issue_title/1)
-    |> wrap_string_field("description", &PromptSafety.linear_issue_body/1)
-  end
-
-  defp wrap_issue_summary(issue), do: issue
 
   defp wrap_comment(comment) when is_map(comment) do
     comment

@@ -128,17 +128,17 @@ titled `<identifier> · <title>`, and attaches it to the issue;
 reads one with it. They act only on documents this issue's runs created. Edit an
 existing document instead of creating a second one.
 
-The issue description belongs to the person who wrote it. The one part an agent
-writes is the Symphony summary block at its end, through
-`linear_update_issue_summary(status, links, changelog_entry)`; every other byte of
-the description stays as it is (see `Review brief`).
+The ticket's ask and plan are Symphony's record, read with `ticket_plan()`. The one
+part of the Linear issue description an agent writes is the Symphony summary block
+at its end, through `linear_update_issue_summary(status, links, changelog_entry)`
+(see `Review brief`).
 
-Images and files attached to the ticket appear in the description and comments as
+Images and files attached to the ticket appear in its comments as
 `https://uploads.linear.app/...` links that Symphony has pre-signed, so they download
 without a Linear key: save one with `curl -sSfL -o "$TMPDIR/<name>" '<link>'` and open
 the saved file (an image reads like any other file). A link expires after six hours;
-read the issue or comments again with `linear_get_current_issue` or `linear_get_comments`
-for a fresh one. Do not copy these links into comments or the workpad: they stop working.
+read the comments again with `linear_get_comments` for a fresh one. Do not copy these
+links into comments or the workpad: they stop working.
 
 
 ## Command and output hygiene
@@ -290,7 +290,7 @@ What a red head, a conflict or a closed PR does in each state is decided by one 
       When the ticket has a `## User walkthrough` section, copy its numbered steps and expected results into that criterion verbatim, with any `Proved by:` line a step has.
     - Each walkthrough step is proved in one place, and you name it: plan an automated test in this PR for every step code can drive, and write in the plan which test covers which step. Once the test exists, record it on the step (Step 2 says how). A step ending in `Proved by: <test>` (or the older `Proved by: <check> › <test>`) is proved by that named test once its proof is recorded: CI runs the test on the pull request and gates the merge. A step ending in `Proved by: QA`, or one no test covers, is walked by QA. When this run writes a walkthrough (a sub-ticket, a follow-up), write plain steps that name no test and no check, as `Splitting work and out-of-scope improvements` says.
     - If changes touch app files or app behavior, add explicit app-specific flow checks to `Acceptance Criteria` in the workpad (for example: launch path, changed interaction path, and expected result path).
-    - If the ticket description/comment context includes `Validation`, `Test Plan`, or `Testing` sections, copy those requirements into the workpad `Acceptance Criteria` as required checkboxes (no optional downgrade).
+    - If the ticket's ask or plan (the `ticket_plan` tool) or its comments include `Validation`, `Test Plan`, or `Testing` sections, copy those requirements into the workpad `Acceptance Criteria` as required checkboxes (no optional downgrade).
     - If the ticket adds a `symphony.yml` setting, the plan includes its control in the macOS app: in the same PR (add the control, list the key in `SettingsUIManifest.keyPaths`, extend the line editor and its tests), or in a sub-ticket filed with `linear_create_subissue` that the parent's epic review checks and has a `## User walkthrough` for the new control. `mix settings.ui_coverage` fails CI for a setting with neither a control nor an exemption. Never add an exemption yourself: `config/settings_ui_exempt.yml` is agent-protected. If the setting should have no control, say so in the workpad `Confusions` and leave the exemption to a person. See `docs/configuration.md#settings-in-the-macos-app`.
     - If the ticket renames or removes a `symphony.yml` key, the same PR adds its row to `SymphonyElixir.Config.Migration`'s table, or says in the workpad why the key can't migrate and stays refused: an update has to install itself. CI loads the previous release's `symphony.yml` on the new build. See `docs/configuration.md#renamed-keys-are-migrated`.
     - If the work needs a change to an agent-protected file (`WORKFLOW.md`, `symphony.yml`, `.agents/skills`, the CI workflows under `.github` and the other paths the sandbox write-protects), plan to ask for it before the handoff push: one `linear_request_human_action` with an option whose `unlocks` names the paths and whose label says in plain words what it allows (`Allow this ticket to change the workflow settings file`). The person's pick grants the paths for this ticket: the next run may write them, and the PR may land with them. The shared guides' real folder is `.agents/skills`, also reached as `.claude/skills` and `.codex/skills`: a grant on any of the three names covers all of them and the files their links point at (`priv/skills`). In `.github` an option may name just the files the change needs (`.github/workflows/make-all.yml`), and the rest of `.github` stays protected. Never ask the person to type a path or a grant, and never answer the request yourself.
@@ -512,7 +512,8 @@ auth/permissions that cannot be resolved in-session.
 ## In-execution clarification escape hatch (required behavior)
 
 Use this only when planning reaches a fundamentally unclear specification and the
-issue description plus comments give no unambiguous acceptance criteria.
+ticket's ask and plan (the `ticket_plan` tool) plus its comments give no unambiguous
+acceptance criteria.
 
 1. Post the specific unanswered questions as one `linear_request_human_action`
    decision: one question in `decision`, 2 to 4 options, each with what it does,
@@ -597,7 +598,8 @@ Which plan run this is:
 
 ### Plan run (a new plan: no `Sub-issues` in the issue context, or the parent is in `Rework` after a rejection)
 
-1. Read the description and comments, and write the planned split in the workpad.
+1. Read the ticket's ask (the `ticket_plan` tool) and its comments, and write the
+   planned split in the workpad.
 2. Create each sub-ticket with `linear_create_subissue`, in the order they should
    land. Each one must be deliverable as a single PR, with its own acceptance
    criteria and a line naming any earlier sub-ticket it depends on. For every
@@ -669,7 +671,7 @@ What triggers it:
    lists, supervisor notes (`Supervisor review:`, `Supervisor note:`), and integration
    bots. List in the workpad what each comment asks. The answers to the plan's
    questions are people's comments too: replies under the requests the plan run
-   raised, also written into the description's Decisions section. Apply each answer
+   raised, also recorded as the ticket's Decisions. Apply each answer
    to the plan, and ask any choice the revision leaves open with
    `linear_request_human_action`, as the plan run's step 4 says.
 2. Edit the existing artifacts in place instead of posting new copies: documents
@@ -678,12 +680,13 @@ What triggers it:
    `linear_update_comment`. Start each edited artifact with a short note of what
    changed.
 3. Bring the sub-tickets in line with `linear_update_subissue` and
-   `linear_create_subissue`: update the description, title and `blocked_by` of
-   `Backlog` sub-tickets, file new ones, and cancel the ones the change drops with a
-   `cancel_reason` saying why. Leave every sub-ticket outside `Backlog` as it is.
+   `linear_create_subissue`: set the `blocked_by` of `Backlog` sub-tickets, file new
+   ones, and cancel the ones the change drops with a `cancel_reason` saying why. A
+   `Backlog` sub-ticket whose scope the change reshapes is cancelled with its reason
+   and filed again as a new one. Leave every sub-ticket outside `Backlog` as it is.
 4. The parent's own description is the definition of done the epic review resolves, so
    a change that adds or drops a requirement belongs in its rows and its
-   `## User walkthrough`. You cannot edit the description with your tools: state the
+   `## User walkthrough`. Your tools do not change the parent's description: state the
    new wording in the review brief's `What changed since the last brief` and in your
    reply under the comment, so the person approving the plan can set it.
 5. Reply under each comment with `linear_add_comment` and its `parent_id`: what
@@ -877,7 +880,7 @@ a plan handed off to `Plan Review`, and a `linear_request_human_action` decision
   the PR, documents, HTML screens and sub-tickets as `artifacts`, and one
   `changelog_entry` on what this run changed. Symphony dates the entry, keeps the
   older ones below it (trimming the oldest) and leaves the rest of the description
-  as it is. Description reads leave the block out, so never take it as requirements.
+  as it is.
 
 Use this exact format:
 
@@ -978,8 +981,7 @@ it lands depends on the current issue:
 It takes only `title`, `description`,
 an optional `priority` (0 none, 1 urgent, 2 high, 3 medium, 4 low) and an
 optional `blocked_by` list of sibling sub-issue identifiers. It refuses a title
-this run already filed under the current issue and names the earlier sub-issue;
-change that one with `linear_update_subissue` instead.
+this run already filed under the current issue and names the earlier sub-issue.
 
 When a ticket asks you to plan and split work into sub-tickets, create each
 sub-ticket with `linear_create_subissue` rather than only listing the plan.

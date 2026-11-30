@@ -26,17 +26,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @tool_schemas [
     %{
       "name" => "linear_get_current_issue",
-      "description" => "Read full fields for the current Linear issue.",
+      "description" => "Read the current Linear issue: its identifier, state, team, project, branch, url, assignee and priority. Its ask and plan are Symphony's record: read them with ticket_plan.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{
       "name" => "linear_get_subissues",
-      "description" => "Read direct child issues of the current Linear issue.",
+      "description" => "Read direct child issues of the current Linear issue: identifier, state and url of each.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{
       "name" => "linear_get_parent_issue",
-      "description" => "Read the parent issue of the current Linear issue, if any.",
+      "description" => "Read the parent issue of the current Linear issue, if any: its identifier, state and url.",
       "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
     },
     %{
@@ -53,7 +53,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_get_related_issues",
       "description" =>
-        "Without arguments, list the current Linear issue's family as summaries: the issues it blocks and is blocked by, its parent, its siblings (the parent's other sub-issues) and its sub-issues. Pass `identifier` to read one of them in full, with its description, state, labels and comments (newest first), such as a sibling's QA report or the parent's workpad. Any other issue is refused.",
+        "Without arguments, list the current Linear issue's family as summaries: the issues it blocks and is blocked by, its parent, its siblings (the parent's other sub-issues) and its sub-issues. Each summary gives the identifier, the relation and the state. Pass `identifier` to read one of them in full, with its state, labels, relations and comments (newest first), such as a sibling's QA report or the parent's workpad. Any other issue is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -187,15 +187,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_update_subissue",
       "description" =>
-        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: replace its `title` and/or `description`, set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (promoted by the plan's approval, or filed in Todo by a run of a ticket that is not a plan) is refused.",
+        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (promoted by the plan's approval, or filed in Todo by a run of a ticket that is not a plan) is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
         "required" => ["identifier"],
         "properties" => %{
           "identifier" => %{"type" => "string", "description" => "Identifier (e.g. TP-12) of a sub-issue of the current issue."},
-          "title" => %{"type" => "string"},
-          "description" => %{"type" => "string"},
           "blocked_by" => %{
             "type" => "array",
             "items" => %{"type" => "string"},
@@ -1417,7 +1415,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "linear_attach_url" => ["url", "title"],
     "linear_attach_file" => ["local_path", "title", "make_public"],
     "linear_create_subissue" => ["title", "description", "priority", "blocked_by"],
-    "linear_update_subissue" => ["identifier", "title", "description", "blocked_by", "cancel_reason"],
+    "linear_update_subissue" => ["identifier", "blocked_by", "cancel_reason"],
     "linear_add_blocked_by" => ["blocked_by"],
     "linear_create_project_update" => ["body", "health"],
     "linear_create_document" => ["title", "content"],
@@ -2203,7 +2201,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "duplicate_subissue",
-        "message" => "This run already filed #{identifier} with this title under the current issue. Nothing was created. Change #{identifier} with linear_update_subissue instead of filing it again.",
+        "message" => "This run already filed #{identifier} with this title under the current issue, so nothing was created.",
         "identifier" => identifier
       }
     }
@@ -2501,7 +2499,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_subissue_update",
-        "message" => "linear_update_subissue needs `title`, `description` or `blocked_by` to change, or `cancel_reason` alone to cancel. Nothing was changed."
+        "message" => "linear_update_subissue needs `blocked_by` to change, or `cancel_reason` alone to cancel. Nothing was changed."
       }
     }
   end

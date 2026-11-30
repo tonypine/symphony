@@ -74,7 +74,8 @@ Which plan run this is:
 
 ### Plan run (a new plan: no `Sub-issues` in the issue context, or the parent is in `Rework` after a rejection)
 
-1. Read the description and comments, and write the planned split in the workpad.
+1. Read the ticket's ask (the `ticket_plan` tool) and its comments, and write the
+   planned split in the workpad.
 2. Create each sub-ticket with `linear_create_subissue`, in the order they should
    land. Each one must be deliverable as a single PR, with its own acceptance
    criteria and a line naming any earlier sub-ticket it depends on. For every
@@ -146,7 +147,7 @@ What triggers it:
    lists, supervisor notes (`Supervisor review:`, `Supervisor note:`), and integration
    bots. List in the workpad what each comment asks. The answers to the plan's
    questions are people's comments too: replies under the requests the plan run
-   raised, also written into the description's Decisions section. Apply each answer
+   raised, also recorded as the ticket's Decisions. Apply each answer
    to the plan, and ask any choice the revision leaves open with
    `linear_request_human_action`, as the plan run's step 4 says.
 2. Edit the existing artifacts in place instead of posting new copies: documents
@@ -155,12 +156,13 @@ What triggers it:
    `linear_update_comment`. Start each edited artifact with a short note of what
    changed.
 3. Bring the sub-tickets in line with `linear_update_subissue` and
-   `linear_create_subissue`: update the description, title and `blocked_by` of
-   `Backlog` sub-tickets, file new ones, and cancel the ones the change drops with a
-   `cancel_reason` saying why. Leave every sub-ticket outside `Backlog` as it is.
+   `linear_create_subissue`: set the `blocked_by` of `Backlog` sub-tickets, file new
+   ones, and cancel the ones the change drops with a `cancel_reason` saying why. A
+   `Backlog` sub-ticket whose scope the change reshapes is cancelled with its reason
+   and filed again as a new one. Leave every sub-ticket outside `Backlog` as it is.
 4. The parent's own description is the definition of done the epic review resolves, so
    a change that adds or drops a requirement belongs in its rows and its
-   `## User walkthrough`. You cannot edit the description with your tools: state the
+   `## User walkthrough`. Your tools do not change the parent's description: state the
    new wording in the review brief's `What changed since the last brief` and in your
    reply under the comment, so the person approving the plan can set it.
 5. Reply under each comment with `linear_add_comment` and its `parent_id`: what
