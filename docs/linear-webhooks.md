@@ -82,7 +82,8 @@ under the five Linear waits for the answer), Symphony observes it into the ticke
 - An `Issue` create or update is read as the poll reads a ticket and written, as a poll writes it
   and with `observed_from: webhook`, into the record the reads already keep of the ticket. A
   filed ticket's title and description are Symphony's record: no read, a delivery included,
-  changes them, so a delivery that changes only those is `unchanged`. A
+  changes them, so a delivery that changes only those is `unchanged`, even with Linear's newer
+  `updatedAt`: the record keeps that `updatedAt` alone, announces nothing and asks for no poll. A
   ticket no repo has a record of yet (a new one) is filed under the one repo whose poll would
   return it (`SymphonyElixir.Routing.PollScope`): each repo's team, projects (by name, id, or the
   slug the delivery's project URL ends in), labels and assignee, else the tracker's, compared with

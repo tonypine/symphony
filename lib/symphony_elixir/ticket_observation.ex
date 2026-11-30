@@ -10,7 +10,10 @@ defmodule SymphonyElixir.TicketObservation do
   `SymphonyElixir.TicketState.observe/4` and writes the observed fields back through
   `SymphonyElixir.RunStore.update_ticket_state/3` only when one changed, so an identical poll writes
   nothing and a write never touches the record's pause, verdicts or other fields. A fact older than
-  the record's `linear_updated_at` is dropped. The record keeps which read brought its last change
+  the record's `linear_updated_at` is dropped. A read whose only news is a newer `updatedAt` (an
+  edit of a filed ticket's title or description, which the record never takes) is unchanged: it
+  advances the record's `linear_updated_at`, so an older fact read after it is still dropped, and
+  announces nothing and asks for no poll. The record keeps which read brought its last change
   (`observed_from`: the poll, a by-id read, the PR and CI watcher or a webhook delivery). Only
   `SymphonyElixir.Dispatch.Candidates` reads the observed fields, and an observation records no
   ledger event, except for drift. A ticket's title and description are taken from the read that
@@ -632,9 +635,11 @@ defmodule SymphonyElixir.TicketObservation do
         {:ok, :stale}
 
       {_record, :unchanged} ->
-        compare(source, stored, stored, now, opts)
-        revert(owned, stored, issue, now, opts)
-        {:ok, :unchanged}
+        with :ok <- advance(stored, issue) do
+          compare(source, stored, stored, now, opts)
+          revert(owned, stored, issue, now, opts)
+          {:ok, :unchanged}
+        end
 
       {observed, :changed} ->
         change = {repo_key, issue_id, changed(stored, observed)}
@@ -642,6 +647,17 @@ defmodule SymphonyElixir.TicketObservation do
         stored |> write_and_compare(observed, source, now, opts, revert) |> announce(change, source)
     end
   end
+
+  # Linear's newer `updatedAt` on a read that changes nothing else is kept as the record's
+  # `linear_updated_at` alone, so a fact older than it is dropped as stale, with nothing announced.
+  # The read is not stale, so a different `updatedAt` is a newer one.
+  defp advance(stored, %Issue{updated_at: %DateTime{} = updated_at}) do
+    if TicketState.normalize(stored).linear_updated_at == updated_at,
+      do: :ok,
+      else: RunStore.update_ticket_state(stored.issue_id, %{linear_updated_at: updated_at})
+  end
+
+  defp advance(_stored, _issue), do: :ok
 
   # A ticket's one record follows its route: the repo poll that returns it (each repo polls its own
   # scope, the project a ticket is in) moves the same record to that repo, with its questions, pause

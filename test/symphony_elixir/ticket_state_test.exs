@@ -1225,6 +1225,8 @@ defmodule SymphonyElixir.TicketStateTest do
       for source <- [:poll, :by_id, :watcher, :webhook, nil] do
         assert {^record, :unchanged} = TicketState.observe(record, edited, DateTime.add(@observed_at, 60), source)
         assert {^record, :unchanged} = TicketState.observe(record, %{edited | title: nil, description: nil}, DateTime.add(@observed_at, 60), source)
+        # A real edit comes with Linear's newer updatedAt, which alone is no change of the record.
+        assert {^record, :unchanged} = TicketState.observe(record, %{edited | updated_at: DateTime.add(@linear_at, 60)}, DateTime.add(@observed_at, 60), source)
       end
 
       # A record Symphony wrote before any read observed the ticket takes them from the first read.

@@ -378,6 +378,10 @@ nothing, and it writes only those fields, never the record's holds, verdicts or 
 
 - An issue whose `updatedAt` is older than the record's `linear_updated_at` is an older fact: it is
   dropped, counted as stale, and the record is left as it was.
+- A filed ticket's `title` and description are taken from the read that first observes it; no later
+  read changes them. A newer `updatedAt` alone (an edit of those in Linear) is no change: the
+  observation is unchanged, announces nothing and asks for no poll, and only advances the record's
+  `linear_updated_at`, so an older fact read after it is still dropped.
 - A field the source marks `:unknown` (a webhook delivery that doesn't carry it), a missing state and
   a missing `updatedAt` never overwrite the record's value.
 - The observation records no ledger event: a ticket's `phase.entered` stays with Symphony's own

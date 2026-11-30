@@ -386,6 +386,10 @@ defmodule SymphonyElixir.TicketState do
   # The fields an observation of the ticket in Linear writes (`observe/4`).
   @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at last_comment_at)a
 
+  # The observed fields whose change is a change of the ticket: Linear's `updatedAt` moves with every
+  # edit in Linear, including the ones the record never takes (its title and description once filed).
+  @changing_fields @observed_fields -- [:linear_updated_at]
+
   @doc """
   A new record for `repo_key`'s `issue_id`, with any `attrs` applied. `attrs` may set `:phase`,
   `:issue_identifier` and `:ci_states`; anything else is kept.
@@ -513,7 +517,9 @@ defmodule SymphonyElixir.TicketState do
 
   - `:stale` when the issue's `updated_at` is older than the record's `linear_updated_at`: the fact
     is dropped and the record returned as it was;
-  - `:unchanged` when every field already holds what the issue says;
+  - `:unchanged` when every field already holds what the issue says, Linear's `updatedAt` aside: a
+    newer `updatedAt` alone (an edit of a filed ticket's title or description) changes nothing, and
+    the record is returned as it was;
   - `:changed` otherwise, with `observed_at` and `updated_at` set to `observed_at`, and
     `observed_from` to the read's `source` (`t:observation_source/0`); `phase_at` too when the
     phase changed, and `phase_owner` to `:external`, as Linear wrote it.
@@ -540,7 +546,7 @@ defmodule SymphonyElixir.TicketState do
         |> Map.merge(observed_fields(issue, record, source))
         |> normalize()
 
-      if Map.take(observed, @observed_fields) == Map.take(record, @observed_fields) do
+      if Map.take(observed, @changing_fields) == Map.take(record, @changing_fields) do
         {record, :unchanged}
       else
         stamps = %{observed_at: observed_at, observed_from: observation_source(source), updated_at: observed_at}

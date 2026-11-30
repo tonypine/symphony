@@ -164,6 +164,11 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert {:ok, :unchanged} = TicketObservation.observe(repo_key, edited, now: DateTime.add(@now, 60), source: :by_id)
     assert RunStore.get_ticket_state("issue-observed") == stored
 
+    # A real edit comes with Linear's newer updatedAt: still unchanged, keeping that updatedAt alone.
+    edited_at = DateTime.add(@linear_at, 30)
+    assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{edited | updated_at: edited_at}, now: DateTime.add(@now, 90))
+    assert RunStore.get_ticket_state("issue-observed") == %{stored | linear_updated_at: edited_at}
+
     # A newer read that changes something else writes that, and still not the title or description.
     newer = %{edited | priority: 1, updated_at: DateTime.add(@linear_at, 60)}
     assert {:ok, :updated} = TicketObservation.observe(repo_key, newer, now: DateTime.add(@now, 120))
@@ -649,12 +654,21 @@ defmodule SymphonyElixir.TicketObservationTest do
       refute_received {:"$gen_cast", _request}
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
 
-      # Linear's newer updatedAt is written, and the title and description still stay as filed.
-      newer = delivery(%{title: "Renamed in Linear", description: rewritten, updated_at: DateTime.add(@linear_at, 60)})
-      TicketObservation.observe_delivery(newer, now: DateTime.add(@now, 120), orchestrator: self())
-      assert %{title: title, description: description} = RunStore.get_ticket_state("issue-observed")
-      assert {title, description} == {stored.title, stored.description}
+      # A real edit comes with Linear's newer updatedAt: still unchanged, with nothing announced and
+      # no poll asked for. The record keeps the newer updatedAt alone, so an older delivery read after
+      # it is dropped as stale.
+      newer_at = DateTime.add(@linear_at, 60)
+      newer = delivery(%{title: "Renamed in Linear", description: rewritten, updated_at: newer_at})
+      assert TicketObservation.observe_delivery(newer, now: DateTime.add(@now, 120), orchestrator: self()) == :unchanged
+
+      assert RunStore.get_ticket_state("issue-observed") == %{stored | linear_updated_at: newer_at}
       assert RunStore.list_ticket_events("issue-observed", []) == []
+      refute_received {:"$gen_cast", _request}
+      refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
+
+      older = delivery(%{state: "Done", updated_at: DateTime.add(@linear_at, 30)})
+      assert TicketObservation.observe_delivery(older, now: DateTime.add(@now, 180), orchestrator: self()) == :stale
+      assert RunStore.get_ticket_state("issue-observed").phase == stored.phase
     end
 
     test "a delivery Symphony doesn't read is not observed" do
@@ -814,11 +828,13 @@ defmodule SymphonyElixir.TicketObservationTest do
       later = DateTime.add(DateTime.utc_now(), 60)
       moved = linear_issue(%{state: "Done", sub_issues: :unknown, updated_at: later})
       delivery = {:issue, :update, moved, later}
-      assert TicketObservation.observe_delivery(delivery, orchestrator: self(), task_supervisor: @moves) == :updated
+      assert TicketObservation.observe_delivery(delivery, orchestrator: self(), task_supervisor: @moves) == :unchanged
       settle()
 
       assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-      assert %{phase: "Code Review", phase_owner: :symphony} = RunStore.get_ticket_state("issue-observed")
+      # The record keeps its phase and takes Linear's newer updatedAt alone: no change to announce.
+      assert %{phase: "Code Review", phase_owner: :symphony, linear_updated_at: ^later} = RunStore.get_ticket_state("issue-observed")
+      refute_received {:"$gen_cast", _request}
       assert event_types(repo_key) == ["drift.detected", "drift.reverted"]
     end
 
@@ -828,7 +844,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       log =
         capture_log(fn ->
-          assert {:ok, :updated} = on_record(repo_key, hand_move("Done"), @now)
+          assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), @now)
         end)
 
       assert log =~ "Ticket drift: moving back to Code Review failed issue_id=issue-observed issue_identifier=ACME-7: :linear_down"
@@ -858,7 +874,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       # Linear's read of the agent's move, after the record took it.
       moved_at = DateTime.add(DateTime.utc_now(), 60)
-      assert {:ok, :updated} = on_record(repo_key, hand_move("Rework", %{updated_at: moved_at}), moved_at)
+      assert {:ok, :unchanged} = on_record(repo_key, hand_move("Rework", %{updated_at: moved_at}), moved_at)
 
       assert %{phase: "Rework", phase_owner: :symphony} = RunStore.get_ticket_state("issue-observed")
       assert ticket_events(repo_key, "issue-observed", ["drift.detected", "drift.reverted", "drift.revert_failed"]) == []
@@ -958,7 +974,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       delivery = {:issue, :update, hand_move("Done", %{sub_issues: :unknown}), @moved_at}
       opts = [orchestrator: self(), task_supervisor: @moves, timeout_ms: 200, dispatch_source: "record", now: @now]
-      assert TicketObservation.observe_delivery(delivery, opts) == :updated
+      assert TicketObservation.observe_delivery(delivery, opts) == :unchanged
       refute_received {:memory_tracker_state_update, _issue_id, _state}
 
       assert_receive {:ticket_event, %{issue_id: "issue-observed", type: "drift.reverted"}}, 2_000
@@ -973,7 +989,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       log =
         capture_log(fn ->
-          assert {:ok, :updated} = on_record(repo_key, hand_move("Done"), @now)
+          assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), @now)
         end)
 
       assert log =~ "Ticket drift: moving back to Code Review failed issue_id=issue-observed"
@@ -992,7 +1008,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       log =
         capture_log(fn ->
-          assert {:ok, :updated} = TicketObservation.observe(repo_key, hand_move("Done"), opts)
+          assert {:ok, :unchanged} = TicketObservation.observe(repo_key, hand_move("Done"), opts)
         end)
 
       assert log =~ "Ticket drift: the move back did not start issue_id=issue-observed issue_identifier=ACME-7"
@@ -1011,7 +1027,7 @@ defmodule SymphonyElixir.TicketObservationTest do
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_sleep_ms, 10_000)
 
       # Two observations while Linear is slow: one move back waits on Linear, the other adds nothing.
-      assert {:ok, :updated} = observe_on_record(repo_key, hand_move("Done"), @now)
+      assert {:ok, :unchanged} = observe_on_record(repo_key, hand_move("Done"), @now)
       assert {:ok, :unchanged} = observe_on_record(repo_key, hand_move("Done"), DateTime.add(@now, 10))
       assert_receive {:ticket_event, %{issue_id: "issue-observed", type: "drift.detected"}}, 2_000
       mover = eventually(&only_move_back/0)
