@@ -11,8 +11,10 @@ defmodule SymphonyElixir.TicketAskInstructionsTest do
   @repo_workflow Path.join(@root, "WORKFLOW.md")
 
   # Every source of an agent's instructions: the playbook partials, the repo's instruction files, the
-  # Conductor's and QA's prompts, and the shared skills.
-  @sources ["priv/playbook/*.liquid", ".symphony/instructions/*.md", "priv/conductor/**/*.md", "priv/qa_playbooks/*.md", "priv/skills/*/SKILL.md"]
+  # Conductor's and QA's prompts, and the shared skills Symphony provisions into a session. The linear
+  # guide stays in the repository but reaches no session (D1), so it is not one of them.
+  @sources ["priv/playbook/*.liquid", ".symphony/instructions/*.md", "priv/conductor/**/*.md", "priv/qa_playbooks/*.md"] ++
+             Enum.map(SymphonyElixir.SharedSkills.names(), &"priv/skills/#{&1}/SKILL.md")
 
   # Wording that sends a run to the Linear description or title of a filed ticket for what it asks.
   @sends_to_linear [
