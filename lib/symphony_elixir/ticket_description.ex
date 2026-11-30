@@ -17,15 +17,17 @@ defmodule SymphonyElixir.TicketDescription do
 
   @doc """
   The text the next write of the ticket whose record this is starts from: what Symphony last wrote,
-  else the description the record took at filing; empty for no record.
+  else the description the record took at filing, which may be empty. A ticket with no record has
+  none (`{:error, :no_ticket_record}`), nor has a store that can't be read (its error).
   """
-  @spec base(map() | nil | {:error, term()}) :: String.t()
+  @spec base(map() | nil | {:error, term()}) :: {:ok, String.t()} | {:error, term()}
   def base(%{} = record) do
     record = TicketState.normalize(record)
-    record.shown_description || record.description || ""
+    {:ok, record.shown_description || record.description || ""}
   end
 
-  def base(_none), do: ""
+  def base(nil), do: {:error, :no_ticket_record}
+  def base({:error, _reason} = error), do: error
 
   @doc "Whether `text` is the description Symphony last wrote to the ticket whose record this is."
   @spec written?(map() | nil | {:error, term()}, String.t()) :: boolean()
@@ -33,7 +35,7 @@ defmodule SymphonyElixir.TicketDescription do
   def written?(_none, _text), do: false
 
   @doc "The base (`base/1`) of the ticket `issue_id` as `store` (default `SymphonyElixir.RunStore`) holds its record now."
-  @spec read(String.t(), module()) :: String.t()
+  @spec read(String.t(), module()) :: {:ok, String.t()} | {:error, term()}
   def read(issue_id, store \\ RunStore) when is_binary(issue_id), do: base(store.get_ticket_state(issue_id))
 
   @doc """

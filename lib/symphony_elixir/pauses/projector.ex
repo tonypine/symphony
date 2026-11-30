@@ -303,12 +303,14 @@ defmodule SymphonyElixir.Pauses.Projector do
   end
 
   # The description is built from the record (`TicketDescription.base/1`), never read from Linear;
-  # a text Symphony already wrote is not written again.
+  # a text Symphony already wrote is not written again. A record gone or unreadable under the lock
+  # writes nothing: the section stays pending and is written at the next pass.
   defp write_section({tracker, store}, record, last, desired, events) do
     issue_id = record.issue_id
     current = store.get_ticket_state(issue_id)
 
-    with {:ok, updated} <- Decisions.put(projected(TicketDescription.base(current), desired), desired.entries),
+    with {:ok, base} <- TicketDescription.base(current),
+         {:ok, updated} <- Decisions.put(projected(base, desired), desired.entries),
          updated = updated |> put_proofs(desired) |> IssueSummary.put_changelog(events),
          :ok <- write_description({tracker, store}, issue_id, current, updated) do
       {desired.section, described?(record) or is_binary(desired.projection), []}

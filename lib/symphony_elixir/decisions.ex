@@ -472,9 +472,13 @@ defmodule SymphonyElixir.Decisions do
     end
   end
 
+  # A record gone or unreadable writes nothing: the decisions are stored, and the section is
+  # written at the next write.
   defp write_section(tracker, store, issue_id, decisions) do
-    base = TicketDescription.read(issue_id, store)
+    with {:ok, base} <- TicketDescription.read(issue_id, store), do: write_section(tracker, store, issue_id, base, decisions)
+  end
 
+  defp write_section(tracker, store, issue_id, base, decisions) do
     case put(base, decisions) do
       {:ok, ^base} ->
         {:ok, :unchanged}

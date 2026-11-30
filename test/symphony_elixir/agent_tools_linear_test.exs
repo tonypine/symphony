@@ -30,6 +30,12 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
   # The tracker a new sub-issue is read back from to go on Symphony's records: each id is the issue
   # `Process.get(:observed)` names (its identifier), in Todo.
+  # A run store that can't be read; it reports any write.
+  defmodule UnreadableStore do
+    def get_ticket_state(_issue_id), do: {:error, :down}
+    def update_ticket_state(issue_id, attrs), do: send(self(), {:kept, issue_id, attrs}) && :ok
+  end
+
   defmodule ObservedTracker do
     def fetch_issue_states_by_ids(ids) do
       named = Process.get(:observed, %{})
@@ -2184,6 +2190,19 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
                Linear.update_issue_summary(%{issue_id: "issue-current"}, @summary_attrs, linear_client: client)
 
       refute_received {:linear_called, "SymphonyAgentUpdateIssueDescription", _variables}
+    end
+
+    test "a ticket with no record, or a store that can't be read, writes nothing to Linear and keeps nothing" do
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
+      context = %{issue_id: "issue-current"}
+
+      opts = [linear_client: no_linear]
+
+      assert {:error, :no_ticket_record} = Linear.update_issue_summary(context, @summary_attrs, opts)
+      assert RunStore.get_ticket_state("issue-current") == nil
+
+      assert {:error, :down} = Linear.update_issue_summary(context, @summary_attrs, [store: UnreadableStore] ++ opts)
+      refute_received {:kept, _issue_id, _attrs}
     end
 
     test "returns Linear's failures, keeping nothing" do

@@ -28,6 +28,13 @@ defmodule SymphonyElixir.DecisionsTest do
     def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :disk_full}
   end
 
+  # Stores a decision, then answers the read of the description's base with what the test gives.
+  defmodule GoneRecordStore do
+    def get_ticket_state(_issue_id), do: Process.get({__MODULE__, :answer})
+    def record_ticket_decisions(_repo_key, _issue_id, entries, _backfill), do: {:ok, entries}
+    def update_ticket_state(issue_id, attrs), do: send(self(), {:kept, issue_id, attrs}) && :ok
+  end
+
   # Answers the update mutation.
   defmodule FakeClient do
     def graphql(query, variables) do
@@ -420,6 +427,17 @@ defmodule SymphonyElixir.DecisionsTest do
 
       :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: Decisions.start_marker()})
       assert capture_log(fn -> assert {:error, :decisions_block_unterminated} = Decisions.record(@issue_id, [], tracker: FakeTracker, repo_key: @repo_key) end) =~ "unterminated"
+    end
+
+    test "with the projector off, a ticket with no record or a store that can't be read writes nothing to Linear and keeps nothing" do
+      for {answer, reason} <- [{nil, :no_ticket_record}, {{:error, :down}, :down}] do
+        Process.put({GoneRecordStore, :answer}, answer)
+        opts = [tracker: FakeTracker, repo_key: @repo_key, store: GoneRecordStore]
+
+        assert capture_log(fn -> assert {:error, ^reason} = Decisions.record(@issue_id, [entry()], opts) end) =~ inspect(reason)
+        refute_received {:description_written, _issue_id, _description}
+        refute_received {:kept, _issue_id, _attrs}
+      end
     end
 
     test "goes through the tracker it is given" do

@@ -1934,15 +1934,16 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   # The description is built from the record (`TicketDescription`), never read from Linear, and
-  # kept on it once written.
+  # kept on it once written. A ticket with no record, or a store that can't be read, writes nothing.
   defp write_issue_summary(issue_id, summary, opts) do
-    base = TicketDescription.read(issue_id)
+    store = Keyword.get(opts, :store, RunStore)
 
-    with {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
+    with {:ok, base} <- TicketDescription.read(issue_id, store),
+         {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
          variables = %{id: issue_id, description: description},
          {:ok, response} <- graphql(@update_issue_description_mutation, variables, opts),
          {:ok, response} <- check_mutation_success(response, "issueUpdate") do
-      _ = TicketDescription.remember(issue_id, description)
+      _ = TicketDescription.remember(issue_id, description, store)
       {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
     end
   end
