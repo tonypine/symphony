@@ -724,6 +724,7 @@ defmodule SymphonyElixir.McpServerTest do
     pr_body = String.duplicate("Implementation notes with unicode 🚀\n", 256)
 
     context = %{
+      issue_id: "issue-mcp-3052",
       workspace: workspace,
       command_security: %{origin_repo: "acme/symphony", workspace: workspace},
       dependency_gate:
@@ -732,7 +733,7 @@ defmodule SymphonyElixir.McpServerTest do
           dependency_audit_command_runner: audit_runner,
           repo_key: "default"
         ),
-      tool_opts: [git_runner: git_runner, gh_runner: gh_runner]
+      tool_opts: [git_runner: git_runner, gh_runner: gh_runner, repo_key: "default"]
     }
 
     session = start_transport_session!(context, server)

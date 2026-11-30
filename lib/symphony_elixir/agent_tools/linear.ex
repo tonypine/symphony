@@ -540,6 +540,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @type context :: %{
           optional(:issue) => Issue.t() | map(),
           optional(:issue_id) => String.t(),
+          optional(:repo_key) => String.t() | nil,
           optional(:workspace) => Path.t(),
           optional(:comment_registry) => pid() | nil,
           optional(:command_security) => map(),
@@ -1404,13 +1405,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
       else: {:error, :human_actions_disabled}
   end
 
-  # The run's issue carries its repo key; one read by identifier (a Start from the Director, before
-  # TP-1566) may not, and the ticket's record holds it then, so its questions and events land where
-  # the readers look.
-  defp issue_repo_key(%{issue: %{repo_key: repo_key}}) when is_binary(repo_key) and repo_key != "", do: repo_key
-
-  # A context with no current issue reads `{:error, reason}`, whose atom has no record.
-  defp issue_repo_key(context), do: context |> current_issue_id() |> elem(1) |> RunStore.ticket_repo_key()
+  # The run's own repo key, which the tool session carries (`SymphonyElixir.Harnesses.ToolSession`),
+  # never one read off the ticket copy in the context.
+  defp issue_repo_key(context) do
+    case Map.get(context, :repo_key) do
+      repo_key when is_binary(repo_key) and repo_key != "" -> repo_key
+      _none -> nil
+    end
+  end
 
   defp issue_identifier(%{issue: %{identifier: identifier}}) when is_binary(identifier), do: identifier
   defp issue_identifier(_context), do: nil
@@ -2022,8 +2024,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # projection that fails is retried by the reconciler and never fails the call.
   # The ledger recorded them, so the session has the ticket's repo, as the ledger reads it.
   defp project_proofs(context, issue_id) do
-    repo_key = Enum.find([Map.get(context, :repo_key), Map.get(Map.get(context, :issue) || %{}, :repo_key)], &(is_binary(&1) and &1 != ""))
-    Projector.project_now({:ticket, repo_key, issue_id})
+    Projector.project_now({:ticket, issue_repo_key(context), issue_id})
   end
 
   defp record_proof_events(context, entries) do

@@ -7,6 +7,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   through tool arguments.
   """
 
+  require Logger
+
   alias SymphonyElixir.AgentTools.{Linear, ProtectedPaths, PushCheck, SecretScanner}
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.CiPoller
@@ -35,6 +37,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @type context :: %{
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
+          optional(:repo_key) => String.t() | nil,
           optional(:comment_registry) => pid() | nil,
           optional(:command_security) => map(),
           optional(:workspace) => Path.t(),
@@ -109,9 +112,11 @@ defmodule SymphonyElixir.AgentTools.GitHub do
            ) do
       pr_url = String.trim(output)
       CommentRegistry.record_pull_request(Map.get(context, :comment_registry))
-      TicketPullRequest.record_created(issue_repo_key(context), handoff_issue_id(context), pr_url, branch)
-      record_handoff(context, opts, %{branch: branch, pr_url: pr_url})
-      {:ok, %{"url" => pr_url, "repo" => origin_repo, "head" => branch, "draft" => draft?}}
+
+      with :ok <- record_opened(context, pr_url, branch),
+           :ok <- record_handoff(context, opts, %{branch: branch, pr_url: pr_url}) do
+        {:ok, %{"url" => pr_url, "repo" => origin_repo, "head" => branch, "draft" => draft?}}
+      end
     end
   end
 
@@ -173,8 +178,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
            {:ok, push_check} <- push_check_settings(context, opts),
            :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)),
            {:ok, output} <- run_git(["push", "origin", branch], workspace, opts) do
-        record_handoff(context, opts, %{branch: branch})
-        {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
+        with :ok <- record_handoff(context, opts, %{branch: branch}) do
+          {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
+        end
       end
     end
   end
@@ -505,7 +511,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   end
 
   defp base_branch(context, workspace, opts) do
-    case Config.repo_base_branch(issue_repo_key(context)) do
+    case Config.repo_base_branch(run_repo_key(context)) do
       {:ok, branch} when is_binary(branch) and branch != "" -> {:ok, branch}
       _none -> remote_default_branch(workspace, opts)
     end
@@ -709,32 +715,53 @@ defmodule SymphonyElixir.AgentTools.GitHub do
         {:ok, settings.push_check}
 
       _settings ->
-        with {:ok, settings} <- Config.settings_for_repo(issue_repo_key(context)) do
+        with {:ok, settings} <- Config.settings_for_repo(run_repo_key(context)) do
           {:ok, settings.push_check}
         end
     end
   end
 
-  defp issue_repo_key(%{issue: %{repo_key: repo_key}}) when is_binary(repo_key), do: repo_key
-  defp issue_repo_key(_context), do: nil
+  # The run's own repo key, which the tool session carries (`SymphonyElixir.Harnesses.ToolSession`),
+  # never one read off the ticket copy in the context.
+  defp run_repo_key(context) do
+    case Map.get(context, :repo_key) do
+      repo_key when is_binary(repo_key) and repo_key != "" -> repo_key
+      _none -> nil
+    end
+  end
+
+  # The PR just opened, on the ticket's record (`SymphonyElixir.TicketPullRequest.record_created/4`).
+  # A PR that is open on GitHub but not on the record is the tool's error, so the agent never reports
+  # a handoff that did not happen.
+  defp record_opened(context, pr_url, branch) do
+    case TicketPullRequest.record_created(run_repo_key(context), handoff_issue_id(context), pr_url, branch) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:pull_request_not_recorded, pr_url, reason}}
+    end
+  end
 
   # The explicit handoff signal, emitted mechanically where it is unambiguous: a successful push
   # or pull request is the session saying its work is on the PR. It is recorded bound to the head
   # it pushed, so the runner may advance the ticket from `In Progress` to `Code Review`
   # (`SymphonyElixir.Handoff`), and in the run's registry, so a Rework run that pushed its unchanged
-  # head hands it off too (TP-1186). A tool call made outside a configured repo (a test, a bare session)
-  # records nothing rather than failing.
+  # head hands it off too (TP-1186). A session with no repo key or issue id, or whose repo's
+  # settings cannot be read, stores no handoff: that is the tool's error, logged.
   defp record_handoff(context, opts, details) do
-    with repo_key when is_binary(repo_key) <- issue_repo_key(context),
-         issue_id when is_binary(issue_id) <- handoff_issue_id(context),
+    with {:ok, repo_key} <- require_handoff(run_repo_key(context), :missing_repo_key),
+         {:ok, issue_id} <- require_handoff(handoff_issue_id(context), :missing_issue_id),
          {:ok, _settings} <- handoff_settings(repo_key, opts) do
       head = workspace_head(context, opts)
       CommentRegistry.record_handoff(Map.get(context, :comment_registry), head)
       Handoff.emit(repo_key, issue_id, Map.put(details, :head, head))
     else
-      _not_a_handoff -> :ok
+      {:error, reason} ->
+        Logger.error("Failed to store the handoff of issue_id=#{inspect(handoff_issue_id(context))} details=#{inspect(details)}: #{inspect(reason)}")
+        {:error, {:handoff_not_recorded, details, reason}}
     end
   end
+
+  defp require_handoff(value, _reason) when is_binary(value) and value != "", do: {:ok, value}
+  defp require_handoff(_value, reason), do: {:error, reason}
 
   defp handoff_issue_id(context) do
     case Map.get(context, :issue) do

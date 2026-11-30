@@ -13,6 +13,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | Delivery | Records it names | Patch |
   | --- | --- | --- |
   | `check_suite`, `check_run`, `workflow_run` completed | the PR it lists, or its head | a failure on the record's head: `ci: :red`; else none |
+  | `pull_request` `opened` on a ticket's branch (`auto/<identifier>`) | none | the PR goes on that ticket's record at once, through the PR tool's own path (`SymphonyElixir.TicketPullRequest.record_created/4`), whether or not a watcher runs |
   | `pull_request` `synchronize` | the PR | the new head, `ci: :pending`, `mergeable: :unknown` |
   | `pull_request` `reopened` | the PR | `pr: :open`, its head |
   | `pull_request` `closed` | the PR | `pr: :merged` or `pr: :closed`; a merge also moves its base, as a push |
@@ -29,7 +30,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.CiWait
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
-  alias SymphonyElixir.ReleaseBuild
+  alias SymphonyElixir.{ReleaseBuild, RunStore, TicketPullRequest}
 
   @registry SymphonyElixir.Repo.Registry
   @failure_conclusions ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]
@@ -46,11 +47,31 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     if released?, do: Release.record_published(elem(delivery, 1), opts)
     release_build(delivery, opts)
     ci_finished(delivery)
+    opened? = opened(delivery) == :ok
 
     case watchers(opts) do
-      [] -> if released?, do: :ok, else: :unavailable
+      [] -> if released? or opened?, do: :ok, else: :unavailable
       watchers -> Enum.each(watchers, &Repo.ingest(&1, delivery, repo_url))
     end
+  end
+
+  # A pull request opened on a ticket's branch is that ticket's PR from the moment GitHub says so:
+  # recorded as the PR tool records it, so a PR the tool already recorded is not recorded twice.
+  # The ticket is the one Symphony's records name by the branch's identifier; any other branch
+  # records nothing.
+  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> identifier, pr_urls: [pr_url | _rest]} = event}) do
+    case ticket_named(identifier) do
+      %{repo_key: repo_key, issue_id: issue_id} -> TicketPullRequest.record_created(repo_key, issue_id, pr_url, event.head_branch)
+      nil -> :ignored
+    end
+  end
+
+  defp opened(_delivery), do: :ignored
+
+  # A store that cannot be read names no ticket.
+  defp ticket_named(identifier) do
+    records = with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])
+    Enum.find(records, &(Map.get(&1, :issue_identifier) == identifier and is_binary(Map.get(&1, :repo_key))))
   end
 
   # A finished workflow run on a watched commit, or a release run on main, checks that commit's

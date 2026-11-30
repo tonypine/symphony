@@ -82,8 +82,9 @@ defmodule SymphonyElixir.GitHub.Webhook do
   def verify(_body, _signature, _secret), do: {:error, :bad_signature}
 
   @doc """
-  Reads a delivery: `{:ci, event}` when a check finished or a pull request's head changed or
-  closed (`merged: true` when it closed by merging, which moves its base branch, `base_ref`),
+  Reads a delivery: `{:ci, event}` when a check finished or a pull request opened, changed its head,
+  closed or reopened (with its head branch, `head_branch`; `merged: true` when it closed by
+  merging, which moves its base branch, `base_ref`),
   `{:push, push}` when a branch moved, `{:release, release}` when a release was published, `:ping`
   when GitHub (re)connected the hook, and `:ignored` for anything else, including event types left
   out of `github.webhooks.events`.
@@ -116,11 +117,16 @@ defmodule SymphonyElixir.GitHub.Webhook do
   end
 
   defp parse_event("pull_request", %{"action" => action, "pull_request" => %{} = pull_request})
-       when action in ["synchronize", "closed", "reopened"] do
+       when action in ["opened", "synchronize", "closed", "reopened"] do
     head_sha = get_in(pull_request, ["head", "sha"])
 
     with {:ci, event} <- ci_event("pull_request", action, head_sha, nil, nil, string_list([Map.get(pull_request, "html_url")])) do
-      {:ci, %{event | merged: action == "closed" and Map.get(pull_request, "merged") == true, base_ref: string(get_in(pull_request, ["base", "ref"]))}}
+      {:ci,
+       Map.merge(event, %{
+         merged: action == "closed" and Map.get(pull_request, "merged") == true,
+         base_ref: string(get_in(pull_request, ["base", "ref"])),
+         head_branch: string(get_in(pull_request, ["head", "ref"]))
+       })}
     end
   end
 

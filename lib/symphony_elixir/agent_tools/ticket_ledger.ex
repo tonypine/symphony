@@ -319,7 +319,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp ticket(context) do
     issue = Map.get(context, :issue) || %{}
     issue_id = present(Map.get(context, :issue_id)) || present(Map.get(issue, :id))
-    repo_key = present(Map.get(context, :repo_key)) || present(Map.get(issue, :repo_key))
+    repo_key = present(Map.get(context, :repo_key))
 
     if issue_id && repo_key,
       do: {:ok, %{issue_id: issue_id, repo_key: repo_key}},

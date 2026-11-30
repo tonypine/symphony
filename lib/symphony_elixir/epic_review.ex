@@ -633,7 +633,7 @@ defmodule SymphonyElixir.EpicReview do
 
   defp create_follow_up(gap, blocked_by, %{issue: issue} = context, opts) do
     attrs = %{"title" => gap.title, "description" => gap.description, "blocked_by" => blocked_by}
-    linear_context = %{issue: issue, comment_registry: context.comment_registry}
+    linear_context = %{issue: issue, repo_key: repo_key(issue, opts), comment_registry: context.comment_registry}
     create = fn -> AgentTools.Linear.create_subissue_in_state(linear_context, @gap_state, attrs, linear_opts(opts)) end
 
     case with_linear_retry(create, "filing an epic review follow-up for #{issue.identifier}", opts) do

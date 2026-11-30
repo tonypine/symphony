@@ -449,8 +449,17 @@ Fields:
 Who writes it, and when it changes:
 
 - The `github_create_pull_request` agent tool writes it `open` when it opens the PR, before it
-  returns, beside the handoff signal. A new PR for a ticket replaces whatever PR the record held
-  before (closed, merged or another URL).
+  returns, beside the handoff signal, under the run's own `repo_key` (the one the tool session
+  carries, never one read off the ticket copy in the tool's context). A new PR for a ticket
+  replaces whatever PR the record held before (closed, merged or another URL).
+- A record or a handoff the tool cannot store (no repo key or issue ID in the session, a store
+  failure) is logged and is the tool's error: the agent is told the PR is open on GitHub but not on
+  the record, never that it succeeded.
+- A GitHub `pull_request` `opened` delivery whose head branch is a ticket's Symphony branch
+  (`auto/<identifier>`) writes the record of the ticket Symphony's records name by that identifier,
+  through the same write as the tool, when the delivery arrives, whether or not a watcher runs. A
+  ticket whose `open` record already holds that PR is left as it is, so the tool's record and the
+  delivery never record it twice; any other head branch records nothing.
 - Wherever Symphony already sees a PR finish, it marks the record holding that PR `closed` or
   `merged`: the CI poller's PR read and the PR review poller's PR read (the auto-merge lane). A
   webhook delivery only patches the PR and CI watcher's facts, whose next read acts on it. A record holding another PR is left alone.
@@ -473,7 +482,7 @@ Who writes it, and when it changes:
     (Linear's `branchName`), written `open` with source `github_lookup`.
   - A PR on a branch with any other name is not found. A GitHub failure is logged once and leaves
     every record as it is.
-- A store failure while writing is logged and never fails the tool call or the poll.
+- A store failure while marking or seeding a record is logged and never fails the poll.
 
 Reading it: consumers ask `SymphonyElixir.TicketPullRequest.current_url/1` (or `current_urls/1`
 for the readers that walk every PR). It answers the `open` record's URL, and none once that PR
@@ -1584,6 +1593,8 @@ Fields:
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
     reported as silent.
+  - A `pull_request` delivery is acted on for the `opened`, `synchronize`, `closed` and `reopened`
+    actions. An `opened` one on a ticket's branch records that ticket's PR (section 4.1.10).
   - A delivery patches the PR and CI watcher's facts for the PRs it names and the watcher reads
     them 3 seconds later (a PR that closed by merging at once); only that read decides, through the same decision table as the timed
     poll, and only a read writes a green head. A `push` to a base branch re-reads every open
@@ -7852,17 +7863,13 @@ function run_agent_attempt(issue, attempt, orchestrator_channel, verification, r
       verification_port_pool.release(verification)
       fail_worker("agent turn error")
 
-    refreshed_issue = tracker.fetch_issue_states_by_ids([issue.id])
-    if refreshed_issue failed:
-      agent_adapter.stop_session(session)
-      run_hook_best_effort("after_run", workspace.path, env=hook_env)
-      dev_server.stop_best_effort(dev_server)
-      verification_port_pool.release(verification)
-      fail_worker("issue state refresh error")
+    -- The run keeps the issue it started with (its repo_key included) and never reads it from
+    -- the tracker again: what it must know after a turn comes from Symphony's record.
+    record = ticket_record.get(issue.repo_key, issue.id)
+    if record is missing:
+      break
 
-    issue = refreshed_issue[0] or issue
-
-    if issue.state is not active:
+    if record.phase is not active:
       break
 
     if turn_number >= max_turns:

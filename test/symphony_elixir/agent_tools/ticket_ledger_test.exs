@@ -34,7 +34,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
   defp session(ctx, extra \\ []) do
     [
-      issue: %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key},
+      repo_key: @repo_key,
+      issue: %Issue{id: @issue_id, identifier: "TP-1"},
       workspace: ctx.workspace,
       agent_tmp_dir: ctx.tmp_dir,
       run_id: "run-1",
@@ -399,7 +400,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     test "a session with no ticket is refused by both tools", ctx do
       for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}] do
         assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: nil))
-        assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: %Issue{id: @issue_id}))
+        # A session without the run's repo key has no ticket, whatever key its ticket copy carries.
+        assert {false, %{"error" => %{"reason" => "no_ticket"}}} =
+                 call(tool, args, session(ctx, repo_key: nil, issue: %Issue{id: @issue_id, repo_key: @repo_key}))
       end
 
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.record(%{issue: nil}, %{"type" => "note", "payload" => %{"text" => "x"}})
@@ -649,10 +652,12 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       end
     end
 
-    test "name the session's current ticket, or refuse a session with none" do
-      issue = %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key}
+    test "name the session's current ticket under the run's own repo key, never the ticket copy's (TP-1708)" do
+      copy = %Issue{id: @issue_id, identifier: "TP-1"}
 
-      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} = TicketLedger.current_ticket(%{issue: issue})
+      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: copy})
+      assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: %{copy | repo_key: "repo-other"}})
+      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{issue: %{copy | repo_key: @repo_key}})
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{})
     end
   end

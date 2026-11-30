@@ -14,6 +14,7 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
   alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.PrWatch.{Health, Ingest, Release, Repo}
   alias SymphonyElixir.PrWatchParity, as: Parity
+  alias SymphonyElixir.TicketPullRequest
 
   @repo_key "default"
   @repo_url "https://github.com/acme/app"
@@ -133,6 +134,44 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
       release = %{repo: "tonypine/symphony", tag: "v2.0.0", published_at: ~U[2026-10-16 08:00:00Z], prerelease: false}
       assert Ingest.deliver({:release, release}, "https://github.com/tonypine/symphony", watchers: [:nobody]) == :ok
       assert %{tag: "v2.0.0", published_at: ~U[2026-10-16 08:00:00Z], source: :webhook} = Release.latest()
+    end
+
+    test "a pull request opened on a ticket's branch records that ticket's PR at once, once, and any other branch records nothing (TP-1708)" do
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: "issue-opened", issue_identifier: "TP-77", phase: "In Progress"})
+      pr_url = "#{@repo_url}/pull/77"
+
+      opened = fn branch, url ->
+        {:ci,
+         %{
+           event: "pull_request",
+           action: "opened",
+           head_sha: "head-77",
+           conclusion: nil,
+           completed_at: nil,
+           pr_urls: [url],
+           merged: false,
+           base_ref: "main",
+           head_branch: branch
+         }}
+      end
+
+      # Recorded when the delivery arrives, with no watcher running and no poll.
+      assert Ingest.deliver(opened.("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
+
+      assert %{pr_url: ^pr_url, branch: "auto/TP-77", state: "open", source: "created", recorded_at: recorded_at} =
+               TicketPullRequest.get(@repo_key, "issue-opened")
+
+      # A repeat delivery of the PR already on the record records nothing again.
+      assert Ingest.deliver(opened.("auto/TP-77", pr_url), @repo_url, watchers: []) == :ok
+      assert %{pr_url: ^pr_url, recorded_at: ^recorded_at} = TicketPullRequest.get(@repo_key, "issue-opened")
+
+      # A branch that is no ticket's, or names a ticket Symphony has no record of, records nothing.
+      for branch <- ["feature/TP-77", "auto/TP-404", nil] do
+        assert Ingest.deliver(opened.(branch, "#{@repo_url}/pull/78"), @repo_url, watchers: []) == :unavailable
+      end
+
+      assert %{pr_url: ^pr_url} = TicketPullRequest.get(@repo_key, "issue-opened")
+      refute Enum.any?(TicketPullRequest.list(@repo_key), &(&1.pr_url == "#{@repo_url}/pull/78"))
     end
 
     test "a finished workflow run or check suite on a commit lifts the CI wait of a ticket paused on it (TP-1376)" do

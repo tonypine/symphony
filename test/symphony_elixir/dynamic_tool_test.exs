@@ -1345,6 +1345,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-40", phase: "In Progress"})
 
       opts = [
+        repo_key: "repo-a",
         issue: %Issue{id: "issue-current", repo_key: "repo-a"},
         comment_registry: registry,
         linear_client: client.(states, %{"success" => true}),
@@ -1744,7 +1745,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       args = %{"proofs" => [%{"step" => 1, "test" => " test/symphony_elixir/walkthrough_test.exs "}, %{"step" => 2, "test" => "looks right"}]}
       issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: issue, linear_client: client, run_id: "run-1", run_kind: "implementation")
+      response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: issue, repo_key: issue.repo_key, linear_client: client, run_id: "run-1", run_kind: "implementation")
 
       assert %{"steps" => [1, 2], "events" => [%{"type" => "evidence"}, %{"type" => "evidence"}]} = Jason.decode!(response["output"])
 
@@ -1765,7 +1766,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       args = %{"proofs" => [%{"step" => 1, "test" => "TimelineKeysTests testItWorks"}, %{"step" => 2, "test" => "Tests/Gone.swift"}]}
       issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      opts = [issue: issue, workspace: proof_checkout!(), linear_client: client, run_id: "run-1", run_kind: "implementation"]
+      opts = [issue: issue, repo_key: issue.repo_key, workspace: proof_checkout!(), linear_client: client, run_id: "run-1", run_kind: "implementation"]
 
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
       assert %{"error" => %{"reason" => "test_not_found", "message" => message}} = Jason.decode!(response["output"])
@@ -1825,6 +1826,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     defp record_check_proofs(proofs) do
       opts = [
+        repo_key: "repo-a",
         issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"},
         linear_client: fn _query, _variables, _opts -> flunk("a groomed ticket's proofs read nothing from Linear") end,
         run_id: "run-1",
@@ -1863,7 +1865,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "a test the run's checkout lacks is refused before any proof is recorded, naming the forms a test name takes" do
       workspace = proof_checkout!()
-      opts = [issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
+      opts = [repo_key: "repo-a", issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
       found = %{"step" => "c1", "test" => "TimelineKeysTests testItWorks"}
       missing = %{"step" => "c1", "test" => "TimelineKeysTests testNothing"}
 
@@ -2138,6 +2140,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       end
 
       opts = [
+        repo_key: "default",
         issue: %Issue{id: "issue-current", identifier: "MOT-24", repo_key: "default"},
         comment_registry: registry,
         linear_client: client,
@@ -2189,6 +2192,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       end
 
       opts = [
+        repo_key: "default",
         issue: %Issue{id: "issue-current", identifier: "TP-892", repo_key: "default"},
         comment_registry: registry,
         linear_client: client,
@@ -2287,6 +2291,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       end
 
       opts = [
+        repo_key: "default",
         issue: %Issue{id: "issue-current", identifier: "MOT-24", repo_key: "default"},
         linear_client: client,
         tracker: FakeTracker,
@@ -3022,6 +3027,50 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert response["success"] == true
       assert %{"remote" => "origin", "branch" => "auto/ACME-3051"} = Jason.decode!(response["output"])
+    after
+      File.rm_rf(workspace)
+    end
+  end
+
+  test "a pull request or a push Symphony cannot record is the tool's error to the agent, never a success (TP-1708)" do
+    workspace = tmp_workspace!("github-not-recorded")
+    pr_url = "https://github.com/acme/symphony/pull/1708"
+
+    try do
+      git_runner = fn
+        ["branch", "--show-current"], _opts -> {"auto/ACME-3051\n", 0}
+        ["remote" | _rest], _opts -> {"git@github.com:acme/symphony.git\n", 0}
+        ["ls-remote" | _rest], _opts -> {"", 0}
+        ["push" | _rest], _opts -> {"pushed\n", 0}
+        _args, _opts -> {"", 0}
+      end
+
+      gh_runner = fn _args, _opts -> {pr_url <> "\n", 0} end
+      # A session without the run's repo key.
+      opts = github_tool_opts(workspace, repo_key: nil, git_runner: git_runner, gh_runner: gh_runner, settings: %Schema{})
+
+      {{created, pushed}, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          created = DynamicTool.execute("github_create_pull_request", %{"title" => "Add tools", "body" => "Body"}, opts)
+          pushed = DynamicTool.execute("github_push_branch", %{}, opts)
+          {created, pushed}
+        end)
+
+      assert log =~ "Failed to record the pull request"
+      assert log =~ "Failed to store the handoff"
+
+      assert created["success"] == false
+
+      assert %{"error" => %{"code" => "pull_request_not_recorded", "url" => ^pr_url, "reason" => ":missing_repo_key", "message" => message}} =
+               Jason.decode!(created["output"])
+
+      assert message =~ "is open on GitHub, but Symphony could not record it on the ticket"
+      assert message =~ "Do not report a handoff"
+
+      assert pushed["success"] == false
+
+      assert %{"error" => %{"code" => "handoff_not_recorded", "reason" => ":missing_repo_key", "details" => %{"branch" => "auto/ACME-3051"}}} =
+               Jason.decode!(pushed["output"])
     after
       File.rm_rf(workspace)
     end
@@ -4039,8 +4088,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   defp merge_status(:refused), do: {"local changes would be overwritten", 2}
   defp merge_status(_scenario), do: {"Already up to date.\n", 0}
 
+  # A session as the tool session builds it: the run's own repo key and the ticket's id.
   defp github_tool_opts(workspace, opts) do
-    opts
+    [repo_key: Config.repo_key!(), issue_id: "issue-github-tools"]
+    |> Keyword.merge(opts)
     |> Keyword.put(:workspace, workspace)
     |> Keyword.put(:command_security, %{
       origin_repo: "acme/symphony",
