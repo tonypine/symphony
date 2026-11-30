@@ -28,7 +28,6 @@ An operation without a reason, or one that misses a field, is left out; you and 
   added, the ones left out are removed. One that would make it wait on itself is refused.
 Only sub-tickets that have not ended (not Done, not Canceled) change; an operation on one that
 ended, or on a ticket that is not a sub-ticket of this one, is not carried out, and you are told.
-Most turns change nothing: then leave `tree` empty.
 
 `plan`: null, or this ticket's whole plan written again (`reason`, `shape`, `layers`, `summary`,
 `text`, `checks`, `size`, as a plan is written), recorded as its next version. It never lists the

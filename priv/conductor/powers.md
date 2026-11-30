@@ -1,12 +1,5 @@
-What you can do. You have the same powers at every turn, whatever made Symphony run it: what you
-may do follows from the state of the ticket, never from the kind of turn. Use the ones the state of
-the work calls for, several together when it takes several, and leave the others null. Symphony
-carries each one out through the same paths and checks as a person's action. One that the ticket's
-state does not allow is left out and the rest of your answer is kept; the person is told, and the
-next turn reads why in `earlier_tries`.
-
-The fields of your answer that act, besides the ones this turn's answer shows above; leave out, or
-set to null or an empty list, each one you do not use:
+What you can do. Use any of these in your answer, several together when the work needs it; leave
+out, or set to null or an empty list, the ones you do not use:
 
   "move": {"stage": "<one of the facts' stages>", "reason": "<why the ticket goes there now, at most 1000 characters>"},
   "route": {"to": "rework", "finding": "<what must change, at most 600 characters>"} or {"to": "rerun"} or {"to": "ticket", ...see The ticket route},
@@ -155,5 +148,6 @@ An option with no action, or one Symphony can't take where the ticket stands, dr
 question: Symphony records your message without it. A ticket waits on one question about its stage
 at a time: when one is already open (yours or Symphony's own), yours is not asked.
 
-When the facts hold `earlier_tries`, Symphony refused, or did not carry out, those earlier answers on this
-ticket, for the reason each gives: never give the same answer again.
+One of these that the ticket's state does not allow is left out, and the rest of your answer is
+kept. When the facts hold `earlier_tries`, Symphony refused, or did not carry out, those earlier
+answers on this ticket, for the reason each gives: never give the same answer again.
