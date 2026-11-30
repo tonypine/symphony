@@ -87,12 +87,13 @@ defmodule SymphonyElixir.TicketEvents do
           | {:no_head, String.t()}
 
   @typedoc """
-  `query/3`'s options: `types:`, `since:` (exclusive, on `at`), `run_id:`, `open_findings:`,
+  `query/3`'s options: `types:`, `except:` (types left out), `since:` (exclusive, on `at`), `run_id:`, `open_findings:`,
   `open_decisions:` and `limit:` (default #{@default_limit}, at most #{@max_limit}; `:all` reads
   every event, for the record's views over the stream, `SymphonyElixir.TicketState.signals/1`).
   """
   @type query_opt ::
           {:types, [String.t()] | String.t()}
+          | {:except, [String.t()]}
           | {:since, DateTime.t()}
           | {:run_id, String.t()}
           | {:open_findings, boolean()}
@@ -249,6 +250,17 @@ defmodule SymphonyElixir.TicketEvents do
       :error -> acc
     end
   end
+
+  @wait_types ~w(situation.changed pause.set pause.cleared pause.reason_added pause.reason_cleared)
+
+  @doc """
+  The types that say what a ticket waited on from moment to moment and when its pauses were set
+  and lifted. They are history of the queue, not of the ticket's work: what holds now is the
+  record's (`SymphonyElixir.TicketState.pause_reasons/1`), so a run reads them only when it asks
+  for them by type.
+  """
+  @spec wait_types() :: [String.t()]
+  def wait_types, do: @wait_types
 
   @doc """
   The events of the ticket `issue_id`, oldest first by `at`, then `seq` (see
@@ -427,6 +439,7 @@ defmodule SymphonyElixir.TicketEvents do
     since = Keyword.get(opts, :since)
 
     (is_nil(types) or event.type in List.wrap(types)) and
+      event.type not in Keyword.get(opts, :except, []) and
       (is_nil(run_id) or event.run_id == run_id) and
       (is_nil(since) or DateTime.compare(event.at, since) == :gt)
   end

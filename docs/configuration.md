@@ -3646,7 +3646,7 @@ conductor:
   files none.
 
 But for Grooming, the turn runs in an empty folder under the workspace root with read-only tools and
-no ticket, so it can neither change nor read the repository. Past Grooming it changes the ticket's plan only when a person's message, or the ticket's parent, changes what is asked (a new plan version, with its reason), and it moves the
+no ticket, so it can neither change nor read the repository; its only tools are Symphony's own, which read the ticket's record, without the harness's built-in tools or skills. Past Grooming it changes the ticket's plan only when a person's message, or the ticket's parent, changes what is asked (a new plan version, with its reason), and it moves the
 ticket through Symphony only: with its `move` at any junction and with its route at
 `after_qa_blocked` (below); a ticket it files that blocks this one
 holds it, as a question does. Its own
@@ -3998,8 +3998,11 @@ ledger:
   where it stands (open, resolved awaiting QA with the head that fixes it, or reopened), its
   viewport, commit, when it was last seen and its whole description; every note, a person's shown
   as the Director's; one line per run, with the latest run's events in full; and every other event
-  outside a run, newest first. Nothing is left out to fit a size, and the same ledger renders the
-  same summary. The summary replaces the ticket state's "Recent signals" lines, and it is wrapped
+  outside a run, newest first. What the ticket waited on from moment to moment and its past pauses
+  are counted on a last line, not listed: the pauses that hold now are the first section's, and the
+  `ticket_events` tool reads the rest when its `types` name them. A groomed ticket's ask, plan and
+  checks are the prompt's plan text, so the summary names `ticket_plan` and does not write them
+  again. No section is cut to fit a size, and the same ledger renders the same summary. The summary replaces the ticket state's "Recent signals" lines, and it is wrapped
   as untrusted input, since it carries agents' and people's text. `false` leaves the prompt as it
   was before the summary existed. `symphony workflow preview` shows it for a sample ticket.
 - `prompt_brief_max_tokens` (default `50000`, about 200 decisions and open findings with their whole
