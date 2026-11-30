@@ -106,7 +106,7 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
     assert carried.request == nil
 
     decision = %{key: "comment-0", date: ~D[2026-10-13], title: "Keep the flag", question: "Keep the flag on?", answer: "Keep it on", scope: "As answered"}
-    {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, @issue_id, [decision], [])
+    {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, @issue_id, [decision])
 
     # The history backfill records the stored decision as the answer it was.
     assert {:ok, _outcome} = LedgerBackfill.run(now: @at)

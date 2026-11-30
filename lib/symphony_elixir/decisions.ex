@@ -28,8 +28,7 @@ defmodule SymphonyElixir.Decisions do
   The ticket's store record (`SymphonyElixir.TicketState`'s `decisions`, kept by
   `SymphonyElixir.RunStore`) is the source of truth, and the section is its projection: every write
   goes to the store first, then the section is projected into the description.
-  `stored/2` backfills a record that holds no decision yet from the section of the description it is
-  given, once; `record/3` never reads the description.
+  Neither `stored/2` nor `record/3` reads the description.
 
   A decision is recorded when the Director answers it: the Director's Decide writes its picks
   (`SymphonyElixir.DirectorMoves`) through `record/3`, and Record a decision on a ticket's page
@@ -403,25 +402,19 @@ defmodule SymphonyElixir.Decisions do
   def ruling?(_body), do: false
 
   @doc """
-  The decisions recorded on `issue` (a map with its `:id`, `:description` and `:repo_key`), read
-  from its store record in the order they were recorded and labelled `D1`, `D2`… A record that holds
-  none while the description has a section is backfilled from it first. When the store can't be
-  read, the description's section is what is returned. `opts[:repo_key]` overrides the issue's repo.
+  The decisions recorded on `issue` (a map with its `:id`), read from its store record in the order
+  they were recorded and labelled `D1`, `D2`… None when the store can't be read. `opts[:store]`
+  overrides the store.
   """
   @spec stored(map(), keyword()) :: [recorded()]
   def stored(issue, opts \\ []) when is_map(issue) do
-    description = Map.get(issue, :description) || ""
-
     with issue_id when is_binary(issue_id) <- Map.get(issue, :id),
-         {:ok, repo_key} <- repo_key(issue_repo_key(opts, issue)),
-         {:ok, decisions} <- store_decisions(repo_key, issue_id, [], description, opts) do
+         {:ok, decisions} <- read_decisions(Keyword.get(opts, :store, RunStore), issue_id) do
       label(decisions)
     else
-      _unavailable -> label(backfill(description))
+      _unavailable -> []
     end
   end
-
-  defp issue_repo_key(opts, issue), do: Keyword.put(opts, :repo_key, Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key))
 
   defp label(decisions), do: decisions |> Enum.with_index(1) |> Enum.map(fn {decision, index} -> Map.put(decision, :id, "D#{index}") end)
 
@@ -454,7 +447,7 @@ defmodule SymphonyElixir.Decisions do
   # is pending on the record, which the reconciler applies again, so the decision is recorded.
   defp store_and_project(issue_id, entries, opts) do
     with {:ok, repo_key} <- repo_key(opts),
-         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, "", opts) do
+         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, opts) do
       _ = Projector.project_now({:ticket, repo_key, issue_id}, Keyword.take(opts, [:tracker, :store]))
       {:ok, :stored}
     end
@@ -467,7 +460,7 @@ defmodule SymphonyElixir.Decisions do
     store = Keyword.get(opts, :store, RunStore)
 
     with {:ok, repo_key} <- repo_key(opts),
-         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, "", opts) do
+         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, opts) do
       DescriptionLock.locked(issue_id, fn -> write_section(tracker, store, issue_id, decisions) end)
     end
   end
@@ -501,44 +494,23 @@ defmodule SymphonyElixir.Decisions do
     end
   end
 
-  # The record's decisions once `entries` are in it. A record that holds none takes the ones
-  # `description` records first; the store is written only when that adds a decision.
-  defp store_decisions(repo_key, issue_id, entries, description, opts) do
+  # The record's decisions once `entries` are in it; the store is written only when that adds a
+  # decision.
+  defp store_decisions(repo_key, issue_id, entries, opts) do
     store = Keyword.get(opts, :store, RunStore)
-    backfill = backfill(description)
 
     with {:ok, stored} <- read_decisions(store, issue_id) do
-      known = if stored == [], do: backfill, else: stored
-
-      case missing(entries, Enum.map(known, & &1.key), known) do
-        [] when known == stored -> {:ok, stored}
-        new -> write_decisions(store, repo_key, issue_id, new, backfill)
+      case missing(entries, Enum.map(stored, & &1.key), stored) do
+        [] -> {:ok, stored}
+        new -> store.record_ticket_decisions(repo_key, issue_id, new)
       end
     end
-  end
-
-  defp write_decisions(store, repo_key, issue_id, new, backfill) do
-    store.record_ticket_decisions(repo_key, issue_id, new, backfill)
   end
 
   defp read_decisions(store, issue_id) do
     case store.get_ticket_state(issue_id) do
       {:error, _reason} = error -> error
       record -> {:ok, TicketState.decisions(record)}
-    end
-  end
-
-  # The decisions a description's section records, as entries the store keeps.
-  defp backfill(description) do
-    for decision <- recorded(description) do
-      decision |> Map.delete(:id) |> Map.update!(:date, &parse_date/1)
-    end
-  end
-
-  defp parse_date(text) do
-    case Date.from_iso8601(text) do
-      {:ok, date} -> date
-      {:error, _invalid} -> text
     end
   end
 

@@ -225,7 +225,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     test "a record gone or unreadable when the description is built writes nothing to Linear, keeps nothing and stays pending" do
       entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @description}))
-      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, @issue_id, [entry], [])
+      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, @issue_id, [entry])
 
       for {answer, reason} <- [{nil, :no_ticket_record}, {{:error, :down}, :down}] do
         Process.put({GoneRecordStore, :answer}, answer)

@@ -1113,7 +1113,7 @@ defmodule SymphonyElixir.TicketObservationTest do
       marked!(repo_key, "In Progress", :pause)
       {:ok, _pause} = SymphonyElixir.Pauses.set(ticket, SymphonyElixir.Pauses.ticket_reason(:dependency, "TP-12"))
       entry = SymphonyElixir.Decisions.entry("comment-1", ~D[2026-10-30], "Add the signing secret", "Add the secret?", "Drop signing")
-      {:ok, _decisions} = RunStore.record_ticket_decisions(repo_key, "issue-observed", [entry], [])
+      {:ok, _decisions} = RunStore.record_ticket_decisions(repo_key, "issue-observed", [entry])
 
       Application.put_env(:symphony_elixir, :pause_projector, true)
       on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)

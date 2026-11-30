@@ -568,7 +568,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     # ticket's decisions, then the hold cleared.
     defp answer!(issue_id, key, title, answer) do
       entry = SymphonyElixir.Decisions.entry(key, ~D[2026-10-16], title, title, answer)
-      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, issue_id, [entry], [])
+      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, issue_id, [entry])
       withdraw!(issue_id)
     end
 

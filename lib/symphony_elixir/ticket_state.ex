@@ -802,14 +802,12 @@ defmodule SymphonyElixir.TicketState do
 
   @doc """
   Appends the `entries` whose key the record does not hold yet to its decisions, each once, and
-  returns the record with its whole list. When the record holds no decision yet, the `backfill` ones
-  (the decisions a description recorded before the store kept them) go first, so a ticket is
-  backfilled once and never twice. A record nothing is added to is returned as it was.
+  returns the record with its whole list. A record nothing is added to is returned as it was.
   """
-  @spec put_decisions(t(), [map()], [map()], DateTime.t()) :: t()
-  def put_decisions(record, entries, backfill \\ [], at \\ DateTime.utc_now()) when is_list(entries) and is_list(backfill) do
+  @spec put_decisions(t(), [map()], DateTime.t()) :: t()
+  def put_decisions(record, entries, at \\ DateTime.utc_now()) when is_list(entries) do
     record = normalize(record)
-    base = if record.decisions == [], do: normalize_decisions(backfill), else: record.decisions
+    base = record.decisions
     keys = MapSet.new(base, & &1.key)
     added = entries |> normalize_decisions() |> Enum.reject(&MapSet.member?(keys, &1.key))
 

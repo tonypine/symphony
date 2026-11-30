@@ -1131,23 +1131,22 @@ defmodule SymphonyElixir.RunStore do
 
   @doc """
   Appends the decisions in `entries` the ticket's record does not hold yet
-  (`TicketState.put_decisions/4`), and returns the record's whole list. A record that holds no
-  decision yet takes the `backfill` ones first. A record is created only when a decision is added.
+  (`TicketState.put_decisions/3`), and returns the record's whole list. A record is created only
+  when a decision is added.
   The read-modify-write runs in one durable transaction, so two writers never record a decision
   twice.
   """
-  @spec record_ticket_decisions(String.t(), String.t(), [map()], [map()]) ::
+  @spec record_ticket_decisions(String.t(), String.t(), [map()]) ::
           {:ok, [TicketState.decision()]} | {:error, term()}
-  def record_ticket_decisions(repo_key, issue_id, entries, backfill)
-      when is_binary(issue_id) and is_list(entries) and is_list(backfill) do
+  def record_ticket_decisions(repo_key, issue_id, entries) when is_binary(issue_id) and is_list(entries) do
     with {:ok, repo_key} <- normalize_repo_key(repo_key),
          :ok <- ensure_started() do
-      durable_transaction(fn -> write_ticket_decisions(repo_key, issue_id, entries, backfill) end)
+      durable_transaction(fn -> write_ticket_decisions(repo_key, issue_id, entries) end)
       |> unwrap_nested_error()
     end
   end
 
-  def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :invalid_issue_id}
+  def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :invalid_issue_id}
 
   @doc """
   Marks the path-unlock grants in `ids` as used by `run_id` in the ticket's record
@@ -3109,10 +3108,10 @@ defmodule SymphonyElixir.RunStore do
     :ok
   end
 
-  defp write_ticket_decisions(repo_key, issue_id, entries, backfill) do
+  defp write_ticket_decisions(repo_key, issue_id, entries) do
     record = read_or_new_ticket_record(repo_key, issue_id)
 
-    case TicketState.put_decisions(record, entries, backfill) do
+    case TicketState.put_decisions(record, entries) do
       ^record ->
         {:ok, record.decisions}
 

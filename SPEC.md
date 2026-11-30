@@ -3886,8 +3886,7 @@ Rules:
   marker written above `---`). A section that holds a request more than once MUST be rewritten once,
   each entry kept at its first place and numbered again. The store record is the source of truth: a
   section missing an entry the record holds, or missing altogether, is drift and MUST be rewritten
-  from the record on the next read that sees it. A ticket whose record holds no decision while its
-  description has a section MUST be backfilled from the section once, with no duplicate entries.
+  from the record on the next read that sees it. Decisions MUST NOT be read back from the description.
   The implementation, reviewer and QA prompts MUST render the decisions from the store record, with
   no Linear read, the reviewer and QA prompts with the rule that a finding contradicting a
   recorded decision is not a finding; a reviewer finding that names a recorded decision

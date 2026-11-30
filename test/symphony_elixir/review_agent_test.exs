@@ -753,9 +753,9 @@ defmodule SymphonyElixir.ReviewAgentTest do
           "Defer to TP-891: don't make that change."
         )
 
-      {:ok, description} = SymphonyElixir.Decisions.put("Reviewer findings need quoted evidence.", [decision])
       # Its own ticket: the store keeps a ticket's decisions once they are recorded.
-      %{issue() | id: "issue-review-decided", description: description}
+      {:ok, _decisions} = SymphonyElixir.RunStore.record_ticket_decisions("default", "issue-review-decided", [decision])
+      %{issue() | id: "issue-review-decided", description: "Reviewer findings need quoted evidence."}
     end
 
     defp decided_finding(summary, decision) do

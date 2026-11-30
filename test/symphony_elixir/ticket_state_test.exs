@@ -159,20 +159,11 @@ defmodule SymphonyElixir.TicketStateTest do
 
     test "appends the decisions the record lacks, each once, in order" do
       entries = [@decision, @decision, %{@decision | key: "comment-2"}]
-      record = TicketState.put_decisions(TicketState.new("repo-a", "issue-1"), entries, [], @at)
+      record = TicketState.put_decisions(TicketState.new("repo-a", "issue-1"), entries, @at)
 
       assert [%{key: "comment-1"}, %{key: "comment-2"}] = TicketState.decisions(record)
       assert record.updated_at == @at
-      assert TicketState.put_decisions(record, [@decision], [], ~U[2026-02-01 00:00:00Z]) == record
-    end
-
-    test "takes the backfill first only while the record holds no decision" do
-      new = %{@decision | key: "new"}
-      backfilled = TicketState.put_decisions(TicketState.new("repo-a", "issue-1"), [new], [@decision], @at)
-      assert [%{key: "comment-1"}, %{key: "new"}] = backfilled.decisions
-
-      again = TicketState.put_decisions(backfilled, [], [%{@decision | key: "old"}], @at)
-      assert [%{key: "comment-1"}, %{key: "new"}] = again.decisions
+      assert TicketState.put_decisions(record, [@decision], ~U[2026-02-01 00:00:00Z]) == record
     end
 
     test "keeps the protected paths a picked option unlocks, and only text" do

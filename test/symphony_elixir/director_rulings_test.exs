@@ -19,7 +19,7 @@ defmodule SymphonyElixir.DirectorRulingsTest do
   defmodule WriteFailingStore do
     @moduledoc false
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
-    def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :disk_full}
+    def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :disk_full}
   end
 
   setup %{tmp_dir: tmp_dir} do
@@ -127,7 +127,7 @@ defmodule SymphonyElixir.DirectorRulingsTest do
     assert {:error, {:invalid, "A decision needs text"}} = DirectorRulings.record(ctx.ticket.issue_identifier, " ")
 
     entry = %{key: "comment-9", date: "someday", title: "Old", question: "Old?", answer: "Kept", scope: "As answered"}
-    {:ok, _decisions} = RunStore.record_ticket_decisions(ctx.repo, ctx.ticket.issue_id, [entry], [])
+    {:ok, _decisions} = RunStore.record_ticket_decisions(ctx.repo, ctx.ticket.issue_id, [entry])
 
     assert {:ok, %{decisions: [%{id: "D1", date: "someday", answer: "Kept"}]}} = DirectorRulings.decisions(ctx.ticket.issue_identifier)
   end

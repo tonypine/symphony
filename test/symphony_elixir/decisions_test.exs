@@ -25,13 +25,13 @@ defmodule SymphonyElixir.DecisionsTest do
   # A run store that reads, but refuses to record a decision.
   defmodule WriteFailingStore do
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
-    def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :disk_full}
+    def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :disk_full}
   end
 
   # Stores a decision, then answers the read of the description's base with what the test gives.
   defmodule GoneRecordStore do
     def get_ticket_state(_issue_id), do: Process.get({__MODULE__, :answer})
-    def record_ticket_decisions(_repo_key, _issue_id, entries, _backfill), do: {:ok, entries}
+    def record_ticket_decisions(_repo_key, _issue_id, entries), do: {:ok, entries}
     def update_ticket_state(issue_id, attrs), do: send(self(), {:kept, issue_id, attrs}) && :ok
   end
 
@@ -261,25 +261,9 @@ defmodule SymphonyElixir.DecisionsTest do
       assert Decisions.prompt_section([]) == ""
     end
 
-    test "backfills a store with no decision from the description's section, once" do
-      {:ok, description} = Decisions.put("Fix it.", [entry(), entry(%{key: "comment-2", date: "someday"})])
-      issue = %{id: @issue_id, description: description}
-
-      assert [%{id: "D1", key: "comment-1", date: @date}, %{id: "D2", key: "comment-2", date: "someday"}] = Decisions.stored(issue, repo_key: @repo_key)
-      assert [%{key: "comment-1"}, %{key: "comment-2"}] = RunStore.get_ticket_state(@issue_id).decisions
-
-      # A section that later holds another entry is not backfilled again: the store is the truth.
-      {:ok, edited} = Decisions.put(description, [entry(%{key: "comment-3"})])
-      assert [%{key: "comment-1"}, %{key: "comment-2"}] = Decisions.stored(%{issue | description: edited}, repo_key: @repo_key)
-      assert [%{key: "comment-1"}, %{key: "comment-2"}] = RunStore.get_ticket_state(@issue_id).decisions
-    end
-
-    test "reads the description's section when the store can't be read" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-
-      assert [%{id: "D1", key: "comment-1"}] = Decisions.stored(%{id: @issue_id, description: description}, repo_key: @repo_key, store: DownStore)
-      assert [%{id: "D1"}] = Decisions.stored(%{description: description})
-      assert Decisions.stored(%{id: @issue_id, description: nil}, repo_key: "") == []
+    test "is empty when the store can't be read, or for an issue with no id" do
+      assert Decisions.stored(%{id: @issue_id}, store: DownStore) == []
+      assert Decisions.stored(%{description: "Fix it."}) == []
     end
   end
 
@@ -319,10 +303,7 @@ defmodule SymphonyElixir.DecisionsTest do
       assert ticket_events(@repo_key, @issue_id) == []
     end
 
-    test "the decisions backfilled from the description and a write the store refuses record nothing" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-      assert [%{key: "comment-1"}] = Decisions.stored(%{id: @issue_id, description: description}, repo_key: @repo_key)
-
+    test "a write the store refuses records nothing" do
       log =
         capture_log(fn ->
           assert {:error, :down} = Decisions.record("issue-2", [entry()], tracker: FakeTracker, repo_key: @repo_key, store: DownStore)
