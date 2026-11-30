@@ -135,8 +135,6 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
       workspace_path: workspace,
       agent_module: TmpDirAgent,
       agent_tmp_bases: ctx.bases,
-      issue_enricher: &{:ok, &1},
-      issue_state_fetcher: fn _ids -> {:ok, [%{issue | state: "Done"}]} end,
       leftover_processes: [table: fn -> {:ok, []} end]
     ]
 

@@ -1551,13 +1551,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     run_issue = issue("issue-limited", "MT-LIMITED")
 
     assert {:usage_limited, %{provider: "anthropic", scope: :all, resets_at: resets_at, source: :result_text}} =
-             catch_exit(
-               AgentRunner.run(run_issue, nil,
-                 workspace_path: workspace,
-                 issue_state_fetcher: fn _ids -> {:ok, [run_issue]} end,
-                 issue_enricher: fn issue -> {:ok, issue} end
-               )
-             )
+             catch_exit(AgentRunner.run(run_issue, nil, workspace_path: workspace))
 
     assert resets_at == DateTime.from_unix!(1_790_000_000)
   end
@@ -1576,9 +1570,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
              catch_exit(
                AgentRunner.run(run_issue, nil,
                  workspace_path: workspace,
-                 epic_review: LimitedWalkthrough,
-                 issue_state_fetcher: fn _ids -> {:ok, [run_issue]} end,
-                 issue_enricher: fn issue -> {:ok, issue} end
+                 epic_review: LimitedWalkthrough
                )
              )
   end
@@ -1597,9 +1589,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
              catch_exit(
                AgentRunner.run(run_issue, nil,
                  workspace_path: workspace,
-                 epic_review: UnreachableWalkthrough,
-                 issue_state_fetcher: fn _ids -> {:ok, [run_issue]} end,
-                 issue_enricher: fn issue -> {:ok, issue} end
+                 epic_review: UnreachableWalkthrough
                )
              )
   end
@@ -1619,9 +1609,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
                catch_exit(
                  AgentRunner.run(run_issue, nil,
                    workspace_path: workspace,
-                   epic_review: CiPendingWalkthrough,
-                   issue_state_fetcher: fn _ids -> {:ok, [run_issue]} end,
-                   issue_enricher: fn issue -> {:ok, issue} end
+                   epic_review: CiPendingWalkthrough
                  )
                )
     end)
@@ -1657,13 +1645,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     run_issue = issue("issue-codex-limited", "MT-CODEX-LIMITED")
 
     assert {:usage_limited, %{provider: "openai", scope: :all, window: "primary", resets_at: resets_at, source: :codex_error}} =
-             catch_exit(
-               AgentRunner.run(run_issue, nil,
-                 workspace_path: workspace,
-                 issue_state_fetcher: fn _ids -> {:ok, [run_issue]} end,
-                 issue_enricher: fn issue -> {:ok, issue} end
-               )
-             )
+             catch_exit(AgentRunner.run(run_issue, nil, workspace_path: workspace))
 
     assert resets_at == DateTime.from_unix!(1_790_000_000)
   end

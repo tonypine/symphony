@@ -99,8 +99,6 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
       workspace_path: workspace,
       agent_module: UnlockAgent,
       run_id: "run-#{System.unique_integer([:positive])}",
-      issue_enricher: &{:ok, &1},
-      issue_state_fetcher: fn _ids -> {:ok, [%{issue | state: "Done"}]} end,
       leftover_processes: [table: fn -> {:ok, []} end]
     )
   end

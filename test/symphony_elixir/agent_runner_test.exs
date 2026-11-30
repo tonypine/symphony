@@ -26,6 +26,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     def run_turn(%{session: session}, prompt, _issue, opts) do
       count = Application.get_env(:symphony_elixir, :walk_agent_turns, 0) + 1
       Application.put_env(:symphony_elixir, :walk_agent_turns, count)
+      put_turn_phase(count)
       recipient = Application.fetch_env!(:symphony_elixir, :walk_agent_recipient)
       send(recipient, {:turn, count, session, prompt})
       send(recipient, {:turn_resumes, count, Keyword.get(opts, :resume_session_id)})
@@ -48,6 +49,15 @@ defmodule SymphonyElixir.AgentRunnerTest do
       :ok
     end
 
+    # The ticket stays in progress on its record for the test's number of turns, then is done: what
+    # the run reads of it after each turn.
+    defp put_turn_phase(count) do
+      if active_turns = Application.get_env(:symphony_elixir, :walk_active_turns) do
+        run_turn = count - Application.get_env(:symphony_elixir, :walk_agent_turns_base, 0)
+        SymphonyElixir.TestSupport.put_ticket_phase("default", "issue-walk", if(run_turn > active_turns, do: "Done", else: "In Progress"))
+      end
+    end
+
     def stop_session(%{session: session}) do
       send(Application.fetch_env!(:symphony_elixir, :walk_agent_recipient), {:session_stopped, session})
       :ok
@@ -63,7 +73,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     Application.put_env(:symphony_elixir, :walk_agent_recipient, self())
 
     on_exit(fn ->
-      for key <- [:walk_agent_recipient, :walk_agent_sessions, :walk_agent_turns, :walk_agent_script],
+      for key <- [:walk_agent_recipient, :walk_agent_sessions, :walk_agent_turns, :walk_agent_script, :walk_active_turns, :walk_agent_turns_base],
           do: Application.delete_env(:symphony_elixir, key)
 
       File.rm_rf(test_root)
@@ -97,9 +107,11 @@ defmodule SymphonyElixir.AgentRunnerTest do
     end
   end
 
-  # Runs the issue in a task, as the orchestrator does, with the test as its orchestrator.
-  defp start_run(ctx, results, fetcher, extra \\ []) do
+  # Runs the issue in a task, as the orchestrator does, with the test as its orchestrator. The ticket
+  # stays in progress for `active_turns` turns (`keep_in_progress/1`).
+  defp start_run(ctx, results, active_turns, extra \\ []) do
     issue = %Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", description: "Walk", state: "In Progress"}
+    keep_in_progress(active_turns)
 
     runner = Keyword.get(extra, :runner, step_runner(results))
 
@@ -111,8 +123,6 @@ defmodule SymphonyElixir.AgentRunnerTest do
           [
             workspace_path: ctx.workspace,
             agent_module: WalkAgent,
-            issue_state_fetcher: fetcher,
-            issue_enricher: fn issue -> {:ok, issue} end,
             step_command_runner: runner,
             run_id: @run_id
           ] ++ Keyword.delete(extra, :runner)
@@ -126,21 +136,19 @@ defmodule SymphonyElixir.AgentRunnerTest do
   defp self_or(%{orchestrator: pid}), do: pid
   defp self_or(_ctx), do: nil
 
-  defp in_progress_for(fetches) do
-    counter = :counters.new(1, [])
-
-    fn [_id] ->
-      :counters.add(counter, 1, 1)
-      state = if :counters.get(counter, 1) > fetches, do: "Done", else: "In Progress"
-      {:ok, [%Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", state: state}]}
-    end
+  # The ticket's record is in progress (unless a test already put it in a phase) and stays so for
+  # `active_turns` turns of the next run, then is done.
+  defp keep_in_progress(active_turns) do
+    if RunStore.get_ticket_state(@issue_id) == nil, do: put_ticket_phase("default", @issue_id, "In Progress")
+    Application.put_env(:symphony_elixir, :walk_active_turns, active_turns)
+    Application.put_env(:symphony_elixir, :walk_agent_turns_base, Application.get_env(:symphony_elixir, :walk_agent_turns, 0))
   end
 
   defp step_events, do: @issue_id |> TicketEvents.query(types: ["step.started", "step.completed"], limit: 200) |> Enum.sort_by(& &1.seq)
 
   test "a failed build ends the session, frees the slot, and the next turn's new session writes the code again with the output", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
-    task = start_run(ctx, [{"mix compile", [{:ok, {"error: undefined function boom/0", 1}}, {:ok, {"compiled", 0}}]}], in_progress_for(2))
+    task = start_run(ctx, [{"mix compile", [{:ok, {"error: undefined function boom/0", 1}}, {:ok, {"compiled", 0}}]}], 2)
 
     # The code step: one turn in the first session.
     assert_receive {:session_started, 1}, 5_000
@@ -195,14 +203,13 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
     issue = %Issue{id: @issue_id, identifier: "TP-900", title: "Walk the steps", description: "Walk", state: "In Progress"}
     nothing_changed = fn _command, _env, _timeout -> {:ok, {"", 0}} end
+    keep_in_progress(1)
 
     task =
       Task.async(fn ->
         AgentRunner.run(issue, self_or(ctx),
           workspace_path: ctx.workspace,
           agent_module: WalkAgent,
-          issue_state_fetcher: in_progress_for(1),
-          issue_enricher: fn issue -> {:ok, issue} end,
           step_command_runner: nothing_changed,
           run_id: @run_id
         )
@@ -281,7 +288,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       end
     end
 
-    task = start_run(ctx, [], in_progress_for(1), runner: runner)
+    task = start_run(ctx, [], 1, runner: runner)
     assert :ok = Task.await(task, 10_000)
 
     assert_received {:step_command, "mix compile --warnings-as-errors", %{"SYMPHONY_CHANGED_ELIXIR_FILES" => "lib/a.ex"}}
@@ -293,7 +300,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   test "a test that hangs twice pauses the run on a Question with no session; going on past it resumes the run at once", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
-    task = start_run(ctx, [{"mix cover.changed", [{:timeout, "hanging"}]}], in_progress_for(5))
+    task = start_run(ctx, [{"mix cover.changed", [{:timeout, "hanging"}]}], 5)
 
     assert_receive {:turn, 1, 1, _prompt}, 5_000
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "tests", mode: "machine"}, question_id}}, 5_000
@@ -311,7 +318,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
   test "a hung step run again runs once more, and the person's own words go to the agent step it returns to", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
-    task = start_run(ctx, [{"mix cover.changed", [{:timeout, "hanging"}, {:timeout, "hanging"}, {:ok, {"ok", 0}}]}], in_progress_for(6))
+    task = start_run(ctx, [{"mix cover.changed", [{:timeout, "hanging"}, {:timeout, "hanging"}, {:ok, {"ok", 0}}]}], 6)
 
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "tests"}, question_id}}, 5_000
     {:ok, _answered} = Questions.answer(@ticket, question_id, "Run it again")
@@ -325,7 +332,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     # Another run: the tests hang twice again, and the person answers in their own words.
     Application.put_env(:symphony_elixir, :walk_agent_turns, 0)
-    task = start_run(ctx, [{"mix cover.changed", [{:timeout, "hanging"}]}], in_progress_for(6))
+    task = start_run(ctx, [{"mix cover.changed", [{:timeout, "hanging"}]}], 6)
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "tests"}, question_id}}, 5_000
     {:ok, _answered} = Questions.answer(@ticket, question_id, "Skip the slow suite and say so in the PR")
     send(runner, {:run_step_turn, @issue_id})
@@ -344,7 +351,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
     end)
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
 
     assert_receive {:turn, 1, 1, _prompt}, 5_000
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code", mode: "delegated"}, question_id}}, 5_000
@@ -391,7 +398,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
     end)
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
 
     assert_receive {:session_unlocks, 1, []}, 5_000
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "code"}, question_id}}, 5_000
@@ -410,12 +417,12 @@ defmodule SymphonyElixir.AgentRunnerTest do
       {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run"}, request: true)
     end)
 
-    task = start_run(Map.put(ctx, :orchestrator, self()), [], in_progress_for(5))
+    task = start_run(Map.put(ctx, :orchestrator, self()), [], 5)
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, _step, _question_id}}, 5_000
     send(runner, {:run_step_question_ended, @issue_id})
     assert :ok = Task.await(task, 10_000)
 
-    assert :ok = ctx |> start_run([], in_progress_for(5)) |> Task.await(10_000)
+    assert :ok = ctx |> start_run([], 5) |> Task.await(10_000)
     assert_received {:session_started, 2}
     refute_received {:session_started, 3}
   end
@@ -427,7 +434,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       {:ok, _question} = Questions.ask(@ticket, %{layout_request() | title: "Pick the settings layout #{count}"}, asked_by: %{kind: :run, name: "The run"}, request: true)
     end)
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, _step, question_id}}, 5_000
     {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
     {:ok, _pause} = Pauses.set(@ticket, %{kind: :person, waits_on: %{action: "unblock"}})
@@ -437,7 +444,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     {:ok, _cleared} = Pauses.clear_reason(@ticket, %{kind: :person, waits_on: %{action: "unblock"}})
     :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", @issue_id, phase: "Rework"))
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:run_step, @issue_id, {:answer_wanted, runner, _step, question_id}}, 5_000
     {:ok, _answered} = Questions.answer(@ticket, question_id, "1")
     send(runner, {:run_step_turn, @issue_id})
@@ -460,7 +467,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       fail_qa!("qa-1", "The table is clipped")
       fail_qa!("qa-2", "The header is clipped")
 
-      task = start_run(ctx, [], in_progress_for(5), run_profile: rework_profile())
+      task = start_run(ctx, [], 5, run_profile: rework_profile())
 
       assert_receive {:run_step, @issue_id, {:answer_wanted, runner, %{id: "findings"}, question_id}}, 5_000
       refute_received {:session_started, _count}
@@ -480,7 +487,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       ctx = Map.put(ctx, :orchestrator, self())
       fail_qa!("qa-1", "The table is clipped")
 
-      task = start_run(ctx, [], in_progress_for(5), run_profile: rework_profile())
+      task = start_run(ctx, [], 5, run_profile: rework_profile())
 
       assert_receive {:turn, 1, 1, prompt}, 5_000
       assert prompt =~ "This turn is the `code` step"
@@ -497,7 +504,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     {:ok, _event} = TicketEvents.record("default", @issue_id, "step.completed", payload, run_id: "run-gone")
     {:ok, _answered} = Questions.answer(@ticket, question.id, "1")
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:turn, 1, 1, resumed}, 5_000
     assert resumed =~ "This turn is the `code` step"
     assert resumed =~ "Answer: 1"
@@ -534,7 +541,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
     interrupted_by_restart!([@code_started])
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:turn, 1, 1, resumed}, 5_000
     assert resumed =~ "This turn is the `code` step"
     assert resumed =~ "Symphony restarted (to install an update) while this step's turn was under way"
@@ -552,7 +559,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     ctx = Map.put(ctx, :orchestrator, self())
     interrupted_by_restart!([@code_started, {"step.completed", %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "passed"}}])
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:step_command, "mix compile --warnings-as-errors"}, 5_000
     refute_received {:turn, _count, _session, _prompt}
 
@@ -571,7 +578,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     completed = {"step.completed", %{step_id: "build", title: "Build", mode: "machine", outcome: "failed", returns_to: "code"}}
     interrupted_by_restart!([{"step.started", %{step_id: "build", title: "Build", mode: "machine", command: "make build"}}, completed])
 
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:turn, 1, 1, prompt}, 5_000
     assert prompt =~ "This turn is the `code` step"
     assert prompt =~ "Symphony restarted (to install an update) between this run's steps"
@@ -595,7 +602,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        task = start_run(ctx, [], in_progress_for(5))
+        task = start_run(ctx, [], 5)
         assert_receive {:turn_resumes, 1, "sess-gone"}, 5_000
         assert_receive {:session_stopped, 1}
         assert_receive {:session_started, 2}
@@ -620,7 +627,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     Application.put_env(:symphony_elixir, :walk_agent_script, script)
 
     Process.flag(:trap_exit, true)
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
     assert_receive {:turn_resumes, 1, "sess-gone"}, 5_000
     assert {{:usage_limited, %{provider: "anthropic"}}, _call} = catch_exit(Task.await(task, 10_000))
     refute_received {:session_started, 2}
@@ -629,7 +636,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
   test "a delegated step whose agent records no end is retried once with a reminder, then fails back to itself with a note", ctx do
     ctx = Map.put(ctx, :orchestrator, self())
     Application.put_env(:symphony_elixir, :walk_agent_script, fn _count, _prompt, _opts -> :ok end)
-    task = start_run(ctx, [], in_progress_for(5))
+    task = start_run(ctx, [], 5)
 
     assert_receive {:turn, 1, 1, first}, 5_000
     refute first =~ "Reminder"
@@ -672,7 +679,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     end)
 
     nothing_changed = fn _command, _env, _timeout -> {:ok, {"", 0}} end
-    task = start_run(ctx, [], in_progress_for(1), runner: nothing_changed)
+    task = start_run(ctx, [], 1, runner: nothing_changed)
     Task.await(task, 10_000)
 
     slices =
@@ -696,7 +703,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
       _count, _prompt, opts -> record_agent!("handoff", %{outcome: "failed", returns_to: "nowhere"}, opts)
     end)
 
-    task = start_run(ctx, [], in_progress_for(5), runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end)
+    task = start_run(ctx, [], 5, runner: fn _command, _env, _timeout -> {:ok, {"", 0}} end)
 
     assert_receive {:turn, 2, 1, handoff}, 5_000
     assert handoff =~ "This turn is the `handoff` step"
@@ -734,7 +741,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
         count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
       end)
 
-      task = start_run(ctx, [], in_progress_for(6), runner: local_runner())
+      task = start_run(ctx, [], 6, runner: local_runner())
 
       assert_receive {:turn, 2, 1, first}, 5_000
       assert first =~ "Pick the layout the ticket wants."
@@ -757,7 +764,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     test "one refused twice fails the step to its on_fail, and the run ends", ctx do
       ctx = Map.put(ctx, :orchestrator, self())
-      task = start_run(ctx, [], in_progress_for(6), runner: local_runner())
+      task = start_run(ctx, [], 6, runner: local_runner())
 
       assert_receive {:turn, 3, 1, _second_layout}, 5_000
       assert :ok = Task.await(task, 10_000)
@@ -818,7 +825,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
   test "a run whose orchestrator is gone while it waits for a turn fails", ctx do
     {:ok, orchestrator} = Agent.start(fn -> nil end)
     ctx = Map.put(ctx, :orchestrator, orchestrator)
-    task = start_run(ctx, [{"mix compile", [{:ok, {"error", 1}}]}], in_progress_for(3))
+    task = start_run(ctx, [{"mix compile", [{:ok, {"error", 1}}]}], 3)
 
     assert_receive {:turn, 1, 1, _prompt}, 5_000
     assert_receive {:step_command, "mix compile --warnings-as-errors"}

@@ -194,9 +194,10 @@ Fields:
 - `created_at` (timestamp or null)
 - `updated_at` (timestamp or null)
 - `comments` (list)
-  - Recent tracker comments when issue enrichment is enabled.
+  - Tracker comments a read carried. A run's prompt never carries them: a run works from Symphony's
+    record of its ticket, not from its tracker comments.
 - `linked_issues` (list)
-  - Normalized linked issue refs when issue enrichment is enabled.
+  - Normalized linked issue refs a read carried.
 - `assigned_to_worker` (boolean)
   - Implementation field used by quality/dispatch helpers.
 
@@ -3073,7 +3074,11 @@ Important nuance:
 
 - A successful worker exit does not mean the issue is done forever.
 - The worker MAY continue through multiple back-to-back coding-agent turns before it exits.
-- After each normal turn completion, the worker re-checks the tracker issue state.
+- After each normal turn completion, the worker reads its ticket's state from Symphony's record of
+  it (its phase and sub-tickets), never from the tracker. It keeps the issue it was started with
+  (its repo key, description and pull request) and takes only those from the record. A ticket with
+  no record (a pull request's run) ends the run after its turn. A run also starts from the issue it
+  was dispatched with: it reads no description, comments, parent or linked tickets from the tracker.
 - If the issue is still in an active state, the worker SHOULD start another turn on the same live
   coding-agent thread in the same workspace, up to `execution.limits.max_turns`.
 - An issue in `Rework` whose attached PR's head is the workspace `HEAD`, with no pending review,
@@ -5357,9 +5362,8 @@ Scoped Linear tool extension contract:
   creates; `linear_update_issue_summary` writes only Symphony's summary block and returns no
   description text.
 - Reads whose comments reach the agent (`linear_get_current_issue`,
-  `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue`, a
-  `linear_get_related_issues` read by `identifier`, and the dispatch
-  enrichment that supplies the prompt's comments) SHOULD ask Linear for pre-signed
+  `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue` and a
+  `linear_get_related_issues` read by `identifier`) SHOULD ask Linear for pre-signed
   upload URLs with the `public-file-urls-expire-in` header, so the agent can download attached
   images and files from `uploads.linear.app` without a Linear credential. The Elixir
   implementation signs for six hours, re-signs on every read, and lists `uploads.linear.app` in the
@@ -5782,8 +5786,8 @@ Orchestrator behavior on tracker errors:
 - Transient errors (a rate limit, a transport error such as a timeout or refused connection, or an
   HTTP 429/5xx answer) on a Linear call a run makes do not fail the run: the call waits for Linear
   (until the pause ends, or 5 s doubling up to 60 s) and retries in the same run and session, for at
-  most five minutes. This covers the issue enrichment and workpad bootstrap (the Todo → In Progress
-  move, the workpad read and create), the post-turn issue refresh, the dependency-approval move, the
+  most five minutes. This covers the workpad bootstrap (the Todo → In Progress
+  move, the workpad read and create), the dependency-approval move, the
   move after a finished rework or a pushed head with CI running or green, the idle park and its note, and the parent
   walkthrough's parent read, QA report, gap tickets and final state move (the verdict is kept while
   that move waits, for up to 30 minutes rather than five, since a lost verdict means running the

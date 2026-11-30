@@ -36,6 +36,7 @@ defmodule SymphonyElixir.TestSupport do
           write_workflow_file!: 1,
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,
+          put_ticket_phase: 3,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -409,6 +410,15 @@ defmodule SymphonyElixir.TestSupport do
     attrs = attrs |> Map.new() |> Map.put_new(:exit, "ended normally")
     payload = %{run_id: run_id, exit: attrs.exit, head: Map.get(attrs, :head), counted: Map.get(attrs, :counted, true)}
     record_event!(repo_key, issue_id, "run.ended", payload, [run_id: run_id], at || DateTime.utc_now())
+  end
+
+  @doc """
+  Writes `phase` as the phase of `repo_key`'s ticket `issue_id` on its record, creating the record
+  when there is none and keeping its other fields: what a run reads of its ticket after a turn.
+  """
+  def put_ticket_phase(repo_key, issue_id, phase) do
+    record = SymphonyElixir.RunStore.get_ticket_state(issue_id) || SymphonyElixir.TicketState.new(repo_key, issue_id)
+    :ok = record |> SymphonyElixir.TicketState.put_phase(phase) |> SymphonyElixir.RunStore.put_ticket_state()
   end
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})

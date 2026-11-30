@@ -6224,8 +6224,7 @@ defmodule SymphonyElixir.Orchestrator do
       {:ok, verification} ->
         runner_opts = [
           prompt_mode: :pr,
-          pr_context: Map.get(issue, :pr_context) || pr,
-          issue_state_fetcher: fn _ids -> {:ok, []} end
+          pr_context: Map.get(issue, :pr_context) || pr
         ]
 
         running_attrs = %{

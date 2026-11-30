@@ -81,7 +81,6 @@ defmodule SymphonyElixir.Tracker do
   @callback fetch_issues_by_states_with_failures([String.t()]) ::
               {:ok, [term()], [{String.t(), term()}]} | {:error, term()}
   @callback fetch_issue_states_by_ids([String.t()]) :: {:ok, [term()]} | {:error, term()}
-  @callback enrich_issue(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
   @callback update_issue_description(String.t(), String.t()) :: :ok | {:error, term()}
   @callback create_comment(String.t(), String.t()) :: :ok | {:error, term()}
   @callback update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
@@ -148,11 +147,6 @@ defmodule SymphonyElixir.Tracker do
   @spec fetch_issue_states_by_ids([String.t()]) :: {:ok, [term()]} | {:error, term()}
   def fetch_issue_states_by_ids(issue_ids) do
     adapter().fetch_issue_states_by_ids(issue_ids)
-  end
-
-  @spec enrich_issue(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
-  def enrich_issue(issue) do
-    adapter().enrich_issue(issue)
   end
 
   @spec create_comment(String.t(), String.t()) :: :ok | {:error, term()}

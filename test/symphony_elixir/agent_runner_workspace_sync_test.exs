@@ -105,8 +105,6 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
                    agent_module: HeadAgent,
                    run_id: "run-rework",
                    pr_conflict: %{head_ref: "auto/TP-89", head_sha: pr_head, base_ref: "main"},
-                   issue_enricher: &{:ok, &1},
-                   issue_state_fetcher: fn _ids -> {:ok, [%{issue | state: "Done"}]} end,
                    leftover_processes: [table: fn -> {:ok, []} end]
                  )
       end)
@@ -122,8 +120,6 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
       workspace_path: ctx.workspace,
       agent_module: HeadAgent,
       run_id: "run-#{System.unique_integer([:positive])}",
-      issue_enricher: &{:ok, &1},
-      issue_state_fetcher: fn _ids -> {:ok, [%{ctx.issue | state: "Done"}]} end,
       leftover_processes: [table: fn -> {:ok, []} end]
     )
   end

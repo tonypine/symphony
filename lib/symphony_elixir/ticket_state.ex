@@ -531,8 +531,8 @@ defmodule SymphonyElixir.TicketState do
 
   A field the issue marks `:unknown` (a webhook delivery that doesn't carry it) never overwrites the
   record's value, nor does a missing state, parent, `created_at` or `updated_at`: a missing fact is
-  missing information, not a change. The poll reads no parent (only the dispatch-time enrichment
-  does), so the record keeps one once a read carries it. Once a read observed the ticket, a later
+  missing information, not a change. The poll reads no parent, so the record keeps one once a read
+  carries it. Once a read observed the ticket, a later
   one never changes its title or description: a change Linear holds there is no change of the
   record. A webhook delivery (`source: :webhook`) that leaves out the team or project keeps the
   record's, and a delivery's project carries no slug id, so the record keeps the one a read

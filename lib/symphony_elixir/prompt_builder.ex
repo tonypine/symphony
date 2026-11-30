@@ -42,7 +42,6 @@ defmodule SymphonyElixir.PromptBuilder do
   # strict-variables check.
   @state_machine "designed"
 
-  @compact_comment_limit 5
   # CI log excerpts can reach 20k sanitized bytes, larger than the stdio soft
   # limit that forced the compact prompt in the first place. Keep only the tail
   # (failures land at the end of CI logs) so the compact prompt stays compact.
@@ -184,7 +183,6 @@ defmodule SymphonyElixir.PromptBuilder do
     {repo_key, workflow_source} = repo_context_for_prompt(issue, opts)
     agent_context = agent_context_for_prompt(opts, workflow_source)
     issue_map = prompt_issue_map(issue, repo_key)
-    groomed? = TicketJourney.groomed?(issue)
 
     [
       "You are working on Linear ticket `#{compact_value(issue_map, :identifier, "unknown")}`.",
@@ -202,7 +200,7 @@ defmodule SymphonyElixir.PromptBuilder do
       "",
       "Required startup sequence:",
       "",
-      compact_ticket_lines(groomed?),
+      compact_ticket_lines(),
       "- Use scoped `github_*` tools for current-issue PR operations instead of raw GitHub/Linear commands.",
       "- If detailed workflow rules are needed, read `WORKFLOW.md` in small sections instead of dumping the entire file.",
       "- Reconcile and update the single `## #{agent_context.display_name} Workpad` comment before new implementation work.",
@@ -242,21 +240,14 @@ defmodule SymphonyElixir.PromptBuilder do
   end
 
   # A run works from its ticket's ask, and its plan and checks when it has one
-  # (`SymphonyElixir.TicketJourney`): Symphony's record, which the `ticket_plan` tool reads. The Linear
-  # issue gives only its metadata.
-  defp compact_ticket_lines(groomed?) do
+  # (`SymphonyElixir.TicketJourney`), and from the ticket's history: Symphony's record, which the
+  # `ticket_plan` and `ticket_events` tools read.
+  defp compact_ticket_lines do
     [
       "- Use the `ticket_plan` tool to load the ticket's ask, and its plan and its checks when it has one: work from them.",
-      "- Use the scoped `linear_get_current_issue` tool for the issue's current metadata.",
-      compact_comment_line(groomed?)
+      "- Use the `ticket_events` tool to read the ticket's history: its decisions, findings, notes and earlier runs."
     ]
   end
-
-  defp compact_comment_line(true),
-    do: "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for reviewer context."
-
-  defp compact_comment_line(false),
-    do: "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for acceptance criteria or reviewer context."
 
   # A groomed ticket's prompt carries its ask, plan and checks where the description stood, so the
   # template, the warnings and the instruction files read them as the ticket.
@@ -343,22 +334,12 @@ defmodule SymphonyElixir.PromptBuilder do
     issue
     |> update_string_field(:title, &PromptSafety.linear_issue_title/1)
     |> update_string_field(:description, &PromptSafety.linear_issue_body/1)
-    |> update_list_field(:comments, &sanitize_issue_comments/1)
+    |> Map.delete(:comments)
     |> update_list_field(:linked_issues, &sanitize_linked_issues/1)
     |> update_list_field(:sub_issues, &sanitize_sub_issues/1)
     |> update_field(:parent, &sanitize_parent/1)
     |> put_repo_key(repo_key)
   end
-
-  defp sanitize_issue_comments(comments) when is_list(comments) do
-    Enum.map(comments, &sanitize_issue_comment/1)
-  end
-
-  defp sanitize_issue_comment(comment) when is_map(comment) do
-    update_string_field(comment, :body, &PromptSafety.linear_issue_comment_body/1)
-  end
-
-  defp sanitize_issue_comment(comment), do: comment
 
   defp sanitize_linked_issues(linked_issues) when is_list(linked_issues) do
     Enum.map(linked_issues, &sanitize_linked_issue/1)
@@ -400,18 +381,9 @@ defmodule SymphonyElixir.PromptBuilder do
       {"issue.title", get_field(issue, :title)},
       {"issue.description", get_field(issue, :description)}
     ] ++
-      issue_comment_warning_sources(get_field(issue, :comments)) ++
       linked_issue_warning_sources(get_field(issue, :linked_issues)) ++
       [{"issue.parent.title", issue |> get_field(:parent) |> get_field(:title)}]
   end
-
-  defp issue_comment_warning_sources(comments) when is_list(comments) do
-    comments
-    |> Enum.with_index(1)
-    |> Enum.map(fn {comment, index} -> {"issue.comments[#{index}].body", get_field(comment, :body)} end)
-  end
-
-  defp issue_comment_warning_sources(_comments), do: []
 
   defp linked_issue_warning_sources(linked_issues) when is_list(linked_issues) do
     linked_issues
