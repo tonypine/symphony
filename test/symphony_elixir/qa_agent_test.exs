@@ -3138,7 +3138,7 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert {:ok, _result} = QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, linear_client: linear_client)
       assert_receive {:qa_turn, _session, prompt, _issue, _opts}
-      assert prompt =~ "parent criterion"
+      assert prompt =~ "Identifier: TP-243"
 
       failing_client = fn _query, _variables, _opts -> {:error, :linear_down} end
 
