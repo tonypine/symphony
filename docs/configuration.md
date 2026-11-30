@@ -2302,7 +2302,11 @@ check of the plan is walked on. It reads the plan's data only: each QA check QA 
 `fixture` directory of its `setting`, and it reads those paths with git on the head, under the QA
 seed (`priv/qa_seed/`) and the committed fixtures (`macos/Tests/Fixtures/...`). A check's state is
 missing when a path does not exist on the head, is an empty file or a directory of empty files, or
-is marked `added` and the pull request does not change it against its merge base. The check runs
+is marked `added`, the pull request does not change it against its merge base and the head does
+not hold it. An `added` path the head already holds was named `added` by mistake: it is held,
+Symphony writes the plan's next version with that entry `present` (a version of its own, which
+never holds the merge as a rewrite would) and a note on the ticket's history, and the ticket goes
+on to QA with no `Rework`. The check runs
 where a Code Review approve would move the ticket into QA, and again when a QA pass would start on
 a head it has not passed on, for a ticket that reached QA another way. It is recorded on the
 ticket's history as a step (`qa_state`) bound to the head, with each check, each path and whether
@@ -3596,14 +3600,22 @@ conductor:
   anything, and prompts are unchanged.
 - `junctions` (default every one): `grooming` (before the first run of a ticket with no plan;
   below), `after_coding` (an implementation run handed off, before Code
-  Review or QA), `after_qa_fail` (QA failed, before rework), `after_qa_blocked` (a QA pass could
+  Review or QA), `after_qa_fail` (before every rework run, whatever sent the ticket to Rework: QA
+  failed, Code Review asked for changes, Symphony's own check before QA, a CI fix's substantive
+  repair, a person's move), `after_qa_blocked` (a QA pass could
   not judge the change, before Symphony retries it or asks the person; below), `after_rework` (a
   rework run handed off, before Code Review or QA again) and `before_merge` (QA passed or was
   skipped, before Merging). `after_coding`, `after_qa_fail` and `after_rework` run in the next
   run's own task before its agent starts, and that run's start is recorded once the turn is done, so
   the turn sits between the two runs on the timeline; `after_qa_blocked` runs inside the QA run, once
   its verdict is recorded and its report published; `before_merge` runs as the QA or Code Review run
-  that carried the ticket into Merging ends, on its own. `sub_ticket_ended` (a sub-ticket of a
+  that carried the ticket into Merging ends, on its own, and inside a QA run that passed when the
+  merge gate holds it on open checks of the plan, before any move to Rework: its answer may prove a
+  check from the pass's own record (`prove`), and what it says is missing becomes the reason of the
+  move to Rework, whose rework run then meets no second turn. Whenever the Conductor is on, a turn
+  also runs before the idle park asks the person (`before_park`, not a configured junction): one
+  that moves the ticket on keeps it from being paused, and the park asks only when the turn did
+  not route it. `sub_ticket_ended` (a sub-ticket of a
   groomed ticket reached Done or Canceled while others are open) and `final_check` (the last one
   ended) run on the parent, on a poll, outside any dispatch (**The tree**, below). `message` (a
   person sent a message on a groomed ticket) runs as the message is written, outside any dispatch:

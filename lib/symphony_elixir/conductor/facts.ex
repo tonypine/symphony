@@ -112,6 +112,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   @qa_blocked "after_qa_blocked"
   @grooming "grooming"
   @tree_junctions ["sub_ticket_ended", "final_check"]
+  # The steps of a QA pass the facts before the merge or the park carry.
+  @max_pass_steps 40
   @message_junctions ["message", "child_message"]
   # A message holds as much as an ask (`message.sent`'s bound), and reaches the turn whole.
   @message_text_max 100_000
@@ -183,11 +185,15 @@ defmodule SymphonyElixir.Conductor.Facts do
     "final_check" => "The last sub-ticket ended; you check that the plan was delivered, and close the ticket when it was.",
     "child_message" => "A person sent a message on a sub-ticket of this ticket.",
     "after_coding" => "The implementation run handed off; Code Review or QA judges it next.",
-    "after_qa_fail" => "QA failed; a rework run answers its findings next.",
+    "after_qa_fail" =>
+      "The ticket went back to Rework: QA failed, or another route sent it there (Code Review's request for changes, Symphony's own check before QA, a CI fix, a person's move), as the newest verdicts and moves say. A rework run answers what sent it back next.",
     "after_qa_blocked" =>
       "QA could not judge the change: its newest pass ended blocked or inconclusive. You decide how the ticket gets a real QA result; `qa_passes` holds every pass and why each was blocked.",
     "after_rework" => "The rework run handed off; Code Review or QA judges it again next.",
-    "before_merge" => "QA passed or was skipped; the pull request merges next.",
+    "before_merge" =>
+      "QA passed or was skipped; the pull request merges next. When checks of the plan are still open (`open_checks`), prove each one the record of a QA pass already proves (`prove`, naming the QA event it rests on), and say in your instructions what is still missing for the others: the ticket goes to Rework with them.",
+    "before_park" =>
+      "The run's last turns changed nothing, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
     "during_run" => "A run is working on the ticket now; its live state is under `live`."
   }
   @problem_heading ~r/\A(problem|why|context|background|summary|goal|what)\b/i
@@ -207,9 +213,9 @@ defmodule SymphonyElixir.Conductor.Facts do
           | {:repos, [String.t()]}
           | {:records, [map()]}
 
-  @doc "The junctions a document may be shaped for: the Conductor's, and `during_run` for a watch turn."
+  @doc "The junctions a document may be shaped for: the Conductor's, `during_run` for a watch turn and `before_park` for the turn before the idle park."
   @spec junctions() :: [String.t()]
-  def junctions, do: Schema.Conductor.junctions() ++ ["during_run"]
+  def junctions, do: Schema.Conductor.junctions() ++ ["during_run", "before_park"]
 
   @doc """
   The document for the ticket `name` (its identifier, in any case, or its id) at `junction` (nil for
@@ -418,14 +424,47 @@ defmodule SymphonyElixir.Conductor.Facts do
     |> put_qa_passes(junction, events)
     |> put_checks(events)
     |> put_open_checks(junction)
+    |> put_qa_pass(junction, events)
   end
+
+  # Before the merge or the park, the newest QA pass that ended `pass`, with what each of its steps
+  # recorded (their events, so a turn can prove a check from one): the record a check QA proved
+  # rests on.
+  defp put_qa_pass(facts, junction, events) when junction in ["before_merge", "before_park"] do
+    case events |> Enum.filter(&qa_pass?/1) |> List.last() do
+      %Event{run_id: run_id} = verdict when is_binary(run_id) ->
+        steps = events |> Enum.filter(&(&1.run_id == run_id)) |> Enum.flat_map(&pass_step/1) |> Enum.take(@max_pass_steps)
+        Map.put(facts, :qa_pass, %{event_id: verdict.id, run_id: run_id, head: payload(verdict, :head), steps: steps})
+
+      _none ->
+        facts
+    end
+  end
+
+  defp put_qa_pass(facts, _junction, _events), do: facts
+
+  defp qa_pass?(event), do: event.type == "verdict.recorded" and payload(event, :kind) == "qa" and is_nil(payload(event, :signal)) and payload(event, :outcome) == "pass"
+
+  defp pass_step(%Event{type: "step.completed"} = step) do
+    case payload(step, :result) do
+      %{} = result -> [drop_nil(%{event_id: step.id, step_id: payload(step, :step_id), title: payload(step, :title), result: step_result(result)})]
+      _none -> []
+    end
+  end
+
+  defp pass_step(%Event{type: "evidence"} = evidence) do
+    result = payload(evidence, :result) || %{}
+    [drop_nil(%{event_id: evidence.id, step: payload(evidence, :step), status: field(result, :status), details: cut(field(result, :actual), @step_text_max)})]
+  end
+
+  defp pass_step(_event), do: []
 
   # A ticket with sub-tickets: every turn on it may change them, so it sees them as the tree's turn does.
   defp put_family(facts, %{sub_issues: [_ | _]} = record, opts), do: Map.put(facts, :sub_tickets, family(record, Keyword.get_lazy(opts, :records, &records/0)))
   defp put_family(facts, _record, _opts), do: facts
 
   # Before the merge of a groomed ticket's own pull request, the checks nobody proved or waived.
-  defp put_open_checks(facts, "before_merge") do
+  defp put_open_checks(facts, junction) when junction in ["before_merge", "before_park"] do
     case for(%{state: "open"} = check <- Map.get(facts, :checks, []), do: Map.take(check, [:id, :kind, :statement, :proof])) do
       [] -> facts
       open -> Map.put(facts, :open_checks, %{rule: @open_checks, checks: open})

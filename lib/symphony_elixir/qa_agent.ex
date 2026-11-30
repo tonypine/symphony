@@ -150,6 +150,8 @@ defmodule SymphonyElixir.QaAgent do
           optional(:needs_dev_server) => true,
           optional(:scope) => :none,
           optional(:app_check) => %{built: boolean(), launched: boolean(), checked: boolean()},
+          # What a stepped pass's Design check judged of the plan's design checks (`QaAgent.Steps`).
+          optional(:design) => %{status: String.t(), checks: [String.t()], details: String.t() | nil},
           optional(:cause) => {:qa_worker, String.t()} | {:qa_host_missing_tool, [String.t()]},
           optional(:follow_ups) => pos_integer(),
           optional(:verdict_retries) => 1

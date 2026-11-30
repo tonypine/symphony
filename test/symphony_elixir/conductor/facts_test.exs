@@ -264,7 +264,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
     assert {:error,
             {:invalid,
-             "junction must be one of: grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, before_merge, message, sub_ticket_ended, final_check, child_message, during_run"}} =
+             "junction must be one of: grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, before_merge, message, sub_ticket_ended, final_check, child_message, during_run, before_park"}} =
              Facts.read(ctx.identifier, "whenever")
   end
 

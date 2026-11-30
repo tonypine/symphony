@@ -126,18 +126,63 @@ defmodule SymphonyElixir.ConductorTest do
       events = Facts.events(ctx.issue_id)
       assert Conductor.dispatch_junction(:code_review, events) == "after_coding"
       assert Conductor.dispatch_junction(:qa, events) == "after_coding"
-      assert Conductor.dispatch_junction(:rework, events) == nil
+      # A person's move into Rework after the implementation run: the turn before rework (TP-1679).
+      assert Conductor.dispatch_junction(:rework, events) == "after_qa_fail"
 
       ran!(ctx.issue_id, "rework")
       assert Conductor.dispatch_junction("qa", Facts.events(ctx.issue_id)) == "after_rework"
+      # A rework after a rework is the same route: no turn.
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == nil
 
       ran!(ctx.issue_id, "qa")
-      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == nil
       record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "fail"})
       assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
       assert Conductor.dispatch_junction(:landing, Facts.events(ctx.issue_id)) == "before_merge"
       assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == nil
       assert Conductor.dispatch_junction(:code_review, []) == nil
+    end
+
+    test "every route into Rework meets a turn before the rework run (TP-1679)", ctx do
+      # A QA run that ended with no verdict is read as one that could not judge.
+      ran!(ctx.issue_id, "qa")
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
+
+      # Code Review asked for changes.
+      ran!(ctx.issue_id, "code_review")
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
+
+      # A CI fix's substantive repair.
+      ran!(ctx.issue_id, "ci_fix")
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
+
+      # QA could not judge the change, and no turn ran inside the pass.
+      ran!(ctx.issue_id, "qa")
+      record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "blocked"})
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
+    end
+
+    test "a QA pass the merge gate sent to Rework meets before_merge, unless the gate's own turn ran inside the pass (TP-1679)", ctx do
+      ran!(ctx.issue_id, "qa")
+      record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "pass"})
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "before_merge"
+
+      # The gate's before_merge turn inside the pass stands for it; a watch turn inside it does not.
+      record!(ctx.issue_id, "run.started", %{run_id: "qa-2", run_kind: "qa"}, run_id: "qa-2")
+      record!(ctx.issue_id, "run.started", %{run_id: "conductor-w", run_kind: "conductor", junction: "during_run"}, run_id: "conductor-w")
+      record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "pass"})
+      record!(ctx.issue_id, "run.ended", %{run_id: "qa-2", run_kind: "qa", exit: "normal"}, run_id: "qa-2")
+      events = Facts.events(ctx.issue_id)
+      assert Conductor.dispatch_junction(:rework, events) == "before_merge"
+      assert Conductor.run_end_junction(:qa, %{ctx.record | phase: "Merging"}, events) == "before_merge"
+
+      record!(ctx.issue_id, "run.started", %{run_id: "qa-3", run_kind: "qa"}, run_id: "qa-3")
+      record!(ctx.issue_id, "run.started", %{run_id: "conductor-g", run_kind: "conductor", junction: "before_merge"}, run_id: "conductor-g")
+      record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "pass"})
+      record!(ctx.issue_id, "run.ended", %{run_id: "qa-3", run_kind: "qa", exit: "normal"}, run_id: "qa-3")
+      events = Facts.events(ctx.issue_id)
+      assert Conductor.dispatch_junction(:rework, events) == nil
+      # The pass the gate's turn carried into Merging meets no second before_merge as it ends.
+      assert Conductor.run_end_junction(:qa, %{ctx.record | phase: "Merging"}, events) == nil
     end
 
     test "a Conductor turn since the last run ended means the junction is met", ctx do
@@ -746,6 +791,138 @@ defmodule SymphonyElixir.ConductorTest do
   test "plan_after_run/3 reads the Conductor's settings, off by default", ctx do
     ran!(ctx.issue_id, "qa")
     assert Conductor.plan_after_run(ctx.issue, :qa, "default") == nil
+  end
+
+  describe "the merge gate's turn and the turn before the park (TP-1679)" do
+    setup ctx do
+      checks = [
+        %{id: "c1", kind: "qa", statement: "The usage windows show.", proof: "qa", action: "Open it", expect: "They show"},
+        %{id: "c2", kind: "qa", statement: "The gallery matches.", proof: "design", action: "Open it", expect: "It matches"},
+        %{id: "c3", kind: "outcome", statement: "The usage is read.", proof: "test"}
+      ]
+
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+      record!(ctx.issue_id, "run.started", %{run_id: "qa-1", run_kind: "qa"}, run_id: "qa-1")
+      step_payload = %{caption: "Step 1: usage: pass", step: "Step 1: usage", result: %{status: "pass"}}
+      step = record!(ctx.issue_id, "evidence", step_payload, actor: {:agent, "qa-1", "qa"}, run_id: "qa-1", head_sha: "abc1234")
+      design_payload = %{step_id: "design_check", title: "Design check", mode: "orchestrated", outcome: "passed", result: %{status: "pass"}}
+      design = record!(ctx.issue_id, "step.completed", design_payload, run_id: "qa-1")
+      record!(ctx.issue_id, "step.completed", %{step_id: "quit", title: "Quit the app", mode: "machine", outcome: "passed"}, run_id: "qa-1")
+      record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "pass", head: "abc1234"}, run_id: "qa-1")
+      %{step_event: step, design_event: design}
+    end
+
+    test "before_merge_held/3 runs nothing while the Conductor is off", ctx do
+      never = fn _plan, _issue, _run_id, _prompt -> flunk("no turn runs") end
+      assert Conductor.before_merge_held(ctx.issue, "default", turn: never) == {:none, nil}
+      assert Conductor.before_park(ctx.issue, "default", %{stage: "Rework"}, turn: never) == {:none, nil}
+    end
+
+    test "the merge gate's turn proves open checks from the pass's own record, and drops any other proof", ctx do
+      test = self()
+
+      prove = [
+        %{"check_id" => "c1", "evidence" => ctx.step_event.id, "details" => "Step 1 walked it and passed."},
+        %{"check_id" => "c2", "evidence" => ctx.design_event.id},
+        # An outcome a test proves, an event no QA run recorded and a check the plan does not hold are dropped.
+        %{"check_id" => "c3", "evidence" => ctx.step_event.id},
+        %{"check_id" => "c9", "evidence" => ctx.step_event.id}
+      ]
+
+      turn = fn plan, _issue, _run_id, prompt ->
+        send(test, {:turn, plan.junction, prompt})
+        {:ok, [answer(%{"prove" => prove, "instructions" => "Nothing is missing."})], 10}
+      end
+
+      log = capture_log(fn -> assert Conductor.before_merge_held(ctx.issue, "default", turn: turn, settings: @on) == {:none, "Nothing is missing."} end)
+
+      assert_received {:turn, "before_merge", prompt}
+      assert prompt =~ ~s("open_checks")
+      assert prompt =~ ~s("qa_pass")
+      assert prompt =~ ctx.step_event.id
+      assert log =~ "Conductor's proof of c3 was dropped"
+      assert log =~ "Conductor's proof of c9 was dropped"
+
+      assert [
+               %{id: "c1", state: :proved, proved_by: %{by: "qa", evidence: c1_evidence, details: "Step 1 walked it and passed.", head: "abc1234"}},
+               %{id: "c2", state: :proved, proved_by: %{by: "design"}},
+               %{id: "c3", state: :open}
+             ] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+
+      assert c1_evidence == ctx.step_event.id
+      assert [%{payload: %{junction: "before_merge"}} | _] = Enum.filter(events(ctx.issue_id, "run.started"), &(&1.payload.run_kind == "conductor"))
+    end
+
+    test "an event no QA run recorded is no proof", ctx do
+      other = record!(ctx.issue_id, "note", %{text: "A note."})
+      prove_other = fn _plan, _issue, _run_id, _prompt -> {:ok, [answer(%{"prove" => [%{"check_id" => "c1", "evidence" => other.id}]})], 10} end
+      log = capture_log(fn -> assert {:none, _said} = Conductor.before_merge_held(ctx.issue, "default", turn: prove_other, settings: @on) end)
+      assert log =~ "not_qa_evidence"
+      assert [%{id: "c1", state: :open} | _] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+    end
+
+    test "the merge gate's turn that asks the person holds the ticket, and one that fails is no turn", ctx do
+      question = %{
+        "title" => "QA's pass is unclear",
+        "question" => "Should the ticket merge on this pass?",
+        "why" => "The pass named no check.",
+        "if_unanswered" => "The ticket stays paused.",
+        "recommendation_reason" => "You know the design.",
+        "options" => [
+          %{"label" => "Merge", "effect" => "It merges.", "recommended" => true, "action" => "continue"},
+          %{"label" => "Wait", "effect" => "Nothing runs.", "action" => "continue"}
+        ]
+      }
+
+      assert Conductor.before_merge_held(ctx.issue, "default", turn: turn({:ok, [answer(%{"ask_person" => question})], 10}), settings: @on) == :held
+
+      fresh = fresh_ticket!("QA")
+      log = capture_log(fn -> assert Conductor.before_merge_held(fresh.issue, "default", turn: turn({:ok, [answer()], 10}), facts: :broken, settings: @on) == {:none, nil} end)
+      assert log =~ "Conductor turn failed"
+
+      # A turn that wrote nothing leaves no words for the move to Rework.
+      other = fresh_ticket!("QA")
+      capture_log(fn -> assert Conductor.before_merge_held(other.issue, "default", turn: turn({:error, :boom, 0}), settings: @on) == {:none, nil} end)
+    end
+
+    test "the turn before the park reads why, and one turn per park on the same head", ctx do
+      test = self()
+
+      turn = fn plan, _issue, _run_id, prompt ->
+        send(test, {:turn, plan.junction, prompt})
+        {:ok, [answer(%{"instructions" => "Leave it."})], 10}
+      end
+
+      parking = %{stage: "Rework", head: "abc1234", why: "its last 2 turns changed nothing"}
+      assert Conductor.before_park(ctx.issue, "default", parking, turn: turn, settings: @on) == {:none, "Leave it."}
+      assert_received {:turn, "before_park", prompt}
+      assert prompt =~ "its last 2 turns changed nothing"
+      assert prompt =~ "Symphony is about to pause the ticket and ask the person"
+
+      # The same park on the same head asks the person: no second turn.
+      never = fn _plan, _issue, _run_id, _prompt -> flunk("no second turn") end
+      assert Conductor.before_park(ctx.issue, "default", parking, turn: never, settings: @on) == {:none, nil}
+
+      # A new entry into a stage is a new park.
+      record!(ctx.issue_id, "phase.entered", %{to: "Rework", from: "QA"})
+      assert Conductor.before_park(ctx.issue, "default", parking, turn: turn, settings: @on) == {:none, "Leave it."}
+    end
+
+    test "the turn before the park that moves the ticket routes it", ctx do
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [ctx.issue])
+      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+      move = %{"stage" => "In Progress", "reason" => "Every finding is answered."}
+      parking = %{stage: "Code Review", head: "abc1234", why: "its last 2 turns changed nothing"}
+
+      capture_log(fn -> assert Conductor.before_park(ctx.issue, "default", parking, turn: turn({:ok, [answer(%{"move" => move})], 10}), settings: @on) == :moved end)
+      assert_received {:memory_tracker_state_update, _id, "In Progress"}
+    end
+
+    test "the turn before the park fails quietly when its facts cannot be read", ctx do
+      log = capture_log(fn -> assert Conductor.before_park(ctx.issue, "default", %{stage: "Rework"}, settings: @on, read: fn _id -> raise "unreadable" end) == {:none, nil} end)
+      assert log =~ "Conductor could not run the turn before the park"
+    end
   end
 
   describe "waiving a check" do

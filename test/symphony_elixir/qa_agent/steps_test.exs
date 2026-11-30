@@ -267,6 +267,48 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
   end
 
+  describe "the design check and the plan's design checks (TP-1679)" do
+    setup do
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "It works.", proof: "test"},
+        %{id: "c2", kind: "qa", statement: "The new components\nmatch the design.", proof: "design", action: "Open the gallery", expect: "They match"}
+      ]
+
+      plan = %{
+        reason: "Grooming",
+        by: "grooming",
+        shape: "single",
+        layers: ["gallery"],
+        summary: "s",
+        text: "t",
+        checks: checks,
+        size: %{tokens: 1, runs: 1}
+      }
+
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", @issue_id, plan)
+      :ok
+    end
+
+    test "is given the plan's design checks by id, and the result carries the ones it judged", ctx do
+      judged = Map.put(FakeAgent.pass_answer(), :checks, [" c2 ", 3])
+      answers(%{"plan" => [{:write, plan([1, 2])}], "design_check" => [{:write, judged}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, %{result: %{verdict: :pass, design: design}}} = run(ctx)
+      assert design == %{status: "pass", checks: ["c2"], details: "fixture: running"}
+
+      design_turn = Enum.find(turns(), &(&1.id == "design_check"))
+      assert design_turn.prompt =~ "The plan's design checks, which you judge with the design:"
+      assert design_turn.prompt =~ "- c2: The new components match the design."
+      assert design_turn.prompt =~ "Add `checks` to your answer"
+    end
+
+    test "a design check that gave no answer Symphony takes carries nothing", ctx do
+      answers(%{"plan" => [{:write, plan([1, 2])}], "design_check" => [{:write, %{}}, {:write, %{}}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: result}} = run(ctx)
+      refute Map.has_key?(result, :design)
+    end
+  end
+
   describe "the default macos_app list" do
     test "walks every step in order, recording each on the ticket under the pass's run, and gives the review's verdict", ctx do
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})

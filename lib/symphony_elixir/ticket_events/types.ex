@@ -397,7 +397,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @rule_actions ~w(rerun paused parked filed_ticket lifted_pause moved updated_branch auto_merge asked other)
 
   # The junctions of a ticket's life the Conductor runs at (`SymphonyElixir.Config.Schema.Conductor.junctions/0`).
-  @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message during_run)
+  @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message during_run before_park)
   # What made the Conductor's watch look at a running run (`SymphonyElixir.Conductor.Watch`).
   @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens message)
 
@@ -490,7 +490,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, run_kind: :string],
-      optional: [run_number: :non_neg_integer, state: :string, head: :string] ++ @run_profile ++ @signal,
+      # A Conductor turn's `junction` says which junction it ran at.
+      optional:
+        [run_number: :non_neg_integer, state: :string, head: :string, junction: {:enum, @conductor_junctions}] ++
+          @run_profile ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     # The run a person started at once (`SymphonyElixir.Orchestrator.start_issue/3`), by the

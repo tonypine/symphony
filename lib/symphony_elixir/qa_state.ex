@@ -13,7 +13,12 @@ defmodule SymphonyElixir.QaState do
     * a `walked_on` path, or the `fixture` directory of a `fixture` setting, does not exist on the
       head (`absent`), or is an empty file or a directory whose every file is empty (`empty`);
     * an `added` path is not changed by the pull request against its merge base with the base
-      branch (`unchanged`): the plan said this change adds it.
+      branch and the head does not hold it either (`absent`): the plan said this change adds it.
+
+  An `added` path the pull request does not change but the head holds is held: the plan named it
+  `added` by mistake. Symphony writes the plan's next version with that entry `present` (a version
+  of its own, `signal: "qa_state"`, that never outdates the code on the pull request) and a note
+  that says so, and the ticket goes on to QA.
 
   A QA check with neither (a plan written before them) is not judged (`unjudged`) and never sends
   the ticket back. A ticket with no plan, or no QA check QA still walks, gets no check.
@@ -31,7 +36,7 @@ defmodule SymphonyElixir.QaState do
 
   require Logger
 
-  alias SymphonyElixir.{QaPolicy, RunStore, TicketJourney, TicketSignals, Workspace}
+  alias SymphonyElixir.{QaPolicy, RunStore, TicketJourney, TicketPlan, TicketSignals, Workspace}
 
   @step %{step_id: "qa_state", title: "Check the QA seed and fixtures", mode: "machine"}
   @command "symphony qa-state"
@@ -68,7 +73,8 @@ defmodule SymphonyElixir.QaState do
   @doc """
   Runs the check for `issue` on `head` and records it (see the module doc): `:go` when the ticket
   goes on to QA, `{:rework, reason}` when state is missing. `opts[:repo_key]` and `opts[:run_id]`
-  place the step on the ticket's ledger, with the run's other steps.
+  place the step on the ticket's ledger, with the run's other steps; `opts[:plan_writer]` replaces
+  `SymphonyElixir.TicketPlan.write/4`, which records the plan's corrected version.
   """
   @spec gate(map(), Path.t(), String.t() | nil, keyword()) :: gate()
   def gate(issue, workspace, head, opts) do
@@ -173,10 +179,12 @@ defmodule SymphonyElixir.QaState do
   defp held(path, :absent, _changed), do: Map.merge(path, %{held: false, why: "absent"})
   defp held(path, :empty, _changed), do: Map.merge(path, %{held: false, why: "empty"})
 
+  # An `added` path the pull request does not change but the head holds is held: the plan named it
+  # `added` by mistake, and it is corrected to `present` (`correct_plan/4`), never a reason for Rework.
   defp held(%{holds: "added", path: name} = path, :content, changed) do
     if Enum.any?(changed, &(&1 == name or String.starts_with?(&1, name <> "/"))),
       do: Map.put(path, :held, true),
-      else: Map.merge(path, %{held: false, why: "unchanged"})
+      else: Map.merge(path, %{held: true, holds: "present", corrected: true})
   end
 
   defp held(path, :content, _changed), do: Map.put(path, :held, true)
@@ -214,6 +222,7 @@ defmodule SymphonyElixir.QaState do
 
   defp record_results(issue, opts, head, results) do
     record(issue, opts, head, "step.started", Map.put(@step, :command, @command))
+    correct_plan(issue, opts, head, results)
     payload = Map.put(@step, :qa_state, Enum.map(results, &state_entry/1))
 
     case Enum.filter(results, &(&1.status == "missing")) do
@@ -231,6 +240,54 @@ defmodule SymphonyElixir.QaState do
         {:rework, reason <> ": " <> Enum.map_join(missing, " ", &finding_text/1)}
     end
   end
+
+  # The `walked_on` entries the plan marks `added` that the pull request does not change but its head
+  # holds: the plan's next version marks them `present`, as a version Symphony's check wrote
+  # (`signal: "qa_state"`, which never outdates the code on the pull request,
+  # `TicketJourney.outdated/1`), and a note says what was corrected. A plan Symphony cannot write is
+  # logged; the head holds the path either way, so the ticket goes on to QA.
+  defp correct_plan(issue, opts, head, results) do
+    corrected = for %{check_id: id, paths: paths} <- results, %{corrected: true, path: path} <- paths, do: {id, path}
+    repo_key = Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key)
+
+    with [_ | _] <- corrected,
+         %{} = plan <- TicketPlan.current(issue.id),
+         words = Enum.map_join(corrected, "; ", fn {id, path} -> "#{path} (check #{id})" end),
+         reason = String.slice("Symphony's QA state check found #{words} on the head #{head} already: the plan said the change adds it, and now says it is present", 0, 1_000),
+         writer = Keyword.get(opts, :plan_writer, &TicketPlan.write/4),
+         {:ok, _event} <- writer.(repo_key, issue.id, corrected_plan(plan, corrected, reason), run_id: Keyword.get(opts, :run_id)) do
+      Logger.info("QA state check for #{label(issue)} head=#{head}: #{reason}")
+      record(issue, opts, head, "note", %{text: reason})
+    else
+      [] -> :ok
+      other -> Logger.warning("QA state check for #{label(issue)} head=#{head} could not correct the plan's walked_on entries #{inspect(corrected)}: #{inspect(other)}")
+    end
+  end
+
+  defp corrected_plan(plan, corrected, reason) do
+    checks =
+      for check <- field(plan, :checks) do
+        id = field(check, :id)
+        walked = for entry <- List.wrap(field(check, :walked_on)), do: correct_entry(entry, id, corrected)
+        if is_nil(field(check, :walked_on)), do: check, else: put(check, :walked_on, walked)
+      end
+
+    plan
+    |> Map.drop([:event_id, :at, :version, "version"])
+    |> put(:checks, checks)
+    |> put(:reason, reason)
+    |> put(:by, "recalibration")
+    |> Map.put(:signal, @finding_class)
+  end
+
+  defp correct_entry(entry, id, corrected) do
+    if to_string(field(entry, :holds)) == "added" and {id, normalize(field(entry, :path))} in corrected,
+      do: put(entry, :holds, "present"),
+      else: entry
+  end
+
+  # A stored map keeps its keys, atoms or strings.
+  defp put(map, key, value), do: if(Map.has_key?(map, Atom.to_string(key)), do: Map.put(map, Atom.to_string(key), value), else: Map.put(map, key, value))
 
   defp record_unread(issue, opts, head, why) do
     record(issue, opts, head, "step.started", Map.put(@step, :command, @command))
@@ -262,8 +319,7 @@ defmodule SymphonyElixir.QaState do
   defp said(_fixture), do: "the check's fixture setting"
 
   defp why("absent"), do: "the head does not hold it"
-  defp why("empty"), do: "it is empty on the head"
-  defp why(_unchanged), do: "the pull request does not change it"
+  defp why(_empty), do: "it is empty on the head"
 
   # `on_head/4` and `QaPolicy.changed_paths/4` are the only producers of a reason: a git failure.
   defp format_reason({:git_failed, status, output}),

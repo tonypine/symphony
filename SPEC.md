@@ -3083,10 +3083,20 @@ Important nuance:
   ticket has at least one finding and none left open or reopened in its events, whose workspace
   `HEAD` is still the head the `Rework` started from with no uncommitted change, is the attached
   PR's head, that QA failed after Code Review approved it (the newest QA verdict a fail on that head,
-  newer than Code Review's newest verdict, an approve on that head), with no pending reviewer
+  newer than Code Review's newest verdict, an approve on that head) or that Symphony's own check of
+  the QA state sent back before QA (a `qa_state` finding on that head after Code Review's approve,
+  with no newer QA verdict), with no pending reviewer
   comment, CI failure or conflict and no open plan check a test proves, MUST instead end the run and move to the QA state on that head, even when the run pushed
   it: with no new commit there is nothing for Code Review to read, so it is neither handed to Code
+  Review nor parked as idle. A `Rework` the merge gate entered after a QA pass because checks of the
+  plan were open (its newest entry into `Rework` is QA's `merge_held` move), with the same unchanged,
+  clean `HEAD` on the attached PR, nothing pending, no finding open or reopened, no check the move
+  into `Merging` waits on still open and no manual review to confirm, MUST end the run and move to
+  `Merging` through the guard: the checks it was held on are proved, so it is neither handed to Code
   Review nor parked as idle.
+  An idle run about to be parked MUST first give the Conductor, when it is on, one turn on that head
+  (`before_park`): a turn that moved the ticket, or asked the person itself, ends the run with no
+  park and no second question; otherwise the park asks as below.
   A `Rework` that a person answered a question in (a `question.answered` event after the ticket's
   newest entry into `Rework`), whose run reaches the idle park with the workspace `HEAD` still the
   head the `Rework` started from, no uncommitted change, that `HEAD` the attached PR's head and no
