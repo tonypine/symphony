@@ -164,9 +164,9 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
 
     test "a ticket moved to another phase while the machine handoff step ran stays there" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
-      fetcher = refreshes([{:ok, [progress_issue("Rework")]}, {:ok, [progress_issue("Merging")]}])
+      moved = fn -> put_ticket_phase("default", "issue-progress", "Merging") end
 
-      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), issue_state_fetcher: fetcher)
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new", on_push: moved))
 
       assert_received :machine_push
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
@@ -174,26 +174,15 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       assert RunStore.get_rework_base("default", "issue-progress") == nil
     end
 
-    test "a ticket gone from the tracker while the machine handoff step ran moves nothing" do
+    test "a ticket whose record is gone once the machine handoff step ran moves nothing" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
-      fetcher = refreshes([{:ok, [progress_issue("Rework")]}, {:ok, []}])
+      gone = fn -> :ok = RunStore.delete_ticket_state("issue-progress") end
 
-      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), issue_state_fetcher: fetcher)
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new", on_push: gone))
 
       assert_received :machine_push
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
       refute Handoff.emitted?("default", "issue-progress", "sha-new")
-    end
-
-    test "a failed read of the ticket after the machine handoff step fails the run" do
-      Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
-      fetcher = refreshes([{:ok, [progress_issue("Rework")]}, {:error, :boom}])
-
-      assert_raise RuntimeError, ~r/issue_state_refresh_failed/, fn ->
-        run_machine_handoff!(step_runner(pushes: "sha-new"), issue_state_fetcher: fetcher)
-      end
-
-      refute_received {:memory_tracker_state_update, "issue-progress", _state}
     end
 
     test "going on past a machine handoff step that hung moves the ticket in the run that resumes it" do
@@ -366,12 +355,10 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
 
       run_issue!(
         Keyword.get(opts, :state, "Rework"),
-        [
-          heads: Keyword.get(opts, :heads, ["sha-old", "sha-new"]),
-          repos: designed_repos(),
-          symphony_steps: steps,
-          runner_opts: [step_command_runner: runner, run_id: "run-progress"]
-        ] ++ Keyword.take(opts, [:issue_state_fetcher])
+        heads: Keyword.get(opts, :heads, ["sha-old", "sha-new"]),
+        repos: designed_repos(),
+        symphony_steps: steps,
+        runner_opts: [step_command_runner: runner, run_id: "run-progress"]
       )
     end
 
@@ -405,20 +392,6 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       if on_push = opts[:on_push], do: on_push.()
       if pushed = opts[:pushes], do: Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status(pushed))
       if opts[:hangs], do: {:timeout, "hanging"}, else: {:ok, {"pushed", 0}}
-    end
-
-    # The ticket as each read in turn finds it (the last one repeating).
-    defp refreshes(results) do
-      calls = :counters.new(1, [])
-
-      fn _ids ->
-        :counters.add(calls, 1, 1)
-        Enum.at(results, :counters.get(calls, 1) - 1) || List.last(results)
-      end
-    end
-
-    defp progress_issue(state) do
-      %Issue{id: "issue-progress", identifier: "TP-337", title: "Leave Rework", description: "Fix the PR", state: state, repo_key: "default"}
     end
 
     defp put_pending_review do

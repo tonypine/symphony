@@ -9,6 +9,21 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     end
   end
 
+  defmodule TerminalGuardAgent do
+    # Coding-agent stand-in for one turn: runs the turn's scripted action, then leaves the ticket's
+    # record in the state the test names.
+    def start_session(_workspace, _opts), do: {:ok, %{}}
+
+    def run_turn(_session, _prompt, issue, _opts) do
+      Application.fetch_env!(:symphony_elixir, :terminal_guard_turn).()
+      phase = Application.fetch_env!(:symphony_elixir, :terminal_guard_phase)
+      SymphonyElixir.TestSupport.put_ticket_phase(Config.repo_key!(), issue.id, phase)
+      {:ok, %{session_id: "sess-terminal-guard"}}
+    end
+
+    def stop_session(_session), do: :ok
+  end
+
   defmodule MergingCiGitHub do
     # Stands in for GitHub.PullRequest.fetch_ci_status/2 for a landing run; reports
     # the call and returns the configured CI status.
@@ -30,11 +45,13 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       {:ok, %{session: count}}
     end
 
-    def run_turn(session, prompt, _issue, _opts) do
+    def run_turn(session, prompt, issue, _opts) do
       recipient = Application.fetch_env!(:symphony_elixir, :mcp_restart_agent_recipient)
       count = Application.get_env(:symphony_elixir, :mcp_restart_agent_turns, 0) + 1
       Application.put_env(:symphony_elixir, :mcp_restart_agent_turns, count)
       send(recipient, {:mcp_restart_run_turn, count, session, prompt})
+      # The ticket is still active after the first turn and done after any later one.
+      SymphonyElixir.TestSupport.put_ticket_phase(Config.repo_key!(), issue.id, if(count == 1, do: "In Progress", else: "Done"))
 
       results = Application.fetch_env!(:symphony_elixir, :mcp_restart_agent_turn_results)
       Enum.at(results, count - 1) || {:ok, %{session_id: "sess-#{count}"}}
@@ -45,10 +62,6 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       send(recipient, {:mcp_restart_stop_session, session})
       :ok
     end
-  end
-
-  defp no_op_issue_enricher do
-    fn issue -> {:ok, issue} end
   end
 
   test "agent runner continues with a follow-up turn while the issue remains active" do
@@ -109,36 +122,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         workspace_root: workspace_root,
         hook_after_create: "cp #{Path.join(template_repo, "README.md")} README.md",
         agent_command: "#{codex_binary} app-server",
-        max_turns: 3,
-        prompt:
-          "First prompt {{ issue.identifier }}{% for comment in issue.comments %} comment={{ comment.body }}{% endfor %}{% for link in issue.linked_issues %} link={{ link.identifier }}{% endfor %}"
+        max_turns: 2,
+        prompt: "First prompt {{ issue.identifier }}{% for link in issue.linked_issues %} link={{ link.identifier }}{% endfor %}"
       )
-
-      parent = self()
-
-      state_fetcher = fn [_issue_id] ->
-        attempt = Process.get(:agent_turn_fetch_count, 0) + 1
-        Process.put(:agent_turn_fetch_count, attempt)
-        send(parent, {:issue_state_fetch, attempt})
-
-        state =
-          if attempt == 1 do
-            "In Progress"
-          else
-            "Done"
-          end
-
-        {:ok,
-         [
-           %Issue{
-             id: "issue-continue",
-             identifier: "MT-247",
-             title: "Continue until done",
-             description: "Still active after first turn",
-             state: state
-           }
-         ]}
-      end
 
       issue = %Issue{
         id: "issue-continue",
@@ -147,19 +133,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         description: "Still active after first turn",
         state: "In Progress",
         url: "https://example.org/issues/MT-247",
-        labels: []
+        labels: [],
+        linked_issues: [%{relation: "related", identifier: "MT-248", title: "Related", state: "Todo"}]
       }
-
-      issue_enricher = fn issue ->
-        send(parent, {:issue_enriched, issue.identifier})
-
-        {:ok,
-         %{
-           issue
-           | comments: [%{author: "Codex", body: "Prior workpad", created_at: ~U[2026-05-05 02:00:00Z]}],
-             linked_issues: [%{relation: "related", identifier: "MT-248", title: "Related", state: "Todo"}]
-         }}
-      end
 
       assert :ok =
                RunStore.put_pr_review(%{
@@ -183,16 +159,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
                  updated_at: ~U[2026-05-05 02:00:00Z]
                })
 
-      assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: state_fetcher,
-                 issue_enricher: issue_enricher
-               )
+      put_ticket_phase("default", "issue-continue", "In Progress")
 
-      assert_receive {:issue_enriched, "MT-247"}
-      refute_receive {:issue_enriched, "MT-247"}, 50
-      assert_receive {:issue_state_fetch, 1}
-      assert_receive {:issue_state_fetch, 2}
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       lines = File.read!(trace_file) |> String.split("\n", trim: true)
 
@@ -213,7 +182,6 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       assert length(turn_texts) == 2
       assert Enum.at(turn_texts, 0) =~ "First prompt MT-247"
       assert Enum.at(turn_texts, 0) =~ "## Symphony Workpad"
-      assert Enum.at(turn_texts, 0) =~ "comment=<linear_issue_comment_body>\nPrior workpad"
       assert Enum.at(turn_texts, 0) =~ "link=MT-248"
       assert Enum.at(turn_texts, 0) =~ "Unaddressed reviewer comments:"
       assert Enum.at(turn_texts, 0) =~ "lib/example.ex:42"
@@ -222,7 +190,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       refute Enum.at(turn_texts, 1) =~ "First prompt MT-247"
       assert Enum.at(turn_texts, 1) =~ "Continuation guidance:"
       assert Enum.at(turn_texts, 1) =~ "previous Codex turn completed"
-      assert Enum.at(turn_texts, 1) =~ "continuation turn #2 of 3"
+      assert Enum.at(turn_texts, 1) =~ "continuation turn #2 of 2"
     after
       File.rm_rf(test_root)
     end
@@ -299,7 +267,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
         workspace_root: workspace_root,
         agent_command: "#{codex_binary} app-server",
-        max_turns: 3
+        max_turns: 2
       )
 
       Application.put_env(:symphony_elixir, :merging_ci_github_recipient, self())
@@ -321,20 +289,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.com/example/repo/pull/232", nil)
 
-      Process.delete(:merging_fetch_count)
+      put_ticket_phase("default", issue.id, "Merging")
 
-      state_fetcher = fn [_issue_id] ->
-        attempt = Process.get(:merging_fetch_count, 0) + 1
-        Process.put(:merging_fetch_count, attempt)
-        {:ok, [%Issue{issue | state: if(attempt == 1, do: "Merging", else: "Done")}]}
-      end
-
-      assert :ok =
-               AgentRunner.run(issue, self(),
-                 issue_state_fetcher: state_fetcher,
-                 issue_enricher: &{:ok, &1},
-                 github: MergingCiGitHub
-               )
+      assert :ok = AgentRunner.run(on_ticket_record(issue), self(), github: MergingCiGitHub)
 
       trace_file
       |> File.read!()
@@ -443,22 +400,8 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       Application.put_env(:symphony_elixir, :pause_projector, true)
       on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
 
-      test_pid = self()
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, workspace_path: workspace)
 
-      state_fetcher = fn ids ->
-        send(test_pid, {:issue_state_fetch, ids})
-        {:ok, [issue]}
-      end
-
-      assert :ok =
-               AgentRunner.run(issue, nil,
-                 workspace_path: workspace,
-                 issue_state_fetcher: state_fetcher,
-                 issue_enricher: no_op_issue_enricher()
-               )
-
-      assert_receive {:issue_state_fetch, ["issue-dep-hold"]}
-      refute_receive {:issue_state_fetch, _ids}, 50
       assert_receive {:memory_tracker_label_added, "issue-dep-hold", "Needs Decision"}, 5_000
       refute_received {:memory_tracker_state_update, "issue-dep-hold", _state}
 
@@ -495,6 +438,8 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
         Application.delete_env(:symphony_elixir, :terminal_guard_audit_recipient)
         Application.delete_env(:symphony_elixir, :terminal_guard_audit_result)
+        Application.delete_env(:symphony_elixir, :terminal_guard_turn)
+        Application.delete_env(:symphony_elixir, :terminal_guard_phase)
         File.rm_rf(test_root)
       end)
 
@@ -510,7 +455,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     end
 
     test "skips the audit when cleanup removed the workspace mid-turn", context do
-      write_terminal_guard_workflow!(context.test_root, ~s(rm -rf "#{context.workspace}"))
+      write_terminal_guard_workflow!(context.test_root, fn -> File.rm_rf!(context.workspace) end)
       Application.put_env(:symphony_elixir, :terminal_guard_audit_result, {:hold, [%{package: "base_ref"}]})
 
       assert :ok = run_terminal_guard_issue(context.issue, context.workspace)
@@ -552,45 +497,21 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     end
   end
 
-  defp write_terminal_guard_workflow!(test_root, turn_command \\ ":") do
-    codex_binary = Path.join(test_root, "fake-codex")
-
-    File.write!(codex_binary, """
-    #!/bin/sh
-    count=0
-
-    while IFS= read -r line; do
-      count=$((count + 1))
-      case "$count" in
-        1)
-          printf '%s\\n' '{"id":1,"result":{}}'
-          ;;
-        3)
-          printf '%s\\n' '{"id":2,"result":{"thread":{"id":"thread-terminal-guard"}}}'
-          ;;
-        4)
-          #{turn_command}
-          printf '%s\\n' '{"id":3,"result":{"turn":{"id":"turn-terminal-guard","status":"inProgress","items":[]}}}'
-          printf '%s\\n' '{"method":"turn/completed"}'
-          ;;
-      esac
-    done
-    """)
-
-    File.chmod!(codex_binary, 0o755)
+  defp write_terminal_guard_workflow!(test_root, turn_action \\ fn -> :ok end) do
+    Application.put_env(:symphony_elixir, :terminal_guard_turn, turn_action)
 
     write_workflow_file!(Workflow.workflow_file_path(),
       workspace_root: Path.join(test_root, "workspaces"),
-      agent_command: "#{codex_binary} app-server",
       max_turns: 1
     )
   end
 
-  defp run_terminal_guard_issue(issue, workspace, refreshed_state \\ "Done") do
-    AgentRunner.run(issue, nil,
+  defp run_terminal_guard_issue(issue, workspace, phase_after_turn \\ "Done") do
+    Application.put_env(:symphony_elixir, :terminal_guard_phase, phase_after_turn)
+
+    AgentRunner.run(on_ticket_record(issue), nil,
       workspace_path: workspace,
-      issue_state_fetcher: fn _ids -> {:ok, [%{issue | state: refreshed_state}]} end,
-      issue_enricher: no_op_issue_enricher(),
+      agent_module: TerminalGuardAgent,
       dependency_audit_module: TerminalGuardDependencyAudit
     )
   end
@@ -606,67 +527,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     )
   end
 
-  for {label, transient_error} <- [
-        rate_limit: {:linear_rate_limited, 1_791_000_030_000},
-        timeout: {:linear_api_request, %Req.TransportError{reason: :timeout}}
-      ] do
-    test "agent runner waits out a Linear #{label} on the post-turn refresh and continues in the same session" do
-      transient_error = unquote(Macro.escape(transient_error))
-      now_ms = 1_791_000_000_000
-      parent = self()
-
-      fetcher = fn _ids ->
-        fetches = Process.get(:linear_wait_fetches, 0) + 1
-        Process.put(:linear_wait_fetches, fetches)
-
-        case fetches do
-          1 -> {:error, transient_error}
-          2 -> {:ok, [%Issue{id: "issue-mcp-restart", identifier: "MT-MCP-RESTART", state: "In Progress"}]}
-          _later -> {:ok, [%Issue{id: "issue-mcp-restart", identifier: "MT-MCP-RESTART", state: "Done"}]}
-        end
-      end
-
-      log =
-        capture_log(fn ->
-          run_mcp_restart_issue!(
-            [{:ok, %{session_id: "sess-1"}}, {:ok, %{session_id: "sess-1"}}],
-            fn result ->
-              assert result == :ok
-              assert_receive {:mcp_restart_start_session, 1, _workspace, _opts}
-              assert_receive {:mcp_restart_run_turn, 1, %{session: 1}, _first_prompt}
-              assert_receive {:linear_wait_slept, delay_ms}
-              assert delay_ms == if(unquote(label) == :rate_limit, do: 30_000, else: 5_000)
-              # The orchestrator hears of the wait, so its watchdogs hold off until it ends.
-              assert_receive {:linear_wait, "issue-mcp-restart", ^delay_ms}
-              assert_receive {:mcp_restart_run_turn, 2, %{session: 1}, _continuation_prompt}
-              refute_receive {:mcp_restart_start_session, 2, _workspace, _opts}, 50
-            end,
-            issue_state_fetcher: fetcher,
-            runner_opts: [
-              linear_retry_opts: [now_ms_fun: fn -> now_ms end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]
-            ]
-          )
-        end)
-
-      assert log =~ "Linear refresh after turn failed for issue_id=issue-mcp-restart"
-      assert log =~ "in the same session"
-      refute log =~ "Agent run failed"
-    end
-  end
-
-  test "agent runner fails the run on a post-turn refresh error that is not transient" do
-    run_mcp_restart_issue!(
-      [{:ok, %{session_id: "sess-1"}}],
-      fn result ->
-        assert {:raise, %RuntimeError{message: message}} = result
-        assert message =~ "issue_state_refresh_failed"
-        refute_receive {:mcp_restart_run_turn, 2, _session, _prompt}, 50
-      end,
-      issue_state_fetcher: fn _ids -> {:error, :missing_linear_api_token} end
-    )
-  end
-
-  defp run_mcp_restart_issue!(turn_results, assertions, opts \\ []) do
+  defp run_mcp_restart_issue!(turn_results, assertions) do
     test_root =
       Path.join(
         System.tmp_dir!(),
@@ -687,24 +548,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       issue = %Issue{id: "issue-mcp-restart", identifier: "MT-MCP-RESTART", title: "MCP restart", state: "In Progress"}
 
-      default_fetcher = fn _ids ->
-        state = if Process.get(:mcp_restart_fetches, 0) >= 1, do: "Done", else: "In Progress"
-        Process.put(:mcp_restart_fetches, Process.get(:mcp_restart_fetches, 0) + 1)
-        {:ok, [%{issue | state: state}]}
-      end
-
       result =
         try do
-          AgentRunner.run(
-            issue,
-            self(),
-            [
-              workspace_path: workspace,
-              agent_module: McpRestartAgent,
-              issue_state_fetcher: Keyword.get(opts, :issue_state_fetcher, default_fetcher),
-              issue_enricher: no_op_issue_enricher()
-            ] ++ Keyword.get(opts, :runner_opts, [])
-          )
+          AgentRunner.run(on_ticket_record(issue), self(), workspace_path: workspace, agent_module: McpRestartAgent)
         rescue
           error -> {:raise, error}
         catch
@@ -786,19 +632,6 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         max_turns: 2
       )
 
-      state_fetcher = fn [_issue_id] ->
-        {:ok,
-         [
-           %Issue{
-             id: "issue-max-turns",
-             identifier: "MT-248",
-             title: "Stop at max turns",
-             description: "Still active",
-             state: "In Progress"
-           }
-         ]}
-      end
-
       issue = %Issue{
         id: "issue-max-turns",
         identifier: "MT-248",
@@ -809,11 +642,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         labels: []
       }
 
-      assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: state_fetcher,
-                 issue_enricher: no_op_issue_enricher()
-               )
+      put_ticket_phase("default", issue.id, "In Progress")
+
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1
@@ -853,9 +684,11 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
   defp assert_agent_runner_stops_after_one_turn(refreshed_state, labels, sub_issues, depends_on \\ [], turns \\ 1) do
     :ok = RunStore.clear()
 
-    if depends_on != [] do
-      :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", "issue-parent-hold", %{issue_identifier: "MT-249", phase: refreshed_state}))
+    # The record holds the parent's state and sub-issues as its turns leave them.
+    :ok =
+      RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", "issue-parent-hold", %{issue_identifier: "MT-249", phase: refreshed_state, sub_issues: sub_issues}))
 
+    if depends_on != [] do
       for %{id: id, identifier: identifier, state: state} <- depends_on do
         :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", id, %{issue_identifier: identifier, phase: state}))
         :ok = RunStore.add_dependency("issue-parent-hold", id, :done)
@@ -921,21 +754,6 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         max_turns: if(turns == 1, do: 3, else: turns)
       )
 
-      state_fetcher = fn [_issue_id] ->
-        {:ok,
-         [
-           %Issue{
-             id: "issue-parent-hold",
-             identifier: "MT-249",
-             title: "Groom into sub-tickets",
-             description: "Still active",
-             state: refreshed_state,
-             labels: labels,
-             sub_issues: sub_issues
-           }
-         ]}
-      end
-
       issue = %Issue{
         id: "issue-parent-hold",
         identifier: "MT-249",
@@ -943,14 +761,10 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         description: "Still active",
         state: "In Progress",
         url: "https://example.org/issues/MT-249",
-        labels: ["breakdown"]
+        labels: labels
       }
 
-      assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: state_fetcher,
-                 issue_enricher: no_op_issue_enricher()
-               )
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1

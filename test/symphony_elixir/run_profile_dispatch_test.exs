@@ -37,6 +37,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
     #!/bin/sh
     cat > /dev/null
     printf '%s\\n' "$*" >> "#{argv_trace}"
+    # A test that creates the gate file holds the first turn here until it removes it.
+    while [ -e "#{argv_trace}.gate" ]; do sleep 0.02; done
     printf '%s\\n' '{"type":"system","subtype":"init","session_id":"sess-profile","cwd":"/tmp","tools":[],"mcp_servers":[{"name":"symphony","status":"connected"}],"model":"claude-opus-5-5","permissionMode":"default","apiKeySource":"env"}'
     printf '%s\\n' '{"type":"result","subtype":"success","duration_ms":5,"duration_api_ms":4,"is_error":false,"num_turns":1,"result":"Done.","session_id":"sess-profile","total_cost_usd":0.0,"usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}'
     exit 0
@@ -339,26 +341,19 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       File.mkdir_p!(workspace)
       run_issue = issue("issue-continuation", "MT-CONT", %{state: "In Progress"})
 
-      state_fetcher = fn _ids ->
-        fetches = Process.get(:run_profile_fetches, 0) + 1
-        Process.put(:run_profile_fetches, fetches)
+      put_ticket_phase(Config.repo_key!(), run_issue.id, "In Progress")
+      gate = ctx.argv_trace <> ".gate"
+      File.write!(gate, "")
+      on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-continuation") end)
 
-        if fetches == 1 do
-          # A config edit mid-run does not change the profile of the running run.
-          write_profile_workflow!(ctx, max_turns: 2, agent_effort: "low")
-          {:ok, [run_issue]}
-        else
-          {:ok, [%{run_issue | state: "Done"}]}
-        end
-      end
+      run = Task.async(fn -> AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace) end)
 
-      assert :ok =
-               AgentRunner.run(run_issue, nil,
-                 workspace_path: workspace,
-                 issue_state_fetcher: state_fetcher,
-                 issue_enricher: fn issue -> {:ok, issue} end
-               )
+      # A config edit mid-run does not change the profile of the running run.
+      assert [_first] = wait_for_argv_lines(ctx.argv_trace, 1)
+      write_profile_workflow!(ctx, max_turns: 2, agent_effort: "low")
+      File.rm!(gate)
 
+      assert :ok = Task.await(run, 30_000)
       assert [first, second] = argv_lines(ctx.argv_trace)
       assert String.ends_with?(first, "--print --model claude-opus-5-5 --effort medium")
       assert String.ends_with?(second, "--print --model claude-opus-5-5 --effort medium")
@@ -385,10 +380,9 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       end)
 
       assert :ok =
-               AgentRunner.run(run_issue, self(),
+               AgentRunner.run(on_ticket_record(run_issue), self(),
                  workspace_path: workspace,
-                 qa_verification: FakeQaVerification,
-                 issue_enricher: fn issue -> {:ok, issue} end
+                 qa_verification: FakeQaVerification
                )
 
       refute_received {:qa_verification, _issue, _workspace, _opts}
@@ -410,7 +404,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-qa-closed-fail") end)
 
       assert_raise RuntimeError, ~r/closed_pull_request_hold_failed/, fn ->
-        AgentRunner.run(run_issue, nil, tracker: FailingCommentTracker, issue_enricher: fn issue -> {:ok, issue} end)
+        AgentRunner.run(on_ticket_record(run_issue), nil, tracker: FailingCommentTracker)
       end
 
       assert argv_lines(ctx.argv_trace) == []
@@ -430,10 +424,9 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       end)
 
       assert :ok =
-               AgentRunner.run(run_issue, self(),
+               AgentRunner.run(on_ticket_record(run_issue), self(),
                  workspace_path: workspace,
-                 qa_verification: FakeQaVerification,
-                 issue_enricher: fn issue -> {:ok, issue} end
+                 qa_verification: FakeQaVerification
                )
 
       assert_received {:qa_verification, %Issue{identifier: "MT-QA"}, ^workspace, opts}
@@ -469,10 +462,9 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       end)
 
       assert :ok =
-               AgentRunner.run(run_issue, self(),
+               AgentRunner.run(on_ticket_record(run_issue), self(),
                  workspace_path: workspace,
-                 epic_review: FakeEpicReview,
-                 issue_enricher: fn issue -> {:ok, issue} end
+                 epic_review: FakeEpicReview
                )
 
       assert_received {:epic_review, %Issue{identifier: "MT-EPIC"}, ^workspace, opts}
@@ -492,11 +484,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       run_issue = issue("issue-plain", "MT-PLAIN", %{state: "In Progress"})
 
       assert :ok =
-               AgentRunner.run(run_issue, nil,
-                 workspace_path: workspace,
-                 issue_state_fetcher: fn _ids -> {:ok, [%{run_issue | state: "Done"}]} end,
-                 issue_enricher: fn issue -> {:ok, issue} end
-               )
+               AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace)
 
       assert [argv] = argv_lines(ctx.argv_trace)
       assert String.ends_with?(argv, "--plugin-dir #{plugin_dir_from(argv)} --exclude-dynamic-system-prompt-sections --verbose --output-format stream-json --print --model claude-test")

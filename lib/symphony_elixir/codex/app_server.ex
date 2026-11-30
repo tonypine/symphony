@@ -13,6 +13,7 @@ defmodule SymphonyElixir.Codex.AppServer do
   alias SymphonyElixir.AgentProviders
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Codex.McpConfig
@@ -279,7 +280,6 @@ defmodule SymphonyElixir.Codex.AppServer do
 
     approval_context = %{
       issue: issue,
-      repo_key: Keyword.get(opts, :repo_key),
       audit_log_opts: Keyword.get(opts, :audit_log_opts, []),
       command_security: command_security,
       settings: settings,
@@ -430,7 +430,6 @@ defmodule SymphonyElixir.Codex.AppServer do
     :unlocked_paths,
     :review_verdict_sink,
     :qa_verdict_sink,
-    :repo_key,
     :run_id,
     :run_kind,
     :run_profile,
@@ -2155,7 +2154,7 @@ defmodule SymphonyElixir.Codex.AppServer do
     approval_context = context.approval_context
 
     Notifications.emit_issue_event(:awaiting_review, Map.get(approval_context, :issue), %{
-      repo_key: Map.get(approval_context, :repo_key),
+      repo_key: ticket_repo_key(approval_context),
       reason: review.reason,
       metadata: %{
         source: "codex_app_server",
@@ -2563,13 +2562,24 @@ defmodule SymphonyElixir.Codex.AppServer do
     }
   end
 
+  # The repository of the session's ticket, from its record (`SymphonyElixir.AgentTools.TicketRepo`):
+  # the app server is handed the ticket, never a repo key.
+  # A notification or an audit entry still goes out for a session whose ticket has none (the
+  # resolver logs why); a run never starts for such a ticket (`SymphonyElixir.AgentRunner.run/3`).
+  defp ticket_repo_key(approval_context) do
+    case TicketRepo.resolve(%{issue: Map.get(approval_context, :issue)}) do
+      {:ok, repo_key} -> repo_key
+      {:error, _reason} -> nil
+    end
+  end
+
   defp record_refused_agent_action(approval_context, payload, refusal) do
     issue = Map.get(approval_context, :issue) || %{}
 
     opts =
       approval_context
       |> Map.get(:audit_log_opts, [])
-      |> Keyword.put_new(:repo_key, Map.get(approval_context, :repo_key))
+      |> Keyword.put_new(:repo_key, ticket_repo_key(approval_context))
 
     attrs =
       %{
@@ -3291,6 +3301,9 @@ defmodule SymphonyElixir.Codex.AppServer do
           metadata
         )
 
+        {:block, failure}
+
+      {:refused, _reason, failure} ->
         {:block, failure}
 
       {:audit_error, reason, failure} ->

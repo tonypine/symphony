@@ -63,9 +63,8 @@ defmodule SymphonyElixir.AgentRunnerProgressParkTest do
     test "is paused on a reason Unblock releases when its question can't be asked" do
       # An identifier the question's plain-words check refuses.
       issue = %Issue{id: "issue-progress", identifier: "`TP-337`", state: "In Progress", repo_key: "default"}
-      fetcher = fn _ids -> {:ok, [issue]} end
 
-      log = capture_log(fn -> run_issue!("In Progress", heads: ["sha-same"], pr_url: nil, max_turns: 5, issue_state_fetcher: fetcher) end)
+      log = capture_log(fn -> run_issue!("In Progress", heads: ["sha-same"], pr_url: nil, max_turns: 5, issue: issue) end)
 
       refute_received {:memory_tracker_state_update, "issue-progress", "Backlog"}
 
@@ -433,10 +432,8 @@ defmodule SymphonyElixir.AgentRunnerProgressParkTest do
     refute_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue" <> _note}
   end
 
-  test "an issue refreshed from Linear with no PR recorded is parked, saying it has no PR" do
-    fetcher = linear_issue_fetcher()
-
-    log = capture_log(fn -> run_issue!("In Progress", heads: ["sha-same"], pr_url: nil, max_turns: 5, issue_state_fetcher: fetcher) end)
+  test "an issue with no PR recorded is parked, saying it has no PR" do
+    log = capture_log(fn -> run_issue!("In Progress", heads: ["sha-same"], pr_url: nil, max_turns: 5) end)
 
     assert turns() == 2
     refute_received {:memory_tracker_state_update, "issue-progress", "Backlog"}
@@ -449,20 +446,18 @@ defmodule SymphonyElixir.AgentRunnerProgressParkTest do
     refute log =~ "at dispatch"
   end
 
-  test "a run whose issue had a PR at dispatch warns after each refresh that shows no PR" do
-    fetcher = linear_issue_fetcher()
-
+  test "a run whose issue had a PR at dispatch warns after each turn whose record shows no PR" do
     Application.put_env(:symphony_elixir, :progress_turn_hook, fn _opts ->
       :ok = TicketPullRequest.mark_finished("default", @pr_url, "closed")
     end)
 
-    log = capture_log(fn -> run_issue!("In Progress", heads: ["sha-same"], max_turns: 5, issue_state_fetcher: fetcher) end)
+    log = capture_log(fn -> run_issue!("In Progress", heads: ["sha-same"], max_turns: 5) end)
 
     warning =
       "issue_id=issue-progress issue_identifier=TP-337 had PR #{@pr_url} at dispatch, " <>
         "but Symphony's record of its PR now shows no open PR; checks on its PR will not run"
 
-    # The PR URL dropping out of the first refresh counts as a change, so the run parks after three turns.
+    # The PR URL dropping out of the record after the first turn counts as a change, so the run parks after three turns.
     assert turns() == 3
     assert log |> String.split(warning) |> length() == turns() + 1
     refute_received {:memory_tracker_state_update, "issue-progress", "Backlog"}

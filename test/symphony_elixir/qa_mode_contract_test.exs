@@ -60,7 +60,7 @@ defmodule SymphonyElixir.QaModeContractTest do
 
     # It sits in the managed context, ahead of the repository's workflow.
     [managed, _workflow] = String.split(prompt, "You are working on `ABC-123`", parts: 2)
-    assert managed =~ "- Repo key: `default`."
+    assert managed =~ "Symphony runtime context:"
     assert managed =~ @heading
     refute prompt =~ "dev server runs on the QA host"
   end

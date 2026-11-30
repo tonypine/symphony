@@ -30,7 +30,8 @@ defmodule SymphonyElixir.DependencyGateTest do
       state: "In Progress"
     }
 
-    gate = DependencyGate.build("/tmp/workspace", issue, nil, repo_key: "default")
+    :ok = put_ticket_record(issue.id)
+    gate = DependencyGate.build("/tmp/workspace", issue, nil)
 
     assert capture_log(fn ->
              assert :ok = DependencyGate.react_to_hold(gate, [])
@@ -78,16 +79,16 @@ defmodule SymphonyElixir.DependencyGateTest do
       id: "issue-dependency-gate-terminal",
       identifier: "ACME-GATE-TERMINAL",
       title: "Dependency gate terminal",
-      state: "In Progress",
-      repo_key: "repo-dep-gate"
+      state: "In Progress"
     }
 
-    RunStore.delete_ticket_state("issue-dependency-gate-terminal")
     RunStore.delete_ticket_state("issue-dependency-gate-terminal")
     on_exit(fn -> RunStore.delete_ticket_state("issue-dependency-gate-terminal") end)
 
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | state: "Done"}])
-    gate = DependencyGate.build("/tmp/workspace", issue, nil, repo_key: "default")
+    # The gate's repository is the one the ticket's record belongs to.
+    :ok = put_ticket_record(issue.id)
+    gate = DependencyGate.build("/tmp/workspace", issue, nil)
 
     assert :ok = DependencyGate.react_to_hold(gate, [])
     assert :ok = DependencyGate.react_to_audit_error(gate, :boom)
@@ -96,12 +97,50 @@ defmodule SymphonyElixir.DependencyGateTest do
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
 
     assert :ok = DependencyGate.react_to_hold(gate, [])
-    # The question is asked under the gate's repo, as the request's writer is given it.
+    # The question is asked under the repository of the ticket's record, as the request's writer is given it.
     assert %{request: true} = SymphonyElixir.Questions.deciding({:ticket, "default", "issue-dependency-gate-terminal"})
     refute_received {:memory_tracker_state_update, "issue-dependency-gate-terminal", _state}
 
     assert [%{name: "decision requested", details: %{question: true, reason: "dependency_source_requires_approval"}}] =
              ticket_signals("issue-dependency-gate-terminal")
+  end
+
+  test "the hold signal lands under the repository of the ticket's record, never the issue copy's (TP-1708)" do
+    write_workflow_file!(Workflow.workflow_file_path())
+    Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+
+    issue = %Issue{id: "issue-dependency-gate-copy", identifier: "ACME-GATE-COPY", title: "Copy", state: "In Progress", repo_key: "repo-of-the-copy"}
+    on_exit(fn -> RunStore.delete_ticket_state(issue.id) end)
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    :ok = put_ticket_record(issue.id, "default")
+
+    gate = DependencyGate.build("/tmp/workspace", issue, nil)
+    assert gate.repo_key == "default"
+
+    assert :ok = DependencyGate.react_to_hold(gate, [])
+
+    events = RunStore.list_ticket_events(issue.id, [])
+    assert events != []
+    assert Enum.all?(events, &(&1.repo_key == "default"))
+    assert [%{name: "decision requested"}] = ticket_signals(issue.id)
+  end
+
+  test "a ticket whose record names no configured repository refuses the pull request, holds nothing and audits nothing (TP-1708)" do
+    write_workflow_file!(Workflow.workflow_file_path())
+    issue = %Issue{id: "issue-dependency-gate-no-repo", identifier: "ACME-GATE-NO-REPO", state: "In Progress", repo_key: "default"}
+    RunStore.delete_ticket_state(issue.id)
+
+    {gate, log} = with_log(fn -> DependencyGate.build("/tmp/workspace", issue, nil, dependency_audit_module: :never_called) end)
+    assert log =~ "could not resolve the repository"
+    assert gate.repo_key == nil
+
+    assert {:refused, {:ticket_has_no_repo, "issue-dependency-gate-no-repo"}, failure} =
+             DependencyGate.evaluate_pr_create_tool("github_create_pull_request", gate)
+
+    assert failure["success"] == false
+    assert failure["output"] =~ "ticket_repo_unresolved"
+    assert DependencyGate.evaluate_pr_create_tool("linear_update_state", gate) == :allow
+    assert RunStore.list_ticket_events(issue.id, []) == []
   end
 
   test "issue_terminal? reads the refreshed state and treats lookup failures as active" do
@@ -126,7 +165,7 @@ defmodule SymphonyElixir.DependencyGateTest do
   end
 
   test "react_to_audit_error tolerates missing issue context" do
-    gate = DependencyGate.build("/tmp/workspace", nil, nil, repo_key: "default")
+    gate = DependencyGate.build("/tmp/workspace", nil, nil)
 
     assert :ok = DependencyGate.react_to_audit_error(gate, :boom)
   end

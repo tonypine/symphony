@@ -128,11 +128,30 @@ defmodule SymphonyElixir.TicketPullRequestTest do
     assert {:error, :invalid_pr_url} = TicketPullRequest.put_new(@repo_key, "issue-2", %{pr_url: nil, source: "backfill"})
   end
 
-  test "no-ops without a repo key, an issue id, a URL or a finished state" do
-    assert :ok = TicketPullRequest.record_created(nil, "issue-1", @pr, nil)
-    assert :ok = TicketPullRequest.record_created(@repo_key, nil, @pr, nil)
-    assert TicketPullRequest.get(@repo_key, "issue-1") == nil
+  test "recording a PR without a repo key or an issue id is an error, logged, and records nothing" do
+    log =
+      capture_log(fn ->
+        assert {:error, :missing_repo_key} = TicketPullRequest.record_created(nil, "issue-1", @pr, nil)
+        assert {:error, :missing_repo_key} = TicketPullRequest.record_created("  ", "issue-1", @pr, nil)
+        assert {:error, :missing_issue_id} = TicketPullRequest.record_created(@repo_key, nil, @pr, nil)
+        assert {:error, :invalid_pr_url} = TicketPullRequest.record_created(@repo_key, "issue-1", " ", nil)
+      end)
 
+    assert log =~ "Failed to record the pull request #{inspect(@pr)} of issue_id=\"issue-1\": :missing_repo_key"
+    assert log =~ "of issue_id=nil: :missing_issue_id"
+    assert log =~ ":invalid_pr_url"
+    assert TicketPullRequest.get(@repo_key, "issue-1") == nil
+  end
+
+  test "recording the PR the ticket already holds open leaves its record as it is" do
+    assert :ok = TicketPullRequest.record_created(@repo_key, "issue-1", @pr, "auto/ACME-1")
+    assert %{recorded_at: recorded_at} = TicketPullRequest.get(@repo_key, "issue-1")
+
+    assert :ok = TicketPullRequest.record_created(@repo_key, "issue-1", " #{@pr} ", "auto/ACME-1")
+    assert %{pr_url: @pr, state: "open", recorded_at: ^recorded_at} = TicketPullRequest.get(@repo_key, "issue-1")
+  end
+
+  test "marking without a repo key, a URL or a finished state does nothing" do
     assert :ok = TicketPullRequest.record_created(@repo_key, "issue-1", @pr, nil)
     assert :ok = TicketPullRequest.mark_finished(nil, @pr, "closed")
     assert :ok = TicketPullRequest.mark_finished(@repo_key, nil, "closed")
@@ -140,14 +159,9 @@ defmodule SymphonyElixir.TicketPullRequestTest do
     assert %{state: "open"} = TicketPullRequest.get(@repo_key, "issue-1")
   end
 
-  test "logs and swallows a store failure" do
-    log =
-      capture_log(fn ->
-        assert :ok = TicketPullRequest.record_created("  ", "issue-1", @pr, nil)
-        assert :ok = TicketPullRequest.mark_finished("  ", @pr, "closed")
-      end)
+  test "logs and swallows a store failure marking a PR finished" do
+    log = capture_log(fn -> assert :ok = TicketPullRequest.mark_finished("  ", @pr, "closed") end)
 
-    assert log =~ "Failed to record the pull request"
     assert log =~ "Failed to mark the pull request #{@pr} closed"
   end
 

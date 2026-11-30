@@ -36,6 +36,10 @@ defmodule SymphonyElixir.TestSupport do
           write_workflow_file!: 1,
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,
+          put_ticket_phase: 3,
+          put_ticket_record: 1,
+          put_ticket_record: 2,
+          on_ticket_record: 1,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -409,6 +413,41 @@ defmodule SymphonyElixir.TestSupport do
     attrs = attrs |> Map.new() |> Map.put_new(:exit, "ended normally")
     payload = %{run_id: run_id, exit: attrs.exit, head: Map.get(attrs, :head), counted: Map.get(attrs, :counted, true)}
     record_event!(repo_key, issue_id, "run.ended", payload, [run_id: run_id], at || DateTime.utc_now())
+  end
+
+  @doc """
+  Writes `phase` as the phase of `repo_key`'s ticket `issue_id` on its record, creating the record
+  when there is none and keeping its other fields: what a run reads of its ticket after a turn.
+  """
+  def put_ticket_phase(repo_key, issue_id, phase) do
+    record = SymphonyElixir.RunStore.get_ticket_state(issue_id) || SymphonyElixir.TicketState.new(repo_key, issue_id)
+    :ok = record |> SymphonyElixir.TicketState.put_phase(phase) |> SymphonyElixir.RunStore.put_ticket_state()
+  end
+
+  @doc """
+  Puts the ticket `issue_id`'s record in Symphony's store, belonging to `repo_key` (the test's
+  configured repository when none is given), and keeps a record it already has. A run's tools find
+  their repository through it (`SymphonyElixir.AgentTools.TicketRepo`), as in production.
+  """
+  def put_ticket_record(issue_id, repo_key \\ nil) do
+    case SymphonyElixir.RunStore.get_ticket_state(issue_id) do
+      %{} ->
+        :ok
+
+      nil ->
+        repo_key = repo_key || SymphonyElixir.Config.repo_key!()
+        :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new(repo_key, issue_id))
+    end
+  end
+
+  @doc """
+  Gives the ticket of `issue` a record in Symphony's store (`put_ticket_record/2`), belonging to the
+  repository the test routes it to (its `repo_key`, else the test's configured repository), and
+  returns `issue`: a run takes its repository from that record, as in production.
+  """
+  def on_ticket_record(issue) do
+    :ok = put_ticket_record(Map.fetch!(issue, :id), Map.get(issue, :repo_key))
+    issue
   end
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})
@@ -1466,6 +1505,7 @@ defmodule SymphonyElixir.TestSupport do
     %{}
     |> maybe_put(:key, Map.get(repo, :key) || Map.get(repo, "key") || Map.get(repo, :name) || Map.get(repo, "name"))
     |> maybe_put(:workflow, normalize_test_repository_workflow(repo))
+    |> maybe_put(:workflow_source, repo_field(repo, :workflow_source))
     |> maybe_put(:base_branch, repo_field(repo, :base_branch))
     |> maybe_put(:default, repo_field(repo, :default))
     |> maybe_put(:route, route)

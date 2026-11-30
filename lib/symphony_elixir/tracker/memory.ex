@@ -165,9 +165,6 @@ defmodule SymphonyElixir.Tracker.Memory do
     end
   end
 
-  @spec enrich_issue(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
-  def enrich_issue(issue), do: {:ok, issue}
-
   @spec create_comment(String.t(), String.t()) :: :ok | {:error, term()}
   def create_comment(issue_id, body) do
     maybe_sleep(:memory_tracker_create_comment_sleep_ms)

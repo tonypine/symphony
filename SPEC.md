@@ -194,9 +194,10 @@ Fields:
 - `created_at` (timestamp or null)
 - `updated_at` (timestamp or null)
 - `comments` (list)
-  - Recent tracker comments when issue enrichment is enabled.
+  - Tracker comments a read carried. A run's prompt never carries them: a run works from Symphony's
+    record of its ticket, not from its tracker comments.
 - `linked_issues` (list)
-  - Normalized linked issue refs when issue enrichment is enabled.
+  - Normalized linked issue refs a read carried.
 - `assigned_to_worker` (boolean)
   - Implementation field used by quality/dispatch helpers.
 
@@ -448,8 +449,22 @@ Fields:
 Who writes it, and when it changes:
 
 - The `github_create_pull_request` agent tool writes it `open` when it opens the PR, before it
-  returns, beside the handoff signal. A new PR for a ticket replaces whatever PR the record held
-  before (closed, merged or another URL).
+  returns, beside the handoff signal, under the repository the ticket's record belongs to.
+- Every agent tool that needs a repository resolves it through the run's ticket, from Symphony's
+  record: run, then ticket, then repository. The tool session holds the run's identity (its
+  ticket's issue ID) and nothing about the repository; a repo key on the ticket copy in the
+  session, or in its options, is never read, and there is no default repository. A ticket whose
+  record names no repository, or one Symphony has no configuration for, is the tool's error,
+  logged. A new PR for a ticket replaces whatever PR the record held before (closed, merged or
+  another URL).
+- A record or a handoff the tool cannot store (no issue ID in the session, no configured
+  repository on the ticket's record, a store failure) is logged and is the tool's error: the agent
+  is told the PR is open on GitHub but not on the record, never that it succeeded.
+- A GitHub `pull_request` `opened` delivery whose head branch is a ticket's Symphony branch
+  (`auto/<identifier>`) writes the record of the ticket Symphony's records name by that identifier,
+  through the same write as the tool, when the delivery arrives, whether or not a watcher runs. A
+  ticket whose `open` record already holds that PR is left as it is, so the tool's record and the
+  delivery never record it twice; any other head branch records nothing.
 - Wherever Symphony already sees a PR finish, it marks the record holding that PR `closed` or
   `merged`: the CI poller's PR read and the PR review poller's PR read (the auto-merge lane). A
   webhook delivery only patches the PR and CI watcher's facts, whose next read acts on it. A record holding another PR is left alone.
@@ -472,7 +487,7 @@ Who writes it, and when it changes:
     (Linear's `branchName`), written `open` with source `github_lookup`.
   - A PR on a branch with any other name is not found. A GitHub failure is logged once and leaves
     every record as it is.
-- A store failure while writing is logged and never fails the tool call or the poll.
+- A store failure while marking or seeding a record is logged and never fails the poll.
 
 Reading it: consumers ask `SymphonyElixir.TicketPullRequest.current_url/1` (or `current_urls/1`
 for the readers that walk every PR). It answers the `open` record's URL, and none once that PR
@@ -1583,6 +1598,8 @@ Fields:
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
     reported as silent.
+  - A `pull_request` delivery is acted on for the `opened`, `synchronize`, `closed` and `reopened`
+    actions. An `opened` one on a ticket's branch records that ticket's PR (section 4.1.10).
   - A delivery patches the PR and CI watcher's facts for the PRs it names and the watcher reads
     them 3 seconds later (a PR that closed by merging at once); only that read decides, through the same decision table as the timed
     poll, and only a read writes a green head. A `push` to a base branch re-reads every open
@@ -3084,7 +3101,11 @@ Important nuance:
 
 - A successful worker exit does not mean the issue is done forever.
 - The worker MAY continue through multiple back-to-back coding-agent turns before it exits.
-- After each normal turn completion, the worker re-checks the tracker issue state.
+- After each normal turn completion, the worker reads its ticket's state from Symphony's record of
+  it (its phase and sub-tickets), never from the tracker. It keeps the issue it was started with
+  (its repo key, description and pull request) and takes only those from the record. A ticket with
+  no record (a pull request's run) ends the run after its turn. A run also starts from the issue it
+  was dispatched with: it reads no description, comments, parent or linked tickets from the tracker.
 - If the issue is still in an active state, the worker SHOULD start another turn on the same live
   coding-agent thread in the same workspace, up to `execution.limits.max_turns`.
 - An issue in `Rework` whose attached PR's head is the workspace `HEAD`, with no pending review,
@@ -5389,9 +5410,8 @@ Scoped Linear tool extension contract:
   creates; `linear_update_issue_summary` writes only Symphony's summary block and returns no
   description text.
 - Reads whose comments reach the agent (`linear_get_current_issue`,
-  `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue`, a
-  `linear_get_related_issues` read by `identifier`, and the dispatch
-  enrichment that supplies the prompt's comments) SHOULD ask Linear for pre-signed
+  `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue` and a
+  `linear_get_related_issues` read by `identifier`) SHOULD ask Linear for pre-signed
   upload URLs with the `public-file-urls-expire-in` header, so the agent can download attached
   images and files from `uploads.linear.app` without a Linear credential. The Elixir
   implementation signs for six hours, re-signs on every read, and lists `uploads.linear.app` in the
@@ -5611,8 +5631,11 @@ Scoped GitHub tool extension contract:
   (`gh run view --job <id> --log-failed`), bounded: at most 400 lines per job, each line clipped,
   and at most 10 jobs, counting the rest. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
-- `ticket_events`, `ticket_record` and `ticket_plan`, if exposed, MUST act only on the session's current ticket
-  and take no ticket argument; every run kind gets all three. `ticket_plan` MUST only read: every ask, the
+- `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
+  and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
+  through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
+  GitHub repository, base branch and workflow source, or an error when the record names no
+  configured repository. `ticket_plan` MUST only read: every ask, the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
@@ -5814,8 +5837,8 @@ Orchestrator behavior on tracker errors:
 - Transient errors (a rate limit, a transport error such as a timeout or refused connection, or an
   HTTP 429/5xx answer) on a Linear call a run makes do not fail the run: the call waits for Linear
   (until the pause ends, or 5 s doubling up to 60 s) and retries in the same run and session, for at
-  most five minutes. This covers the issue enrichment and workpad bootstrap (the Todo → In Progress
-  move, the workpad read and create), the post-turn issue refresh, the dependency-approval move, the
+  most five minutes. This covers the workpad bootstrap (the Todo → In Progress
+  move, the workpad read and create), the dependency-approval move, the
   move after a finished rework or a pushed head with CI running or green, the idle park and its note, and the parent
   walkthrough's parent read, QA report, gap tickets and final state move (the verdict is kept while
   that move waits, for up to 30 minutes rather than five, since a lost verdict means running the
@@ -7892,17 +7915,13 @@ function run_agent_attempt(issue, attempt, orchestrator_channel, verification, r
       verification_port_pool.release(verification)
       fail_worker("agent turn error")
 
-    refreshed_issue = tracker.fetch_issue_states_by_ids([issue.id])
-    if refreshed_issue failed:
-      agent_adapter.stop_session(session)
-      run_hook_best_effort("after_run", workspace.path, env=hook_env)
-      dev_server.stop_best_effort(dev_server)
-      verification_port_pool.release(verification)
-      fail_worker("issue state refresh error")
+    -- The run keeps the issue it started with (its repo_key included) and never reads it from
+    -- the tracker again: what it must know after a turn comes from Symphony's record.
+    record = ticket_record.get(issue.repo_key, issue.id)
+    if record is missing:
+      break
 
-    issue = refreshed_issue[0] or issue
-
-    if issue.state is not active:
+    if record.phase is not active:
       break
 
     if turn_number >= max_turns:

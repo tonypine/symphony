@@ -61,13 +61,23 @@ defmodule SymphonyElixir.EpicReviewTest do
   end
 
   setup do
-    write_workflow_file!(Workflow.workflow_file_path())
+    path = Workflow.workflow_file_path()
+
+    # The epic belongs to its own configured repository on its record, as in production: the
+    # follow-up filing finds the repository there (`SymphonyElixir.AgentTools.TicketRepo`).
+    repos =
+      for {name, team} <- [{"default", "Test"}, {@repo_key, "Epic"}],
+          do: %{"name" => name, "path" => Path.dirname(path), "workflow" => Path.basename(path), "team" => team}
+
+    write_workflow_file!(path, repos: repos)
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     for id <- [@issue_id, @other_issue_id] do
       RunStore.delete_ticket_state(id)
       on_exit(fn -> RunStore.delete_ticket_state(id) end)
     end
+
+    :ok = put_ticket_record(@issue_id, @repo_key)
 
     on_exit(fn ->
       Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
@@ -539,7 +549,7 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert [%{"title" => "Epic review finding: The export button is absent"}] = created_subissues()
     end
 
-    test "gaps are filed as follow-ups in Todo and the parent goes back to the waiting state" do
+    test "gaps are filed as follow-ups in Todo, under the repository of the epic's record, and the parent goes back to the waiting state (TP-1708)" do
       agent_result(:fail, %{
         summary: "The settings window is missing.",
         steps: [
@@ -566,6 +576,9 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert [%{head_sha: @sha, outcome: "fail"} | _] = verdicts()
 
       assert [%{name: "epic_review", details: %{signal: "epic_review_gaps", filed: 1}} | _] = signals()
+
+      # The filing is handed the epic, not a repo key, and records under its record's repository.
+      assert [%{repo_key: @repo_key}] = RunStore.list_ticket_events(@issue_id, types: ["ticket.filed"])
 
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "**Verdict:** fail → TP-823 Waiting on sub-tickets"

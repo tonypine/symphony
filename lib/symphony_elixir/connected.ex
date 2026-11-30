@@ -7,12 +7,12 @@ defmodule SymphonyElixir.Connected do
 
   It is built from what the orchestrator already holds, so serving it reads no Linear: each poll's
   `sub_issues` (identifier and state; the poll reads no titles), a record's stored dependencies
-  (`depends_on`) as `blocked_by`, and what the run's enrichment read once at dispatch (`linked/1`):
-  the parent and the `related` links, with their titles. Linear's blocker links are not read, so
+  (`depends_on`) as `blocked_by`, and the parent and `related` links the issue carries
+  (`linked/1`), with their titles. Linear's blocker links are not read, so
   `blocks` is empty here: `SymphonyElixir.Connected.Read` completes it, and `blocked_by`, from the
   records for the ticket read. The ticket read takes `parent` and `sub_tickets` from Symphony's own
-  tree of the records instead (`SymphonyElixir.Connected.Read`), so the enrichment's parent decides
-  neither there: a ticket filed by a split names its parent before any run reads it.
+  tree of the records instead (`SymphonyElixir.Connected.Read`): a ticket filed by a split names its
+  parent before any run reads it.
   """
 
   alias SymphonyElixir.Linear.Issue
@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Connected do
           related: [ticket()]
         }
 
-  @typedoc "What the run's enrichment read: the ticket's parent and its outward links."
+  @typedoc "The ticket's parent and its outward links."
   @type linked :: %{parent: parent() | nil, linked_issues: [map()]}
 
   @doc """
@@ -57,7 +57,7 @@ defmodule SymphonyElixir.Connected do
     }
   end
 
-  @doc "What an enriched issue knows beyond the poll: its parent and its links."
+  @doc "What an issue knows beyond the poll: its parent and its links."
   @spec linked(Issue.t() | map()) :: linked()
   def linked(issue) when is_map(issue), do: %{parent: Map.get(issue, :parent), linked_issues: List.wrap(Map.get(issue, :linked_issues))}
 

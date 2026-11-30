@@ -3,8 +3,9 @@ defmodule SymphonyElixir.TicketPullRequest do
   Symphony's own record of each ticket's pull request, the source of a ticket's PR.
 
   The record lives in `SymphonyElixir.RunStore`, one per repo key and issue id, so it survives a
-  restart. `SymphonyElixir.AgentTools.GitHub.create_pull_request/5` writes it `open` when the agent
-  opens the PR, replacing whatever PR the ticket held before. The places that already see a PR
+  restart. `record_created/4` writes it `open` when the agent opens the PR
+  (`SymphonyElixir.AgentTools.GitHub.create_pull_request/5`) or when GitHub's `pull_request`
+  `opened` delivery names a ticket's branch, replacing whatever PR the ticket held before. The places that already see a PR
   close or merge (the GitHub `pull_request` webhook, the CI poller's and the PR review poller's PR
   reads) mark it `closed` or `merged`. A closed or merged PR is not the ticket's in-flight PR.
   `SymphonyElixir.TicketPullRequest.Backfill` seeds a record at startup for the tickets in flight
@@ -15,8 +16,9 @@ defmodule SymphonyElixir.TicketPullRequest do
   a reader that asks what a finished ticket shipped). The record is the only source of a ticket's
   PR: ticket reads carry no Linear attachments, so a ticket with no record has no PR.
 
-  Writes are side effects next to an action already taken: a store failure is logged and swallowed,
-  so it never fails the tool call or the poll that made it.
+  Recording an opened PR returns its failure, so the PR tool tells the agent the PR is not on the
+  record. The other writes are side effects next to an action already taken: a store failure is
+  logged and swallowed, so it never fails the poll that made it.
   """
 
   require Logger
@@ -84,17 +86,43 @@ defmodule SymphonyElixir.TicketPullRequest do
   defp open_record(_repo_key, _issue_id, _attrs), do: {:error, :invalid_ticket_pull_request_record}
 
   @doc """
-  Records the PR Symphony just opened for the ticket (`source: created`). No-ops for a tool call
-  made outside a configured repo; a store failure is logged and swallowed.
+  Records the PR just opened for the ticket (`source: created`): the agent's PR tool and the GitHub
+  `pull_request` `opened` delivery (`SymphonyElixir.PrWatch.Repo`) both record through it. A
+  ticket whose `open` record already holds this PR is left as it is, so the second of the two
+  records nothing. A missing repo key or issue id, or a store failure, is logged and returned as
+  an error: the caller says the PR is not on the ticket's record.
   """
-  @spec record_created(String.t() | nil, String.t() | nil, String.t(), String.t() | nil) :: :ok
-  def record_created(repo_key, issue_id, pr_url, branch) when is_binary(repo_key) and is_binary(issue_id) do
-    repo_key
-    |> put(issue_id, %{pr_url: pr_url, branch: branch, source: "created"})
-    |> log_error("record the pull request #{inspect(pr_url)} of issue_id=#{issue_id}")
+  @spec record_created(String.t() | nil, String.t() | nil, String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def record_created(repo_key, issue_id, pr_url, branch) do
+    with {:ok, repo_key} <- require_present(repo_key, :missing_repo_key),
+         {:ok, issue_id} <- require_present(issue_id, :missing_issue_id) do
+      if recorded_open?(repo_key, issue_id, pr_url),
+        do: :ok,
+        else: put(repo_key, issue_id, %{pr_url: pr_url, branch: branch, source: "created"})
+    end
+    |> log_record_failure(pr_url, issue_id)
   end
 
-  def record_created(_repo_key, _issue_id, _pr_url, _branch), do: :ok
+  defp require_present(value, reason) do
+    case URLUtils.present_url(value) do
+      nil -> {:error, reason}
+      present -> {:ok, present}
+    end
+  end
+
+  defp recorded_open?(repo_key, issue_id, pr_url) do
+    case get(repo_key, issue_id) do
+      %{state: @open, pr_url: url} -> url == URLUtils.present_url(pr_url)
+      _no_open_record -> false
+    end
+  end
+
+  defp log_record_failure(:ok, _pr_url, _issue_id), do: :ok
+
+  defp log_record_failure({:error, reason} = error, pr_url, issue_id) do
+    Logger.error("Failed to record the pull request #{inspect(pr_url)} of issue_id=#{inspect(issue_id)}: #{inspect(reason)}")
+    error
+  end
 
   @spec get(String.t(), String.t()) :: t() | nil | {:error, term()}
   def get(repo_key, issue_id), do: RunStore.get_ticket_pull_request(repo_key, issue_id)
@@ -192,12 +220,9 @@ defmodule SymphonyElixir.TicketPullRequest do
   defp require_source(_source), do: {:error, :invalid_source}
 
   defp log_finished({:ok, _changed}, _url, _state), do: :ok
-  defp log_finished(error, url, state), do: log_error(error, "mark the pull request #{url} #{state}")
 
-  defp log_error(:ok, _action), do: :ok
-
-  defp log_error({:error, reason}, action) do
-    Logger.warning("Failed to #{action}: #{inspect(reason)}")
+  defp log_finished({:error, reason}, url, state) do
+    Logger.warning("Failed to mark the pull request #{url} #{state}: #{inspect(reason)}")
     :ok
   end
 end

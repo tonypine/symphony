@@ -13,6 +13,7 @@ defmodule SymphonyElixir.OneShot do
     Routing.Resolver,
     RunStore,
     TicketPullRequest,
+    TicketState,
     Tracker,
     URLUtils,
     Verification
@@ -309,9 +310,20 @@ defmodule SymphonyElixir.OneShot do
   end
 
   defp start_agent_task(%Issue{} = issue, recipient, opts) when is_pid(recipient) and is_list(opts) do
+    # The run takes its repository from the ticket's record, so the ticket this one-shot routed
+    # belongs to that repository on the record before its run starts.
+    :ok = ensure_ticket_record(issue, Keyword.fetch!(opts, :repo_key))
+
     Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn ->
       AgentRunner.run(issue, recipient, opts)
     end)
+  end
+
+  defp ensure_ticket_record(%Issue{id: issue_id}, repo_key) do
+    case RunStore.get_ticket_state(issue_id) do
+      nil -> RunStore.put_ticket_state(TicketState.new(repo_key, issue_id))
+      _record -> :ok
+    end
   end
 
   defp persist_run_start(run_store, entry) do

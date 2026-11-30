@@ -7,6 +7,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   `SymphonyElixir.TicketChecks`): every ask, the current plan, its checks with where each stands,
   and the tagged notes of the ticket and of its parent. A ticket that is not groomed has no plan
   and no checks.
+  `ticket_repo` reads the repository the ticket's record belongs to: its key, GitHub repository,
+  base branch and workflow (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`).
 
   The ticket comes from the session context, never from an argument, as
   `SymphonyElixir.AgentTools.Linear` does. Symphony fills what the agent cannot vouch for: the
@@ -50,6 +52,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     WorkspaceHead
   }
 
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.TicketEvents.{Event, Types}
   alias SymphonyElixir.Workpad.Projection
@@ -61,7 +64,6 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @type context :: %{
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
-          optional(:repo_key) => String.t() | nil,
           optional(:workspace) => Path.t() | nil,
           optional(:run_id) => String.t() | nil,
           optional(:run_kind) => String.t() | nil,
@@ -132,6 +134,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
             "`checks` (the plan's checks, each with its id, kind, statement, how it is proved and its `state`: `open`, `proved` or `waived`) and `notes` (the tagged notes of this ticket and of its parent). " <>
             "It takes no argument.",
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      },
+      %{
+        "name" => "ticket_repo",
+        "description" =>
+          "Read the repository the current ticket belongs to, from Symphony's record: its `key`, its `github_repository` (`owner/repo`, null when it has none), its `base_branch`, " <>
+            "and its `workflow`, the `WORKFLOW.md` Symphony reads for it (`file`, `source` `ref` or `local`, and `read_from`: the remote base branch for `ref`, the file's path for `local`). " <>
+            "It takes no argument.",
+        "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
       }
     ]
   end
@@ -178,8 +188,22 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     %{
       "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
       "ticket_record" => ["type", "payload", "artifacts", "parent"],
-      "ticket_plan" => []
+      "ticket_plan" => [],
+      "ticket_repo" => []
     }
+  end
+
+  @doc """
+  `ticket_repo`: the attributes of the repository the current ticket's record belongs to
+  (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`), or the `no_ticket` or `no_repo` refusal,
+  logged.
+  """
+  @spec repo(context()) :: {:ok, map()} | {:error, error()}
+  def repo(context) do
+    case TicketRepo.attributes(context) do
+      {:ok, attributes} -> {:ok, attributes}
+      {:error, reason} -> repo_refusal(reason)
+    end
   end
 
   @doc "`ticket_events`: the current ticket's events `args` keeps (see the moduledoc)."
@@ -310,22 +334,24 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   @doc """
-  The ticket the session `context` names (`issue_id` and `repo_key`, else its issue's), or the
-  `no_ticket` refusal. The qa_* picture tools check it before they take a picture
+  The ticket the session `context` names (its `issue_id`, else its issue's) with the repository its
+  record belongs to, or the `no_ticket` (no ticket) or `no_repo` (no configured repository)
+  refusal. The qa_* picture tools check it before they take a picture
   (`SymphonyElixir.AgentTools.QaPictures`).
   """
   @spec current_ticket(context()) :: {:ok, %{issue_id: String.t(), repo_key: String.t()}} | {:error, error()}
   def current_ticket(context), do: ticket(context)
 
+  # The run's ticket and the repository its record belongs to (`SymphonyElixir.AgentTools.TicketRepo`).
   defp ticket(context) do
-    issue = Map.get(context, :issue) || %{}
-    issue_id = present(Map.get(context, :issue_id)) || present(Map.get(issue, :id))
-    repo_key = present(Map.get(context, :repo_key)) || present(Map.get(issue, :repo_key))
-
-    if issue_id && repo_key,
-      do: {:ok, %{issue_id: issue_id, repo_key: repo_key}},
-      else: refusal("no_ticket", "This session has no current ticket.")
+    case TicketRepo.ticket(context) do
+      {:ok, ticket} -> {:ok, ticket}
+      {:error, reason} -> repo_refusal(reason)
+    end
   end
+
+  defp repo_refusal(:missing_issue_id), do: refusal("no_ticket", "This session has no current ticket.")
+  defp repo_refusal(reason), do: refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
 
   # What the ticket waited on says nothing of its work, so a read that names no types leaves it
   # out; a read that names the types gets them.
@@ -592,7 +618,4 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
-
-  defp present(value) when is_binary(value) and value != "", do: value
-  defp present(_value), do: nil
 end

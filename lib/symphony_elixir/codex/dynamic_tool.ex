@@ -1603,7 +1603,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       issue: issue,
       issue_id: Keyword.get(opts, :issue_id),
-      repo_key: Keyword.get(opts, :repo_key) || (is_map(issue) && Map.get(issue, :repo_key)) || nil,
       run_id: Keyword.get(opts, :run_id),
       run_kind: run_kind(opts),
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
@@ -1658,6 +1657,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("ticket_events", context, args, _opts), do: TicketLedger.events(context, args)
   defp execute_tool("ticket_record", context, args, opts), do: TicketLedger.record(context, args, opts)
   defp execute_tool("ticket_plan", context, _args, _opts), do: TicketLedger.plan(context)
+  defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
   defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
 
   defp execute_authorized_tool(tool, context, args, opts) do
@@ -2905,6 +2905,32 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "pull_request_not_open",
         "message" => "The pull request for the current workspace branch is #{inspect(state)}, so it cannot be merged."
+      }
+    }
+  end
+
+  defp tool_error_payload({:pull_request_not_recorded, pr_url, reason}) do
+    %{
+      "error" => %{
+        "code" => "pull_request_not_recorded",
+        "message" =>
+          "The pull request #{pr_url} is open on GitHub, but Symphony could not record it on the ticket (#{inspect(reason)}), " <>
+            "so the ticket is not handed off. Do not report a handoff: say in the workpad that it was not recorded, with this reason.",
+        "url" => pr_url,
+        "reason" => inspect(reason)
+      }
+    }
+  end
+
+  defp tool_error_payload({:handoff_not_recorded, details, reason}) do
+    %{
+      "error" => %{
+        "code" => "handoff_not_recorded",
+        "message" =>
+          "The push or pull request went to GitHub, but Symphony could not store the handoff (#{inspect(reason)}), " <>
+            "so the ticket is not handed off. Do not report a handoff: say in the workpad that it was not stored, with this reason.",
+        "details" => Map.new(details, fn {key, value} -> {to_string(key), value} end),
+        "reason" => inspect(reason)
       }
     }
   end

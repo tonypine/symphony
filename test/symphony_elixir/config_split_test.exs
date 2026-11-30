@@ -964,14 +964,15 @@ defmodule SymphonyElixir.ConfigSplitTest do
       identifier: "ACME-API",
       title: "Route to API",
       state: "Todo",
-      repo_key: "api",
       labels: ["api"]
     }
 
+    # The prompt's repository is the one the ticket's record belongs to.
+    :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new("api", issue.id))
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue.id) end)
     prompt = SymphonyElixir.PromptBuilder.build_prompt(issue)
 
     assert prompt =~ "Symphony runtime context:"
-    assert prompt =~ "Repo key: `api`."
     assert prompt =~ "API api ACME-API"
   end
 
@@ -1004,10 +1005,11 @@ defmodule SymphonyElixir.ConfigSplitTest do
       id: "issue-api-fallback",
       identifier: "ACME-FALLBACK",
       title: "Use default prompt",
-      state: "Todo",
-      repo_key: "api"
+      state: "Todo"
     }
 
+    :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new("api", issue.id))
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue.id) end)
     prompt = PromptBuilder.build_prompt(issue)
 
     assert prompt =~ "You are working on a Linear issue."
