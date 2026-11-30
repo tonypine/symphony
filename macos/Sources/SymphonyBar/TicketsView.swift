@@ -881,7 +881,7 @@ struct DispatchPopover: View {
                         Button(DispatchControl.liftHoldTitle) { actions.lift(limit) }
                             .help(StatusMenu.liftHoldHelp)
                             .accessibilityHint(StatusMenu.liftHoldHelp)
-                            .disabled(working)
+                            .directorButton(disabledReason: working ? TicketList.waitReason : nil)
                     }
                 }
             }
