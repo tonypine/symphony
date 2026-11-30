@@ -145,6 +145,10 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert Message.tend(ctx.issue_id, opts(%{})) == :done
       refute_received {:turn, _junction, _prompt}
       assert echo.id in Enum.map(RunStore.list_ticket_events(ctx.issue_id, types: ["message.sent"]), & &1.id)
+
+      # Nor is it given to a run as the person's words when the Conductor does not answer messages.
+      assert Messages.prepend_unread("The prompt.", "default", ctx.issue_id, "run-echo-#{ctx.n}") == "The prompt."
+      assert events(ctx.issue_id, "message.read") == []
     end
 
     test "a failed turn of another junction counts nothing", ctx do
