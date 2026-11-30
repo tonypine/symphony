@@ -73,8 +73,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
     Application.put_env(:symphony_elixir, :walk_agent_recipient, self())
 
     on_exit(fn ->
-      for key <- [:walk_agent_recipient, :walk_agent_sessions, :walk_agent_turns, :walk_agent_script, :walk_active_turns, :walk_agent_turns_base],
-          do: Application.delete_env(:symphony_elixir, key)
+      keys = [:walk_agent_recipient, :walk_agent_sessions, :walk_agent_turns, :walk_agent_script]
+      for key <- keys ++ [:walk_active_turns, :walk_agent_turns_base], do: Application.delete_env(:symphony_elixir, key)
 
       File.rm_rf(test_root)
     end)
@@ -141,7 +141,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
   defp keep_in_progress(active_turns) do
     if RunStore.get_ticket_state(@issue_id) == nil, do: put_ticket_phase("default", @issue_id, "In Progress")
     Application.put_env(:symphony_elixir, :walk_active_turns, active_turns)
-    Application.put_env(:symphony_elixir, :walk_agent_turns_base, Application.get_env(:symphony_elixir, :walk_agent_turns, 0))
+    turns_so_far = Application.get_env(:symphony_elixir, :walk_agent_turns, 0)
+    Application.put_env(:symphony_elixir, :walk_agent_turns_base, turns_so_far)
   end
 
   defp step_events, do: @issue_id |> TicketEvents.query(types: ["step.started", "step.completed"], limit: 200) |> Enum.sort_by(& &1.seq)
