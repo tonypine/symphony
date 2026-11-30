@@ -317,14 +317,16 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert length(TicketPlan.ask(@issue_id)) == 2
     end
 
-    test "words a person typed while Grooming ran are recorded as a further ask before the first projection" do
+    # TP-1700: the description is read only to keep Symphony's own blocks in place; what a person
+    # typed there is never recorded as an ask, and the first projection writes over it.
+    test "words a person typed in the description are never recorded as an ask" do
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: @ask <> "\n\nAnd keep the old ones."}])
       groom!()
 
-      assert [%{text: @ask, source: "linear"}, %{text: @ask <> "\n\nAnd keep the old ones.", source: "linear"}] = TicketPlan.ask(@issue_id)
+      assert [%{text: @ask}] = TicketPlan.ask(@issue_id)
       assert [written] = description_writes()
-      assert written =~ "And keep the old ones.\n\n## Plan"
+      refute written =~ "And keep the old ones."
       assert stored().projected.described
     end
 
@@ -336,23 +338,6 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert Projector.apply(stored(), tracker: LockProbeTracker, force: true) == :ok
       assert_received {:other_writer, other, nil}
       assert Task.await(other) == :wrote_after
-    end
-
-    test "words too long for an ask are left where the person wrote them, and an ask the store refuses is a write that failed" do
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id))
-      long = String.duplicate("x", TicketPlan.ask_max() + 1)
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: long}])
-      log = capture_log(fn -> groom!() end)
-      assert log =~ "holds more than an ask may"
-      assert description_writes() == []
-      assert [_one] = TicketPlan.ask(@issue_id)
-      refute Map.has_key?(stored().projected, :described)
-
-      # A record under no repository: its ask can't be written, so its description is not either.
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: "Other words."}])
-      log = capture_log(fn -> assert {:error, :invalid_repo_key} = Projector.apply(%{stored() | repo_key: nil}, force: true) end)
-      assert log =~ "Failed to project the pause"
-      assert description_writes() == []
     end
 
     test "keeps the Decisions section, and an ask alone or a ticket with no repo projects nothing" do
@@ -368,8 +353,8 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       written = List.last(description_writes())
       assert written =~ ~r/\A## Ask\n\nShip the release notes\.\n\nShip the release notes\.\n\n## Acceptance/
       assert String.ends_with?(written, "- [open] c3: A file.\n\n" <> decisions)
-      # What stood around the section was a person's, so it is an ask now.
-      assert written =~ "* Notes ship.\n\nOld words.\n\nMore old words.\n\n## Plan"
+      # What stood around the section was a person's, and is never read as an ask.
+      refute written =~ "Old words."
 
       # A block that was never closed is not kept, and a plan with no ask is never projected.
       assert TicketProjection.put("Old.\n\n" <> Decisions.start_marker() <> "\nhalf", "## Ask") == "## Ask"

@@ -124,24 +124,6 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
 
   def comments(_issue), do: []
 
-  @doc """
-  The comment in the `data` of a Linear `Comment` webhook delivery, in the shape an `Issue` holds
-  comments, with its id; nil without an id. The body is cut as `comments/1` cuts it.
-  """
-  @spec comment_from_webhook_data(term()) :: comment() | nil
-  def comment_from_webhook_data(%{"id" => id} = data) when is_binary(id) and id != "" do
-    body = if is_binary(data["body"]), do: data["body"], else: ""
-
-    %{
-      id: id,
-      author: comment_author(data),
-      body: truncate_comment_body(body),
-      created_at: parse_datetime(data["createdAt"])
-    }
-  end
-
-  def comment_from_webhook_data(_data), do: nil
-
   defp assignee_field(%{} = assignee, field) when is_binary(field), do: assignee[field]
   defp assignee_field(_assignee, _field), do: nil
 

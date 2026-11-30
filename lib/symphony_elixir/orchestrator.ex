@@ -4317,8 +4317,8 @@ defmodule SymphonyElixir.Orchestrator do
   # goes to `Rework`, where the plan is revised in place, and an approved plan gets a reply. Parents
   # waiting for review come from the watching refresh (which watches `Plan Review` like any
   # non-active state), approved ones from the candidates. Under `dispatch.source: record` a parent in
-  # `Plan Review` is rebuilt from its record, which keeps no comments but the newest one's time, from
-  # a `Comment` delivery (`TicketObservation.observe_delivery/2`): no by-id read is made to see it.
+  # `Plan Review` is rebuilt from its record, which keeps no comments but the newest one's time a
+  # read that carried them brought: no by-id read is made to see it.
   # `plan_comment_checks` keeps the newest comment each parent's poll showed once it was acted on,
   # so Linear is read again only when a newer comment shows up. `plan_comments_since` is when this
   # orchestrator started: comments on an approved plan from before it get no reply.
@@ -4417,7 +4417,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The newest comment the issue shows: from its comments when Linear's read carries them, and from
-  # the time its record keeps (`last_comment_at`, a `Comment` delivery's) when it was rebuilt from the
+  # the time its record keeps (`last_comment_at`, from a read's comments) when it was rebuilt from the
   # record, as a plan parent in `Plan Review` is under `dispatch.source: record`.
   defp newest_comment_at(%Issue{comments: comments, last_comment_at: recorded}) do
     comments

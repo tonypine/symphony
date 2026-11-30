@@ -1147,23 +1147,6 @@ defmodule SymphonyElixir.TicketStateTest do
       assert {^record, :unchanged} = TicketState.observe(record, linear_issue(%{comments: :unknown}), later, :webhook)
     end
 
-    test "observe_comment/3 keeps the newest comment's time, and changes nothing else" do
-      record = TicketState.new("repo-a", "issue-1", %{observed_from: :poll})
-      commented_at = ~U[2026-10-29 08:10:00Z]
-
-      assert {commented, :changed} = TicketState.observe_comment(record, commented_at, @observed_at)
-      assert commented.last_comment_at == commented_at
-      assert {commented.updated_at, commented.observed_from} == {@observed_at, :poll}
-      unchanged_keys = [:last_comment_at, :updated_at]
-      assert Map.drop(commented, unchanged_keys) == Map.drop(TicketState.normalize(record), unchanged_keys)
-
-      assert {^commented, :unchanged} = TicketState.observe_comment(commented, commented_at, DateTime.add(@observed_at, 60))
-      assert {^commented, :unchanged} = TicketState.observe_comment(commented, DateTime.add(commented_at, -60), DateTime.add(@observed_at, 60))
-
-      newer = DateTime.add(commented_at, 60)
-      assert {%{last_comment_at: ^newer}, :changed} = TicketState.observe_comment(commented, newer, DateTime.add(@observed_at, 60))
-    end
-
     test "the same issue again changes nothing, and keeps the first observation's time" do
       {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
 
@@ -1177,11 +1160,11 @@ defmodule SymphonyElixir.TicketStateTest do
         |> TicketState.put_ci_fix_origin("QA", @at)
         |> TicketState.observe(linear_issue(), @observed_at)
 
-      newer = linear_issue(%{title: "Renamed", state: "Code Review", labels: [], priority: nil, assignee_id: nil, updated_at: DateTime.add(@linear_at, 600)})
+      newer = linear_issue(%{state: "Code Review", labels: [], priority: nil, assignee_id: nil, updated_at: DateTime.add(@linear_at, 600)})
       later = DateTime.add(@observed_at, 600)
 
       assert {observed, :changed} = TicketState.observe(record, newer, later)
-      assert {observed.title, observed.phase, observed.labels, observed.priority, observed.assignee} == {"Renamed", "Code Review", [], nil, nil}
+      assert {observed.phase, observed.labels, observed.priority, observed.assignee} == {"Code Review", [], nil, nil}
       assert {observed.linear_updated_at, observed.observed_at, observed.phase_at} == {DateTime.add(@linear_at, 600), later, later}
       assert observed.phase_owner == :external
       assert observed.ci_fix_origin == "QA"
@@ -1191,8 +1174,8 @@ defmodule SymphonyElixir.TicketStateTest do
       {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
       assert record.phase_at == @observed_at
 
-      renamed = linear_issue(%{title: "Renamed", updated_at: DateTime.add(@linear_at, 60)})
-      assert {%{title: "Renamed", phase_at: @observed_at}, :changed} = TicketState.observe(record, renamed, DateTime.add(@observed_at, 60))
+      raised = linear_issue(%{priority: 3, updated_at: DateTime.add(@linear_at, 60)})
+      assert {%{priority: 3, phase_at: @observed_at}, :changed} = TicketState.observe(record, raised, DateTime.add(@observed_at, 60))
     end
 
     test "a change that keeps the phase keeps who wrote it; a missing state keeps Symphony's phase" do
@@ -1213,11 +1196,11 @@ defmodule SymphonyElixir.TicketStateTest do
 
     test "an unknown field, a missing state and a missing updatedAt keep the known values" do
       {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
-      delivery = linear_issue(%{sub_issues: :unknown, state: nil, identifier: nil, updated_at: nil, title: "Renamed"})
+      delivery = linear_issue(%{sub_issues: :unknown, state: nil, identifier: nil, updated_at: nil, priority: 3})
 
       assert {observed, :changed} = TicketState.observe(record, delivery, DateTime.add(@observed_at, 60))
       assert {observed.sub_issues, observed.phase, observed.issue_identifier, observed.linear_updated_at} == {record.sub_issues, "In Progress", "ACME-1", @linear_at}
-      assert observed.title == "Renamed"
+      assert observed.priority == 3
     end
 
     test "a sub-issue's new state is a change; unknown sub-issues, a missing parent and a missing creation time keep the known ones" do
@@ -1233,22 +1216,32 @@ defmodule SymphonyElixir.TicketStateTest do
       assert {^record, :unchanged} = TicketState.observe(record, delivery, DateTime.add(@observed_at, 60))
     end
 
-    test "an edited description is one change; a read's empty description, team or project clears the record's" do
+    # TP-1700: once a read observed the ticket, its title and description are Symphony's record.
+    test "a filed ticket's title and description stay as the first read gave them, whatever a later read says" do
       {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
 
-      edited = linear_issue(%{description: "## Why\n\nEdited.", updated_at: DateTime.add(@linear_at, 60)})
-      assert {observed, :changed} = TicketState.observe(record, edited, DateTime.add(@observed_at, 60), :poll)
-      assert Map.drop(observed, [:description, :linear_updated_at, :observed_at, :updated_at]) == Map.drop(record, [:description, :linear_updated_at, :observed_at, :updated_at])
-      assert observed.description == "## Why\n\nEdited."
-      assert {^observed, :unchanged} = TicketState.observe(observed, edited, DateTime.add(@observed_at, 120), :poll)
+      edited = linear_issue(%{title: "Renamed", description: "## Why\n\nEdited.", updated_at: @linear_at})
+
+      for source <- [:poll, :by_id, :watcher, :webhook, nil] do
+        assert {^record, :unchanged} = TicketState.observe(record, edited, DateTime.add(@observed_at, 60), source)
+        assert {^record, :unchanged} = TicketState.observe(record, %{edited | title: nil, description: nil}, DateTime.add(@observed_at, 60), source)
+      end
+
+      # A record Symphony wrote before any read observed the ticket takes them from the first read.
+      written = TicketState.new("repo-a", "issue-1", %{title: "Filed", issue_identifier: "ACME-1"})
+      assert {%{title: "Renamed", description: "## Why\n\nEdited."}, :changed} = TicketState.observe(written, edited, @observed_at, :poll)
+    end
+
+    test "a read's empty team or project clears the record's" do
+      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
 
       for source <- [:poll, :by_id, :watcher, nil] do
-        cleared = linear_issue(%{description: nil, team: nil, project: nil})
-        assert {%{description: nil, team: nil, project: nil}, :changed} = TicketState.observe(record, cleared, DateTime.add(@observed_at, 60), source)
+        cleared = linear_issue(%{team: nil, project: nil})
+        assert {%{team: nil, project: nil}, :changed} = TicketState.observe(record, cleared, DateTime.add(@observed_at, 60), source)
       end
     end
 
-    test "a webhook delivery that leaves out the description, team or project keeps the record's" do
+    test "a webhook delivery that leaves out the team or project keeps the record's" do
       {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
 
       delivery = linear_issue(%{description: nil, team: nil, project: nil})

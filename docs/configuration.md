@@ -3325,11 +3325,10 @@ ticket whose record left the active states stops its run and a stopped ticket st
 removed reads as a ticket Linear no longer returns; a ticket with no observed record is not judged
 that cycle, as when a read fails. Each keeps the text Symphony already holds for it (the poll's, else
 its run's). A watched plan parent in Plan Review is taken from its record too: no poll reads that
-state, so its record keeps the newest comment's time, which each `Comment` webhook delivery writes
-(`docs/linear-webhooks.md`). The delivery runs the repo's cycle at once, and the plan-comment
+state, and no `Comment` webhook delivery is read (`docs/linear-webhooks.md`), so its record keeps
+the newest comment's time only a read that carries its comments brought, and the plan-comment
 reader, which acts on watched tickets only, reads the plan's comments when that time is newer than
-the last it acted on, so a person's new comment sends the plan to Rework as under `poll`, with no
-by-id read of the parent on any cycle. A retry's own read
+the last it acted on, with no by-id read of the parent on any cycle. A retry's own read
 of its ticket is written into the record, so the check before its start is never older than that
 read.
 

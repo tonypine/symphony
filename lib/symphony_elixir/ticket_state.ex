@@ -15,8 +15,8 @@ defmodule SymphonyElixir.TicketState do
   team, project, labels, priority, assignee, sub-issues (each by id, identifier and state), parent,
   URL, creation time and Linear's `updatedAt`, with when it was observed, which read
   brought the last change (`observed_from`) and when a webhook said the ticket was removed
-  (`removed_at`), and when the ticket's newest comment was made (`last_comment_at`, from a `Comment`
-  delivery or a read's comments, `observe_comment/3`), and the projections to Linear that failed and wait for the reconciler
+  (`removed_at`), and when the ticket's newest comment was made (`last_comment_at`, from a read's
+  comments), and the projections to Linear that failed and wait for the reconciler
   (`pending_projection`, `mark_projection/4`), and when the reconciler's by-id read of a record no
   read had observed did not find the ticket, archived or deleted in Linear (`not_found_at`), so it
   does not read it again; dispatch ignores it; and the ticket's `pause` (`SymphonyElixir.Pauses`):
@@ -377,7 +377,11 @@ defmodule SymphonyElixir.TicketState do
 
   # The observed fields a webhook delivery that leaves them out (nil) leaves as the record has them;
   # Linear's reads always select them, so a nil from one is Linear's own empty value.
-  @kept_when_delivery_lacks [:description, :team, :project]
+  @kept_when_delivery_lacks [:team, :project]
+
+  # The observed fields only the read that first observes the ticket writes: once filed, its title
+  # and description are Symphony's record, and no read of Linear changes them.
+  @filed_fields [:title, :description]
 
   # The fields an observation of the ticket in Linear writes (`observe/4`).
   @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at last_comment_at)a
@@ -502,9 +506,10 @@ defmodule SymphonyElixir.TicketState do
 
   @doc """
   Applies what Linear says of the ticket (`issue`, a `SymphonyElixir.Linear.Issue`) to its record:
-  its state as the `phase`, its identifier, title, description (as the read gives it, the summary
-  block already stripped), team, project, labels, priority, assignee, sub-issues, parent, URL,
-  `created_at` and `updated_at` as `linear_updated_at`. Returns the record and what happened:
+  its state as the `phase`, its identifier, title and description (as the read gives it, the summary
+  block already stripped) when no read observed the ticket before (`observed_at` is nil), team,
+  project, labels, priority, assignee, sub-issues, parent, URL, `created_at` and `updated_at` as
+  `linear_updated_at`. Returns the record and what happened:
 
   - `:stale` when the issue's `updated_at` is older than the record's `linear_updated_at`: the fact
     is dropped and the record returned as it was;
@@ -516,9 +521,11 @@ defmodule SymphonyElixir.TicketState do
   A field the issue marks `:unknown` (a webhook delivery that doesn't carry it) never overwrites the
   record's value, nor does a missing state, parent, `created_at` or `updated_at`: a missing fact is
   missing information, not a change. The poll reads no parent (only the dispatch-time enrichment
-  does), so the record keeps one once a read carries it. A webhook delivery (`source: :webhook`) that
-  leaves out the description, team or project keeps the record's, and a delivery's project carries no
-  slug id, so the record keeps the one a read recorded for the same project. Writing the record never
+  does), so the record keeps one once a read carries it. Once a read observed the ticket, a later
+  one never changes its title or description: a change Linear holds there is no change of the
+  record. A webhook delivery (`source: :webhook`) that leaves out the team or project keeps the
+  record's, and a delivery's project carries no slug id, so the record keeps the one a read
+  recorded for the same project. Writing the record never
   records a ledger event; Symphony's own moves do that.
   """
   @spec observe(t(), Issue.t(), DateTime.t(), observation_source() | nil) :: {t(), :changed | :unchanged | :stale}
@@ -549,21 +556,6 @@ defmodule SymphonyElixir.TicketState do
   @spec observation(t()) :: map()
   def observation(record),
     do: record |> normalize() |> Map.take(@observed_fields ++ [:phase_at, :phase_owner, :observed_at, :observed_from, :updated_at])
-
-  @doc """
-  Records that a comment was made on the ticket at `commented_at`, as a `Comment` create delivery
-  says: `last_comment_at` becomes the newer of the two, with `updated_at` set to `at`. Returns the
-  record and `:changed`, or `:unchanged` when the record already knows of a comment as new. Nothing
-  else changes: the delivery says nothing else of the ticket, so `observed_from` stays the read's.
-  """
-  @spec observe_comment(t(), DateTime.t(), DateTime.t()) :: {t(), :changed | :unchanged}
-  def observe_comment(record, %DateTime{} = commented_at, %DateTime{} = at) do
-    record = normalize(record)
-
-    if newer?(commented_at, record.last_comment_at),
-      do: {%{record | last_comment_at: commented_at, updated_at: at}, :changed},
-      else: {record, :unchanged}
-  end
 
   @doc """
   Marks the ticket removed in Linear at `removed_at`, as an `Issue` remove delivery says. Nothing else
@@ -711,9 +703,11 @@ defmodule SymphonyElixir.TicketState do
       linear_updated_at: issue.updated_at,
       last_comment_at: latest_comment_at(issue.comments, record.last_comment_at)
     ]
-    |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in kept) end)
+    |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in kept) or (field in @filed_fields and filed?(record)) end)
     |> Map.new()
   end
+
+  defp filed?(%{observed_at: observed_at}), do: not is_nil(observed_at)
 
   # A webhook delivery's project has no `:slug_id` key: the slug a read recorded for the same project stays.
   defp with_known_slug(%{} = project, %{id: id, slug_id: slug_id}) when not is_map_key(project, :slug_id) and is_binary(id) do

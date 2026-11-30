@@ -6,9 +6,8 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
   observation is bounded in time and never changes the answer: an accepted delivery is answered 200
   whatever it did, so Linear never retries one the record could not take. Nothing dispatches from
   the record yet: a delivery that changes a record only asks for a poll of its repo at once, and
-  the poll reads Linear. A `Comment` delivery that creates or edits a review brief on a ticket in
-  `Plan Review` starts the capture of the plan's brief on its record
-  (`SymphonyElixir.PlanBrief.observe_delivery/2`), in a task of its own. An `Issue` delivery that
+  the poll reads Linear. Any other delivery, a `Comment` one included, is answered and counted, and
+  nothing else: Linear's comments are never read back into a ticket. An `Issue` delivery that
   changes a parent's sub-issues (a child re-parented, filed, removed or moved to another state:
   `SymphonyElixir.Linear.Webhook.parent_ids/1`) reads those parents again into their records
   (`SymphonyElixir.TicketObservation.observe_parents/2`), in a task of its own too, since Linear
@@ -26,7 +25,6 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
   alias Plug.Conn
   alias SymphonyElixir.Linear.Webhook
   alias SymphonyElixir.Linear.Webhook.Deliveries
-  alias SymphonyElixir.PlanBrief
   alias SymphonyElixir.TicketObservation
   alias SymphonyElixirWeb.Plugs.RawBodyReader
 
@@ -50,7 +48,6 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
       :ok ->
         parsed = Webhook.parse(conn.body_params)
         observation = TicketObservation.observe_delivery(parsed, observation_opts())
-        PlanBrief.observe_delivery(parsed)
         observe_parents(conn.body_params)
         Deliveries.accepted(conn.body_params, DateTime.utc_now(), observation)
         conn |> put_status(200) |> json(%{status: "accepted"})

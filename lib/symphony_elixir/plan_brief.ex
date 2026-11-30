@@ -15,11 +15,9 @@ defmodule SymphonyElixir.PlanBrief do
   Linear is asked, so the read may still show the state the plan left. The capture reads the ticket
   as the phase its record holds.
 
-  Three things capture it, each in a task of its own bounded in time (`capture_async/2`): a move of
+  Two things capture it, each in a task of its own bounded in time (`capture_async/2`): a move of
   Symphony's into `Plan Review` (`SymphonyElixir.TicketSignals.record_phase/3`), which a plan
-  revision makes again; a Linear `Comment` delivery that creates or edits a review brief on a ticket
-  whose record sits in `Plan Review` (`observe_delivery/2`), so an edit reaches the record without a
-  poll; and the reconciler, for a capture that failed. The capture runs only where the application
+  revision makes again, and the reconciler, for a capture that failed. The capture runs only where the application
   env's `:plan_brief_capture` is not false (tests turn it off) and over a Linear tracker. The
   application env's `:plan_brief_opts` gives every entry point its default options (a test's Linear
   client and settings); the options a caller passes win.
@@ -30,7 +28,7 @@ defmodule SymphonyElixir.PlanBrief do
   alias SymphonyElixir.{Config, PlanReview, RunStore}
   alias SymphonyElixir.HumanActions.Collector
   alias SymphonyElixir.Inbox.{Item, ReviewBrief}
-  alias SymphonyElixir.Linear.{Client, Usage, Webhook}
+  alias SymphonyElixir.Linear.{Client, Usage}
   alias SymphonyElixir.Tracker.Memory
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -161,29 +159,6 @@ defmodule SymphonyElixir.PlanBrief do
   end
 
   @doc """
-  Starts a capture for a verified Linear delivery (`SymphonyElixir.Linear.Webhook.parse/1`) that
-  created or edited a review brief comment (`ReviewBrief.brief?/1`) on a ticket whose record, in any
-  configured repo, sits in that repo's `Plan Review`. Any other delivery starts nothing. Returns the
-  repo keys a capture started for. `opts`: `:repos` (repo keys, default the configured repos), and
-  those of `capture_async/2`.
-  """
-  @spec observe_delivery(Webhook.parsed() | term(), keyword()) :: [String.t()]
-  def observe_delivery(parsed, opts \\ []), do: observe(parsed, defaults(opts))
-
-  defp observe({:comment, action, issue_id, %{body: body}}, opts) when action in [:create, :update] do
-    if ReviewBrief.brief?(body) do
-      for repo_key <- repo_keys(opts), in_plan_review?(repo_key, issue_id, opts) do
-        capture_async({repo_key, issue_id}, opts)
-        repo_key
-      end
-    else
-      []
-    end
-  end
-
-  defp observe(_parsed, _opts), do: []
-
-  @doc """
   Captures again, one after the other, each of `records` (the repo's normalized records) whose last
   capture failed (`plan_brief_error`) and which still sits in `repo_key`'s `Plan Review`. Returns how
   many it tried. `opts` are those of `capture/2`.
@@ -303,14 +278,6 @@ defmodule SymphonyElixir.PlanBrief do
     end
   end
 
-  # Only the repo that holds the ticket's record: another repo reads the same record (by ticket).
-  defp in_plan_review?(repo_key, issue_id, opts) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{phase: phase, repo_key: ^repo_key} -> plan_review?(repo_key, phase, opts)
-      _none_or_error -> false
-    end
-  end
-
   defp plan_review?(repo_key, phase, opts) when is_binary(phase) do
     case settings(repo_key, opts) do
       {:ok, settings} -> PlanReview.in_state?(phase, settings)
@@ -326,9 +293,6 @@ defmodule SymphonyElixir.PlanBrief do
       :error -> Config.settings_for_repo(repo_key)
     end
   end
-
-  # The configured repos' keys; none when the config can't be read.
-  defp repo_keys(opts), do: Keyword.get_lazy(opts, :repos, fn -> for {:ok, repos} <- [Config.repos()], repo <- repos, do: repo.name end)
 
   defp map_or_nil(%{} = map), do: map
   defp map_or_nil(_value), do: nil

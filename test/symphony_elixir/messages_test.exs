@@ -106,6 +106,26 @@ defmodule SymphonyElixir.MessagesTest do
     end
   end
 
+  # TP-1700 c5: the messages an older Symphony recorded from a ticket's Linear description stay in
+  # the record and drop out of what the Conductor and the timeline read, with the replies under them.
+  describe "without_echoes/1" do
+    test "leaves out the stored Linear description echoes and the replies under them" do
+      echo = %Event{id: "e1", type: "message.sent", payload: %{text: "## Ask", source: "linear_description"}}
+      stored = %Event{id: "e2", type: "message.sent", payload: %{"text" => "## Ask", "source" => "linear_description"}}
+      reply = %Event{id: "r1", type: "conductor.update", parent: "e1", payload: %{}}
+      said = %Event{id: "m1", type: "message.sent", payload: %{text: "Keep the old style."}}
+      answer = %Event{id: "r2", type: "conductor.update", parent: "m1", payload: %{}}
+
+      assert Messages.without_echoes([echo, stored, reply, said, answer]) == [said, answer]
+      assert Messages.without_echoes([]) == []
+    end
+
+    test "a message sent now carries no source" do
+      assert {:ok, %Event{payload: payload}} = Messages.send_message(@repo_key, @issue_id, "Keep the old style.")
+      refute Map.get(payload, :source)
+    end
+  end
+
   describe "migrate/1" do
     test "turns each ticket's newest note from a person into a message, with its read, once" do
       record!("note", %{text: "An older note."}, actor: {:person, "the Director"}, at: at(1))

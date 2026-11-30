@@ -135,6 +135,18 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   end
 
   describe "a turn that owes nothing" do
+    # TP-1700 c5: a message an older Symphony recorded from the Linear description is owed no turn.
+    test "a stored Linear description echo is owed no turn and starts none", ctx do
+      payload = %{text: "## Ask\n\nKeep my [filter](x).", source: "linear_description"}
+      {:ok, echo} = TicketEvents.record("default", ctx.issue_id, "message.sent", payload, actor: {:person, "a person, in the Linear description"})
+
+      assert Message.owed(ctx.issue_id) == %{messages: [], asks: [], children: []}
+      refute ctx.issue_id in Message.owed_tickets(settings: @on)
+      assert Message.tend(ctx.issue_id, opts(%{})) == :done
+      refute_received {:turn, _junction, _prompt}
+      assert echo.id in Enum.map(RunStore.list_ticket_events(ctx.issue_id, types: ["message.sent"]), & &1.id)
+    end
+
     test "a failed turn of another junction counts nothing", ctx do
       before = Facts.events(ctx.issue_id)
       assert Message.unanswered(%{junction: "child_message", issue_id: ctx.issue_id}, nil, "the turn failed") == :ok

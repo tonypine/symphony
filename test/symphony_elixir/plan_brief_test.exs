@@ -324,39 +324,6 @@ defmodule SymphonyElixir.PlanBriefTest do
     end
   end
 
-  describe "observe_delivery/2" do
-    defp brief_comment(action, body \\ @brief),
-      do: {:comment, action, @issue_id, %{id: "brief", author: "Agent", body: body, created_at: nil}}
-
-    test "a review brief created or edited on a ticket in Plan Review captures it again" do
-      Application.put_env(:symphony_elixir, :plan_brief_capture, true)
-      put_record("Plan Review")
-      opts = [repos: [@repo_key, "elsewhere"], linear_client: answering(plan_node()), settings: settings()]
-
-      assert [@repo_key] = PlanBrief.observe_delivery(brief_comment(:update), opts)
-      assert_receive {:linear_read, _query, %{id: @issue_id}}, 5_000
-      assert [@repo_key] = PlanBrief.observe_delivery(brief_comment(:create), opts)
-      assert_receive {:linear_read, _query, %{id: @issue_id}}, 5_000
-    end
-
-    test "any other comment, a removal, a ticket outside Plan Review and any other delivery start nothing" do
-      Application.put_env(:symphony_elixir, :plan_brief_capture, true)
-      put_record("Plan Review")
-      opts = [repos: [@repo_key], linear_client: answering(plan_node()), settings: settings()]
-
-      assert [] = PlanBrief.observe_delivery(brief_comment(:update, "Looks good"), opts)
-      assert [] = PlanBrief.observe_delivery(brief_comment(:remove), opts)
-      assert [] = PlanBrief.observe_delivery(:ignored, opts)
-      assert [] = PlanBrief.observe_delivery(:ignored)
-
-      put_record("Waiting on sub-tickets")
-      assert [] = PlanBrief.observe_delivery(brief_comment(:update), opts)
-      # The configured repos hold no record of the ticket.
-      assert [] = PlanBrief.observe_delivery(brief_comment(:update), Keyword.delete(opts, :repos))
-      refute_received {:linear_read, _query, _variables}
-    end
-  end
-
   describe "retry_failed/3" do
     test "captures again each record in Plan Review whose capture failed" do
       Application.put_env(:symphony_elixir, :plan_brief_capture, true)

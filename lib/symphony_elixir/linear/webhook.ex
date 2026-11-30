@@ -8,9 +8,10 @@ defmodule SymphonyElixir.Linear.Webhook do
   replayed later. `SymphonyElixirWeb.LinearWebhookController` checks each delivery with it.
 
   `parse/1` reads a verified delivery into Symphony's terms: an `Issue` delivery becomes the same
-  `Linear.Issue` the poll builds for that ticket (`Linear.IssueNormalizer`), a `Comment` delivery the
-  comment and its issue's id. `SymphonyElixir.TicketObservation.observe_delivery/2` writes what it
-  returns into the ticket's record.
+  `Linear.Issue` the poll builds for that ticket (`Linear.IssueNormalizer`).
+  `SymphonyElixir.TicketObservation.observe_delivery/2` writes what it returns into the ticket's
+  record. Any other delivery, a `Comment` one included, is `:ignored`: Linear's comments are never
+  read back into a ticket.
   """
 
   alias SymphonyElixir.{Config, Secret}
@@ -31,12 +32,11 @@ defmodule SymphonyElixir.Linear.Webhook do
 
   @typedoc """
   What a delivery says happened: an issue created or updated (with its `updatedAt`), an issue
-  removed, a comment created, updated or removed on an issue, or something Symphony doesn't read.
+  removed, or something Symphony doesn't read.
   """
   @type parsed ::
           {:issue, :create | :update, Issue.t(), DateTime.t()}
           | {:issue_removed, String.t(), String.t() | nil}
-          | {:comment, action(), String.t(), IssueNormalizer.comment()}
           | :ignored
           | {:error, :malformed}
 
@@ -99,10 +99,9 @@ defmodule SymphonyElixir.Linear.Webhook do
 
   @doc """
   Reads a verified delivery, as its raw body or already decoded: `Issue` create and update give
-  `{:issue, action, issue, updated_at}`, `Issue` remove `{:issue_removed, id, identifier}`,
-  `Comment` `{:comment, action, issue_id, comment}`, and any other type, or an action Symphony
-  doesn't know, `:ignored`. A body that isn't JSON, or an `Issue` or `Comment` without the ids and
-  `updatedAt` those need, is `{:error, :malformed}`.
+  `{:issue, action, issue, updated_at}`, `Issue` remove `{:issue_removed, id, identifier}`, and
+  any other type (a `Comment` included), or an action Symphony doesn't know, `:ignored`. A body that
+  isn't JSON, or an `Issue` without the ids and `updatedAt` those need, is `{:error, :malformed}`.
   """
   @spec parse(binary() | map()) :: parsed()
   def parse(body) when is_binary(body) do
@@ -116,12 +115,11 @@ defmodule SymphonyElixir.Linear.Webhook do
     case {type, action(action)} do
       {_type, nil} -> :ignored
       {"Issue", action} -> parse_issue(action, data)
-      {"Comment", action} -> parse_comment(action, data)
       _other_type -> :ignored
     end
   end
 
-  def parse(%{"type" => type}) when is_binary(type) and type not in ["Issue", "Comment"], do: :ignored
+  def parse(%{"type" => type}) when is_binary(type) and type != "Issue", do: :ignored
   def parse(_delivery), do: {:error, :malformed}
 
   @doc """
@@ -186,19 +184,6 @@ defmodule SymphonyElixir.Linear.Webhook do
         {:error, :malformed}
     end
   end
-
-  defp parse_comment(action, data) do
-    with issue_id when is_binary(issue_id) <- comment_issue_id(data),
-         %{} = comment <- IssueNormalizer.comment_from_webhook_data(data) do
-      {:comment, action, issue_id, comment}
-    else
-      _incomplete -> {:error, :malformed}
-    end
-  end
-
-  defp comment_issue_id(%{"issueId" => id}) when is_binary(id) and id != "", do: id
-  defp comment_issue_id(%{"issue" => %{"id" => id}}) when is_binary(id) and id != "", do: id
-  defp comment_issue_id(_data), do: nil
 
   defp string(value) when is_binary(value) and value != "", do: value
   defp string(_value), do: nil

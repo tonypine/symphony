@@ -446,6 +446,43 @@ defmodule SymphonyElixirWeb.ControlApiControllerTest do
       assert length(audit_records(tmp_dir)) == 2
     end
 
+    # TP-1700 c6: a message through the control API is how a filed ticket's ask changes: it is
+    # recorded, reaches the Conductor, and its answer records the message as the ask.
+    test "POST /control/message reaches the Conductor, whose answer can make the message the ticket's ask", %{tmp_dir: tmp_dir} do
+      n = System.unique_integer([:positive])
+      ticket = %{repo_key: "default", issue_id: "issue-ask-#{n}", issue_identifier: "SHOP-A#{n}", phase: "In Progress", title: "Export"}
+      :ok = RunStore.put_ticket_state(ticket)
+      checks = [%{id: "c1", kind: "outcome", statement: "The button stays.", proof: "test"}]
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming", checks: checks}
+      {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask(ticket.repo_key, ticket.issue_id, "Keep the export button.")
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(ticket.repo_key, ticket.issue_id, plan)
+
+      answered = %{
+        "reason" => "The person wants the colour kept too.",
+        "shape" => "single",
+        "layers" => ["engine"],
+        "summary" => "The button and its colour stay.",
+        "text" => "t",
+        "checks" => [%{"id" => "c1", "kind" => "outcome", "statement" => "The button stays.", "proof" => "test"}],
+        "size" => %{"tokens" => 1, "runs" => 1}
+      }
+
+      reply = Jason.encode!(%{"update" => "Noted: the colour stays too.", "ask" => true, "plan" => answered})
+      turn = fn _plan, _issue, _run_id, _prompt -> {:ok, [reply], 900} end
+      on = %SymphonyElixir.Config.Schema.Conductor{enabled: true}
+      params = note_params(ticket, "And keep its colour.")
+
+      conn =
+        build_conn(:post, "/api/v1/control/message", params)
+        |> Plug.Conn.assign(:audit_log, dir: tmp_dir)
+        |> Plug.Conn.assign(:conductor_message, settings: on, turn: turn, start: fn task -> task.() end, running: fn _id -> nil end)
+        |> send_to(:message, start_stub([]), params)
+
+      assert %{"event" => %{"id" => message_id, "type" => "message.sent"}} = json_body(conn)
+      assert %{text: "And keep its colour.", source: "message"} = List.last(SymphonyElixir.TicketPlan.ask(ticket.issue_id))
+      assert [%{parent: ^message_id}] = RunStore.list_ticket_events(ticket.issue_id, types: ["conductor.update"])
+    end
+
     test "refuses empty and over-bound text with 400 and writes nothing", %{ticket: ticket, tmp_dir: tmp_dir} do
       for {text, message} <- [
             {"", "A note needs text"},

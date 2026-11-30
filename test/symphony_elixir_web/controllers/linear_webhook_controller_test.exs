@@ -156,12 +156,15 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
       assert %{recent: [%{type: "Comment", observation: nil}, %{action: "remove", observation: :removed} | _]} = Deliveries.summary()
     end
 
-    test "a review brief edited on a ticket in Plan Review reads the plan's brief onto its record, with no poll" do
+    # TP-1700 c3: a Comment delivery is acknowledged and changes nothing: no record change, no
+    # event, no poll, no announcement, no read of Linear, even for a review brief on a plan in
+    # Plan Review.
+    test "a Comment delivery on a ticket Symphony holds a record of is acknowledged and changes nothing" do
       test_pid = self()
       repo_key = Config.repo_key!()
       {:ok, settings} = Schema.parse(%{"tracker" => %{"kind" => "linear"}})
       linear = fn _query, %{id: id}, _opts -> send(test_pid, {:plan_read, id}) && {:error, :offline} end
-      :ok = RunStore.put_ticket_state(TicketState.new(repo_key, "issue-hook", %{phase: "Plan Review"}))
+      Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, orchestrator: self())
       Application.put_env(:symphony_elixir, :plan_brief_capture, true)
       Application.put_env(:symphony_elixir, :plan_brief_opts, linear_client: linear, settings: settings)
 
@@ -170,17 +173,23 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
         Application.delete_env(:symphony_elixir, :plan_brief_opts)
       end)
 
-      ExUnit.CaptureLog.capture_log(fn ->
-        brief = "## Review brief\n\n**What to review:** The plan."
-        edited = delivery_body(%{"type" => "Comment", "action" => "update", "data" => %{"id" => "c1", "body" => brief, "issueId" => "issue-hook"}})
-        assert json_response(post_signed(edited), 200) == %{"status" => "accepted"}
-        assert_receive {:plan_read, "issue-hook"}, 5_000
-        eventually(fn -> match?(%{plan_brief_error: ":offline"}, RunStore.get_ticket_state("issue-hook")) end)
+      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(state: "Plan Review"))
+      stored = RunStore.get_ticket_state("issue-hook")
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
 
-        other = delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "c2", "body" => "Looks good", "issueId" => "issue-hook"}})
-        assert json_response(post_signed(other), 200) == %{"status" => "accepted"}
-        refute_received {:plan_read, _id}
-      end)
+      brief = "## Review brief\n\n**What to review:** The plan."
+
+      for {action, body} <- [{"create", "Please also cover the old tickets."}, {"update", brief}, {"remove", "gone"}] do
+        data = %{"id" => "c1", "body" => body, "issueId" => "issue-hook", "createdAt" => "2026-10-29T09:30:00.000Z"}
+        assert json_response(post_signed(delivery_body(%{"type" => "Comment", "action" => action, "data" => data})), 200) == %{"status" => "accepted"}
+      end
+
+      assert RunStore.get_ticket_state("issue-hook") == stored
+      assert RunStore.list_ticket_events("issue-hook", []) == []
+      assert Enum.map(Enum.take(Deliveries.summary().recent, 3), &{&1.type, &1.observation}) == List.duplicate({"Comment", nil}, 3)
+      refute_received {:"$gen_cast", _request}
+      refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
+      refute_received {:plan_read, _id}
     end
 
     test "an updated delivery polls the ticket's repo at once; unchanged, stale and unrouted ones ask for nothing" do

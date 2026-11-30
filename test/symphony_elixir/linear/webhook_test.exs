@@ -125,22 +125,10 @@ defmodule SymphonyElixir.Linear.WebhookTest do
       assert Webhook.parse(remove) == {:issue_removed, "i1", nil}
     end
 
-    test "reads a comment as its action, its issue's id and the comment" do
-      assert Webhook.parse(delivery("comment_create.json")) ==
-               {:comment, :create, "5a7c1f9e-3b2d-4c8a-9e6f-1d2b3c4d5e6f",
-                %{
-                  id: "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
-                  author: "Ada Operator",
-                  body: "Ship the normaliser first, then the parser.",
-                  created_at: ~U[2026-10-29 09:20:41.377Z]
-                }}
-
-      nested = %{"type" => "Comment", "action" => "remove", "data" => %{"id" => "c1", "issue" => %{"id" => "i1"}}}
-      assert {:comment, :remove, "i1", %{id: "c1", body: ""}} = Webhook.parse(nested)
-    end
-
     test "ignores every other type, and an action it doesn't know" do
       assert Webhook.parse(delivery("project_update.json")) == :ignored
+      assert Webhook.parse(delivery("comment_create.json")) == :ignored
+      assert Webhook.parse(%{"type" => "Comment", "action" => "update", "data" => %{"id" => "c1", "issueId" => "i1", "body" => "hi"}}) == :ignored
       assert Webhook.parse(%{"type" => "Reaction"}) == :ignored
       assert Webhook.parse(%{"type" => "Issue", "action" => "restore", "data" => %{"id" => "i1"}}) == :ignored
     end
@@ -159,11 +147,7 @@ defmodule SymphonyElixir.Linear.WebhookTest do
         %{"type" => "Issue", "action" => "update", "data" => %{"identifier" => "TP-1", "updatedAt" => "2026-10-29T09:00:00Z"}},
         %{"type" => "Issue", "action" => "update", "data" => %{"id" => "i1", "updatedAt" => "2026-10-29T09:00:00Z"}},
         %{"type" => "Issue", "action" => "create", "data" => %{"id" => "i1", "identifier" => "TP-1"}},
-        %{"type" => "Issue", "action" => "remove", "data" => %{"identifier" => "TP-1"}},
-        %{"type" => "Comment", "action" => "create", "data" => %{"id" => "c1", "body" => "hi"}},
-        %{"type" => "Comment", "action" => "create", "data" => %{"issueId" => "i1", "body" => "hi"}},
-        %{"type" => "Comment", "action" => "create", "data" => %{"id" => "c1", "issue" => "i1"}},
-        %{"type" => "Comment", "action" => "create", "data" => %{"id" => "c1", "issue" => ["i1"]}}
+        %{"type" => "Issue", "action" => "remove", "data" => %{"identifier" => "TP-1"}}
       ]
 
       for body <- malformed do
