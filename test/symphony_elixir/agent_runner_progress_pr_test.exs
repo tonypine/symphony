@@ -294,20 +294,24 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
       assert_signal("handoff", %{to: "Code Review", reason: "with CI running on its pushed head", head: "sha-fixed", move: true})
     end
 
-    test "refreshed from Linear, takes its PR from Symphony's record, so CI running on the head it pushed moves it to Code Review" do
+    test "keeps its ticket's repo key after a turn, so the pull request it opens in a later turn is recorded (TP-1708)" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-fixed", checks: @pending_checks}})
-      fetcher = linear_issue_fetcher()
+      opened = "https://github.com/example/repo/pull/1708"
+      recipient = self()
 
-      log =
-        capture_log(fn ->
-          run_issue!("In Progress", heads: ["sha-dirty", "sha-fixed"], handoff: "sha-fixed", max_turns: 6, issue_state_fetcher: fetcher)
-        end)
+      # The agent opens the pull request in its second turn: the tool records it under the ticket and
+      # repo key of the run's ticket, as `github_create_pull_request` does.
+      Application.put_env(:symphony_elixir, :progress_turn_hook, fn opts ->
+        issue = Keyword.fetch!(opts, :turn_issue)
+        send(recipient, {:turn_ticket, turns(), issue.repo_key, issue.state})
+        if turns() == 2, do: :ok = TicketPullRequest.record_created(issue.repo_key, issue.id, opened, "auto/TP-337")
+      end)
 
-      assert turns() == 1
-      assert_received {:pr_head_fetched, @pr_url}
-      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
-      refute_received {:memory_tracker_state_update, "issue-progress", "Backlog"}
-      assert log =~ "CI is running on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+      capture_log(fn -> run_issue!("In Progress", heads: ["sha-dirty", "sha-wip", "sha-fixed"], handoff: "sha-fixed", pr_url: nil, max_turns: 2) end)
+
+      assert turns() == 2
+      assert_received {:turn_ticket, 2, "default", "In Progress"}
+      assert %{pr_url: ^opened} = TicketPullRequest.get("default", "issue-progress")
     end
 
     test "with Code Review's reviewer on, pushes and moves to Code Review with no reviewer turn before the push" do

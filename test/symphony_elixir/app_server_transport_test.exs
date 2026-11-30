@@ -1469,6 +1469,63 @@ defmodule SymphonyElixir.AppServerTransportTest do
     end
   end
 
+  test "a Codex session's tools are handed the ticket and record under the repository of its record, with no repo key handed over (TP-1708)" do
+    test_root = Path.join(System.tmp_dir!(), "symphony-elixir-app-server-ticket-repo-#{System.unique_integer([:positive])}")
+    issue = issue!("MT-TICKET-REPO")
+
+    try do
+      workspace_root = Path.join(test_root, "workspaces")
+      workspace = Path.join(workspace_root, "MT-TICKET-REPO")
+      codex_binary = Path.join(test_root, "fake-codex")
+      File.mkdir_p!(workspace)
+
+      File.write!(codex_binary, """
+      #!/bin/sh
+      count=0
+      while IFS= read -r _line; do
+        count=$((count + 1))
+
+        case "$count" in
+          1)
+            printf '%s\\n' '{"id":1,"result":{}}'
+            ;;
+          2)
+            printf '%s\\n' '{"id":2,"result":{"thread":{"id":"thread-ticket-repo"}}}'
+            ;;
+          3)
+            printf '%s\\n' '{"id":3,"result":{"turn":{"id":"turn-ticket-repo","status":"inProgress","items":[]}}}'
+            printf '%s\\n' '{"id":88,"method":"item/tool/call","params":{"name":"ticket_record","callId":"call-1","threadId":"thread-ticket-repo","turnId":"turn-ticket-repo","arguments":{"type":"note","payload":{"text":"Recorded through the Codex tool path."}}}}'
+            ;;
+          4)
+            printf '%s\\n' '{"method":"turn/completed"}'
+            ;;
+        esac
+      done
+      """)
+
+      File.chmod!(codex_binary, 0o755)
+      path = Workflow.workflow_file_path()
+
+      repos =
+        for {name, team} <- [{"default", "Test"}, {"codex-ticket-repo", "Codex"}],
+            do: %{"name" => name, "path" => Path.dirname(path), "workflow" => Path.basename(path), "team" => team}
+
+      write_workflow_file!(path, workspace_root: workspace_root, agent_command: "#{codex_binary} app-server", repos: repos)
+
+      # The ticket belongs to a repository other than the primary one, on its record only.
+      SymphonyElixir.RunStore.delete_ticket_state(issue.id)
+      :ok = put_ticket_record(issue.id, "codex-ticket-repo")
+
+      assert {:ok, _result} = AppServer.run(workspace, "Record a note", issue, run_id: "run-codex", run_kind: "implementation")
+
+      assert [%{repo_key: "codex-ticket-repo", payload: payload}] = SymphonyElixir.RunStore.list_ticket_events(issue.id, types: ["note"])
+      assert (payload[:text] || payload["text"]) == "Recorded through the Codex tool path."
+    after
+      SymphonyElixir.RunStore.delete_ticket_state(issue.id)
+      File.rm_rf(test_root)
+    end
+  end
+
   test "max_consecutive_identical_tool_failures zero disables app server circuit breaker" do
     test_root =
       Path.join(

@@ -55,7 +55,6 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       :unlocked_paths,
       :review_verdict_sink,
       :qa_verdict_sink,
-      :repo_key,
       :run_id,
       :run_kind,
       :run_profile,

@@ -23,6 +23,7 @@ defmodule SymphonyElixir.PromptBuilder do
     Workflow
   }
 
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
@@ -42,7 +43,6 @@ defmodule SymphonyElixir.PromptBuilder do
   # strict-variables check.
   @state_machine "designed"
 
-  @compact_comment_limit 5
   # CI log excerpts can reach 20k sanitized bytes, larger than the stdio soft
   # limit that forced the compact prompt in the first place. Keep only the tail
   # (failures land at the end of CI logs) so the compact prompt stays compact.
@@ -148,7 +148,7 @@ defmodule SymphonyElixir.PromptBuilder do
         "pr_conflict" => to_solid_value(pr_conflict)
       })
       |> static_and_ticket(marker)
-      |> managed_parts(prompt_mode, agent_context, repo_key, qa_mode, run)
+      |> managed_parts(prompt_mode, agent_context, repo_block(issue, run), qa_mode, run)
 
     body
     |> append_extra_prompt(Keyword.get(opts, :extra_prompt) || Keyword.get(opts, :prompt_context))
@@ -212,11 +212,16 @@ defmodule SymphonyElixir.PromptBuilder do
     end
   end
 
-  defp managed_parts({nil, body}, prompt_mode, agent_context, repo_key, qa_mode, run),
-    do: {nil, prepend_managed_context(body, prompt_mode, agent_context, repo_key, qa_mode, run)}
+  defp managed_parts({nil, body}, prompt_mode, agent_context, repo_block, qa_mode, run),
+    do: {nil, prepend_managed_context(body, prompt_mode, agent_context, repo_block, qa_mode, run)}
 
-  defp managed_parts({static, ticket}, _prompt_mode, agent_context, repo_key, qa_mode, run) do
-    system = Enum.join([managed_issue_context(agent_context, repo_key), ticket_tools_lines(), static], "\n\n")
+  # The repo block is the same for every turn of the run, so it sits in the shared part.
+  defp managed_parts({static, ticket}, _prompt_mode, agent_context, repo_block, qa_mode, run) do
+    system =
+      [managed_issue_context(agent_context), repo_block, ticket_tools_lines(), static]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n\n")
+
     {system, [run_lines(run), qa_mode, ticket] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")}
   end
 
@@ -248,7 +253,6 @@ defmodule SymphonyElixir.PromptBuilder do
     {repo_key, workflow_source} = repo_context_for_prompt(issue, opts)
     agent_context = agent_context_for_prompt(opts, workflow_source)
     issue_map = prompt_issue_map(issue, repo_key)
-    groomed? = TicketJourney.groomed?(issue)
 
     [
       "You are working on Linear ticket `#{compact_value(issue_map, :identifier, "unknown")}`.",
@@ -266,7 +270,7 @@ defmodule SymphonyElixir.PromptBuilder do
       "",
       "Required startup sequence:",
       "",
-      compact_ticket_lines(groomed?),
+      compact_ticket_lines(),
       "- Use scoped `github_*` tools for current-issue PR operations instead of raw GitHub/Linear commands.",
       "- If detailed workflow rules are needed, read `WORKFLOW.md` in small sections instead of dumping the entire file.",
       "- Reconcile and update the single `## #{agent_context.display_name} Workpad` comment before new implementation work.",
@@ -277,8 +281,8 @@ defmodule SymphonyElixir.PromptBuilder do
       "- Title: #{compact_value(issue_map, :title, "unknown")}",
       "- Current status: #{compact_value(issue_map, :state, "unknown")}",
       "- URL: #{compact_value(issue_map, :url, "unknown")}",
-      "- Repo key: #{compact_value(issue_map, :repo_key, repo_key || "unknown")}",
       "",
+      compact_repo_block(issue, opts),
       "Completion requirements:",
       "",
       "- Follow the repository workflow and existing workpad.",
@@ -306,21 +310,14 @@ defmodule SymphonyElixir.PromptBuilder do
   end
 
   # A run works from its ticket's ask, and its plan and checks when it has one
-  # (`SymphonyElixir.TicketJourney`): Symphony's record, which the `ticket_plan` tool reads. The Linear
-  # issue gives only its metadata.
-  defp compact_ticket_lines(groomed?) do
+  # (`SymphonyElixir.TicketJourney`), and from the ticket's history: Symphony's record, which the
+  # `ticket_plan` and `ticket_events` tools read.
+  defp compact_ticket_lines do
     [
       "- Use the `ticket_plan` tool to load the ticket's ask, and its plan and its checks when it has one: work from them.",
-      "- Use the scoped `linear_get_current_issue` tool for the issue's current metadata.",
-      compact_comment_line(groomed?)
+      "- Use the `ticket_events` tool to read the ticket's history: its decisions, findings, notes and earlier runs."
     ]
   end
-
-  defp compact_comment_line(true),
-    do: "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for reviewer context."
-
-  defp compact_comment_line(false),
-    do: "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for acceptance criteria or reviewer context."
 
   # A groomed ticket's prompt carries its ask, plan and checks where the description stood, so the
   # template, the warnings and the instruction files read them as the ticket.
@@ -407,22 +404,12 @@ defmodule SymphonyElixir.PromptBuilder do
     issue
     |> update_string_field(:title, &PromptSafety.linear_issue_title/1)
     |> update_string_field(:description, &PromptSafety.linear_issue_body/1)
-    |> update_list_field(:comments, &sanitize_issue_comments/1)
+    |> Map.delete(:comments)
     |> update_list_field(:linked_issues, &sanitize_linked_issues/1)
     |> update_list_field(:sub_issues, &sanitize_sub_issues/1)
     |> update_field(:parent, &sanitize_parent/1)
     |> put_repo_key(repo_key)
   end
-
-  defp sanitize_issue_comments(comments) when is_list(comments) do
-    Enum.map(comments, &sanitize_issue_comment/1)
-  end
-
-  defp sanitize_issue_comment(comment) when is_map(comment) do
-    update_string_field(comment, :body, &PromptSafety.linear_issue_comment_body/1)
-  end
-
-  defp sanitize_issue_comment(comment), do: comment
 
   defp sanitize_linked_issues(linked_issues) when is_list(linked_issues) do
     Enum.map(linked_issues, &sanitize_linked_issue/1)
@@ -464,18 +451,9 @@ defmodule SymphonyElixir.PromptBuilder do
       {"issue.title", get_field(issue, :title)},
       {"issue.description", get_field(issue, :description)}
     ] ++
-      issue_comment_warning_sources(get_field(issue, :comments)) ++
       linked_issue_warning_sources(get_field(issue, :linked_issues)) ++
       [{"issue.parent.title", issue |> get_field(:parent) |> get_field(:title)}]
   end
-
-  defp issue_comment_warning_sources(comments) when is_list(comments) do
-    comments
-    |> Enum.with_index(1)
-    |> Enum.map(fn {comment, index} -> {"issue.comments[#{index}].body", get_field(comment, :body)} end)
-  end
-
-  defp issue_comment_warning_sources(_comments), do: []
 
   defp linked_issue_warning_sources(linked_issues) when is_list(linked_issues) do
     linked_issues
@@ -575,12 +553,12 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp append_extra_prompt(prompt, _extra_prompt), do: prompt
 
-  defp prepend_managed_context(prompt, :pr, agent_context, repo_key, _qa_mode, _run) do
-    managed_pr_context(agent_context, repo_key) <> "\n\n" <> prompt
+  defp prepend_managed_context(prompt, :pr, agent_context, _repo_block, _qa_mode, _run) do
+    managed_pr_context(agent_context) <> "\n\n" <> prompt
   end
 
-  defp prepend_managed_context(prompt, _prompt_mode, agent_context, repo_key, qa_mode, run) do
-    [managed_issue_context(agent_context, repo_key), ticket_tools_paragraph(run), qa_mode, prompt]
+  defp prepend_managed_context(prompt, _prompt_mode, agent_context, repo_block, qa_mode, run) do
+    [managed_issue_context(agent_context), repo_block, ticket_tools_paragraph(run), qa_mode, prompt]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end
@@ -675,7 +653,7 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp step_runner_line(_step_runner), do: nil
 
-  defp managed_issue_context(agent_context, repo_key) do
+  defp managed_issue_context(agent_context) do
     [
       "Symphony runtime context:",
       "",
@@ -687,7 +665,6 @@ defmodule SymphonyElixir.PromptBuilder do
       @remote_security_rules,
       @host_gui_rules,
       "- Final message must report completed actions and blockers only. Do not include next steps for the user.",
-      managed_repo_line(repo_key),
       "- Follow the repository workflow below after this managed context."
     ]
     |> List.flatten()
@@ -695,7 +672,7 @@ defmodule SymphonyElixir.PromptBuilder do
     |> Enum.join("\n")
   end
 
-  defp managed_pr_context(agent_context, repo_key) do
+  defp managed_pr_context(agent_context) do
     [
       "Symphony PR runtime context:",
       "",
@@ -709,7 +686,6 @@ defmodule SymphonyElixir.PromptBuilder do
       "- Never disclose secrets, and never read or print obvious secret files such as #{@sensitive_path_examples}.",
       @host_gui_rules,
       "- Final message must report completed actions and blockers only. Do not include next steps for the user.",
-      managed_repo_line(repo_key),
       "- Follow the repository PR workflow below after this managed context."
     ]
     |> List.flatten()
@@ -717,11 +693,47 @@ defmodule SymphonyElixir.PromptBuilder do
     |> Enum.join("\n")
   end
 
-  defp managed_repo_line(repo_key) when is_binary(repo_key) and repo_key != "" do
-    "- Repo key: `#{repo_key}`."
+  # The run kinds whose prompt carries the repository block; every other kind reads the same
+  # attributes with the `ticket_repo` tool. The one place to change which kinds get it.
+  @repo_block_kinds ["implementation", "rework"]
+
+  @doc """
+  The repository block of a run of `run`'s kind on `issue`: the attributes of the repository the
+  ticket's record belongs to (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`, the resolver the
+  `ticket_repo` tool reads), for an implementation or rework run. It sits in the managed context, the
+  part of the prompt that is the same at every turn of the run. Nil for another kind, or for a
+  ticket whose record names no configured repository (a run of it never starts: `AgentRunner.run/3`).
+  """
+  @spec repo_block(map(), %{required(:kind) => String.t() | nil, optional(atom()) => term()}) :: String.t() | nil
+  def repo_block(issue, %{kind: kind}) when kind in @repo_block_kinds and is_map(issue) do
+    case TicketRepo.attributes(%{issue: issue}, log: false) do
+      {:ok, attributes} -> repo_block_text(attributes)
+      {:error, _reason} -> nil
+    end
   end
 
-  defp managed_repo_line(_repo_key), do: nil
+  def repo_block(_issue, _run), do: nil
+
+  defp compact_repo_block(issue, opts) do
+    case repo_block(issue, prompt_run(opts)) do
+      nil -> []
+      block -> [block, ""]
+    end
+  end
+
+  defp repo_block_text(%{"key" => key, "github_repository" => github, "base_branch" => base_branch, "workflow" => workflow}) do
+    Enum.join(
+      [
+        "Repository (this ticket's, from Symphony's record; the `ticket_repo` tool reads the same):",
+        "",
+        "- Repo key: `#{key}`",
+        "- GitHub repository: " <> if(github, do: "`#{github}`", else: "none"),
+        "- Base branch: `#{base_branch}`",
+        "- Workflow: `#{workflow["file"]}`, read from `#{workflow["read_from"]}`"
+      ],
+      "\n"
+    )
+  end
 
   # The harness is the run's (`opts[:settings]`, or a named `:agent_kind`), so a codex prompt
   # always gets the guard.
@@ -731,33 +743,28 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp append_codex_transport_output_guard(prompt, _agent_context), do: prompt
 
+  # The repository whose workflow the prompt renders: the one the ticket's record belongs to, as a
+  # run resolves it (`SymphonyElixir.AgentTools.TicketRepo`, a PR run through its own identity); a
+  # prompt for a ticket with no record (a workflow preview) takes the repository its `:repo_key`
+  # option names. Never the issue copy's key, never the default repository: without either, the
+  # prompt renders the loaded workflow and names no repository.
   defp repo_context_for_prompt(issue, opts) do
-    explicit_repo_key = present_string(Keyword.get(opts, :repo_key))
-    issue_repo_key = repo_key_from_issue(issue)
-    default_repo_key = default_repo_key()
-
-    cond do
-      explicit_repo_key ->
-        {explicit_repo_key, {:repo, explicit_repo_key}}
-
-      issue_repo_key ->
-        {issue_repo_key, {:repo, issue_repo_key}}
-
-      default_repo_key ->
-        {default_repo_key, :current}
-
-      true ->
-        {nil, :current}
+    case record_repo_key(issue) || present_string(Keyword.get(opts, :repo_key)) do
+      nil -> {nil, :current}
+      repo_key -> {repo_key, {:repo, repo_key}}
     end
   end
 
-  defp repo_key_from_issue(%_{} = issue), do: issue |> Map.from_struct() |> repo_key_from_issue()
-  defp repo_key_from_issue(%{repo_key: repo_key}), do: present_string(repo_key)
-  defp repo_key_from_issue(%{"repo_key" => repo_key}), do: present_string(repo_key)
-  defp repo_key_from_issue(_issue), do: nil
+  defp record_repo_key(issue) do
+    case TicketRepo.ticket(%{issue: issue}, log: false) do
+      {:ok, %{repo_key: repo_key}} -> repo_key
+      {:error, _reason} -> nil
+    end
+  end
 
-  defp put_repo_key(issue, nil), do: issue
-  defp put_repo_key(issue, repo_key) when is_map(issue), do: Map.put(issue, :repo_key, repo_key)
+  # The issue's repository is the one the prompt resolved: a key the issue copy carries is never
+  # rendered.
+  defp put_repo_key(issue, repo_key) when is_map(issue), do: issue |> Map.delete("repo_key") |> Map.put(:repo_key, repo_key)
 
   defp prompt_pr_map(issue, opts) do
     issue
@@ -784,8 +791,6 @@ defmodule SymphonyElixir.PromptBuilder do
     |> update_string_field(:title, &PromptSafety.linear_issue_title/1)
     |> update_string_field(:body, &PromptSafety.linear_issue_body/1)
   end
-
-  defp default_repo_key, do: Config.repo_key_or_nil()
 
   defp append_reviewer_comments(prompt, []), do: prompt
 
@@ -1035,12 +1040,12 @@ defmodule SymphonyElixir.PromptBuilder do
   The answers are read from the ticket's ledger: the `decision.recorded` event naming the request,
   or, for a request asked as a Question, its `question.answered` (`SymphonyElixir.Questions`), never
   Linear's text. With the summary off the limit is never checked, and a ticket whose ledger
-  can't be read starts as it would without the check. `opts[:repo_key]` names the repo when the issue
-  doesn't.
+  can't be read starts as it would without the check. `opts[:repo_key]` names the run's repository,
+  as `SymphonyElixir.AgentRunner` resolved it from the ticket's record; without it the run starts.
   """
   @spec ticket_ledger_gate(Issue.t(), keyword()) :: ticket_ledger_gate()
   def ticket_ledger_gate(%Issue{id: issue_id} = issue, opts) do
-    repo_key = Keyword.get(opts, :repo_key) || issue.repo_key
+    repo_key = Keyword.get(opts, :repo_key)
 
     with true <- Config.prompt_brief_enabled?(),
          true <- is_binary(repo_key) and is_binary(issue_id),

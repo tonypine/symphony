@@ -441,7 +441,8 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     end
 
     test "linear_record_walkthrough_proofs projects the block it recorded" do
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @walkthrough}))
+      # The tool finds the ticket's repository on its record, which must be a configured one.
+      :ok = RunStore.put_ticket_state(TicketState.new("default", @issue_id, %{description: @walkthrough}))
 
       client = fn query, _variables, _opts ->
         if query =~ "SymphonyAgentIssueDescription",
@@ -449,7 +450,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
           else: flunk("the tool must not write the description itself")
       end
 
-      issue = %Issue{id: @issue_id, identifier: "TP-817", repo_key: @repo_key}
+      issue = %Issue{id: @issue_id, identifier: "TP-817"}
 
       DynamicTool.execute("linear_record_walkthrough_proofs", %{"proofs" => [%{"step" => 1, "test" => "test/a_test.exs"}]},
         issue: issue,

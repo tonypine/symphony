@@ -7,7 +7,6 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
 
   alias SymphonyElixir.AgentRunner
   alias SymphonyElixir.Config.Cache
-  alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.PrWatchSupport
@@ -15,7 +14,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   alias SymphonyElixir.Workflow
 
   import ExUnit.Assertions
-  import SymphonyElixir.TestSupport, only: [ticket_signals: 1, write_workflow_file!: 2]
+  import SymphonyElixir.TestSupport, only: [on_ticket_record: 1, ticket_signals: 1, write_workflow_file!: 2]
 
   @pr_url "https://github.com/example/repo/pull/337"
 
@@ -31,7 +30,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   defmodule ProgressAgent do
     # Coding-agent stand-in: every turn completes and is reported to the test, or, with
     # `:progress_api_unreachable` set, ends as Claude's turn does when it can't reach the model API.
-    # `:progress_turn_hook` runs with the turn's options, as a tool the agent calls would. A turn on
+    # `:progress_turn_hook` runs with the turn's options and the turn's ticket as `:turn_issue`, as a
+    # tool the agent calls would. A turn on
     # a delegated step of the run's step list records the step passed, as the prompt asks
     # (`SymphonyElixir.PhaseSteps`). `:progress_turn_extra` adds its fields to every turn's result,
     # as the harness's `background_wait` (TP-1570).
@@ -43,8 +43,9 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     def run_turn(_session, prompt, issue, opts) do
       count = Application.get_env(:symphony_elixir, :progress_agent_turns, 0) + 1
       Application.put_env(:symphony_elixir, :progress_agent_turns, count)
+      put_turn_phase(issue, count)
       send(Application.fetch_env!(:symphony_elixir, :progress_agent_recipient), {:progress_turn, count})
-      if hook = Application.get_env(:symphony_elixir, :progress_turn_hook), do: hook.(opts)
+      if hook = Application.get_env(:symphony_elixir, :progress_turn_hook), do: hook.(Keyword.put(opts, :turn_issue, issue))
       record_step(prompt, issue, opts)
 
       case Application.get_env(:symphony_elixir, :progress_api_unreachable) do
@@ -54,6 +55,13 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     end
 
     def stop_session(_session), do: :ok
+
+    # The ticket's phase on its record once this turn ends: what the run reads after it.
+    defp put_turn_phase(issue, count) do
+      if states = Application.get_env(:symphony_elixir, :progress_states) do
+        SymphonyElixir.TestSupport.put_ticket_phase("default", issue.id, Enum.at(states, count - 1) || List.last(states))
+      end
+    end
 
     defp record_step(prompt, issue, opts) do
       with [_match, id] <- Regex.run(~r/This turn is the `(\w+)` step/, prompt),
@@ -79,7 +87,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   end
 
   # `heads` is the workspace HEAD at run start and after each turn (the last one repeats);
-  # `states` is the issue state after each turn (the last one repeats). `handoff` is a head the
+  # `states` is the phase the ticket's record holds after each turn (the last one repeats); the record
+  # starts in `state`. `handoff` is a head the
   # push and PR tool hooks already emitted the handoff signal for, as a run that pushed it would.
   def run_issue!(state, opts) do
     heads = Keyword.fetch!(opts, :heads)
@@ -117,21 +126,22 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
       })
 
     if pr_url, do: :ok = TicketPullRequest.record_created("default", "issue-progress", pr_url, "auto/TP-337")
+    SymphonyElixir.TestSupport.put_ticket_phase("default", issue.id, state)
+    Application.put_env(:symphony_elixir, :progress_states, states)
 
     try do
       AgentRunner.run(
-        issue,
+        on_ticket_record(issue),
         Keyword.get(opts, :recipient),
         [
           workspace_path: workspace,
           agent_module: ProgressAgent,
           github: ProgressGitHub,
-          workspace_head_reader: fn ^workspace, nil -> at_turn(heads) end,
-          issue_state_fetcher: Keyword.get(opts, :issue_state_fetcher, fn _ids -> {:ok, [%{issue | state: at_turn(states, -1)}]} end),
-          issue_enricher: &{:ok, &1}
+          workspace_head_reader: fn ^workspace, nil -> at_turn(heads) end
         ] ++ Keyword.get(opts, :runner_opts, [])
       )
     after
+      Application.delete_env(:symphony_elixir, :progress_states)
       File.rm_rf(test_root)
     end
   end
@@ -198,15 +208,5 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     }
 
     PrWatchSupport.put_fix!("default", "issue-progress", :pr_conflict, conflict, identifier: "TP-337", pr_url: @pr_url)
-  end
-
-  # Refreshes the issue through the Linear client, as the runner does in production.
-  def linear_issue_fetcher do
-    graphql_fun = fn "query SymphonyLinearIssuesById" <> _query, %{ids: ["issue-progress"]} ->
-      issue = %{"id" => "issue-progress", "identifier" => "TP-337", "title" => "Leave Rework", "state" => %{"name" => "In Progress"}}
-      {:ok, %{"data" => %{"issues" => %{"nodes" => [issue]}}}}
-    end
-
-    &Client.fetch_issue_states_by_ids_for_test(&1, graphql_fun)
   end
 end

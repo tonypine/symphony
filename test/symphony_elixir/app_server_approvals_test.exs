@@ -1488,11 +1488,11 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
         labels: ["backend"]
       }
 
+      # The audit names the repository of the ticket's record, which the app server is handed.
+      :ok = put_ticket_record(issue.id)
+
       assert {:ok, _result} =
-               AppServer.run(workspace, "Handle injected action requests", issue,
-                 audit_log_opts: [dir: audit_dir, timestamp: ~U[2026-05-13 07:00:00Z]],
-                 repo_key: "default"
-               )
+               AppServer.run(workspace, "Handle injected action requests", issue, audit_log_opts: [dir: audit_dir, timestamp: ~U[2026-05-13 07:00:00Z]])
 
       trace = File.read!(trace_file)
       lines = String.split(trace, "\n", trim: true)
@@ -1619,11 +1619,11 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
         labels: ["backend"]
       }
 
+      # The audit names the repository of the ticket's record, which the app server is handed.
+      :ok = put_ticket_record(issue.id)
+
       assert {:ok, _result} =
-               AppServer.run(workspace, "Handle git push approvals", issue,
-                 audit_log_opts: [dir: Path.join(test_root, "audit")],
-                 repo_key: "default"
-               )
+               AppServer.run(workspace, "Handle git push approvals", issue, audit_log_opts: [dir: Path.join(test_root, "audit")])
 
       decisions =
         trace_file

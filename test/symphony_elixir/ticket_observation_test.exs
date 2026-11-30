@@ -872,7 +872,7 @@ defmodule SymphonyElixir.TicketObservationTest do
     test "an agent's own move through its Linear tool is not drift: a CI Fix ticket it sends to Rework stays there",
          %{repo_key: repo_key} do
       owned!(repo_key, "CI Fix")
-      context = %{issue_id: "issue-observed", issue: %{repo_key: repo_key}}
+      context = %{issue_id: "issue-observed"}
 
       assert {:ok, _response} = AgentTools.Linear.update_state(context, "Rework", linear_client: agent_linear("CI Fix", "Rework"))
 

@@ -8,8 +8,6 @@ defmodule SymphonyElixir.Linear.Client do
   alias SymphonyElixir.{
     AuditLog,
     Config,
-    Connected,
-    IssueSummary,
     Linear.Issue,
     Linear.IssueNormalizer,
     Secret,
@@ -22,7 +20,6 @@ defmodule SymphonyElixir.Linear.Client do
   # Kept small: every polled issue pays for this nested connection in Linear query complexity.
   @sub_issue_page_size 20
   @enrichment_comment_last 20
-  @enrichment_relation_first 50
   @max_error_body_log_bytes 1_000
   # Upload URLs in descriptions and comments need Linear's key unless the response signs them.
   # Six hours outlasts a run (the default turn timeout is one hour); agent reads re-sign each time.
@@ -222,47 +219,6 @@ defmodule SymphonyElixir.Linear.Client do
   }
   """
 
-  @enrichment_query """
-  query SymphonyLinearIssueEnrichment($id: String!, $commentLast: Int!, $relationFirst: Int!) {
-    issue(id: $id) {
-      description
-      comments(last: $commentLast, orderBy: createdAt) {
-        nodes {
-          body
-          createdAt
-          user {
-            name
-          }
-        }
-      }
-      relations(first: $relationFirst) {
-        nodes {
-          type
-          relatedIssue {
-            identifier
-            title
-            state {
-              name
-            }
-          }
-        }
-      }
-      parent {
-        identifier
-        title
-        children(first: #{@sub_issue_page_size}) {
-          nodes {
-            createdAt
-            state {
-              type
-            }
-          }
-        }
-      }
-    }
-  }
-  """
-
   @spec fetch_candidate_issues() :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_candidate_issues do
     with {:ok, context} <- repo_poll_context(),
@@ -327,13 +283,6 @@ defmodule SymphonyElixir.Linear.Client do
         end
     end
   end
-
-  @spec fetch_issue_enrichment(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
-  def fetch_issue_enrichment(%Issue{} = issue) do
-    do_fetch_issue_enrichment(issue, &graphql(&1, &2, sign_file_urls: true))
-  end
-
-  def fetch_issue_enrichment(_issue), do: {:error, :invalid_issue}
 
   @doc """
   Runs a Linear GraphQL request with Symphony's key.
@@ -431,16 +380,6 @@ defmodule SymphonyElixir.Linear.Client do
     issue_pages
     |> Enum.reduce([], &prepend_page_issues/2)
     |> finalize_paginated_issues()
-  end
-
-  @doc false
-  @spec fetch_issue_enrichment_for_test(
-          Issue.t(),
-          (String.t(), map() -> {:ok, map()} | {:error, term()})
-        ) :: {:ok, Issue.t()} | {:error, term()}
-  def fetch_issue_enrichment_for_test(%Issue{} = issue, graphql_fun)
-      when is_function(graphql_fun, 2) do
-    do_fetch_issue_enrichment(issue, graphql_fun)
   end
 
   @doc """
@@ -908,32 +847,6 @@ defmodule SymphonyElixir.Linear.Client do
     end
   end
 
-  defp do_fetch_issue_enrichment(%Issue{id: issue_id} = issue, graphql_fun)
-       when is_function(graphql_fun, 2) do
-    case normalize_issue_id(issue_id) do
-      nil ->
-        {:error, :missing_issue_id}
-
-      id ->
-        with {:ok, body} <-
-               graphql_fun.(@enrichment_query, %{
-                 id: id,
-                 commentLast: @enrichment_comment_last,
-                 relationFirst: @enrichment_relation_first
-               }),
-             {:ok, enrichment} <- decode_issue_enrichment_response(body) do
-          {:ok,
-           %{
-             issue
-             | description: IssueSummary.strip(Map.get(enrichment, "description", issue.description)),
-               comments: IssueNormalizer.comments(enrichment),
-               linked_issues: extract_linked_issues(enrichment),
-               parent: Connected.parent(enrichment["parent"])
-           }}
-        end
-    end
-  end
-
   defp do_fetch_issue_by_identifier(identifier, graphql_fun)
        when is_binary(identifier) and is_function(graphql_fun, 2) do
     case normalize_issue_id(identifier) do
@@ -957,8 +870,6 @@ defmodule SymphonyElixir.Linear.Client do
       id -> id
     end
   end
-
-  defp normalize_issue_id(_issue_id), do: nil
 
   defp issue_order_index(ids) when is_list(ids) do
     ids
@@ -1116,18 +1027,6 @@ defmodule SymphonyElixir.Linear.Client do
 
   defp decode_linear_issue_response(_unknown, _assignee_filter), do: {:error, :linear_unknown_payload}
 
-  defp decode_issue_enrichment_response(%{"data" => %{"issue" => issue}}) when is_map(issue) do
-    {:ok, issue}
-  end
-
-  defp decode_issue_enrichment_response(%{"data" => %{"issue" => nil}}), do: {:error, :issue_not_found}
-
-  defp decode_issue_enrichment_response(%{"errors" => errors}) do
-    {:error, {:linear_graphql_errors, errors}}
-  end
-
-  defp decode_issue_enrichment_response(_unknown), do: {:error, :linear_unknown_payload}
-
   defp next_page_cursor(%{has_next_page: true, end_cursor: end_cursor})
        when is_binary(end_cursor) and byte_size(end_cursor) > 0 do
     {:ok, end_cursor}
@@ -1208,42 +1107,4 @@ defmodule SymphonyElixir.Linear.Client do
   end
 
   defp normalize_assignee_match_value(_value), do: nil
-
-  defp extract_linked_issues(%{"relations" => %{"nodes" => relations}}) when is_list(relations) do
-    Enum.flat_map(relations, &normalize_linked_issue/1)
-  end
-
-  defp extract_linked_issues(_issue), do: []
-
-  defp normalize_linked_issue(%{"type" => relation_type, "relatedIssue" => related_issue})
-       when is_binary(relation_type) and is_map(related_issue) do
-    case normalize_relation_type(relation_type) do
-      "related" = relation ->
-        case related_issue["identifier"] do
-          identifier when is_binary(identifier) and identifier != "" ->
-            [
-              %{
-                relation: relation,
-                identifier: identifier,
-                title: related_issue["title"],
-                state: get_in(related_issue, ["state", "name"])
-              }
-            ]
-
-          _ ->
-            []
-        end
-
-      _ ->
-        []
-    end
-  end
-
-  defp normalize_linked_issue(_relation), do: []
-
-  defp normalize_relation_type(relation_type) when is_binary(relation_type) do
-    relation_type
-    |> String.trim()
-    |> String.downcase()
-  end
 end

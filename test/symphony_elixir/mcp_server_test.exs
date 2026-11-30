@@ -722,15 +722,16 @@ defmodule SymphonyElixir.McpServerTest do
     end
 
     pr_body = String.duplicate("Implementation notes with unicode 🚀\n", 256)
+    :ok = put_ticket_record("issue-mcp-3052")
 
     context = %{
+      issue_id: "issue-mcp-3052",
       workspace: workspace,
       command_security: %{origin_repo: "acme/symphony", workspace: workspace},
       dependency_gate:
-        DependencyGate.build(workspace, nil, nil,
+        DependencyGate.build(workspace, %Issue{id: "issue-mcp-3052"}, nil,
           dependency_audit_module: AllowAudit,
-          dependency_audit_command_runner: audit_runner,
-          repo_key: "default"
+          dependency_audit_command_runner: audit_runner
         ),
       tool_opts: [git_runner: git_runner, gh_runner: gh_runner]
     }
@@ -866,9 +867,11 @@ defmodule SymphonyElixir.McpServerTest do
       {"https://github.com/acme/symphony/pull/blocked\n", 0}
     end
 
+    # The ticket belongs to the test's repository on its record, which the gate reads.
+    :ok = put_ticket_record("issue-mcp-hold")
+
     issue = %Issue{
       id: "issue-mcp-hold",
-      repo_key: "default",
       identifier: "ACME-MCP-HOLD",
       title: "MCP hold",
       description: "Block risky dependency PR from MCP",
@@ -882,8 +885,7 @@ defmodule SymphonyElixir.McpServerTest do
       dependency_gate:
         DependencyGate.build(workspace, issue, nil,
           dependency_audit_module: HoldAudit,
-          dependency_audit_command_runner: audit_runner,
-          repo_key: "default"
+          dependency_audit_command_runner: audit_runner
         ),
       tool_opts: [git_runner: git_runner, gh_runner: gh_runner]
     }
@@ -959,9 +961,11 @@ defmodule SymphonyElixir.McpServerTest do
       {"https://github.com/acme/symphony/pull/blocked\n", 0}
     end
 
+    # The ticket belongs to the test's repository on its record, which the gate reads.
+    :ok = put_ticket_record("issue-mcp-audit-error")
+
     issue = %Issue{
       id: "issue-mcp-audit-error",
-      repo_key: "default",
       identifier: "ACME-MCP-AUDIT-ERROR",
       title: "MCP audit error",
       description: "Block PR when MCP dependency audit fails",
@@ -975,8 +979,7 @@ defmodule SymphonyElixir.McpServerTest do
       dependency_gate:
         DependencyGate.build(workspace, issue, nil,
           dependency_audit_module: ErrorAudit,
-          dependency_audit_command_runner: audit_runner,
-          repo_key: "default"
+          dependency_audit_command_runner: audit_runner
         ),
       tool_opts: [git_runner: git_runner, gh_runner: gh_runner]
     }

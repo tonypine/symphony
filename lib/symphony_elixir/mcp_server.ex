@@ -1181,6 +1181,9 @@ defmodule SymphonyElixir.McpServer do
         DependencyGate.react_to_hold(Map.fetch!(context, :dependency_gate), items)
         failure
 
+      {:refused, _reason, failure} ->
+        failure
+
       {:audit_error, reason, failure} ->
         Logger.error("Dependency audit failed during MCP github_create_pull_request: #{inspect(reason)}")
 

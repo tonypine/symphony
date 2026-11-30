@@ -840,7 +840,7 @@ defmodule SymphonyElixir.VerificationTest do
       }
 
       # A setup block, not a crash: the orchestrator sends it to self-heal instead of retrying it.
-      assert {:setup_block, {:verification_failed, _cause}} = catch_exit(AgentRunner.run(issue, nil))
+      assert {:setup_block, {:verification_failed, _cause}} = catch_exit(AgentRunner.run(on_ticket_record(issue), nil))
 
       refute File.exists?(trace_file)
 
@@ -901,7 +901,7 @@ defmodule SymphonyElixir.VerificationTest do
       assert Verification.child_specs_for_runtime(settings) == []
 
       try do
-        AgentRunner.run(issue, nil)
+        AgentRunner.run(on_ticket_record(issue), nil)
       rescue
         _error -> :ok
       end
@@ -945,7 +945,7 @@ defmodule SymphonyElixir.VerificationTest do
       }
 
       assert_raise RuntimeError, ~r/workspace setup failed|enotdir|file exists/i, fn ->
-        AgentRunner.run(issue, nil)
+        AgentRunner.run(on_ticket_record(issue), nil)
       end
 
       assert [%{run_id: run_id, status: "released", release_reason: "workspace setup failed"}] =
