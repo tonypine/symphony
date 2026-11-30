@@ -2,6 +2,8 @@ defmodule SymphonyElixir.AgentRunnerTicketRepoTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentTools.TicketRepo
+  alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.PrRun
 
   defmodule UnreachableAgent do
     def start_session(_workspace, _opts), do: raise("a run without its ticket's repository must not start a session")
@@ -16,7 +18,7 @@ defmodule SymphonyElixir.AgentRunnerTicketRepoTest do
     end
 
     def run_turn(_session, _prompt, issue, _opts) do
-      response = SymphonyElixir.Codex.DynamicTool.execute("ticket_repo", %{}, issue: issue)
+      response = DynamicTool.execute("ticket_repo", %{}, issue: issue)
       send(Application.fetch_env!(:symphony_elixir, :pr_run_agent_recipient), {:pr_run_tool, response})
       {:ok, %{session_id: "pr-run-session"}}
     end
@@ -53,7 +55,7 @@ defmodule SymphonyElixir.AgentRunnerTicketRepoTest do
     pr_context = %{number: 7, url: "https://github.com/acme/other/pull/7", title: "Fix it", body: "", state: "OPEN", head_ref: "fix-it", base_ref: "main", intent: nil}
 
     issue = %Issue{
-      id: SymphonyElixir.PrRun.issue_id("other", 7),
+      id: PrRun.issue_id("other", 7),
       identifier: "PR-7",
       title: "Fix it",
       description: "",
