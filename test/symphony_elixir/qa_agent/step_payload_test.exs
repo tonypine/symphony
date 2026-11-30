@@ -24,6 +24,40 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
     end
   end
 
+  describe "result/1's measured values (TP-1680)" do
+    test "keeps each in the one measure shape, cut and at most 20; one in another shape is left out" do
+      answer = %{
+        "status" => "fail",
+        "expected" => "24 pt rows",
+        "actual" => "22 pt rows",
+        "measures" => [
+          %{"name" => " row height ", "value" => 22, "unit" => "pt", "expected" => 24},
+          %{"name" => String.duplicate("n", 300), "value" => 1.5, "unit" => String.duplicate("u", 50), "expected" => "about 1"},
+          %{"name" => "width", "value" => "280", "unit" => "pt"},
+          %{"name" => " ", "value" => 1, "unit" => "pt"},
+          %{"name" => "gap", "value" => 8, "unit" => " "},
+          %{"value" => 1, "unit" => "pt"},
+          "12 pt"
+        ]
+      }
+
+      result = StepPayload.result(answer)
+      assert [%{name: "row height", value: 22, unit: "pt", expected: 24}, long] = result.measures
+      assert %{value: 1.5} = long
+      refute Map.has_key?(long, :expected)
+      assert String.length(long.name) == 200 and String.length(long.unit) == 40
+      valid!(%{result: result})
+
+      many = %{answer | "measures" => for(n <- 1..25, do: %{"name" => "m#{n}", "value" => n, "unit" => "pt"})}
+      assert length(StepPayload.result(many).measures) == 20
+      valid!(%{result: StepPayload.result(many)})
+
+      for none <- [nil, "22 pt", [], ["x"]], do: refute(Map.has_key?(StepPayload.result(%{answer | "measures" => none}), :measures))
+
+      assert [%{step: 3, measures: [%{name: "row height"}, %{value: 1.5}]}] = StepPayload.results([Map.put(answer, "step", 3)])
+    end
+  end
+
   describe "results/1" do
     test "keeps one result per walkthrough step of a grouped walk, each with its step, at most 20" do
       results = [
@@ -43,7 +77,7 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
   end
 
   describe "plan/2" do
-    test "maps each walk brief and gallery entry to a check, and the skips" do
+    test "maps each walk brief and screen of the app to a check, and the skips" do
       answer = %{
         "needs_app" => false,
         "walk" => [
@@ -53,7 +87,7 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
           %{},
           "not a brief"
         ],
-        "gallery" => [%{"entry" => "button", "variations" => ["primary", "danger"]}, %{"entry" => "chip", "why" => "changed"}, "card", %{}],
+        "screens" => [%{"screen" => "Settings", "where" => ["Open", "Settings"]}, %{"screen" => "Inbox", "why" => "changed", "where" => "the window"}, "Menu", %{}],
         "notes" => "Careful."
       }
 
@@ -65,22 +99,23 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
                %{title: "Step 2", expect: "Menu"},
                %{title: "The menu", expect: "not given"},
                %{title: "Check", expect: "not given"},
-               %{title: "Gallery: button", expect: "primary, danger"},
-               %{title: "Gallery: chip", expect: "changed"},
-               %{title: "Gallery: card", expect: "not given"},
-               %{title: "Gallery: ", expect: "not given"}
+               %{title: "Design: Settings", expect: "Open, Settings"},
+               %{title: "Design: Inbox", expect: "changed"},
+               %{title: "Design: Menu", expect: "not given"},
+               %{title: "Design: ", expect: "not given"}
              ]
 
       assert plan.skips == skips
       assert plan.summary =~ "QA plan. Needs the app: no."
       assert plan.summary =~ "- Step 1: Settings; Open it; expect It shows"
+      assert plan.summary =~ "Screens:\n- Settings\n- Inbox\n- Menu"
       assert plan.summary =~ "Notes: Careful."
       valid!(%{plan: plan})
     end
 
     test "an empty plan and an oversized one stay within the bounds" do
       empty = StepPayload.plan(%{}, [])
-      assert %{checks: [], skips: [], summary: "QA plan. Needs the app: no.\nWalk: nothing.\nGallery: nothing.\nNotes: "} = empty
+      assert %{checks: [], skips: [], summary: "QA plan. Needs the app: no.\nWalk: nothing.\nScreens: none.\nNotes: "} = empty
 
       walk = for n <- 1..60, do: %{"step" => n, "where" => String.duplicate("w", 300), "expect" => String.duplicate("x", 900)}
       big = StepPayload.plan(%{"needs_app" => true, "walk" => walk, "notes" => String.duplicate("n", 5_000)}, [%{title: String.duplicate("t", 300), why: String.duplicate("y", 900)}])

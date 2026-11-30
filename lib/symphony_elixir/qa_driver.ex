@@ -37,8 +37,27 @@ defmodule SymphonyElixir.QaDriver do
     local API from those JSON files;
   - `qa_quit_app`, `qa_screenshot`, `qa_ax_tree`, `qa_ax_press`,
     `qa_ax_set_value`, `qa_ax_select`, `qa_click`, `qa_hover`,
-    `qa_context_menu`, `qa_scroll`, `qa_key` and `qa_resize_window` accept only a PID this driver launched and that is still
-    running; `qa_check_app` also reports on one that has exited;
+    `qa_context_menu`, `qa_drag`, `qa_scroll`, `qa_key` and `qa_resize_window` accept only a PID this driver launched and that is still
+    running; `qa_check_app` also reports on one that has exited, and
+    `qa_wait_check` waits up to 120 seconds inside Symphony (`:sleep`), then
+    answers as `qa_check_app`, so no QA session sleeps in its own shell;
+  - `qa_drag` makes a real drag between two targets (an element path or a
+    point each), as a mouse does: button down at the start, a held pause,
+    moves in steps, button up at the end, through the HID tap, after the same
+    checks as `qa_click` at both ends;
+  - `qa_elements`, `qa_scroll_to` and `qa_measure_elements` read the element report a QA-mode
+    app writes in its QA root (`elements/<pid>.json`, see `SymphonyElixir.QaDriver.Elements`):
+    `qa_elements` lists the named elements on screen with the frames of their parts, the app's
+    state (the page shown, the ticket open, the selected and focused elements) and the naming
+    scheme; `qa_scroll_to` scrolls with the helper, as `qa_scroll` does, until the app reports a
+    named element wholly shown; `qa_measure_elements` gives the distance and the alignment between two
+    named elements or parts from their reported frames, not from a picture. `qa_check_app` and
+    `qa_wait_check` add the app's state from the same report (`app_state`). An app without the
+    report (a release build, or one from before it) answers `qa_elements_missing`;
+  - `qa_crop` and `qa_measure` work on a picture already in `qa-evidence/`, on
+    this host, without the QA host or any tool (`SymphonyElixir.QaDriver.Picture`):
+    a crop enlarged as a new evidence picture, and distances, edges and their
+    alignment in points;
   - `qa_ax_select` selects a table or outline row (which answers no AXPress)
     through `AXSelectedRows` or `AXSelected`; `qa_click` clicks an element's
     frame centre only when the app's window is on screen there and the
@@ -242,10 +261,11 @@ defmodule SymphonyElixir.QaDriver do
 
   Component Gallery: `qa_gallery` and `qa_gallery_open` show the second program in
   Symphony.app's bundle (`SymphonyElixir.QaDriver.Gallery`): the first lists its entries,
-  with the ones the PR's changed files are a reason to look at, or draws one entry into
-  `qa-evidence/` without a window; the second launches the build on the gallery's fixture
-  folder, where the app starts the gallery in its place, open on one entry. Both fail with
-  `qa_gallery_missing` on a bundle without it.
+  or draws one entry into `qa-evidence/` without a window; the second launches the build on the
+  gallery's fixture folder, where the app starts the gallery in its place, open on one entry. Both
+  fail with `qa_gallery_missing` on a bundle without it. `gallery_changes/1`, which no agent
+  calls, is the stepped pass's Gallery step: the pictures the change changed, drawn and compared
+  with its base's.
 
   Dev server: `start_dev_server/3` runs the project's `verification.dev_server`
   on the QA host, beside the app (`SymphonyElixir.QaDriver.DevServer`), and the
@@ -263,9 +283,9 @@ defmodule SymphonyElixir.QaDriver do
 
   require Logger
 
-  alias SymphonyElixir.{AgentEnv, OpenRouter, PathSafety, QaBuild, QaPolicy, Workspace}
+  alias SymphonyElixir.{AgentEnv, OpenRouter, PathSafety, QaBuild, Workspace}
   alias SymphonyElixir.PlaybookSettings
-  alias SymphonyElixir.QaDriver.{Checks, DevServer, DevServerLease, Gallery, Machine, Pages}
+  alias SymphonyElixir.QaDriver.{Checks, Cursor, DevServer, DevServerLease, Elements, Gallery, Machine, Pages, Picture}
   alias SymphonyElixir.QaDriver.{ReleasePair, Remote, SafeHost}
 
   @evidence_dir "qa-evidence"
@@ -328,10 +348,17 @@ defmodule SymphonyElixir.QaDriver do
   # Screen coordinates `qa_hover` and `qa_context_menu` take, in points; a
   # display left of or above the main one has negative ones.
   @max_coordinate 32_768
-  @pointer_commands %{"qa_hover" => "hover", "qa_context_menu" => "context-menu"}
   @scroll_edges ~w(top bottom left right)
   # The largest delta `qa_scroll` takes per unit; an edge scroll covers any length.
   @max_scroll %{"pixel" => 20_000, "line" => 2_000}
+  # `qa_drag`: how long the button is held at the start before the pointer moves, and in how many
+  # moves the pointer goes from the start to the end.
+  @default_drag_hold_ms 150
+  @max_drag_hold_ms 5_000
+  @default_drag_steps 30
+  @max_drag_steps 200
+  # `qa_wait_check` waits up to two minutes inside Symphony, so no session sleeps in its shell.
+  @max_wait_seconds 120
 
   # Clones the bundle `$2` into `$1/checkouts/$3` without hooks (the empty
   # template and `core.hooksPath` keep the operator's out too) and points
@@ -408,7 +435,8 @@ defmodule SymphonyElixir.QaDriver do
 
   @tools ~w(qa_build qa_launch_app qa_quit_app qa_screenshot qa_ax_tree qa_ax_press qa_ax_set_value qa_ax_select qa_click qa_key) ++
            ~w(qa_hover qa_context_menu qa_scroll qa_resize_window qa_check_app qa_put_file qa_put_checkout qa_api_requests qa_open_status_menu) ++
-           ~w(qa_sample qa_build_release_pair qa_relaunched_app qa_update_feed qa_gallery qa_gallery_open)
+           ~w(qa_sample qa_build_release_pair qa_relaunched_app qa_update_feed qa_gallery qa_gallery_open) ++
+           ~w(qa_drag qa_crop qa_measure qa_wait_check qa_elements qa_scroll_to qa_measure_elements)
 
   # The QA host's OS boundary: `SymphonyElixir.QaDriver.Remote.host/1`, unless a test overrides it.
   @type host :: %{
@@ -442,14 +470,18 @@ defmodule SymphonyElixir.QaDriver do
           appearance_env: String.t(),
           appearances: [String.t()],
           api_requests_log: String.t(),
-          api_reads_log: String.t()
+          api_reads_log: String.t(),
+          elements_folder: String.t(),
+          cursor_folder: String.t()
         }
 
   @doc """
   The QA-mode contract the driver keeps with the app: the variable naming the QA root (where
   `qa_api_requests` reads `api_requests_log`, the moves, and `api_reads_log`, the reads), the
-  one naming the read-only copy of the `api_fixtures` directory, and the appearance variable
-  with its values.
+  one naming the read-only copy of the `api_fixtures` directory, the appearance variable
+  with its values, the folder under the QA root the app writes its element report into
+  (`elements_folder`, `<pid>.json` in it, which `qa_elements` reads), and the one it writes its
+  cursor report into (`cursor_folder`, `<pid>.json` in it, which `qa_hover` reads).
   `SymphonyElixir.QaModeContract` renders it into agent prompts.
   """
   @spec app_contract() :: app_contract()
@@ -460,7 +492,9 @@ defmodule SymphonyElixir.QaDriver do
       appearance_env: @appearance_env,
       appearances: @appearances,
       api_requests_log: @api_requests_log,
-      api_reads_log: @api_reads_log
+      api_reads_log: @api_reads_log,
+      elements_folder: Elements.folder(),
+      cursor_folder: Cursor.folder()
     }
   end
 
@@ -527,6 +561,33 @@ defmodule SymphonyElixir.QaDriver do
     GenServer.call(driver, :launched_pids)
   catch
     :exit, _reason -> []
+  end
+
+  @doc """
+  The Component Gallery pictures the change changed, for the stepped pass's Gallery step
+  (`SymphonyElixir.QaAgent.Steps`), with no agent: the gallery of the app the last `qa_build`
+  produced and the gallery of its base's app (the merge-base of `HEAD` with the base branch, whose
+  build Symphony stores like any other, `SymphonyElixir.QaBuild`) each draw every entry in one run,
+  at the QA target (its appearance, and its window's width for a screen), and the pictures are
+  compared by their pixels (`SymphonyElixir.QaDriver.Gallery.compare/3`). The changed and new
+  ones are copied into `qa-evidence/`.
+
+  It answers the base commit, the target's `appearance` and `width`, the file names `changed`,
+  `new`, `removed` and `same`, and `files`: the paths under `qa-evidence/` of the pictures to
+  judge. A base whose stored app is gone from the QA host is built once more, as the pass's own
+  build is. A base with no build (or no usable app once built again), a gallery that failed, or a
+  picture that could not be read is an error, never every entry to judge.
+  """
+  @spec gallery_changes(pid() | nil) :: {:ok, map()} | {:error, tool_error()}
+  def gallery_changes(nil), do: call_tool(nil, "qa_gallery", %{})
+
+  def gallery_changes(driver) when is_pid(driver) do
+    case GenServer.call(driver, :config) do
+      %{unavailable: {:error, _reason} = error} -> error
+      config -> compare_gallery(driver, config)
+    end
+  catch
+    :exit, _reason -> tool_error("qa_driver_unavailable", "The QA driver for this pass has stopped.")
   end
 
   @doc """
@@ -758,16 +819,14 @@ defmodule SymphonyElixir.QaDriver do
     end
   end
 
-  # Without an entry: what the gallery shows, and which entries the PR's changed files (the paths
-  # the QA decision read, `SymphonyElixir.QaPolicy.changed_paths/4`) are a reason to look at.
-  # A picture is drawn at the QA target (its appearance, and its window's width for a screen) unless
-  # the call names another.
+  # Without an entry: what the gallery shows. A picture is drawn at the QA target (its appearance,
+  # and its window's width for a screen) unless the call names another.
   defp run_tool("qa_gallery", driver, config, args) do
     with {:ok, arguments} <- Gallery.arguments(args),
          {:ok, gallery} <- gallery(driver, config) do
       case arguments do
         %{entry: nil} ->
-          Gallery.listing(config, gallery, QaPolicy.changed_paths(config.worktree, config.repo_key, "HEAD", git: config.git))
+          Gallery.listing(config, gallery)
 
         arguments ->
           {target_width, _height} = config.window_size
@@ -859,11 +918,53 @@ defmodule SymphonyElixir.QaDriver do
     end
   end
 
-  defp run_tool(tool, driver, config, args) when is_map_key(@pointer_commands, tool) do
+  # A real drag, as a mouse makes it: button down at `from`, moves with the button held, button up
+  # at `to`, through the system's mouse route.
+  defp run_tool("qa_drag", driver, config, args) do
+    with {:ok, pid} <- running_pid(driver, args),
+         {:ok, from} <- drag_end(args, "from"),
+         {:ok, to} <- drag_end(args, "to"),
+         {:ok, hold_ms} <- optional_integer(args, "hold_ms", 0, @max_drag_hold_ms),
+         {:ok, steps} <- optional_integer(args, "steps", 2, @max_drag_steps),
+         {:ok, helper} <- helper(driver, config) do
+      drag_args = [Integer.to_string(hold_ms || @default_drag_hold_ms), Integer.to_string(steps || @default_drag_steps)]
+      run_helper(config, helper, ["drag", Integer.to_string(pid), from, to | drag_args])
+    end
+  end
+
+  # The pictures are in the worktree's `qa-evidence/`, on this host, wherever the app runs.
+  defp run_tool("qa_crop", _driver, config, args), do: Picture.crop(config.worktree, args)
+  defp run_tool("qa_measure", _driver, config, args), do: Picture.measure(config.worktree, args)
+
+  # The wait happens here, inside Symphony, then the same check as `qa_check_app`.
+  defp run_tool("qa_wait_check", driver, config, args) do
+    with {:ok, pid} <- pid_argument(args),
+         {:ok, seconds} <- wait_seconds(Map.get(args, "seconds")),
+         {:ok, _page} <- optional_string(args, "page", 200),
+         {:ok, _app} <- GenServer.call(driver, {:app, pid}),
+         :ok <- config.sleep.(seconds * 1_000),
+         {:ok, health} <- run_tool("qa_check_app", driver, config, args) do
+      {:ok, Map.put(health, "waited_seconds", seconds)}
+    end
+  end
+
+  # The helper moves the pointer; the cursor there is the one the app reports in its QA root
+  # (`SymphonyElixir.QaDriver.Cursor`), never an image of the system's cursor.
+  defp run_tool("qa_hover", driver, config, args) do
+    with {:ok, pid} <- running_pid(driver, args),
+         {:ok, target} <- pointer_target(args),
+         {:ok, helper} <- helper(driver, config),
+         {:ok, hovered} <- run_helper(config, helper, ["hover", Integer.to_string(pid), target]),
+         {:ok, app} <- GenServer.call(driver, {:app, pid}) do
+      {:ok, Map.merge(hovered, Cursor.hover_fields(config, app.qa_root, pid, hovered["hovered"]))}
+    end
+  end
+
+  defp run_tool("qa_context_menu", driver, config, args) do
     with {:ok, pid} <- running_pid(driver, args),
          {:ok, target} <- pointer_target(args),
          {:ok, helper} <- helper(driver, config) do
-      run_helper(config, helper, [@pointer_commands[tool], Integer.to_string(pid), target])
+      run_helper(config, helper, ["context-menu", Integer.to_string(pid), target])
     end
   end
 
@@ -909,7 +1010,40 @@ defmodule SymphonyElixir.QaDriver do
          {:ok, responding} <- responding(driver, config, pid, app) do
       health = health(pid, page, app, reports -- app.crash_reports, responding)
       GenServer.call(driver, {:checked, health["healthy"]})
-      {:ok, health}
+      # What the app holds (the page shown, the selected and focused elements) is read from its report.
+      {:ok, Map.merge(health, Elements.state_fields(Elements.read(config, app.qa_root, pid)))}
+    end
+  end
+
+  # The app's element report (`SymphonyElixir.QaDriver.Elements`), in the launch's own QA root.
+  defp run_tool("qa_elements", driver, config, args) do
+    with {:ok, pid} <- pid_argument(args),
+         {:ok, prefix} <- optional_string(args, "prefix", 200),
+         {:ok, visible_only} <- optional_boolean(args, "visible_only"),
+         {:ok, app} <- GenServer.call(driver, {:app, pid}),
+         {:ok, report} <- Elements.read(config, app.qa_root, pid) do
+      {:ok, Elements.listing(report, prefix, visible_only == true)}
+    end
+  end
+
+  defp run_tool("qa_measure_elements", driver, config, args) do
+    with {:ok, pid} <- pid_argument(args),
+         {:ok, {a, b, within}} <- Elements.measure_arguments(args),
+         {:ok, app} <- GenServer.call(driver, {:app, pid}),
+         {:ok, report} <- Elements.read(config, app.qa_root, pid) do
+      Elements.measure(report, a, b, within)
+    end
+  end
+
+  # Scrolls with the helper, as `qa_scroll` does, until the app reports the element shown.
+  defp run_tool("qa_scroll_to", driver, config, args) do
+    with {:ok, pid} <- running_pid(driver, args),
+         {:ok, request} <- Elements.scroll_arguments(args),
+         {:ok, app} <- GenServer.call(driver, {:app, pid}),
+         {:ok, helper} <- helper(driver, config) do
+      read = fn -> Elements.read(config, app.qa_root, pid) end
+      scroll = fn point, dy -> run_helper(config, helper, ["scroll", Integer.to_string(pid), point, "0,#{dy}", "pixel"]) end
+      Elements.scroll_to(request, read, scroll, config.sleep)
     end
   end
 
@@ -1104,6 +1238,82 @@ defmodule SymphonyElixir.QaDriver do
     end
   end
 
+  # -- the Gallery step ---------------------------------------------------------
+
+  defp compare_gallery(driver, config) do
+    {width, _height} = config.window_size
+    target = %{width: Integer.to_string(width), appearance: config.appearance}
+
+    with {:ok, gallery} <- gallery(driver, config),
+         {:ok, base, base_gallery} <- base_gallery(config),
+         {:ok, head_drawn} <- Gallery.draw_all(config, gallery, target, "change"),
+         {:ok, base_drawn} <- Gallery.draw_all(config, base_gallery, target, "base"),
+         {:ok, compared} <- Gallery.compare(config, head_drawn, base_drawn),
+         {:ok, %{"files" => files}} <- Gallery.save(config, head_drawn, compared.changed ++ compared.new, compared.pngs) do
+      {:ok,
+       %{
+         "base" => base,
+         "appearance" => target.appearance,
+         "width" => width,
+         "changed" => compared.changed,
+         "new" => compared.new,
+         "removed" => compared.removed,
+         "same" => compared.same,
+         "files" => Enum.map(files, & &1["path"])
+       }}
+    end
+  end
+
+  # The gallery of the base's app: the build Symphony stores for the merge-base's tree, asked for
+  # as the pass's own build is, and copied out of the store as every build is. The store keeps only
+  # its newest trees, so a base's ready build may be gone from the QA host: like the pass's own
+  # build, it is then built once more, and an app still unusable fails the step naming the base.
+  defp base_gallery(config) do
+    with {:ok, base} <- merge_base(config),
+         {:ok, record} <- base_build(config, base, []),
+         {:ok, built} <- base_app(config, base, record),
+         gallery = Gallery.path(built.executable),
+         :ok <- Gallery.ensure_present(config, gallery) do
+      {:ok, base, gallery}
+    end
+  end
+
+  defp base_app(config, base, record) do
+    with {:error, {:qa_tool, "qa_app_missing", _message}} <- built_app(config, record.app),
+         {:ok, rebuilt} <- base_build(config, base, rebuild: true),
+         {:error, {:qa_tool, "qa_app_missing", message}} <- built_app(config, rebuilt.app) do
+      no_base_build(base, "its app is still not usable after it was built again (#{message})")
+    end
+  end
+
+  defp merge_base(config) do
+    branch = "origin/" <> SymphonyElixir.Config.base_branch(config.repo_key)
+
+    case config.git.(["merge-base", branch, "HEAD"], config.worktree) do
+      {output, 0} ->
+        {:ok, String.trim(to_string(output))}
+
+      {output, status} ->
+        tool_error("qa_gallery_no_base", "The base of the change (the merge-base of HEAD with #{branch}) could not be read: git exited #{status}: #{tail(String.trim(to_string(output)), 500)}")
+    end
+  end
+
+  # The base is asked for by the ticket's name alone: it is no head of the ticket, so it never
+  # replaces the build the ticket's head needs, nor holds the ticket. The pass's own build was
+  # asked for the same way, so the ticket is there.
+  defp base_build(%{repo_key: repo_key, ticket: %{identifier: identifier}} = config, base, opts) do
+    case config.qa_build.fetch(repo_key, base, %{identifier: identifier}, [heartbeat: config.heartbeat] ++ opts) do
+      %{status: :ready} = record -> {:ok, record}
+      %{status: :failed} = record -> no_base_build(base, "it failed to build (exit #{record.exit_status})")
+      %{status: :unavailable} = record -> no_base_build(base, "it could not be built: #{record.reason}")
+      _none -> no_base_build(base, "Symphony has no build of it")
+    end
+  end
+
+  defp no_base_build(base, why) do
+    tool_error("qa_gallery_no_base", "The base's app (commit #{String.slice(base, 0, 12)}) has no build to draw its Component Gallery with: #{why}.")
+  end
+
   # -- build and bundle checks ------------------------------------------------
 
   defp worktree_head(config) do
@@ -1127,7 +1337,7 @@ defmodule SymphonyElixir.QaDriver do
   # The stored app becomes the pass's build through the same check and copy every build gets, so
   # every later tool reads it alike. A stored app that is gone from the QA host is built again once.
   defp use_build(%{status: :ready} = record, driver, config, head, attempt) do
-    with {:ok, built} <- built_app(config, Path.dirname(record.app), Path.basename(record.app)),
+    with {:ok, built} <- built_app(config, record.app),
          {:ok, ignored, _dirty} <- worktree_status(config) do
       GenServer.call(driver, {:record_build, built, ignored_signatures(config, ignored)})
       Logger.info("QA driver uses the build Symphony made for the pass #{config.log_context} repo_key=#{config.repo_key} tree=#{record.tree}")
@@ -1213,27 +1423,28 @@ defmodule SymphonyElixir.QaDriver do
 
   # Only Symphony writes the stored builds on the QA host, so the bundle is
   # checked and copied by one script there.
-  defp built_app(config, build_dir, app) do
+  # `bundle` is the stored app's path on the QA host; an app it cannot use is named by that path.
+  defp built_app(config, bundle) do
     destination = Path.join(config.host_dir, "builds/#{System.unique_integer([:positive])}")
-    args = ["-c", @remote_bundle_script, "sh", build_dir, app, destination]
+    args = ["-c", @remote_bundle_script, "sh", Path.dirname(bundle), Path.basename(bundle), destination]
 
     case config.host.cmd.("/bin/sh", args, timeout_ms: @helper_timeout_ms, output_limit: @output_limit) do
       {:ok, {output, 0}} ->
         case Regex.run(~r/^symphony-qa-app:(.+)$/m, output) do
           [_line, executable] -> {:ok, %{executable: executable}}
-          nil -> remote_app_missing(config, output)
+          nil -> remote_app_missing(bundle, output)
         end
 
       {:ok, {output, _status}} ->
-        remote_app_missing(config, output)
+        remote_app_missing(bundle, output)
 
       {:error, reason} ->
-        remote_app_missing(config, inspect(reason))
+        remote_app_missing(bundle, inspect(reason))
     end
   end
 
-  defp remote_app_missing(config, output) do
-    tool_error("qa_app_missing", "The configured app bundle #{config.app} is not a usable .app on the QA host: #{tail(String.trim(output), 500)}")
+  defp remote_app_missing(bundle, output) do
+    tool_error("qa_app_missing", "The stored app bundle #{bundle} is not a usable .app on the QA host: #{tail(String.trim(output), 500)}")
   end
 
   defp bundle_executable_name(config, bundle) do
@@ -1696,6 +1907,21 @@ defmodule SymphonyElixir.QaDriver do
     end
   end
 
+  defp drag_end(args, key) do
+    case Map.get(args, key) do
+      %{} = target ->
+        with {:error, {:qa_tool, code, message}} <- pointer_target(target), do: tool_error(code, "`#{key}`: " <> message)
+
+      _other ->
+        tool_error("invalid_arguments", "`#{key}` is required: an object with an element `path` from qa_ax_tree, or a point's `x` and `y` on screen.")
+    end
+  end
+
+  defp wait_seconds(seconds) when is_integer(seconds) and seconds >= 1 and seconds <= @max_wait_seconds, do: {:ok, seconds}
+
+  defp wait_seconds(_seconds),
+    do: tool_error("invalid_arguments", "`seconds` must be an integer from 1 to #{@max_wait_seconds}: how long to wait before the check.")
+
   defp scroll_unit(nil), do: {:ok, "pixel"}
   defp scroll_unit(unit) when is_map_key(@max_scroll, unit), do: {:ok, unit}
   defp scroll_unit(_unit), do: tool_error("invalid_arguments", "`unit` must be pixel or line.")
@@ -1764,6 +1990,13 @@ defmodule SymphonyElixir.QaDriver do
       "" -> {:ok, nil}
       value when is_binary(value) and byte_size(value) <= limit -> {:ok, value}
       _value -> tool_error("invalid_arguments", "`#{key}` must be a string of at most #{limit} bytes.")
+    end
+  end
+
+  defp optional_boolean(args, key) do
+    case Map.get(args, key) do
+      value when is_boolean(value) or is_nil(value) -> {:ok, value}
+      _value -> tool_error("invalid_arguments", "`#{key}` must be true or false.")
     end
   end
 
@@ -2270,7 +2503,8 @@ defmodule SymphonyElixir.QaDriver do
       dev_server_lease: Keyword.get(opts, :dev_server_lease, DevServerLease),
       qa_build: Keyword.get(opts, :qa_build, QaBuild),
       ticket: Keyword.get(opts, :ticket),
-      heartbeat: Keyword.get(opts, :heartbeat, fn -> :ok end)
+      heartbeat: Keyword.get(opts, :heartbeat, fn -> :ok end),
+      sleep: Keyword.get(opts, :sleep, &Process.sleep/1)
     }
 
     state = %{config: host_dirs(config, worker_host), build: nil, ignored: %{}, apps: %{}, helper: nil, stub: nil}

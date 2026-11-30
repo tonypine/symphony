@@ -20,6 +20,15 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
   # A QA pass whose plan walked three checks of one Settings page in one session (TP-1594): the
   # grouped walk step's `results`, one failed and two passed, as the Director's timeline reads them.
   @grouped_walk_api Path.expand("../../../macos/Tests/Fixtures/director-app/ticket-grouped-walk/api/v1", __DIR__)
+  # A ticket with a fact of each kind the ticket page draws (TP-1683): a picture with its artifact,
+  # measured values, QA step answers, a code review's verdict with its findings, and a run's changed
+  # files and commits, as the app's core decodes them (`TicketFactsTests`).
+  @facts_api Path.expand("../../../macos/Tests/Fixtures/director-app/ticket-facts/api/v1", __DIR__)
+  # The QA seed's picture, so the seed and the fixture keep the same artifact.
+  @picture Path.expand("../../../priv/qa_seed/symphony/pictures/QA-104-activity-filter.png", __DIR__)
+  # The QA seed's step transcript read as a conversation (TP-1688), so the seed and the step fixture
+  # keep the same lines.
+  @conversation Path.expand("../../../priv/qa_seed/symphony/step_transcripts/QA-104-code.ndjson", __DIR__)
   @test_output "1 test, 1 failure\n\n  1) test the timeline shows the failed step (TimelineTest)\n     Assertion with == failed\n     left:  :done\n     right: :failed\n"
 
   setup do
@@ -194,15 +203,17 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
     end
 
     test "the checked-in step fixture equals the answer for the step ticket, with its kept and its gone output", %{workspace: workspace} do
-      {kept, gone} = steps_ticket!(workspace)
+      {kept, gone, transcript} = steps_ticket!(workspace)
 
       body = json_response(get(build_conn(), @path <> "?group=run"), 200)
       text = response(get(build_conn(), "/api/v1/artifacts/#{kept}"), 200)
+      lines = response(get(build_conn(), "/api/v1/artifacts/#{transcript}"), 200)
       # The 410's error, without the times the ingest stamps on the rest of its answer.
       expired = Jason.encode!(%{"error" => json_response(get(build_conn(), "/api/v1/artifacts/#{gone}"), 410)["error"]})
       events = Path.join(@steps_api, "repos/web-shop/tickets/SHOP-410/events.json")
       kept_file = Path.join(@steps_api, "artifacts/#{kept}.txt")
       gone_file = Path.join(@steps_api, "artifacts/#{gone}.410.json")
+      transcript_file = Path.join(@steps_api, "artifacts/#{transcript}.txt")
 
       if System.get_env("SYMPHONY_WRITE_FIXTURES") == "1" do
         File.mkdir_p!(Path.dirname(events))
@@ -210,11 +221,17 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
         File.write!(events, [Jason.encode_to_iodata!(body, pretty: true), "\n"])
         File.write!(kept_file, text)
         File.write!(gone_file, expired)
+        File.write!(transcript_file, lines)
       end
 
       assert body == events |> File.read!() |> Jason.decode!()
       assert File.read!(kept_file) == @test_output
       assert File.read!(gone_file) == expired
+      assert File.read!(transcript_file) == File.read!(@conversation)
+
+      %{"events" => [_started, _code, %{"artifacts" => [saved]}, _ended]} = run(body["timeline"], "run-impl-2")
+      assert %{"id" => ^transcript, "kind" => "transcript", "mime" => "text/x-ndjson", "available" => true} = saved
+      assert %{"status" => "running", "events" => [_run_started, %{"type" => "step.started"}]} = run(body["timeline"], "run-impl-3")
 
       %{"events" => run_events} = run(body["timeline"], "run-impl-1")
       titles = for %{"type" => "step." <> _} = event <- run_events, do: event["summary"]["title"]
@@ -240,6 +257,79 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
       walk = Enum.find(run_events, &(&1["type"] == "step.completed" and &1["payload"]["step_id"] == "walk_1_2_3"))
       assert Enum.map(walk["payload"]["results"], &{&1["step"], &1["status"]}) == [{1, "pass"}, {2, "fail"}, {3, "pass"}]
       assert walk["summary"]["detail"] =~ "Step 2: fail"
+    end
+
+    test "the checked-in facts fixture equals the answer for a ticket with a fact of each kind, each as data", %{workspace: workspace} do
+      {picture, transcripts} = facts_ticket!(workspace)
+
+      body = json_response(get(build_conn(), @path <> "?group=run"), 200)
+      events = Path.join(@facts_api, "repos/web-shop/tickets/SHOP-410/events.json")
+      picture_file = Path.join(@facts_api, "artifacts/#{picture}.png")
+      # A step's transcript is its lines, as the app reads them from the artifact's address.
+      transcript_files = Enum.map(transcripts, &{&1, Path.join(@facts_api, "artifacts/#{&1}.txt")})
+
+      if System.get_env("SYMPHONY_WRITE_FIXTURES") == "1" do
+        File.mkdir_p!(Path.dirname(events))
+        File.mkdir_p!(Path.dirname(picture_file))
+        File.write!(events, [Jason.encode_to_iodata!(body, pretty: true), "\n"])
+        File.cp!(@picture, picture_file)
+
+        for {id, file} <- transcript_files do
+          File.write!(file, response(get(build_conn(), "/api/v1/artifacts/#{id}"), 200))
+        end
+      end
+
+      assert body == events |> File.read!() |> Jason.decode!()
+      assert File.read!(picture_file) == response(get(build_conn(), "/api/v1/artifacts/#{picture}"), 200)
+
+      for {id, file} <- transcript_files do
+        assert File.read!(file) == response(get(build_conn(), "/api/v1/artifacts/#{id}"), 200)
+      end
+
+      grouped = Enum.flat_map(body["timeline"], &Map.get(&1, "events", [&1]))
+      %{"events" => flat} = json_response(get(build_conn(), @path), 200)
+
+      # The flat answer and the grouped one carry each fact the same way.
+      for events <- [grouped, flat] do
+        of = fn type -> Enum.filter(events, &(&1["type"] == type)) end
+
+        # A picture: an evidence whose artifact is a screenshot, with its address.
+        assert [shot, measured, blocked] = of.("evidence")
+        assert %{"step" => "3", "result" => %{"status" => "blocked"}} = blocked["payload"]
+        url = "/api/v1/artifacts/" <> picture
+        assert [%{"id" => ^picture, "kind" => "screenshot", "mime" => "image/png", "available" => true, "url" => ^url}] = shot["artifacts"]
+        assert %{"caption" => "Settings after the relaunch" <> _, "step" => "1", "environment" => "fixture"} = shot["payload"]
+        assert %{"status" => "pass", "expected" => "The filter" <> _, "actual" => "It is" <> _} = shot["payload"]["result"]
+
+        # A measured value: its name, number, unit and the number expected.
+        assert [%{"name" => "Window width", "value" => 1440, "unit" => "pt", "expected" => 1440}, %{"value" => 0.42, "unit" => "s"} = timing] =
+                 measured["payload"]["measures"]
+
+        refute Map.has_key?(timing, "expected")
+
+        # A QA step's answer, on a check step and per walkthrough step of a grouped walk.
+        [check, walk] = Enum.filter(of.("step.completed"), &(&1["run_id"] == "run-qa-1" and &1["payload"]["step_id"] in ["check_1", "walk_2_3"]))
+        assert %{"status" => "pass", "measures" => [%{"name" => "Rows shown", "value" => 3, "unit" => "rows"}]} = check["payload"]["result"]
+        assert [%{"step" => 2, "status" => "pass"}, %{"step" => 3, "status" => "fail", "measures" => [%{"value" => 0, "expected" => 80}]}] = walk["payload"]["results"]
+
+        # A review's verdict with its findings, each with its file and line range.
+        assert [%{"payload" => verdict}, _qa] = of.("verdict.recorded")
+        assert %{"kind" => "code_review", "outcome" => "rework", "findings" => [first, second], "unread_files" => ["docs/settings.md"]} = verdict
+        assert %{"file" => "lib/web_shop/settings.ex", "line_range" => %{"start" => 42, "end" => 47}, "quoted_snippet" => "filter = " <> _, "suggested_fix" => _} = first
+        assert %{"line_range" => %{"start" => 9, "end" => 9}, "decision" => "D1", "since_last_review" => "unchanged"} = second
+
+        # A run's test result, as the counts it recorded, and the check a test proves.
+        assert [%{"run_id" => "run-impl-1", "payload" => %{"passed" => 41, "failed" => 1, "skipped" => 2, "duration_ms" => 95_000}}] = of.("tests.ran")
+        assert [%{"payload" => %{"check_id" => "c1", "by" => "test", "test" => "test/web_shop/filter_test.exs: " <> _}}] = of.("check.proved")
+
+        # The files a run edited and the commits it made.
+        assert [%{"payload" => changed}] = of.("run.changed")
+        assert %{"start_head" => "aaa1111", "head" => "bbb2222", "commit_count" => 3, "file_count" => 3} = changed
+        assert [%{"sha" => "c0ffee1" <> _, "subject" => "Keep the filter in settings"}, %{"sha" => "bbb2222" <> _}] = changed["commits"]
+
+        assert [%{"path" => "lib/web_shop/filter.ex", "status" => "added"}, %{"status" => "modified"}, %{"status" => "renamed", "from" => "lib/web_shop/pane.ex"}] =
+                 changed["files"]
+      end
     end
 
     test "a ticket with 10,000 events answers one page in under 200 ms" do
@@ -412,7 +502,10 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
   # The step ticket: an implementation run whose agent wrote the code, whose build passed with an
   # output Symphony no longer keeps, whose tests failed back to writing the code with their output
   # kept, and whose next attempt paused on a question. Fixed ids, times and bytes, so its answer
-  # never changes. Returns the kept output's id and the gone one's.
+  # never changes. Its second implementation run wrote the code with a saved transcript that reads as
+  # a conversation (the QA seed's: notes, folded actions, a repeated failure, a silent stretch), and
+  # its third is still writing the code. Returns the kept output's id, the gone one's and the
+  # transcript's.
   defp steps_ticket!(workspace) do
     [kept, gone] =
       for {name, label, bytes} <- [{"tests.txt", "Test output", @test_output}, {"build.txt", "Build output", "Compiling 3 files (.ex)\nGenerated symphony app\n"}] do
@@ -425,7 +518,14 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
 
     File.rm!(Store.path(gone))
     {:error, :expired} = Artifacts.path(gone)
+    lines_path = Path.join(workspace, "code.ndjson")
+    File.cp!(@conversation, lines_path)
+    lines_meta = %{repo_key: @repo_key, issue_id: @issue_id, run_id: "run-impl-2", label: "Write the code transcript", kind: "transcript"}
+    {:ok, %{id: transcript}} = Artifacts.ingest(lines_path, lines_meta, roots: [workspace])
     agent = {:agent, "run-impl-1", "implementation"}
+    second = {:agent, "run-impl-2", "implementation"}
+    third = {:agent, "run-impl-3", "implementation"}
+    write = %{step_id: "code", title: "Write the code", mode: "delegated"}
     code = %{step_id: "code", title: "writing the code", mode: "delegated"}
     build = %{step_id: "build", title: "building", mode: "machine"}
     tests = %{step_id: "tests", title: "tests", mode: "machine"}
@@ -443,14 +543,22 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
             {"st-08", 15, "step.completed", Map.merge(tests, failed), run_id: "run-impl-1", artifacts: [kept]},
             {"st-09", 15, "step.started", code, actor: agent},
             {"st-10", 20, "step.completed", Map.merge(code, %{outcome: "paused", question_id: "question-1"}), actor: agent},
-            {"st-11", 21, "run.ended", %{run_id: "run-impl-1", run_kind: "implementation", run_number: 1, exit: "paused", duration_ms: 1_140_000}, run_id: "run-impl-1"}
+            {"st-11", 21, "run.ended", %{run_id: "run-impl-1", run_kind: "implementation", run_number: 1, exit: "paused", duration_ms: 1_140_000}, run_id: "run-impl-1"},
+            # The seed's transcript runs from 08:41 to 08:53 on 2026-10-30: the second run holds it.
+            {"st-12", ~U[2026-10-30 08:40:00.000000Z], "run.started", %{run_id: "run-impl-2", run_kind: "implementation", run_number: 2, head: "bbb2222"}, run_id: "run-impl-2"},
+            {"st-13", ~U[2026-10-30 08:40:30.000000Z], "step.started", write, actor: second},
+            {"st-14", ~U[2026-10-30 08:54:00.000000Z], "step.completed", Map.put(write, :outcome, "passed"), actor: second, artifacts: [transcript]},
+            {"st-15", ~U[2026-10-30 08:55:00.000000Z], "run.ended", %{run_id: "run-impl-2", run_kind: "implementation", run_number: 2, exit: "success", duration_ms: 900_000}, run_id: "run-impl-2"},
+            # The third run is still writing the code: its lines are the ticket's run now (SHOP-410.json).
+            {"st-16", ~U[2026-10-30 09:00:00.000000Z], "run.started", %{run_id: "run-impl-3", run_kind: "implementation", run_number: 3, head: "ccc3333"}, run_id: "run-impl-3"},
+            {"st-17", ~U[2026-10-30 09:00:30.000000Z], "step.started", write, actor: third}
           ] do
         {:ok, event} = TicketEvents.build(@repo_key, @issue_id, type, payload, Keyword.put(opts, :at, at(minute)))
         %{event | id: id}
       end
 
     {:ok, _events} = RunStore.append_ticket_events(events)
-    {kept, gone}
+    {kept, gone, transcript}
   end
 
   # The grouped walk ticket: a QA pass that planned four checks, walked steps 1 to 3 (one Settings
@@ -505,5 +613,158 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
     :ok
   end
 
+  # The facts ticket: an implementation run that changed three files in two commits (of three, the
+  # list cut), a code review that sent it back with two findings, and a QA pass whose check step
+  # answered with a measure, whose grouped walk judged two steps, which took a picture, measured
+  # the window, could not judge a crop, and passed; each QA step keeps its transcript, its notes,
+  # actions and failed commands written between the facts. Fixed ids, times and bytes, so its
+  # answer never changes. Returns the picture's id and the transcripts' ids.
+  defp facts_ticket!(workspace) do
+    path = Path.join(workspace, "settings.png")
+    File.cp!(@picture, path)
+    meta = %{repo_key: @repo_key, issue_id: @issue_id, run_id: "run-qa-1", label: "Settings after the relaunch", kind: "screenshot"}
+    {:ok, %{id: picture}} = Artifacts.ingest(path, meta, roots: [workspace])
+    check_transcript = facts_transcript!(workspace, "check_1", "The filter survives a relaunch transcript", facts_check_lines())
+    walk_transcript = facts_transcript!(workspace, "walk_2_3", "Walk a step 2, 3 transcript", facts_walk_lines())
+
+    impl = [run_id: "run-impl-1"]
+    review = [run_id: "run-review-1"]
+    qa = [run_id: "run-qa-1"]
+    qa_agent = [actor: {:agent, "run-qa-1", "qa"}]
+    impl_agent = [actor: {:agent, "run-impl-1", "implementation"}]
+    check = %{step_id: "check_1", title: "The filter survives a relaunch", mode: "orchestrated"}
+    walk = %{step_id: "walk_2_3", title: "Walk a step 2, 3", mode: "orchestrated"}
+    expected = "The filter is still Failed after a relaunch"
+
+    changed = %{
+      run_id: "run-impl-1",
+      start_head: "aaa1111",
+      head: "bbb2222",
+      commits: [%{sha: "c0ffee1a2b3c4d5e6f708192a3b4c5d6e7f80912", subject: "Keep the filter in settings"}, %{sha: "bbb2222aa41f00d", subject: "Restore the filter at launch"}],
+      files: [
+        %{path: "lib/web_shop/filter.ex", status: "added"},
+        %{path: "lib/web_shop/settings.ex", status: "modified"},
+        %{path: "lib/web_shop/tab.ex", status: "renamed", from: "lib/web_shop/pane.ex"}
+      ],
+      commit_count: 3,
+      file_count: 3
+    }
+
+    findings = [
+      %{
+        summary: "The filter is read before the settings load, so a relaunch shows All.",
+        file: "lib/web_shop/settings.ex",
+        line_range: %{start: 42, end: 47},
+        quoted_snippet: "filter = settings.filter || :all",
+        suggested_fix: "Read the filter once the settings have loaded."
+      },
+      %{
+        summary: "The default filter is not the one D1 chose.",
+        file: "lib/web_shop/filter.ex",
+        line_range: %{start: 9, end: 9},
+        quoted_snippet: "@default :all",
+        suggested_fix: "Default to :failed, as D1 says.",
+        decision: "D1",
+        since_last_review: "unchanged"
+      }
+    ]
+
+    verdict = %{kind: "code_review", outcome: "rework", head: "bbb2222", findings: findings, comments: ["Restore the filter after the settings load."], unread_files: ["docs/settings.md"]}
+    rows_shown = %{name: "Rows shown", value: 3, unit: "rows", expected: 3}
+    check_result = %{status: "pass", expected: expected, actual: "It is Failed", measures: [rows_shown]}
+
+    results = [
+      %{step: 2, status: "pass", actual: "Clearing the filter shows every row"},
+      %{step: 3, status: "fail", expected: "The filter menu names the filter", actual: "The menu shows no name", measures: [%{name: "Menu label width", value: 0, unit: "pt", expected: 80}]}
+    ]
+
+    shot = %{caption: "Settings after the relaunch, filter still Failed", step: "1", environment: "fixture", result: %{status: "pass", expected: expected, actual: "It is Failed"}}
+    measures = [%{name: "Window width", value: 1440, unit: "pt", expected: 1440}, %{name: "Filter restored after launch", value: 0.42, unit: "s"}]
+
+    blocked = %{
+      caption: "The filter menu's name at 2x: the crop was never written",
+      step: "3",
+      environment: "fixture",
+      result: %{status: "blocked", expected: "A 2x crop of the filter menu's name", actual: "The crop command found no screenshot"}
+    }
+
+    events =
+      for {id, minute, type, payload, opts} <- [
+            {"fx-01", 1, "phase.entered", %{to: "In Progress", from: "Todo"}, phase: "In Progress"},
+            {"fx-02", 2, "run.started", %{run_id: "run-impl-1", run_kind: "implementation", run_number: 1, head: "aaa1111"}, impl},
+            {"fx-03", 20, "run.ended", %{run_id: "run-impl-1", run_kind: "implementation", run_number: 1, exit: "handoff", head: "bbb2222", duration_ms: 1_080_000}, impl},
+            {"fx-04", 20, "run.changed", changed, impl},
+            {"fx-05", 21, "run.started", %{run_id: "run-review-1", run_kind: "code_review", run_number: 1, head: "bbb2222"}, review},
+            {"fx-06", 30, "verdict.recorded", verdict, review},
+            {"fx-07", 30, "run.ended", %{run_id: "run-review-1", run_kind: "code_review", run_number: 1, exit: "ended normally", duration_ms: 540_000}, review},
+            {"fx-08", 40, "run.started", %{run_id: "run-qa-1", run_kind: "qa", run_number: 1, head: "bbb2222"}, qa},
+            {"fx-09", 41, "step.started", Map.put(check, :prompt_ref, "phases.qa.playbooks.macos_app.steps.check_1"), qa},
+            {"fx-10", 44, "evidence", shot, qa_agent ++ [artifacts: [picture]]},
+            {"fx-11", 45, "evidence", %{caption: "The window and how long the filter took to come back", measures: measures}, qa_agent},
+            {"fx-12", 46, "step.completed", Map.merge(check, %{outcome: "passed", duration_ms: 300_000, result: check_result}), qa ++ [artifacts: [check_transcript]]},
+            {"fx-13", 46, "step.started", Map.put(walk, :prompt_ref, "phases.qa.playbooks.macos_app.steps.walk_2_3"), qa},
+            {"fx-14", 50, "step.completed", Map.merge(walk, %{outcome: "passed", duration_ms: 240_000, results: results}), qa ++ [artifacts: [walk_transcript]]},
+            {"fx-15", 51, "verdict.recorded", %{kind: "qa", outcome: "pass", head: "bbb2222"}, qa},
+            {"fx-16", 52, "run.ended", %{run_id: "run-qa-1", run_kind: "qa", run_number: 1, exit: "ended normally", duration_ms: 720_000}, qa},
+            {"fx-17", 18, "tests.ran", %{passed: 41, failed: 1, skipped: 2, duration_ms: 95_000}, impl_agent},
+            {"fx-18", 19, "check.proved", %{check_id: "c1", by: "test", test: "test/web_shop/filter_test.exs: keeps the filter after a relaunch"}, impl_agent},
+            {"fx-19", 48, "evidence", blocked, qa_agent}
+          ] do
+        {:ok, event} = TicketEvents.build(@repo_key, @issue_id, type, payload, Keyword.put(opts, :at, at(minute)))
+        %{event | id: id}
+      end
+
+    {:ok, _events} = RunStore.append_ticket_events(events)
+    {picture, [check_transcript, walk_transcript]}
+  end
+
+  # A QA step's transcript, as Symphony keeps one: its lines, one JSON object each.
+  defp facts_transcript!(workspace, step_id, label, lines) do
+    path = Path.join(workspace, "#{step_id}.ndjson")
+    File.write!(path, Enum.map(lines, &[Jason.encode!(&1), "\n"]))
+    meta = %{repo_key: @repo_key, issue_id: @issue_id, run_id: "run-qa-1", label: label, kind: "transcript"}
+    {:ok, %{id: id}} = Artifacts.ingest(path, meta, roots: [workspace])
+    id
+  end
+
+  defp line(kind, text, time, fields \\ %{}), do: Map.merge(%{kind: kind, text: text, at: "2026-10-18T#{time}Z"}, fields)
+
+  # The check step (10:41 to 10:46): its picture at 10:44 and its measures at 10:45 fall between its notes.
+  defp facts_check_lines do
+    [
+      line("say", "I'll launch the app on the facts fixture and open the Activity filter.", "10:41:05"),
+      line("tool", "qa_launch_app: fixture ticket-facts", "10:41:08", %{tool: "qa_launch_app"}),
+      line("result", "Launched the app, pid 4120", "10:41:20", %{duration_ms: 12_000}),
+      line("tool", "Bash: sips -c 900 1440 settings.png --out settings-crop.png", "10:41:30", %{tool: "Bash"}),
+      line("result", "Error: settings.png: no such file", "10:41:31", %{duration_ms: 400, failed: true}),
+      line("say", "The filter menu reads **Failed**. I'll relaunch the app and take its picture.", "10:42:00"),
+      line("tool", "qa_relaunched_app: fixture ticket-facts", "10:42:10", %{tool: "qa_relaunched_app"}),
+      line("result", "Relaunched, pid 4127", "10:42:22", %{duration_ms: 12_000}),
+      line("tool", "qa_screenshot: settings-after-relaunch", "10:43:10", %{tool: "qa_screenshot"}),
+      line("result", "Saved settings-after-relaunch.png", "10:43:12", %{duration_ms: 1_500}),
+      line("say", "The filter still reads `Failed` after the relaunch. I'll measure the window and how long the filter took to come back.", "10:44:30"),
+      line("tool", "qa_measure_elements: window, settings.filter", "10:44:40", %{tool: "qa_measure_elements"}),
+      line("result", "Window width 1440 pt; filter restored after 0.42 s", "10:44:42", %{duration_ms: 800}),
+      line("say", "Step 1 passes: the filter survives the relaunch.", "10:45:30")
+    ]
+  end
+
+  # The grouped walk (10:46 to 10:50): the same crop fails twice back to back before the blocked evidence at 10:48.
+  defp facts_walk_lines do
+    crop = "Bash: sips -c 40 160 --cropOffset 12 300 menu.png --out menu-2x.png"
+
+    [
+      line("say", "Now steps 2 and 3: clearing the filter, then the name in the filter menu.", "10:46:10"),
+      line("tool", "qa_press: Clear filter", "10:46:20", %{tool: "qa_press"}),
+      line("result", "Pressed Clear filter", "10:46:21", %{duration_ms: 300}),
+      line("tool", crop, "10:47:00", %{tool: "Bash"}),
+      line("result", "Error: menu.png: no such file", "10:47:01", %{duration_ms: 400, failed: true}),
+      line("tool", crop, "10:47:30", %{tool: "Bash"}),
+      line("result", "Error: menu.png: no such file", "10:47:31", %{duration_ms: 400, failed: true}),
+      line("say", "Clearing the filter shows every row, so step 2 passes. The filter menu shows no name, so step 3 fails; its 2x crop was never written.", "10:48:30")
+    ]
+  end
+
+  defp at(%DateTime{} = at), do: at
   defp at(minute), do: DateTime.add(@base, minute * 60, :second)
 end

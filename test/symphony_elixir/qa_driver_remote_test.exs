@@ -80,6 +80,9 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
       ax-tree) echo '{"root":{"path":"","role":"AXApplication","children":[{"path":"0","role":"AXWindow","title":"Settings"}]},"nodes":2,"truncated":false}' ;;
       screenshot) printf 'png-from-qa-host' > "$4"; echo '{"ok":true}' ;;
       ax-ping) echo '{"ok":true,"responding":true}' ;;
+      hover) echo '{"ok":true,"hovered":{"x":120,"y":200},"settled":true}' ;;
+      drag) printf '{"ok":true,"via":"hid","from":"%s","to":"%s","hold_ms":%s,"steps":%s}\\n' "$3" "$4" "$5" "$6" ;;
+      scroll) printf '{"ok":true,"scrolled":"%s","amount":"%s","moved":{"x":0,"y":120}}\\n' "$3" "$4" ;;
     esac
     HELPER
     chmod +x "$out"
@@ -367,6 +370,140 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
 
       QaDriver.stop(driver)
       refute File.exists?(run_dir)
+    end
+
+    test "drags, waits and checks the app on the QA host, and crops and measures its pictures here", %{root: root, ssh_host: ssh_host} do
+      worktree = git_worktree!(root)
+      prepare = fn _operator_home, _canary -> Remote.prepare(ssh_host, Path.join(root, "operator"), Path.join(root, "no-canary")) end
+      test = self()
+      sleep = fn ms -> send(test, {:slept, ms}) && :ok end
+      opts = [worktree: worktree, worker_host: ssh_host, local_uuid: fn -> {:ok, @symphony_mac} end]
+      opts = opts ++ [playbook: %{build: "sh build.sh", app: @app}, host: %{prepare: prepare}, sleep: sleep]
+      {:ok, driver} = QaDriver.start_link(opts ++ start_prebuild!(root, ssh_host, worktree))
+      %{host_dir: run_dir} = GenServer.call(driver, :config)
+      {{:ok, %{"exit_status" => 0}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_build", %{}) end)
+      {{:ok, %{"pid" => pid}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_launch_app", %{}) end)
+
+      # The helper on the QA host makes the drag, over SSH.
+      assert QaDriver.call_tool(driver, "qa_drag", %{"pid" => pid, "from" => %{"path" => "0.2"}, "to" => %{"x" => 300, "y" => 40}, "steps" => 12}) ==
+               {:ok, %{"ok" => true, "via" => "hid", "from" => "0.2", "to" => "300,40", "hold_ms" => 150, "steps" => 12}}
+
+      assert trace() =~ "drag"
+
+      # The wait is Symphony's; the check reads the QA host's crash reports and pings the app there.
+      assert {:ok, %{"healthy" => true, "responding" => true, "waited_seconds" => 30}} =
+               QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => 30, "page" => "Home"})
+
+      assert_received {:slept, 30_000}
+
+      # A picture the pass saved is on this host, so the crop and the measure never reach the QA host.
+      black_box = fn x, y -> if x in 4..9 and y in 2..7, do: <<0, 0, 0, 255>>, else: <<255, 255, 255, 255>> end
+      rgba = for y <- 0..9, x <- 0..19, into: <<>>, do: black_box.(x, y)
+      File.mkdir_p!(Path.join(worktree, "qa-evidence"))
+      File.write!(Path.join(worktree, "qa-evidence/home.png"), QaDriver.Picture.encode(20, 10, rgba, 2))
+      traced = trace()
+
+      assert {:ok, %{"path" => "qa-evidence/home-crop.png", "scale" => 4}} =
+               QaDriver.call_tool(driver, "qa_crop", %{"path" => "qa-evidence/home.png", "name" => "home-crop", "x" => 2, "y" => 1, "width" => 3, "height" => 3})
+
+      edges = [%{"x" => 0, "y" => 0, "width" => 10, "height" => 5, "side" => "left"}, %{"x" => 0, "y" => 0, "width" => 10, "height" => 5, "side" => "left"}]
+      assert {:ok, %{"aligned" => true, "offset" => 0.0}} = QaDriver.call_tool(driver, "qa_measure", %{"path" => "home.png", "edges" => edges})
+      assert trace() == traced
+
+      {:ok, _quit} = QaDriver.call_tool(driver, "qa_quit_app", %{"pid" => pid})
+      QaDriver.stop(driver)
+      refute File.exists?(run_dir)
+    end
+
+    test "reads the app's element report on the QA host: lists, scrolls to and measures named elements, and the state after a wait",
+         %{root: root, ssh_host: ssh_host} do
+      worktree = git_worktree!(root)
+      prepare = fn _operator_home, _canary -> Remote.prepare(ssh_host, Path.join(root, "operator"), Path.join(root, "no-canary")) end
+      test = self()
+
+      sleep = fn ms ->
+        send(test, {:slept, ms})
+        Process.get(:report_after_sleep, fn -> :ok end).()
+        :ok
+      end
+
+      opts = [worktree: worktree, worker_host: ssh_host, local_uuid: fn -> {:ok, @symphony_mac} end]
+      opts = opts ++ [playbook: %{build: "sh build.sh", app: @app}, host: %{prepare: prepare}, sleep: sleep]
+      {:ok, driver} = QaDriver.start_link(opts ++ start_prebuild!(root, ssh_host, worktree))
+      %{host_dir: run_dir} = GenServer.call(driver, :config)
+      {{:ok, %{"exit_status" => 0}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_build", %{}) end)
+      {{:ok, %{"pid" => pid}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_launch_app", %{}) end)
+
+      # The app writes its report into its QA root on the QA host, as QA mode does.
+      report_file = Path.join([run_dir, "app-root", "elements", "#{pid}.json"])
+      window = %{"number" => 7, "title" => "Symphony", "frame" => %{"x" => 0, "y" => 25, "w" => 1000, "h" => 500}, "key" => true}
+
+      write_report = fn elements ->
+        state = %{"page" => "overview", "page_title" => "Home", "ticket" => nil, "selected" => [], "focused" => ["recently-done-head"]}
+        report = %{"version" => 1, "at" => "2026-11-25T15:00:00Z", "pid" => pid, "windows" => [window], "state" => state, "elements" => elements, "names" => []}
+        File.mkdir_p!(Path.dirname(report_file))
+        File.write!(report_file, Jason.encode!(report))
+      end
+
+      row = fn name, y, visible ->
+        frame = %{"x" => 100, "y" => y, "w" => 800, "h" => 32}
+        %{"name" => name, "frame" => frame, "visible" => visible, "window" => 7, "parts" => %{}}
+      end
+
+      assert {:error, {:qa_tool, "qa_elements_missing", _message}} = QaDriver.call_tool(driver, "qa_elements", %{"pid" => pid})
+
+      write_report.([row.("recently-done-head", 100, true), row.("done-row-TP-1", 900, false)])
+      assert {:ok, %{"count" => 2, "state" => %{"focused" => ["recently-done-head"]}}} = QaDriver.call_tool(driver, "qa_elements", %{"pid" => pid})
+      # The copy read over SSH is taken away; the app's own report stays.
+      assert File.exists?(report_file)
+      assert Path.wildcard(Path.join(run_dir, "elements-*.json")) == []
+
+      Process.put(:report_after_sleep, fn -> write_report.([row.("recently-done-head", -20, false), row.("done-row-TP-1", 140, true)]) end)
+      assert {:ok, %{"name" => "done-row-TP-1", "scrolls" => 1}} = QaDriver.call_tool(driver, "qa_scroll_to", %{"pid" => pid, "name" => "done-row-TP-1"})
+      assert trace() =~ "scroll"
+      assert_received {:slept, 400}
+
+      assert {:ok, %{"gap" => %{"y" => 128.0}, "aligned" => ["center_x", "left", "right"]}} =
+               QaDriver.call_tool(driver, "qa_measure_elements", %{"pid" => pid, "a" => "recently-done-head", "b" => "done-row-TP-1"})
+
+      assert {:ok, %{"healthy" => true, "app_state" => %{"page" => "overview", "focused" => ["recently-done-head"]}}} =
+               QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => 5})
+
+      {:ok, _quit} = QaDriver.call_tool(driver, "qa_quit_app", %{"pid" => pid})
+      QaDriver.stop(driver)
+      refute File.exists?(run_dir)
+    end
+
+    # TP-1678: qa_hover returns the cursor the app reports in its QA root on the QA host.
+    test "hovers on the QA host and returns the cursor the app reports there", %{root: root, ssh_host: ssh_host} do
+      worktree = git_worktree!(root)
+      prepare = fn _operator_home, _canary -> Remote.prepare(ssh_host, Path.join(root, "operator"), Path.join(root, "no-canary")) end
+      opts = [worktree: worktree, worker_host: ssh_host, local_uuid: fn -> {:ok, @symphony_mac} end]
+      opts = opts ++ [playbook: %{build: "sh build.sh", app: @app}, host: %{prepare: prepare}, sleep: fn _ms -> :ok end]
+      {:ok, driver} = QaDriver.start_link(opts ++ start_prebuild!(root, ssh_host, worktree))
+      %{host_dir: run_dir} = GenServer.call(driver, :config)
+      {{:ok, %{"exit_status" => 0}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_build", %{}) end)
+      {{:ok, %{"pid" => pid}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_launch_app", %{}) end)
+
+      assert {:ok, %{"cursor" => nil, "cursor_source" => "no_report"}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "x" => 120, "y" => 200})
+
+      # The app writes its cursor report into its QA root on the QA host, as QA mode does.
+      report_file = Path.join([run_dir, "app-root", "cursor", "#{pid}.json"])
+      recorded = %{"cursor" => "i_beam", "element" => "settings-row-name", "frame" => %{"x" => 100, "y" => 190, "w" => 300, "h" => 24}}
+      report = %{"version" => 1, "at" => "2026-11-25T17:00:00Z", "pid" => pid, "pointer" => %{"x" => 120, "y" => 200}, "cursor" => "i_beam"}
+      File.mkdir_p!(Path.dirname(report_file))
+      File.write!(report_file, Jason.encode!(Map.merge(report, %{"element" => "settings-row-name", "source" => "recorded", "recorded" => recorded})))
+
+      assert {:ok, %{"hovered" => %{"x" => 120}, "cursor" => "i_beam", "cursor_element" => "settings-row-name", "cursor_source" => "recorded", "cursor_settled" => true}} =
+               QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "x" => 120, "y" => 200})
+
+      assert trace() =~ "hover"
+      # The copy read over SSH is taken away; the app's own report stays.
+      assert File.exists?(report_file)
+      assert Path.wildcard(Path.join(run_dir, "cursor-*.json")) == []
+
+      {:ok, _quit} = QaDriver.call_tool(driver, "qa_quit_app", %{"pid" => pid})
+      QaDriver.stop(driver)
     end
 
     test "refuses a QA host that runs as the operator", %{root: root, ssh_host: ssh_host} do

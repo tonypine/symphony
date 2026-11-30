@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{GitHub, Linear, TicketLedger}
+  alias SymphonyElixir.AgentTools.{GitHub, Linear, QaPictures, TicketLedger}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
@@ -594,6 +594,37 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @element_path_property %{"type" => "string", "description" => "An element path from qa_ax_tree, like `0.2.1`."}
   @screen_x_property %{"type" => "integer", "minimum" => -32_768, "maximum" => 32_768, "description" => "A point's x on screen, with y, instead of path."}
   @screen_y_property %{"type" => "integer", "minimum" => -32_768, "maximum" => 32_768, "description" => "A point's y on screen, with x, instead of path."}
+  @drag_end_property %{
+    "type" => "object",
+    "additionalProperties" => false,
+    "description" => "An element's centre (`path`) or a point on screen (`x` and `y`, in the points of qa_ax_tree's frames).",
+    "properties" => %{"path" => @element_path_property, "x" => @screen_x_property, "y" => @screen_y_property}
+  }
+  @evidence_picture_property %{
+    "type" => "string",
+    "description" => "A picture a qa_* tool saved, by the path it returned, e.g. qa-evidence/home.png (or home.png)."
+  }
+  @picture_point_property %{
+    "type" => "number",
+    "minimum" => 0,
+    "description" => "Points from the picture's top-left corner. For a window's screenshot: a point on screen minus the window frame's x (or y)."
+  }
+  @picture_size_property %{"type" => "number", "exclusiveMinimum" => 0, "description" => "Points."}
+  @picture_scale_property %{
+    "type" => "integer",
+    "minimum" => 1,
+    "maximum" => 4,
+    "description" =>
+      "The picture's pixels per point. Omit it to read it from the picture (144 dpi is 2), else 1; pass it when the picture's pixel width is a multiple of the window frame's width it shows."
+  }
+  @picture_rect_properties %{
+    "x" => @picture_point_property,
+    "y" => @picture_point_property,
+    "width" => @picture_size_property,
+    "height" => @picture_size_property
+  }
+
+  @qa_picture_recorded " Taking a picture records it: each one is on the ticket's record as an evidence event of this run (under the QA step running), its file kept as the event's artifact, and `recorded` names each picture's `path`, `event_id` and `artifact_id`. Never record it again with ticket_record; name its path in your step's answer. A picture the record refuses is not kept, and the call fails with qa_picture_not_recorded and the reason."
 
   @qa_tool_schemas [
     %{
@@ -706,10 +737,12 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "name" => "qa_gallery",
       "description" =>
         "Symphony.app only: the Component Gallery in the bundle the last qa_build produced, which draws the app's shared components and screens from made-up inputs. " <>
-          "Without arguments it lists the entries (id, title, kind, variations, the files each shows), the named widths, and `affected`: the entries this PR's changed files are a reason to look at " <>
-          "(`all: true` means every entry). Call it first when the PR changes shared views. " <>
+          "Without arguments it lists the entries (id, title, kind, variations, the files each shows) and the named widths. " <>
+          "In a stepped QA pass the design check is handed the pictures the change changed, already drawn: it calls this for none of them. " <>
           "With entry it draws that entry without opening a window and saves the pictures in qa-evidence/ under the gallery's own file names, in the QA target's appearance and, for a screen, its window's width: " <>
-          "use it for a step that judges how a component or a screen looks. A component is drawn whole; a screen needs variation. To press, hover or type in an entry, use qa_gallery_open.",
+          "use it for a step that judges how a component or a screen looks. A component call (entry alone) draws every variation of the component on one board, in one picture; a screen needs variation, one at a time. " <>
+          "A picture this pass already drew comes back with its path and `existing: true` (the file is kept as it was drawn, and `recorded` names the record it got when it was drawn): judge that file. To press, hover or type in an entry, use qa_gallery_open." <>
+          @qa_picture_recorded,
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -769,7 +802,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     },
     %{
       "name" => "qa_screenshot",
-      "description" => "Capture the launched app's on-screen windows (or one window_id) to qa-evidence/<name>.png. Returns the files with each window's frame.",
+      "description" =>
+        "Capture the launched app's on-screen windows (or one window_id) to qa-evidence/<name>.png. Returns the files with each window's frame." <>
+          @qa_picture_recorded,
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -778,6 +813,78 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "pid" => @pid_property,
           "name" => %{"type" => "string", "description" => "File name without extension: letters, digits, `.`, `_`, `-`."},
           "window_id" => %{"type" => "integer", "minimum" => 1}
+        }
+      }
+    },
+    %{
+      "name" => "qa_crop",
+      "description" =>
+        "Cut a rectangle out of a picture a qa_* tool saved (a qa_screenshot, a qa_gallery picture), enlarge it `zoom` times (2 by default, each pixel drawn as a square) and save it as qa-evidence/<name>.png, for a close look at how a part looks (an icon, a gap, a border). " <>
+          "Symphony crops it on its side, so you write no file and need no sips. Returns the new picture's path and its scale (pixels per point). Fails with qa_picture_missing, qa_picture_refused (outside qa-evidence/), qa_picture_unreadable or qa_picture_out_of_bounds." <>
+          @qa_picture_recorded,
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["path", "name", "x", "y", "width", "height"],
+        "properties" =>
+          Map.merge(@picture_rect_properties, %{
+            "path" => @evidence_picture_property,
+            "name" => %{"type" => "string", "description" => "The crop's file name without extension: letters, digits, `.`, `_`, `-`. Each name can be used once."},
+            "zoom" => %{"type" => "integer", "minimum" => 1, "maximum" => 8, "default" => 2, "description" => "How many times to enlarge the crop."},
+            "scale" => @picture_scale_property
+          })
+      }
+    },
+    %{
+      "name" => "qa_measure",
+      "description" =>
+        "Measure inside a picture a qa_* tool saved, in points: with `points`, the distance between two points (`dx`, `dy`, `distance`); with `edges`, where each region's edge is " <>
+          "(its first or last pixel, from its `side`, unlike the region's corner on that side by more than `tolerance`) and, for two or more edges on one axis, `offset` (how far apart they are), `aligned` (offset within `within` points, 1 by default) and, for two, `distance`. " <>
+          "Use it for a step that asks for an alignment or a gap in a picture (\"within 1 pt\"). When the app reports the value itself, prefer that: qa_measure_elements gives sizes, gaps and alignments of named elements exactly, from the app's own frames; a picture is for how a thing looks.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["path"],
+        "properties" => %{
+          "path" => @evidence_picture_property,
+          "points" => %{
+            "type" => "array",
+            "minItems" => 2,
+            "maxItems" => 2,
+            "description" => "Two points to measure between. Not with edges.",
+            "items" => %{
+              "type" => "object",
+              "additionalProperties" => false,
+              "required" => ["x", "y"],
+              "properties" => %{"x" => @picture_point_property, "y" => @picture_point_property}
+            }
+          },
+          "edges" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => 8,
+            "description" => "Regions, each around one thing's edge with background at its corner on that side; all left/right (x) or all top/bottom (y). Not with points.",
+            "items" => %{
+              "type" => "object",
+              "additionalProperties" => false,
+              "required" => ["x", "y", "width", "height", "side"],
+              "properties" =>
+                Map.put(@picture_rect_properties, "side", %{
+                  "type" => "string",
+                  "enum" => ~w(left right top bottom),
+                  "description" => "Which edge of what the region holds: left finds its first column, right its last, top its first row, bottom its last."
+                })
+            }
+          },
+          "within" => %{"type" => "number", "minimum" => 0, "default" => 1, "description" => "Points the edges may differ by and still be aligned."},
+          "tolerance" => %{
+            "type" => "integer",
+            "minimum" => 0,
+            "maximum" => 255,
+            "default" => 24,
+            "description" => "How far (0 to 255, per colour channel) a pixel may differ from the region's corner and still count as background."
+          },
+          "scale" => @picture_scale_property
         }
       }
     },
@@ -861,7 +968,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "qa_hover",
       "description" =>
-        "Move the pointer over an element's centre (`path`) or a point on screen (`x`, `y`, in the points of qa_ax_tree's frames) of the launched app and wait for the app to settle, so a hover state (a button that shows on hover, a highlight) can be judged with qa_ax_tree and qa_screenshot. The pointer stays there. The result's `cursor` names the cursor shown there once it settled (`arrow`, `pointing_hand`, `i_beam`, `open_hand`, `closed_hand`, `crosshair`, `operation_not_allowed`, `resize_left_right`, `resize_up_down` and a few other system cursors); judge a cursor step by it, never by hover tint, `under_pointer` or a screenshot, which does not draw the pointer. A `cursor` of null with `cursor_unreadable` means the shape could not be read or is the app's own image: the step is blocked, not passed. Fails like qa_click when the target is off screen or covered.",
+        "Move the pointer over an element's centre (`path`) or a point on screen (`x`, `y`, in the points of qa_ax_tree's frames) of the launched app and wait for the app to settle, so a hover state (a button that shows on hover, a highlight) can be judged with qa_ax_tree and qa_screenshot. The pointer stays there. The result's `cursor` is the cursor the app reports it set there, from its own record in its QA root (`pointing_hand`, `arrow`, `i_beam`, `open_hand`, `closed_hand`, `operation_not_allowed`, `resize_left_right`, `resize_up_down`, …), `cursor_element` the named element that set it, `cursor_source` who set it and `cursor_note` what that means: `recorded` (that element set it), `none` (no element set one: the arrow, the system's default) or `unrecorded` (the app holds a cursor none of its recording places set there: a finding, not a block). Judge a cursor step by `cursor` and `cursor_element`, never by hover tint, `under_pointer` or a screenshot, which does not draw the pointer. `cursor_source` `no_report` means the app wrote no cursor report (a release build, or one from before it). Fails like qa_click when the target is off screen or covered.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -878,6 +985,31 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "additionalProperties" => false,
         "required" => ["pid"],
         "properties" => %{"pid" => @pid_property, "path" => @element_path_property, "x" => @screen_x_property, "y" => @screen_y_property}
+      }
+    },
+    %{
+      "name" => "qa_drag",
+      "description" =>
+        "Drag with the mouse in the launched app, as a person does: the pointer goes to `from` (an element's centre or a point), the left button goes down and is held `hold_ms`, the pointer moves to `to` in `steps` moves with the button held, and the button goes up there, all through the system's mouse route (`via: hid`). " <>
+          "Use it for drag and drop (moving a row, a card, a divider). The app and the start's window come to the front first; it fails like qa_click (`covered`, `not_on_screen`, `not_frontmost`) when either end is not the app's own window or another app is active. " <>
+          "Returns `under_pointer` (the element under the end once the drop settled), `changed` (whether the tree or windows changed) and `settled`; then read qa_ax_tree, which reports positions and order exactly, and qa_screenshot for how it looks.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["pid", "from", "to"],
+        "properties" => %{
+          "pid" => @pid_property,
+          "from" => Map.put(@drag_end_property, "description", "Where the drag starts. " <> @drag_end_property["description"]),
+          "to" => Map.put(@drag_end_property, "description", "Where it drops. " <> @drag_end_property["description"]),
+          "hold_ms" => %{
+            "type" => "integer",
+            "minimum" => 0,
+            "maximum" => 5_000,
+            "default" => 150,
+            "description" => "How long the button is held at the start before the pointer moves: raise it for a drag that starts on a long press."
+          },
+          "steps" => %{"type" => "integer", "minimum" => 2, "maximum" => 200, "default" => 30, "description" => "In how many moves the pointer goes from the start to the end."}
+        }
       }
     },
     %{
@@ -963,7 +1095,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "qa_check_app",
       "description" =>
-        "Check a launched app's health: still running, answers an accessibility request within 10 s (not hung), and no new crash report in ~/Library/Logs/DiagnosticReports since launch. Works after the app exited. `problems` names the page you pass and the window size qa_resize_window set.",
+        "Check a launched app's health: still running, answers an accessibility request within 10 s (not hung), and no new crash report in ~/Library/Logs/DiagnosticReports since launch. Works after the app exited. `problems` names the page you pass and the window size qa_resize_window set. `app_state` is what the app itself reports it shows (`page`, `ticket`, the `selected` and `focused` named elements): read the page, the selection and the focus from it, not from a picture; it is null, with `app_state_note`, for an app that reports none. To wait first (a settle, a crash report still being written), call qa_wait_check instead of sleeping.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -971,6 +1103,73 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "properties" => %{
           "pid" => @pid_property,
           "page" => %{"type" => "string", "maxLength" => 200, "description" => "The page, view or panel on screen, named in the problems."}
+        }
+      }
+    },
+    %{
+      "name" => "qa_wait_check",
+      "description" =>
+        "Wait `seconds` (1 to 120) inside Symphony, then check the app as qa_check_app does, in one call: use it wherever a step says to wait or let the app settle (a window that may collapse seconds after it opens, a crash report macOS writes a few seconds after a crash, a step that waits 30 seconds). " <>
+          "Never sleep in your shell instead. Returns qa_check_app's answer with `waited_seconds`, and `app_state`: the page, ticket, selected and focused named elements as the app reports them after the wait.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["pid", "seconds"],
+        "properties" => %{
+          "pid" => @pid_property,
+          "seconds" => %{"type" => "integer", "minimum" => 1, "maximum" => 120, "description" => "How long to wait before the check."},
+          "page" => %{"type" => "string", "maxLength" => 200, "description" => "The page, view or panel on screen, named in the problems."}
+        }
+      }
+    },
+    %{
+      "name" => "qa_elements",
+      "description" =>
+        "List the named elements of a launched app as the app itself reports them (its QA build writes the report): each element's stable `name` (also its accessibility identifier, such as queue-row-TP-12), its `frame` in screen points (as qa_ax_tree frames and qa_click points), `visible` (some of it shows), `fully_visible` (all of it shows) and `shown` (the part that shows), `selected`, `focused` and the frames of its named `parts` (a row's identifier, title). Two elements with one name are told apart from the top: the second is `name#2`. " <>
+          "Also returns the app's `state` (the page shown, the ticket open, the selected and focused names), its `windows` and `names`: the naming scheme with each pattern's parts. Take element names from here, never from a search of the code. A row a lazy list has not drawn is not listed: bring it into view with qa_scroll_to. Fails with qa_elements_missing for an app that writes no report (a release build).",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["pid"],
+        "properties" => %{
+          "pid" => @pid_property,
+          "prefix" => %{"type" => "string", "maxLength" => 200, "description" => "Only the names starting with this, such as `queue-row-`."},
+          "visible_only" => %{"type" => "boolean", "default" => false, "description" => "Only the elements that show."}
+        }
+      }
+    },
+    %{
+      "name" => "qa_scroll_to",
+      "description" =>
+        "Bring a named element (a name from qa_elements, or one its `names` scheme gives, such as done-row-TP-12) into view: Symphony scrolls the list as qa_scroll does until the app reports the element wholly shown, and returns it with its frame, parts, `scrolls` and the app's `state`; an element taller than its list comes back with `partly_shown`. " <>
+          "A row the list has not drawn yet is looked for `direction` (down, then up, when you name none). Pass `at`, a shown element of the list, when the window holds more than one scroll area. Fails with qa_element_not_found when it never shows.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["pid", "name"],
+        "properties" => %{
+          "pid" => @pid_property,
+          "name" => %{"type" => "string", "maxLength" => 200, "description" => "The element's name."},
+          "at" => %{"type" => "string", "maxLength" => 200, "description" => "A shown element in the list to scroll, whose middle the scroll is posted at. Defaults to the middle of the window."},
+          "direction" => %{"type" => "string", "enum" => ["down", "up"], "description" => "Where to look for an element not drawn yet."},
+          "max_scrolls" => %{"type" => "integer", "minimum" => 1, "maximum" => 50, "default" => 20}
+        }
+      }
+    },
+    %{
+      "name" => "qa_measure_elements",
+      "description" =>
+        "Measure between two named elements, or their parts (`name:part`, such as queue-row-TP-12:title), from the frames the app reports, not from a picture: each edge's and centre's `offsets` from `a` to `b` (left, right, top, bottom, center_x, center_y), which of them are `aligned` within `within` points (0.5 by default), the `gap` between them on each axis (negative when they overlap), the difference in `size` and the `distance` between their centres. " <>
+          "Use it for every size, gap and alignment a step asks for; qa_crop and qa_measure stay for how a thing looks in a picture.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["pid", "a", "b"],
+        "properties" => %{
+          "pid" => @pid_property,
+          "a" => %{"type" => "string", "maxLength" => 200, "description" => "An element's name, or `name:part`."},
+          "b" => %{"type" => "string", "maxLength" => 200, "description" => "An element's name, or `name:part`."},
+          "within" => %{"type" => "number", "minimum" => 0, "maximum" => 100, "default" => 0.5, "description" => "Points within which an edge or centre counts as aligned."}
         }
       }
     },
@@ -1278,6 +1477,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "qa_key" => ["pid", "key", "modifiers"],
     "qa_resize_window" => ["pid", "path", "width", "height"],
     "qa_check_app" => ["pid", "page"],
+    "qa_wait_check" => ["pid", "seconds", "page"],
+    "qa_elements" => ["pid", "prefix", "visible_only"],
+    "qa_scroll_to" => ["pid", "name", "at", "direction", "max_scrolls"],
+    "qa_measure_elements" => ["pid", "a", "b", "within"],
+    "qa_drag" => ["pid", "from", "to", "hold_ms", "steps"],
+    "qa_crop" => ["path", "name", "x", "y", "width", "height", "zoom", "scale"],
+    "qa_measure" => ["path", "points", "edges", "within", "tolerance", "scale"],
     "qa_sample" => ["pid", "page", "seconds", "name"],
     "qa_open_status_menu" => ["pid"],
     "qa_put_file" => ["local_path", "remote_name"],
@@ -1347,6 +1553,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # The QA agent reads like the reviewer and may attach evidence files; it never
   # moves the issue, comments, or writes to GitHub.
   @qa_tools MapSet.put(@read_only_tools, "linear_attach_file")
+  @qa_picture_tools QaPictures.tools()
 
   @qa_get_document_description "Without arguments, list the documents this issue's runs created (`documents`) and the ones its parent's runs created " <>
                                  "(`parentDocuments`, such as the plan's Screens document), with id, title and url. " <>
@@ -1444,6 +1651,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp execute_tool("qa_android_" <> _rest = tool, _context, args, opts),
     do: QaAndroidDriver.call_tool(Keyword.get(opts, :qa_android_driver), tool, args)
+
+  # A picture a qa_* tool takes is recorded on the ticket as it is taken (`AgentTools.QaPictures`).
+  defp execute_tool(tool, context, args, opts) when tool in @qa_picture_tools,
+    do: QaPictures.call(context, tool, args, fn -> QaDriver.call_tool(Keyword.get(opts, :qa_driver), tool, args) end, opts)
 
   defp execute_tool("qa_" <> _rest = tool, _context, args, opts), do: QaDriver.call_tool(Keyword.get(opts, :qa_driver), tool, args)
   defp execute_tool("ticket_events", context, args, _opts), do: TicketLedger.events(context, args)
@@ -1898,7 +2109,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_review_verdict",
-        "message" => "Symphony could not read the verdict: #{Verdict.describe_error(reason)} Fix it and call review_verdict again."
+        "message" => "Symphony could not read the verdict, and recorded none of it: #{Verdict.describe_error(reason)} Fix it and call review_verdict again.",
+        "valid_shape" => Verdict.tool_spec()["inputSchema"]
       }
     }
   end
@@ -1916,7 +2128,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "invalid_qa_verdict",
-        "message" => "Symphony could not read the verdict: #{QaVerdict.describe_error(reason)} Fix it and call qa_verdict again."
+        "message" => "Symphony could not read the verdict, and recorded none of it: #{QaVerdict.describe_error(reason)} Fix it and call qa_verdict again.",
+        "valid_shape" => QaVerdict.tool_spec()["inputSchema"]
       }
     }
   end

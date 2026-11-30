@@ -9,7 +9,7 @@ defmodule SymphonyElixir.QaAgentTest do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.LeftoverProcesses.Table
   alias SymphonyElixir.QaAgent
-  alias SymphonyElixir.QaAgent.{Report, Selection}
+  alias SymphonyElixir.QaAgent.{Report, Selection, StepPrompts}
   alias SymphonyElixir.QaAndroid.Driver, as: AndroidDriver
   alias SymphonyElixir.QaDriver.DevServerLease
   alias SymphonyElixir.SelfHeal
@@ -357,6 +357,10 @@ defmodule SymphonyElixir.QaAgentTest do
       "/bin/sh", ["-c", _script, "sh", _build_dir, "App.app", dest], _opts ->
         {:ok, {"symphony-qa-app:#{dest}/App.app/Contents/MacOS/App\n", 0}}
 
+      # `qa_check_app` reads the app's element report; this app wrote none.
+      "/bin/sh", ["-c", _script, "sh", _qa_root, _pid, _taken], _opts ->
+        {:ok, {"symphony-qa-no-report\n", 0}}
+
       "/usr/bin/plutil", _args, _opts ->
         {:ok, {"App\n", 0}}
 
@@ -539,7 +543,8 @@ defmodule SymphonyElixir.QaAgentTest do
                Selection.decide(issue(), swift, config)
 
       assert prompt =~ "### Playbook: macos_app"
-      assert prompt =~ "wait about 10 seconds"
+      assert prompt =~ "call `qa_wait_check` with `seconds: 10`"
+      refute prompt =~ "wait about 10 seconds"
       assert prompt =~ "qa_permission_missing"
       assert prompt =~ "`qa_scroll`: scrolls the list or scroll view"
       assert prompt =~ "trigger a list's pagination"
@@ -835,9 +840,13 @@ defmodule SymphonyElixir.QaAgentTest do
       assert {:ok, %{verdict: :fail, summary: "", findings: []} = result} = QaAgent.parse_response(fail)
       assert QaAgent.failure_findings(result) == ["bad config: exit 0"]
 
-      with_findings = ~s({"verdict":"fail","findings":["exit status is 0", " "],"steps":null})
+      with_findings = ~s({"verdict":"fail","findings":["exit status is 0"],"steps":null})
       assert {:ok, %{findings: ["exit status is 0"], steps: []} = result} = QaAgent.parse_response(with_findings)
       assert QaAgent.failure_findings(result) == ["exit status is 0"]
+
+      # A blank finding is refused, never dropped (TP-1682).
+      assert {:error, {:malformed_qa_response, :invalid_finding}} =
+               QaAgent.parse_response(~s({"verdict":"fail","findings":["exit status is 0", " "]}))
 
       assert {:ok, %{verdict: :blocked, reason: "mix is missing"} = blocked} = QaAgent.parse_response(~s({"verdict":"blocked","reason":" mix is missing "}))
       refute Map.has_key?(blocked, :needs_person)
@@ -857,36 +866,48 @@ defmodule SymphonyElixir.QaAgentTest do
       refute Map.has_key?(blocked, :needs_dev_server)
     end
 
-    test "reads a pass with nothing on screen to judge, and ignores any other scope" do
+    test "reads a pass with nothing on screen to judge, and refuses any other scope" do
       assert {:ok, %{verdict: :pass, scope: :none, reason: "the change touches no screen"}} =
                QaAgent.parse_response(~s({"verdict":"pass","scope":" None ","reason":"the change touches no screen"}))
 
-      for scope <- [~s("journeys"), ~s(""), "true", "null"] do
+      for scope <- [~s(""), "null"] do
         assert {:ok, pass} = QaAgent.parse_response(~s({"verdict":"pass","scope":#{scope}}))
         refute Map.has_key?(pass, :scope)
       end
+
+      for scope <- [~s("journeys"), "true"] do
+        assert {:error, {:malformed_qa_response, :invalid_scope}} = QaAgent.parse_response(~s({"verdict":"pass","scope":#{scope}}))
+      end
     end
 
-    test "keeps a covering ticket the blocked answer names, and drops anything that is not an identifier" do
+    test "keeps a covering ticket the blocked answer names, and refuses anything that is not an identifier" do
       assert {:ok, %{verdict: :blocked, covered_by: "TP-716"} = blocked} =
                QaAgent.parse_response(~s({"verdict":"blocked","reason":"no fake gh","covered_by":" tp-716 "}))
 
       refute Map.has_key?(blocked, :needs_person)
 
-      for covered_by <- [~s("TP-716 and TP-694"), ~s(""), "716", "null"] do
+      for covered_by <- [~s(""), "null"] do
         assert {:ok, blocked} = QaAgent.parse_response(~s({"verdict":"blocked","reason":"no fake gh","covered_by":#{covered_by}}))
         refute Map.has_key?(blocked, :covered_by)
+      end
+
+      for covered_by <- [~s("TP-716 and TP-694"), "716"] do
+        assert {:error, {:malformed_qa_response, :invalid_covered_by}} =
+                 QaAgent.parse_response(~s({"verdict":"blocked","reason":"no fake gh","covered_by":#{covered_by}}))
       end
     end
 
     test "marks the steps a parent walkthrough reports for its verification checklist" do
       text =
-        ~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","checklist":true},{"name":"Open Settings","status":"pass","checklist":"yes"},{"name":"Quit","status":"pass"}]})
+        ~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","checklist":true},{"name":"Open Settings","status":"pass","checklist":false},{"name":"Quit","status":"pass"}]})
 
       assert {:ok, %{steps: [row, walkthrough, plain]}} = QaAgent.parse_response(text)
       assert row == %{name: "UC1", status: "pass", details: "", evidence: [], checklist: true}
       refute Map.has_key?(walkthrough, :checklist)
       refute Map.has_key?(plain, :checklist)
+
+      assert {:error, {:malformed_qa_response, :invalid_steps}} =
+               QaAgent.parse_response(~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","checklist":"yes"}]}))
     end
 
     test "keeps the gap label and the blockers a failing step names" do
@@ -895,7 +916,7 @@ defmodule SymphonyElixir.QaAgentTest do
           "verdict" => "fail",
           "steps" => [
             %{"name" => "Make the tool", "status" => "fail", "gap" => " G1 "},
-            %{"name" => "Check with it", "status" => "fail", "gap" => "G2", "blocked_by" => [" G1 ", "TP-824", "", 7]},
+            %{"name" => "Check with it", "status" => "fail", "gap" => "G2", "blocked_by" => [" G1 ", "TP-824", ""]},
             %{"name" => "One blocker", "status" => "fail", "blocked_by" => "TP-824"},
             %{"name" => "Nothing named", "status" => "fail", "gap" => " ", "blocked_by" => []}
           ]
@@ -908,6 +929,9 @@ defmodule SymphonyElixir.QaAgentTest do
       assert single.blocked_by == ["TP-824"]
       refute Map.has_key?(plain, :gap)
       refute Map.has_key?(plain, :blocked_by)
+
+      assert {:error, {:malformed_qa_response, :invalid_evidence}} =
+               QaAgent.parse_response(~s({"verdict":"fail","steps":[{"name":"x","status":"fail","blocked_by":["TP-824",7]}]}))
     end
 
     test "keeps the defect a failing step names" do
@@ -1142,6 +1166,11 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "call `qa_resize_window` with no size: it sets the window to 2560×1440 pt."
       assert prompt =~ "only when its ask or plan names light mode, a small window or a specific size"
       assert prompt =~ "On every page the walkthrough visits, call `qa_check_app` with the page's name"
+      assert prompt =~ "call `qa_wait_check` with the `seconds` and the page: Symphony waits, then checks. Never sleep in your shell."
+      refute prompt =~ ~r/sleep \d/
+      # TP-1677: what the app holds comes from the app's report, not from a picture.
+      assert prompt =~ "the page shown, the selection and the focus from the `app_state` of `qa_check_app` and `qa_wait_check`"
+      assert prompt =~ "sizes, gaps and alignments of named elements from `qa_measure_elements`"
       refute prompt =~ "Wide pass"
 
       prompt = macos_app.(%{"window_width" => 1440, "window_height" => 900, "appearance" => "light"})
@@ -1458,6 +1487,47 @@ defmodule SymphonyElixir.QaAgentTest do
       assert flat =~ "The verdict is not an event you record: the `qa_verdict` tool records it, and `ticket_record` refuses one."
       [evidence, verdict] = Enum.map(["one `evidence` event for each walkthrough step", "Your last act is to record the verdict"], &(:binary.match(flat, &1) |> elem(0)))
       assert evidence < verdict
+    end
+
+    test "every QA prompt says files go in the tool's top-level artifacts, and names the step answer and measure shapes (TP-1680)" do
+      flat = job() |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
+
+      assert flat =~ "with the step's logs and other files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`"
+      assert flat =~ "its answer as `result` (`status`, `expected`, `actual`, and `measures`)"
+      assert flat =~ "with what was measured (`name`), the number (`value`), its `unit` and the number expected (`expected`) when there is one"
+
+      # The stepped pass's walk and design-check prompts say the same, and its answer's measured values.
+      for {kind, step} <- [{"macos_app", "walk"}, {"macos_app", "design_check"}, {"cli", "walk"}] do
+        text = Path.join([File.cwd!(), "priv", "qa_steps", kind, step <> ".md"]) |> File.read!() |> String.replace(~r/\s+/, " ")
+        assert text =~ "`measures`", "#{kind}/#{step}"
+        assert text =~ ~s("value"), "#{kind}/#{step}"
+      end
+
+      # The instructions for the runs that write the code say it too.
+      for file <- ["091-step-2-execution.md", "093-step-4-rework.md"] do
+        text = Path.join([File.cwd!(), ".symphony", "instructions", file]) |> File.read!()
+        assert text =~ "the files as the tool's top-level `artifacts` list", file
+        assert text =~ "never inside `payload`", file
+        assert text =~ "`measures`", file
+        assert text =~ "`name`", file
+        assert text =~ "`unit`", file
+      end
+    end
+
+    test "no QA prompt asks a run to record a picture a qa_* tool took: taking it records it (TP-1681)" do
+      flat = job() |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ")
+
+      assert flat =~ "A picture a `qa_screenshot`, `qa_gallery` or `qa_crop` call took is on the ticket's history already"
+      assert flat =~ "never pass it in `artifacts` or record it again; name its path in the verdict step's `evidence`"
+      refute flat =~ "step's screenshots"
+
+      for step <- ["walk", "design_check"] do
+        text = "macos_app" |> StepPrompts.prompt(step) |> String.replace(~r/\s+/, " ")
+        assert text =~ ~r/never record it again with `ticket_record`/i, step
+        assert text =~ "name its path in your answer's `evidence`", step
+        refute text =~ "top-level `artifacts` list", step
+        refute text =~ ~r/Record each screenshot/i, step
+      end
     end
 
     test "every QA prompt forbids starting an emulator or simulator and blocks device steps without the android_app playbook" do
@@ -2841,7 +2911,7 @@ defmodule SymphonyElixir.QaAgentTest do
                QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
 
       assert_receive {:qa_verdict_response, %{"error" => %{"code" => "invalid_qa_verdict", "message" => invalid}}}
-      assert invalid == "Symphony could not read the verdict: `verdict` must be one of pass, fail or blocked. Fix it and call qa_verdict again."
+      assert invalid == "Symphony could not read the verdict, and recorded none of it: `verdict` must be one of pass, fail or blocked. Fix it and call qa_verdict again."
       assert_receive {:qa_verdict_response, %{"error" => %{"code" => "invalid_qa_verdict", "message" => missing_reason}}}
       assert missing_reason =~ "a blocked verdict needs a non-empty `reason`."
 

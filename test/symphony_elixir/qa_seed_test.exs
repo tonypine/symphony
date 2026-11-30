@@ -4,7 +4,7 @@ defmodule SymphonyElixir.QaSeedTest do
   import Plug.Conn
   import Plug.Test
 
-  alias SymphonyElixir.{Config, DirectorMoves, Inbox, Orchestrator, Paths, Pauses}
+  alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Orchestrator, Paths, Pauses}
   alias SymphonyElixir.{PlanBrief, QaSeed}
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.Workflow
@@ -224,6 +224,81 @@ defmodule SymphonyElixir.QaSeedTest do
     Jason.decode!(conn.resp_body)
   end
 
+  test "an event keeps the output, picture and step transcript its entry names, each as an artifact of its kind", %{repo_key: repo_key} do
+    png = <<0x89, "PNG\r\n", 0x1A, "\n", 0, 0, 0, 13, "IHDR", 0, 0, 0, 1>>
+    lines = ~s({"kind":"say","text":"**Done.**"}\n{"kind":"tool","text":"Edit: lib/x.ex","tool":"Edit","file":"lib/x.ex"}\n)
+    step = %{"issue" => "QA-104", "type" => "step.completed", "run_id" => "run-1", "actor" => "agent"}
+    payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+
+    events = [
+      Map.merge(step, %{"payload" => payload, "transcript" => %{"file" => "own/code.ndjson", "label" => "Write the code transcript"}}),
+      %{"issue" => "QA-104", "type" => "evidence", "payload" => %{"caption" => "After"}, "picture" => %{"file" => "own/shot.png", "label" => "After"}},
+      %{"issue" => "QA-104", "type" => "note", "payload" => %{"text" => "x"}, "output" => %{"file" => "own/build.txt", "label" => "Build output"}}
+    ]
+
+    dir = seed_copy(repo_key, fn seed -> seed |> Map.take(["repository"]) |> Map.put("events", events) end)
+    File.mkdir_p!(Path.join(dir, "own"))
+    File.write!(Path.join(dir, "own/code.ndjson"), lines)
+    File.write!(Path.join(dir, "own/shot.png"), png)
+    File.write!(Path.join(dir, "own/build.txt"), "compiled\n")
+
+    assert QaSeed.load(dir, now: @now) == :ok
+    kept = for event <- RunStore.list_ticket_events("qa-seed-104", []), id <- event.artifacts, do: {event.type, Artifacts.get(id), id}
+
+    assert [{"step.completed", {:ok, transcript}, transcript_id}, {"evidence", {:ok, shot}, _shot_id}, {"note", {:ok, output}, _output_id}] = kept
+    assert %{kind: "transcript", label: "Write the code transcript"} = transcript
+    assert {:ok, path} = Artifacts.path(transcript_id)
+    assert File.read!(path) == lines
+    assert %{kind: "screenshot", mime: "image/png", label: "After"} = shot
+    assert %{kind: "step_output", label: "Build output"} = output
+  end
+
+  test "a step transcript's line times move so its last line falls at the time of the event that keeps it", %{repo_key: repo_key} do
+    lines =
+      ~s({"kind":"say","text":"Start","at":"2026-10-01T09:00:00Z"}\n) <>
+        ~s({"kind":"tool","text":"Bash: ls","tool":"Bash"}\n) <>
+        ~s({"kind":"say","text":"Done","at":"2026-10-01T09:05:30Z"}\n)
+
+    step = %{"issue" => "QA-104", "type" => "step.completed", "run_id" => "run-1", "actor" => "agent", "minutes_ago" => 10}
+    payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+    events = [Map.merge(step, %{"payload" => payload, "transcript" => %{"file" => "own/code.ndjson", "label" => "Write the code transcript"}})]
+
+    dir = seed_copy(repo_key, fn seed -> seed |> Map.take(["repository"]) |> Map.put("events", events) end)
+    File.mkdir_p!(Path.join(dir, "own"))
+    File.write!(Path.join(dir, "own/code.ndjson"), lines)
+
+    assert QaSeed.load(dir, now: @now) == :ok
+    assert [%{artifacts: [id]}] = RunStore.list_ticket_events("qa-seed-104", [])
+    assert {:ok, path} = Artifacts.path(id)
+
+    assert [first, untimed, last, ""] = path |> File.read!() |> String.split("\n")
+    assert %{"text" => "Start", "at" => "2026-10-30T11:44:30Z"} = Jason.decode!(first)
+    assert untimed == ~s({"kind":"tool","text":"Bash: ls","tool":"Bash"})
+    assert %{"text" => "Done", "at" => "2026-10-30T11:50:00Z"} = Jason.decode!(last)
+  end
+
+  test "a run's session moves its lines' timestamps so its last line falls at the time of the run's end", %{repo_key: repo_key} do
+    lines =
+      ~s({"type":"assistant","timestamp":"2026-10-01T09:00:00Z","message":{"role":"assistant","content":"Start"}}\n) <>
+        ~s({"type":"assistant","timestamp":"2026-10-01T09:02:00Z","message":{"role":"assistant","content":"Done"}}\n)
+
+    ended = %{"issue" => "QA-104", "type" => "run.ended", "run_id" => "run-1", "minutes_ago" => 10, "payload" => %{"run_id" => "run-1", "run_kind" => "code_review", "exit" => "handoff"}}
+    events = [Map.put(ended, "transcript", %{"file" => "own/session.jsonl", "label" => "Run session"})]
+
+    dir = seed_copy(repo_key, fn seed -> seed |> Map.take(["repository"]) |> Map.put("events", events) end)
+    File.mkdir_p!(Path.join(dir, "own"))
+    File.write!(Path.join(dir, "own/session.jsonl"), lines)
+
+    assert QaSeed.load(dir, now: @now) == :ok
+    assert [%{artifacts: [id]}] = RunStore.list_ticket_events("qa-seed-104", [])
+    assert {:ok, path} = Artifacts.path(id)
+
+    assert [first, last, ""] = path |> File.read!() |> String.split("\n")
+    assert %{"timestamp" => "2026-10-30T11:48:00Z", "message" => %{"content" => "Start"}} = Jason.decode!(first)
+    assert %{"timestamp" => "2026-10-30T11:50:00Z", "message" => %{"content" => "Done"}} = Jason.decode!(last)
+    refute Map.has_key?(Jason.decode!(last), "at")
+  end
+
   test "a seed with only its repository loads, and the ages count from now", %{repo_key: repo_key} do
     dir = seed_copy(repo_key, fn seed -> Map.take(seed, ["repository"]) end)
     File.write!(Path.join(dir, "seed.json"), Jason.encode!(%{"repository" => repo_key, "runs" => [%{"issue" => "QA-110"}], "pauses" => %{}}))
@@ -269,6 +344,10 @@ defmodule SymphonyElixir.QaSeedTest do
 
     no_output = &Map.put(&1, "events", [%{"issue" => "QA-105", "type" => "note", "payload" => %{"text" => "x"}, "output" => %{"file" => "outputs/none.txt"}}])
     assert {:error, {{:output, "QA-105", "outputs/none.txt"}, _reason}} = QaSeed.load(seed_copy(repo_key, no_output))
+
+    # A picture that isn't an image is refused as a screenshot.
+    not_a_picture = &Map.put(&1, "events", [%{"issue" => "QA-104", "type" => "note", "payload" => %{"text" => "x"}, "picture" => %{"file" => "outputs/QA-105-build.txt"}}])
+    assert {:error, {{:output, "QA-104", "outputs/QA-105-build.txt"}, :unsupported_mime}} = QaSeed.load(seed_copy(repo_key, not_a_picture))
 
     bad_event = &Map.put(&1, "events", [%{"issue" => "QA-105", "type" => "step.completed", "payload" => %{}}])
     assert {:error, {{:event, "QA-105", "step.completed"}, {:invalid_payload, _fields}}} = QaSeed.load(seed_copy(repo_key, bad_event))

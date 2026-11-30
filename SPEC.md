@@ -534,13 +534,21 @@ The event:
 The catalog is closed. Each type names who may write it (machine, agent, person), which agent run
 kinds may, its payload schema and its idempotency rule; a payload outside its schema, or a writer the
 type does not allow, is refused. The types: `phase.entered`, `hold.set` and `hold.cleared` (kind
-`blocked` only, legacy), `run.started` and `run.ended` (keyed by run id), `attempt.pushed`,
-`verdict.recorded` (machine only: an agent never records a verdict), `decision.requested`,
+`blocked` only, legacy), `run.started` and `run.ended` (keyed by run id), `run.changed` (machine
+only, keyed by run id: what a run that changed code changed, read from git alone when it ends, its
+start and end heads, its commits on the first parent and the files that differ between its start
+head and the working tree it left, untracked ones included, each with its status), `attempt.pushed`,
+`verdict.recorded` (machine only: an agent never records a verdict; a code review's carries its
+findings, each with its file and line range, its comments and unread files, and QA's its summary,
+steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
+which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
 `restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
-model below), `evidence`, `finding.recorded` (QA
+model below), `evidence`, `tests.ran` (a run's test result, which the run that ran the tests records
+itself as data: how many `passed` and `failed`, both required, and optionally `skipped` and
+`duration_ms`; never read from a command's output or any other text), `finding.recorded` (QA
 runs), `finding.resolved`, `finding.confirmed` (machine only: a QA pass confirmed a resolution),
 `checklist.answered`, `drift.detected`, `drift.reverted`,
 `drift.revert_failed`, `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,
@@ -633,10 +641,11 @@ which must say why (`reason`); and `duration_ms`. Each of those fields is refuse
 outcome. A machine step's output is an artifact of kind `step_output` on its `step.completed`, served
 like any other artifact. An agent step's `step.completed` carries the step's slice of the session
 transcript as a `transcript` artifact (`.ndjson`, one line per entry: what the agent said, each tool
-call with its arguments summarised, each result summarised with its duration), cut at whole entries
+call with its arguments summarised and its tool and file as fields, each result's first lines with
+its duration; a note is kept whole), cut at whole entries
 so a session's slices concatenated are its whole transcript; an end the agent recorded mid-turn gets
 it once the turn is over. While a run is live, the ticket read's `running` says the step it is on
-(`current_step`) and the run's newest lines from the session stream (`recent_lines`, at most 20):
+(`current_step`) and the run's lines from the session stream (`recent_lines`, all the stream holds):
 that step's while one is open, else the lines since the run's last step completed, or the whole
 stream's for a run that walks no steps (a QA or Code Review run). There is no `step.skipped`: a skip is `step.completed` with `outcome:
 skipped`. A `question.answered` naming the question a paused step waits on resumes that step.
@@ -893,7 +902,7 @@ or finding's evidence entry names an artifact when it is a `qa-evidence/` path t
 Linear URL of a file it uploaded; any other entry (a CI run's URL) names none and stays as written.
 Before the pass's `verdict.recorded`, whatever its outcome, the QA run (`agent`, run kind `qa`)
 writes one `evidence` per step that cites evidence, captioned `<step>: <status>` with the artifacts
-its entries name, and one for the transcript, captioned "QA session transcript", keyed
+its entries name and the step's answer as its `result` (its `status` and, as `actual`, what QA saw), and one for the transcript, captioned "QA session transcript", keyed
 `evidence:<run_id>:<n>`; and, for a `fail`, one `finding.recorded` per finding (the failing steps
 when it gives none), keyed `finding:<run_id>:<n>`: class `unclassified` and severity `unrated` until
 findings are classified, the finding's line as `description` (at most 2,000 characters), its `step`,
@@ -2361,11 +2370,16 @@ The QA agent:
   app is the active app. `qa_click` moves the pointer to the point before it clicks, sends the click
   as a mouse does (through the system's event route, so the app takes it as a click and not as the
   click that activates its window) and MAY press the element through accessibility when the click
-  changed nothing, saying so in its result; `qa_hover` moves the pointer over an element or point, waits for the app to settle and reports the cursor shown there by name, or that it cannot be read (never a default shape),
+  changed nothing, saying so in its result; `qa_hover` moves the pointer over an element or point, waits for the app to settle and returns the cursor the app reports it set there and the named element that set it, from the cursor report a QA-mode app writes in its QA root: the arrow with no element where nothing set one, and a cursor the app holds that no recording place set marked as set outside them (it never compares cursor images),
   and `qa_context_menu` right-clicks one and lists the menu that opens; `qa_scroll` scrolls the
   scroll area at an element or point by a delta or to an edge with scroll-wheel events, and MAY
   post them again at the pointer, over the app's own window, when the app took none of them. They
-  MUST refuse the same points as `qa_click` before the pointer moves.
+  MUST refuse the same points as `qa_click` before the pointer moves. `qa_drag` presses the mouse
+  button at one element or point, moves to another with it held and lets go there, as a mouse does,
+  and MUST refuse either end as `qa_click` refuses a point. `qa_wait_check` waits up to 120 seconds
+  inside Symphony and then answers as `qa_check_app`, so a QA session never sleeps in its own
+  shell. `qa_crop` and `qa_measure` read a picture a `qa_*` tool saved in `qa-evidence/`, on the
+  Symphony host, MUST refuse any other file, and MUST NOT run a tool to read or write it.
   A `macos_app` pass judges the app at the playbook's QA target, one appearance (`appearance`, dark
   by default) and one window size (`window_width`×`window_height`, 2560×1440 points by default), and
   MUST judge another appearance or size only when the ticket is about it (its ask or plan names that
@@ -5559,12 +5573,19 @@ Scoped GitHub tool extension contract:
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
-  `evidence`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
+  `evidence`, `tests.ran`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
   or review-feedback run), MUST refuse a `check.proved` naming no check of the current plan, naming
   the ids the plan holds, MUST fill the event's actor, run, phase
   and head itself, MUST take artifacts only from regular files under the workspace or the run's
   temp folder, and MUST write nothing when it refuses a call, returning the reason and the type's
-  schema.
+  schema and shape. It MUST NOT accept a field and then drop it: every payload field it takes is
+  stored on the event, and a field the type lacks (such as `artifacts`, a tool argument, given
+  inside the payload) or a value out of shape is refused. Its description MUST list the payload
+  shape of every type a run may record, generated from the event catalog. A measured value has one
+  shape (`name`, a number `value`, `unit`, an optional number `expected`), as `measures` on an
+  `evidence`, and a QA step's answer one shape (`status`, optional `expected`, `actual` and
+  `measures`), the `result` of a stepped pass's `step.completed` and of a QA step's `evidence`.
+  Events stored before keep reading in their earlier shapes: only writes are checked.
 - The epic review SHOULD read the failed jobs of CI on the commit it reviewed itself when it files a
   follow-up about CI (a failing step or finding that names CI or a workflow run), and quote their
   failed steps, annotations and log tail in the follow-up's description, so the run that takes it
@@ -7040,7 +7061,8 @@ Minimum endpoints:
     run_number, model, model_name, effort, status, verdict, started_at, ended_at, exit, head, summary,
     outcome, events}` (`model_name` the model as a person reads it: `claude-opus-5-5` is "Claude Opus
     5.5"; `outcome` how an ended run came out in a few words, null while it runs: the question its last
-    step asked, else its verdict, else its exit, "Asked you a question", "Approved", "Pushed and handed off"),
+    step asked, else its verdict, else its exit, "Asked you a question", "Approved", "Pushed and handed off";
+    the last only for a run whose kind pushes, implementation, rework, review feedback or CI fix),
     placed where its first event on the page falls. Its header is read from the ticket's whole
     history: `model` and `effort` are the ones its run kind's entry resolved when it was dispatched (its
     `run.started`, else its `run.ended`; null when it resolved none), `status` is `ended` once its `run.ended` is written and `running` before that

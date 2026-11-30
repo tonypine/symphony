@@ -4,7 +4,7 @@ Use the macOS app the way a user would and judge what is on screen, not what the
 Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
 Your sandbox cannot build Swift, launch apps or read the screen, so Symphony runs these tools
 for you on the QA VM, a separate macOS machine: never on this host. They only act on this
-worktree's configured app and on apps you launched:
+worktree's configured app and on apps you launched. They are {{tools}}. What each does:
 
 - `qa_build`: takes the app Symphony built on the QA VM for this checkout's commit, waiting for
   the build when it is still running. Call it once, before anything else.
@@ -55,8 +55,8 @@ worktree's configured app and on apps you launched:
 - A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of an
   app that is not the one under test, is a finding against the QA harness, never a silent
   workaround and never the ticket's defect. Do not walk the step again with `qa_ax_press` to pass
-  it: mark the steps whose click it was `blocked`, quoting the tool's result (`fallback`, `note`,
-  or the message naming the app) in `details`, and answer `blocked` with that result as `reason`
+  it: mark the steps whose click it was {{status:blocked}}, quoting the tool's result (`fallback`, `note`,
+  or the message naming the app) in `details`, and answer {{status:blocked}} with that result as `reason`
   once for the pass, after the other steps. When an open ticket already tracks it, put that
   ticket in `covered_by`; otherwise Symphony's self-heal lane files the harness fix ticket. Either
   way it is filed once, and the ticket waits on it.
@@ -64,33 +64,47 @@ worktree's configured app and on apps you launched:
   `y`, in the points of `qa_ax_tree`'s frames) and waits for the app to settle (`settled`). The
   pointer stays there, so a hover state (a button that only shows on hover, a highlight) is in
   the next `qa_ax_tree` and `qa_screenshot`. A `qa_click` on what the hover showed moves the
-  pointer onto it, as a person's would. It fails like `qa_click`. Its `cursor` names the cursor
-  the app shows there once it settled: `arrow`, `pointing_hand`, `i_beam`, `open_hand`,
-  `closed_hand`, `crosshair`, `operation_not_allowed`, `resize_left_right`, `resize_up_down` or
-  another system cursor by name. A screenshot never draws the pointer, so a step about the cursor
-  (the pointing hand over clickable things, the I-beam over a field) is judged by `cursor` alone,
-  never by hover tint or `under_pointer`. A `cursor` of null comes with `cursor_unreadable`
-  saying why (none could be read, or the app draws its own image): that step is blocked, never
-  passed and never read as the arrow.
+  pointer onto it, as a person's would. It fails like `qa_click`. Its `cursor` is the cursor the
+  app reports it set at the pointer, read from the app's own cursor report in its QA root, never
+  from an image: `pointing_hand`, `arrow`, `i_beam`, `open_hand`, `closed_hand`,
+  `operation_not_allowed`, `resize_left_right`, `resize_up_down` or another system cursor by
+  name. `cursor_element` is the named element that set it, `cursor_source` says who did and
+  `cursor_note` says it in words: `recorded` (that element set it), `none` (no element set one:
+  the arrow, the system's default) or `unrecorded` (the app holds a cursor that none of its
+  places that record the cursor set there). A screenshot never draws the pointer, so a step about
+  the cursor (the pointing hand over clickable things, the I-beam over a field) is judged by
+  `cursor` and `cursor_element` alone, never by hover tint or `under_pointer`. An `unrecorded`
+  cursor is a finding (the app sets a cursor it does not record), never a block. A
+  `cursor_source` of `no_report` means the app wrote no cursor report: a release build, or one
+  from before it.
 - `qa_context_menu`: right-clicks an element's centre or a point and returns the `menu` that
   opened, with each item's `path`, `title`, `enabled` and `shortcut`, and its `window_id` for
   `qa_screenshot`. Press an item with `qa_ax_press` on its `path`; close the menu with `qa_key`
   and `key: "escape"`. Use it for a row or control whose `AXShowMenu` is `unsupported`. It fails
   with `no_menu` when no menu opened.
+- `qa_drag`: drags as a person's mouse does: the pointer goes to `from`, the left button goes
+  down and is held `hold_ms` (150 by default), the pointer moves to `to` in `steps` moves (30 by
+  default) with the button held, and the button goes up there, through the system's mouse route
+  (`via: "hid"`). `from` and `to` are each an element's centre (`path`) or a point on screen (`x`,
+  `y`, in the points of `qa_ax_tree`'s frames). Use it for every drag and drop (moving a row, a
+  card, a divider); a drag step is never {{status:unprovable}} for want of a tool. It returns
+  `under_pointer` (the element under the drop), `changed` and `settled`; then read the new order
+  or position in `qa_ax_tree` and screenshot it. It fails like `qa_click` when either end is not
+  the app's own window on screen.
 - `qa_scroll`: scrolls the list or scroll view at an element (`path`: a row, or the
   `AXScrollArea`) or a point, as a trackpad does. `edge: "bottom"` scrolls to the end and keeps
   going while rows load there (`at_edge: true` once nothing moves); `top`, `left` and `right`
   likewise. `dy` (or `dx`) scrolls by that many points, or lines with `unit: "line"`; positive
   `dy` goes down. It returns the rows on screen in `visible` (`first`, `last`, `count`), the
-  `scroll_bars` and, for a delta, how far the content `moved`. Use it to reach rows below the
+  `scroll_bars` and, for a delta, how far the content `moved`. To bring a named element into
+  view, use `qa_scroll_to` below instead. Use it to reach rows below the
   fold or to trigger a list's pagination: `qa_key` with arrows, `end` or `page_down` does not
   scroll a SwiftUI list, and its overlay scroll bar takes no value. It fails with
   `no_scroll_area` when nothing scrolls there, and like `qa_click` when the target is off screen
   or covered.
 - `qa_resize_window`: moves the app's main window (or the `AXWindow` at `path`) to the top left
   of the screen and resizes it to `width`×`height` points, or the screen's usable area when that
-  is smaller. Without a size it sets the QA target window (The QA target section names it,
-  2560×1440 by default); pass `width` and `height` only when the ticket is about another size. It
+  is smaller. Without a size it sets the QA target window (the QA target section names it); pass `width` and `height` only when the ticket is about another size. It
   returns the window's new frame in `window` (`x`, `y`, `w`, `h`), the `screen` size, its `visible`
   (usable) area, `target`, and for the target `limited: true` when the screen is under it.
 - `qa_check_app`: says whether the app is still `running`, `responding` (it answered an
@@ -98,7 +112,15 @@ worktree's configured app and on apps you launched:
   report since launch (`crash_reports`, from `~/Library/Logs/DiagnosticReports` on the machine
   the app runs on). Pass the `page` on screen: each entry of `problems` names it and the window
   size `qa_resize_window` set. `healthy` is true when there are no problems. It works after the
-  app has exited.
+  app has exited. `app_state` is what the app itself reports it shows: the `page` (its name, such
+  as `overview`, and `page_title`), the `ticket` whose page is open, and the `selected` and
+  `focused` named elements. Read the page, the selection and the focus from it, never from a
+  picture (`null`, with `app_state_note`, for an app that reports none).
+- `qa_wait_check`: waits `seconds` (1 to 120) inside Symphony, then answers as `qa_check_app`,
+  with `waited_seconds` and the `app_state` the app reports after the wait. Call it wherever a step or this playbook says to wait or let the app
+  settle (10 seconds after a window opens, 30 seconds a step names, the few seconds macOS takes to
+  write a crash report). Never sleep in your shell: the harness blocks it, and an answer that says
+  the app was healthy "after the wait" must come from this call.
 - `qa_sample`: samples the app's threads on the QA VM for `seconds` (1 to 10, default 3) and
   returns the main thread's heaviest stack (`stack`, outermost frame first, each with its sample
   count), with the whole report saved to `qa-evidence/<name>.txt`. Pass the `page` on screen. It
@@ -106,12 +128,51 @@ worktree's configured app and on apps you launched:
 - `qa_gallery`: reads the Component Gallery the last `qa_build` built. With no arguments it
   returns the entries, their variations and the entries the PR's changed files affect. With an
   `entry` (and, for a screen, a `variation`; optionally a `width`: `laptop`, `desktop` or points)
-  it saves that entry's pictures to `qa-evidence/`.
+  it saves that entry's pictures to `qa-evidence/`. A component's call (its `entry` alone) draws
+  every variation of it on one board, in one picture. A picture this pass already drew comes back
+  with its `path` and `existing: true`, kept as it was: judge that file.
 - `qa_gallery_open`: opens the gallery's window on an `entry` (optionally a `variation`, a `width`
   and an `appearance`) and returns its PID, to drive like the app's.
 - `qa_screenshot`: saves the app's windows to `qa-evidence/<name>.png`. Each name can be used
   once; it never replaces an existing file. Pass `window_id` to save one window, such as the menu
   `qa_open_status_menu` opened.
+- `qa_crop`: cuts a rectangle (`x`, `y`, `width`, `height`, in points from the picture's top-left
+  corner) out of a picture a `qa_*` tool saved (`path`, such as `qa-evidence/home.png`), enlarges
+  it `zoom` times (2 by default) and saves it as `qa-evidence/<name>.png`, for a "2x crop" a step
+  asks for or a close look at an icon, a gap or a border. For a window's screenshot, a point on
+  screen is that point minus the window frame's `x` and `y` (`qa_screenshot` returns the frame).
+- `qa_measure`: measures inside such a picture, in points: with `points`, the distance between two
+  points; with `edges` (regions, each with the `side` to find: `left`, `right`, `top` or
+  `bottom`), where each region's edge is and, for two or more on one axis, their `offset` and
+  whether they are `aligned` within `within` points (1 by default). Use it for a step that asks
+  for an alignment or a gap by sight ("within 1 pt").
+- `qa_elements`: lists the named elements on screen as the app itself reports them (its QA build
+  writes the report): each element's stable `name` (also its accessibility identifier, see "QA
+  names" below), its `frame` in screen points (the points of `qa_ax_tree`'s frames and
+  `qa_click`), `visible` (some of it shows), `fully_visible` (all of it shows), `shown` (the part
+  that shows), `selected`, `focused`, and the frames of its named `parts` (a row's
+  `identifier`, `title`). It also returns the app's `state` (as `app_state` above), its `windows`
+  and `names`, the naming scheme. `prefix` (such as `queue-row-`) and `visible_only` narrow it.
+  Take element names from here and from "QA names", never from a search of the code. An app that
+  writes no report answers `qa_elements_missing`.
+- `qa_scroll_to`: brings a named element into view by its `name`: Symphony scrolls the list as
+  `qa_scroll` does until the app reports the element wholly shown, and returns it with its
+  `frame`, `parts`, `scrolls` and the app's `state`; an element taller than its list comes back
+  at once with its top shown and `partly_shown`. A row a lazy list has not drawn yet is looked for
+  `direction` (`down`, then `up`, when you name none); pass `at`, a shown element of the list,
+  when the window has more than one scroll area. It answers `qa_element_not_found` when the
+  element never shows.
+- `qa_measure_elements`: measures between two named elements, or their parts (`name:part`, such
+  as `queue-row-TP-12:title`), from the frames the app reports, never from a picture: each edge's
+  and centre's `offsets` from `a` to `b`, which are `aligned` within `within` points (0.5 by
+  default), the `gap` on each axis (negative when they overlap), the `size` difference and the
+  `distance` between their centres.
+- A value the app holds is read from the app, never judged by eye: names, sizes, gaps and
+  alignments of named elements from `qa_elements` and `qa_measure_elements` (the app's own
+  frames); the page shown, the selection and the focus from `app_state`; other positions and order
+  from `qa_ax_tree`'s frames; health from `qa_check_app`. A picture is for how a thing looks;
+  `qa_crop` and `qa_measure` are for that. Symphony crops and measures pictures itself: never
+  write image code, decode a PNG or call `sips`.
 - `qa_open_status_menu`: opens the app's status-bar menu (its menu bar item) on screen, as a
   click on the item would, and returns the menu's `window_id` and `frame` once it shows. Close it
   with `qa_key` and `key: "escape"`. Never press the status item with `qa_ax_press` or
@@ -142,6 +203,71 @@ worktree's configured app and on apps you launched:
 Do not edit files in the worktree, gitignored ones included (such as build caches):
 `qa_build` and `qa_launch_app` refuse a modified checkout.
 
+QA names: the stable names the app gives the elements QA walks, also their accessibility
+identifiers (`qa_ax_tree`'s `identifier`). `qa_elements` lists the ones on screen with this scheme
+(`names`); a plan names elements by them, never by a search of the code. `<ticket>` is a ticket
+identifier (`TP-12`), `<slot>` a slot's number from 1, `<n>` a place from 1, `<title>`,
+`<label>`, `<id>` and `<column>` a title, a label, an id or a column's id in lower case with
+dashes. Two elements with one name on screen are told apart from the top: the first keeps the
+name, the next is `<name>#2`.
+
+Home:
+- `queue-row-<ticket>`: a row of Home's queue; parts `number`, `handle`, `elbow`, `lead`,
+  `identifier`, `title`, `doneCount`, `dependencies`, `marks`, `repo`, `start`.
+- `done-row-<ticket>`: a row of Home's Recently done list; parts `identifier`, `title`.
+- `queue-drop-line`: the line a dragged queue row would land on.
+- `queue-done-count`: an epic row's done count, which shows or hides its done sub-tickets.
+- `recently-done-head`: the Recently done list's head, which folds it.
+- `recently-done-range`: the Recently done list's range control.
+- `slot-card-<slot>`: a running slot's card on Home; parts `lead`, `identifier`, `title`, `marks`.
+- `slot-line-<slot>`: a running slot's line in the slot strip; parts `lead`, `identifier`,
+  `title`, `marks`.
+- `epic-slot-card-<slot>`, `epic-slot-band-<slot>`, `epic-slot-done-count-<slot>`,
+  `epic-slot-upcoming-<slot>`, `epic-slot-done-<slot>`: an epic's running slot card, its band,
+  its done count, its upcoming sub-tickets and its done sub-tickets.
+
+The window and its pages' section lists:
+- `sidebar-<title>`: a row of the window's sidebar, such as `sidebar-home`; `selected` while it
+  is current.
+- `section-<title>`: a row of a page's section list (Settings' sections), such as
+  `section-notifications`; `selected` while it is current.
+
+The Inbox (Home's drawer) and every decision to answer:
+- `inbox-drawer`: the drawer; parts `title`, `close`.
+- `inbox-review-<ticket>`: the item the drawer shows; parts `header`, `badges`, `title`,
+  `actions`.
+- `inbox-action-<title>`: one of the item's action buttons, such as
+  `inbox-action-send-decision`.
+- `decision-<n>`: a decision to answer (a Question block) by its place from 1, in the Inbox, on
+  the ticket page or in the Journal; parts `question`, `story`, `options`, `option-<n>`,
+  `write-in`, `send`.
+
+The ticket page:
+- `ticket-head`: its head; parts `identifier`, `repo`, `epic`, `priority`, `label-<title>`,
+  `title`, `situation`, `moves`.
+- `ticket-decisions-line`: the decisions line (A question waits on you, Answer).
+- `ticket-decisions`: the decisions column beside the page.
+- `ticket-plan`, `ticket-brief`, `ticket-lifecycle`: the plan, brief and Lifecycle panels.
+- `ticket-timeline`: the timeline, the ticket's ledger of runs and events; parts `title`,
+  `composer`.
+- `step-<title>`: a run's step by its title, such as `step-write-the-code`; part `head`.
+- `ticket-pull-request`, `ticket-decided`: the Pull request and Decisions panels.
+- `ticket-connected`: the Connected panel; parts `epic`, `sub-tickets`, `waiting-on` (its
+  blockers), `holding-up`.
+
+Work › Tickets, Initiatives, Providers and Settings:
+- `tickets-row-<ticket>`: a row of the Tickets table; its parts are its cells by column id
+  (`<column>`); `selected` while picked.
+- `initiative-card-<ticket>`: an epic's card on Initiatives; parts `identifier`, `progress`,
+  `title`, `strip`; `selected` while picked.
+- `initiative-head`: the picked epic's story head.
+- `initiative-row-<ticket>`: a sub-ticket's row in the story; parts `number`, `mark`,
+  `identifier`, `title`, `trail`.
+- `provider-card-<id>`: a provider's card on Providers; `selected` while picked.
+- `provider-head`: the picked provider's head; parts `id`, `move`, `name`, `situation`.
+- `settings-group-<title>`: a group of settings by its title.
+- `settings-row-<label>`: one setting's row by its label; parts `label`, `line`, `control`.
+
 Servers the app talks to (a stand-in for an outside service, a proxy to the dev server Symphony
 started) run in your shell on this host; never a stub you write of the project's own server or
 API, which is the system under test. For each one:
@@ -156,7 +282,7 @@ API, which is the system under test. For each one:
   shell tool's background option, with a time limit). Have it log each request, and quote the
   app's requests from that log in the step's `details`.
 - When the server cannot listen on the port, or the app still cannot reach it, mark the steps
-  that need it `blocked` with the error in `details`.
+  that need it {{status:blocked}} with the error in `details`.
 
 Fixtures or the live server. Every pass can show the app a state from fixtures (`api_fixtures`).
 When the prompt has a "Live server" section, Symphony also runs the project's own server on the
@@ -178,7 +304,7 @@ what the step proves, and then on fixtures unless it needs the round trip:
   (a look checked on a fixture, then a move made live) names both.
 - A step whose state no committed fixture has is a finding: say so in `findings`, so a fixture is
   committed for the next pass. Never build one under `qa-evidence/` to prove a step.
-- A step that needs the round trip on a pass with no live server is `unprovable`, with that
+- A step that needs the round trip on a pass with no live server is {{status:unprovable}}, with that
   reason in its `details`: "needs the live server; this pass reads fixtures only". Never prove it
   from a fixture. On a stepped pass Symphony marks such a step itself before any session (from its
   check's setting, or from the plan's `needs`), so no walk session runs for it; the same holds
@@ -341,8 +467,7 @@ GitHub or Linear in QA:
   ticket number inside the path is not a chip. Clicking the `index.html` one asks the default
   browser to open it (the file does not exist on the QA host, so the browser shows it missing),
   and clicking the `.png` one reveals it in Finder instead of picking the option. Open TP-892
-  from the Inbox: its **Your decision** card shows the same `index.html` link. Walk it at
-  1440×900, light and dark: the link stays readable and nothing on the cards is clipped.
+  from the Inbox: its **Your decision** card shows the same `index.html` link. Walk it in light and dark: the link stays readable and nothing on the cards is clipped.
 - **Unasked choices on a plan (TP-1197):** pass
   `macos/Tests/Fixtures/director-app/inbox-unasked-choices` as `api_fixtures`. It is `inbox` with
   four choices SHOP-330's plan run could not ask, each with a long title. In the Inbox, SHOP-330's
@@ -350,7 +475,7 @@ GitHub or Linear in QA:
   reached its limit of questions. Not asked: …" with all four titles; the triangle is orange and
   the text stays the primary colour. Choose Approve Plan…: the sheet says the same, then "The plan
   stays as written: its 2 open questions are not answered." The other Inbox items carry no such
-  line. Walk it at 1440×900, light and dark: every title is readable and nothing on the page or the
+  line. Walk it in light and dark: every title is readable and nothing on the page or the
   sheet is clipped.
 - **An epic that gave up its lane (TP-1431):** pass
   `macos/Tests/Fixtures/director-app/inbox-lane-yielded` as `api_fixtures`. It is `inbox` with
@@ -358,7 +483,7 @@ GitHub or Linear in QA:
   Overview, the Initiatives card's DOCS-20 row shows, under its bar and legend, the secondary line
   "Gave up its lane: No sub-ticket Symphony can dispatch: priorities below Urgent. DOCS-24 (Todo,
   priority High), DOCS-25 (Todo, priority High)", wrapped to at most two lines; BIL-200, which holds
-  a lane, shows no such line. Walk it at 1440×900, light and dark: the line stays readable in the
+  a lane, shows no such line. Walk it in light and dark: the line stays readable in the
   secondary colour and nothing in the card is clipped.
 - **Ticket timeline (TP-1193):** pass `macos/Tests/Fixtures/director-app/ticket-ledger` as
   `api_fixtures` and open SHOP-410 from Tickets (Code Review & QA). Its clock is 2026-10-18 11:20
@@ -371,8 +496,8 @@ GitHub or Linear in QA:
   full image opens in a sheet, and Esc closes it. VoiceOver reads the chevron as "Collapse QA run
   1, failed", a thumbnail as "Screenshot Run header at 1440×900, opens full size", the
   placeholder as "Screenshot Verdict badge after refresh unavailable", and the running symbol as
-  "Running". Walk it at 1440×900 and 2560×1440, light and dark: nothing clipped; at 1440×900
-  the thumbnails wrap when the window narrows and the page scrolls. Then launch with
+  "Running". Walk it in light and dark: nothing clipped; the
+  thumbnails wrap when the window narrows and the page scrolls. Then launch with
   `macos/Tests/Fixtures/director-app/ticket-ledger-no-feed` (an older Symphony, no feed): the
   same ticket's timeline is today's, "Implementation run 1", "QA pass run 1" and "QA failed"
   with "on bbb2222", and the app doesn't crash.
@@ -384,9 +509,36 @@ GitHub or Linear in QA:
   output" link under it, and "Paused on your answer" with the stopped symbol. Click "Test
   output": a sheet shows the test run's text in a monospaced, selectable block ("1 test, 1
   failure" … "right: :failed"), and Esc closes it. VoiceOver reads the link as "Test output,
-  opens its text" and the unavailable line as "Build output unavailable". Walk it at 1440×900
-  and 2560×1440, light and dark: nothing clipped. On the live server the seed gives QA-105 the
+  opens its text" and the unavailable line as "Build output unavailable". Walk it in light and dark: nothing clipped. On the live server the seed gives QA-105 the
   same history, with its own test output to open and its build output gone.
+- **A step read as a conversation (TP-1688):** pass
+  `macos/Tests/Fixtures/director-app/ticket-steps` as `api_fixtures` and open SHOP-410.
+  "Implementation run 2" ended; unfold it and its "Write the code" step. The step opens on one
+  folded line, "23 actions · read 1 file, ran 22 commands", then the red test's own row in the
+  problem treatment ("Failed", "Bash", the command, then the first lines of what came back). The
+  agent's notes follow at reading size across the column, their Markdown rendered (bold, inline
+  code, a numbered plan, a bullet list, a code block) and none cut. Under each note, 4 pt below
+  it, one fold line: a count and a gist, the files written or edited as chips ("3 actions · wrote
+  ActivityFilterStore.swift ActivityFilterStoreTests.swift edited ActivityPane.swift"). The build
+  that failed three times back to back is one row with "×3". The time is a small line above an
+  entry only when the minute changes. Click one fold line: only that group opens, as monospace
+  rows (tool, short description, result). Click "Show all events" in the step's header: every
+  group of the step opens; again, they all fold. "Implementation run 3" is running on "Write the
+  code": its last entry, the note "Found a subtle bug…", carries "Working" and its fold line
+  reads "2 actions so far". On the live server the seed gives QA-104's first implementation run
+  the same finished step, its saved transcript served by Symphony's own server.
+- **A run without steps keeps its conversation (TP-1689):** pass
+  `macos/Tests/Fixtures/director-app/ticket-review-conversation` as `api_fixtures` and open
+  SHOP-410. "Code Review run 1" ended: its header reads "Request changes" in amber with a return
+  arrow, its mark the same arrow in amber, no green check and no green chip, and its meta line
+  ("Claude Opus 5.5 · 2 min · 675K tokens · Sent back to Rework") never "Pushed and handed off".
+  Unfold it: its body reads its saved session, one fold line "6 actions · ran 5 commands, …" then
+  the review's note at reading size, and never "This run recorded no steps."; "Show all events"
+  sits at the end of its meta line, and a click opens every group (again, they fold). "QA run 1"
+  reads Blocked in the idle grey with a struck circle, neither amber nor red. "Code Review run 2"
+  is the run now, unfolded on no step: its note, a fold line "3 actions so far" with "Working",
+  and "Show all events" on its meta line. On the live server the seed gives QA-104's "Code Review
+  run 1" the same finished session, served by Symphony's own server.
 - **A grouped walk step (TP-1594):** pass
   `macos/Tests/Fixtures/director-app/ticket-grouped-walk` as `api_fixtures`, open Work ›
   Tickets (it lists SHOP-410 alone, in QA) and open SHOP-410. Its timeline holds "QA run 1" with the pass's steps, as Symphony's server writes
@@ -395,25 +547,25 @@ GitHub or Linear in QA:
   missing", and "Step 3" Done, each with its own mark. Unfold the step: each check's Expected
   and Actual sit under its own "Step N" heading. "Walk a step 4" stays a single step, Done.
   VoiceOver reads a check's line as "Step 2, failed, Agents shows two rows; Codex is missing".
-  Walk it at 1440×900 and 2560×1440, light and dark: nothing clipped.
+  Walk it in light and dark: nothing clipped.
 - **Conductor question options act (TP-1556):** on the live server the seed gives two tickets in
   QA a Conductor question. QA-112's has "Accept without QA", "Send back to add a failing upload"
   and "Run QA again": pick "Accept without QA" in the Inbox and QA-112 moves to Merging, its page
   shows QA skipped by decision, and its Inbox row goes. QA-113 had a QA pass end blocked after its
   question was asked: the Inbox lists one question for it, and "Go on as it is" takes the row away
-  and leaves it in QA with no pause. Look at both questions at 1440×900, light and dark.
+  and leaves it in QA with no pause. Look at both questions in light and dark.
 - **A merged ticket closes after its sub-ticket (TP-1560):** on the live server the seed's QA-114
   is no plan, its PR merged and it sits in Waiting on sub-tickets on its one open sub-ticket,
   QA-115: its page says it waits on its sub-tickets and names QA-115, never that the epic review
   is next. QA-115 and QA-116 are blocked by QA-114, yet neither is held by it. Cancel QA-115
   from its page: within a poll QA-114's page shows Done with no run started for it. Look at
-  QA-114 at 1440×900, light and dark.
+  QA-114 in light and dark.
 - **Initiatives from Symphony's split (TP-1620):** on the live server Work › Initiatives lists
   one parent, QA-117 ("Show each repository's spend on the Home page"), which Symphony split and
   which carries no plan label: its sub-tickets are QA-118 (Done), QA-119 and QA-120 (Todo), so its
   progress counts 1 of 3 done and QA-118 still shows under it. QA-109 carries the plan label and
   QA-114 has a sub-ticket, but Symphony split neither: neither is listed. The page looks as the
-  fixture's Initiatives do. Look at it at 1440×900, light and dark.
+  fixture's Initiatives do. Look at it in light and dark.
 - **Ticket note (TP-1195):** with the same `ticket-ledger` fixture, SHOP-410's page has a
   one-line field pinned under the page, "Add a note for the next run"; it stays on screen
   however far the page scrolls. The fixture's feed already holds the Director's note, "Note by
@@ -426,9 +578,8 @@ GitHub or Linear in QA:
   4,000 characters; this one has …". VoiceOver reads the field as "Note on SHOP-410" and the
   line as "Note not added: …". Then with `ticket-ledger-no-feed`, the field is dimmed and
   disabled, and the line under it says "This version of Symphony can't take notes. Update
-  Symphony to add one."; typing is impossible and no request is logged. Walk it at 1440×900 and
-  2560×1440, light and dark: the field and its line are never clipped, and at 2560×1440 the
-  field stops at 720 pt wide.
+  Symphony to add one."; typing is impossible and no request is logged. Walk it in light and dark: the field and its line are never clipped, and in a wide
+  window the field stops at 720 pt wide.
 - **Symphony's wait notes (TP-1552):** pass
   `macos/Tests/Fixtures/director-app/ticket-waiting-ci` as `api_fixtures` and open SHOP-410
   from Tickets. Its pull request #512 waits on CI: the ticket's status reads "Waiting for CI"
@@ -453,8 +604,8 @@ GitHub or Linear in QA:
   The live server proves that the page shows In Progress and its running line after the move. On
   Tickets, right-click SHOP-430's row: its menu has the same **Move to…** submenu. VoiceOver reads
   the menu as "Move SHOP-430 to another phase", an entry as "Move to In Progress", and the
-  checked one as "Backlog, the phase it is in". Walk it at 1440×900 and 2560×1440, light and
-  dark. At 1440×900 the menu is on screen without scrolling, and nothing on the action bar is
+  checked one as "Backlog, the phase it is in". Walk it in light and
+  dark. The menu is on screen without scrolling, and nothing on the action bar is
   clipped.
 - **Start Now (TP-1330):** pass `macos/Tests/Fixtures/director-app/start-now` as `api_fixtures`.
   Every slot is busy (three runs, `max_total` 3) and SHOP-320 waits in Todo on a slot. Open
@@ -468,10 +619,10 @@ GitHub or Linear in QA:
   SHOP-320's Start Now is dimmed with the tooltip "Dispatch is paused by the operator: Deploy
   freeze". The fixture's state stays the same; the live server proves that the page shows In
   Progress and its running line within seconds of the press while the other tickets keep their
-  order. Walk it at 1440×900 and 2560×1440, light and dark: nothing on the action bar is clipped.
+  order. Walk it in light and dark: nothing on the action bar is clipped.
 - **Ticket page at laptop width (TP-1448):** pass
-  `macos/Tests/Fixtures/director-app/ticket-page` as `api_fixtures` and size the window to
-  1440×900. The page replaced the cards page (Now, Ticket, Blocked by, Priority, Labels,
+  `macos/Tests/Fixtures/director-app/ticket-page` as `api_fixtures`, in the laptop width the step's setting
+  gives. The page replaced the cards page (Now, Ticket, Blocked by, Priority, Labels,
   Decisions and the note field under it are gone). Open TP-1244 from Tickets: the header has
   TP-1244 with its repo and epic chips, the title, the situation line "Working on the tests
   step", and the moves on their own row (Start Now dimmed, Force…, More with Stop Run… last in
@@ -499,7 +650,7 @@ GitHub or Linear in QA:
   Where the screen is too small for 1600 pt, the desktop width is proved by the
   `ticket-page-*-desktop` and `ticket-page-waiting-1590`/`-1610` stories in the Component Gallery. Walk it in light and
   dark.
-- **Answering from the ticket page (TP-1450):** the same `ticket-page` fixtures at 1440×900, on a
+- **Answering from the ticket page (TP-1450):** the same `ticket-page` fixtures, on a
   fresh launch (its answer reads once Symphony took a `decide`: the fixtures then serve each
   file's `.after-decide.json`). Open TP-1245 and press Answer…; press 2, 3, then 1: the option
   cards follow the keys. Press Return: the same consequence sheet as the Inbox's Send Decision
@@ -516,7 +667,7 @@ GitHub or Linear in QA:
   of content, the desktop's column has the same Send, and it slides out once the read drops the
   question. Walk it in light and dark, and once with Reduce Motion on: the question disappears
   at once.
-- **Cancel Ticket from the ticket page (TP-1317):** the same `ticket-page` fixtures at 1440×900.
+- **Cancel Ticket from the ticket page (TP-1317):** the same `ticket-page` fixtures.
   Open TP-1244 (running, PR #741 open) from its row in Work › Tickets, or on Home under in
   progress: the fixtures list TP-1244, TP-1245 and TP-1246 there. Choose **Cancel Ticket…** in
   More: a sheet titled "Cancel TP-1244?" says, in red, that it ends the agent, closes its pull
@@ -545,7 +696,7 @@ GitHub or Linear in QA:
   stops, its pull request closes with the note, nothing waits on it". Relaunch the app on a fresh
   QA root to see the before state again.
 - **Symphony late to answer its state (TP-1562):** pass
-  `macos/Tests/Fixtures/director-app/symphony-late` as `api_fixtures` at 1440×900. It is the
+  `macos/Tests/Fixtures/director-app/symphony-late` as `api_fixtures`. It is the
   `ticket-page` fixtures with `api/v1/state.late.json` (`{"after": 60, "for": 60}`): from 60 s
   after the app's first read until 120 s, every state read waits until 120 s, while the health
   read and every other read answer at once. Before 60 s, open Work › Tickets (TP-1244, TP-1245,
@@ -703,7 +854,7 @@ GitHub or Linear in QA:
   - Look: judge each page and Add Repo's last step in light and dark against
     the Component Gallery's `github-setup-*` stories, `add-repo-instant-updates-*.png` (six steps:
     `add-repo-instant-updates-six-steps-*.png`, and `add-repo-six-steps-*.png` for every page's
-    step indicator), at the laptop viewport (1440×900 pt): the sheet keeps its footer in place on
+    step indicator), in a laptop-sized window: the sheet keeps its footer in place on
     every page, and nothing is clipped.
 
 QA does three things, in this order: (a) the walkthrough steps marked `Proved by: QA` (no test
@@ -736,7 +887,7 @@ the app in one appearance:
 - **When the app ignores it:** the library prints `symphony-qa-appearance: dark` (or `light`) to
   the app's output once it has set the appearance, and `qa_quit_app` returns that output. When a
   screenshot is in the wrong appearance and that line is missing, the app's build refuses injected
-  libraries (the hardened runtime): mark the `Design check` `blocked`, quoting the output, and say
+  libraries (the hardened runtime): mark the `Design check` {{status:blocked}}, quoting the output, and say
   so in `findings`.
 - **Judge** each screenshot side by side with the deliverable's design: the ticket's or the parent's
   Screens (named under "Design" above), then `docs/design/design-system.md`. Compare layout,
@@ -752,9 +903,10 @@ the app in one appearance:
   its look is judged, and where a case the app rarely shows (a very long label, every size side
   by side) can be seen at all.
   1. Call `qa_gallery` with no arguments. It lists the entries (a component such as `button`, a
-     screen such as `ticket-page`), each with its variations, and `affected`: the entries the
-     PR's changed files are a reason to look at. Judge every affected entry. Never make up an
-     entry's or a variation's name: use the ones it returned.
+     screen such as `ticket-page`), each with its variations and the source files it shows. Judge
+     the entries whose files the PR's diff changes. Never make up an entry's or a variation's
+     name: use the ones it returned. (A stepped pass does not do this: Symphony draws the gallery of
+     the change and of its base, and its design check judges only the pictures that changed.)
   2. A component: call `qa_gallery` with its `entry`. It saves the entry's board to
      `qa-evidence/`, every variation together, in light and in dark, at its true size. Read the
      pictures.
@@ -826,7 +978,7 @@ anyway: Symphony's tool does it, or it is host setup. Where it can't be installe
   QA host's test signing identity in that call: say so in the report. When it fails with
   `qa_signing_identity_missing` or
   `qa_signing_identity_untrusted`, the QA host lacks its test signing identity: mark the steps that
-  need the pair `blocked` with the tool's message, finish the other steps, and answer `blocked`
+  need the pair {{status:blocked}} with the tool's message, finish the other steps, and answer {{status:blocked}}
   with that message.
   When it fails with `qa_host_missing_tool`, the QA host lacks a tool the pair's build needs
   (`minisign`, `jq`, …): do the same. Symphony files the fix for the QA host itself, so don't ask for
@@ -864,11 +1016,11 @@ anyway: Symphony's tool does it, or it is host setup. Where it can't be installe
    `Decide + inspector`): a layout loop or a constraint crash in a large window shows there. A
    page where it is not `healthy` (the app exited, it hung, or it wrote a new crash report) fails
    the step: quote its `problems`, which name the page and the window size, and list each one in
-   `findings`. When the app exits, wait 10 seconds and call `qa_check_app` once more, because
-   macOS writes the crash report a few seconds after the crash. When `qa_resize_window` returns
+   `findings`. When the app exits, call `qa_wait_check` with `seconds: 10`, because macOS writes
+   the crash report a few seconds after the crash. When `qa_resize_window` returns
    `limited: true`, the QA screen is under the target size: still walk at the size you got, say so
-   with the screen size and the size it needs, and mark the step `blocked`. Symphony reports a pass
-   the QA screen limited as `blocked` either way, so a person enlarges the QA screen, and reports a
+   with the screen size and the size it needs, and mark the step {{status:blocked}}. Symphony reports a pass
+   the QA screen limited as {{status:blocked}} either way, so a person enlarges the QA screen, and reports a
    pass that judged screens with no `qa_resize_window` call as `inconclusive`, and runs QA again.
 3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items,
    buttons, Settings), using `qa_ax_tree` to find elements and `qa_ax_press` to act. When an
@@ -880,17 +1032,22 @@ anyway: Symphony's tool does it, or it is host setup. Where it can't be installe
    - any other control: `qa_click` it;
    - a step that hovers over something (to show a button, a highlight) or right-clicks it: use
      `qa_hover` or `qa_context_menu` on it, and screenshot the state it shows. A step about the
-     cursor's shape: `qa_hover` the element and judge the result's `cursor`, not the tint;
-     `cursor_unreadable` blocks the step.
+     cursor's shape: `qa_hover` the element and judge the result's `cursor` and
+     `cursor_element`, the cursor the app reports it set there, not the tint; an `unrecorded`
+     `cursor_source` is a finding, not a block.
+   - a step that drags something (a row to another place, a card to another column, a divider):
+     `qa_drag` it from its element to the drop point, then read `qa_ax_tree` again for the new
+     order and screenshot it;
    - a step that reads rows below the fold or scrolls a list to its end (to load older rows):
      `qa_scroll` it with `edge: "bottom"`, read `qa_ax_tree` again for the rows that appeared, and
      screenshot the bottom of the list.
 4. Let every window settle before you judge it. A window can open at the right size and
    collapse seconds later, so a check right after opening proves nothing:
-   - wait about 10 seconds after the window opens (`sleep 10` in your shell);
+   - call `qa_wait_check` with `seconds: 10` and the `page` once the window opens: Symphony waits,
+     then checks the app. Never sleep in your shell;
    - change focus once: `qa_ax_press` with `action: "AXRaise"` on another window of the app,
      or press a different control, then raise the window under test again;
-   - wait a few more seconds, then read `qa_ax_tree` for that window.
+   - call `qa_wait_check` with a few `seconds` more, then read `qa_ax_tree` for that window.
 5. Judge the settled window from the tree, not from the window frame alone:
    - the controls the ticket describes are present (text fields, labels, buttons), with
      sensible titles and values;
@@ -912,25 +1069,25 @@ anyway: Symphony's tool does it, or it is host setup. Where it can't be installe
    OpenRouter Symphony starts for this pass: `qa_launch_app` points the app at it, and the
    Symphony the app runs (`symphony check` on Save) checks models against it too. The app never
    reaches openrouter.ai in QA, so never ask for a real key and never mark an OpenRouter step
-   `blocked` for want of one. The stub knows:
+   {{status:blocked}} for want of one. The stub knows:
    - one valid key, `sk-or-v1-symphony-qa-stub`: Test connection answers "Connected as Symphony
      QA stub: $1.25 used of a $10.00 limit, $8.75 left". Any other key is rejected ("OpenRouter
      rejected the key…"). The stub key is made up and public, so you may quote it;
    - three models: `symphony-qa/reasoning-tools` (tools and reasoning),
      `symphony-qa/tools-only` (tools, no reasoning, so Effort gets its note) and
      `symphony-qa/no-tools` (no tools, so the Models picker leaves it out).
-   Judge the walkthrough's OpenRouter steps with these, `pass` or `fail`. Checks with a real key
+   Judge the walkthrough's OpenRouter steps with these, {{status:pass}} or {{status:fail}}. Checks with a real key
    are manual and not part of QA.
 8. **Design check.** Run the target launch above for every UI deliverable and report one step per
    deliverable named `Design check: <deliverable>` (for example `Design check: status-bar menu`).
    Put its screenshots in its `evidence`, and in `details` name the design it compared with (the
    Screens document or HTML screen, and the screen in it, or "the design system alone: no Screens
-   cover it") and the appearance and size it judged. `pass` when the screenshots match the design;
-   `fail` when one visibly differs, naming what differs.
+   cover it") and the appearance and size it judged. {{status:pass}} when the screenshots match the design;
+   {{status:fail}} when one visibly differs, naming what differs.
 9. **Nothing on screen to judge.** In an epic review that launches no app, because the epic
    changed none, there is no window to size. Outside an epic review, a change with nothing on
    screen to judge owes no target resize either: build the app, launch it, call `qa_check_app`,
-   and answer `pass` with `"scope": "none"` and the reason.
+   and answer {{status:pass}} with `"scope": "none"` and the reason.
 10. Run `qa_quit_app` when you are done. It returns what the app wrote to its output; quote
    the lines that bear on a step in that step's `details`.
 11. Attach the screenshots that show each step's result with `linear_attach_file`
@@ -946,9 +1103,9 @@ Verdicts for this playbook:
   failing step. In `details` quote the relevant part of the settled AX tree (the window and
   its direct children, with frames) and attach the screenshot of that window.
 - When a tool returns `qa_permission_missing`, stop this playbook: mark each app step you
-  could not check `blocked` with the tool's message in `details`. Then continue with the
+  could not check {{status:blocked}} with the tool's message in `details`. Then continue with the
   steps of the other playbooks offered to you (such as `cli` or `web`) and report each of
-  them as `pass` or `fail`. Answer `blocked` with the tool's message as `reason`. Do the same
+  them as {{status:pass}} or {{status:fail}}. Answer {{status:blocked}} with the tool's message as `reason`. Do the same
   for `qa_helper_unavailable`, and for `qa_worker_missing`, `qa_worker_same_machine`,
   `qa_worker_unsafe` and `qa_worker_unreachable`, which mean there is no QA VM Symphony may use:
   never try to build or launch the app another way.

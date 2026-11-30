@@ -20,6 +20,16 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Implementation run 1 started by the Director", detail: "customer demo"}},
     {"run.ended", @run_ended, [@transcript], %{title: "Rework run 3 ended: handoff", detail: "Claude Opus 5.5 · 21 min · 13.4M tokens · transcript"}},
     {"attempt.pushed", %{head: "e051234abcdef", attempt: 5, intent: "Render the summary on record"}, [], %{title: "Attempt 5 pushed e051234", detail: "Render the summary on record"}},
+    {"run.changed",
+     %{
+       run_id: "run-3",
+       start_head: "aaa1111",
+       head: "bbb2222",
+       commits: [%{sha: "bbb2222", subject: "Record verdicts"}],
+       files: [%{path: "lib/a.ex", status: "modified"}, %{path: "lib/b.ex", status: "added"}],
+       commit_count: 1,
+       file_count: 2
+     }, [], %{title: "Changed 2 files in 1 commit", detail: "Record verdicts"}},
     {"verdict.recorded", %{kind: "code_review", outcome: "approve", head: "e051234abcdef"}, [], %{title: "Code Review verdict: approve", detail: "on e051234"}},
     {"decision.requested", %{title: "Close TP-612 as a duplicate", question: "Should TP-612 close as a duplicate of TP-668?"}, [],
      %{title: "Decision needed from the Director", detail: "Close TP-612 as a duplicate: Should TP-612 close as a duplicate of TP-668?"}},
@@ -30,7 +40,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"step.completed",
      Map.merge(%{step_id: "build", title: "Build", mode: "machine"}, %{outcome: "failed", returns_to: "code", returns_to_title: "writing the code"}) |> Map.put(:duration_ms, 240_000), ["out-1"],
      %{title: "Build failed after 4 min: back to writing the code", detail: "output kept"}},
-    {"evidence", %{caption: "The Activity tab after the fix", artifacts: ["a-1", "a-2"]}, [], %{title: "Evidence recorded with 2 files", detail: "The Activity tab after the fix"}},
+    {"evidence", %{caption: "The Activity tab after the fix"}, ["a-1", "a-2"], %{title: "Evidence recorded with 2 files", detail: "The Activity tab after the fix"}},
     {"finding.recorded",
      %{
        class: "content clipped",
@@ -43,6 +53,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      }, [], %{title: "QA found content clipped at laptop (1440×900): Activity with a job open", detail: "3rd finding of this class on this ticket · 2 screenshots"}},
     {"finding.resolved", %{finding_id: "01FINDING", how: "Let the row wrap", head: "e051234abcdef"}, [], %{title: "Finding marked resolved", detail: "Let the row wrap · on e051234"}},
     {"finding.confirmed", %{finding_id: "01FINDING", resolution: "01RESOLUTION", head: "f00ba12abcdef"}, [], %{title: "QA confirmed a finding fixed", detail: "on f00ba12"}},
+    {"tests.ran", %{passed: 41, failed: 1, skipped: 2, duration_ms: 95_000}, [], %{title: "Tests ran: 1 failed, 41 passed, 2 skipped", detail: "2 min"}},
     {"checklist.answered", %{item: "Dark mode checked?", answer: "Yes, both themes"}, [], %{title: "Checklist item answered", detail: "Dark mode checked?: Yes, both themes"}},
     {"ticket.cancelled", %{from: "Backlog", to: "Canceled", note: "superseded"}, [], %{title: "Cancelled from Backlog", detail: "superseded"}},
     {"ticket.moved", %{from: "Backlog", to: "In Progress", note: "its work is committed"}, [], %{title: "Moved to In Progress from Backlog", detail: "its work is committed"}},
@@ -194,7 +205,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("attempt.pushed", %{head: " "}) == %{title: "Attempt pushed", detail: nil}
     assert render("verdict.recorded", %{}) == %{title: "Review verdict", detail: nil}
     assert render("finding.recorded", %{evidence: [1, 2]}) == %{title: "QA found a defect", detail: nil}
+    # An evidence written before TP-1680 kept its files' ids in its payload too.
     assert render("evidence", %{artifacts: "a-1"}) == %{title: "Evidence recorded with 1 file", detail: nil}
+    assert render("evidence", %{caption: "Old", artifacts: ["a-1", "a-2"]}).title == "Evidence recorded with 2 files"
     assert render("drift.reverted", %{}) == %{title: "Moved back to its phase: it was moved to another state in Linear by hand", detail: nil}
     assert render("pause.set", %{}) == %{title: "Paused", detail: nil}
     assert render("pause.cleared", %{cleared: "all"}) == %{title: "Moving again", detail: nil}
@@ -462,17 +475,32 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert Summary.run_outcome([started, paused, ended("ended normally")], verdict("code_review", "approve")) == "Asked you a question"
       assert Summary.run_outcome([started, passed, ended("handoff")], verdict("code_review", "approve")) == "Approved"
       assert Summary.run_outcome([started, ended("handoff")], verdict("code_review", "rework")) == "Sent back to Rework"
+      assert Summary.run_outcome([started, ended("handoff")], verdict("code_review", "request_changes")) == "Sent back to Rework"
       assert Summary.run_outcome([started, ended("handoff")], verdict("code_review", "block")) == "Raised a decision for you"
       assert Summary.run_outcome([started, ended("ended normally")], verdict("qa", "pass")) == "Every walkthrough step passed"
       assert Summary.run_outcome([started, ended("ended normally")], verdict("qa", "fail")) == "Sent back to Rework"
       assert Summary.run_outcome([started, ended("ended normally")], verdict("qa", "skip")) == "QA skipped"
       # A verdict the table doesn't name says nothing; the run's end does.
       assert Summary.run_outcome([started, ended("handoff")], verdict("epic_review", "pass")) == "Pushed and handed off"
-      assert Summary.run_outcome([ended("handoff")], %Event{type: "verdict.recorded", payload: nil}) == "Pushed and handed off"
+      assert Summary.run_outcome([started, ended("handoff")], %Event{type: "verdict.recorded", payload: nil}) == "Pushed and handed off"
+    end
+
+    test "only a run whose kind pushes is pushed and handed off" do
+      pushed = fn kind ->
+        started = %Event{seq: 1, type: "run.started", payload: %{run_id: "run-1", run_kind: kind}, run_id: "run-1"}
+        Summary.run_outcome([started, ended("handoff")], nil)
+      end
+
+      for kind <- ~w(implementation rework review_feedback ci_fix), do: assert(pushed.(kind) == "Pushed and handed off")
+      for kind <- ~w(code_review qa epic_review landing conductor), do: assert(pushed.(kind) == nil)
+      # The kind on the run's end is enough, and a run whose kind Symphony didn't record says nothing.
+      step = %Event{seq: 2, type: "step.completed", payload: %{step_id: "code", outcome: "passed"}, run_id: "run-1"}
+      assert Summary.run_outcome([step, %Event{ended("handoff") | payload: %{exit: "handoff", run_kind: "rework"}}], nil) == "Pushed and handed off"
+      assert Summary.run_outcome([ended("handoff")], nil) == nil
     end
 
     test "how a run ended, in a person's words" do
-      outcome = &Summary.run_outcome([ended(&1)], nil)
+      outcome = &Summary.run_outcome([%Event{seq: 1, type: "run.started", payload: %{run_kind: "implementation"}}, ended(&1)], nil)
 
       assert outcome.("handoff") == "Pushed and handed off"
       assert outcome.("usage limit") == "Stopped at the usage limit"
@@ -542,6 +570,15 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"run.started_by_person", %{run_id: "run_1", by: "the Director", note: "see #{@sha}"}},
       {"run.ended", %{run_id: "run_1", run_kind: "pre_push_review", exit: "handoff_missing", model: "claude-opus-5-5", effort: "medium", head: @sha, unpushed_head: @sha}},
       {"attempt.pushed", %{head: @sha, attempt: 2, intent: "Push #{@sha}"}},
+      {"run.changed",
+       %{
+         run_id: "run_1",
+         start_head: @sha,
+         head: @sha,
+         files: [%{path: "lib/a_b.ex", status: "renamed", from: "lib/c.ex"}],
+         file_count: 1,
+         commit_count: 0
+       }},
       {"verdict.recorded", %{kind: "code_review", outcome: "changes_requested", head: @sha, reason: "every journey verified (qa_pass)"}},
       {"decision.requested", %{title: "Ship it", question: "Ship #{@sha}?"}},
       {"decision.recorded", %{answer: "Yes", request: "req_1", key: "decision_key"}},
@@ -558,6 +595,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"finding.recorded", %{class: "visual_mismatch", severity: "major", description: "Cut at the edge", step: "Step 2"}},
       {"finding.resolved", %{finding_id: "f_1", how: "Wrapped it", head: @sha}},
       {"finding.confirmed", %{finding_id: "f_1", resolution: "r_1", head: @sha}},
+      {"tests.ran", %{passed: 12, failed: 0}},
       {"checklist.answered", %{item: "Dark mode", answer: "Yes"}},
       {"ticket.cancelled", %{from: "Backlog", to: "Canceled"}},
       {"ticket.moved", %{from: "Backlog", to: "Todo"}},
@@ -626,6 +664,16 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("phase.entered", %{to: "Merging", from: "QA", via: "qa_pass"}) == %{title: "Entered Merging from QA", detail: nil}
     end
 
+    test "what a run changed counts its files and commits, from the lists when no count is kept" do
+      one_file = %{run_id: "r", start_head: "a", head: "b", files: [%{path: "a", status: "added"}]}
+      assert render("run.changed", one_file) == %{title: "Changed 1 file", detail: nil}
+
+      assert render("run.changed", %{run_id: "r", start_head: "a", head: "b", commits: [%{sha: "b", subject: "Empty"}, %{sha: "c"}]}) ==
+               %{title: "Made 2 commits", detail: "Empty"}
+
+      assert render("run.changed", %{run_id: "r", start_head: "a", head: "b"}).title == "Made no change"
+    end
+
     test "a code a run, verdict, finding or hold carries reads as words" do
       assert render("run.ended", %{run_id: "r", exit: "handoff_missing"}).title == "Run ended: handoff missing"
       assert render("verdict.recorded", %{kind: "qa", outcome: "changes_requested"}).title == "QA verdict: changes requested"
@@ -644,6 +692,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       refute bookkeeping?.("note", %{text: "A person's note"})
       assert bookkeeping?.("workspace.synced", %{action: "none"})
       assert bookkeeping?.("workspace.synced", %{})
+      assert bookkeeping?.("run.changed", %{run_id: "r", start_head: "a", head: "b"})
       refute bookkeeping?.("workspace.synced", %{action: "reset"})
       refute bookkeeping?.("phase.entered", %{to: "QA"})
     end

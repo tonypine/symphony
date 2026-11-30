@@ -23,16 +23,24 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
     public var durationMs: Int?
     /// True on a result whose tool failed.
     public var failed: Bool
+    /// On a tool call, the tool's name as Symphony gave it ("Bash", "Edit"); nil on a line saved before it did.
+    public var tool: String?
+    /// On a tool call, the file its input names (the file it reads, writes or edits).
+    public var file: String?
 
-    enum CodingKeys: String, CodingKey { case kind, text, at, durationMs, failed }
+    enum CodingKeys: String, CodingKey { case kind, text, at, durationMs, failed, tool, file }
 
-    public init(kind: Kind, text: String, at: String? = nil, durationMs: Int? = nil, failed: Bool = false) {
+    public init(
+        kind: Kind, text: String, at: String? = nil, durationMs: Int? = nil, failed: Bool = false, tool: String? = nil, file: String? = nil
+    ) {
         self.kind = kind
         self.text = text
         self.at = at
         self.date = at.flatMap(TicketPage.date)
         self.durationMs = durationMs
         self.failed = failed
+        self.tool = tool
+        self.file = file
     }
 
     public init(from decoder: Decoder) throws {
@@ -43,6 +51,8 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
         date = at.flatMap(TicketPage.date)
         durationMs = try? container.decodeIfPresent(Int.self, forKey: .durationMs)
         failed = (try? container.decodeIfPresent(Bool.self, forKey: .failed)) == true
+        tool = (try? container.decodeIfPresent(String.self, forKey: .tool))?.trimmingWhitespace().nonEmpty
+        file = (try? container.decodeIfPresent(String.self, forKey: .file))?.trimmingWhitespace().nonEmpty
     }
 
     /// The lines of a `transcript` artifact: one JSON object a line. A line that isn't one, or of a kind the app
@@ -53,17 +63,22 @@ public struct TranscriptLine: Equatable, Hashable, Decodable {
             .compactMap { try? decoder.decode(TranscriptLine.self, from: Data($0.utf8)) }
     }
 
-    /// A tool call's tool: "Bash" of "Bash: mix test". Nil on another kind, or a call with no name before a colon.
+    /// A tool call's tool, as its row names it: the line's `tool`, or for a line saved before Symphony gave one, "Bash"
+    /// of "Bash: mix test". Nil on another kind, or a call with neither. Only the row's drawing reads the text; what a
+    /// step did is counted from `tool` alone (`ActionGist`).
     public var toolName: String? {
-        guard kind == .tool, let colon = text.range(of: ": ") else { return nil }
+        guard kind == .tool else { return nil }
+        if let tool { return tool }
+        guard let colon = text.range(of: ": ") else { return nil }
         let name = text[..<colon.lowerBound]
         return name.isEmpty || name.contains(" ") ? nil : String(name)
     }
 
-    /// A tool call's arguments in short, "mix test" of "Bash: mix test"; any other line's text.
+    /// A tool call's arguments in short, "mix test" of "Bash: mix test"; any other line's text, and a call's whose text
+    /// is only its tool's name.
     public var body: String {
         guard let name = toolName else { return text }
-        return String(text.dropFirst(name.count + 2))
+        return text.hasPrefix(name + ": ") ? String(text.dropFirst(name.count + 2)) : (text == name ? "" : text)
     }
 
     /// "840 ms", "1.2 s", "2 min 4 s": how long a result's tool took.
@@ -181,7 +196,8 @@ public struct RunStep: Equatable, Identifiable {
             case .failed: .problem
             case .paused: .you
             case .skipped: .idle
-            case .blocked: .problem
+            // Blocked waits on nothing the person does: the idle grey, so amber stays for what waits on them.
+            case .blocked: .idle
             }
         }
 
@@ -193,7 +209,7 @@ public struct RunStep: Equatable, Identifiable {
             case .failed: "xmark.circle.fill"
             case .paused: "questionmark.circle.fill"
             case .skipped: "arrow.uturn.forward.circle"
-            case .blocked: "exclamationmark.circle.fill"
+            case .blocked: "circle.slash"
             }
         }
 
@@ -205,7 +221,7 @@ public struct RunStep: Equatable, Identifiable {
             case .failed: "xmark"
             case .paused: "questionmark"
             case .skipped: "arrow.uturn.forward"
-            case .blocked: "exclamationmark"
+            case .blocked: "circle.slash"
             }
         }
     }
@@ -226,6 +242,8 @@ public struct RunStep: Equatable, Identifiable {
     public var liveLines: [TranscriptLine] = []
     /// The screenshots the run recorded while it was in this step.
     public var screenshots: [TicketScreenshot] = []
+    /// The facts the run recorded while it was in this step, oldest first: drawn in its conversation where recorded.
+    public var facts: [RunFact] = []
 
     public init(
         id: String, stepID: String, title: String, state: State, reason: String? = nil, durationSeconds: Int? = nil,
@@ -261,7 +279,7 @@ public struct RunStep: Equatable, Identifiable {
 
     /// Whether the step has lines to unfold into: a transcript, or the run now's lines. The step the run now is on
     /// unfolds before its first line comes, so that line fades in where the person sees it.
-    public var canUnfold: Bool { isLive || transcript != nil || !liveLines.isEmpty || answer != nil || hasLongReason }
+    public var canUnfold: Bool { isLive || transcript != nil || !liveLines.isEmpty || answer != nil || hasLongReason || !facts.isEmpty }
 
     /// What the pointer shows on a step that can't unfold.
     public var cannotUnfoldReason: String? { canUnfold ? nil : Self.nothingYet }
@@ -317,14 +335,17 @@ public struct FoldState: Equatable {
 
 public struct RunGroupModel: Equatable, Identifiable {
     public enum State: String, Equatable {
-        case running, passed, failed, stopped
+        /// `sentBack`: a review that sent the work back (the prototype's Sent back: amber, the return arrow).
+        /// `blocked`: a review that could not go on; it waits on nothing the person does, so it reads idle.
+        case running, passed, failed, stopped, sentBack, blocked
 
         public var status: DesignTokens.Status {
             switch self {
             case .running: .working
             case .passed: .done
             case .failed: .problem
-            case .stopped: .idle
+            case .stopped, .blocked: .idle
+            case .sentBack: .you
             }
         }
 
@@ -335,6 +356,8 @@ public struct RunGroupModel: Equatable, Identifiable {
             case .passed: "checkmark.circle.fill"
             case .failed: "exclamationmark.triangle.fill"
             case .stopped: "stop.circle"
+            case .sentBack: "arrow.uturn.backward.circle.fill"
+            case .blocked: "circle.slash"
             }
         }
 
@@ -345,9 +368,34 @@ public struct RunGroupModel: Equatable, Identifiable {
             case .passed: "checkmark"
             case .failed: "exclamationmark"
             case .stopped: "stop.fill"
+            case .sentBack: "arrow.uturn.backward"
+            case .blocked: "circle.slash"
+            }
+        }
+
+        /// The glyph of the run's badge when it is not its status's own: the return arrow of a send-back, the struck
+        /// circle of a block.
+        public var badgeSymbol: String? {
+            switch self {
+            case .sentBack: "arrow.uturn.backward"
+            case .blocked: "circle.slash"
+            case .running, .passed, .failed, .stopped: nil
+            }
+        }
+
+        /// The state a review's verdict gives its run, from the verdict's kind and outcome as Symphony records them;
+        /// nil for a verdict that keeps the run's own state (an approve, a QA pass or fail).
+        public static func verdict(kind: String?, outcome: String?) -> (State, String)? {
+            switch (kind?.lowercased(), outcome?.trimmingWhitespace().lowercased()) {
+            case ("code_review"?, "request_changes"?), ("code_review"?, "rework"?): (.sentBack, RunGroupModel.requestChanges)
+            case (_, "block"?), (_, "blocked"?): (.blocked, RunStep.State.blocked.word)
+            default: nil
             }
         }
     }
+
+    /// The word of a Code Review run whose verdict sent the work back.
+    public static let requestChanges = "Request changes"
 
     /// The run's id.
     public var id: String
@@ -378,6 +426,9 @@ public struct RunGroupModel: Equatable, Identifiable {
     public var transcript: TicketOutput?
     /// The screenshots the run recorded outside its steps, oldest first.
     public var screenshots: [TicketScreenshot] = []
+    /// The facts the run recorded outside its steps, oldest first: drawn in its conversation where recorded, or after
+    /// its steps.
+    public var facts: [RunFact] = []
     /// The Conductor's turn (run kind `conductor`): the timeline folds it behind "Show all events", where its update
     /// stands on its own.
     public var isMechanical = false
@@ -410,6 +461,14 @@ public struct RunGroupModel: Equatable, Identifiable {
 
     /// Unfolded by default while it runs; folded once it ended.
     public var opensByDefault: Bool { isLive }
+
+    /// The saved conversation of a run that walks no steps (a QA or Code Review run), once it ended: its session's
+    /// lines, which its body draws as it drew them while it ran.
+    public var savedConversation: TicketOutput? { steps.isEmpty && !isLive ? transcript : nil }
+
+    /// A run that walks no steps and has a conversation to draw: its newest lines while it runs, its saved session once
+    /// it ended. Its meta line carries "Show all events", as a step's header does for a step.
+    public var hasConversation: Bool { steps.isEmpty && (isLive ? !liveLines.isEmpty : transcript != nil) }
 
     /// "42 min so far" while it runs, "22 min" once it ended.
     public var duration: String? {
@@ -489,12 +548,17 @@ public struct RunGroupModel: Equatable, Identifiable {
         _ run: TicketEventsPayload.Run, events: [TicketEventsPayload.Event], runNow: RunNow? = nil, liveTokens: Int? = nil,
         reference: Date, conductorMessages: [ConductorMessage] = []
     ) -> RunGroupModel {
-        let (result, word) = TicketEventsPayload.runState(run)
-        let state: State = switch result {
+        let (result, runWord) = TicketEventsPayload.runState(run)
+        var state: State = switch result {
         case .current: .running
         case .done: .passed
         case .failed: .failed
         case .stopped: .stopped
+        }
+        var word = runWord
+        // A review that sent the work back or was blocked reads so, from its verdict's kind and outcome.
+        if let verdict = run.verdict, let picked = State.verdict(kind: verdict.kind, outcome: verdict.outcome) {
+            (state, word) = picked
         }
         let started = events.first { $0.type == "run.started" }
         let ended = events.last { $0.type == "run.ended" }
@@ -513,6 +577,7 @@ public struct RunGroupModel: Equatable, Identifiable {
         let live = state == .running
         var (steps, spans) = stepsAndSpans(events, live: live, runNow: runNow, reference: reference)
         let outside = placeScreenshots(events, in: &steps, spans: spans)
+        let outsideFacts = placeFacts(events, in: &steps, spans: spans)
         var group = RunGroupModel(
             id: run.runID,
             title: TicketEventsPayload.runTitle(kind: run.runKind, number: run.runNumber),
@@ -532,6 +597,7 @@ public struct RunGroupModel: Equatable, Identifiable {
         group.endAnswer = ended?.payload.answer.flatMap { $0.entries.isEmpty ? nil : $0 }
         group.transcript = ended?.artifacts.first { $0.kind == "transcript" }?.sessionLines
         group.screenshots = outside
+        group.facts = outsideFacts
         group.isMechanical = run.runKind == conductorKind
         // The steer's delivery stays a row of its own, unless the Conductor's message right beside it says the same words.
         let said = Set(conductorMessages.filter(\.actedOnRun).map(\.text))
@@ -573,6 +639,24 @@ public struct RunGroupModel: Equatable, Identifiable {
             guard !shots.isEmpty else { continue }
             let index = event.date.flatMap { date in steps.indices.last { spans[$0]?.contains(date) == true } }
             if let index { steps[index].screenshots += shots } else { outside += shots }
+        }
+        return outside
+    }
+
+    /// The facts the run's events carry (`RunFact.facts`), each in the step it was recorded in, else returned as the
+    /// run's own: a step's completion's in the step it completes, any other's in the newest step whose span holds when
+    /// it was recorded.
+    static func placeFacts(_ events: [TicketEventsPayload.Event], in steps: inout [RunStep], spans: [Int: StepSpan]) -> [RunFact] {
+        var outside: [RunFact] = []
+        for event in events {
+            let facts = RunFact.facts(event)
+            guard !facts.isEmpty else { continue }
+            var index: Int?
+            if event.type == "step.completed", let stepID = event.payload.stepID?.trimmingWhitespace().nonEmpty {
+                index = steps.indices.last { step in steps[step].stepID == stepID && (spans[step].map { span in span.end == event.date } ?? true) }
+            }
+            if index == nil { index = event.date.flatMap { date in steps.indices.last { spans[$0]?.contains(date) == true } } }
+            if let index { steps[index].facts += facts } else { outside += facts }
         }
         return outside
     }

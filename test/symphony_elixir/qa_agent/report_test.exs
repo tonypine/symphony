@@ -93,6 +93,26 @@ defmodule SymphonyElixir.QaAgent.ReportTest do
       assert length(Regex.scan(~r/· \*\*reopened\*\*/, body)) == 1
     end
 
+    test "reads a step's status and what QA saw from its stored answer, and the earlier fields from older evidence (TP-1680)" do
+      events = [
+        event("n1", "evidence", @second, %{
+          caption: "Step 1: fail",
+          step: "Step 1 Open the page",
+          result: %{status: "fail", expected: "Rows", actual: "$ qa_screenshot\nno rows"},
+          environment: "live"
+        }),
+        event("n2", "evidence", @second, %{caption: "Step 2: pass", step: "Step 2 Read the list", result: %{status: "pass"}}),
+        # Written before the answer had one shape: status and details beside the step.
+        evidence("n3", @second, %{step: "Step 3 Remove it", status: "blocked", details: "no seed"})
+      ]
+
+      body = Report.render(Map.merge(outcome(), %{events: events, run_id: @second, links: %{}}))
+
+      assert body =~ "- **fail** Step 1 Open the page (proved on the live server)\n\n  ```text\n  $ qa_screenshot\n  no rows\n  ```\n"
+      assert body =~ "- **pass** Step 2 Read the list\n"
+      assert body =~ "- **blocked** Step 3 Remove it\n\n  ```text\n  no seed\n  ```\n"
+    end
+
     test "keeps the same sections as the report rendered from the outcome" do
       given =
         outcome(%{
@@ -293,6 +313,25 @@ defmodule SymphonyElixir.QaAgent.ReportTest do
 
       # Rendering and publishing write no event.
       assert RunStore.list_ticket_events("issue-1354", []) == []
+    end
+
+    test "a step names a picture the run recorded as it took it by its path, and links that picture's artifact (TP-1681)", %{dir: dir} do
+      taken = ingest!(dir, "home.png", @png <> "home", "home.png")
+      other = ingest!(dir, "other.png", @png <> "other", "other.png")
+
+      events = [
+        event("p1", "evidence", @second, %{caption: "Screenshot home, taken during the QA step Walk step 1"}, [taken.id]),
+        event("p2", "evidence", @second, %{caption: "Screenshot other"}, [other.id]),
+        evidence("e1", @second, %{step: "Step 1 Open the page", status: "pass", links: ["qa-evidence/home.png", "https://ci.test/run/9"]})
+      ]
+
+      ledger = Report.ledger(issue(), events, @second, linear_client: linear_client(self()))
+      assert ledger.links == %{taken.id => %{label: "home.png", url: nil}}
+
+      body = Report.render(Map.merge(outcome(), ledger))
+      assert body =~ "- **pass** Step 1 Open the page (evidence: home.png (artifact `#{taken.id}`), https://ci.test/run/9)\n"
+      assert length(Regex.scan(~r/^- \*\*/m, body)) == 1
+      refute body =~ other.id
     end
 
     test "a file with no label is uploaded under its short id; a failed upload is logged and leaves the file unlinked", %{dir: dir} do

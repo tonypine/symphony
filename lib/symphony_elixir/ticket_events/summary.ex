@@ -99,6 +99,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   0.6M tokens · Asked you a question"), from its `run.started`, `run.ended` and step events in the
   order they were written and its `verdict.recorded` (or nil): a question its last step paused on,
   else its verdict, else how it ended. Nil while it runs, and for an end with nothing to add.
+
+  "Pushed and handed off" is said only of a run whose kind pushes (implementation, rework, review
+  feedback, CI fix), read from its `run.ended` or `run.started`: a review run on the head another run
+  handed off ends with the same `handoff` exit, and pushed nothing.
   """
   @spec run_outcome([Event.t()], Event.t() | nil) :: String.t() | nil
   def run_outcome(events, verdict) when is_list(events) do
@@ -109,8 +113,18 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       is_nil(ended) -> nil
       paused?(last_step) -> "Asked you a question"
       outcome = verdict_outcome(verdict) -> outcome
-      true -> ended.payload |> map_or_empty() |> text(:exit) |> exit_outcome()
+      true -> ended.payload |> map_or_empty() |> text(:exit) |> exit_outcome(run_kind(events))
     end
+  end
+
+  # The run kinds that push their work: only their `handoff` exit was a push of their own.
+  @pushing_kinds ~w(implementation rework review_feedback ci_fix)
+
+  defp run_kind(events) do
+    Enum.find_value(events, fn
+      %Event{type: type, payload: %{} = payload} when type in ["run.ended", "run.started"] -> text(payload, :run_kind)
+      _event -> nil
+    end)
   end
 
   defp paused?(%Event{type: "step.completed", payload: %{} = step}), do: text(step, :outcome) == "paused"
@@ -118,6 +132,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   @verdict_outcomes %{
     {"code_review", "approve"} => "Approved",
+    {"code_review", "request_changes"} => "Sent back to Rework",
     {"code_review", "rework"} => "Sent back to Rework",
     {"code_review", "block"} => "Raised a decision for you",
     {"qa", "pass"} => "Every walkthrough step passed",
@@ -129,14 +144,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp verdict_outcome(_verdict), do: nil
 
   # The run's exit, as `Orchestrator` writes it: "handoff", "ended normally", "stopped: …", "failed (…)".
-  defp exit_outcome("handoff"), do: "Pushed and handed off"
-  defp exit_outcome("usage limit"), do: "Stopped at the usage limit"
-  defp exit_outcome("model API unreachable"), do: "Couldn't reach the model"
-  defp exit_outcome("waiting for CI"), do: "Ended to wait for CI"
-  defp exit_outcome("stopped: " <> why), do: "Stopped: " <> why
-  defp exit_outcome("failed" <> _why), do: "Failed"
-  defp exit_outcome("token budget spent" <> _spent), do: "Stopped: its token budget was spent"
-  defp exit_outcome(_exit), do: nil
+  defp exit_outcome("handoff", kind) when kind in @pushing_kinds, do: "Pushed and handed off"
+  defp exit_outcome("usage limit", _kind), do: "Stopped at the usage limit"
+  defp exit_outcome("model API unreachable", _kind), do: "Couldn't reach the model"
+  defp exit_outcome("waiting for CI", _kind), do: "Ended to wait for CI"
+  defp exit_outcome("stopped: " <> why, _kind), do: "Stopped: " <> why
+  defp exit_outcome("failed" <> _why, _kind), do: "Failed"
+  defp exit_outcome("token budget spent" <> _spent, _kind), do: "Stopped: its token budget was spent"
+  defp exit_outcome(_exit, _kind), do: nil
 
   defp running(started, %Event{payload: %{} = step} = last) do
     run = run_name(map_or_empty(started.payload))
@@ -192,6 +207,15 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {title, [model_name(payload) | usage]}
   end
 
+  # What a run changed, from git: how many files and commits, the commits' subjects as the detail.
+  defp summary("run.changed", payload, _event) do
+    files = count(payload, :file_count) || length(list(field(payload, :files)))
+    commits = count(payload, :commit_count) || length(list(field(payload, :commits)))
+    title = changed_title(files, plural(commits, "commit"))
+    subjects = for %{} = commit <- list(field(payload, :commits)), subject = text(commit, :subject), do: subject
+    {title, [Enum.join(subjects, " · ")]}
+  end
+
   defp summary("attempt.pushed", payload, _event) do
     title = Enum.join(["Attempt", count(payload, :attempt), "pushed", short_sha(text(payload, :head))] |> Enum.reject(&is_nil/1), " ")
     {title, [text(payload, :intent) || text(payload, :pr_url)]}
@@ -237,9 +261,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   # A stored `step.skipped`, from before it was folded into `step.completed`.
   defp summary("step.skipped", payload, _event), do: {"Step skipped", [text(payload, :title)]}
 
-  defp summary("evidence", payload, _event) do
-    title = "Evidence recorded" <> suffix(" with ", plural(length(strings(field(payload, :artifacts))), "file"))
+  # An evidence's files are the event's artifacts; one written before kept their ids in its payload too.
+  defp summary("evidence", payload, event) do
+    files = with [] <- strings(Map.get(event, :artifacts)), do: strings(field(payload, :artifacts))
+    title = "Evidence recorded" <> suffix(" with ", plural(length(files), "file"))
     {title <> suffix(", ", environment(text(payload, :environment))), [text(payload, :caption)]}
+  end
+
+  # A run's test result, from the counts it recorded: the failures first, as they are what a person acts on.
+  defp summary("tests.ran", payload, _event) do
+    counts = [failed_count(count(payload, :failed)), "#{count(payload, :passed) || 0} passed", skipped_count(count(payload, :skipped))]
+    {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
   end
 
   defp summary("finding.recorded", payload, event) do
@@ -490,12 +522,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   @doc """
   Whether `event` only records Symphony's bookkeeping: a review waiting on the PR watcher, GitHub
-  showing a stale check, a workspace already on the PR head. The timeline leaves it out of its
+  showing a stale check, a workspace already on the PR head, what a run changed. The timeline leaves it out of its
   default view; the feed keeps it for Diagnostics.
   """
   @spec bookkeeping?(Event.t()) :: boolean()
   def bookkeeping?(%Event{type: "note", payload: %{} = payload}), do: text(payload, :signal) in @bookkeeping_signals
   def bookkeeping?(%Event{type: "workspace.synced", payload: %{} = payload}), do: text(payload, :action) in [nil, "none"]
+  # What a run changed is the run view's to draw (its own ticket), not a line of the default timeline.
+  def bookkeeping?(%Event{type: "run.changed"}), do: true
   def bookkeeping?(%Event{}), do: false
 
   # What each of Symphony's rules does, as a person names it: "Rule: blockers first".
@@ -612,6 +646,15 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     missed = if (count(details, :missed_earlier) || 0) > 0, do: "#{count(details, :missed_earlier)} missed earlier"
     join([plural(count(details, :findings_count) || 0, "finding"), missed])
   end
+
+  defp changed_title(files, commits) when files > 0, do: "Changed " <> plural(files, "file") <> suffix(" in ", commits)
+  defp changed_title(_files, commits), do: "Made " <> (commits || "no change")
+
+  defp failed_count(failed) when is_integer(failed) and failed > 0, do: "#{failed} failed"
+  defp failed_count(_failed), do: nil
+
+  defp skipped_count(skipped) when is_integer(skipped) and skipped > 0, do: "#{skipped} skipped"
+  defp skipped_count(_skipped), do: nil
 
   defp plural(0, _noun), do: nil
   defp plural(1, noun), do: "1 #{noun}"

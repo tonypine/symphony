@@ -3,9 +3,10 @@ defmodule SymphonyElixir.QaDriverTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{AgentEnv, Paths, PathSafety, QaDriver}
+  alias SymphonyElixir.{AgentEnv, Artifacts, Paths, PathSafety, QaDriver, RunStore, TicketEvents}
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.QaDriver.{DevServerLease, Host, ReleasePair}
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.QaDriver.{DevServerLease, Host, Picture, ReleasePair}
 
   @app "macos/build/Demo.app"
   # The first line of the release pair's build script, which unlocks the keychain and runs make.
@@ -153,10 +154,11 @@ defmodule SymphonyElixir.QaDriverTest do
         "ax-set-value" => {~s({"ok":true,"element":{"path":"0.2","role":"AXTextField"}}), 0},
         "ax-select" => {~s({"ok":true,"selected":true,"element":{"path":"0.3.1","role":"AXRow","selected":true}}), 0},
         "click" => {~s({"ok":true,"clicked":{"x":120,"y":200},"clicks":1,"element":{"path":"0.4","role":"AXButton"}}), 0},
-        "hover" => {~s({"ok":true,"hovered":{"x":120,"y":200},"settled":true,"under_pointer":{"role":"AXRow"},"cursor":"pointing_hand"}), 0},
+        "hover" => {~s({"ok":true,"hovered":{"x":120,"y":200},"settled":true,"under_pointer":{"role":"AXRow"}}), 0},
         "context-menu" => {~s({"ok":true,"clicked":{"x":120,"y":200},"menu":{"path":"2","role":"AXMenu","items":[{"path":"2.0","role":"AXMenuItem","title":"Pause"}]},"window_id":31}), 0},
         "scroll" => {~s({"ok":true,"scrolled":{"x":300,"y":200},"via":"pid","edge":"bottom","at_edge":true,"visible":{"count":16,"last":{"role":"AXRow","text":"Run 120"}}}), 0},
-        "key" => {~s({"ok":true,"key":"return","modifiers":[],"window":{"role":"AXWindow"},"focused":{"role":"AXOutline"}}), 0}
+        "key" => {~s({"ok":true,"key":"return","modifiers":[],"window":{"role":"AXWindow"},"focused":{"role":"AXOutline"}}), 0},
+        "drag" => {~s({"ok":true,"via":"hid","from":{"x":120,"y":200},"to":{"x":120,"y":340},"hold_ms":150,"steps":30,"settled":true,"changed":true,"under_pointer":{"role":"AXRow"}}), 0}
       },
       Map.get(overrides, :helper_replies, %{})
     )
@@ -296,6 +298,27 @@ defmodule SymphonyElixir.QaDriverTest do
     defp failed(status, output), do: %{status: :failed, tree: "tree", exit_status: status, output: output}
   end
 
+  # `HostBuilder`, except that the base's commit (`base123`) gets `:qa_gallery_base_record`: one
+  # record for every ask, or a list answering each ask in turn, where `:build` is what
+  # `HostBuilder` builds. Each ask of the base is sent as `{:base_fetch, opts}`.
+  defmodule BaseBuilder do
+    @moduledoc false
+    def fetch(repo_key, "base123", ticket, opts) do
+      send(self(), {:base_fetch, Keyword.delete(opts, :heartbeat)})
+
+      case Process.get(:qa_gallery_base_record) do
+        [next | rest] ->
+          Process.put(:qa_gallery_base_record, rest)
+          if next == :build, do: HostBuilder.fetch(repo_key, "base123", ticket, opts), else: next
+
+        record ->
+          record
+      end
+    end
+
+    def fetch(repo_key, head, ticket, opts), do: HostBuilder.fetch(repo_key, head, ticket, opts)
+  end
+
   # The driver options that make its `qa_build` take what `HostBuilder` builds with `host`. A QA host
   # whose builds the test plays (`stored`) has its app stored at that path there.
   defp builder_opts(host, playbook, stored \\ nil) do
@@ -323,7 +346,7 @@ defmodule SymphonyElixir.QaDriverTest do
           git: Keyword.get(opts, :git, &clean_git/2)
         ] ++
           Keyword.merge(defaults, Keyword.take(opts, [:repo_key, :qa_build, :ticket])) ++
-          Keyword.take(opts, [:start_stub, :status_menu_poll, :release_pair_timeout_ms, :relaunch_poll_ms, :feed_poll, :log_context, :heartbeat])
+          Keyword.take(opts, [:start_stub, :status_menu_poll, :release_pair_timeout_ms, :relaunch_poll_ms, :feed_poll, :log_context, :heartbeat, :sleep])
       )
 
     on_exit(fn -> QaDriver.stop(driver) end)
@@ -371,6 +394,7 @@ defmodule SymphonyElixir.QaDriverTest do
       assert "qa_put_file" in QaDriver.tools()
       assert "qa_gallery" in QaDriver.tools()
       assert "qa_gallery_open" in QaDriver.tools()
+      for tool <- ~w(qa_drag qa_crop qa_measure qa_wait_check), do: assert(tool in QaDriver.tools())
       assert error_code(QaDriver.call_tool(nil, "qa_build", %{})) == "qa_driver_unavailable"
     end
 
@@ -646,6 +670,13 @@ defmodule SymphonyElixir.QaDriverTest do
 
       broken_git = start_driver(worktree, git: fn _args, _cwd -> {"fatal: not a git repository", 128} end)
       assert error_code(QaDriver.call_tool(broken_git, "qa_build", %{})) == "qa_git_failed"
+
+      long_output = String.duplicate("x", 600) <> "fatal: end"
+      noisy_git = start_driver(worktree, git: fn _args, _cwd -> {long_output, 128} end)
+      assert {:error, {:qa_tool, "qa_git_failed", message}} = QaDriver.call_tool(noisy_git, "qa_build", %{})
+      assert message =~ "git status failed (exit 128): …"
+      assert String.ends_with?(message, "fatal: end")
+      refute message =~ String.duplicate("x", 600)
     end
 
     test "refuses gitignored files the agent planted or changed", %{worktree: worktree} do
@@ -1160,8 +1191,11 @@ defmodule SymphonyElixir.QaDriverTest do
       {driver, pid} = launched_app(worktree)
       pid_arg = Integer.to_string(pid)
 
-      assert {:ok, %{"settled" => true, "under_pointer" => %{"role" => "AXRow"}, "cursor" => "pointing_hand"}} =
+      # The app wrote no cursor report: the tool says so, and guesses no cursor.
+      assert {:ok, %{"settled" => true, "under_pointer" => %{"role" => "AXRow"}, "cursor" => nil, "cursor_source" => "no_report", "cursor_note" => note}} =
                QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+
+      assert note =~ "wrote no cursor report"
 
       assert_received {:cmd, @helper, ["hover", ^pid_arg, "0.3.1"], _opts}
 
@@ -1251,13 +1285,134 @@ defmodule SymphonyElixir.QaDriverTest do
       refute_received {:cmd, @helper, ["scroll" | _rest], _opts}
     end
 
-    test "passes an unreadable cursor on to the agent with its reason and no shape", %{worktree: worktree} do
-      reason = "The current cursor matches none of the system's named cursors: the app draws its own image there."
-      reply = Jason.encode!(%{"ok" => true, "hovered" => %{"x" => 120, "y" => 200}, "settled" => true, "cursor" => nil, "cursor_unreadable" => reason})
-      {driver, pid} = launched_app(worktree, host: host(%{helper_replies: %{"hover" => {reply, 0}}}))
+    # TP-1678: the cursor the app reports in its QA root, `cursor/<pid>.json`.
+    defp write_cursor!(driver, pid, fields) do
+      %{qa_root: qa_root} = GenServer.call(driver, :config)
+      report = Map.merge(%{"version" => 1, "at" => "2026-11-25T17:00:00Z", "pid" => pid, "pointer" => %{"x" => 120, "y" => 200}}, fields)
+      File.mkdir_p!(Path.join(qa_root, "cursor"))
+      File.write!(Path.join([qa_root, "cursor", "#{pid}.json"]), Jason.encode!(report))
+    end
 
-      assert {:ok, %{"cursor" => nil, "cursor_unreadable" => ^reason}} =
+    defp recorded(cursor, element), do: %{"cursor" => cursor, "element" => element, "frame" => %{"x" => 100, "y" => 190, "w" => 80, "h" => 24}}
+
+    test "returns the cursor the app recorded at the pointer and the element that set it", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+
+      kinds = [{"pointing_hand", "queue-row-TP-1"}, {"i_beam", "settings-row-name"}, {"open_hand", "phases-list"}, {"closed_hand", "phases-list"}, {"resize_left_right", nil}]
+
+      for {kind, element} <- kinds do
+        write_cursor!(driver, pid, %{"cursor" => kind, "element" => element, "source" => "recorded", "recorded" => recorded(kind, element), "app_cursor" => kind})
+
+        assert {:ok, %{"hovered" => %{"x" => 120}, "cursor" => ^kind, "cursor_element" => ^element, "cursor_source" => "recorded", "cursor_settled" => true, "app_cursor" => ^kind} = reply} =
+                 QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+
+        assert reply["cursor_note"] =~ "The app set #{kind} here"
+        if element, do: assert(reply["cursor_note"] =~ "for #{element}"), else: assert(reply["cursor_note"] =~ "outside any named element")
+        refute Map.has_key?(reply, "cursor_recorded")
+        refute Map.has_key?(reply, "cursor_unreadable")
+      end
+    end
+
+    test "returns the arrow, and says no element set one, where nothing set a cursor", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+      write_cursor!(driver, pid, %{"cursor" => "arrow", "source" => "none", "app_cursor" => "arrow"})
+
+      assert {:ok, %{"cursor" => "arrow", "cursor_element" => nil, "cursor_source" => "none", "cursor_note" => note} = reply} =
+               QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "x" => 120, "y" => 200})
+
+      assert note == "No element set a cursor here: the arrow, the system's default."
+      refute Map.has_key?(reply, "cursor_unreadable")
+    end
+
+    test "marks a cursor set outside the recorded places as such, with what they set there", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+      write_cursor!(driver, pid, %{"cursor" => "i_beam", "source" => "unrecorded", "recorded" => recorded("pointing_hand", "open-button"), "app_cursor" => "i_beam"})
+
+      assert {:ok, %{"cursor" => "i_beam", "cursor_element" => nil, "cursor_source" => "unrecorded", "cursor_recorded" => %{"cursor" => "pointing_hand", "element" => "open-button"}} = reply} =
                QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+
+      assert reply["cursor_note"] =~ "set outside the places that record the cursor (they set pointing_hand for open-button here)"
+      assert reply["cursor_note"] =~ "That is a finding"
+
+      write_cursor!(driver, pid, %{"cursor" => "resize_up_down", "source" => "unrecorded", "app_cursor" => "resize_up_down"})
+      assert {:ok, %{"cursor_source" => "unrecorded", "cursor_recorded" => nil, "cursor_note" => note}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+      assert note =~ "(they set none here)"
+
+      write_cursor!(driver, pid, %{"cursor" => "crosshair", "source" => "unrecorded", "recorded" => recorded("pointing_hand", nil)})
+      assert {:ok, %{"cursor_note" => note}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+      assert note =~ "(they set pointing_hand, outside any named element here)"
+
+      write_cursor!(driver, pid, %{"cursor" => "arrow", "source" => "guessed"})
+      assert {:ok, %{"cursor_note" => note}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+      assert note =~ ~s(the source "guessed", which this driver does not know)
+    end
+
+    test "reads the cursor report again until it is for the point the pointer moved to", %{worktree: worktree} do
+      test = self()
+
+      sleep = fn ms ->
+        send(test, {:slept, ms})
+        Process.get(:cursor_after_sleep, fn -> :ok end).()
+        :ok
+      end
+
+      {driver, pid} = launched_app(worktree, sleep: sleep)
+      write_cursor!(driver, pid, %{"pointer" => %{"x" => 10, "y" => 10}, "cursor" => "arrow", "source" => "none"})
+
+      Process.put(:cursor_after_sleep, fn ->
+        write_cursor!(driver, pid, %{"pointer" => %{"x" => 120.4, "y" => 199.6}, "cursor" => "pointing_hand", "element" => "slot-card-1", "source" => "recorded"})
+      end)
+
+      assert {:ok, %{"cursor" => "pointing_hand", "cursor_element" => "slot-card-1", "cursor_settled" => true}} =
+               QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+
+      assert_received {:slept, 150}
+      refute_received {:slept, _ms}
+
+      # A report that never comes to the point is returned as the app's last word, marked unsettled.
+      Process.delete(:cursor_after_sleep)
+      write_cursor!(driver, pid, %{"pointer" => %{"x" => 10, "y" => 10}, "cursor" => "arrow", "source" => "none"})
+      assert {:ok, %{"cursor" => "arrow", "cursor_settled" => false, "cursor_note" => note}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+      assert note =~ "The app's last report is for the pointer at 10,10, not where it moved"
+      for _read <- 1..5, do: assert_received({:slept, 150})
+      refute_received {:slept, _ms}
+
+      write_cursor!(driver, pid, %{"pointer" => nil, "cursor" => "arrow", "source" => "none"})
+
+      assert {:ok, %{"cursor_settled" => false, "cursor_note" => "The app's last report says no pointer position. " <> _rest}} =
+               QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+    end
+
+    test "says when the app's cursor report cannot be read, and never names a cursor then", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree, sleep: fn _ms -> :ok end)
+      %{qa_root: qa_root} = GenServer.call(driver, :config)
+      File.mkdir_p!(Path.join(qa_root, "cursor"))
+
+      cases = [{"not json", "not the app's JSON cursor report"}, {~s({"version":2}), "version 2"}, {~s({"version":1,"cursor":"arrow"}), "not the app's JSON cursor report"}]
+
+      for {bytes, why} <- cases do
+        File.write!(Path.join([qa_root, "cursor", "#{pid}.json"]), bytes)
+        assert {:ok, %{"cursor" => nil, "cursor_source" => "bad_report", "cursor_note" => note}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "path" => "0.3.1"})
+        assert note =~ why
+      end
+    end
+
+    test "opens a context menu with no cursor in the answer", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+      write_cursor!(driver, pid, %{"cursor" => "pointing_hand", "source" => "recorded"})
+      assert {:ok, reply} = QaDriver.call_tool(driver, "qa_context_menu", %{"pid" => pid, "path" => "0.3.1"})
+      refute Map.has_key?(reply, "cursor")
+      refute Map.has_key?(reply, "cursor_unreadable")
+    end
+
+    test "the QA helper no longer compares the system's cursor images" do
+      helper = File.read!("priv/qa_driver/symphony-qa-driver.swift")
+
+      for gone <- ~w(namedCursors cursorPrint NamedCursorPrints cursorDistance currentCursor settledCursor addCursor cursor_unreadable currentSystem) do
+        refute helper =~ gone, "the helper still has #{gone}"
+      end
+
+      refute File.read!("lib/symphony_elixir/qa_driver.ex") =~ "cursor_unreadable"
     end
 
     test "passes the helper's row, click and key errors on to the agent", %{worktree: worktree} do
@@ -1278,6 +1433,39 @@ defmodule SymphonyElixir.QaDriverTest do
       assert {:error, {:qa_tool, "qa_not_on_screen", _message}} = QaDriver.call_tool(driver, "qa_hover", %{"pid" => pid, "x" => 5, "y" => 5})
       assert {:error, {:qa_tool, "qa_no_menu", _message}} = QaDriver.call_tool(driver, "qa_context_menu", %{"pid" => pid, "path" => "0.4"})
       assert {:error, {:qa_tool, "qa_no_scroll_area", _message}} = QaDriver.call_tool(driver, "qa_scroll", %{"pid" => pid, "path" => "0.4", "edge" => "top"})
+    end
+
+    test "a qa_screenshot through the agent's tools is on the ticket's record under the running step, and says so (TP-1681)", %{worktree: worktree} do
+      windows = %{windows: [%{id: 21, title: "Main", layer: 0, onscreen: true, frame: %{x: 0, y: 0, w: 800, h: 600}}]}
+      {driver, pid} = launched_app(worktree, host: host(%{helper_replies: %{"windows" => {Jason.encode!(windows), 0}}}))
+      issue_id = "issue-pictures-#{System.unique_integer([:positive])}"
+      run_id = "qa-run-#{issue_id}"
+      step = %{step_id: "walk_1", title: "Walk step 1", mode: "delegated"}
+      {:ok, started} = TicketEvents.record("demo", issue_id, "step.started", step, actor: {:agent, run_id, "qa"})
+
+      opts = [
+        tool_scope: :qa,
+        qa_driver: driver,
+        issue: %Issue{id: issue_id, identifier: "TP-9", repo_key: "demo"},
+        workspace: worktree,
+        run_id: run_id
+      ]
+
+      response = DynamicTool.execute("qa_screenshot", %{"pid" => pid, "name" => "home"}, opts)
+      assert response["success"]
+      assert %{"files" => [%{"path" => "qa-evidence/home.png"}], "recorded" => [recorded]} = Jason.decode!(response["output"])
+
+      assert [event] = RunStore.list_ticket_events(issue_id, types: ["evidence"])
+      assert %{"path" => "qa-evidence/home.png", "event_id" => event.id, "artifact_id" => hd(event.artifacts)} == recorded
+      assert %{run_id: ^run_id, parent: parent, payload: %{caption: "Screenshot home of Main, taken during the QA step Walk step 1"}} = event
+      assert parent == started.id
+      assert {:ok, %{label: "home.png"}} = Artifacts.get(hd(event.artifacts))
+
+      # A session with no ticket takes no picture: the helper is never asked for one.
+      response = DynamicTool.execute("qa_screenshot", %{"pid" => pid, "name" => "lost"}, Keyword.drop(opts, [:issue]))
+      refute response["success"]
+      assert %{"error" => %{"code" => "qa_picture_not_recorded"}} = Jason.decode!(response["output"])
+      refute File.exists?(Path.join(worktree, "qa-evidence/lost.png"))
     end
 
     test "captures each on-screen window or one window id into qa-evidence", %{worktree: worktree} do
@@ -1386,6 +1574,200 @@ defmodule SymphonyElixir.QaDriverTest do
       assert error_code(QaDriver.call_tool(driver, "qa_screenshot", %{"pid" => pid, "name" => "x"})) == "qa_screenshot_failed"
       refute File.exists?(Path.join(worktree, "qa-evidence/x.png"))
       assert File.read!(secret) == "host secret"
+    end
+  end
+
+  describe "qa_drag, qa_crop, qa_measure and qa_wait_check (TP-1676)" do
+    test "drags from one target to another through the helper, as a mouse does", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+      pid_arg = Integer.to_string(pid)
+
+      assert {:ok, %{"via" => "hid", "changed" => true, "under_pointer" => %{"role" => "AXRow"}}} =
+               QaDriver.call_tool(driver, "qa_drag", %{"pid" => pid, "from" => %{"path" => "0.3.1"}, "to" => %{"x" => 120, "y" => 340}})
+
+      assert_received {:cmd, @helper, ["drag", ^pid_arg, "0.3.1", "120,340", "150", "30"], opts}
+      assert opts[:timeout_ms] == 30_000
+
+      assert {:ok, _reply} =
+               QaDriver.call_tool(driver, "qa_drag", %{
+                 "pid" => pid,
+                 "from" => %{"x" => -5, "y" => 0},
+                 "to" => %{"path" => "0.4"},
+                 "hold_ms" => 0,
+                 "steps" => 200
+               })
+
+      assert_received {:cmd, @helper, ["drag", ^pid_arg, "-5,0", "0.4", "0", "200"], _opts}
+    end
+
+    test "checks the drag's arguments before the helper runs", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+      to = %{"x" => 1, "y" => 2}
+
+      for {args, words} <- [
+            {%{"to" => to}, "`from` is required"},
+            {%{"from" => "0.1", "to" => to}, "`from` is required"},
+            {%{"from" => to}, "`to` is required"},
+            {%{"from" => %{"path" => "0", "x" => 1}, "to" => to}, "`from`: Pass an element `path` or a point's `x` and `y`, not both."},
+            {%{"from" => to, "to" => %{"x" => 1}}, "`to`: Pass an element `path`"},
+            {%{"from" => to, "to" => to, "hold_ms" => 5_001}, "`hold_ms` must be an integer from 0 to 5000"},
+            {%{"from" => to, "to" => to, "steps" => 1}, "`steps` must be an integer from 2 to 200"}
+          ] do
+        assert {:error, {:qa_tool, "invalid_arguments", message}} = QaDriver.call_tool(driver, "qa_drag", Map.put(args, "pid", pid))
+        assert message =~ words
+      end
+
+      assert error_code(QaDriver.call_tool(driver, "qa_drag", %{"pid" => 4_242, "from" => to, "to" => to})) == "qa_pid_not_launched"
+      refute_received {:cmd, @helper, ["drag" | _rest], _opts}
+    end
+
+    test "names what kept the helper from dragging", %{worktree: worktree} do
+      covered = {~s({"error":{"code":"covered","message":"Dock covers point 1,2"}}), 1}
+      {driver, pid} = launched_app(worktree, host: host(%{helper_replies: %{"drag" => covered}}))
+      point = %{"x" => 1, "y" => 2}
+
+      assert {:error, {:qa_tool, "qa_covered", "Dock covers point 1,2"}} = QaDriver.call_tool(driver, "qa_drag", %{"pid" => pid, "from" => point, "to" => point})
+    end
+
+    test "waits inside Symphony, then checks the app as qa_check_app does", %{worktree: worktree} do
+      test = self()
+      sleep = fn ms -> send(test, {:slept, ms}) && :ok end
+      ping = %{"ax-ping" => {~s({"ok":true,"responding":true}), 0}}
+      {driver, pid} = launched_app(worktree, sleep: sleep, host: host(%{helper_replies: ping}))
+
+      assert {:ok, %{"healthy" => true, "running" => true, "responding" => true, "page" => "Home", "waited_seconds" => 30}} =
+               QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => 30, "page" => "Home"})
+
+      assert_received {:slept, 30_000}
+      assert_received {:cmd, @helper, ["ax-ping", _pid], _opts}
+      assert QaDriver.app_check(driver).checked
+
+      for seconds <- [0, 121, "30", nil] do
+        assert {:error, {:qa_tool, "invalid_arguments", message}} = QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => seconds})
+        assert message =~ "`seconds` must be an integer from 1 to 120"
+      end
+
+      assert error_code(QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => 5, "page" => 7})) == "invalid_arguments"
+      assert error_code(QaDriver.call_tool(driver, "qa_wait_check", %{"seconds" => 5})) == "invalid_arguments"
+      assert error_code(QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => 4_242, "seconds" => 5})) == "qa_pid_not_launched"
+      refute_received {:slept, _ms}
+    end
+
+    # TP-1677: the app's element report, in its QA root on the QA host.
+    defp write_elements!(driver, pid, elements, page \\ "overview") do
+      %{qa_root: qa_root} = GenServer.call(driver, :config)
+      window = %{"number" => 7, "title" => "Symphony", "frame" => %{"x" => 0, "y" => 25, "w" => 1000, "h" => 500}, "key" => true}
+      state = %{"page" => page, "page_title" => "Home", "ticket" => nil, "selected" => ["sidebar-home"], "focused" => []}
+      report = %{"version" => 1, "at" => "2026-11-25T15:00:00Z", "pid" => pid, "windows" => [window], "state" => state, "elements" => elements, "names" => []}
+      File.mkdir_p!(Path.join(qa_root, "elements"))
+      File.write!(Path.join([qa_root, "elements", "#{pid}.json"]), Jason.encode!(report))
+    end
+
+    defp named(name, y, visible \\ true) do
+      title = %{"x" => 180, "y" => y + 8, "w" => 300, "h" => 16}
+      frame = %{"x" => 100, "y" => y, "w" => 800, "h" => 32}
+      flags = %{"selected" => false, "focused" => false}
+      Map.merge(flags, %{"name" => name, "frame" => frame, "visible" => visible, "window" => 7, "parts" => %{"title" => title}})
+    end
+
+    test "lists the named elements the app reports, with their parts' frames and its state", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+
+      assert {:error, {:qa_tool, "qa_elements_missing", message}} = QaDriver.call_tool(driver, "qa_elements", %{"pid" => pid})
+      assert message =~ "The app wrote no element report in its QA root"
+
+      write_elements!(driver, pid, [named("queue-row-TP-1", 100), named("queue-row-TP-2", 700, false), named("sidebar-home", 40)])
+
+      assert {:ok, %{"elements" => elements, "count" => 3, "state" => %{"page" => "overview", "selected" => ["sidebar-home"]}}} =
+               QaDriver.call_tool(driver, "qa_elements", %{"pid" => pid})
+
+      assert %{"name" => "queue-row-TP-1", "parts" => %{"title" => %{"x" => 180, "y" => 108}}} = hd(elements)
+
+      assert {:ok, %{"elements" => [%{"name" => "queue-row-TP-1"}]}} =
+               QaDriver.call_tool(driver, "qa_elements", %{"pid" => pid, "prefix" => "queue-row-", "visible_only" => true})
+
+      assert error_code(QaDriver.call_tool(driver, "qa_elements", %{"pid" => pid, "visible_only" => "yes"})) == "invalid_arguments"
+      assert error_code(QaDriver.call_tool(driver, "qa_elements", %{"pid" => 4_242})) == "qa_pid_not_launched"
+      assert error_code(QaDriver.call_tool(driver, "qa_elements", %{})) == "invalid_arguments"
+    end
+
+    test "measures between named elements from the frames the app reports, with no picture", %{worktree: worktree} do
+      {driver, pid} = launched_app(worktree)
+      write_elements!(driver, pid, [named("queue-row-TP-1", 100), named("queue-row-TP-2", 140)])
+
+      assert {:ok, %{"aligned" => aligned, "gap" => %{"y" => 8.0}, "offsets" => %{"top" => 40.0}}} =
+               QaDriver.call_tool(driver, "qa_measure_elements", %{"pid" => pid, "a" => "queue-row-TP-1", "b" => "queue-row-TP-2"})
+
+      assert aligned == ["center_x", "left", "right"]
+
+      assert {:ok, %{"aligned" => ["center_x", "left", "right"]}} =
+               QaDriver.call_tool(driver, "qa_measure_elements", %{"pid" => pid, "a" => "queue-row-TP-1:title", "b" => "queue-row-TP-2:title", "within" => 1})
+
+      assert error_code(QaDriver.call_tool(driver, "qa_measure_elements", %{"pid" => pid, "a" => "queue-row-TP-9", "b" => "queue-row-TP-2"})) == "qa_element_not_found"
+      assert error_code(QaDriver.call_tool(driver, "qa_measure_elements", %{"pid" => pid, "a" => "queue-row-TP-1"})) == "invalid_arguments"
+      assert error_code(QaDriver.call_tool(driver, "qa_measure_elements", %{"pid" => 4_242, "a" => "a", "b" => "b"})) == "qa_pid_not_launched"
+      assert error_code(QaDriver.call_tool(driver, "qa_measure_elements", %{"a" => "a", "b" => "b"})) == "invalid_arguments"
+    end
+
+    test "scrolls a named element into view with the helper's scroll, until the app reports it shown", %{worktree: worktree} do
+      test = self()
+      scrolled = %{"scroll" => {~s({"ok":true,"moved":{"x":0,"y":247}}), 0}}
+      # The tool runs in the caller's process: the app reports again while Symphony waits after the scroll.
+      sleep = fn ms ->
+        send(test, {:slept, ms})
+        Process.get(:report_after_sleep, fn -> :ok end).()
+        :ok
+      end
+
+      {driver, pid} = launched_app(worktree, sleep: sleep, host: host(%{helper_replies: scrolled}))
+      write_elements!(driver, pid, [named("done-row-TP-1", 700, false)])
+      Process.put(:report_after_sleep, fn -> write_elements!(driver, pid, [named("done-row-TP-1", 300)]) end)
+
+      assert {:ok, %{"name" => "done-row-TP-1", "frame" => %{"y" => 300}, "scrolls" => 1, "state" => %{"page" => "overview"}}} =
+               QaDriver.call_tool(driver, "qa_scroll_to", %{"pid" => pid, "name" => "done-row-TP-1"})
+
+      assert_received {:cmd, @helper, ["scroll", _pid, "500,275", "0,247", "pixel"], _opts}
+      assert_received {:slept, 400}
+
+      assert error_code(QaDriver.call_tool(driver, "qa_scroll_to", %{"pid" => pid})) == "invalid_arguments"
+      assert error_code(QaDriver.call_tool(driver, "qa_scroll_to", %{"pid" => 4_242, "name" => "x"})) == "qa_pid_not_launched"
+    end
+
+    test "says which page the app shows, and what is selected, after the wait", %{worktree: worktree} do
+      ping = %{"ax-ping" => {~s({"ok":true,"responding":true}), 0}}
+      {driver, pid} = launched_app(worktree, sleep: fn _ms -> :ok end, host: host(%{helper_replies: ping}))
+
+      assert {:ok, %{"healthy" => true, "app_state" => nil, "app_state_note" => note}} =
+               QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => 2})
+
+      assert note =~ "The app wrote no element report"
+
+      write_elements!(driver, pid, [named("sidebar-home", 40)], "tickets")
+
+      assert {:ok, %{"healthy" => true, "app_state" => %{"page" => "tickets", "selected" => ["sidebar-home"], "at" => "2026-11-25T15:00:00Z"}}} =
+               QaDriver.call_tool(driver, "qa_wait_check", %{"pid" => pid, "seconds" => 2})
+
+      assert {:ok, %{"app_state" => %{"page" => "tickets"}}} = QaDriver.call_tool(driver, "qa_check_app", %{"pid" => pid})
+    end
+
+    test "crops and measures a picture the pass saved, without the QA host", %{worktree: worktree} do
+      driver = start_driver(worktree)
+      black_box = fn x, y -> if x in 4..9 and y in 2..7, do: <<0, 0, 0, 255>>, else: <<255, 255, 255, 255>> end
+      rgba = for y <- 0..9, x <- 0..19, into: <<>>, do: black_box.(x, y)
+      File.mkdir_p!(Path.join(worktree, "qa-evidence"))
+      File.write!(Path.join(worktree, "qa-evidence/home.png"), QaDriver.Picture.encode(20, 10, rgba, 2))
+
+      assert {:ok, %{"path" => "qa-evidence/home-icon.png", "scale" => 4, "pixels" => %{"w" => 12, "h" => 12}}} =
+               QaDriver.call_tool(driver, "qa_crop", %{"path" => "qa-evidence/home.png", "name" => "home-icon", "x" => 2, "y" => 1, "width" => 3, "height" => 3})
+
+      assert File.regular?(Path.join(worktree, "qa-evidence/home-icon.png"))
+
+      edges = [%{"x" => 0, "y" => 0, "width" => 10, "height" => 5, "side" => "left"}, %{"x" => 0, "y" => 0, "width" => 10, "height" => 5, "side" => "right"}]
+      measured = QaDriver.call_tool(driver, "qa_measure", %{"path" => "home.png", "edges" => edges})
+      assert {:ok, %{"edges" => [%{"at" => 2.0}, %{"at" => 5.0}], "distance" => 3.0}} = measured
+
+      assert error_code(QaDriver.call_tool(driver, "qa_measure", %{"path" => "gone.png", "edges" => edges})) == "qa_picture_missing"
+      refute_received {:cmd, @helper, _args, _opts}
     end
   end
 
@@ -3853,20 +4235,32 @@ defmodule SymphonyElixir.QaDriverTest do
       "foundation" => ["Tokens.swift"]
     }
 
-    # A QA VM whose built bundle carries the gallery (unless `present: false`): `--entries` and
-    # `--affected` answer as the gallery does, and `--shot` writes the pictures it prints.
+    # A QA VM whose built bundle carries the gallery (unless `present: false`): `--entries`
+    # answers as the gallery does, `--shot` writes the pictures it prints, and `--shot-all` writes
+    # `opts[:drawn]`'s pictures, the change's first and its base's next (`{name, png}` each). The
+    # comparison's `cmp` runs here, for real.
     defp gallery_host(opts) do
       host(%{
         cmd: fn
           "/bin/test", ["-x", _gallery], _opts ->
             {:ok, {"", if(Keyword.get(opts, :present, true), do: 0, else: 1)}}
 
-          "/bin/sh", ["-c", script, "sh", gallery | paths] = args, cmd_opts ->
-            if script =~ "--affected" and String.ends_with?(gallery, "SymphonyGallery") do
-              {:ok, {Jason.encode!(%{"all" => false, "entries" => for("macos/Sources/SymphonyBarUI/Button.swift" <- paths, do: "button")}), 0}}
-            else
-              default_cmd("/bin/sh", args, cmd_opts, replies(%{}))
-            end
+          "/usr/bin/grep", ["-q", "-a", "-F", "--", "--shot-all", _gallery], _opts ->
+            {:ok, {"", 0}}
+
+          "/bin/sh", ["-c", script | _rest] = args, cmd_opts ->
+            if script =~ "cmp -s",
+              do: {:ok, System.cmd("/bin/sh", args)},
+              else: default_cmd("/bin/sh", args, cmd_opts, replies(%{}))
+
+          executable, ["--shot-all" | _rest] = args, _opts ->
+            true = String.ends_with?(executable, "/Contents/Helpers/SymphonyGallery")
+            [drawn | rest] = Process.get(:qa_gallery_draws, Keyword.get(opts, :drawn, []))
+            Process.put(:qa_gallery_draws, rest)
+            out = List.last(args)
+            File.mkdir_p!(out)
+            for {name, png} <- drawn, do: File.write!(Path.join(out, name), png)
+            {:ok, {Enum.map_join(drawn, "", fn {name, _png} -> Path.join(out, name) <> "\n" end), 0}}
 
           executable, args, cmd_opts ->
             if String.ends_with?(executable, "/Contents/Helpers/SymphonyGallery") do
@@ -3901,45 +4295,132 @@ defmodule SymphonyElixir.QaDriverTest do
       {:ok, {Enum.join(pictures, "\n") <> "\n", 0}}
     end
 
-    # The QA decision's git: the merge base, then the paths the head changes against it.
-    defp changed_git(paths) do
+    # The git of a change whose base is commit `base123`.
+    defp base_git(status \\ 0) do
       fn
-        ["merge-base", "origin/main", "HEAD"], _cwd -> {"abc123\n", 0}
-        ["diff", "--name-only", "abc123", "HEAD"], _cwd -> {Enum.join(paths, "\n") <> "\n", 0}
+        ["merge-base", "origin/main", "HEAD"], _cwd -> if(status == 0, do: {"base123\n", 0}, else: {"fatal: Not a valid object name origin/main\n", status})
         args, cwd -> clean_git(args, cwd)
       end
     end
 
     defp built_gallery(worktree, opts \\ []) do
-      driver = start_driver(worktree, host: gallery_host(opts), git: Keyword.get(opts, :git, &clean_git/2))
+      driver = start_driver(worktree, [host: gallery_host(opts), git: Keyword.get(opts, :git, &clean_git/2)] ++ Keyword.take(opts, [:qa_build]))
       assert {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
       driver
     end
 
-    test "lists the entries with the ones the PR's changed files touch", %{worktree: worktree} do
-      changed = ["macos/Sources/SymphonyBarUI/Button.swift", "README.md"]
-      driver = built_gallery(worktree, git: changed_git(changed))
+    test "lists the entries", %{worktree: worktree} do
+      driver = built_gallery(worktree)
       %{host_dir: host_dir} = GenServer.call(driver, :config)
 
       assert {:ok, payload} = QaDriver.call_tool(driver, "qa_gallery", %{})
-      assert payload == %{"entries" => @gallery_entries["entries"], "widths" => %{"laptop" => 1440, "desktop" => 2560}, "affected" => %{"all" => false, "entries" => ["button"]}}
+      assert payload == %{"entries" => @gallery_entries["entries"], "widths" => %{"laptop" => 1440, "desktop" => 2560}}
 
       assert_received {:cmd, gallery, ["--entries"], _opts}
       assert Path.dirname(gallery) |> String.starts_with?(Path.join(host_dir, "builds"))
       assert String.ends_with?(gallery, "Demo.app/Contents/Helpers/SymphonyGallery")
-      assert_received {:cmd, "/bin/sh", ["-c", _script, "sh", ^gallery | ^changed], _opts}
     end
 
-    test "lists the entries without `affected` when git cannot list the changed files", %{worktree: worktree} do
-      git = fn
-        ["merge-base" | _rest], _cwd -> {"fatal: Not a valid object name origin/main\n", 128}
-        args, cwd -> clean_git(args, cwd)
+    test "gallery_changes/1 draws the change's gallery and its base's and keeps the pictures that changed", %{worktree: worktree} do
+      black = Picture.encode(2, 2, :binary.copy(<<0, 0, 0, 255>>, 4), 2)
+      grey = Picture.encode(2, 2, :binary.copy(<<9, 9, 9, 255>>, 4), 2)
+      change = [{"button-1-dark.png", grey}, {"home-busy-desktop-dark.png", black}, {"badge-1-dark.png", black}]
+      base = [{"button-1-dark.png", black}, {"home-busy-desktop-dark.png", black}, {"old-1-dark.png", black}]
+      driver = built_gallery(worktree, git: base_git(), drawn: [change, base])
+      %{host_dir: host_dir} = GenServer.call(driver, :config)
+
+      assert {:ok, changes} = QaDriver.gallery_changes(driver)
+
+      assert changes == %{
+               "base" => "base123",
+               "appearance" => "dark",
+               "width" => 2560,
+               "changed" => ["button-1-dark.png"],
+               "new" => ["badge-1-dark.png"],
+               "removed" => ["old-1-dark.png"],
+               "same" => ["home-busy-desktop-dark.png"],
+               "files" => ["qa-evidence/button-1-dark.png", "qa-evidence/badge-1-dark.png"]
+             }
+
+      assert File.read!(Path.join(worktree, "qa-evidence/button-1-dark.png")) == grey
+      assert File.read!(Path.join(worktree, "qa-evidence/badge-1-dark.png")) == black
+      refute File.exists?(Path.join(worktree, "qa-evidence/home-busy-desktop-dark.png"))
+
+      # The base's build is asked for as the head's was, by the commit; each gallery draws once, at the QA target.
+      assert_received {:prebuild_fetch, "demo", "base123", []}
+      assert_received {:cmd, change_gallery, ["--shot-all", "--width", "2560", "--appearance", "dark", "--out", change_out], _opts}
+      assert_received {:cmd, base_gallery, ["--shot-all", "--width", "2560", "--appearance", "dark", "--out", base_out], _opts}
+      assert change_gallery != base_gallery
+      assert Path.dirname(change_out) == host_dir and Path.dirname(base_out) == host_dir
+      refute_received {:cmd, _gallery, ["--shot" | _rest], _opts}
+    end
+
+    test "gallery_changes/1 builds the base once more when its stored app is gone from the QA host", %{worktree: worktree} do
+      black = Picture.encode(2, 2, :binary.copy(<<0, 0, 0, 255>>, 4), 2)
+      grey = Picture.encode(2, 2, :binary.copy(<<9, 9, 9, 255>>, 4), 2)
+      change = [{"button-1-dark.png", grey}, {"home-busy-desktop-dark.png", black}, {"badge-1-dark.png", black}]
+      base = [{"button-1-dark.png", black}, {"home-busy-desktop-dark.png", black}, {"old-1-dark.png", black}]
+      # The store pruned the base's tree, but its record still says ready.
+      pruned = Path.join(System.tmp_dir!(), "qa-store-pruned-#{System.unique_integer([:positive])}/Symphony.app")
+      Process.put(:qa_gallery_base_record, [%{status: :ready, tree: "base-tree", app: pruned}, :build])
+      driver = built_gallery(worktree, git: base_git(), qa_build: BaseBuilder, drawn: [change, base])
+
+      assert {:ok, changes} = QaDriver.gallery_changes(driver)
+      assert changes["base"] == "base123"
+      assert changes["changed"] == ["button-1-dark.png"]
+      assert changes["new"] == ["badge-1-dark.png"]
+      assert changes["removed"] == ["old-1-dark.png"]
+      assert changes["same"] == ["home-busy-desktop-dark.png"]
+
+      # The first ask takes the stored record, the second builds the base again.
+      assert_received {:base_fetch, []}
+      assert_received {:base_fetch, [rebuild: true]}
+      refute_received {:base_fetch, _opts}
+      assert_received {:cmd, change_gallery, ["--shot-all" | _rest], _opts}
+      assert_received {:cmd, base_gallery, ["--shot-all" | _rest], _opts}
+      assert change_gallery != base_gallery
+
+      # A base whose app is still unusable once built again fails the step, naming the base and the
+      # stored path it checked, and draws no gallery.
+      Process.put(:qa_gallery_base_record, %{status: :ready, tree: "base-tree", app: pruned})
+      driver = built_gallery(worktree, git: base_git(), qa_build: BaseBuilder)
+      assert {:error, {:qa_tool, "qa_gallery_no_base", message}} = QaDriver.gallery_changes(driver)
+      assert message =~ "The base's app (commit base123) has no build to draw its Component Gallery with: its app is still not usable after it was built again"
+      assert message =~ "The stored app bundle #{pruned} is not a usable .app on the QA host: Symphony.app is not a directory"
+      assert_received {:base_fetch, []}
+      assert_received {:base_fetch, [rebuild: true]}
+      refute_received {:base_fetch, _opts}
+      refute_received {:cmd, _gallery, ["--shot-all" | _rest], _opts}
+    end
+
+    test "gallery_changes/1 fails with its reason, never with every entry to judge", %{worktree: worktree} do
+      driver = built_gallery(worktree, git: base_git(128))
+      assert {:error, {:qa_tool, "qa_gallery_no_base", message}} = QaDriver.gallery_changes(driver)
+      assert message =~ "The base of the change (the merge-base of HEAD with origin/main) could not be read: git exited 128: fatal: Not a valid object name"
+
+      for {record, why} <- [
+            {%{status: :failed, exit_status: 2, output: "boom"}, "it failed to build (exit 2)"},
+            {%{status: :unavailable, reason: "the QA host was unreachable"}, "it could not be built: the QA host was unreachable"},
+            {nil, "Symphony has no build of it"}
+          ] do
+        Process.put(:qa_gallery_base_record, record)
+        driver = built_gallery(worktree, git: base_git(), qa_build: BaseBuilder)
+        assert {:error, {:qa_tool, "qa_gallery_no_base", message}} = QaDriver.gallery_changes(driver)
+        assert message == "The base's app (commit base123) has no build to draw its Component Gallery with: #{why}."
       end
 
-      driver = built_gallery(worktree, git: git)
-      assert {:ok, %{"entries" => [_button, _home], "affected" => nil, "note" => note}} = QaDriver.call_tool(driver, "qa_gallery", %{})
-      assert note =~ "could not be listed"
-      assert note =~ "Not a valid object name"
+      driver = start_driver(worktree, host: gallery_host([]))
+      assert {:error, {:qa_tool, "qa_not_built", _message}} = QaDriver.gallery_changes(driver)
+
+      assert {:error, {:qa_tool, "qa_driver_unavailable", _message}} = QaDriver.gallery_changes(nil)
+      QaDriver.stop(driver)
+      assert {:error, {:qa_tool, "qa_driver_unavailable", "The QA driver for this pass has stopped."}} = QaDriver.gallery_changes(driver)
+    end
+
+    test "gallery_changes/1 answers a QA host the driver refused with its refusal", %{worktree: worktree} do
+      driver = remote_driver(worktree, remote_host(%{prepare: {:error, {:unsafe, "has a private key ~/.ssh/id_ed25519"}}}))
+      assert {:error, {:qa_tool, "qa_worker_unsafe", _message}} = QaDriver.gallery_changes(driver)
+      QaDriver.stop(driver)
     end
 
     test "draws an entry into qa-evidence/ under the gallery's file names", %{worktree: worktree} do

@@ -118,6 +118,7 @@ defmodule SymphonyElixir.QaVerification do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.Report
+  alias SymphonyElixir.TicketEvents.VerdictFacts
 
   @verdict_kind "qa"
   @run_kind "qa"
@@ -1215,7 +1216,7 @@ defmodule SymphonyElixir.QaVerification do
       if verdict == "pass", do: confirm_findings(repo_key, issue, run_id, head)
     end
 
-    record_verdict(issue, opts, head, verdict, details)
+    record_verdict(issue, opts, head, verdict, details, VerdictFacts.qa(outcome))
   end
 
   # A groomed ticket's check QA saw pass is proved by QA on this head (`TicketJourney.record_walked/4`):
@@ -1246,24 +1247,31 @@ defmodule SymphonyElixir.QaVerification do
     end
   end
 
-  # Every step is recorded, with its result, what QA saw, the environment it was proved in and its
-  # evidence: the files the pass kept as `artifacts`, any other entry (a CI run's URL) as `links`.
-  # The QA report renders its steps from these events (`Report.render/1`).
+  # Every step is recorded, with its answer in the one shape a QA step's answer has (`result`: its
+  # status and what QA saw, `SymphonyElixir.TicketEvents.Types.step_answer_spec/0`), the environment
+  # it was proved in and its evidence: the files the pass kept as the event's artifacts, any other
+  # entry (a CI run's URL) as `links`. A file already on the run's record (a picture a qa_* tool
+  # recorded as it took it, `SymphonyElixir.AgentTools.QaPictures`) is not attached again: the step
+  # names its path in `links`, and the QA report links it from there. The QA report renders its
+  # steps from these events (`Report.render/1`).
   defp record_evidence(repo_key, issue, run_id, outcome) do
     artifacts = Map.get(outcome, :artifacts)
+    on_record = on_record(issue.id, run_id)
 
     steps =
       for step <- Map.get(outcome, :steps, []) do
         entries = Map.get(step, :evidence, [])
-        ids = resolved(artifacts, entries)
+        {named, ids} = entries |> resolved_entries(artifacts) |> Enum.split_with(fn {_entry, id} -> MapSet.member?(on_record, id) end)
+        links = (unresolved(artifacts, entries) || []) ++ Enum.map(named, &elem(&1, 0))
 
         fields = %{
           step: cut(step.name, 200),
-          status: step.status,
-          details: cut(Map.get(step, :details), 2_000),
+          result: step_answer(step),
           environment: Map.get(step, :environment),
-          links: unresolved(artifacts, entries)
+          links: if(links == [], do: nil, else: links)
         }
+
+        ids = ids |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
 
         {"#{step.name}: #{step.status}", ids, fields}
       end
@@ -1277,9 +1285,25 @@ defmodule SymphonyElixir.QaVerification do
     (steps ++ transcript)
     |> Enum.with_index(1)
     |> Enum.each(fn {{caption, ids, fields}, n} ->
-      payload = Map.merge(%{caption: cut(caption, 500), artifacts: ids}, fields)
+      payload = Map.put(fields, :caption, cut(caption, 500))
       TicketSignals.record_event(repo_key, issue.id, "evidence", payload, pass_event_opts(run_id, "evidence:#{run_id}:#{n}", ids))
     end)
+  end
+
+  # The files the run's evidence carries so far.
+  defp on_record(issue_id, run_id) do
+    for %{artifacts: ids} <- List.wrap(RunStore.list_ticket_events(issue_id, run_id: run_id, types: ["evidence"])), id <- ids, into: MapSet.new(), do: id
+  end
+
+  defp resolved_entries(entries, artifacts) do
+    for entry <- entries, id = QaAgent.evidence_artifact(artifacts, entry), is_binary(id), uniq: true, do: {entry, id}
+  end
+
+  defp step_answer(step) do
+    case cut(Map.get(step, :details), 1_500) do
+      details when is_binary(details) and details != "" -> %{status: step.status, actual: details}
+      _none -> %{status: step.status}
+    end
   end
 
   defp unresolved(artifacts, entries) do
@@ -1387,9 +1411,10 @@ defmodule SymphonyElixir.QaVerification do
   defp cut(nil, _max), do: nil
   defp cut(text, max), do: String.slice(text, 0, max)
 
-  # The QA run gave the verdict, so its event names that run, as its evidence and findings do.
-  defp record_verdict(issue, opts, head, outcome, details \\ %{}) do
-    run_opts = [run_id: qa_run_id(issue, opts, head)]
+  # The QA run gave the verdict, so its event names that run, as its evidence and findings do, and
+  # carries what QA said (its summary, steps and findings) in its typed fields (`VerdictFacts.qa/1`).
+  defp record_verdict(issue, opts, head, outcome, details \\ %{}, facts \\ %{}) do
+    run_opts = [run_id: qa_run_id(issue, opts, head), facts: facts]
     TicketSignals.record_verdict(repo_key(issue, opts), issue.id, @verdict_kind, head, outcome, details, run_opts)
   end
 

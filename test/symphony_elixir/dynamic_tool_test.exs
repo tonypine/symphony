@@ -59,8 +59,22 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       response = DynamicTool.execute("review_verdict", %{"verdict" => "looks good"}, opts)
 
       refute response["success"]
-      assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message}} = Jason.decode!(response["output"])
-      assert message == "Symphony could not read the verdict: `verdict` must be one of approve, request_changes or block. Fix it and call review_verdict again."
+      assert %{"error" => %{"code" => "invalid_review_verdict", "message" => message, "valid_shape" => shape}} = Jason.decode!(response["output"])
+
+      assert message ==
+               "Symphony could not read the verdict, and recorded none of it: `verdict` must be one of approve, request_changes or block. Fix it and call review_verdict again."
+
+      assert shape == Jason.decode!(Jason.encode!(SymphonyElixir.ReviewAgent.Verdict.tool_spec()["inputSchema"]))
+      refute_received {:review_verdict, _result}
+
+      # A finding with no file, or a field the tool does not name, is refused whole: nothing is recorded.
+      finding = %{"summary" => "Off by one", "line_range" => [3, 4], "quoted_snippet" => "x", "suggested_fix" => "y"}
+
+      for findings <- [[finding], [Map.merge(finding, %{"file" => "lib/a.ex", "severity" => "high"})]] do
+        response = DynamicTool.execute("review_verdict", %{"verdict" => "request_changes", "findings" => findings}, opts)
+        assert %{"error" => %{"code" => "invalid_review_verdict", "valid_shape" => %{"properties" => %{"findings" => _findings}}}} = Jason.decode!(response["output"])
+        refute_received {:review_verdict, _result}
+      end
 
       response = DynamicTool.execute("review_verdict", %{"verdict" => "approve", "score" => 3}, opts)
       assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
@@ -104,8 +118,21 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       response = DynamicTool.execute("qa_verdict", %{"verdict" => "fail"}, opts)
 
       refute response["success"]
-      assert %{"error" => %{"code" => "invalid_qa_verdict", "message" => message}} = Jason.decode!(response["output"])
-      assert message == "Symphony could not read the verdict: a fail needs at least one finding or failing step. Fix it and call qa_verdict again."
+      assert %{"error" => %{"code" => "invalid_qa_verdict", "message" => message, "valid_shape" => shape}} = Jason.decode!(response["output"])
+      assert message == "Symphony could not read the verdict, and recorded none of it: a fail needs at least one finding or failing step. Fix it and call qa_verdict again."
+      assert shape == Jason.decode!(Jason.encode!(SymphonyElixir.QaAgent.Verdict.tool_spec()["inputSchema"]))
+      refute_received {:qa_verdict, _result}
+
+      # A step proved in an environment QA does not have, or a finding with a field the tool does not
+      # name, is refused whole: nothing is recorded.
+      for args <- [
+            %{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "environment" => "staging"}]},
+            %{"verdict" => "fail", "findings" => [%{"summary" => "Clipped", "severity" => "high"}]}
+          ] do
+        response = DynamicTool.execute("qa_verdict", args, opts)
+        assert %{"error" => %{"code" => "invalid_qa_verdict", "valid_shape" => %{"properties" => %{"steps" => _steps}}}} = Jason.decode!(response["output"])
+        refute_received {:qa_verdict, _result}
+      end
 
       response = DynamicTool.execute("qa_verdict", %{"verdict" => "pass", "score" => 3}, opts)
       assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
@@ -1003,7 +1030,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
             {"qa_gallery_open", %{"entry" => "home", "variation" => "home-busy", "width" => "laptop", "appearance" => "dark"}}
           ] do
         response = DynamicTool.execute(tool, args, issue: %Issue{id: "issue-current"}, tool_scope: :qa)
-        assert %{"error" => %{"code" => "qa_driver_unavailable"}} = Jason.decode!(response["output"])
+        # A picture tool with no ticket context takes no picture (TP-1681).
+        code = if tool == "qa_gallery", do: "qa_picture_not_recorded", else: "qa_driver_unavailable"
+        assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
       end
 
       for {tool, args} <- [
@@ -1026,6 +1055,78 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       checkout = %{"local_path" => "qa-evidence/w.bundle", "remote_url" => "https://github.com/acme/widgets", "remote_name" => "w"}
       response = DynamicTool.execute("qa_put_checkout", checkout, issue: %Issue{id: "issue-current"}, tool_scope: :qa)
       assert %{"error" => %{"code" => "qa_driver_unavailable"}} = Jason.decode!(response["output"])
+    end
+
+    test "describes qa_gallery's boards and earlier pictures, and lists the drag, crop, measure and wait-and-check tools (TP-1676)" do
+      specs = Map.new(DynamicTool.tool_specs(:qa), &{&1["name"], &1})
+      gallery = String.replace(specs["qa_gallery"]["description"], ~r/\s+/, " ")
+      assert gallery =~ "A component call (entry alone) draws every variation of the component on one board, in one picture"
+      assert gallery =~ "A picture this pass already drew comes back with its path and `existing: true`"
+
+      assert %{"required" => ["pid", "from", "to"], "properties" => %{"from" => %{"properties" => %{"path" => _, "x" => _, "y" => _}}}} = specs["qa_drag"]["inputSchema"]
+      assert %{"required" => ["path", "name", "x", "y", "width", "height"], "properties" => %{"zoom" => %{"default" => 2}}} = specs["qa_crop"]["inputSchema"]
+      assert %{"properties" => %{"edges" => %{"items" => %{"properties" => %{"side" => %{"enum" => ~w(left right top bottom)}}}}}} = specs["qa_measure"]["inputSchema"]
+      assert %{"required" => ["pid", "seconds"], "properties" => %{"seconds" => %{"maximum" => 120}}} = specs["qa_wait_check"]["inputSchema"]
+      assert specs["qa_measure"]["description"] =~ "prefer that: qa_measure_elements gives sizes, gaps and alignments of named elements exactly"
+      assert specs["qa_check_app"]["description"] =~ "call qa_wait_check instead of sleeping"
+
+      for {tool, args} <- [
+            {"qa_drag", %{"pid" => 1, "from" => %{"path" => "0.1"}, "to" => %{"x" => 1, "y" => 2}, "hold_ms" => 0, "steps" => 10}},
+            {"qa_crop", %{"path" => "a.png", "name" => "b", "x" => 0, "y" => 0, "width" => 1, "height" => 1, "zoom" => 2, "scale" => 2}},
+            {"qa_measure", %{"path" => "a.png", "points" => [], "edges" => [], "within" => 1, "tolerance" => 4, "scale" => 1}},
+            {"qa_wait_check", %{"pid" => 1, "seconds" => 30, "page" => "Home"}}
+          ] do
+        response = DynamicTool.execute(tool, args, issue: %Issue{id: "issue-current"}, tool_scope: :qa)
+        code = if tool == "qa_crop", do: "qa_picture_not_recorded", else: "qa_driver_unavailable"
+        assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
+
+        response = DynamicTool.execute(tool, Map.put(args, "sleep", 1), issue: %Issue{id: "issue-current"}, tool_scope: :qa)
+        assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
+      end
+    end
+
+    # TP-1677: names, scrolls and measures from the app's own element report.
+    test "lists the element tools, the app state of the health checks, and leaves qa_hover and launching as they were" do
+      specs = Map.new(DynamicTool.tool_specs(:qa), &{&1["name"], &1})
+
+      assert %{"required" => ["pid"], "properties" => %{"prefix" => _, "visible_only" => %{"type" => "boolean"}}} = specs["qa_elements"]["inputSchema"]
+      assert %{"required" => ["pid", "name"], "properties" => %{"direction" => %{"enum" => ["down", "up"]}, "at" => _}} = specs["qa_scroll_to"]["inputSchema"]
+      assert %{"required" => ["pid", "a", "b"], "properties" => %{"within" => %{"default" => 0.5}}} = specs["qa_measure_elements"]["inputSchema"]
+      assert specs["qa_elements"]["description"] =~ "Take element names from here, never from a search of the code."
+      assert specs["qa_measure_elements"]["description"] =~ "from the frames the app reports, not from a picture"
+      assert specs["qa_measure_elements"]["description"] =~ "qa_crop and qa_measure stay for how a thing looks in a picture"
+      assert specs["qa_check_app"]["description"] =~ "`app_state` is what the app itself reports it shows"
+      assert specs["qa_wait_check"]["description"] =~ "`app_state`"
+
+      # qa_hover keeps its arguments, and launching on a page stays qa_launch_app's alone.
+      assert Map.keys(specs["qa_hover"]["inputSchema"]["properties"]) |> Enum.sort() == ["path", "pid", "x", "y"]
+
+      # TP-1678: qa_hover returns the cursor the app reports, with its element, never an image match.
+      hover = specs["qa_hover"]["description"]
+      assert hover =~ "The result's `cursor` is the cursor the app reports it set there, from its own record in its QA root"
+      assert hover =~ "`cursor_element` the named element that set it"
+      assert hover =~ "`none` (no element set one: the arrow, the system's default)"
+      assert hover =~ "`unrecorded` (the app holds a cursor none of its recording places set there: a finding, not a block)"
+      refute hover =~ "cursor_unreadable"
+      refute hover =~ "own image"
+
+      for {"qa_" <> _rest = name, spec} <- specs, name != "qa_launch_app" do
+        refute Map.has_key?(spec["inputSchema"]["properties"] || %{}, "ticket"), "#{name} takes a ticket to open"
+      end
+
+      for tool <- ~w(qa_elements qa_scroll_to qa_measure_elements), do: refute(specs[tool]["inputSchema"]["properties"]["page"])
+
+      for {tool, args} <- [
+            {"qa_elements", %{"pid" => 1, "prefix" => "queue-row-", "visible_only" => true}},
+            {"qa_scroll_to", %{"pid" => 1, "name" => "done-row-TP-1", "at" => "done-row-TP-2", "direction" => "down", "max_scrolls" => 5}},
+            {"qa_measure_elements", %{"pid" => 1, "a" => "queue-row-TP-1", "b" => "queue-row-TP-2:title", "within" => 1}}
+          ] do
+        response = DynamicTool.execute(tool, args, issue: %Issue{id: "issue-current"}, tool_scope: :qa)
+        assert %{"error" => %{"code" => "qa_driver_unavailable"}} = Jason.decode!(response["output"])
+
+        response = DynamicTool.execute(tool, Map.put(args, "page", "Home"), issue: %Issue{id: "issue-current"}, tool_scope: :qa)
+        assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
+      end
     end
 
     test "only the QA scope lists and runs the qa_android tools, routed to the Android driver" do

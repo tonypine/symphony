@@ -6,13 +6,17 @@ session, and every step with no group in a session of its own. What you write is
 knows, so each brief must stand on its own.
 
 Read the ticket, its parent and design (named below), the PR's diff (`git diff <base>...HEAD`
-in this worktree), the facts Symphony gathered (the steps QA walks, the pre-checks' results, the
-gallery entries the changed files affect) and the screen rules below. Then answer:
+in this worktree), the facts Symphony gathered (the steps QA walks, the pre-checks' results) and the
+screen rules below. Symphony hands you the app's facts too: the fixture directories in this
+worktree and the files each holds, the pages the app opens on, the Component Gallery's entries,
+and, in the screen rules, the element names ("QA names"). Use them as given: they are read from
+their sources for this pass, so do not look for fixtures, pages, Gallery entries or element names
+in the code. Then answer:
 
 - `needs_app` (true or false): whether anything in this pass judges the running app's screens.
   False only when no walkthrough step is walked and nothing on screen changed. Symphony builds,
   launches and health-checks the app either way (a pass with nothing on screen to judge rests on the
-  app starting); false skips the design check, and the pass is a `pass` with
+  app starting); false skips the design check, and the pass is a {{status:pass}} with
   `scope: none` once the app checked healthy.
 - `walk`: one brief for every walkthrough step QA walks (listed below), never fewer. Each step in
   the facts comes with its `Setting`: the source (a fixture directory or the live server), the page,
@@ -27,38 +31,49 @@ gallery entries the changed files affect) and the screen rules below. Then answe
     the step's setting (its source, page, appearance and window size) before the session starts, so
     for a step with a setting name it as given and add only what a setting cannot state: `fresh_root`
     or `root`, and the stand-ins to start (the gh, Linear or update feed stubs, with the exact
-    command from the screen rules). For a step with no setting: `api_fixtures` (a committed fixture
-    directory the screen rules name), `page` (the window's page to open on), `appearance` (only for
-    the exception below), `environment` (`fixture` or `live`), and the window size to set when it
-    is not the QA target;
-  - `do`: the actions, in order, as a person would take them;
-  - `expect`: what must be true, in the ticket's words, including the exact texts to read;
+    command from the screen rules). For a step with no setting: `api_fixtures` (a fixture directory
+    the facts list, whose files hold what the step needs), `page` (one of the pages the facts
+    list), `appearance` (only for the exception below), `environment` (`fixture` or `live`), and
+    the window size to set when it is not the QA target;
+  - `do`: the actions, in order, as a person would take them. A drag names where it starts and
+    where it drops (the walk turn drags with `qa_drag`). A wait names its seconds (the walk turn
+    waits with `qa_wait_check`); never write `sleep` or a shell command into a brief;
+  - `expect`: what must be true, in the ticket's words, including the exact texts to read. Name
+    the elements a step acts on, reaches or measures by their QA names, as the screen rules give
+    them (`queue-row-TP-12`, `done-row-TP-12:title`): the walk turn lists them with `qa_elements`,
+    brings one into view with `qa_scroll_to` and measures a size, a gap or an alignment between
+    two with `qa_measure_elements`, from the frames the app reports. The page shown, a selection
+    or a focus is read from the app's `app_state`. Other positions and order come from
+    `qa_ax_tree`'s frames; a picture judges how a thing looks, with `qa_crop` for a close look and
+    `qa_measure` only for what the app does not report;
   - `design`: the design reference to compare with (a Screens HTML file or image named below, or
     "the design system alone");
   - `screenshots`: the names to save each judgment under (lowercase, hyphens, no extension);
   - `also` (only for the exception below): the other appearance or window size the step is judged
-    in too, such as `light` or `1366×768`;
+    in too, such as `light` or a `width` and `height`;
   - `group` (optional): a short name, the same on every brief walked in one session;
   - `needs` (optional): what the step needs that a pass may lack, as a list of objects, each in one
-    of three shapes: `{"kind": "tool", "name": "<qa_ tool>"}` for a QA tool the step cannot be
-    walked without (such as a drag), `{"kind": "fixture_page", "fixture": "<directory>", "page":
+    of three shapes: `{"kind": "tool", "name": "<tool name>"}` for a QA tool the step cannot be
+    walked without (one the driver's tools, listed in the facts, do not include), `{"kind": "fixture_page", "fixture": "<directory>", "page":
     "<page>"}` for a page of a committed fixture (the directory by its path in the checkout, such
     as `macos/Tests/Fixtures/director-app/update-paused`, or by its name, such as `update-paused`),
     `{"kind": "server"}` for the live server. Name
     every such need, including one the facts below say the pass lacks.
-  Never invent a fixture, a stub or a gallery entry: use the ones the rules and facts name.
+  Never invent a fixture or a stub: use the ones the rules and facts name.
   Symphony checks each brief's `needs` itself, against the QA driver's tools, the live server and
   the fixtures in this worktree (the facts below): a step with a need the pass lacks is
-  `unprovable`, with what it needed, and no walk session runs for it. Symphony refuses a `needs`
-  in another shape and asks you again. A step the facts list as marked `unprovable` already, from
+  {{status:unprovable}}, with what it needed, and no walk session runs for it. Symphony refuses a `needs`
+  in another shape and asks you again. A step the facts list as marked {{status:unprovable}} already, from
   its setting, gets no brief.
-- `gallery`: the gallery entries to judge in the design check, each an object with `entry`, the
-  `variations` the change can show in, and why (the changed file, or the ticket's deliverable); an
-  `appearance` or `width` only for the exception below.
-  Include every entry the facts list as affected. Empty when nothing on screen changed.
+- `screens`: the app's own windows, sheets, panels and menus the change adds or changes, for the
+  design check to judge in the running app, each an object with `screen` (its name), `where` (how
+  to reach it from launch) and `why` (the changed file, or the ticket's deliverable). Empty when the
+  change shows on none of them. Name no Component Gallery entry: Symphony draws the gallery of the
+  change and of its base, and hands the design check every picture that changed. When the pictures
+  did not change and `screens` is empty, the design check does not run.
 - The QA target: QA judges the app in one appearance at one window size (the QA target below),
   and Symphony launches and sizes it there. Name another appearance or size, in a brief's `launch`
-  and `also`, or a gallery entry's `appearance` and `width`, only when the step's setting names it
+  and `also`, only when the step's setting names it
   or the ticket is about it: its
   ask or plan names light mode (or the other appearance), a small window or a specific size, or the
   change is to how the app adapts to its appearance or window size. Otherwise the briefs name
@@ -77,7 +92,7 @@ How to group the briefs:
   size or a fresh app start from the others, or that changes the app's state in a way a later
   step of the group must not see.
 - Order does not matter: Symphony walks a group where its first step falls. Every step of a group
-  still gets its own result (`pass`, `fail`, `blocked` or `unprovable`) and its own evidence, so a
+  still gets its own result ({{statuses}}) and its own evidence, so a
   failure names one step, not the group.
 
 Symphony refuses a plan whose `walk` misses a walkthrough step QA walks, and asks you again.

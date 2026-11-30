@@ -6,11 +6,14 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   (`SymphonyElixir.TicketEvents.Types`):
 
     * `result/1`: `%{status, expected, actual}` of a check step (walk, design check,
-      recheck);
+      recheck), and its `measures` when it gave any: the one shape a QA step's answer has
+      (`SymphonyElixir.TicketEvents.Types.step_answer_spec/0`), each measured value
+      `%{name, value, unit}` with an optional `expected` number (at most 20; one that is not in that
+      shape is left out);
     * `results/1`: one `%{step, status, expected, actual}` per walkthrough step of a walk or recheck
       step that judged several in one session;
     * `plan/2`: `%{checks, skips, summary}` of the plan step: a check per walkthrough brief and per
-      gallery entry the plan names, and the steps the plan leaves unrun;
+      screen of the app the plan names for the design check, and the steps the plan leaves unrun;
     * `recheck/1`: the briefs the review asks to walk again, each `%{title, do, expect}` and an
       optional `design`; whole trailing briefs are dropped before the list passes its size, then
       the strings are trimmed;
@@ -28,12 +31,20 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   @max_instructions 12
   @max_checks 40
   @max_results 20
+  @max_measures 20
+  @measure_name 200
+  @measure_unit 40
   @missing "not given"
 
   @doc "`%{status, expected, actual}` of a check step's `answer`, or nil when it names no status."
   @spec result(map()) :: map() | nil
   def result(%{"status" => status} = answer) when is_binary(status) do
-    %{status: status, expected: text(answer["expected"], @result_text), actual: text(answer["actual"], @result_text)}
+    result = %{status: status, expected: text(answer["expected"], @result_text), actual: text(answer["actual"], @result_text)}
+
+    case measures(answer["measures"]) do
+      [] -> result
+      measures -> Map.put(result, :measures, measures)
+    end
   end
 
   def result(_answer), do: nil
@@ -55,14 +66,14 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
         %{title: check_title(brief), expect: text(brief["expect"], @check_expect)}
       end
 
-    gallery =
-      for entry <- list(answer["gallery"]) do
-        {name, detail} = if is_map(entry), do: {entry["entry"], entry["why"] || entry["variations"]}, else: {entry, nil}
-        %{title: cut("Gallery: #{display(name)}", @title), expect: text(display_list(detail), @check_expect)}
+    screens =
+      for screen <- list(answer["screens"]) do
+        {name, detail} = if is_map(screen), do: {screen["screen"], screen["why"] || screen["where"]}, else: {screen, nil}
+        %{title: cut("Design: #{display(name)}", @title), expect: text(display_list(detail), @check_expect)}
       end
 
     %{
-      checks: Enum.take(walk ++ gallery, @max_checks),
+      checks: Enum.take(walk ++ screens, @max_checks),
       skips: for(skip <- skips, do: %{title: text(skip.title, @title), why: text(skip.why, @check_expect)}),
       summary: summary_text(answer)
     }
@@ -91,6 +102,25 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   @doc "Why a step ended `failed`, cut to what the event takes."
   @spec reason(String.t()) :: String.t()
   defdelegate reason(why), to: SymphonyElixir.PhaseSteps.StepAnswer
+
+  # The measured values a step gave in their one shape, bounded: one in another shape is left out.
+  defp measures(values) when is_list(values) do
+    values |> Enum.flat_map(&measure/1) |> Enum.take(@max_measures)
+  end
+
+  defp measures(_values), do: []
+
+  defp measure(%{"name" => name, "value" => value, "unit" => unit} = given) when is_binary(name) and is_number(value) and is_binary(unit) do
+    with name when name != "" <- String.trim(name),
+         unit when unit != "" <- String.trim(unit) do
+      measure = %{name: cut(name, @measure_name), value: value, unit: cut(unit, @measure_unit)}
+      if is_number(given["expected"]), do: [Map.put(measure, :expected, given["expected"])], else: [measure]
+    else
+      _blank -> []
+    end
+  end
+
+  defp measure(_value), do: []
 
   defp recheck_brief(brief) do
     base = %{title: check_title(brief), do: instructions(brief["do"]), expect: text(brief["expect"], @result_text)}
@@ -155,12 +185,12 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
 
   defp summary_text(answer) do
     walk = for brief <- list(answer["walk"]), is_map(brief), do: "- Step #{brief["step"]}: #{brief["where"]}; #{brief["do"]}; expect #{brief["expect"]}"
-    gallery = for entry <- list(answer["gallery"]), do: "- #{if is_map(entry), do: entry["entry"], else: entry}"
+    screens = for screen <- list(answer["screens"]), do: "- #{if is_map(screen), do: screen["screen"], else: screen}"
 
     [
       "QA plan. Needs the app: #{if answer["needs_app"], do: "yes", else: "no"}.",
       if(walk == [], do: "Walk: nothing.", else: Enum.join(["Walk:" | walk], "\n")),
-      if(gallery == [], do: "Gallery: nothing.", else: Enum.join(["Gallery:" | gallery], "\n")),
+      if(screens == [], do: "Screens: none.", else: Enum.join(["Screens:" | screens], "\n")),
       "Notes: #{answer["notes"]}"
     ]
     |> Enum.join("\n")
