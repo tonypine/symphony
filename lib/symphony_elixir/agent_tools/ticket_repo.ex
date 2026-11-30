@@ -1,7 +1,9 @@
 defmodule SymphonyElixir.AgentTools.TicketRepo do
   @moduledoc """
   The repository a tool acting for a run works in, resolved through the run's ticket in Symphony's
-  record: run, then ticket, then repo (TP-1708).
+  record: run, then ticket, then repo (TP-1708). A pull request's run (`SymphonyElixir.PrRun`) has no
+  ticket: its repository is part of its identity, `pr:<repo>:<number>`, and is still checked as
+  configured.
 
   A tool session holds the run's identity, its ticket's issue id, and nothing about the repository.
   The ticket's record (`SymphonyElixir.RunStore.ticket_repo_key/1`) names the repository the ticket
@@ -13,7 +15,7 @@ defmodule SymphonyElixir.AgentTools.TicketRepo do
 
   require Logger
 
-  alias SymphonyElixir.{Config, RunStore}
+  alias SymphonyElixir.{Config, PrRun, RunStore}
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.Repo.Status
 
@@ -101,6 +103,16 @@ defmodule SymphonyElixir.AgentTools.TicketRepo do
     case present(Map.get(context, :issue_id)) || present(issue_field(issue, :id)) do
       nil -> {:error, :missing_issue_id}
       issue_id -> {:ok, issue_id}
+    end
+  end
+
+  # A pull request's run has no ticket: its repository is part of the run's own identity
+  # (`SymphonyElixir.PrRun.issue_id/2`), still checked as configured. Every other run goes through its
+  # ticket's record.
+  defp record_repo("pr:" <> _rest = issue_id) do
+    case PrRun.repo_key_of(issue_id) do
+      {:ok, repo_key} -> {:ok, repo_key}
+      :error -> {:error, {:ticket_has_no_repo, issue_id}}
     end
   end
 
