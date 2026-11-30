@@ -78,8 +78,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     for {answer, why} <- [
           {"[1]", "the answer is not a JSON object"},
           {"{not json", "the answer is not valid JSON"},
-          {json(%{}), "`instructions` must be a string"},
-          {json(%{"instructions" => " "}), "`instructions` is blank"},
+          {json(%{"instructions" => 3}), "`instructions` must be a string or null"},
           {json(%{"instructions" => "x", "update" => 3}), "`update` must be a string or null"},
           {json(%{"instructions" => "x", "refs" => [1]}), "`refs` must list event ids"},
           {json(%{"instructions" => "x", "refs" => "evt_1"}), "`refs` must list event ids"},
@@ -183,7 +182,10 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
              Answer.parse(json(%{"instructions" => nil, "steer" => %{"message" => " Read the error first. ", "when" => "now"}, "stop" => %{"reason" => "It loops."}}), watch: true)
 
     assert {:ok, %{steer: nil, stop: nil}} = Answer.parse(json(%{"instructions" => "Go on."}))
-    assert Answer.parse(json(%{"instructions" => nil})) == {:error, "`instructions` must be a string"}
+    # Any turn may: instructions are written only when the next run needs direction.
+    assert {:ok, %{instructions: nil}} = Answer.parse(json(%{"instructions" => nil}))
+    assert {:ok, %{instructions: nil}} = Answer.parse(json(%{"instructions" => " "}))
+    assert {:ok, %{instructions: nil, update: nil, route: nil, move: nil}} = Answer.parse(json(%{}))
     assert {:ok, %{instructions: nil}} = Answer.read([json(%{"steer" => nil})], watch: true)
 
     steer = "`steer` must be null or hold a `message` and `when` (`next_turn` or `now`)"
@@ -262,9 +264,9 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
   test "reads the first answer that meets the schema among the turn's texts, else the first refusal" do
     assert {:ok, %{instructions: "Second."}} =
-             Answer.read(["Here it is: ```json\n{\"instructions\": \"\"}\n```", "{\"instructions\": \"Second.\"}"])
+             Answer.read(["Here it is: ```json\n{\"instructions\": 3}\n```", "{\"instructions\": \"Second.\"}"])
 
-    assert Answer.read(["{\"instructions\": \"\"}", "{\"update\": 1}"]) == {:error, "`instructions` is blank"}
+    assert Answer.read(["{\"instructions\": 3}", "{\"update\": 1}"]) == {:error, "`instructions` must be a string or null"}
     assert Answer.read(["no json here", ""]) == {:error, "the answer holds no JSON object"}
     assert Answer.read([]) == {:error, "the answer holds no JSON object"}
   end
@@ -352,7 +354,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
     test "is not read at another turn, which answers as before" do
       assert {:ok, %{plan: nil}} = Answer.parse(json(%{"instructions" => "x", "plan" => @plan}))
-      assert Answer.parse(json(%{"plan" => @plan})) == {:error, "`instructions` must be a string"}
+      assert {:ok, %{plan: nil, instructions: nil}} = Answer.parse(json(%{"plan" => @plan}))
     end
 
     test "a split names its sub-tickets, each with a key; a single plan keeps none" do

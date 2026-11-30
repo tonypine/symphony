@@ -3625,9 +3625,13 @@ conductor:
   the question: the ticket waits on the turn, which moves it, runs it again (`resume`), asks its own
   question, or replies and has the question asked again. With
   `message` off, a groomed ticket's messages are read by its next run, as before plans, and an
-  own-words answer to a held question keeps the ticket held. At
-  `message`, `after_coding`, `after_rework`, `before_merge`, `sub_ticket_ended`, `final_check` and on a watch turn
-  the answer may waive a check of the plan nobody can prove (`check.waived`, with its reason). A `symphony.yml` that lists its junctions gets `after_qa_blocked`, `grooming` and the other
+  own-words answer to a held question keeps the ticket held. The Conductor has the same powers at
+  every junction: its answer's `move`, `route`, `hold`, `waive`, `prove`, `plan`, sub-ticket
+  operations, `steer`, `stop` and question are read at each one, and what the ticket's state does
+  not allow (a `steer` with no run working, a `rerun` with no QA pass waiting, a proof that rests on
+  no QA event) is left out, said on the ticket in a status note and in the turn's update, and read
+  by the next turn (`earlier_tries`). Its `instructions` are optional: null when the next run needs
+  none. A `symphony.yml` that lists its junctions gets `after_qa_blocked`, `grooming` and the other
   new ones only when it adds them: a file that names no `junctions` runs every one.
 - `timeout_ms` (default `180000`): how long one turn may take. A turn that runs over, fails, answers
   outside its schema or whose provider is held with no free fallback is logged, records nothing for
@@ -3832,13 +3836,15 @@ ended, and asks nothing. The facts list the stages it may name (`stages`). The t
 gets one `ticket.moved` whose actor is the Conductor's turn and whose note is its reason, and the
 `director_move` audit record names it (`by: Conductor`). A move the path refuses is dropped and
 logged, and the rest of the answer is kept; one to the stage the ticket is in moves nothing; one
-given with a question is dropped, and at `after_qa_blocked` a `rerun` or `rework` route given beside
-a move is dropped, so the move decides. A turn before a run that moved the ticket keeps that run
+given with a question is dropped, and a `rerun` or `rework` route given beside
+a move is dropped, so the move decides. A `rework` route at any turn but the one after a blocked QA
+pass, which follows it itself, records its finding as the turn's and moves the ticket to Rework, as
+a person's "Send it to Rework" does. The prompts tell the Conductor not to move a ticket past a
+review or QA it has not had; that is its guideline, and the move path's own guards are the limit. A turn before a run that moved the ticket keeps that run
 from starting, and the ticket is dispatched again at once in its new stage; a move into Backlog or a
 closed stage stops a running run, as a person's does. A malformed `move` refuses the answer.
 
-**Filing a linked ticket** (`file_tickets`). At `after_qa_blocked`, `after_qa_fail`,
-`after_rework` and during a watched run, the answer's `route` may be a ticket for a problem that is
+**Filing a linked ticket** (`file_tickets`). At any turn the answer's `route` may be a ticket for a problem that is
 not this ticket's to solve: it lives in another repo or in Symphony's own QA tooling, or solving it
 here would add a separate piece of work to review and QA. The prompts tell the Conductor to prefer
 it to Rework then, and to ask the person last.
@@ -4313,9 +4319,8 @@ It guards the handoff of a ticket with a plan: it fails back to the step's `on_f
 while a check of the plan that a test or an attachment proves (`proof: test`, `proof: attached`) is
 open, and passes at once when none is, or when the ticket has no plan. The failure says how each
 check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
-answer's `waive` (each a `check_id` and a `reason`) is read at the junctions `conductor.junctions`
-names for it, above, and on a watch turn (a `plan_checks` step that fails again wakes one,
-`step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
+answer's `waive` (each a `check_id` and a `reason`) is read at every turn, a watch turn's too (a
+`plan_checks` step that fails again wakes one, `step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
 Conductor's waiver of a check of kind `outcome`, which only the person's own pick waives, and it
 refuses a plan version that removes an outcome check or changes its statement unless the person
 asked for something new since the version before it (an `ask.recorded`). So that a check nobody

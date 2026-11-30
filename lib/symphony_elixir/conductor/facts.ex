@@ -139,8 +139,8 @@ defmodule SymphonyElixir.Conductor.Facts do
            @waive_rule <>
            " " <>
            "A check of kind `outcome` is what the person asked for: Symphony refuses its waiver in `waive`, and only the " <>
-           "person can waive it. Dropping an outcome is not a waiver: it is the plan written again without it, with the " <>
-           "plan's `reason`, and only for an outcome nothing inside the ticket's life can prove."
+           "person can waive it. Dropping or changing an outcome is not a waiver: it is the plan written again, with the " <>
+           "plan's `reason` saying why."
   @open_checks "These checks of the plan are still open, and the pull request merges next. A merge does not prove them. " <>
                  "Say so in your update. Waive one that nobody can prove the way the plan says, with its reason " <>
                  "(never a check of kind `outcome`: only the person waives one), or send the ticket back with instructions " <>

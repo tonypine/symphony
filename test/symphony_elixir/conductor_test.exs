@@ -350,8 +350,7 @@ defmodule SymphonyElixir.ConductorTest do
 
       for junction <- junctions do
         prompt = Conductor.prompt(junction, %{})
-        assert prompt =~ ~s("move": null or {"stage": "<one of the facts' stages), junction
-        assert prompt =~ ~s(add `"move": {"stage": "<a stage>",), junction
+        assert prompt =~ ~s({"stage": "<one of the facts' stages), junction
         assert prompt =~ "one of the facts' `stages`", junction
         assert prompt =~ "same path and checks as a person's move", junction
         assert prompt =~ "is dropped", junction
@@ -582,7 +581,7 @@ defmodule SymphonyElixir.ConductorTest do
       assert log =~ "Conductor turn failed issue_id=#{ctx.issue_id}"
     end
 
-    test "a route answered at another junction is never taken, and its facts name no routes", ctx do
+    test "a rework route at any other turn sends the ticket to Rework with its finding; a rerun there is not taken, and says so", ctx do
       ran!(ctx.issue_id, "implementation")
       test = self()
 
@@ -591,13 +590,33 @@ defmodule SymphonyElixir.ConductorTest do
         routed(rework_route())
       end
 
-      assert Conductor.run(plan(ctx), ctx.issue, turn: turn) == :ok
+      reroute = fn repo_key, issue_id, move, opts ->
+        send(test, {:rerouted, repo_key, issue_id, move, opts})
+        {:ok, "Rework"}
+      end
+
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn, reroute: reroute) == :again
       assert_received {:prompt, prompt}
+      # No QA pass bounds the routes here, so the facts name none.
       refute prompt =~ ~s("routes":)
-      # The budget counts the QA passes; only `after_qa_blocked` lists them.
       refute prompt =~ ~s("qa_passes": [)
-      assert [%{payload: payload}] = events(ctx.issue_id, "conductor.instructions")
-      refute Map.has_key?(payload, :route)
+      assert [%{payload: %{route: "rework"}}] = events(ctx.issue_id, "conductor.instructions")
+      issue_id = ctx.issue_id
+      assert_received {:rerouted, "default", ^issue_id, %{to: "Rework", finding: %{description: "Add a flag QA can set" <> _rest, run_kind: "conductor"}}, _opts}
+
+      # A refused move, a ticket already in Rework and a rerun with no pass to run again are each said on the ticket.
+      refused = fn _repo_key, _issue_id, _move, _opts -> {:error, :guard_refused} end
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn, reroute: refused) == :ok end)
+      in_rework = TicketState.normalize(%{ctx.record | phase: "Rework"})
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn, record: in_rework, facts: %{}, reroute: fn _, _, _, _ -> flunk("no move from Rework") end) == :ok
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn(routed(%{"to" => "rerun"})), reroute: reroute) == :ok
+      refute_received {:rerouted, _repo_key, _issue_id, _move, _opts}
+
+      notes = for %{type: "note", payload: %{text: "Symphony did not carry out" <> _rest = text}} <- Facts.events(ctx.issue_id), do: text
+      assert [refusal, in_rework, rerun] = notes
+      assert refusal =~ "the route `rework` was refused: :guard_refused"
+      assert in_rework =~ "the ticket is in Rework already"
+      assert rerun =~ "the route `rerun` was not taken: no QA pass waits to run again"
     end
 
     test "a ticket route that blocks files the ticket, holds the ticket on it and names it in the update", ctx do
@@ -698,10 +717,10 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{payload: %{text: "I filed `TP-2000` as blocking this ticket: " <> _rest}}] = events(ctx.issue_id, "conductor.update")
     end
 
-    test "after coding, a ticket route is never read", ctx do
+    test "a ticket route is read at any turn: after coding too", ctx do
       ran!(ctx.issue_id, "implementation")
-      assert Conductor.run(plan(ctx), ctx.issue, turn: turn(routed(ticket_route())), filing: [fixer: FakeFixer]) == :ok
-      assert events(ctx.issue_id, "ticket.filed") == []
+      assert Conductor.run(plan(ctx), ctx.issue, turn: turn(routed(ticket_route())), filing: [fixer: FakeFixer]) == :held
+      assert [_filed] = events(ctx.issue_id, "ticket.filed")
     end
   end
 
@@ -950,10 +969,16 @@ defmodule SymphonyElixir.ConductorTest do
       assert prompt =~ ~s("check_notes": [)
       assert prompt =~ "waive it"
 
-      # A junction that may not waive reads none.
-      no_waiver = plan(ctx, %{junction: "after_qa_fail"})
-      assert Conductor.run(no_waiver, ctx.issue, turn: turn([answer(%{"waive" => [%{"check_id" => "c2", "reason" => "x"}]})] |> then(&{:ok, &1, 10}))) == :ok
-      assert [_waived, %{id: "c2", state: :open}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
+      # The waiver Symphony refused is said on the ticket, for the person and the next turn.
+      assert Enum.any?(
+               Facts.events(ctx.issue_id),
+               &match?(%{type: "note", payload: %{text: "Symphony did not carry out part of the Conductor's answer: the waiver of check c7 was refused" <> _rest}}, &1)
+             )
+
+      # Any turn may waive: one after a failed QA too.
+      any_turn = plan(ctx, %{junction: "after_qa_fail"})
+      assert Conductor.run(any_turn, ctx.issue, turn: turn([answer(%{"waive" => [%{"check_id" => "c2", "reason" => "x"}]})] |> then(&{:ok, &1, 10}))) == :ok
+      assert [_waived, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
     end
 
     test "a single ticket's turn after coding waives a check and drops the outcome that rested on it, with its reason", ctx do
@@ -989,9 +1014,23 @@ defmodule SymphonyElixir.ConductorTest do
                SymphonyElixir.TicketPlan.current(ctx.issue_id)
 
       assert_received {:prompt, prompt}
-      assert prompt =~ "Dropping an outcome. When an outcome (a check of kind `outcome`) is itself a check nobody can prove"
-      assert prompt =~ ~s("plan": null or {<this ticket's whole plan written again)
+      assert prompt =~ "Changing the plan (`plan`). You can write this ticket's plan again whenever the state of the work"
+      assert prompt =~ ~s("plan": {<this ticket's whole plan written again)
       assert prompt =~ ~s("summary": "s")
+      # The person is always told, with the reason.
+      assert [%{payload: %{text: told}}] = events(ctx.issue_id, "conductor.update")
+      assert told =~ "I changed the plan: " <> reason
+
+      # With its reason a plan may reword an outcome, at any turn; without one the outcomes bind.
+      reworded = fn attrs -> Map.merge(written, Map.put(attrs, "checks", [%{"id" => "c3", "kind" => "outcome", "statement" => "The list shows every ticket.", "proof" => "test"}])) end
+      unreasoned = turn({:ok, [answer(%{"plan" => reworded.(%{}) |> Map.delete("reason")})], 10})
+      log = capture_log(fn -> assert Conductor.run(plan(ctx, %{junction: "after_qa_fail"}), ctx.issue, turn: unreasoned) == :ok end)
+      assert log =~ "outcome check c3 was reworded"
+      assert %{checks: [%{id: "c2"}, %{id: "c3", statement: "The list shows."}]} = SymphonyElixir.TicketPlan.current(ctx.issue_id)
+
+      reasoned = turn({:ok, [answer(%{"plan" => reworded.(%{"reason" => "QA showed the list must hold every ticket."})})], 10})
+      assert Conductor.run(plan(ctx, %{junction: "after_qa_fail"}), ctx.issue, turn: reasoned) == :ok
+      assert %{reason: "QA showed the list must hold every ticket.", checks: [%{id: "c3", statement: "The list shows every ticket."}]} = SymphonyElixir.TicketPlan.current(ctx.issue_id)
     end
 
     test "a watch turn may waive one too, and its prompt says so", ctx do
@@ -1037,11 +1076,11 @@ defmodule SymphonyElixir.ConductorTest do
       assert text == "The pull request merges the after-merge marker the person asked to remove.\n\nCheck the empty list first."
       assert Conductor.prompt_section(ctx.issue_id, settings: @on) =~ "asked to remove"
       assert_received {:prompt, prompt}
-      assert prompt =~ "The merge hold."
-      assert prompt =~ ~s("hold": null or)
+      assert prompt =~ "The merge hold (`hold`)."
+      assert prompt =~ ~s("hold": {"reason":)
     end
 
-    test "a hold alone is the instructions; a junction that may not hold reads none, and a failed turn holds nothing", ctx do
+    test "a hold alone is the instructions; any turn may hold, and a failed turn holds nothing", ctx do
       hold = %{"reason" => "The plan changed under it."}
 
       capture_log(fn ->
@@ -1051,8 +1090,10 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{payload: %{route: "hold", text: "The plan changed under it."}}] = events(ctx.issue_id, "conductor.instructions")
 
       ran!(ctx.issue_id, "rework")
-      assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"hold" => hold})], 5})) == :ok
       assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"hold" => hold})], 5})) == :ok end)
+      assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == :held
+      ran!(ctx.issue_id, "rework")
 
       capture_log(fn -> assert Conductor.run(plan(ctx, %{junction: "before_merge"}), ctx.issue, turn: turn({:error, :boom, 0})) == :ok end)
       assert SymphonyElixir.TicketJourney.outdated(ctx.issue_id) == nil
