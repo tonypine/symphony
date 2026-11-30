@@ -2730,6 +2730,42 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       end
     end
 
+    test "a session with no tools starts Claude without tools, skills or MCP servers" do
+      test_root = Path.join(System.tmp_dir!(), "symphony-elixir-claude-code-no-tools-#{System.unique_integer([:positive])}")
+
+      try do
+        workspace_root = Path.join(test_root, "workspaces")
+        workspace = Path.join(workspace_root, "ACME-NO-TOOLS")
+        fake_claude = Path.join(test_root, "fake-claude")
+        File.mkdir_p!(workspace)
+
+        File.write!(fake_claude, argv_tracing_fake_claude_script("sess-no-tools"))
+        File.chmod!(fake_claude, 0o755)
+
+        write_workflow_file!(Workflow.workflow_file_path(),
+          workspace_root: workspace_root,
+          agent_kind: "claude",
+          agent_command: fake_claude
+        )
+
+        {:ok, session} = AppServer.start_session(workspace, no_tools: true)
+        assert {:ok, _result} = AppServer.run_turn(session, "Answer from the facts.", %{identifier: "ACME-NO-TOOLS"}, [])
+
+        argv = workspace |> Path.join("argv.trace") |> File.read!() |> String.split("\n")
+        assert ["--setting-sources", "", "--settings", session.settings_path, "--strict-mcp-config", "--tools", "", "--disable-slash-commands"] == Enum.slice(argv, 0, 8)
+        refute "--mcp-config" in argv
+        refute "--plugin-dir" in argv
+
+        {:ok, with_tools} = AppServer.start_session(workspace)
+        assert {:ok, _result} = AppServer.run_turn(with_tools, "Work.", %{identifier: "ACME-NO-TOOLS"}, [])
+        argv = workspace |> Path.join("argv.trace") |> File.read!() |> String.split("\n")
+        assert "--mcp-config" in argv and "--plugin-dir" in argv
+        refute "--tools" in argv
+      after
+        File.rm_rf(test_root)
+      end
+    end
+
     test "appends the run profile's model and effort after the Claude flags" do
       test_root =
         Path.join(

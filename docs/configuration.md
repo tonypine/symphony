@@ -3646,7 +3646,7 @@ conductor:
   files none.
 
 But for Grooming, the turn runs in an empty folder under the workspace root with read-only tools and
-no ticket, so it can neither change nor read the repository. Past Grooming it changes the ticket's plan only when a person's message, or the ticket's parent, changes what is asked (a new plan version, with its reason), and it moves the
+no ticket, so it can neither change nor read the repository; a turn between two runs and a watch turn answer from the facts alone and start with no tools, skills or MCP servers. Past Grooming it changes the ticket's plan only when a person's message, or the ticket's parent, changes what is asked (a new plan version, with its reason), and it moves the
 ticket through Symphony only: with its `move` at any junction and with its route at
 `after_qa_blocked` (below); a ticket it files that blocks this one
 holds it, as a question does. Its own

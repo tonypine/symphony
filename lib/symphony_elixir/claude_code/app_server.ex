@@ -46,7 +46,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
           mcp_remote_socket_path: Path.t() | nil,
           mcp_remote_shim_path: Path.t() | nil,
           run_profile: SymphonyElixir.Config.Runs.Run.t() | nil,
-          extra_env: %{optional(String.t()) => String.t()}
+          extra_env: %{optional(String.t()) => String.t()},
+          no_tools: boolean()
         }
 
   # --- AgentBehaviour callbacks ---
@@ -73,7 +74,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
-      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{})})}
+      # A `no_tools: true` session is a turn that answers from its prompt alone (a Conductor turn at a
+      # junction): Claude starts without tools, skills or MCP servers, so no turn pays for their listings.
+      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{}), no_tools: Keyword.get(opts, :no_tools, false)})}
     end
   end
 
@@ -1078,6 +1081,10 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   end
 
   defp remote_path_cleanup_command(_path), do: nil
+
+  defp claude_settings_args(%{settings_path: settings_path, no_tools: true}) when is_binary(settings_path) do
+    ["--setting-sources", "", "--settings", settings_path, "--strict-mcp-config", "--tools", "", "--disable-slash-commands"]
+  end
 
   defp claude_settings_args(%{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir})
        when is_binary(settings_path) and is_binary(mcp_config_path) and is_binary(plugin_dir) do

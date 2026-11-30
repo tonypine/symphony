@@ -190,6 +190,18 @@ defmodule SymphonyElixir.PromptBuilder do
   @spec join(String.t()) :: String.t()
   def join(prompt) when is_binary(prompt), do: String.replace(prompt, @ticket_separator, "\n\n", global: false)
 
+  @doc """
+  A prompt of two parts that `split/1` reads back: `shared`, the text every turn of its kind
+  carries, and `own`, this turn's.
+  """
+  @spec two_parts(String.t(), String.t()) :: String.t()
+  def two_parts(shared, own) when is_binary(shared) and is_binary(own), do: after_static(own, shared)
+
+  @doc "`prompt` as `agent_module` takes it: in its two parts for the Claude harness, which splits them, and as one text (`join/1`) for any other."
+  @spec for_harness(module(), String.t()) :: String.t()
+  def for_harness(SymphonyElixir.ClaudeCode.AppServer, prompt) when is_binary(prompt), do: prompt
+  def for_harness(_agent_module, prompt) when is_binary(prompt), do: join(prompt)
+
   defp after_static(body, nil), do: body
   defp after_static(body, static), do: static <> @ticket_separator <> body
 
