@@ -478,7 +478,13 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       capture_log(fn -> assert Projector.apply(stored()) == {:error, :decisions_block_unterminated} end)
 
       :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: nil})
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_description_result, [{:error, :issue_not_found}])
+
+      Application.put_env(
+        :symphony_elixir,
+        :memory_tracker_update_issue_description_result,
+        [{:error, :issue_not_found}]
+      )
+
       capture_log(fn -> assert Projector.apply(stored()) == {:error, :issue_not_found} end)
       assert [%{type: :pause, error: ":issue_not_found"}] = stored().pending_projection
     end
