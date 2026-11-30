@@ -181,6 +181,13 @@ defmodule SymphonyElixir.QaStateTest do
       assert QaState.finding_text(result) =~ "macos/Tests/Fixtures/demo/split (the check's fixture setting; the head does not hold it)"
     end
 
+    test "an added path the head lacks says the change adds it" do
+      path = %{path: "priv/qa_seed/demo/split.json", holds: "added", held: false, why: "absent"}
+      result = %{check_id: "c1", statement: "The panel shows c1.", status: "missing", paths: [path]}
+
+      assert QaState.finding_text(result) =~ "priv/qa_seed/demo/split.json (the plan says this change adds it; the head does not hold it)"
+    end
+
     test "an empty seed path's finding says it is empty on the head" do
       path = %{path: "priv/qa_seed/demo/seed.json", holds: "present", held: false, why: "empty"}
       result = %{check_id: "c1", statement: "The panel shows c1.", status: "missing", paths: [path]}

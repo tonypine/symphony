@@ -143,6 +143,10 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "every route into Rework meets a turn before the rework run (TP-1679)", ctx do
+      # A QA run that ended with no verdict is read as one that could not judge.
+      ran!(ctx.issue_id, "qa")
+      assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
+
       # Code Review asked for changes.
       ran!(ctx.issue_id, "code_review")
       assert Conductor.dispatch_junction(:rework, Facts.events(ctx.issue_id)) == "after_qa_fail"
