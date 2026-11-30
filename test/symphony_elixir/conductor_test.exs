@@ -803,8 +803,10 @@ defmodule SymphonyElixir.ConductorTest do
       plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
       {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", ctx.issue_id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
       record!(ctx.issue_id, "run.started", %{run_id: "qa-1", run_kind: "qa"}, run_id: "qa-1")
-      step = record!(ctx.issue_id, "evidence", %{caption: "Step 1: usage: pass", step: "Step 1: usage", status: "pass"}, actor: {:agent, "qa-1", "qa"}, run_id: "qa-1", head_sha: "abc1234")
-      design = record!(ctx.issue_id, "step.completed", %{step_id: "design_check", title: "Design check", mode: "orchestrated", outcome: "passed", result: %{status: "pass"}}, run_id: "qa-1")
+      step_payload = %{caption: "Step 1: usage: pass", step: "Step 1: usage", status: "pass"}
+      step = record!(ctx.issue_id, "evidence", step_payload, actor: {:agent, "qa-1", "qa"}, run_id: "qa-1", head_sha: "abc1234")
+      design_payload = %{step_id: "design_check", title: "Design check", mode: "orchestrated", outcome: "passed", result: %{status: "pass"}}
+      design = record!(ctx.issue_id, "step.completed", design_payload, run_id: "qa-1")
       record!(ctx.issue_id, "step.completed", %{step_id: "quit", title: "Quit the app", mode: "machine", outcome: "passed"}, run_id: "qa-1")
       record!(ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "pass", head: "abc1234"}, run_id: "qa-1")
       %{step_event: step, design_event: design}

@@ -2234,21 +2234,29 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   defp answered_target(%Issue{id: issue_id} = issue, head, events, opts) do
-    repo_key = run_repo_key(issue, opts)
     states = events |> TicketEvents.findings() |> Enum.map(& &1.state)
+    answered? = Enum.all?(states, &(&1 in [:resolved, :confirmed]))
 
     cond do
-      entered_rework_on_merge_held?(events) and Enum.all?(states, &(&1 in [:resolved, :confirmed])) and
-        TicketJourney.owed_into_merging(issue_id) == [] and not merge_confirmation?(opts) ->
-        :merging
-
-      states != [] and Enum.all?(states, &(&1 in [:resolved, :confirmed])) and TicketJourney.unproved(issue_id) == [] and
-          (qa_failed_approved_head?(repo_key, issue_id, head) or qa_state_before_qa?(repo_key, issue_id, head, events)) ->
-        :qa
-
-      true ->
-        nil
+      answered? and held_checks_proved?(issue_id, events, opts) -> :merging
+      answered? and states != [] and back_to_qa?(issue, head, events, opts) -> :qa
+      true -> nil
     end
+  end
+
+  # The merge gate held the ticket on open checks, and none the move into Merging waits on is open.
+  defp held_checks_proved?(issue_id, events, opts) do
+    entered_rework_on_merge_held?(events) and TicketJourney.owed_into_merging(issue_id) == [] and
+      not merge_confirmation?(opts)
+  end
+
+  # Every finding answered with QA still owed on the head: QA failed the approved head, or the QA
+  # state check sent it here before QA ran.
+  defp back_to_qa?(%Issue{id: issue_id} = issue, head, events, opts) do
+    repo_key = run_repo_key(issue, opts)
+
+    TicketJourney.unproved(issue_id) == [] and
+      (qa_failed_approved_head?(repo_key, issue_id, head) or qa_state_before_qa?(repo_key, issue_id, head, events))
   end
 
   # The ticket's newest phase entry is QA's `merge_held` move into Rework: the merge gate held a
@@ -2257,9 +2265,11 @@ defmodule SymphonyElixir.AgentRunner do
   defp entered_rework_on_merge_held?(events) do
     case events |> Enum.filter(&(Map.get(&1, :type) == "phase.entered")) |> List.last() do
       nil -> false
-      entry -> rework_state?(event_payload(entry, :to)) and event_payload(entry, :via) == "merge_held" and event_payload(entry, :signal) == "qa"
+      entry -> rework_state?(event_payload(entry, :to)) and merge_held_by_qa?(entry)
     end
   end
+
+  defp merge_held_by_qa?(entry), do: event_payload(entry, :via) == "merge_held" and event_payload(entry, :signal) == "qa"
 
   defp merge_confirmation?(opts), do: TransitionGuard.confirmation_required?(:qa_pass, %{settings: Keyword.fetch!(opts, :settings)})
 

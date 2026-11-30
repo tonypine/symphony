@@ -281,7 +281,9 @@ defmodule SymphonyElixir.QaState do
   end
 
   defp correct_entry(entry, id, corrected) do
-    if to_string(field(entry, :holds)) == "added" and {id, normalize(field(entry, :path))} in corrected, do: put(entry, :holds, "present"), else: entry
+    if to_string(field(entry, :holds)) == "added" and {id, normalize(field(entry, :path))} in corrected,
+      do: put(entry, :holds, "present"),
+      else: entry
   end
 
   # A stored map keeps its keys, atoms or strings.

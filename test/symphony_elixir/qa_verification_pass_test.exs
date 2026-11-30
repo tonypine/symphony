@@ -631,8 +631,9 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       never = fn _issue, _repo_key -> flunk("nothing is open: the gate asks no turn") end
       assert :ok = run(workspace, merge_conductor: never)
 
-      assert [_c1, %{id: "c2", state: :proved, proved_by: %{by: "qa", head: ^head}}, %{id: "c3", state: :proved, proved_by: %{by: "design"}}] =
-               SymphonyElixir.TicketChecks.list(@issue_id)
+      assert [_c1, c2, c3] = SymphonyElixir.TicketChecks.list(@issue_id)
+      assert %{id: "c2", state: :proved, proved_by: %{by: "qa", head: ^head}} = c2
+      assert %{id: "c3", state: :proved, proved_by: %{by: "design"}} = c3
 
       assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
       refute_received {:memory_tracker_state_update, @issue_id, "Rework"}

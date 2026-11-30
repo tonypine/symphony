@@ -277,7 +277,8 @@ defmodule SymphonyElixir.QaStateTest do
 
       capture_log(fn -> assert QaState.gate(issue(), dir, head, repo_key: @repo_key, run_id: "run-cr-1") == :go end)
       assert findings() == []
-      assert [_started, %{payload: %{outcome: "passed", qa_state: [%{check_id: "c1", status: "held", paths: [%{holds: "present", held: true}]}]}}] = step_events()
+      assert [_started, %{payload: %{outcome: "passed", qa_state: [state]}}] = step_events()
+      assert %{check_id: "c1", status: "held", paths: [%{holds: "present", held: true}]} = state
     end
 
     test "a correction Symphony cannot write is logged, and the head still goes on to QA" do

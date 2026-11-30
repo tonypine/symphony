@@ -274,7 +274,17 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         %{id: "c2", kind: "qa", statement: "The new components\nmatch the design.", proof: "design", action: "Open the gallery", expect: "They match"}
       ]
 
-      plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["gallery"], summary: "s", text: "t", checks: checks, size: %{tokens: 1, runs: 1}}
+      plan = %{
+        reason: "Grooming",
+        by: "grooming",
+        shape: "single",
+        layers: ["gallery"],
+        summary: "s",
+        text: "t",
+        checks: checks,
+        size: %{tokens: 1, runs: 1}
+      }
+
       {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", @issue_id, plan)
       :ok
     end

@@ -1223,7 +1223,8 @@ defmodule SymphonyElixir.QaVerification do
   # each walked check through the step the pass's own plan gave it, and on a pass each design check
   # the passing Design check judged, resting on that step's own event.
   defp record_checks(repo_key, issue, run_id, head, verdict, outcome) do
-    opts = [actor: {:agent, run_id, @run_kind}, run_id: run_id, head_sha: head] ++ design_opts(issue, run_id, verdict, outcome)
+    opts = [actor: {:agent, run_id, @run_kind}, run_id: run_id, head_sha: head]
+    opts = opts ++ design_opts(issue, run_id, verdict, outcome)
     TicketJourney.record_walked(repo_key, issue, Map.get(outcome, :steps, []), opts)
   end
 

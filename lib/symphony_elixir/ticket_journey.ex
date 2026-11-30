@@ -401,7 +401,10 @@ defmodule SymphonyElixir.TicketJourney do
   """
   @spec design_checks(ticket()) :: [TicketChecks.check()]
   def design_checks(ticket) do
-    for {%{proof: "design", state: state} = check, _number} <- numbered(ticket), state != :waived, not test_proved?(check), do: check
+    for {%{proof: "design", state: state} = check, _number} <- numbered(ticket),
+        state != :waived,
+        not test_proved?(check),
+        do: check
   end
 
   @doc """

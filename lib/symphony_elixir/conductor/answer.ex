@@ -207,13 +207,20 @@ defmodule SymphonyElixir.Conductor.Answer do
           ask: boolean(),
           new_ticket: new_ticket() | nil,
           waive: [%{check_id: String.t(), reason: String.t()}],
-          prove: [%{required(:check_id) => String.t(), required(:evidence) => String.t(), optional(:details) => String.t()}],
+          prove: [proof()],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
           resume: boolean()
         }
 
   @typedoc "The ticket a message on a finished ticket asks for: its title, its ask and, optionally, its repo."
+  # A check the turn proved from the record, with the event it rests on.
+  @type proof :: %{
+          required(:check_id) => String.t(),
+          required(:evidence) => String.t(),
+          optional(:details) => String.t()
+        }
+
   @type new_ticket :: %{required(:title) => String.t(), required(:ask) => String.t(), optional(:repo) => String.t()}
 
   @typedoc """

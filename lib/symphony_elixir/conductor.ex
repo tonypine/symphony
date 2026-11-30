@@ -318,7 +318,8 @@ defmodule SymphonyElixir.Conductor do
 
   defp junction_after_run(next_kind, events) do
     with %Event{} = last <- Facts.last_run(events),
-         {junction, since} when is_binary(junction) <- junction_for(to_string(next_kind), payload(last, :run_kind), events),
+         last_kind = payload(last, :run_kind),
+         {junction, since} when is_binary(junction) <- junction_for(to_string(next_kind), last_kind, events),
          false <- conducted?(since, events, last) do
       junction
     else
@@ -504,7 +505,15 @@ defmodule SymphonyElixir.Conductor do
          {:ok, events} <- read_events(issue_id, opts),
          false <- parked_turn_ran?(events, Map.get(parking, :head)),
          {:ok, run_profile} <- profile(repo_key, Keyword.get(opts, :available?, fn _profile -> true end), opts) do
-      plan = %{junction: @before_park, issue_id: issue_id, repo_key: repo_key, timeout_ms: settings.timeout_ms, run_profile: run_profile, parking: parking}
+      plan = %{
+        junction: @before_park,
+        issue_id: issue_id,
+        repo_key: repo_key,
+        timeout_ms: settings.timeout_ms,
+        run_profile: run_profile,
+        parking: parking
+      }
+
       gate_turn(plan, issue, opts)
     else
       _none -> {:none, nil}

@@ -491,7 +491,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [run_id: :string, run_kind: :string],
       # A Conductor turn's `junction` says which junction it ran at.
-      optional: [run_number: :non_neg_integer, state: :string, head: :string, junction: {:enum, @conductor_junctions}] ++ @run_profile ++ @signal,
+      optional:
+        [run_number: :non_neg_integer, state: :string, head: :string, junction: {:enum, @conductor_junctions}] ++
+          @run_profile ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     # The run a person started at once (`SymphonyElixir.Orchestrator.start_issue/3`), by the

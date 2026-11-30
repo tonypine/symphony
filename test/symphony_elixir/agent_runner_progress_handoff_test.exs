@@ -883,7 +883,9 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
           "default",
           "issue-progress",
           "finding.recorded",
-          %{class: "qa_state", severity: "unrated", description: "QA check c14 is walked on state the head does not hold."}, head_sha: head)
+          %{class: "qa_state", severity: "unrated", description: "QA check c14 is walked on state the head does not hold."},
+          head_sha: head
+        )
 
       if resolved? do
         {:ok, _resolution} =
@@ -928,7 +930,8 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
         :moved
       end
 
-      log = capture_log(fn -> assert :ok = run_issue!("Rework", heads: ["sha-rework"], max_turns: 5, runner_opts: [park_conductor: park_conductor]) end)
+      runner_opts = [park_conductor: park_conductor]
+      log = capture_log(fn -> assert :ok = run_issue!("Rework", heads: ["sha-rework"], max_turns: 5, runner_opts: runner_opts) end)
 
       assert log =~ "the Conductor's turn before the park routed it"
       assert_received {:park_conductor, "issue-progress", "default", %{stage: "Rework", head: "sha-rework", why: "its last 2 turns changed nothing"}}
@@ -937,7 +940,8 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
     end
 
     test "a Conductor turn that did not route it leaves the park as it was, with its question" do
-      run_issue!("Rework", heads: ["sha-rework"], max_turns: 5, runner_opts: [park_conductor: fn _issue, _repo_key, _parking -> {:none, "Leave it."} end])
+      leave = fn _issue, _repo_key, _parking -> {:none, "Leave it."} end
+      run_issue!("Rework", heads: ["sha-rework"], max_turns: 5, runner_opts: [park_conductor: leave])
 
       assert idle_parked?()
       assert [%{title: "TP-337 is paused in Rework: its last 2 turns changed nothing"}] = Questions.open({:ticket, "default", "issue-progress"})
