@@ -1215,3 +1215,17 @@ Each fact read from an event carries its `event_id`, so a claim built on it can 
 Conductor's update keeps only the ids the facts carry as its `refs`. Long texts end in ` [cut by
 Symphony]`, lists keep their newest entries and no transcript is read, so a normal ticket's document
 stays well under 20,000 tokens.
+
+# A provider's reserve
+
+    POST /api/v1/control/providers/anthropic/reserve  {"percent": 95}
+    POST /api/v1/control/providers/anthropic/reserve  {"percent": null}
+
+Sets where new runs on a provider stop (`execution.providers.<provider>.reserve`) in Symphony's own
+`symphony.yml`, by editing that one line: `percent` is a whole percent from 1 to 100 (95 is written
+as `0.95`), null removes the reserve. The Director's "Stop new runs at" sends it when the app names no
+`symphony.yml` of its own. The orchestrator decides the provider's holds again in the same call, so a
+state read after the answer shows the new reserve. It answers `200`
+`{"action": "set_reserve", "provider": "anthropic", "reserve": 0.95, "percent": 95}`; a provider whose
+usage Symphony doesn't read, a missing `percent` or one out of range is `422` `invalid_request`, and a
+file Symphony can't change is `502` `config_error`. Either refusal leaves the file as it is.

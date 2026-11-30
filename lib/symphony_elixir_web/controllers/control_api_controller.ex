@@ -64,6 +64,15 @@ defmodule SymphonyElixirWeb.ControlApiController do
   `provider_resumed` audit record, and answers 404 `provider_not_found`, naming it, for a provider
   no harness reaches.
 
+  `providers/:provider/reserve` (with `percent`, a whole percent from 1 to 100, or null for none)
+  sets where new runs on the provider stop (`execution.providers.<provider>.reserve`) in Symphony's
+  own `symphony.yml` (`SymphonyElixir.ProviderReserves`): the Director's "Stop new runs at" when the
+  app names no `symphony.yml` of its own. The orchestrator decides the provider's holds again in the
+  same call, and the answer is the provider with its `reserve` (a share, null for none) and
+  `percent`. A provider whose usage Symphony doesn't read, a missing `percent` or one out of range is
+  422 `invalid_request`, and a file Symphony can't change is 502 `config_error`; either leaves the
+  file as it is.
+
   The Director's moves from the Mac app's Inbox (`approve_plan`, `rework`, `restart`, `decisions`,
   `changes`, `backlog`, `cancel`, `move`, `unblock`, `decide` and `undo`) are made by
   `SymphonyElixir.DirectorMoves`:
@@ -171,7 +180,8 @@ defmodule SymphonyElixirWeb.ControlApiController do
     DirectorMoves,
     DirectorPriority,
     DirectorQueue,
-    DirectorRulings
+    DirectorRulings,
+    ProviderReserves
   }
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
@@ -522,6 +532,20 @@ defmodule SymphonyElixirWeb.ControlApiController do
   def slots(conn, params) do
     case DirectorQueue.set_slots(params["count"], [orchestrator: orchestrator(conn)] ++ Map.get(conn.assigns, :director_queue, [])) do
       {:ok, payload} -> json(conn, payload)
+      {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
+      {:error, {:config, message}} -> error_response(conn, 502, "config_error", message)
+    end
+  end
+
+  @spec provider_reserve(Conn.t(), map()) :: Conn.t()
+  def provider_reserve(conn, %{"provider" => provider} = params) do
+    opts = [orchestrator: orchestrator(conn)] ++ Map.get(conn.assigns, :provider_reserves, [])
+
+    with {:ok, percent} <- Map.fetch(params, "percent"),
+         {:ok, payload} <- ProviderReserves.set(provider, percent, opts) do
+      json(conn, payload)
+    else
+      :error -> error_response(conn, 422, "invalid_request", "Setting a reserve needs percent: a whole percent from 1 to 100, or null for none.")
       {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
       {:error, {:config, message}} -> error_response(conn, 502, "config_error", message)
     end
