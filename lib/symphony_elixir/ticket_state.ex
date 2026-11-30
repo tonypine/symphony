@@ -556,6 +556,15 @@ defmodule SymphonyElixir.TicketState do
   end
 
   @doc """
+  What a read whose only news is Linear's newer `updatedAt` writes (`observe/4` returned
+  `:unchanged`): that `updatedAt` as `linear_updated_at`, and the read's time and `source` as
+  `observed_at` and `observed_from`. Nothing else of the record moves.
+  """
+  @spec read_stamps(Issue.t(), DateTime.t(), observation_source() | nil) :: map()
+  def read_stamps(%Issue{updated_at: updated_at}, %DateTime{} = observed_at, source),
+    do: %{linear_updated_at: updated_at, observed_at: observed_at, observed_from: observation_source(source)}
+
+  @doc """
   The fields `observe/4` writes, with `phase_at`, `phase_owner`, `observed_at`, `observed_from` and
   `updated_at`, as an update of the stored record.
   """

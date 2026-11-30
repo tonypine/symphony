@@ -164,10 +164,13 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert {:ok, :unchanged} = TicketObservation.observe(repo_key, edited, now: DateTime.add(@now, 60), source: :by_id)
     assert RunStore.get_ticket_state("issue-observed") == stored
 
-    # A real edit comes with Linear's newer updatedAt: still unchanged, keeping that updatedAt alone.
+    # A real edit comes with Linear's newer updatedAt: still unchanged, keeping that updatedAt with
+    # the read's time and source, and nothing else.
     edited_at = DateTime.add(@linear_at, 30)
     assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{edited | updated_at: edited_at}, now: DateTime.add(@now, 90))
-    assert RunStore.get_ticket_state("issue-observed") == %{stored | linear_updated_at: edited_at}
+
+    assert RunStore.get_ticket_state("issue-observed") ==
+             %{stored | linear_updated_at: edited_at, observed_at: DateTime.add(@now, 90), observed_from: :poll}
 
     # A newer read that changes something else writes that, and still not the title or description.
     newer = %{edited | priority: 1, updated_at: DateTime.add(@linear_at, 60)}
@@ -655,13 +658,15 @@ defmodule SymphonyElixir.TicketObservationTest do
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
 
       # A real edit comes with Linear's newer updatedAt: still unchanged, with nothing announced and
-      # no poll asked for. The record keeps the newer updatedAt alone, so an older delivery read after
-      # it is dropped as stale.
+      # no poll asked for. The record keeps the newer updatedAt, with the read's time and source, so
+      # an older delivery read after it is dropped as stale.
       newer_at = DateTime.add(@linear_at, 60)
       newer = delivery(%{title: "Renamed in Linear", description: rewritten, updated_at: newer_at})
       assert TicketObservation.observe_delivery(newer, now: DateTime.add(@now, 120), orchestrator: self()) == :unchanged
 
-      assert RunStore.get_ticket_state("issue-observed") == %{stored | linear_updated_at: newer_at}
+      assert RunStore.get_ticket_state("issue-observed") ==
+               %{stored | linear_updated_at: newer_at, observed_at: DateTime.add(@now, 120), observed_from: :webhook}
+
       assert RunStore.list_ticket_events("issue-observed", []) == []
       refute_received {:"$gen_cast", _request}
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}

@@ -1288,6 +1288,17 @@ defmodule SymphonyElixir.TicketStateTest do
       assert {%{observed_from: nil}, :changed} = TicketState.observe(record, relabeled, DateTime.add(@observed_at, 60))
     end
 
+    test "a read whose only news is a newer updatedAt stamps that updatedAt, its time and its source" do
+      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :webhook)
+      newer = linear_issue(%{title: "Renamed in Linear", updated_at: DateTime.add(@linear_at, 60)})
+      assert {^record, :unchanged} = TicketState.observe(record, newer, DateTime.add(@observed_at, 60), :by_id)
+
+      assert TicketState.read_stamps(newer, DateTime.add(@observed_at, 60), :by_id) ==
+               %{linear_updated_at: DateTime.add(@linear_at, 60), observed_at: DateTime.add(@observed_at, 60), observed_from: :by_id}
+
+      assert TicketState.read_stamps(newer, @observed_at, :carrier_pigeon).observed_from == nil
+    end
+
     test "reads an unknown source and a malformed removal time as nil" do
       record = TicketState.normalize(%{observed_from: :carrier_pigeon, removed_at: "yesterday"})
       assert {record.observed_from, record.removed_at} == {nil, nil}
