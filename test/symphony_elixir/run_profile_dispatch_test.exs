@@ -346,7 +346,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       File.write!(gate, "")
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-continuation") end)
 
-      run = Task.async(fn -> AgentRunner.run(run_issue, nil, workspace_path: workspace) end)
+      run = Task.async(fn -> AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace) end)
 
       # A config edit mid-run does not change the profile of the running run.
       assert [_first] = wait_for_argv_lines(ctx.argv_trace, 1)
@@ -380,7 +380,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       end)
 
       assert :ok =
-               AgentRunner.run(run_issue, self(),
+               AgentRunner.run(on_ticket_record(run_issue), self(),
                  workspace_path: workspace,
                  qa_verification: FakeQaVerification
                )
@@ -404,7 +404,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-qa-closed-fail") end)
 
       assert_raise RuntimeError, ~r/closed_pull_request_hold_failed/, fn ->
-        AgentRunner.run(run_issue, nil, tracker: FailingCommentTracker)
+        AgentRunner.run(on_ticket_record(run_issue), nil, tracker: FailingCommentTracker)
       end
 
       assert argv_lines(ctx.argv_trace) == []
@@ -424,7 +424,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       end)
 
       assert :ok =
-               AgentRunner.run(run_issue, self(),
+               AgentRunner.run(on_ticket_record(run_issue), self(),
                  workspace_path: workspace,
                  qa_verification: FakeQaVerification
                )
@@ -462,7 +462,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       end)
 
       assert :ok =
-               AgentRunner.run(run_issue, self(),
+               AgentRunner.run(on_ticket_record(run_issue), self(),
                  workspace_path: workspace,
                  epic_review: FakeEpicReview
                )
@@ -484,7 +484,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       run_issue = issue("issue-plain", "MT-PLAIN", %{state: "In Progress"})
 
       assert :ok =
-               AgentRunner.run(run_issue, nil, workspace_path: workspace)
+               AgentRunner.run(on_ticket_record(run_issue), nil, workspace_path: workspace)
 
       assert [argv] = argv_lines(ctx.argv_trace)
       assert String.ends_with?(argv, "--plugin-dir #{plugin_dir_from(argv)} --verbose --output-format stream-json --print --model claude-test")

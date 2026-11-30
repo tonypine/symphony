@@ -121,7 +121,7 @@ defmodule SymphonyElixir.AgentRunnerLeftoverProcessesTest do
       agent_module: BackgroundingAgent
     ]
 
-    AgentRunner.run(issue(), nil, defaults ++ opts)
+    AgentRunner.run(on_ticket_record(issue()), nil, defaults ++ opts)
   end
 
   defp issue, do: %Issue{id: "issue-leftover", identifier: "TP-367", title: "Leave nothing running", state: "In Progress"}

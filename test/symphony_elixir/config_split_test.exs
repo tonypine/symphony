@@ -971,7 +971,6 @@ defmodule SymphonyElixir.ConfigSplitTest do
     prompt = SymphonyElixir.PromptBuilder.build_prompt(issue)
 
     assert prompt =~ "Symphony runtime context:"
-    assert prompt =~ "Repo key: `api`."
     assert prompt =~ "API api ACME-API"
   end
 

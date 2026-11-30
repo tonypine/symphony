@@ -171,7 +171,7 @@ defmodule SymphonyElixir.WorkspaceTest do
       }
 
       assert_raise RuntimeError, ~r/workspace_outside_root/, fn ->
-        AgentRunner.run(issue, nil, workspace_path: outside)
+        AgentRunner.run(on_ticket_record(issue), nil, workspace_path: outside)
       end
 
       refute File.exists?(marker)

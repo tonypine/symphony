@@ -101,7 +101,7 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
 
       capture_log(fn ->
         assert :ok =
-                 AgentRunner.run(issue, nil,
+                 AgentRunner.run(on_ticket_record(issue), nil,
                    agent_module: HeadAgent,
                    run_id: "run-rework",
                    pr_conflict: %{head_ref: "auto/TP-89", head_sha: pr_head, base_ref: "main"},
@@ -116,7 +116,7 @@ defmodule SymphonyElixir.AgentRunnerWorkspaceSyncTest do
   end
 
   defp run(ctx) do
-    AgentRunner.run(ctx.issue, nil,
+    AgentRunner.run(on_ticket_record(ctx.issue), nil,
       workspace_path: ctx.workspace,
       agent_module: HeadAgent,
       run_id: "run-#{System.unique_integer([:positive])}",

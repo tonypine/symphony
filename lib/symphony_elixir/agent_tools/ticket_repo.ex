@@ -14,6 +14,8 @@ defmodule SymphonyElixir.AgentTools.TicketRepo do
   require Logger
 
   alias SymphonyElixir.{Config, RunStore}
+  alias SymphonyElixir.Config.SystemSchema
+  alias SymphonyElixir.Repo.Status
 
   @type error ::
           :missing_issue_id
@@ -22,20 +24,55 @@ defmodule SymphonyElixir.AgentTools.TicketRepo do
 
   @type ticket :: %{issue_id: String.t(), repo_key: String.t()}
 
+  @type attributes :: %{String.t() => String.t() | nil | %{String.t() => String.t()}}
+
   @doc """
   The run's ticket, as `%{issue_id, repo_key}`: its issue id from the session `context` (`issue_id`,
   else its issue's `id`) and the repository its record belongs to. Logs and returns the error when
-  the session names no ticket, its record names no repository, or that repository is not configured.
+  the session names no ticket, its record names no repository, or that repository is not configured;
+  `log: false` returns it without logging.
   """
-  @spec ticket(map()) :: {:ok, ticket()} | {:error, error()}
-  def ticket(context) when is_map(context) do
+  @spec ticket(map(), keyword()) :: {:ok, ticket()} | {:error, error()}
+  def ticket(context, opts \\ []) when is_map(context) do
+    with {:ok, issue_id, repo} <- lookup(context, opts), do: {:ok, %{issue_id: issue_id, repo_key: repo.name}}
+  end
+
+  @doc """
+  The attributes of the repository the run's ticket belongs to, read through `ticket/2`'s lookup:
+  its `key`, its `github_repository` (`owner/repo`, nil when it has none), its `base_branch` and its
+  `workflow`, the `WORKFLOW.md` Symphony reads for it (`file`, `source` `ref` or `local`, and
+  `read_from`: the remote base branch for `ref`, the file's path for `local`). The `ticket_repo` tool
+  returns them and an implementation or rework run's prompt carries them
+  (`SymphonyElixir.PromptBuilder`).
+  """
+  @spec attributes(map(), keyword()) :: {:ok, attributes()} | {:error, error()}
+  def attributes(context, opts \\ []) when is_map(context) do
+    with {:ok, _issue_id, repo} <- lookup(context, opts) do
+      base_branch = Config.base_branch(repo.name)
+
+      {:ok,
+       %{
+         "key" => repo.name,
+         "github_repository" => Status.github_repo(repo),
+         "base_branch" => base_branch,
+         "workflow" => %{
+           "file" => repo.workflow,
+           "source" => repo.workflow_source,
+           "read_from" => if(repo.workflow_source == "local", do: SystemSchema.repo_workflow_path(repo), else: "origin/" <> base_branch)
+         }
+       }}
+    end
+  end
+
+  defp lookup(context, opts) do
     with {:ok, issue_id} <- issue_id(context),
          {:ok, repo_key} <- record_repo(issue_id),
-         :ok <- configured(repo_key) do
-      {:ok, %{issue_id: issue_id, repo_key: repo_key}}
+         {:ok, repo} <- configured(repo_key) do
+      {:ok, issue_id, repo}
     else
       {:error, reason} = error ->
-        Logger.error("Agent tool could not resolve the repository of its ticket issue_id=#{inspect(issue_id_or_nil(context))}: #{inspect(reason)}")
+        if Keyword.get(opts, :log, true),
+          do: Logger.error("Agent tool could not resolve the repository of its ticket issue_id=#{inspect(issue_id_or_nil(context))}: #{inspect(reason)}")
 
         error
     end
@@ -76,7 +113,7 @@ defmodule SymphonyElixir.AgentTools.TicketRepo do
 
   defp configured(repo_key) do
     case Config.repo(repo_key) do
-      {:ok, _repo} -> :ok
+      {:ok, repo} -> {:ok, repo}
       {:error, _reason} -> {:error, {:repo_not_configured, repo_key}}
     end
   end

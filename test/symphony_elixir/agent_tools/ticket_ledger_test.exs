@@ -638,7 +638,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert TicketLedger.tool_arguments() == %{
                "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
                "ticket_record" => ["type", "payload", "artifacts", "parent"],
-               "ticket_plan" => []
+               "ticket_plan" => [],
+               "ticket_repo" => []
              }
 
       for %{"name" => name, "inputSchema" => %{"properties" => properties}} <- TicketLedger.tool_specs() do
@@ -652,6 +653,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         assert "ticket_events" in names
         assert "ticket_record" in names
         assert "ticket_plan" in names
+        assert "ticket_repo" in names
       end
     end
 

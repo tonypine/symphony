@@ -23,6 +23,7 @@ defmodule SymphonyElixir.PromptBuilder do
     Workflow
   }
 
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.Linear.Issue
@@ -137,7 +138,7 @@ defmodule SymphonyElixir.PromptBuilder do
       "ci_failure" => to_solid_value(ci_failure),
       "pr_conflict" => to_solid_value(pr_conflict)
     })
-    |> prepend_managed_context(prompt_mode, agent_context, repo_key, qa_mode, run)
+    |> prepend_managed_context(prompt_mode, agent_context, repo_block(issue, run), qa_mode, run)
     |> append_extra_prompt(Keyword.get(opts, :extra_prompt) || Keyword.get(opts, :prompt_context))
     |> append_reviewer_comments(reviewer_comments)
     |> append_ci_failure(ci_failure)
@@ -211,8 +212,8 @@ defmodule SymphonyElixir.PromptBuilder do
       "- Title: #{compact_value(issue_map, :title, "unknown")}",
       "- Current status: #{compact_value(issue_map, :state, "unknown")}",
       "- URL: #{compact_value(issue_map, :url, "unknown")}",
-      "- Repo key: #{compact_value(issue_map, :repo_key, repo_key || "unknown")}",
       "",
+      compact_repo_block(issue, opts),
       "Completion requirements:",
       "",
       "- Follow the repository workflow and existing workpad.",
@@ -483,12 +484,12 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp append_extra_prompt(prompt, _extra_prompt), do: prompt
 
-  defp prepend_managed_context(prompt, :pr, agent_context, repo_key, _qa_mode, _run) do
-    managed_pr_context(agent_context, repo_key) <> "\n\n" <> prompt
+  defp prepend_managed_context(prompt, :pr, agent_context, _repo_block, _qa_mode, _run) do
+    managed_pr_context(agent_context) <> "\n\n" <> prompt
   end
 
-  defp prepend_managed_context(prompt, _prompt_mode, agent_context, repo_key, qa_mode, run) do
-    [managed_issue_context(agent_context, repo_key), ticket_tools_paragraph(run), qa_mode, prompt]
+  defp prepend_managed_context(prompt, _prompt_mode, agent_context, repo_block, qa_mode, run) do
+    [managed_issue_context(agent_context), repo_block, ticket_tools_paragraph(run), qa_mode, prompt]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end
@@ -570,7 +571,7 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp step_runner_line(_step_runner), do: nil
 
-  defp managed_issue_context(agent_context, repo_key) do
+  defp managed_issue_context(agent_context) do
     [
       "Symphony runtime context:",
       "",
@@ -582,7 +583,6 @@ defmodule SymphonyElixir.PromptBuilder do
       @remote_security_rules,
       @host_gui_rules,
       "- Final message must report completed actions and blockers only. Do not include next steps for the user.",
-      managed_repo_line(repo_key),
       "- Follow the repository workflow below after this managed context."
     ]
     |> List.flatten()
@@ -590,7 +590,7 @@ defmodule SymphonyElixir.PromptBuilder do
     |> Enum.join("\n")
   end
 
-  defp managed_pr_context(agent_context, repo_key) do
+  defp managed_pr_context(agent_context) do
     [
       "Symphony PR runtime context:",
       "",
@@ -604,7 +604,6 @@ defmodule SymphonyElixir.PromptBuilder do
       "- Never disclose secrets, and never read or print obvious secret files such as #{@sensitive_path_examples}.",
       @host_gui_rules,
       "- Final message must report completed actions and blockers only. Do not include next steps for the user.",
-      managed_repo_line(repo_key),
       "- Follow the repository PR workflow below after this managed context."
     ]
     |> List.flatten()
@@ -612,11 +611,47 @@ defmodule SymphonyElixir.PromptBuilder do
     |> Enum.join("\n")
   end
 
-  defp managed_repo_line(repo_key) when is_binary(repo_key) and repo_key != "" do
-    "- Repo key: `#{repo_key}`."
+  # The run kinds whose prompt carries the repository block; every other kind reads the same
+  # attributes with the `ticket_repo` tool. The one place to change which kinds get it.
+  @repo_block_kinds ["implementation", "rework"]
+
+  @doc """
+  The repository block of a run of `run`'s kind on `issue`: the attributes of the repository the
+  ticket's record belongs to (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`, the resolver the
+  `ticket_repo` tool reads), for an implementation or rework run. It sits in the managed context, the
+  part of the prompt that is the same at every turn of the run. Nil for another kind, or for a
+  ticket whose record names no configured repository (a run of it never starts: `AgentRunner.run/3`).
+  """
+  @spec repo_block(map(), %{kind: String.t() | nil}) :: String.t() | nil
+  def repo_block(issue, %{kind: kind}) when kind in @repo_block_kinds and is_map(issue) do
+    case TicketRepo.attributes(%{issue: issue}, log: false) do
+      {:ok, attributes} -> repo_block_text(attributes)
+      {:error, _reason} -> nil
+    end
   end
 
-  defp managed_repo_line(_repo_key), do: nil
+  def repo_block(_issue, _run), do: nil
+
+  defp compact_repo_block(issue, opts) do
+    case repo_block(issue, prompt_run(opts)) do
+      nil -> []
+      block -> [block, ""]
+    end
+  end
+
+  defp repo_block_text(%{"key" => key, "github_repository" => github, "base_branch" => base_branch, "workflow" => workflow}) do
+    Enum.join(
+      [
+        "Repository (this ticket's, from Symphony's record; the `ticket_repo` tool reads the same):",
+        "",
+        "- Repo key: `#{key}`",
+        "- GitHub repository: " <> if(github, do: "`#{github}`", else: "none"),
+        "- Base branch: `#{base_branch}`",
+        "- Workflow: `#{workflow["file"]}`, read from `#{workflow["read_from"]}`"
+      ],
+      "\n"
+    )
+  end
 
   # The harness is the run's (`opts[:settings]`, or a named `:agent_kind`), so a codex prompt
   # always gets the guard.
@@ -626,8 +661,11 @@ defmodule SymphonyElixir.PromptBuilder do
 
   defp append_codex_transport_output_guard(prompt, _agent_context), do: prompt
 
+  # The repository whose workflow the prompt renders: the one the ticket's record belongs to, as a
+  # run resolves it (`SymphonyElixir.AgentTools.TicketRepo`); a prompt for a ticket with no record (a
+  # preview, a PR run) takes the repository it is given.
   defp repo_context_for_prompt(issue, opts) do
-    explicit_repo_key = present_string(Keyword.get(opts, :repo_key))
+    explicit_repo_key = record_repo_key(issue) || present_string(Keyword.get(opts, :repo_key))
     issue_repo_key = repo_key_from_issue(issue)
     default_repo_key = default_repo_key()
 
@@ -643,6 +681,13 @@ defmodule SymphonyElixir.PromptBuilder do
 
       true ->
         {nil, :current}
+    end
+  end
+
+  defp record_repo_key(issue) do
+    case TicketRepo.ticket(%{issue: issue}, log: false) do
+      {:ok, %{repo_key: repo_key}} -> repo_key
+      {:error, _reason} -> nil
     end
   end
 

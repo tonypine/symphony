@@ -770,7 +770,6 @@ defmodule SymphonyElixir.CoreTest do
     prompt = PromptBuilder.build_prompt(issue, repo_key: "default")
 
     assert prompt =~ "Symphony runtime context:"
-    assert prompt =~ "Repo key: `default`."
     assert prompt =~ "Repo default issue_repo=default ticket=S-REPO"
   end
 

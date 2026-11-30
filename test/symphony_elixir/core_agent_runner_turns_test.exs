@@ -161,7 +161,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", "issue-continue", "In Progress")
 
-      assert :ok = AgentRunner.run(issue, nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       lines = File.read!(trace_file) |> String.split("\n", trim: true)
 
@@ -291,7 +291,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", issue.id, "Merging")
 
-      assert :ok = AgentRunner.run(issue, self(), github: MergingCiGitHub)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), self(), github: MergingCiGitHub)
 
       trace_file
       |> File.read!()
@@ -400,7 +400,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
       Application.put_env(:symphony_elixir, :pause_projector, true)
       on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
 
-      assert :ok = AgentRunner.run(issue, nil, workspace_path: workspace)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, workspace_path: workspace)
 
       assert_receive {:memory_tracker_label_added, "issue-dep-hold", "Needs Decision"}, 5_000
       refute_received {:memory_tracker_state_update, "issue-dep-hold", _state}
@@ -509,7 +509,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
   defp run_terminal_guard_issue(issue, workspace, phase_after_turn \\ "Done") do
     Application.put_env(:symphony_elixir, :terminal_guard_phase, phase_after_turn)
 
-    AgentRunner.run(issue, nil,
+    AgentRunner.run(on_ticket_record(issue), nil,
       workspace_path: workspace,
       agent_module: TerminalGuardAgent,
       dependency_audit_module: TerminalGuardDependencyAudit
@@ -550,7 +550,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       result =
         try do
-          AgentRunner.run(issue, self(), workspace_path: workspace, agent_module: McpRestartAgent)
+          AgentRunner.run(on_ticket_record(issue), self(), workspace_path: workspace, agent_module: McpRestartAgent)
         rescue
           error -> {:raise, error}
         catch
@@ -644,7 +644,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", issue.id, "In Progress")
 
-      assert :ok = AgentRunner.run(issue, nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1
@@ -764,7 +764,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
         labels: labels
       }
 
-      assert :ok = AgentRunner.run(issue, nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       trace = File.read!(trace_file)
       assert length(String.split(trace, "RUN", trim: true)) == 1

@@ -141,7 +141,7 @@ defmodule SymphonyElixir.AgentRunnerTmpDirTest do
     # A failed run raises; the task returns it so the test sees it.
     Task.async(fn ->
       try do
-        AgentRunner.run(issue, nil, Keyword.merge(defaults, opts))
+        AgentRunner.run(on_ticket_record(issue), nil, Keyword.merge(defaults, opts))
       rescue
         error -> {:raised, error}
       end

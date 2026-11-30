@@ -437,6 +437,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
   test "update_state lets a breakdown parent hand its plan to Plan Review" do
     :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",

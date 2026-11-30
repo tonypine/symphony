@@ -14,7 +14,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   alias SymphonyElixir.Workflow
 
   import ExUnit.Assertions
-  import SymphonyElixir.TestSupport, only: [ticket_signals: 1, write_workflow_file!: 2]
+  import SymphonyElixir.TestSupport, only: [on_ticket_record: 1, ticket_signals: 1, write_workflow_file!: 2]
 
   @pr_url "https://github.com/example/repo/pull/337"
 
@@ -131,7 +131,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
 
     try do
       AgentRunner.run(
-        issue,
+        on_ticket_record(issue),
         Keyword.get(opts, :recipient),
         [
           workspace_path: workspace,

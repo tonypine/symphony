@@ -2704,6 +2704,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "every other run kind keeps the limit of five, an epic parent's review too" do
       :ok = put_ticket_record("issue-24")
+
       for issue <- [
             %Issue{id: "issue-24", state: "In Progress"},
             %Issue{id: "issue-24", state: "Epic Review", labels: ["plan"], sub_issues: [%{id: "issue-25", identifier: "MOT-25", state: "Done"}]}

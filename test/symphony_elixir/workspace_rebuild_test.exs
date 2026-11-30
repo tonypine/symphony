@@ -301,7 +301,7 @@ defmodule SymphonyElixir.WorkspaceRebuildTest do
   end
 
   defp run(issue, run_id) do
-    AgentRunner.run(issue, nil,
+    AgentRunner.run(on_ticket_record(issue), nil,
       agent_module: HeadAgent,
       run_id: run_id,
       leftover_processes: [table: fn -> {:ok, []} end]

@@ -39,6 +39,7 @@ defmodule SymphonyElixir.TestSupport do
           put_ticket_phase: 3,
           put_ticket_record: 1,
           put_ticket_record: 2,
+          on_ticket_record: 1,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -437,6 +438,16 @@ defmodule SymphonyElixir.TestSupport do
         repo_key = repo_key || SymphonyElixir.Config.repo_key!()
         :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new(repo_key, issue_id))
     end
+  end
+
+  @doc """
+  Gives the ticket of `issue` a record in Symphony's store (`put_ticket_record/2`), belonging to the
+  repository the test routes it to (its `repo_key`, else the test's configured repository), and
+  returns `issue`: a run takes its repository from that record, as in production.
+  """
+  def on_ticket_record(issue) do
+    :ok = put_ticket_record(Map.fetch!(issue, :id), Map.get(issue, :repo_key))
+    issue
   end
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})
@@ -1494,6 +1505,7 @@ defmodule SymphonyElixir.TestSupport do
     %{}
     |> maybe_put(:key, Map.get(repo, :key) || Map.get(repo, "key") || Map.get(repo, :name) || Map.get(repo, "name"))
     |> maybe_put(:workflow, normalize_test_repository_workflow(repo))
+    |> maybe_put(:workflow_source, repo_field(repo, :workflow_source))
     |> maybe_put(:base_branch, repo_field(repo, :base_branch))
     |> maybe_put(:default, repo_field(repo, :default))
     |> maybe_put(:route, route)

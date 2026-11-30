@@ -7,6 +7,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   `SymphonyElixir.TicketChecks`): every ask, the current plan, its checks with where each stands,
   and the tagged notes of the ticket and of its parent. A ticket that is not groomed has no plan
   and no checks.
+  `ticket_repo` reads the repository the ticket's record belongs to: its key, GitHub repository,
+  base branch and workflow (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`).
 
   The ticket comes from the session context, never from an argument, as
   `SymphonyElixir.AgentTools.Linear` does. Symphony fills what the agent cannot vouch for: the
@@ -131,6 +133,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
             "`checks` (the plan's checks, each with its id, kind, statement, how it is proved and its `state`: `open`, `proved` or `waived`) and `notes` (the tagged notes of this ticket and of its parent). " <>
             "It takes no argument.",
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      },
+      %{
+        "name" => "ticket_repo",
+        "description" =>
+          "Read the repository the current ticket belongs to, from Symphony's record: its `key`, its `github_repository` (`owner/repo`, null when it has none), its `base_branch`, " <>
+            "and its `workflow`, the `WORKFLOW.md` Symphony reads for it (`file`, `source` `ref` or `local`, and `read_from`: the remote base branch for `ref`, the file's path for `local`). " <>
+            "It takes no argument.",
+        "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
       }
     ]
   end
@@ -177,8 +187,22 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     %{
       "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
       "ticket_record" => ["type", "payload", "artifacts", "parent"],
-      "ticket_plan" => []
+      "ticket_plan" => [],
+      "ticket_repo" => []
     }
+  end
+
+  @doc """
+  `ticket_repo`: the attributes of the repository the current ticket's record belongs to
+  (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`), or the `no_ticket` or `no_repo` refusal,
+  logged.
+  """
+  @spec repo(context()) :: {:ok, map()} | {:error, error()}
+  def repo(context) do
+    case TicketRepo.attributes(context) do
+      {:ok, attributes} -> {:ok, attributes}
+      {:error, reason} -> repo_refusal(reason)
+    end
   end
 
   @doc "`ticket_events`: the current ticket's events `args` keeps (see the moduledoc)."
@@ -321,10 +345,12 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp ticket(context) do
     case TicketRepo.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
-      {:error, :missing_issue_id} -> refusal("no_ticket", "This session has no current ticket.")
-      {:error, reason} -> refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
+      {:error, reason} -> repo_refusal(reason)
     end
   end
+
+  defp repo_refusal(:missing_issue_id), do: refusal("no_ticket", "This session has no current ticket.")
+  defp repo_refusal(reason), do: refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
 
   defp query_opts(args) do
     Enum.reduce_while(args, {:ok, []}, fn {key, value}, {:ok, opts} ->

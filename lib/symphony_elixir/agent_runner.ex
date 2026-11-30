@@ -14,6 +14,7 @@ defmodule SymphonyElixir.AgentRunner do
     AgentTmpDir,
     AgentTools,
     AgentTools.Linear.CommentRegistry,
+    AgentTools.TicketRepo,
     AuditLog,
     ChecksHold,
     CiFix,
@@ -121,7 +122,20 @@ defmodule SymphonyElixir.AgentRunner do
 
   @spec run(map(), pid() | nil, keyword()) :: :ok | no_return()
   def run(issue, codex_update_recipient \\ nil, opts \\ []) do
-    repo_key = run_repo_key(issue, opts)
+    # A run belongs to its ticket and the ticket to a repository: the run's repository, its settings
+    # and its workspace come from the ticket's record (run, then ticket, then repo), never from its
+    # options, the issue copy or a default. A ticket whose record names no configured repository is
+    # the run's error, logged by the resolver.
+    case TicketRepo.resolve(%{issue_id: Map.get(issue, :id)}) do
+      {:ok, repo_key} ->
+        run_in_repo(issue, codex_update_recipient, opts, repo_key)
+
+      {:error, reason} ->
+        raise RuntimeError, "Agent run failed for #{issue_context(issue)}: #{inspect({:ticket_repo, reason})}"
+    end
+  end
+
+  defp run_in_repo(issue, codex_update_recipient, opts, repo_key) do
     settings = Config.settings_for_repo!(repo_key)
 
     opts =
@@ -1833,15 +1847,15 @@ defmodule SymphonyElixir.AgentRunner do
     if Keyword.has_key?(opts, :decisions) do
       opts
     else
-      Keyword.put(opts, :decisions, Decisions.stored(issue, repo_key: Keyword.get(opts, :repo_key) || issue_repo_key(issue)))
+      Keyword.put(opts, :decisions, Decisions.stored(issue, repo_key: Keyword.get(opts, :repo_key)))
     end
   end
 
   defp pending_ticket_state(%Issue{id: issue_id}) when is_binary(issue_id), do: RunStore.get_ticket_state(issue_id)
   defp pending_ticket_state(_issue), do: nil
 
-  defp pending_lookup_opts(%Issue{} = issue, opts) do
-    case Keyword.get(opts, :repo_key) || issue_repo_key(issue) do
+  defp pending_lookup_opts(%Issue{}, opts) do
+    case Keyword.get(opts, :repo_key) do
       repo_key when is_binary(repo_key) and repo_key != "" -> [repo_key: repo_key]
       _repo_key -> []
     end
@@ -2415,7 +2429,7 @@ defmodule SymphonyElixir.AgentRunner do
   defp refuse_unproved(%Issue{id: issue_id} = issue, checks, post_pr_state, reason, run_context) do
     ids = Enum.map(checks, & &1.id)
     Logger.warning("Not moving #{issue_context(issue)} to #{post_pr_state} #{reason}: its plan's checks #{Enum.join(ids, ", ")} are open")
-    repo_key = Keyword.get(run_context.opts, :repo_key) || issue_repo_key(issue)
+    repo_key = Keyword.get(run_context.opts, :repo_key)
     run = %{run_id: Keyword.get(run_context.opts, :run_id), head: run_context.progress.head}
 
     with :ask <- ChecksHold.refused(repo_key, issue_id, checks, run) do
@@ -2993,10 +3007,9 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp attached_pr?(%Issue{} = issue, opts), do: is_binary(ticket_pr_url(issue, opts))
 
-  # The ticket's in-flight PR, from Symphony's record. An issue the post-turn refresh returned may
-  # carry no repo key, so the run's own repo key finds its record.
+  # The ticket's in-flight PR, from Symphony's record, under the repository the run resolved from it.
   defp ticket_pr_url(%Issue{} = issue, opts) do
-    TicketPullRequest.current_url(%{issue | repo_key: issue_repo_key(issue) || Keyword.get(opts, :repo_key) || Config.repo_key_or_nil()})
+    TicketPullRequest.current_url(%{issue | repo_key: Keyword.get(opts, :repo_key)})
   end
 
   defp rework_state?(state_name) when is_binary(state_name) do
@@ -3088,19 +3101,14 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  defp run_repo_key(issue, opts) do
-    Keyword.get(opts, :repo_key) || issue_repo_key(issue) || Config.repo_key!()
-  end
-
-  defp issue_repo_key(%Issue{repo_key: repo_key}) when is_binary(repo_key) and repo_key != "", do: repo_key
-  defp issue_repo_key(%{repo_key: repo_key}) when is_binary(repo_key) and repo_key != "", do: repo_key
-  defp issue_repo_key(%{"repo_key" => repo_key}) when is_binary(repo_key) and repo_key != "", do: repo_key
-  defp issue_repo_key(_issue), do: nil
+  # The repository `run/3` resolved through the run's ticket record (`SymphonyElixir.AgentTools.TicketRepo`):
+  # never the issue copy's key or a default.
+  defp run_repo_key(_issue, opts), do: Keyword.get(opts, :repo_key)
 
   # Best-effort recording of a state move into the ticket's signals ledger (inert; a store failure
   # never changes the move). Runs only after the move has succeeded.
-  defp record_move_signal(%Issue{id: issue_id} = issue, name, details, opts) when is_binary(issue_id) do
-    TicketSignals.record(Keyword.get(opts, :repo_key) || issue_repo_key(issue), issue_id, name, details)
+  defp record_move_signal(%Issue{id: issue_id}, name, details, opts) when is_binary(issue_id) do
+    TicketSignals.record(Keyword.get(opts, :repo_key), issue_id, name, details)
   end
 
   defp record_move_signal(_issue, _name, _details, _opts), do: :ok

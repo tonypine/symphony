@@ -5599,8 +5599,11 @@ Scoped GitHub tool extension contract:
   (`gh run view --job <id> --log-failed`), bounded: at most 400 lines per job, each line clipped,
   and at most 10 jobs, counting the rest. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
-- `ticket_events`, `ticket_record` and `ticket_plan`, if exposed, MUST act only on the session's current ticket
-  and take no ticket argument; every run kind gets all three. `ticket_plan` MUST only read: every ask, the
+- `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
+  and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
+  through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
+  GitHub repository, base branch and workflow source, or an error when the record names no
+  configured repository. `ticket_plan` MUST only read: every ask, the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
