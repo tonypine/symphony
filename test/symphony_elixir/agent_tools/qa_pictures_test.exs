@@ -7,13 +7,14 @@ defmodule SymphonyElixir.AgentTools.QaPicturesTest do
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
 
-  @repo_key "repo-a"
+  @repo_key "default"
   @issue_id "issue-pictures"
   @run_id "qa-run-1"
   @png <<0x89, "PNG\r\n", 0x1A, "\n", 0, 0, 0, 13, "IHDR", 0, 0, 0, 1>>
 
   setup do
     :ok = RunStore.clear()
+    :ok = put_ticket_record(@issue_id, @repo_key)
     File.rm_rf!(Paths.artifacts_dir())
 
     base = Path.join(System.tmp_dir!(), "symphony-qa-pictures-#{System.unique_integer([:positive])}")
@@ -29,8 +30,8 @@ defmodule SymphonyElixir.AgentTools.QaPicturesTest do
   end
 
   defp context(ctx, extra \\ %{}) do
-    issue = %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key}
-    Map.merge(%{issue: issue, repo_key: @repo_key, workspace: ctx.workspace, run_id: @run_id, run_kind: "qa"}, extra)
+    issue = %Issue{id: @issue_id, identifier: "TP-1"}
+    Map.merge(%{issue: issue, workspace: ctx.workspace, run_id: @run_id, run_kind: "qa"}, extra)
   end
 
   # Stands in for the driver: saves `files` under qa-evidence/ and answers as the tool does.
@@ -193,8 +194,8 @@ defmodule SymphonyElixir.AgentTools.QaPicturesTest do
     end
 
     test "the qa_* tools dispatch their pictures through the record, and their descriptions say so", ctx do
-      issue = %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key}
-      opts = [issue: issue, repo_key: @repo_key, workspace: ctx.workspace, run_id: @run_id, tool_scope: :qa]
+      issue = %Issue{id: @issue_id, identifier: "TP-1"}
+      opts = [issue: issue, workspace: ctx.workspace, run_id: @run_id, tool_scope: :qa]
 
       for tool <- ["qa_screenshot", "qa_crop"] do
         # No driver: the call reaches the driver once the ticket is known.

@@ -30,7 +30,8 @@ defmodule SymphonyElixir.DependencyGateTest do
       state: "In Progress"
     }
 
-    gate = DependencyGate.build("/tmp/workspace", issue, nil, repo_key: "default")
+    :ok = put_ticket_record(issue.id)
+    gate = DependencyGate.build("/tmp/workspace", issue, nil)
 
     assert capture_log(fn ->
              assert :ok = DependencyGate.react_to_hold(gate, [])
@@ -78,16 +79,16 @@ defmodule SymphonyElixir.DependencyGateTest do
       id: "issue-dependency-gate-terminal",
       identifier: "ACME-GATE-TERMINAL",
       title: "Dependency gate terminal",
-      state: "In Progress",
-      repo_key: "repo-dep-gate"
+      state: "In Progress"
     }
 
-    RunStore.delete_ticket_state("issue-dependency-gate-terminal")
     RunStore.delete_ticket_state("issue-dependency-gate-terminal")
     on_exit(fn -> RunStore.delete_ticket_state("issue-dependency-gate-terminal") end)
 
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | state: "Done"}])
-    gate = DependencyGate.build("/tmp/workspace", issue, nil, repo_key: "default")
+    # The gate's repository is the one the ticket's record belongs to.
+    :ok = put_ticket_record(issue.id)
+    gate = DependencyGate.build("/tmp/workspace", issue, nil)
 
     assert :ok = DependencyGate.react_to_hold(gate, [])
     assert :ok = DependencyGate.react_to_audit_error(gate, :boom)
@@ -96,7 +97,7 @@ defmodule SymphonyElixir.DependencyGateTest do
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
 
     assert :ok = DependencyGate.react_to_hold(gate, [])
-    # The question is asked under the gate's repo, as the request's writer is given it.
+    # The question is asked under the repository of the ticket's record, as the request's writer is given it.
     assert %{request: true} = SymphonyElixir.Questions.deciding({:ticket, "default", "issue-dependency-gate-terminal"})
     refute_received {:memory_tracker_state_update, "issue-dependency-gate-terminal", _state}
 
@@ -126,7 +127,7 @@ defmodule SymphonyElixir.DependencyGateTest do
   end
 
   test "react_to_audit_error tolerates missing issue context" do
-    gate = DependencyGate.build("/tmp/workspace", nil, nil, repo_key: "default")
+    gate = DependencyGate.build("/tmp/workspace", nil, nil)
 
     assert :ok = DependencyGate.react_to_audit_error(gate, :boom)
   end

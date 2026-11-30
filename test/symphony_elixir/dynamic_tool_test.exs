@@ -839,7 +839,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   # The sub-issues of `update_subissue_opts/1`'s scope, and a ticket outside it, on Symphony's records.
   defp track_subissues! do
     for {id, identifier} <- [{"issue-current", "TP-1"}, {"issue-2", "TP-2"}, {"issue-3", "TP-3"}, {"issue-4", "TP-4"}, {"issue-5", "TP-5"}, {"issue-ops", "OPS-1"}] do
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
     end
 
     :ok
@@ -1289,7 +1289,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       args = %{"title" => "Slice", "description" => "body", "blocked_by" => ["tp-2"]}
 
       for {id, identifier} <- [{"issue-a", "TP-2"}, {"issue-new", "TP-3"}] do
-        :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
+        :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
       end
 
       response = DynamicTool.execute("linear_create_subissue", args, opts)
@@ -1342,11 +1342,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       states = [%{"id" => "state-backlog", "name" => "Backlog"}, %{"id" => "state-todo", "name" => "Todo"}]
       :ok = RunStore.clear()
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-40", phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-40", phase: "In Progress"})
 
       opts = [
-        repo_key: "repo-a",
-        issue: %Issue{id: "issue-current", repo_key: "repo-a"},
+        issue: %Issue{id: "issue-current"},
         comment_registry: registry,
         linear_client: client.(states, %{"success" => true}),
         run_id: "run-1"
@@ -1357,7 +1356,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert [filed] = TicketEvents.query("issue-current", types: ["ticket.filed"])
       assert filed.payload == %{identifier: "TP-41", kind: "split_off", title: "Server first"}
-      assert filed.repo_key == "repo-a"
+      assert filed.repo_key == "default"
       assert filed.run_id == "run-1"
       assert %{"data" => %{"issueCreate" => %{"issue" => %{"identifier" => "TP-41", "blocks" => ["TP-40"]}}}} = Jason.decode!(response["output"])
       assert_received {:linear_called, _mutation, %{input: %{"stateId" => "state-todo"}}}
@@ -1453,7 +1452,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       for {id, identifier} <- [{"issue-fv", "TP-10"}, {"issue-3", "TP-3"}] do
         :ok =
           RunStore.put_ticket_state(%{
-            repo_key: "repo-a",
+            repo_key: "default",
             issue_id: id,
             issue_identifier: identifier,
             title: "Record title",
@@ -1516,7 +1515,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       # TP-10 depends on its sibling TP-2, as Symphony stores it; the parent and siblings are read from Linear.
       for {id, identifier} <- [{"issue-fv", "TP-10"}, {"issue-2", "TP-2"}] do
         :ok =
-          RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, title: "Slice", phase: "Todo"})
+          RunStore.put_ticket_state(%{repo_key: "default", issue_id: id, issue_identifier: identifier, title: "Slice", phase: "Todo"})
       end
 
       :ok = RunStore.add_dependency("issue-fv", "issue-2", :done)
@@ -1662,7 +1661,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "writes the block through AgentTools.Linear, from the record, while no other writer has the description" do
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
 
       client = fn query, variables, _opts ->
         refute query =~ "SymphonyAgentIssueDescription"
@@ -1704,7 +1703,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         assert is_binary(message)
       end
 
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", shown_description: "Goal <!-- symphony:summary:start -->"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", shown_description: "Goal <!-- symphony:summary:start -->"})
       response = DynamicTool.execute("linear_update_issue_summary", base, opts)
       assert %{"error" => %{"code" => "summary_block_unterminated"}} = Jason.decode!(response["output"])
     end
@@ -1744,8 +1743,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       end
 
       args = %{"proofs" => [%{"step" => 1, "test" => " test/symphony_elixir/walkthrough_test.exs "}, %{"step" => 2, "test" => "looks right"}]}
-      issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      opts = [issue: issue, repo_key: issue.repo_key, linear_client: client, run_id: "run-1", run_kind: "implementation"]
+      :ok = put_ticket_record("issue-current")
+      issue = %Issue{id: "issue-current", identifier: "TP-7"}
+      opts = [issue: issue, linear_client: client, run_id: "run-1", run_kind: "implementation"]
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
 
       assert %{"steps" => [1, 2], "events" => [%{"type" => "evidence"}, %{"type" => "evidence"}]} = Jason.decode!(response["output"])
@@ -1766,8 +1766,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       end
 
       args = %{"proofs" => [%{"step" => 1, "test" => "TimelineKeysTests testItWorks"}, %{"step" => 2, "test" => "Tests/Gone.swift"}]}
-      issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      opts = [issue: issue, repo_key: issue.repo_key, workspace: proof_checkout!(), linear_client: client, run_id: "run-1"]
+      :ok = put_ticket_record("issue-current")
+      issue = %Issue{id: "issue-current", identifier: "TP-7"}
+      opts = [issue: issue, workspace: proof_checkout!(), linear_client: client, run_id: "run-1"]
       opts = Keyword.put(opts, :run_kind, "implementation")
 
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
@@ -1821,15 +1822,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     setup do
       :ok = RunStore.clear()
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7"})
-      {:ok, _plan} = SymphonyElixir.TicketPlan.write("repo-a", "issue-current", @groomed_plan)
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7"})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", "issue-current", @groomed_plan)
       :ok
     end
 
     defp record_check_proofs(proofs) do
       opts = [
-        repo_key: "repo-a",
-        issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"},
+        issue: %Issue{id: "issue-current", identifier: "TP-7"},
         linear_client: fn _query, _variables, _opts -> flunk("a groomed ticket's proofs read nothing from Linear") end,
         run_id: "run-1",
         run_kind: "implementation"
@@ -1867,8 +1867,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "a test the run's checkout lacks is refused before any proof is recorded, naming the forms a test name takes" do
       workspace = proof_checkout!()
-      issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      opts = [repo_key: "repo-a", issue: issue, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
+      issue = %Issue{id: "issue-current", identifier: "TP-7"}
+      opts = [issue: issue, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
       found = %{"step" => "c1", "test" => "TimelineKeysTests testItWorks"}
       missing = %{"step" => "c1", "test" => "TimelineKeysTests testNothing"}
 
@@ -2142,9 +2142,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         end
       end
 
+      :ok = put_ticket_record("issue-current")
+
       opts = [
-        repo_key: "default",
-        issue: %Issue{id: "issue-current", identifier: "MOT-24", repo_key: "default"},
+        issue: %Issue{id: "issue-current", identifier: "MOT-24"},
         comment_registry: registry,
         linear_client: client,
         tracker: FakeTracker
@@ -2194,9 +2195,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         end
       end
 
+      :ok = put_ticket_record("issue-current")
+
       opts = [
-        repo_key: "default",
-        issue: %Issue{id: "issue-current", identifier: "TP-892", repo_key: "default"},
+        issue: %Issue{id: "issue-current", identifier: "TP-892"},
         comment_registry: registry,
         linear_client: client,
         tracker: FakeTracker
@@ -2293,9 +2295,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         end
       end
 
+      :ok = put_ticket_record("issue-current")
+
       opts = [
-        repo_key: "default",
-        issue: %Issue{id: "issue-current", identifier: "MOT-24", repo_key: "default"},
+        issue: %Issue{id: "issue-current", identifier: "MOT-24"},
         linear_client: client,
         tracker: FakeTracker,
         refresh_human_actions: fn -> :ok end
@@ -3049,9 +3052,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       end
 
       gh_runner = fn _args, _opts -> {pr_url <> "\n", 0} end
-      # A session without the run's repo key.
+      # A session whose ticket has no record, so no repository to record under.
       runners = [git_runner: git_runner, gh_runner: gh_runner]
-      opts = github_tool_opts(workspace, [repo_key: nil, settings: %Schema{}] ++ runners)
+      opts = github_tool_opts(workspace, [issue_id: "issue-unrecorded", settings: %Schema{}] ++ runners)
 
       {{created, pushed}, log} =
         ExUnit.CaptureLog.with_log(fn ->
@@ -3060,20 +3063,21 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
           {created, pushed}
         end)
 
-      assert log =~ "Failed to record the pull request"
+      assert log =~ "could not resolve the repository of its ticket issue_id=\"issue-unrecorded\""
       assert log =~ "Failed to store the handoff"
 
       assert created["success"] == false
 
-      assert %{"error" => %{"code" => "pull_request_not_recorded", "url" => ^pr_url, "reason" => ":missing_repo_key", "message" => message}} =
+      assert %{"error" => %{"code" => "pull_request_not_recorded", "url" => ^pr_url, "reason" => reason, "message" => message}} =
                Jason.decode!(created["output"])
 
+      assert reason == inspect({:ticket_has_no_repo, "issue-unrecorded"})
       assert message =~ "is open on GitHub, but Symphony could not record it on the ticket"
       assert message =~ "Do not report a handoff"
 
       assert pushed["success"] == false
 
-      assert %{"error" => %{"code" => "handoff_not_recorded", "reason" => ":missing_repo_key", "details" => %{"branch" => "auto/ACME-3051"}}} =
+      assert %{"error" => %{"code" => "handoff_not_recorded", "reason" => ^reason, "details" => %{"branch" => "auto/ACME-3051"}}} =
                Jason.decode!(pushed["output"])
     after
       File.rm_rf(workspace)
@@ -4092,9 +4096,12 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   defp merge_status(:refused), do: {"local changes would be overwritten", 2}
   defp merge_status(_scenario), do: {"Already up to date.\n", 0}
 
-  # A session as the tool session builds it: the run's own repo key and the ticket's id.
+  # A session as the tool session builds it: the run's identity, its ticket's id, whose record
+  # belongs to the test's repository.
   defp github_tool_opts(workspace, opts) do
-    [repo_key: Config.repo_key!(), issue_id: "issue-github-tools"]
+    :ok = put_ticket_record("issue-github-tools")
+
+    [issue_id: "issue-github-tools"]
     |> Keyword.merge(opts)
     |> Keyword.put(:workspace, workspace)
     |> Keyword.put(:command_security, %{

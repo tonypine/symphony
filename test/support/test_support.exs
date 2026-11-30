@@ -37,6 +37,8 @@ defmodule SymphonyElixir.TestSupport do
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,
           put_ticket_phase: 3,
+          put_ticket_record: 1,
+          put_ticket_record: 2,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -419,6 +421,22 @@ defmodule SymphonyElixir.TestSupport do
   def put_ticket_phase(repo_key, issue_id, phase) do
     record = SymphonyElixir.RunStore.get_ticket_state(issue_id) || SymphonyElixir.TicketState.new(repo_key, issue_id)
     :ok = record |> SymphonyElixir.TicketState.put_phase(phase) |> SymphonyElixir.RunStore.put_ticket_state()
+  end
+
+  @doc """
+  Puts the ticket `issue_id`'s record in Symphony's store, belonging to `repo_key` (the test's
+  configured repository when none is given), and keeps a record it already has. A run's tools find
+  their repository through it (`SymphonyElixir.AgentTools.TicketRepo`), as in production.
+  """
+  def put_ticket_record(issue_id, repo_key \\ nil) do
+    case SymphonyElixir.RunStore.get_ticket_state(issue_id) do
+      %{} ->
+        :ok
+
+      nil ->
+        repo_key = repo_key || SymphonyElixir.Config.repo_key!()
+        :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new(repo_key, issue_id))
+    end
   end
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})

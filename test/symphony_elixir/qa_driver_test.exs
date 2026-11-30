@@ -1441,13 +1441,13 @@ defmodule SymphonyElixir.QaDriverTest do
       issue_id = "issue-pictures-#{System.unique_integer([:positive])}"
       run_id = "qa-run-#{issue_id}"
       step = %{step_id: "walk_1", title: "Walk step 1", mode: "delegated"}
-      {:ok, started} = TicketEvents.record("demo", issue_id, "step.started", step, actor: {:agent, run_id, "qa"})
+      # The ticket's record, which this event creates, belongs to the test's configured repository.
+      {:ok, started} = TicketEvents.record("default", issue_id, "step.started", step, actor: {:agent, run_id, "qa"})
 
       opts = [
         tool_scope: :qa,
         qa_driver: driver,
-        issue: %Issue{id: issue_id, identifier: "TP-9", repo_key: "demo"},
-        repo_key: "demo",
+        issue: %Issue{id: issue_id, identifier: "TP-9"},
         workspace: worktree,
         run_id: run_id
       ]

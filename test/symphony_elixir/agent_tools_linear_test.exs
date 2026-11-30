@@ -43,6 +43,26 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
   end
 
+  # The repositories the sessions' tickets belong to, besides the test's own.
+  setup do
+    path = SymphonyElixir.Workflow.workflow_file_path()
+
+    repos =
+      for {name, team} <- [{"default", "Test"}, {"repo-a", "RepoA"}, {"cycle", "Cycle"}],
+          do: %{"name" => name, "path" => Path.dirname(path), "workflow" => Path.basename(path), "team" => team}
+
+    write_workflow_file!(path, repos: repos)
+    :ok
+  end
+
+  # A tool session for a ticket whose record belongs to `repo_key`, as production keeps it: neither
+  # the session nor its ticket copy carries a repo key (`SymphonyElixir.AgentTools.TicketRepo`).
+  defp on_record(repo_key, context) do
+    {:ok, issue_id} = SymphonyElixir.AgentTools.TicketRepo.issue_id(context)
+    :ok = put_ticket_record(issue_id, repo_key)
+    context
+  end
+
   describe "state mutations" do
     test "every state move goes through TransitionGuard, except update_state/3's guarded one" do
       source = File.read!("lib/symphony_elixir/agent_tools/linear.ex")
@@ -1248,7 +1268,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert {:ok, response} =
                Linear.create_subissue_in_state(
-                 %{repo_key: "repo-a", issue: %Issue{id: "issue-parent", repo_key: "repo-a"}, comment_registry: registry},
+                 on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
                  "Todo",
                  %{"title" => "Epic review fails: the export button is missing", "description" => "What the review found."},
                  linear_client: subissue_client(self(), subissue_scope(states))
@@ -1313,7 +1333,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert {:ok, response} =
                Linear.create_subissue(
-                 %{repo_key: "repo-a", issue: %Issue{id: "issue-parent", repo_key: "repo-a"}, comment_registry: registry},
+                 on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
                  %{"title" => "Split: the server side first", "description" => "body", "blocked_by" => ["TP-50"]},
                  [linear_client: subissue_client(self(), scope)] ++ observing(%{"issue-new" => "TP-999"})
                )
@@ -1543,7 +1563,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a breakdown run makes each sub-issue depend on the earlier ones it follows" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       {:ok, linear} = Agent.start_link(fn -> %{children: [%{"id" => "issue-old", "identifier" => "TP-50"}], relations: []} end)
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-parent", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry})
       tracked!(%{"issue-old" => "TP-50"})
       opts = [linear_client: in_memory_linear(linear)] ++ observing(%{"issue-101" => "TP-101", "issue-102" => "TP-102", "issue-103" => "TP-103"})
 
@@ -1575,7 +1595,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       # Neither is on Symphony's records yet: both are read back and put there first.
       assert {:ok, _response} =
                Linear.create_subissue(
-                 %{repo_key: "repo-a", issue: %Issue{id: "issue-parent", repo_key: "repo-a"}, comment_registry: registry},
+                 on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
                  %{"title" => "Next", "description" => "body", "blocked_by" => ["TP-7"]},
                  [linear_client: subissue_client(test_pid, subissue_scope())] ++ observing(%{"issue-new" => "TP-999", "issue-7" => "TP-7"})
                )
@@ -1698,7 +1718,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "the blocker tools store dependencies instead of Linear blocked-by links" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       tracked!(%{"issue-parent-uuid" => "TP-500", "issue-old" => "TP-50", "issue-other" => "TP-60", "issue-x" => "OPS-1"})
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-parent-uuid", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-parent-uuid"}, comment_registry: registry})
 
       # A Linear stand-in that refuses every relation write: only issue reads and creates answer.
       client = fn query, variables, _opts ->
@@ -2387,7 +2407,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "posts the request, pauses the issue in place on its Question, adds no label of its own, and asks Symphony to list it" do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
 
       assert {:ok, %{"requested" => true, "commentId" => "comment-new", "url" => "https://linear.app/c", "state" => "In Progress"} = result} =
                request_human_action(context, human_action_scope())
@@ -2438,11 +2458,11 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert Linear.CommentRegistry.human_action_requested?(registry)
     end
 
-    test "TP-1708: a run whose ticket copy carries no repo key asks under the run's own repo key" do
+    test "TP-1708: a run whose session and ticket copy carry no repo key asks under its ticket record's repository" do
       :ok = SymphonyElixir.RunStore.clear()
       :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: "cycle", issue_id: "issue-24", issue_identifier: "MOT-24", phase: "In Progress"})
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "cycle", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: nil}, comment_registry: registry}
+      context = on_record("cycle", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
 
       assert {:ok, %{"requested" => true}} = request_human_action(context, human_action_scope())
       assert %{title: "Add the release signing secrets"} = SymphonyElixir.Questions.deciding({:ticket, "cycle", "issue-24"})
@@ -2451,7 +2471,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "gives the slot back when Linear refuses any step, or the question can't be asked" do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24"}, comment_registry: registry})
       scope = human_action_scope()
       refused = fn field -> {:ok, %{"data" => %{field => %{"success" => false}}}} end
 
@@ -2459,8 +2479,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
             {context, %{"SymphonyAgentHumanActionScope" => {:error, :linear_down}}, {:error, :linear_down}},
             {context, %{"SymphonyAgentHumanActionScope" => {:ok, %{"data" => %{"issue" => nil}}}}, {:error, :issue_not_found}},
             {context, %{"SymphonyAgentAddComment" => refused.("commentCreate")}, {:error, {:linear_mutation_failed, "commentCreate", :_}}},
-            # A question needs the repo it is recorded under: the run's, and this session has none.
-            {%{issue_id: "issue-25", comment_registry: registry}, %{}, {:error, :missing_repo_key}}
+            # A question needs the repo it is recorded under: its ticket's record's, and issue-25 has none.
+            {%{issue_id: "issue-25", comment_registry: registry}, %{}, {:error, {:ticket_has_no_repo, "issue-25"}}}
           ] do
         result = request_human_action(context, scope, overrides)
 
@@ -2481,7 +2501,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "an option's unlocks travel hidden in the request, the Why names each file in plain words, and the Question keeps them" do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
 
       attrs = %{
         "title" => "Change the workflow settings",
@@ -2517,7 +2537,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "TP-1596: an option with back_to_review carries the move to Code Review on a ticket in Rework, and is refused elsewhere" do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
 
       options = [
         %{"label" => "Back to Code Review unchanged", "effect" => "PR #12 goes back to Code Review unchanged.", "recommended" => true, "back_to_review" => true},
@@ -2545,7 +2565,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "an option that unlocks a path still says what it allows in plain words, never the file name" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
       no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
       options = [%{"label" => "Unlock WORKFLOW.md", "effect" => "x", "recommended" => true, "unlocks" => ["WORKFLOW.md"]}, %{"label" => "Keep it", "effect" => "y"}]
 
@@ -2655,8 +2675,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a plan run asks all its choices, and one over the limit is recorded as not asked and pauses nothing more" do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      issue = %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a", state: "In Progress", labels: ["plan"]}
-      context = %{issue: issue, repo_key: "repo-a", comment_registry: registry, run_id: "run-1"}
+      issue = %Issue{id: "issue-24", identifier: "MOT-24", state: "In Progress", labels: ["plan"]}
+      context = on_record("repo-a", %{issue: issue, comment_registry: registry, run_id: "run-1"})
       choice = &(@human_action |> Map.put("title", "Choice #{&1}") |> put_in(["decision", "question"], "Which way for choice #{&1}?"))
 
       ask = fn number -> request_human_action(context, human_action_scope(), %{}, choice.(number)) end
@@ -2676,8 +2696,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "every other run kind keeps the limit of five, an epic parent's review too" do
       for issue <- [
-            %Issue{id: "issue-24", repo_key: "repo-a", state: "In Progress"},
-            %Issue{id: "issue-24", repo_key: "repo-a", state: "Epic Review", labels: ["plan"], sub_issues: [%{id: "issue-25", identifier: "MOT-25", state: "Done"}]}
+            %Issue{id: "issue-24", state: "In Progress"},
+            %Issue{id: "issue-24", state: "Epic Review", labels: ["plan"], sub_issues: [%{id: "issue-25", identifier: "MOT-25", state: "Done"}]}
           ] do
         {:ok, registry} = Linear.CommentRegistry.start_link()
         context = %{issue: issue, comment_registry: registry}
@@ -2698,7 +2718,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "refuses code in a request, naming each token and its field, and posts nothing" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24"}, comment_registry: registry})
       opts = human_action_opts(fn _query, _variables, _opts -> flunk("Linear should not be called") end)
       option = &put_in(@human_action, ["decision", "options", Access.at(0) | &1], &2)
 
@@ -2721,7 +2741,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "ignores an older caller's time estimate" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24"}, comment_registry: registry})
 
       assert {:ok, %{"requested" => true}} = request_human_action(context, human_action_scope(), %{}, Map.put(@human_action, "est_minutes", 10))
       assert_received {:linear_called, "SymphonyAgentAddComment", %{body: body}}
@@ -2732,7 +2752,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       client = human_action_client(self(), human_action_scope())
       repo_key = Config.repo_key!()
-      context = %{repo_key: repo_key, issue: %Issue{id: "issue-24", repo_key: repo_key}, comment_registry: registry}
+      context = on_record(repo_key, %{issue: %Issue{id: "issue-24"}, comment_registry: registry})
 
       assert {:ok, %{"requested" => true, "state" => "In Progress", "held" => true}} =
                Linear.request_human_action(context, @human_action, linear_client: client, tracker: FakeTracker)
@@ -2758,7 +2778,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "a request is the Question's projection: the tool posts nothing, the projector posts it once" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
 
       assert {:ok, %{"requested" => true, "questionId" => id, "posted" => true, "held" => true, "state" => "In Progress"}} =
                projected_request(context, human_action_scope())
@@ -2776,7 +2796,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "a withdrawal is replied by the Question's projection; a request no Question carries is replied by the tool" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
       assert {:ok, %{"questionId" => id}} = projected_request(context, human_action_scope())
       assert_received {:memory_tracker_comment, "issue-24", body}
 
@@ -2823,7 +2843,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
                 "replyCommentIds" => ["reply-to-comment-1"],
                 "remaining" => 0,
                 "state" => "In Progress"
-              }} = withdraw_human_action(%{repo_key: "repo-a", issue: %Issue{id: "MOT-24", identifier: "MOT-24", repo_key: "repo-a"}}, scope)
+              }} = withdraw_human_action(on_record("repo-a", %{issue: %Issue{id: "MOT-24", identifier: "MOT-24"}}), scope)
 
       assert_received {:linear_called, "SymphonyAgentHumanActionScope", %{id: "MOT-24"}}
       assert_received {:linear_called, "SymphonyAgentAddReply", %{issueId: "issue-24", parentId: "comment-1", body: reply}}
@@ -2841,7 +2861,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       again = put_in(scope, ["data", "issue"], after_withdrawal)
 
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}, comment_registry: registry}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24"}, comment_registry: registry})
 
       assert {:ok, %{"requested" => true}} =
                request_human_action(context, again, %{}, %{
@@ -2853,7 +2873,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "withdraws only the request named by title, and keeps the others open" do
-      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue: %Issue{id: "issue-24"}})
 
       scope =
         withdrawal_scope([
@@ -3446,7 +3466,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a run that reported a block while its issue has open stored dependencies is paused on them, not on Linear's links" do
       :ok = SymphonyElixir.RunStore.clear()
 
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
       # Only the open stored dependencies count: a met one is left out, and one on a ticket whose
       # phase is unknown counts as open.
@@ -3474,7 +3494,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a block report naming no blocker asks its question on the ticket, which pauses it" do
       :ok = SymphonyElixir.RunStore.clear()
 
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %Issue{id: "issue-1", identifier: "TP-816", repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %Issue{id: "issue-1", identifier: "TP-816"}})
 
       assert {:ok, %{"held" => true}} =
                Linear.update_state(context, "Backlog",
@@ -3492,7 +3512,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a block report whose stored dependencies are all met waits on a person, whatever Linear's links say" do
       :ok = SymphonyElixir.RunStore.clear()
 
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
       depends_on!("issue-1", [{"issue-997", "TP-997", "Done"}])
 
       assert {:ok, %{"held" => true}} =
@@ -3509,7 +3529,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "turns an agent's Backlog request into a pause, without a move" do
       :ok = SymphonyElixir.RunStore.clear()
 
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
       assert {:ok, response} =
                Linear.update_state(context, "Backlog",
@@ -3528,16 +3548,20 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refute Map.has_key?(SymphonyElixir.RunStore.get_ticket_state("issue-1"), :holds)
     end
 
-    test "a block report the store refuses to pause on is the tool's error" do
-      context = %{issue_id: "issue-1", issue: %{repo_key: nil}}
+    test "a move for a ticket whose record names no repository, or one not configured, is the tool's error and pauses nothing (TP-1708)" do
+      :ok = SymphonyElixir.RunStore.clear()
+      :ok = put_ticket_record("issue-2", "repo-unconfigured")
+      opts = [linear_client: team_client("In Progress", [relation("blocks", "TP-997", "Todo")]), settings: designed_settings(), store: SymphonyElixir.RunStore, tracker: HoldTracker]
 
-      assert {:error, {:invalid_subject, _subject}} =
-               Linear.update_state(context, "Backlog",
-                 linear_client: team_client("In Progress", [relation("blocks", "TP-997", "Todo")]),
-                 settings: designed_settings(),
-                 store: SymphonyElixir.RunStore,
-                 tracker: HoldTracker
-               )
+      log =
+        capture_log(fn ->
+          assert {:error, {:ticket_has_no_repo, "issue-1"}} = Linear.update_state(%{issue_id: "issue-1", issue: %{}}, "Backlog", opts)
+          assert {:error, {:repo_not_configured, "repo-unconfigured"}} = Linear.update_state(%{issue_id: "issue-2", issue: %{}}, "Backlog", opts)
+        end)
+
+      assert log =~ "could not resolve the repository of its ticket"
+      refute SymphonyElixir.Pauses.paused?({:ticket, Config.repo_key!(), "issue-1"})
+      assert SymphonyElixir.RunStore.get_ticket_state("issue-1") == nil
     end
 
     # A plan parent: the plan run hands over by naming `Plan Review`, and the guard performs the move
@@ -3566,7 +3590,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "a plan parent naming the retired In Review is refused: the handoff names Plan Review" do
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
       for asked <- ["In Review", " in review "] do
         assert {:error, {:retired_state, "In Review"}} =
@@ -3578,7 +3602,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "a plan parent may name Plan Review itself; any other ticket is refused" do
       :ok = SymphonyElixir.RunStore.clear()
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
       assert {:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}} =
                Linear.update_state(context, "Plan Review", linear_client: plan_review_client(), settings: designed_settings())
@@ -3629,7 +3653,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a CI Fix ticket the agent sends to Rework records the substantive fix verdict" do
       :ok = SymphonyElixir.RunStore.clear()
       :ok = SymphonyElixir.TicketSignals.record_phase("repo-a", "issue-1", "CI Fix")
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
       assert {:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}} =
                Linear.update_state(context, "Rework",
@@ -3649,7 +3673,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "a move Linear doesn't make puts the record's phase back, and records no verdict" do
       :ok = SymphonyElixir.RunStore.clear()
       :ok = SymphonyElixir.TicketSignals.record_phase("repo-a", "issue-1", "CI Fix")
-      context = %{issue_id: "issue-1", repo_key: "repo-a", issue: %{repo_key: "repo-a"}}
+      context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
       for moved <- [{:ok, %{"data" => %{"issueUpdate" => %{"success" => false}}}}, {:error, :timeout}] do
         opts = [linear_client: ci_fix_move_client(moved), settings: designed_settings()]
@@ -3694,7 +3718,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     defp designed_context do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      %{repo_key: "repo-a", issue: %Issue{id: "issue-24", identifier: "MOT-24", repo_key: "repo-a"}, comment_registry: registry}
+      on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
     end
 
     test "pauses the ticket in its phase on its Question, whose label is the projector's, and moves nothing" do

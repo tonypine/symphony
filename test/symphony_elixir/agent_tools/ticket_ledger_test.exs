@@ -10,12 +10,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
   alias SymphonyElixir.Workpad.Projection
   alias SymphonyElixirWeb.Presenter
 
-  @repo_key "repo-a"
+  @repo_key "default"
   @issue_id "issue-1"
   @png <<0x89, "PNG\r\n", 0x1A, "\n", 0, 0, 0, 13, "IHDR", 0, 0, 0, 1>>
 
   setup do
     :ok = RunStore.clear()
+    # The session's ticket belongs to the test's configured repository on its record, as in production.
+    :ok = put_ticket_record(@issue_id, @repo_key)
     File.rm_rf!(Paths.artifacts_dir())
 
     base = Path.join(System.tmp_dir!(), "symphony-ticket-ledger-#{System.unique_integer([:positive])}")
@@ -34,7 +36,6 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
   defp session(ctx, extra \\ []) do
     [
-      repo_key: @repo_key,
       issue: %Issue{id: @issue_id, identifier: "TP-1"},
       workspace: ctx.workspace,
       agent_tmp_dir: ctx.tmp_dir,
@@ -400,21 +401,23 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     test "a session with no ticket is refused by both tools", ctx do
       for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}] do
         assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: nil))
-        # A session without the run's repo key has no ticket, whatever key its ticket copy carries.
-        assert {false, %{"error" => %{"reason" => "no_ticket"}}} =
-                 call(tool, args, session(ctx, repo_key: nil, issue: %Issue{id: @issue_id, repo_key: @repo_key}))
+        # A ticket with no record has no repository, whatever key its ticket copy carries.
+        assert {false, %{"error" => %{"reason" => "no_repo", "message" => message}}} =
+                 call(tool, args, session(ctx, issue: %Issue{id: "issue-unrecorded", repo_key: @repo_key}))
+
+        assert message =~ "ticket_has_no_repo"
       end
 
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.record(%{issue: nil}, %{"type" => "note", "payload" => %{"text" => "x"}})
     end
 
-    test "Symphony fills the head from the workspace and the phase from the ticket's record; issue_id and repo_key may come from the session", ctx do
+    test "Symphony fills the head from the workspace and the phase from the ticket's record; the issue_id may come from the session", ctx do
       git = fn args -> {_out, 0} = System.cmd("git", ["-c", "user.name=T", "-c", "user.email=t@x", "-C", ctx.workspace | args], stderr_to_stdout: true) end
       git.(["init", "-q"])
       git.(["commit", "-q", "--allow-empty", "-m", "start"])
       {head, 0} = System.cmd("git", ["-C", ctx.workspace, "rev-parse", "HEAD"])
       head = String.trim(head)
-      from_session_ids = session(ctx, issue: nil, issue_id: @issue_id, repo_key: @repo_key)
+      from_session_ids = session(ctx, issue: nil, issue_id: @issue_id)
       :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, phase: "Rework"})
 
       assert {true, %{"event" => %{"head_sha" => ^head}}} =
@@ -652,16 +655,24 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       end
     end
 
-    test "name the session's current ticket under the run's own repo key, never the ticket copy's (TP-1708)" do
+    test "name the session's current ticket under its record's repository, never the ticket copy's (TP-1708)" do
       copy = %Issue{id: @issue_id, identifier: "TP-1"}
 
-      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} =
-               TicketLedger.current_ticket(%{repo_key: @repo_key, issue: copy})
+      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} = TicketLedger.current_ticket(%{issue: copy})
+      assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{issue: %{copy | repo_key: "repo-other"}})
 
-      other_copy = %{copy | repo_key: "repo-other"}
-      assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: other_copy})
-      copy_with_key = %{copy | repo_key: @repo_key}
-      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{issue: copy_with_key})
+      # A ticket whose record names a repository Symphony has no configuration for is refused.
+      :ok = put_ticket_record("issue-elsewhere", "repo-unconfigured")
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:ticket_ledger, %{"reason" => "no_repo", "message" => message}}} =
+                   TicketLedger.current_ticket(%{issue: %{copy | id: "issue-elsewhere"}})
+
+          assert message =~ "repo_not_configured"
+        end)
+
+      assert log =~ "could not resolve the repository of its ticket"
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{})
     end
   end

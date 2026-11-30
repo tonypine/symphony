@@ -991,7 +991,6 @@ defmodule SymphonyElixir.AgentRunner do
       issue: issue,
       run_id: Keyword.get(opts, :run_id),
       run_profile: Keyword.fetch!(opts, :run_profile),
-      repo_key: run_repo_key(issue, opts),
       linear_comment_registry: Keyword.get(opts, :linear_comment_registry),
       dependency_audit_module: dependency_audit_module(opts),
       dependency_audit_base_ref: Keyword.get(opts, :dependency_audit_base_ref),
@@ -1013,7 +1012,6 @@ defmodule SymphonyElixir.AgentRunner do
       [
         on_message: remembering_turn_session(codex_message_handler(codex_update_recipient, issue)),
         settings: Keyword.fetch!(opts, :settings),
-        repo_key: run_repo_key(issue, opts),
         run_id: Keyword.get(opts, :run_id),
         run_profile: Keyword.get(opts, :run_profile),
         agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),

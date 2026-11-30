@@ -12,6 +12,7 @@ defmodule SymphonyElixir.DependencyGate do
   require Logger
 
   alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketSignals, Tracker}
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.HumanActions.PlainWords
 
   @type gate :: %{
@@ -33,7 +34,8 @@ defmodule SymphonyElixir.DependencyGate do
   Build a gate map from the standard agent options keyword list.
 
   Defaults `:audit_module` to `SymphonyElixir.DependencyAudit` so callers don't
-  have to know the production module.
+  have to know the production module. The gate's repository is the one the ticket's record belongs
+  to (`SymphonyElixir.AgentTools.TicketRepo`), never a repo key handed over in `opts`.
   """
   @spec build(Path.t(), term() | nil, term() | nil, keyword()) :: gate()
   def build(workspace, issue, settings, opts \\ []) do
@@ -41,12 +43,15 @@ defmodule SymphonyElixir.DependencyGate do
       workspace: workspace,
       issue: issue,
       settings: settings,
-      repo_key: Keyword.get(opts, :repo_key),
+      repo_key: ticket_repo_key(issue),
       audit_module: Keyword.get(opts, :dependency_audit_module) || DependencyAudit,
       base_ref: Keyword.get(opts, :dependency_audit_base_ref),
       command_runner: Keyword.get(opts, :dependency_audit_command_runner)
     }
   end
+
+  defp ticket_repo_key(nil), do: nil
+  defp ticket_repo_key(issue), do: TicketRepo.repo_key(%{issue: issue})
 
   @doc """
   Evaluate a tool name against the gate without performing any side effects.

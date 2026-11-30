@@ -50,6 +50,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     WorkspaceHead
   }
 
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.TicketEvents.{Event, Types}
   alias SymphonyElixir.Workpad.Projection
@@ -61,7 +62,6 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @type context :: %{
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
-          optional(:repo_key) => String.t() | nil,
           optional(:workspace) => Path.t() | nil,
           optional(:run_id) => String.t() | nil,
           optional(:run_kind) => String.t() | nil,
@@ -309,21 +309,21 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   @doc """
-  The ticket the session `context` names (`issue_id` and `repo_key`, else its issue's), or the
-  `no_ticket` refusal. The qa_* picture tools check it before they take a picture
+  The ticket the session `context` names (its `issue_id`, else its issue's) with the repository its
+  record belongs to, or the `no_ticket` (no ticket) or `no_repo` (no configured repository)
+  refusal. The qa_* picture tools check it before they take a picture
   (`SymphonyElixir.AgentTools.QaPictures`).
   """
   @spec current_ticket(context()) :: {:ok, %{issue_id: String.t(), repo_key: String.t()}} | {:error, error()}
   def current_ticket(context), do: ticket(context)
 
+  # The run's ticket and the repository its record belongs to (`SymphonyElixir.AgentTools.TicketRepo`).
   defp ticket(context) do
-    issue = Map.get(context, :issue) || %{}
-    issue_id = present(Map.get(context, :issue_id)) || present(Map.get(issue, :id))
-    repo_key = present(Map.get(context, :repo_key))
-
-    if issue_id && repo_key,
-      do: {:ok, %{issue_id: issue_id, repo_key: repo_key}},
-      else: refusal("no_ticket", "This session has no current ticket.")
+    case TicketRepo.ticket(context) do
+      {:ok, ticket} -> {:ok, ticket}
+      {:error, :missing_issue_id} -> refusal("no_ticket", "This session has no current ticket.")
+      {:error, reason} -> refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
+    end
   end
 
   defp query_opts(args) do
@@ -587,7 +587,4 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
-
-  defp present(value) when is_binary(value) and value != "", do: value
-  defp present(_value), do: nil
 end

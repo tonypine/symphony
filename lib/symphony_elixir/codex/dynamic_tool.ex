@@ -1603,7 +1603,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       issue: issue,
       issue_id: Keyword.get(opts, :issue_id),
-      repo_key: Keyword.get(opts, :repo_key),
       run_id: Keyword.get(opts, :run_id),
       run_kind: run_kind(opts),
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),

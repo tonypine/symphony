@@ -13,6 +13,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.SecretScanner
   alias SymphonyElixir.AgentTools.TicketLedger
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.CiFix
   alias SymphonyElixir.Conductor.Tree
   alias SymphonyElixir.Config
@@ -540,7 +541,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @type context :: %{
           optional(:issue) => Issue.t() | map(),
           optional(:issue_id) => String.t(),
-          optional(:repo_key) => String.t() | nil,
           optional(:workspace) => Path.t(),
           optional(:comment_registry) => pid() | nil,
           optional(:command_security) => map(),
@@ -951,24 +951,25 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_create_subissue",
              opts
            ),
-         :ok <- CommentRegistry.check_subissue_title(registry, issue_id, title) do
+         :ok <- CommentRegistry.check_subissue_title(registry, issue_id, title),
+         {:ok, repo_key} <- TicketRepo.resolve(context) do
       issue_id
       |> create_child_issue(
         {title, description, priority, blocked_by},
         placement,
-        {registry, issue_repo_key(context)},
+        {registry, repo_key},
         opts
       )
-      |> record_filed(context, issue_id, title, placement)
+      |> record_filed({context, repo_key}, issue_id, title, placement)
     end
   end
 
   # The child filed is the ticket's `ticket.filed`: a run's split-off, or an epic review's follow-up.
   # Best-effort, as the ledger's other writes from a tool are.
-  defp record_filed({:ok, response} = created, context, issue_id, title, placement) do
+  defp record_filed({:ok, response} = created, {context, repo_key}, issue_id, title, placement) do
     identifier = get_in(response, ["data", "issueCreate", "issue", "identifier"])
     kind = if placement == :by_current_issue, do: "split_off", else: "follow_up"
-    _ = TicketEvents.record(issue_repo_key(context), issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
+    _ = TicketEvents.record(repo_key, issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
     created
   end
 
@@ -995,11 +996,12 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_update_subissue",
              opts
            ),
+         {:ok, repo_key} <- TicketRepo.resolve(context),
          {:ok, body} <- graphql(@subissue_update_scope_query, %{id: issue_id, first: @related_issue_first}, opts),
          {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
          {:ok, children} <- fetch_path(parent, ["children", "nodes"], []),
          {:ok, child} <- backlog_child(children, identifier) do
-      apply_subissue_change(parent, children, child, change, issue_repo_key(context), opts)
+      apply_subissue_change(parent, children, child, change, repo_key, opts)
     end
   end
 
@@ -1106,8 +1108,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # on its records under `repo_key`, so a dependency between them is stored and names each. A read
   # that fails leaves them off, and the dependency the store then refuses says so.
   defp on_records(repo_key, parent_id, tickets, opts) do
-    with [_ | _] = missing <- Enum.reject(tickets, fn {_identifier, id} -> is_map(RunStore.get_ticket_state(id)) end),
-         true <- is_binary(repo_key) do
+    with [_ | _] = missing <- Enum.reject(tickets, fn {_identifier, id} -> is_map(RunStore.get_ticket_state(id)) end) do
       missing = for {identifier, id} <- missing, do: %{id: id, identifier: identifier}
       Tree.observed(repo_key, parent_id, missing, Keyword.take(opts, [:tracker, :observe]))
     end
@@ -1228,9 +1229,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, request} <- validate_human_action(attrs),
          :ok <- reject_human_action_secrets(request, context, opts),
-         {:ok, settings} <- human_actions_settings(context, opts),
-         :ok <- reserve_human_action(registry, context, issue_id, request, settings) do
-      case post_human_action(issue_id, issue_repo_key(context), request, settings, opts) do
+         {:ok, repo_key} <- TicketRepo.resolve(context),
+         {:ok, settings} <- human_actions_settings(repo_key, opts),
+         :ok <- reserve_human_action(registry, {context, repo_key}, issue_id, request, settings) do
+      case post_human_action(issue_id, repo_key, request, settings, opts) do
         {:ok, %{"requested" => true}} = result ->
           CommentRegistry.record_human_action_request(registry)
           Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
@@ -1248,11 +1250,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp reserve_human_action(registry, context, issue_id, request, settings) do
+  defp reserve_human_action(registry, {context, repo_key}, issue_id, request, settings) do
     with {:error, {:human_action_cap_reached, cap}} = refused <-
            CommentRegistry.reserve_human_action(registry, human_action_cap(context, settings)) do
       payload = %{title: request.title, question: request.question, cap: cap}
-      _ = TicketEvents.record(issue_repo_key(context), issue_id, "question.not_asked", payload, run_id: Map.get(context, :run_id))
+      _ = TicketEvents.record(repo_key, issue_id, "question.not_asked", payload, run_id: Map.get(context, :run_id))
       refused
     end
   end
@@ -1397,22 +1399,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
     SecretScanner.reject_fields_if_secret_pattern(fields, context, "linear_request_human_action", opts)
   end
 
-  defp human_actions_settings(context, opts) do
-    settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(issue_repo_key(context)) end)
+  # The settings of the repository the ticket's record belongs to, never the default repository's.
+  defp human_actions_settings(repo_key, opts) do
+    settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
 
     if settings.human_actions.enabled,
       do: {:ok, settings},
       else: {:error, :human_actions_disabled}
   end
 
-  # The run's own repo key, which the tool session carries (`SymphonyElixir.Harnesses.ToolSession`),
-  # never one read off the ticket copy in the context.
-  defp issue_repo_key(context) do
-    case Map.get(context, :repo_key) do
-      repo_key when is_binary(repo_key) and repo_key != "" -> repo_key
-      _none -> nil
-    end
-  end
+  # The repository of the run's ticket, from its record (`SymphonyElixir.AgentTools.TicketRepo`):
+  # never one read off the ticket copy in the context, never the default repository.
+  defp issue_repo_key(context), do: TicketRepo.repo_key(context)
 
   defp issue_identifier(%{issue: %{identifier: identifier}}) when is_binary(identifier), do: identifier
   defp issue_identifier(_context), do: nil
@@ -1524,7 +1522,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     # A question open before was asked before, its comment posted or waiting to be. While the pause
     # projector posts the comment, a question not open before is a new request.
     ticket = {:ticket, repo_key, issue["id"]}
-    projected? = Projector.owns?() and is_binary(repo_key) and repo_key != "" and not Questions.same_open?(ticket, request)
+    projected? = Projector.owns?() and not Questions.same_open?(ticket, request)
 
     case DecisionRequest.ask(held, request, ask_opts) do
       {:ok, result} -> {:ok, result}
@@ -1577,8 +1575,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, reason, title} <- validate_withdrawal(attrs),
          :ok <- SecretScanner.reject_fields_if_secret_pattern([reason: reason], context, "linear_withdraw_human_action", opts),
-         {:ok, settings} <- human_actions_settings(context, opts) do
-      ticket = {:ticket, issue_repo_key(context), issue_id}
+         {:ok, repo_key} <- TicketRepo.resolve(context),
+         {:ok, settings} <- human_actions_settings(repo_key, opts) do
+      ticket = {:ticket, repo_key, issue_id}
       withdrawn = withdraw_questions(ticket, reason, title)
 
       post_withdrawal(issue_id, reason, title, settings, Keyword.put(opts, :projected, projected_titles(ticket, withdrawn)))
@@ -1588,8 +1587,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   # The Questions go first: they are the truth the requests on Linear project.
-  defp withdraw_questions({:ticket, repo_key, _issue_id}, _reason, _title) when repo_key in [nil, ""], do: []
-
   defp withdraw_questions(ticket, reason, title) do
     for question <- Questions.open(ticket),
         is_nil(title) or Request.normalize_title(question.title) == Request.normalize_title(title),
@@ -2022,7 +2019,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # The description's `Proved by:` block is rendered from the proof events, in the same pass as the
   # Decisions section (`SymphonyElixir.Pauses.Projector`). The proofs are recorded already, so a
   # projection that fails is retried by the reconciler and never fails the call.
-  # The ledger recorded them, so the session has the ticket's repo, as the ledger reads it.
+  # The ledger recorded them, so the ticket's record names its repo, as the ledger reads it.
   defp project_proofs(context, issue_id) do
     Projector.project_now({:ticket, issue_repo_key(context), issue_id})
   end
@@ -2207,10 +2204,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
     if normalized == "" do
       {:error, :invalid_state}
     else
-      settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0)
-
-      with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts) do
-        ticket = %{ticket: {:ticket, issue_repo_key(context), issue_id}, issue_identifier: issue_identifier(context)}
+      with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts),
+           {:ok, repo_key} <- TicketRepo.resolve(context) do
+        # The guard reads the settings of the ticket's own repository, never the default one's.
+        settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
+        ticket = %{ticket: {:ticket, repo_key, issue_id}, issue_identifier: issue_identifier(context)}
         guard_state(state, settings, issue, ticket)
       end
     end

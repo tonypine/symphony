@@ -449,12 +449,17 @@ Fields:
 Who writes it, and when it changes:
 
 - The `github_create_pull_request` agent tool writes it `open` when it opens the PR, before it
-  returns, beside the handoff signal, under the run's own `repo_key` (the one the tool session
-  carries, never one read off the ticket copy in the tool's context). A new PR for a ticket
-  replaces whatever PR the record held before (closed, merged or another URL).
-- A record or a handoff the tool cannot store (no repo key or issue ID in the session, a store
-  failure) is logged and is the tool's error: the agent is told the PR is open on GitHub but not on
-  the record, never that it succeeded.
+  returns, beside the handoff signal, under the repository the ticket's record belongs to.
+- Every agent tool that needs a repository resolves it through the run's ticket, from Symphony's
+  record: run, then ticket, then repository. The tool session holds the run's identity (its
+  ticket's issue ID) and nothing about the repository; a repo key on the ticket copy in the
+  session, or in its options, is never read, and there is no default repository. A ticket whose
+  record names no repository, or one Symphony has no configuration for, is the tool's error,
+  logged. A new PR for a ticket replaces whatever PR the record held before (closed, merged or
+  another URL).
+- A record or a handoff the tool cannot store (no issue ID in the session, no configured
+  repository on the ticket's record, a store failure) is logged and is the tool's error: the agent
+  is told the PR is open on GitHub but not on the record, never that it succeeded.
 - A GitHub `pull_request` `opened` delivery whose head branch is a ticket's Symphony branch
   (`auto/<identifier>`) writes the record of the ticket Symphony's records name by that identifier,
   through the same write as the tool, when the delivery arrives, whether or not a watcher runs. A

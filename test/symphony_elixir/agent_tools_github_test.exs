@@ -692,8 +692,9 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       git!(workspace, ["remote", "add", "origin", origin])
       git!(workspace, ["config", "core.fsmonitor", "sh -c 'touch \"#{proof}\"'"])
 
+      :ok = put_ticket_record("issue-github-agent-tools")
+
       context = %{
-        repo_key: Config.repo_key!(),
         issue_id: "issue-github-agent-tools",
         workspace: workspace,
         command_security: %{
@@ -734,8 +735,9 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       git!(workspace, ["config", "core.hooksPath", ".githooks"])
       head = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
 
+      :ok = put_ticket_record("issue-424")
+
       context = %{
-        repo_key: "default",
         issue_id: "issue-424",
         workspace: workspace,
         command_security: %{origin_url: origin, workspace: workspace}
@@ -958,8 +960,9 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     pr_url = "https://github.com/acme/symphony/pull/3187"
     test_pid = self()
 
+    :ok = put_ticket_record("issue-3187")
+
     context = %{
-      repo_key: "default",
       issue_id: "issue-3187",
       workspace: remote_workspace,
       command_security: %{
@@ -1858,7 +1861,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       no_rules = %{rules_endpoint => {"[]", 0}, branch_endpoint => unprotected}
       required_rule = %{"type" => "required_status_checks", "parameters" => %{"required_status_checks" => [%{"context" => "make all"}]}}
       make_all_required = %{rules_endpoint => {Jason.encode!([required_rule]), 0}, branch_endpoint => unprotected}
-      context = Map.put(merge_context(workspace), :issue, %{repo_key: "default"})
+      context = merge_context(workspace)
 
       merge_with = fn rollup, required_reads, on_merge ->
         pr_runner = merge_gh_runner(pr_url, "OPEN", rollup, on_merge)
@@ -2003,10 +2006,12 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     }
   end
 
-  # A session as the tool session builds it: the run's own repo key and the ticket's id.
+  # A session as the tool session builds it: the run's identity, its ticket's id, whose record
+  # belongs to the test's repository.
   defp scoped_context(workspace) do
+    :ok = put_ticket_record("issue-github-agent-tools")
+
     %{
-      repo_key: Config.repo_key!(),
       issue_id: "issue-github-agent-tools",
       workspace: workspace,
       command_security: %{
@@ -2046,16 +2051,17 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
   test "a push and a pull request record the explicit handoff signal" do
     fixture = sync_fixture!("github-agent-handoff")
-    repo_key = "github-agent-handoff-repo"
+    repo_key = Config.repo_key!()
     issue_id = "issue-github-agent-handoff"
 
     try do
       RunStore.delete_ticket_state(issue_id)
+      :ok = put_ticket_record(issue_id)
       command_security = Map.put(fixture.context.command_security, :origin_repo, "acme/symphony")
 
       context =
         fixture.context
-        |> Map.merge(%{repo_key: repo_key, issue: %{id: issue_id}})
+        |> Map.merge(%{issue: %{id: issue_id}, issue_id: issue_id})
         |> Map.put(:command_security, command_security)
 
       settings = %Schema{}
@@ -2080,6 +2086,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       # Opening the PR is a handoff too.
       RunStore.delete_ticket_state(issue_id)
+      :ok = put_ticket_record(issue_id)
 
       git_runner = fn ["branch", "--show-current"], _opts -> {"auto/ACME-483\n", 0} end
       gh_runner = fn _args, _opts -> {"https://github.com/acme/symphony/pull/9\n", 0} end
@@ -2093,16 +2100,18 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       assert Handoff.emitted?(repo_key, issue_id, head)
 
-      # A session with no repo key stores no handoff, and the push says so: never a silent success.
+      # A ticket with no record names no repository: the push stores no handoff and says so,
+      # never a silent success, and nothing lands under the default repository.
       RunStore.delete_ticket_state(issue_id)
 
       log =
         capture_log(fn ->
-          assert {:error, {:handoff_not_recorded, %{branch: "auto/ACME-483"}, :missing_repo_key}} =
-                   GitHub.push_branch(Map.delete(context, :repo_key), settings: settings)
+          assert {:error, {:handoff_not_recorded, %{branch: "auto/ACME-483"}, {:ticket_has_no_repo, ^issue_id}}} =
+                   GitHub.push_branch(context, settings: settings)
         end)
 
-      assert log =~ "Failed to store the handoff of issue_id=#{inspect(issue_id)}"
+      assert log =~ "Failed to store the handoff"
+      assert log =~ "ticket_has_no_repo"
       assert Handoff.signals(repo_key, issue_id) == []
     after
       File.rm_rf(fixture.root)
@@ -2128,10 +2137,11 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       )
 
       RunStore.delete_ticket_state(issue_id)
+      :ok = put_ticket_record(issue_id, repo_key)
 
       context =
         fixture.context
-        |> Map.merge(%{repo_key: repo_key, issue: %{id: issue_id}})
+        |> Map.merge(%{issue: %{id: issue_id}, issue_id: issue_id})
         |> Map.update!(:command_security, &Map.put(&1, :origin_repo, "acme/symphony"))
 
       # No `settings:` opt: the handoff resolves the repo's own designed config.
@@ -2142,6 +2152,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
 
       # A workspace whose HEAD the tool cannot read records no head, so the signal counts for any.
       RunStore.delete_ticket_state(issue_id)
+      :ok = put_ticket_record(issue_id, repo_key)
 
       git_runner = fn
         ["branch", "--show-current"], _opts -> {"auto/ACME-483\n", 0}
@@ -2169,8 +2180,9 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       # A context whose issue map carries no id hands off under the context's own issue id.
       bare_id = issue_id <> "-bare"
       RunStore.delete_ticket_state(bare_id)
+      :ok = put_ticket_record(bare_id, repo_key)
 
-      bare = Map.merge(fixture.context, %{repo_key: repo_key, issue: %{}, issue_id: bare_id})
+      bare = Map.merge(fixture.context, %{issue: %{}, issue_id: bare_id})
 
       assert {:ok, _result} = GitHub.push_branch(bare, settings: %Schema{})
       assert [%{name: "handoff", details: %{head: ^head}}] = Handoff.signals(repo_key, bare_id)
@@ -2180,12 +2192,24 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
-  test "opening a PR records it and its handoff under the run's own repo key, though the ticket copy has none, replacing a closed one" do
+  test "opening a PR resolves the repo through the run's ticket record and stores the PR and its handoff under it before returning (TP-1708)" do
     repo_key = "github-agent-ticket-pr-repo"
     issue_id = "issue-github-agent-ticket-pr"
     workspace = tmp_workspace!("github-agent-ticket-pr")
-    # The tool session carries the run's repo key; the ticket copy in the context carries none.
-    context = workspace |> scoped_context() |> Map.merge(%{repo_key: repo_key, issue: %{id: issue_id, identifier: "ACME-1008"}})
+
+    # The ticket's record belongs to a repository other than the primary one, as production keeps it.
+    write_workflow_file!(Workflow.workflow_file_path(),
+      repos: [
+        %{"name" => "default", "path" => Path.dirname(Workflow.workflow_file_path()), "workflow" => Path.basename(Workflow.workflow_file_path()), "team" => "Test"},
+        %{"name" => repo_key, "path" => Path.dirname(Workflow.workflow_file_path()), "workflow" => Path.basename(Workflow.workflow_file_path()), "team" => "Other"}
+      ]
+    )
+
+    RunStore.delete_ticket_state(issue_id)
+    :ok = put_ticket_record(issue_id, repo_key)
+
+    # The session holds only the run's identity; the ticket copy in it carries no repo key.
+    context = workspace |> scoped_context() |> Map.merge(%{issue_id: issue_id, issue: %{id: issue_id, identifier: "ACME-1008"}})
     git_runner = fn ["branch", "--show-current"], _opts -> {"auto/ACME-1008\n", 0} end
     first = "https://github.com/acme/symphony/pull/10"
     second = "https://github.com/acme/symphony/pull/11"
@@ -2198,11 +2222,12 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
                  gh_runner: fn _args, _opts -> {first <> "\n", 0} end
                )
 
-      # Both are stored before the tool returns.
+      # Both are stored before the tool returns, under the record's repository and not the primary one.
       assert %{pr_url: ^first, branch: "auto/ACME-1008", state: "open", source: "created"} =
                TicketPullRequest.get(repo_key, issue_id)
 
       assert [%{name: "handoff", details: %{pr_url: ^first, branch: "auto/ACME-1008"}}] = Handoff.signals(repo_key, issue_id)
+      assert TicketPullRequest.get("default", issue_id) == nil
 
       # The first PR closed; the agent opens another one for the same ticket.
       :ok = TicketPullRequest.mark_finished(repo_key, first, "closed")
@@ -2221,10 +2246,11 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
   end
 
-  test "a PR that cannot be recorded is the tool's error, logged, never a success" do
+  test "a PR whose ticket has no record, an unconfigured repository or no id is the tool's error, logged, and nothing is recorded under a default repo (TP-1708)" do
     workspace = tmp_workspace!("github-agent-ticket-pr-failure")
     pr_url = "https://github.com/acme/symphony/pull/12"
     issue_id = "issue-github-agent-ticket-pr-failure"
+    unconfigured_id = issue_id <> "-unconfigured"
 
     create = fn context ->
       GitHub.create_pull_request(context, "Title", "Body", false,
@@ -2235,36 +2261,35 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     end
 
     try do
-      context = workspace |> scoped_context() |> Map.put(:issue, %{id: issue_id})
+      context = workspace |> scoped_context() |> Map.merge(%{issue_id: issue_id, issue: %{id: issue_id}})
+      RunStore.delete_ticket_state(issue_id)
+      RunStore.delete_ticket_state(unconfigured_id)
+      :ok = put_ticket_record(unconfigured_id, "github-agent-unconfigured-repo")
 
       log =
         capture_log(fn ->
-          # No repo key in the session: the PR is open on GitHub but not on the record.
-          assert {:error, {:pull_request_not_recorded, ^pr_url, :missing_repo_key}} = create.(Map.delete(context, :repo_key))
-          # No issue id either.
+          # The ticket has no record: the PR is open on GitHub but not on the record.
+          assert {:error, {:pull_request_not_recorded, ^pr_url, {:ticket_has_no_repo, ^issue_id}}} = create.(context)
+
+          # Its record names a repository Symphony has no configuration for.
+          assert {:error, {:pull_request_not_recorded, ^pr_url, {:repo_not_configured, "github-agent-unconfigured-repo"}}} =
+                   create.(%{context | issue_id: unconfigured_id, issue: %{id: unconfigured_id}})
+
+          # The session names no ticket at all.
           assert {:error, {:pull_request_not_recorded, ^pr_url, :missing_issue_id}} = create.(context |> Map.delete(:issue) |> Map.delete(:issue_id))
         end)
 
-      assert log =~ "Failed to record the pull request #{inspect(pr_url)}"
-      assert log =~ ":missing_repo_key"
+      assert log =~ "could not resolve the repository of its ticket issue_id=#{inspect(issue_id)}"
+      assert log =~ "ticket_has_no_repo"
+      assert log =~ "repo_not_configured"
       assert log =~ ":missing_issue_id"
       assert TicketPullRequest.get(Config.repo_key!(), issue_id) == nil
+      assert TicketPullRequest.get(Config.repo_key!(), unconfigured_id) == nil
       assert Handoff.signals(Config.repo_key!(), issue_id) == []
-
-      # A handoff whose repo settings cannot be read is the tool's error too.
-      log =
-        capture_log(fn ->
-          assert {:error, {:handoff_not_recorded, %{pr_url: ^pr_url}, _reason}} =
-                   GitHub.create_pull_request(Map.put(context, :repo_key, "github-agent-unconfigured-repo"), "Title", "Body", false,
-                     git_runner: fn ["branch", "--show-current"], _opts -> {"auto/ACME-1008\n", 0} end,
-                     gh_runner: fn _args, _opts -> {pr_url <> "\n", 0} end
-                   )
-        end)
-
-      assert log =~ "Failed to store the handoff of issue_id=#{inspect(issue_id)}"
     after
       File.rm_rf(workspace)
       RunStore.delete_ticket_state(issue_id)
+      RunStore.delete_ticket_state(unconfigured_id)
     end
   end
 
@@ -2288,8 +2313,9 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
     configure_identity!(workspace)
     git!(workspace, ["checkout", "-b", "auto/ACME-483"])
 
+    :ok = put_ticket_record("issue-github-agent-tools")
+
     context = %{
-      repo_key: Config.repo_key!(),
       issue_id: "issue-github-agent-tools",
       workspace: workspace,
       command_security: %{origin_url: origin, workspace: workspace}
