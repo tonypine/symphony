@@ -89,7 +89,9 @@ defmodule SymphonyElixir.TicketPlan do
   Outcomes bind: a version that removes an `outcome` check of the version before it, or changes
   its statement, is refused the same way, unless an `ask.recorded` was written after that version.
   A new ask is what permits changing what the ticket must reach. The first version is free. A
-  caller that records the new ask right after the version it permits says so with `new_ask: true`.
+  caller that records the new ask right after the version it permits says so with `new_ask: true`,
+  and one whose version states its own reason for changing them (the Conductor's, at any turn) with
+  `change_outcomes: true`.
 
   A version written asks the PR and CI watcher to read the ticket now
   (`SymphonyElixir.PrWatch.read_ticket/2`): the code on its pull request is behind the new plan,
@@ -102,13 +104,13 @@ defmodule SymphonyElixir.TicketPlan do
     payload = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> identified(earlier) |> placed(earlier)
 
     {new_ask?, opts} = Keyword.pop(opts, :new_ask, false)
-    {drop?, opts} = Keyword.pop(opts, :drop_outcomes, false)
+    {change?, opts} = Keyword.pop(opts, :change_outcomes, false)
     {qa_setting?, opts} = Keyword.pop(opts, :qa_setting, false)
-    binding = if new_ask?, do: [], else: history
+    binding = if new_ask? or change?, do: [], else: history
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
-         :ok <- coherent(valid, changed_outcomes(valid, binding, drop?) ++ unplaced(valid, earlier, qa_setting?)),
+         :ok <- coherent(valid, changed_outcomes(valid, binding) ++ unplaced(valid, earlier, qa_setting?)),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "plan.written", valid, opts) do
       TicketProjection.changed(repo_key, issue_id)
       # A new version holds a merge the code is behind (`SymphonyElixir.PrDecision`'s R9a): the
@@ -202,21 +204,20 @@ defmodule SymphonyElixir.TicketPlan do
   defp put_id(check, id), do: check |> Map.drop([:id, "id"]) |> Map.put(if(Enum.any?(Map.keys(check), &is_binary/1), do: "id", else: :id), id)
 
   # Outcomes bind: a version that drops an outcome check of the one before it, or rewords it, is
-  # refused, unless the person asked for something since that version was written. A drop the
-  # caller permits (`drop?`) is no change; a rewording still is.
-  defp changed_outcomes(plan, history, drop?) do
+  # refused, unless the person asked for something since that version was written.
+  defp changed_outcomes(plan, history) do
     {newer, older} = history |> Enum.reverse() |> Enum.split_while(&(&1.type != "plan.written"))
 
     case older do
       [%Event{payload: previous} | _rest] when newer == [] ->
-        for %{} = check <- field(previous, :checks), field(check, :kind) == "outcome", change = outcome_change(check, plan.checks, drop?), do: change
+        for %{} = check <- field(previous, :checks), field(check, :kind) == "outcome", change = outcome_change(check, plan.checks), do: change
 
       _first_version_or_new_ask ->
         []
     end
   end
 
-  defp outcome_change(check, checks, drop?) do
+  defp outcome_change(check, checks) do
     id = field(check, :id)
 
     case Enum.find(checks, &(&1.id == id)) do
@@ -224,7 +225,7 @@ defmodule SymphonyElixir.TicketPlan do
         if String.trim(statement) == String.trim(to_string(field(check, :statement))), do: nil, else: "outcome check #{id} was reworded, and no new ask says so"
 
       _dropped ->
-        if drop?, do: nil, else: "outcome check #{id} was removed, and no new ask says so"
+        "outcome check #{id} was removed, and no new ask says so"
     end
   end
 
