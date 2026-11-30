@@ -1625,7 +1625,7 @@ defmodule SymphonyElixir.AppServerTransportTest do
       assert trace =~ "symphony-codex-home"
       assert trace =~ "/skills/commit/SKILL.md"
       assert trace =~ "/skills/pull/SKILL.md"
-      assert trace =~ "/skills/linear/SKILL.md"
+      refute trace =~ "/skills/linear/SKILL.md"
 
       assert trace =~ ~r/ARGV:.*rm -rf.*symphony-codex-home/,
              "expected remote codex_home to be rm -rf'd on stop_session"

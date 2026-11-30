@@ -241,22 +241,22 @@ defmodule SymphonyElixir.PromptBuilder do
     |> prepend_messages(opts)
   end
 
-  # A groomed ticket's run works from its ask, plan and checks (`SymphonyElixir.TicketJourney`), which
-  # the `ticket_plan` tool reads; any other run loads the description as it always did.
-  defp compact_ticket_lines(true) do
+  # A run works from its ticket's ask, and its plan and checks when it has one
+  # (`SymphonyElixir.TicketJourney`): Symphony's record, which the `ticket_plan` tool reads. The Linear
+  # issue gives only its metadata.
+  defp compact_ticket_lines(groomed?) do
     [
-      "- Use the `ticket_plan` tool to load the ticket's ask, its plan and its checks: work from them, not from the Linear description.",
-      "- Use the scoped `linear_get_current_issue` tool for the issue's current metadata only.",
-      "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for reviewer context."
+      "- Use the `ticket_plan` tool to load the ticket's ask, and its plan and its checks when it has one: work from them.",
+      "- Use the scoped `linear_get_current_issue` tool for the issue's current metadata.",
+      compact_comment_line(groomed?)
     ]
   end
 
-  defp compact_ticket_lines(false) do
-    [
-      "- Use the scoped `linear_get_current_issue` tool to load the issue description and current metadata.",
-      "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for acceptance criteria or reviewer context."
-    ]
-  end
+  defp compact_comment_line(true),
+    do: "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for reviewer context."
+
+  defp compact_comment_line(false),
+    do: "- Use `linear_get_comments` with `{\"limit\": #{@compact_comment_limit}}` first; request more only if needed for acceptance criteria or reviewer context."
 
   # A groomed ticket's prompt carries its ask, plan and checks where the description stood, so the
   # template, the warnings and the instruction files read them as the ticket.

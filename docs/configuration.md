@@ -321,8 +321,8 @@ issues:
     stopped midway, for example on Linear's usage limit.
   - **Revise:** a person's comment on a parent in `states.plan_review` whose plan is not approved
     moves it to `Rework`, and the plan run edits the plan in place: it rewrites the artifact
-    comments, updates, files or cancels `Backlog` sub-tickets (`linear_update_subissue` refuses
-    any other), replies under each comment and hands the parent back to `states.plan_review`. Only
+    comments, sets the blockers of, files or cancels `Backlog` sub-tickets (`linear_update_subissue`
+    refuses any other), replies under each comment and hands the parent back to `states.plan_review`. Only
     `states.plan_review` triggers it. Symphony's own comments (the review brief, headed
     `## Review brief`, among them), a supervisor's notes
     (starting `Supervisor review:` or `Supervisor note:`) and integration bots' comments start

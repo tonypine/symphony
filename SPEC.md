@@ -5344,15 +5344,21 @@ Scoped Linear tool extension contract:
 - `linear_get_related_issues` MAY read beyond the current issue, but only inside its family: the
   issues it blocks or is blocked by, its parent, its siblings (the parent's other children) and its
   sub-issues. Without arguments it lists them as summaries. With an `identifier` (and an optional
-  `comment_limit`) it reads that one issue's title, description, state, labels and comments,
+  `comment_limit`) it reads that one issue's state, labels, relations and comments, the comments
   wrapped, truncated and secret-redacted like the current issue's reads, so a sub-issue can read
   its siblings' QA reports and its parent's workpad. Any other identifier MUST
   fail with an explicit error that lists the family, before the issue is read. It stays read-only
   and is available to the read-only reviewer and QA scopes.
-- Reads whose issue descriptions and comments reach the agent (`linear_get_current_issue`,
+- No Linear tool an agent is given MUST return or change the title or description of a filed
+  ticket: the current issue, its parent, its siblings, its sub-issues and its blockers, at any
+  depth of a response. A run reads its ticket's ask and plan from Symphony's record (`ticket_plan`).
+  `linear_create_subissue` is the one tool taking a ticket title and description, for the ticket it
+  creates; `linear_update_issue_summary` writes only Symphony's summary block and returns no
+  description text.
+- Reads whose comments reach the agent (`linear_get_current_issue`,
   `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue`, a
   `linear_get_related_issues` read by `identifier`, and the dispatch
-  enrichment that supplies the prompt's description and comments) SHOULD ask Linear for pre-signed
+  enrichment that supplies the prompt's comments) SHOULD ask Linear for pre-signed
   upload URLs with the `public-file-urls-expire-in` header, so the agent can download attached
   images and files from `uploads.linear.app` without a Linear credential. The Elixir
   implementation signs for six hours, re-signs on every read, and lists `uploads.linear.app` in the
@@ -5384,11 +5390,11 @@ Scoped Linear tool extension contract:
   The read-only reviewer scope MUST NOT advertise or execute it.
 - `linear_update_subissue` MUST only change a child of the current issue that is in `Backlog`; a
   sub-issue in any other state, or an issue that is not a child, MUST fail with an explicit error
-  and change nothing. It accepts `identifier` and either `title`, `description` and a `blocked_by`
+  and change nothing. It accepts `identifier` and either a `blocked_by`
   list (the complete set of sibling blockers, as stored `done` dependencies: missing ones are
   stored, ones on siblings left out are removed, ones on non-siblings stay), or `cancel_reason` alone, which is posted on
-  the sub-issue before it moves to the team's canceled state. Text fields MUST pass the same
-  secret scan as comments. The read-only reviewer scope MUST NOT advertise or execute it.
+  the sub-issue before it moves to the team's canceled state. A `title` or `description` MUST be
+  refused as an unexpected argument. The reason MUST pass the same secret scan as comments. The read-only reviewer scope MUST NOT advertise or execute it.
 - `linear_add_blocked_by` MUST only add dependencies to the current issue: it accepts only a
   non-empty `blocked_by` list of issue identifiers and stores one `done` dependency of the current
   issue on each; it writes no tracker link. Every identifier MUST be looked up among the issues
@@ -5461,7 +5467,7 @@ Scoped Linear tool extension contract:
   artifacts and a changelog of dated entries, newest first: each call replaces the status and links
   and prepends one entry dated with the UTC date, and the changelog MUST be capped (the Elixir cap
   is 20, older entries trimmed). Every reader of an issue description that reaches an agent (the
-  issue context in the prompt, `linear_get_current_issue`, the review and QA
+  issue context in the prompt, the review and QA
   prompts, and the acceptance criteria and walkthrough parsers) MUST strip the block, so an agent
   never reads its own summary as requirements. The read-only reviewer and QA scopes MUST NOT
   advertise or execute it.

@@ -1,7 +1,10 @@
 defmodule SymphonyElixir.SharedSkills do
   @moduledoc """
-  Repo-agnostic skills (`commit`, `pull`, `linear`) that Symphony provisions into
-  every agent session from outside the workspace worktree.
+  Repo-agnostic skills (`commit`, `pull`) that Symphony provisions into every agent
+  session from outside the workspace worktree.
+
+  The `linear` guide in `priv/skills` is not one of them: a run's Linear tools describe
+  themselves, and the guide stays in the repository for a person's own sessions.
 
   Symphony's agent runs `cd`'d into a per-issue clone of the *target* repo, so a
   skill only lives in that worktree if the target repo ships it. Copying these
@@ -21,7 +24,7 @@ defmodule SymphonyElixir.SharedSkills do
 
   @plugin_name "symphony-shared-skills"
   @plugin_version "0.1.0"
-  @shared_skill_names ~w(commit pull linear)
+  @shared_skill_names ~w(commit pull)
   @skills_source_root Path.expand(Path.join([__DIR__, "..", "..", "priv", "skills"]))
 
   for name <- @shared_skill_names do
