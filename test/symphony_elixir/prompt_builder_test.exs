@@ -1264,6 +1264,23 @@ defmodule SymphonyElixir.PromptBuilderTest do
     end
   end
 
+  describe "the repository a prompt names" do
+    test "is the ticket record's, or the one a preview names: never the issue copy's, never the default repository (TP-1708)" do
+      write_workflow_file!(Workflow.workflow_file_path(), prompt: "Repo [{{ repo_key }}]")
+      issue = %Issue{id: "issue-prompt-repo-#{System.unique_integer([:positive])}", identifier: "MT-REPO", title: "Repo", state: "In Progress", repo_key: "repo-of-the-copy"}
+      on_exit(fn -> RunStore.delete_ticket_state(issue.id) end)
+
+      assert PromptBuilder.build_prompt(issue, []) =~ "Repo []"
+      assert PromptBuilder.build_prompt(issue, repo_key: " ") =~ "Repo []"
+      assert PromptBuilder.build_prompt(issue, repo_key: Config.repo_key!()) =~ "Repo [#{Config.repo_key!()}]"
+
+      :ok = put_ticket_record(issue.id, Config.repo_key!())
+      prompt = PromptBuilder.build_prompt(issue, [])
+      assert prompt =~ "Repo [#{Config.repo_key!()}]"
+      refute prompt =~ "repo-of-the-copy"
+    end
+  end
+
   describe "the ticket summary's size limit" do
     setup do
       :ok = RunStore.clear()
@@ -1271,11 +1288,11 @@ defmodule SymphonyElixir.PromptBuilderTest do
       ledger!("prompt_brief_max_tokens: 10")
       {:ok, _note} = TicketEvents.record("r", "i", "note", %{text: String.duplicate("a long note ", 20)}, at: ~U[2026-10-22 09:00:00Z])
 
-      %{issue: %Issue{id: "i", identifier: "MT-SL", title: "Fix the `lib/foo.ex` crash", state: "In Progress", repo_key: "r"}}
+      %{issue: %Issue{id: "i", identifier: "MT-SL", title: "Fix the `lib/foo.ex` crash", state: "In Progress"}}
     end
 
     test "a summary over the limit asks the Director how to go on, in plain words", %{issue: issue} do
-      assert {:ask, request} = PromptBuilder.ticket_ledger_gate(issue, [])
+      assert {:ask, request} = PromptBuilder.ticket_ledger_gate(issue, repo_key: "r")
       {:ok, brief} = Brief.render("i")
 
       assert request == PromptBuilder.summary_request(issue, brief, 10)
@@ -1303,29 +1320,30 @@ defmodule SymphonyElixir.PromptBuilderTest do
     end
 
     test "within the limit, with the summary off, or with no ledger to read, the run starts", %{issue: issue} do
-      assert PromptBuilder.ticket_ledger_gate(%{issue | repo_key: nil}, []) == :start
-      assert PromptBuilder.ticket_ledger_gate(%{issue | repo_key: nil}, repo_key: "r") |> elem(0) == :ask
-      assert PromptBuilder.ticket_ledger_gate(%{issue | id: nil}, []) == :start
+      # The run's repository is the one the runner resolved from the ticket's record, never the copy's.
+      assert PromptBuilder.ticket_ledger_gate(%{issue | repo_key: "r"}, []) == :start
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") |> elem(0) == :ask
+      assert PromptBuilder.ticket_ledger_gate(%{issue | id: nil}, repo_key: "r") == :start
 
       write_workflow_file!(Workflow.workflow_file_path(), prompt: "Issue {{ issue.identifier }}")
       ledger!("prompt_brief_max_tokens: 100000")
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :start
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :start
 
       write_workflow_file!(Workflow.workflow_file_path(), prompt: "Issue {{ issue.identifier }}")
       ledger!("prompt_brief_max_tokens: 10\n  prompt_brief_enabled: false")
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :start
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :start
     end
 
     test "while its request is open the run waits, and asks no second time", %{issue: issue} do
       request!(issue, ~U[2026-10-22 10:00:00Z])
 
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :waiting
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :waiting
     end
 
     test "another ticket's request is not this ticket's", %{issue: issue} do
       request!(%{issue | identifier: "MT-OTHER"}, ~U[2026-10-22 10:00:00Z])
 
-      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, [])
+      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, repo_key: "r")
     end
 
     test "once the Director chose to go on, every later run starts however much the summary grows", %{issue: issue} do
@@ -1335,7 +1353,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
       answer!(second, "something else", ~U[2026-10-22 11:05:00Z])
       {:ok, _note} = TicketEvents.record("r", "i", "note", %{text: String.duplicate("more ", 400)}, at: ~U[2026-10-22 12:00:00Z])
 
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :start
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :start
     end
 
     test "a request asked as a Question is read from its own answer, and another Question's ends nothing", %{issue: issue} do
@@ -1345,35 +1363,35 @@ defmodule SymphonyElixir.PromptBuilderTest do
       _legacy = request!(issue, ~U[2026-10-22 09:50:00Z])
       {:ok, _asked} = ask.("q-1", ~U[2026-10-22 10:00:00Z])
       {:ok, _other} = TicketEvents.record("r", "i", "question.withdrawn", %{question_id: "q-other", reason: "Not needed"}, at: ~U[2026-10-22 10:01:00Z])
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :waiting
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :waiting
 
       {:ok, _answered} = TicketEvents.record("r", "i", "question.answered", %{question_id: "q-1", answer: "Go on with the whole summary"}, at: ~U[2026-10-22 10:05:00Z])
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :start
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :start
     end
 
     test "an answer picking the first option by its number goes on too", %{issue: issue} do
       issue |> request!(~U[2026-10-22 10:00:00Z]) |> answer!("1", ~U[2026-10-22 10:05:00Z])
 
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :start
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :start
     end
 
     test "an answer in the Director's own words, or a withdrawal, asks again", %{issue: issue} do
       issue |> request!(~U[2026-10-22 10:00:00Z]) |> answer!("Let me look at the findings first.", ~U[2026-10-22 10:05:00Z])
-      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, [])
+      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, repo_key: "r")
 
       later = request!(issue, ~U[2026-10-22 11:00:00Z])
       {:ok, _withdrawn} = TicketEvents.record("r", "i", "decision.withdrawn", %{title: later.payload.title, request: later.id}, at: ~U[2026-10-22 11:05:00Z])
-      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, [])
+      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, repo_key: "r")
     end
 
     test "Cancel cancels the ticket, unless a move was recorded since the answer", %{issue: issue} do
       issue |> request!(~U[2026-10-22 10:00:00Z]) |> answer!("Cancel the ticket", ~U[2026-10-22 10:05:00Z])
       {:ok, _earlier} = TicketEvents.record("r", "i", "phase.entered", %{to: "In Progress"}, at: ~U[2026-10-22 09:30:00Z])
 
-      assert PromptBuilder.ticket_ledger_gate(issue, []) == :cancel
+      assert PromptBuilder.ticket_ledger_gate(issue, repo_key: "r") == :cancel
 
       {:ok, _moved} = TicketEvents.record("r", "i", "phase.entered", %{to: "Todo"}, at: ~U[2026-10-22 10:30:00Z])
-      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, [])
+      assert {:ask, _request} = PromptBuilder.ticket_ledger_gate(issue, repo_key: "r")
     end
   end
 

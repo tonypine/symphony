@@ -105,6 +105,44 @@ defmodule SymphonyElixir.DependencyGateTest do
              ticket_signals("issue-dependency-gate-terminal")
   end
 
+  test "the hold signal lands under the repository of the ticket's record, never the issue copy's (TP-1708)" do
+    write_workflow_file!(Workflow.workflow_file_path())
+    Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+
+    issue = %Issue{id: "issue-dependency-gate-copy", identifier: "ACME-GATE-COPY", title: "Copy", state: "In Progress", repo_key: "repo-of-the-copy"}
+    on_exit(fn -> RunStore.delete_ticket_state(issue.id) end)
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    :ok = put_ticket_record(issue.id, "default")
+
+    gate = DependencyGate.build("/tmp/workspace", issue, nil)
+    assert gate.repo_key == "default"
+
+    assert :ok = DependencyGate.react_to_hold(gate, [])
+
+    events = RunStore.list_ticket_events(issue.id, [])
+    assert events != []
+    assert Enum.all?(events, &(&1.repo_key == "default"))
+    assert [%{name: "decision requested"}] = ticket_signals(issue.id)
+  end
+
+  test "a ticket whose record names no configured repository refuses the pull request, holds nothing and audits nothing (TP-1708)" do
+    write_workflow_file!(Workflow.workflow_file_path())
+    issue = %Issue{id: "issue-dependency-gate-no-repo", identifier: "ACME-GATE-NO-REPO", state: "In Progress", repo_key: "default"}
+    RunStore.delete_ticket_state(issue.id)
+
+    {gate, log} = with_log(fn -> DependencyGate.build("/tmp/workspace", issue, nil, dependency_audit_module: :never_called) end)
+    assert log =~ "could not resolve the repository"
+    assert gate.repo_key == nil
+
+    assert {:refused, {:ticket_has_no_repo, "issue-dependency-gate-no-repo"}, failure} =
+             DependencyGate.evaluate_pr_create_tool("github_create_pull_request", gate)
+
+    assert failure["success"] == false
+    assert failure["output"] =~ "ticket_repo_unresolved"
+    assert DependencyGate.evaluate_pr_create_tool("linear_update_state", gate) == :allow
+    assert RunStore.list_ticket_events(issue.id, []) == []
+  end
+
   test "issue_terminal? reads the refreshed state and treats lookup failures as active" do
     write_workflow_file!(Workflow.workflow_file_path())
     issue = %Issue{id: "issue-terminal-check", state: "In Progress"}

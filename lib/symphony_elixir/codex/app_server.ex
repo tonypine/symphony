@@ -2564,7 +2564,14 @@ defmodule SymphonyElixir.Codex.AppServer do
 
   # The repository of the session's ticket, from its record (`SymphonyElixir.AgentTools.TicketRepo`):
   # the app server is handed the ticket, never a repo key.
-  defp ticket_repo_key(approval_context), do: TicketRepo.repo_key(%{issue: Map.get(approval_context, :issue)})
+  # A notification or an audit entry still goes out for a session whose ticket has none (the
+  # resolver logs why); a run never starts for such a ticket (`SymphonyElixir.AgentRunner.run/3`).
+  defp ticket_repo_key(approval_context) do
+    case TicketRepo.resolve(%{issue: Map.get(approval_context, :issue)}) do
+      {:ok, repo_key} -> repo_key
+      {:error, _reason} -> nil
+    end
+  end
 
   defp record_refused_agent_action(approval_context, payload, refusal) do
     issue = Map.get(approval_context, :issue) || %{}
@@ -3294,6 +3301,9 @@ defmodule SymphonyElixir.Codex.AppServer do
           metadata
         )
 
+        {:block, failure}
+
+      {:refused, _reason, failure} ->
         {:block, failure}
 
       {:audit_error, reason, failure} ->

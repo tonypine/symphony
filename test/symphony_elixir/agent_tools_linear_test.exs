@@ -2293,20 +2293,36 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       end
     end
 
-    test "a proof the walkthrough refuses records nothing, and an event the ledger refuses is the tool's error" do
+    test "a ticket whose record names no repository is the tool's error before Linear is read, and a proof the walkthrough refuses records nothing (TP-1708)" do
+      test_pid = self()
+
       client = fn query, _variables, _opts ->
+        send(test_pid, :linear_called)
+
         if query =~ "SymphonyAgentIssueDescription",
           do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => "## User walkthrough\n\n1. Do it."}}}},
           else: flunk("the proofs must not edit the description")
       end
 
+      :ok = SymphonyElixir.RunStore.clear()
       context = %{issue_id: "issue-current"}
-      missing = %{"proofs" => [%{"step" => 2, "test" => "test/x_test.exs"}]}
-      opts = [linear_client: client]
-      assert {:error, {:invalid_walkthrough_proof, "the walkthrough has no step 2"}} = Linear.record_walkthrough_proofs(context, missing, opts)
-
       attrs = %{"proofs" => [%{"step" => 1, "test" => "test/x_test.exs"}]}
-      assert {:error, {:ticket_ledger, %{"reason" => "no_repo"}}} = Linear.record_walkthrough_proofs(context, attrs, opts)
+      opts = [linear_client: client]
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:ticket_has_no_repo, "issue-current"}} = Linear.record_walkthrough_proofs(context, attrs, opts)
+        end)
+
+      assert log =~ "could not resolve the repository of its ticket"
+      refute_received :linear_called
+      assert SymphonyElixir.RunStore.list_ticket_events("issue-current", []) == []
+
+      :ok = put_ticket_record("issue-current")
+      missing = %{"proofs" => [%{"step" => 2, "test" => "test/x_test.exs"}]}
+      assert {:error, {:invalid_walkthrough_proof, "the walkthrough has no step 2"}} = Linear.record_walkthrough_proofs(context, missing, opts)
+      assert_received :linear_called
+      assert SymphonyElixir.RunStore.list_ticket_events("issue-current", []) == []
     end
   end
 
@@ -3577,12 +3593,16 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refute Map.has_key?(SymphonyElixir.RunStore.get_ticket_state("issue-1"), :holds)
     end
 
-    test "a move for a ticket whose record names no repository, or one not configured, is the tool's error and pauses nothing (TP-1708)" do
+    test "a move for a ticket whose record names no repository, or one not configured, is the tool's error, asks Linear nothing and pauses nothing (TP-1708)" do
       :ok = SymphonyElixir.RunStore.clear()
       :ok = put_ticket_record("issue-2", "repo-unconfigured")
+      test_pid = self()
 
       opts = [
-        linear_client: team_client("In Progress", [relation("blocks", "TP-997", "Todo")]),
+        linear_client: fn query, _variables, _opts ->
+          send(test_pid, {:linear_called, query})
+          {:error, :no_linear_call_expected}
+        end,
         settings: designed_settings(),
         store: SymphonyElixir.RunStore,
         tracker: HoldTracker
@@ -3595,6 +3615,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
         end)
 
       assert log =~ "could not resolve the repository of its ticket"
+      refute_received {:linear_called, _query}
       refute SymphonyElixir.Pauses.paused?({:ticket, Config.repo_key!(), "issue-1"})
       assert SymphonyElixir.RunStore.get_ticket_state("issue-1") == nil
     end

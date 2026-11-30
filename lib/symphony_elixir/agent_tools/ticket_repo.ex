@@ -86,15 +86,6 @@ defmodule SymphonyElixir.AgentTools.TicketRepo do
     with {:ok, %{repo_key: repo_key}} <- ticket(context), do: {:ok, repo_key}
   end
 
-  @doc "The repository the run's ticket belongs to, or nil when `resolve/1` fails (and logs why)."
-  @spec repo_key(map()) :: String.t() | nil
-  def repo_key(context) do
-    case resolve(context) do
-      {:ok, repo_key} -> repo_key
-      {:error, _reason} -> nil
-    end
-  end
-
   @doc "The run's identity: the issue id of its ticket, from the session `context`."
   @spec issue_id(map()) :: {:ok, String.t()} | {:error, :missing_issue_id}
   def issue_id(context) when is_map(context) do

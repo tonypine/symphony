@@ -644,10 +644,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   @spec update_state(context(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def update_state(context, state_name_or_id, opts) when is_binary(state_name_or_id) do
+    # The repository of the ticket's record is resolved before anything is read from or written to
+    # Linear: a ticket whose record names no configured repository is the tool's error, logged
+    # (`SymphonyElixir.AgentTools.TicketRepo`).
     with {:ok, issue_id} <- current_issue_id(context),
-         result <- resolve_state_id(context, issue_id, state_name_or_id, opts) do
+         {:ok, repo_key} <- TicketRepo.resolve(context),
+         result <- resolve_state_id(context, repo_key, issue_id, state_name_or_id, opts) do
       case result do
-        {:ok, {:state, state_id}, move} -> apply_state(context, issue_id, state_id, move, opts)
+        {:ok, {:state, state_id}, move} -> apply_state(repo_key, issue_id, state_id, move, opts)
         {:hold, kind, attrs} -> apply_hold(context, issue_id, kind, attrs, opts)
         {:error, _reason} = error -> error
       end
@@ -661,14 +665,13 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # Linear is asked, and a later read of Linear finds no drift to move back
   # (`SymphonyElixir.TicketObservation`). A move Linear doesn't make puts the record's phase back: the
   # agent gets the error and the ticket stays where it was.
-  defp apply_state(context, issue_id, state_id, move, opts) do
-    repo_key = issue_repo_key(context)
+  defp apply_state(repo_key, issue_id, state_id, move, opts) do
     before = TicketSignals.recorded_phase(repo_key, issue_id)
     :ok = TicketSignals.record_phase(repo_key, issue_id, move.to)
 
     with {:ok, response} <- graphql(@update_issue_state_mutation, %{id: issue_id, stateId: state_id}, opts),
          {:ok, result} <- check_mutation_success(response, "issueUpdate") do
-      record_fix_verdict(context, issue_id, move)
+      record_fix_verdict(repo_key, issue_id, move)
       {:ok, result}
     else
       error ->
@@ -681,11 +684,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # needs a real change, so the ticket re-enters review instead of returning to its origin
   # (`SymphonyElixir.CiFix`). The move itself is this tool's ordinary validated state request; only
   # the verdict is recorded, and best-effort, like every other ledger write.
-  defp record_fix_verdict(context, issue_id, %{fix_verdict: verdict} = move) when is_binary(verdict) do
-    CiFix.record_verdict(issue_repo_key(context), issue_id, verdict, %{to: move.to})
+  defp record_fix_verdict(repo_key, issue_id, %{fix_verdict: verdict} = move) when is_binary(verdict) do
+    CiFix.record_verdict(repo_key, issue_id, verdict, %{to: move.to})
   end
 
-  defp record_fix_verdict(_context, _issue_id, _move), do: :ok
+  defp record_fix_verdict(_repo_key, _issue_id, _move), do: :ok
 
   # The Backlog escape hatch is retired: the guard paused the ticket instead of moving it
   # (`SymphonyElixir.TransitionGuard`), so it keeps its phase and gains the `Blocked` label with the
@@ -1408,10 +1411,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       else: {:error, :human_actions_disabled}
   end
 
-  # The repository of the run's ticket, from its record (`SymphonyElixir.AgentTools.TicketRepo`):
-  # never one read off the ticket copy in the context, never the default repository.
-  defp issue_repo_key(context), do: TicketRepo.repo_key(context)
-
   defp issue_identifier(%{issue: %{identifier: identifier}}) when is_binary(identifier), do: identifier
   defp issue_identifier(_context), do: nil
 
@@ -1974,12 +1973,13 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp record_step_proofs(context, issue_id, proofs, opts) do
-    with {:ok, body} <- graphql(@issue_description_query, %{id: issue_id}, opts),
+    with {:ok, repo_key} <- TicketRepo.resolve(context),
+         {:ok, body} <- graphql(@issue_description_query, %{id: issue_id}, opts),
          {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found),
          {:ok, entries} <- Walkthrough.check_proofs(issue["description"], proofs),
          :ok <- find_tests(context, entries, "evidence"),
          {:ok, events} <- record_proof_events(context, entries) do
-      project_proofs(context, issue_id)
+      project_proofs(repo_key, issue_id)
       {:ok, %{"events" => events, "steps" => Enum.map(entries, & &1.step)}}
     end
   end
@@ -2019,9 +2019,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # The description's `Proved by:` block is rendered from the proof events, in the same pass as the
   # Decisions section (`SymphonyElixir.Pauses.Projector`). The proofs are recorded already, so a
   # projection that fails is retried by the reconciler and never fails the call.
-  # The ledger recorded them, so the ticket's record names its repo, as the ledger reads it.
-  defp project_proofs(context, issue_id) do
-    Projector.project_now({:ticket, issue_repo_key(context), issue_id})
+  defp project_proofs(repo_key, issue_id) do
+    Projector.project_now({:ticket, repo_key, issue_id})
   end
 
   defp record_proof_events(context, entries) do
@@ -2198,19 +2197,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
-  defp resolve_state_id(context, issue_id, state_name_or_id, opts) do
+  defp resolve_state_id(context, repo_key, issue_id, state_name_or_id, opts) do
     normalized = String.trim(state_name_or_id)
 
     if normalized == "" do
       {:error, :invalid_state}
     else
-      guard_team_state(context, issue_id, normalized, opts)
+      guard_team_state(context, repo_key, issue_id, normalized, opts)
     end
   end
 
-  defp guard_team_state(context, issue_id, normalized, opts) do
-    with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts),
-         {:ok, repo_key} <- TicketRepo.resolve(context) do
+  defp guard_team_state(context, repo_key, issue_id, normalized, opts) do
+    with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts) do
       # The guard reads the settings of the ticket's own repository, never the default one's.
       settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
       ticket = %{ticket: {:ticket, repo_key, issue_id}, issue_identifier: issue_identifier(context)}

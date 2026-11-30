@@ -798,29 +798,25 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "kind=claude name=Claude update=Claude update workpad=## Symphony Workpad"
   end
 
-  test "prompt builder derives repo_key from issue maps" do
-    write_workflow_file!(Workflow.workflow_file_path(), prompt: "Repo {{ repo_key }} issue_repo={{ issue.repo_key }}")
+  test "prompt builder takes repo_key from the ticket's record, never from the issue map (TP-1708)" do
+    write_workflow_file!(Workflow.workflow_file_path(), prompt: "Repo [{{ repo_key }}] issue_repo=[{{ issue.repo_key }}]")
+    :ok = put_ticket_record("issue-repo-map", "default")
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-repo-map") end)
 
     assert PromptBuilder.build_prompt(%{
+             id: "issue-repo-map",
              identifier: "S-REPO-MAP",
              title: "Show repo context",
              description: "Prompt should include repo identity",
-             repo_key: "default"
-           }) =~ "Repo default issue_repo=default"
+             repo_key: "repo-of-the-copy"
+           }) =~ "Repo [default] issue_repo=[default]"
 
     assert PromptBuilder.build_prompt(%{
              "identifier" => "S-REPO-STRING",
              "title" => "Show repo context",
              "description" => "Prompt should include repo identity",
              "repo_key" => "default"
-           }) =~ "Repo default issue_repo=default"
-
-    assert PromptBuilder.build_prompt(%{
-             identifier: "S-REPO-BLANK",
-             title: "Show repo context",
-             description: "Prompt should include repo identity",
-             repo_key: " "
-           }) =~ "Repo default issue_repo=default"
+           }) =~ "Repo [] issue_repo=[]"
   end
 
   test "prompt builder leaves repo_key absent when config cannot resolve a primary repo" do
@@ -1333,9 +1329,12 @@ defmodule SymphonyElixir.CoreTest do
       description: "Missing workflow file",
       state: "Todo",
       url: "https://example.org/issues/MT-780",
-      labels: [],
-      repo_key: repo_key
+      id: "issue-missing-workflow",
+      labels: []
     }
+
+    :ok = put_ticket_record(issue.id, repo_key)
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state(issue.id) end)
 
     assert_raise RuntimeError, ~r/workflow_unavailable:.*missing_workflow_file/s, fn ->
       PromptBuilder.build_prompt(issue)

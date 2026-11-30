@@ -460,6 +460,8 @@ defmodule SymphonyElixir.LinearRateLimitTest do
   end
 
   test "agent tools explain the pause and when to retry" do
+    :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",

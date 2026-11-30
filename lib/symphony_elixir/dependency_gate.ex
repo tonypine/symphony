@@ -20,6 +20,7 @@ defmodule SymphonyElixir.DependencyGate do
           issue: term() | nil,
           settings: term() | nil,
           repo_key: String.t() | nil,
+          repo_error: TicketRepo.error() | nil,
           audit_module: module(),
           base_ref: String.t() | nil,
           command_runner: term() | nil
@@ -29,29 +30,41 @@ defmodule SymphonyElixir.DependencyGate do
           :allow
           | {:hold, [map()], map()}
           | {:audit_error, term(), map()}
+          | {:refused, TicketRepo.error(), map()}
 
   @doc """
   Build a gate map from the standard agent options keyword list.
 
   Defaults `:audit_module` to `SymphonyElixir.DependencyAudit` so callers don't
   have to know the production module. The gate's repository is the one the ticket's record belongs
-  to (`SymphonyElixir.AgentTools.TicketRepo`), never a repo key handed over in `opts`.
+  to (`SymphonyElixir.AgentTools.TicketRepo`), never a repo key handed over in `opts` or carried on
+  the issue copy. A ticket whose record names no configured repository keeps the resolver's error
+  (`repo_error`), and the gate refuses the pull request with it.
   """
   @spec build(Path.t(), term() | nil, term() | nil, keyword()) :: gate()
   def build(workspace, issue, settings, opts \\ []) do
+    {repo_key, repo_error} = ticket_repo(issue)
+
     %{
       workspace: workspace,
       issue: issue,
       settings: settings,
-      repo_key: ticket_repo_key(issue),
+      repo_key: repo_key,
+      repo_error: repo_error,
       audit_module: Keyword.get(opts, :dependency_audit_module) || DependencyAudit,
       base_ref: Keyword.get(opts, :dependency_audit_base_ref),
       command_runner: Keyword.get(opts, :dependency_audit_command_runner)
     }
   end
 
-  defp ticket_repo_key(nil), do: nil
-  defp ticket_repo_key(issue), do: TicketRepo.repo_key(%{issue: issue})
+  defp ticket_repo(nil), do: {nil, nil}
+
+  defp ticket_repo(issue) do
+    case TicketRepo.resolve(%{issue: issue}) do
+      {:ok, repo_key} -> {repo_key, nil}
+      {:error, reason} -> {nil, reason}
+    end
+  end
 
   @doc """
   Evaluate a tool name against the gate without performing any side effects.
@@ -60,16 +73,26 @@ defmodule SymphonyElixir.DependencyGate do
   the audit reports no holds. Returns `{:hold, items, failure}` or
   `{:audit_error, reason, failure}` otherwise. Callers are responsible for
   wiring side effects with `react_to_hold/2` and `react_to_audit_error/2`.
+  A ticket whose repository could not be resolved returns `{:refused, reason, failure}`: the
+  pull request is not opened, and nothing is held or audited.
   """
   @spec evaluate_pr_create_tool(term(), gate() | nil) :: evaluation()
   def evaluate_pr_create_tool(_tool, nil), do: :allow
 
   def evaluate_pr_create_tool(tool, %{} = gate) do
-    if github_create_pull_request_tool?(tool) do
-      evaluate_audit(gate)
-    else
-      :allow
-    end
+    if github_create_pull_request_tool?(tool), do: evaluate_resolved(gate), else: :allow
+  end
+
+  defp evaluate_resolved(%{repo_error: reason}) when not is_nil(reason), do: refuse(reason)
+  defp evaluate_resolved(gate), do: evaluate_audit(gate)
+
+  defp refuse(reason) do
+    {:refused, reason,
+     failure_response(
+       "ticket_repo_unresolved",
+       "Pull request creation is refused because the ticket's record names no configured repository.",
+       %{"reason" => inspect(reason)}
+     )}
   end
 
   @doc """
@@ -254,7 +277,7 @@ defmodule SymphonyElixir.DependencyGate do
   defp pause_issue(%{id: issue_id} = issue, finding, repo_key) do
     case pause(issue, finding, repo_key) do
       :ok ->
-        record_hold_signal(issue, issue_id, repo_key)
+        record_hold_signal(issue_id, repo_key)
         :ok
 
       {:error, reason} ->
@@ -265,8 +288,8 @@ defmodule SymphonyElixir.DependencyGate do
 
   # Best-effort recording of the dependency hold into the ticket's signals ledger (inert; a store
   # failure never changes the hold). Runs only after the hold is set.
-  defp record_hold_signal(issue, issue_id, repo_key) do
-    TicketSignals.record(Map.get(issue, :repo_key) || repo_key, issue_id, "decision requested", %{
+  defp record_hold_signal(issue_id, repo_key) do
+    TicketSignals.record(repo_key, issue_id, "decision requested", %{
       question: true,
       reason: "dependency_source_requires_approval"
     })

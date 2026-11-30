@@ -273,6 +273,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state returns state_not_found with available states when name is unknown" do
+    :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",
@@ -331,6 +333,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state returns state_not_found for a UUID outside the current issue team" do
+    :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",
@@ -1806,14 +1810,18 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
           else: flunk("the proofs must not edit the description")
       end
 
-      args = %{"proofs" => [%{"step" => 1, "test" => "test/x_test.exs"}]}
+      :ok = put_ticket_record("issue-current")
+      # A test name longer than the proof's payload holds: the walkthrough takes it, the ledger refuses it.
+      args = %{"proofs" => [%{"step" => 1, "test" => "test/" <> String.duplicate("x", 600) <> "_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
 
-      # The ticket has no record, so the ledger knows no repository to write under.
-      assert %{"error" => %{"reason" => "no_repo"}} = Jason.decode!(response["output"])
+      assert response["success"] == false
+      assert %{"error" => %{"reason" => "invalid_payload", "fields" => ["proof"]}} = Jason.decode!(response["output"])
     end
 
     test "refuses a check name before writing, with the reason" do
+      :ok = put_ticket_record("issue-current")
+
       client = fn query, _variables, _opts ->
         if query =~ "SymphonyAgentIssueDescription",
           do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},

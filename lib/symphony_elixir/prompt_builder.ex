@@ -744,25 +744,14 @@ defmodule SymphonyElixir.PromptBuilder do
   defp append_codex_transport_output_guard(prompt, _agent_context), do: prompt
 
   # The repository whose workflow the prompt renders: the one the ticket's record belongs to, as a
-  # run resolves it (`SymphonyElixir.AgentTools.TicketRepo`); a prompt for a ticket with no record (a
-  # preview, a PR run) takes the repository it is given.
+  # run resolves it (`SymphonyElixir.AgentTools.TicketRepo`, a PR run through its own identity); a
+  # prompt for a ticket with no record (a workflow preview) takes the repository its `:repo_key`
+  # option names. Never the issue copy's key, never the default repository: without either, the
+  # prompt renders the loaded workflow and names no repository.
   defp repo_context_for_prompt(issue, opts) do
-    explicit_repo_key = record_repo_key(issue) || present_string(Keyword.get(opts, :repo_key))
-    issue_repo_key = repo_key_from_issue(issue)
-    default_repo_key = default_repo_key()
-
-    cond do
-      explicit_repo_key ->
-        {explicit_repo_key, {:repo, explicit_repo_key}}
-
-      issue_repo_key ->
-        {issue_repo_key, {:repo, issue_repo_key}}
-
-      default_repo_key ->
-        {default_repo_key, :current}
-
-      true ->
-        {nil, :current}
+    case record_repo_key(issue) || present_string(Keyword.get(opts, :repo_key)) do
+      nil -> {nil, :current}
+      repo_key -> {repo_key, {:repo, repo_key}}
     end
   end
 
@@ -773,13 +762,9 @@ defmodule SymphonyElixir.PromptBuilder do
     end
   end
 
-  defp repo_key_from_issue(%_{} = issue), do: issue |> Map.from_struct() |> repo_key_from_issue()
-  defp repo_key_from_issue(%{repo_key: repo_key}), do: present_string(repo_key)
-  defp repo_key_from_issue(%{"repo_key" => repo_key}), do: present_string(repo_key)
-  defp repo_key_from_issue(_issue), do: nil
-
-  defp put_repo_key(issue, nil), do: issue
-  defp put_repo_key(issue, repo_key) when is_map(issue), do: Map.put(issue, :repo_key, repo_key)
+  # The issue's repository is the one the prompt resolved: a key the issue copy carries is never
+  # rendered.
+  defp put_repo_key(issue, repo_key) when is_map(issue), do: issue |> Map.delete("repo_key") |> Map.put(:repo_key, repo_key)
 
   defp prompt_pr_map(issue, opts) do
     issue
@@ -806,8 +791,6 @@ defmodule SymphonyElixir.PromptBuilder do
     |> update_string_field(:title, &PromptSafety.linear_issue_title/1)
     |> update_string_field(:body, &PromptSafety.linear_issue_body/1)
   end
-
-  defp default_repo_key, do: Config.repo_key_or_nil()
 
   defp append_reviewer_comments(prompt, []), do: prompt
 
@@ -1057,12 +1040,12 @@ defmodule SymphonyElixir.PromptBuilder do
   The answers are read from the ticket's ledger: the `decision.recorded` event naming the request,
   or, for a request asked as a Question, its `question.answered` (`SymphonyElixir.Questions`), never
   Linear's text. With the summary off the limit is never checked, and a ticket whose ledger
-  can't be read starts as it would without the check. `opts[:repo_key]` names the repo when the issue
-  doesn't.
+  can't be read starts as it would without the check. `opts[:repo_key]` names the run's repository,
+  as `SymphonyElixir.AgentRunner` resolved it from the ticket's record; without it the run starts.
   """
   @spec ticket_ledger_gate(Issue.t(), keyword()) :: ticket_ledger_gate()
   def ticket_ledger_gate(%Issue{id: issue_id} = issue, opts) do
-    repo_key = Keyword.get(opts, :repo_key) || issue.repo_key
+    repo_key = Keyword.get(opts, :repo_key)
 
     with true <- Config.prompt_brief_enabled?(),
          true <- is_binary(repo_key) and is_binary(issue_id),
