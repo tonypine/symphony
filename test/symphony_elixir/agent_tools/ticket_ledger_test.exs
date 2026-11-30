@@ -660,7 +660,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       other_copy = %{copy | repo_key: "repo-other"}
       assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: other_copy})
-      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{issue: %{copy | repo_key: @repo_key}})
+      copy_with_key = %{copy | repo_key: @repo_key}
+      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{issue: copy_with_key})
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{})
     end
   end
