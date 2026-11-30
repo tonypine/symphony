@@ -318,13 +318,13 @@ defmodule SymphonyElixir.Pauses.Projector do
   end
 
   defp write_description({tracker, store}, issue_id, current, updated) do
-    if TicketDescription.written?(current, updated) do
+    if TicketDescription.written?(current, updated), do: :ok, else: send_description(tracker, store, issue_id, updated)
+  end
+
+  defp send_description(tracker, store, issue_id, updated) do
+    with :ok <- call(fn -> tracker.update_issue_description(issue_id, updated) end) do
+      _ = TicketDescription.remember(issue_id, updated, store)
       :ok
-    else
-      with :ok <- call(fn -> tracker.update_issue_description(issue_id, updated) end) do
-        _ = TicketDescription.remember(issue_id, updated, store)
-        :ok
-      end
     end
   end
 

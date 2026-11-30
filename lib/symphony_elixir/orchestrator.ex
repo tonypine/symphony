@@ -88,7 +88,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.QaDriver.DevServerLease
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
-  alias SymphonyElixir.TicketEvents.RunEnds
+  alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @continuation_retry_delay_ms 1_000
@@ -342,7 +342,7 @@ defmodule SymphonyElixir.Orchestrator do
     mark_interrupted_runs_for_configured_repos(repo_key)
     # Once, before anything reads a ticket's events: the messages an older Symphony recorded from
     # Linear descriptions are deleted (`SymphonyElixir.TicketEvents.EchoCleanup`).
-    _ = SymphonyElixir.TicketEvents.EchoCleanup.run()
+    _ = EchoCleanup.run()
     # Before the first tick, while it holds no run: a run the last Symphony held when it quit (to
     # install an update, say) never got its `run.ended`, and is closed in the ticket's record now.
     RunEnds.close_at_boot()

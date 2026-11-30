@@ -891,11 +891,14 @@ defmodule SymphonyElixir.RunStore do
       durable_transaction(fn ->
         @ticket_events_table
         |> :mnesia.read(issue_id, :write)
-        |> Enum.filter(fn {@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record} -> MapSet.member?(ids, Event.normalize(record).id) end)
+        |> Enum.filter(&ticket_event_row_in?(&1, ids))
         |> Enum.each(&:mnesia.delete_object/1)
       end)
     end
   end
+
+  defp ticket_event_row_in?({@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record}, ids),
+    do: MapSet.member?(ids, Event.normalize(record).id)
 
   @doc """
   Adds `artifact_ids` to the artifacts of the ticket's stored event `seq`, in one durable transaction:

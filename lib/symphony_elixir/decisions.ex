@@ -53,7 +53,18 @@ defmodule SymphonyElixir.Decisions do
 
   require Logger
 
-  alias SymphonyElixir.{Config, DescriptionLock, IssueSummary, PathUnlock, PromptSafety, RunStore, TicketDescription, TicketState, Tracker}
+  alias SymphonyElixir.{
+    Config,
+    DescriptionLock,
+    IssueSummary,
+    PathUnlock,
+    PromptSafety,
+    RunStore,
+    TicketDescription,
+    TicketState,
+    Tracker
+  }
+
   alias SymphonyElixir.Pauses.Projector
 
   @start_marker "<!-- symphony:decisions:start -->"
