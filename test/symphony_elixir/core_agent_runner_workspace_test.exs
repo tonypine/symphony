@@ -148,6 +148,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       )
 
       issue = %Issue{
+        id: "issue-S-99",
         identifier: "S-99",
         title: "Smoke test",
         description: "Run and keep workspace",

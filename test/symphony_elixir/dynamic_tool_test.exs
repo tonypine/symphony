@@ -345,6 +345,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses to move the issue to Merging by name or by UUID" do
+    :ok = put_ticket_record("issue-current")
     merging_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     states = [%{"id" => merging_uuid, "name" => "Merging", "type" => "started"}]
 
@@ -369,6 +370,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses In Progress from a phase past implementation" do
+    :ok = put_ticket_record("issue-current")
     assert {:ok, settings} = Schema.parse(%{"tracker" => %{"kind" => "memory"}})
     states = [%{"id" => "state-progress", "name" => "In Progress", "type" => "started"}]
 
@@ -405,6 +407,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses the retired Auto Review state and allows other states" do
+    :ok = put_ticket_record("issue-current")
+
     states = [
       %{"id" => "state-auto-review", "name" => "Auto Review", "type" => "started"},
       %{"id" => "state-progress", "name" => "In Progress", "type" => "started"}
@@ -454,6 +458,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses Waiting on sub-tickets: moving a parent there approves its plan" do
+    :ok = put_ticket_record("issue-current")
     on_exit(fn -> SymphonyElixir.SubIssueWait.reset_for_test("Waiting on sub-tickets") end)
 
     states = [
@@ -580,6 +585,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state allows Waiting on sub-tickets when the waiting state is turned off in config" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     settings = %{settings | tracker: %{settings.tracker | waiting_on_sub_issues_state: nil}}
 
@@ -707,6 +713,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "cancels a Backlog sub-issue after posting the reason on it" do
+      :ok = put_ticket_record("issue-current")
       response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Merged into TP-2"}, update_subissue_opts())
 
       assert %{"identifier" => "TP-3", "canceled" => true} = Jason.decode!(response["output"])
@@ -863,6 +870,11 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   describe "linear_create_subissue" do
+    # The ticket's record names the repository its tools act under, as in production.
+    setup do
+      :ok = put_ticket_record("issue-current")
+    end
+
     test "is advertised with only title, description, priority and blocked_by, and hidden from the read-only scope" do
       assert %{"inputSchema" => %{"properties" => properties, "required" => ["title", "description"]}} =
                Enum.find(DynamicTool.tool_specs(), &(&1["name"] == "linear_create_subissue"))
@@ -1333,7 +1345,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       {:ok, registry} = CommentRegistry.start_link()
       test_pid = self()
 
-      client = fn states, relation_result ->
+      client = fn states, relation_result, created_id ->
         fn query, variables, _opts ->
           send(test_pid, {:linear_called, query, variables})
 
@@ -1342,7 +1354,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
               {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "identifier" => "TP-40", "team" => %{"id" => "team-1", "states" => %{"nodes" => states}}}}}}
 
             query =~ "SymphonyAgentCreateSubissue" ->
-              {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "issue-new", "identifier" => "TP-41"}}}}}
+              {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => created_id, "identifier" => "TP-41"}}}}}
 
             true ->
               {:ok, %{"data" => %{"issueRelationCreate" => relation_result}}}
@@ -1357,7 +1369,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       opts = [
         issue: %Issue{id: "issue-current"},
         comment_registry: registry,
-        linear_client: client.(states, %{"success" => true}),
+        linear_client: client.(states, %{"success" => true}, "issue-new"),
         run_id: "run-1"
       ]
 
@@ -1373,15 +1385,15 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       # The issue that split it off depends on it, in Symphony's records: no Linear relation.
       assert depends_on("issue-current") == ["issue-new"]
 
-      # Without the current issue's record, its dependency can't be stored.
-      :ok = RunStore.delete_ticket_state("issue-current")
-      response = DynamicTool.execute("linear_create_subissue", %{"title" => "Server second", "description" => "body"}, opts)
+      # A dependency the store refuses (here the created issue would be the current one) can't be stored.
+      on_itself = Keyword.put(opts, :linear_client, client.(states, %{"success" => true}, "issue-current"))
+      response = DynamicTool.execute("linear_create_subissue", %{"title" => "Server second", "description" => "body"}, on_itself)
 
       assert %{"error" => %{"code" => "split_link_failed", "identifier" => "TP-41", "blocked" => "TP-40", "message" => message}} = Jason.decode!(response["output"])
       assert message =~ "Created TP-41 in Todo, but could not store that TP-40 depends on it"
       assert message =~ "linear_add_blocked_by"
 
-      no_todo = client.([%{"id" => "state-backlog", "name" => "Backlog"}], %{"success" => true})
+      no_todo = client.([%{"id" => "state-backlog", "name" => "Backlog"}], %{"success" => true}, "issue-new")
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Server third", "description" => "body"}, Keyword.put(opts, :linear_client, no_todo))
       assert %{"error" => %{"code" => "child_state_not_found", "available_states" => ["Backlog"], "message" => message}} = Jason.decode!(response["output"])
       assert message =~ "no Todo state"

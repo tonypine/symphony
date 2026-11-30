@@ -1329,6 +1329,11 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   end
 
   describe "create_subissue/3" do
+    # The ticket's record names the repository its tools act under, as in production.
+    setup do
+      :ok = put_ticket_record("issue-parent")
+    end
+
     test "a ticket that is not a plan files its sub-issue in Todo and waits for it" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       scope = Map.put(split_scope(), "children", %{"nodes" => [%{"id" => "issue-old", "identifier" => "TP-50"}]})
@@ -1530,6 +1535,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
                Linear.create_subissue(context, %{"title" => "  slice ", "description" => "again"},
                  linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called for a duplicate") end
                )
+
+      :ok = put_ticket_record("issue-other")
 
       assert {:ok, _response} =
                Linear.create_subissue(%{context | issue_id: "issue-other"}, %{"title" => "Slice", "description" => "body"}, linear_client: client)
@@ -2325,6 +2332,11 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   end
 
   describe "request_human_action/3" do
+    # The ticket's record names the repository its tools act under, as in production.
+    setup do
+      :ok = put_ticket_record("issue-24")
+    end
+
     @human_action %{
       "title" => "Add the release signing secrets",
       "why" => "Every Release run on main fails without them.",
@@ -2562,6 +2574,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refute Map.has_key?(change, :move)
 
       :ok = SymphonyElixir.RunStore.clear()
+      context = on_record("repo-a", context)
 
       assert {:error, {:invalid_human_action, message}} =
                request_human_action(context, human_action_scope(), %{}, attrs)
@@ -2828,6 +2841,11 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   end
 
   describe "withdraw_human_action/3" do
+    # The ticket's record names the repository its tools act under, as in production.
+    setup do
+      :ok = put_ticket_record("issue-24")
+    end
+
     @withdrawal %{"reason" => "The dialyzer run had started minutes earlier, not 11 hours ago."}
 
     defp request_node(id, title, created_at) do

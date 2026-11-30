@@ -69,10 +69,13 @@ defmodule SymphonyElixir.AgentTools.TicketRepoTest do
 
           response = DynamicTool.execute("ticket_repo", %{}, [])
           assert %{"error" => %{"reason" => "no_ticket"}} = Jason.decode!(response["output"])
+          assert {:error, :missing_issue_id} = TicketRepo.resolve(%{})
+          assert {:error, :missing_issue_id} = TicketRepo.issue_id(%{issue: "not a ticket"})
         end)
 
       assert log =~ "could not resolve the repository of its ticket issue_id=\"issue-ticket-repo-unrecorded\""
       assert log =~ "repo_not_configured"
+      assert log =~ "issue_id=nil: :missing_issue_id"
     end
   end
 

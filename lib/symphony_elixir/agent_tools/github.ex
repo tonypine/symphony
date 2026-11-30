@@ -306,16 +306,11 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   # A pull request whose plan still has an open check does not merge: Symphony's PR watcher merges it
   # once the check is proved (a check its own CI run proves is proved in Merging).
   defp require_plan_checks(context) do
-    case TicketJourney.owed_before_merge(current_issue_id(context)) do
-      [] -> :ok
-      checks -> {:error, {:plan_checks_open, Enum.map(checks, & &1.id)}}
-    end
-  end
-
-  defp current_issue_id(context) do
-    case TicketRepo.issue_id(context) do
-      {:ok, issue_id} -> issue_id
-      {:error, _reason} -> nil
+    with {:ok, issue_id} <- TicketRepo.issue_id(context) do
+      case TicketJourney.owed_before_merge(issue_id) do
+        [] -> :ok
+        checks -> {:error, {:plan_checks_open, Enum.map(checks, & &1.id)}}
+      end
     end
   end
 

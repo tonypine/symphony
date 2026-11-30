@@ -41,7 +41,7 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
   test "the ticket's next run gets the unlocked path in its sandbox, tools and prompt, and so do later runs; other tickets don't", ctx do
     # The same decision recorded on both tickets: its grant names TP-760 only.
     ruling = Decisions.entry("ruling-c1", ~D[2026-10-14], nil, nil, @grant)
-    for issue_id <- ["issue-TP-760", "issue-TP-761"], do: {:ok, _recorded} = RunStore.record_ticket_decisions("repo-a", issue_id, [ruling])
+    for issue_id <- ["issue-TP-760", "issue-TP-761"], do: {:ok, _recorded} = RunStore.record_ticket_decisions("default", issue_id, [ruling])
     description = "Drop the setting."
 
     assert :ok = run(ctx, "TP-760", description)
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
   end
 
   test "a protected-path Question answered by its id unlocks the path for the ticket's next run, read from the Question", ctx do
-    ticket = {:ticket, "repo-a", "issue-TP-760"}
+    ticket = {:ticket, "default", "issue-TP-760"}
 
     request = %{
       title: "Change the agents' shared guides",
