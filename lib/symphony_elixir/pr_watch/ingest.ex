@@ -59,14 +59,17 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   # recorded as the PR tool records it, so a PR the tool already recorded is not recorded twice.
   # The ticket is the one Symphony's records name by the branch's identifier; any other branch
   # records nothing.
-  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> identifier, pr_urls: [pr_url | _rest]} = event}) do
-    case ticket_named(identifier) do
-      %{repo_key: repo_key, issue_id: issue_id} -> TicketPullRequest.record_created(repo_key, issue_id, pr_url, event.head_branch)
+  defp opened({:ci, %{event: "pull_request", action: "opened", head_branch: "auto/" <> id, pr_urls: [pr_url | _]}}),
+    do: record_opened(ticket_named(id), pr_url, "auto/" <> id)
+
+  defp opened(_delivery), do: :ignored
+
+  defp record_opened(ticket, pr_url, branch) do
+    case ticket do
+      %{repo_key: repo_key, issue_id: issue_id} -> TicketPullRequest.record_created(repo_key, issue_id, pr_url, branch)
       nil -> :ignored
     end
   end
-
-  defp opened(_delivery), do: :ignored
 
   # A store that cannot be read names no ticket.
   defp ticket_named(identifier) do

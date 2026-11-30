@@ -1745,7 +1745,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       args = %{"proofs" => [%{"step" => 1, "test" => " test/symphony_elixir/walkthrough_test.exs "}, %{"step" => 2, "test" => "looks right"}]}
       issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: issue, repo_key: issue.repo_key, linear_client: client, run_id: "run-1", run_kind: "implementation")
+      opts = [issue: issue, repo_key: issue.repo_key, linear_client: client, run_id: "run-1", run_kind: "implementation"]
+      response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
 
       assert %{"steps" => [1, 2], "events" => [%{"type" => "evidence"}, %{"type" => "evidence"}]} = Jason.decode!(response["output"])
 
@@ -1766,7 +1767,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       args = %{"proofs" => [%{"step" => 1, "test" => "TimelineKeysTests testItWorks"}, %{"step" => 2, "test" => "Tests/Gone.swift"}]}
       issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      opts = [issue: issue, repo_key: issue.repo_key, workspace: proof_checkout!(), linear_client: client, run_id: "run-1", run_kind: "implementation"]
+      opts = [issue: issue, repo_key: issue.repo_key, workspace: proof_checkout!(), linear_client: client, run_id: "run-1"]
+      opts = Keyword.put(opts, :run_kind, "implementation")
 
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
       assert %{"error" => %{"reason" => "test_not_found", "message" => message}} = Jason.decode!(response["output"])
@@ -1865,7 +1867,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "a test the run's checkout lacks is refused before any proof is recorded, naming the forms a test name takes" do
       workspace = proof_checkout!()
-      opts = [repo_key: "repo-a", issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
+      issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
+      opts = [repo_key: "repo-a", issue: issue, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
       found = %{"step" => "c1", "test" => "TimelineKeysTests testItWorks"}
       missing = %{"step" => "c1", "test" => "TimelineKeysTests testNothing"}
 
@@ -3047,7 +3050,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       gh_runner = fn _args, _opts -> {pr_url <> "\n", 0} end
       # A session without the run's repo key.
-      opts = github_tool_opts(workspace, repo_key: nil, git_runner: git_runner, gh_runner: gh_runner, settings: %Schema{})
+      runners = [git_runner: git_runner, gh_runner: gh_runner]
+      opts = github_tool_opts(workspace, [repo_key: nil, settings: %Schema{}] ++ runners)
 
       {{created, pushed}, log} =
         ExUnit.CaptureLog.with_log(fn ->

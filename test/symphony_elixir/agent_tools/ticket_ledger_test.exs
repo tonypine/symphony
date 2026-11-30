@@ -655,9 +655,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
     test "name the session's current ticket under the run's own repo key, never the ticket copy's (TP-1708)" do
       copy = %Issue{id: @issue_id, identifier: "TP-1"}
 
-      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: copy})
-      assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: %{copy | repo_key: "repo-other"}})
-      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{issue: %{copy | repo_key: @repo_key}})
+      no_ticket = {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}}
+
+      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} =
+               TicketLedger.current_ticket(%{repo_key: @repo_key, issue: copy})
+
+      other_copy = %{copy | repo_key: "repo-other"}
+      assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{repo_key: @repo_key, issue: other_copy})
+      assert ^no_ticket = TicketLedger.current_ticket(%{issue: %{copy | repo_key: @repo_key}})
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{})
     end
   end

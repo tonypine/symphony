@@ -2731,7 +2731,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "reads the settings of the issue's repository when none are given" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       client = human_action_client(self(), human_action_scope())
-      context = %{repo_key: Config.repo_key!(), issue: %Issue{id: "issue-24", repo_key: Config.repo_key!()}, comment_registry: registry}
+      repo_key = Config.repo_key!()
+      context = %{repo_key: repo_key, issue: %Issue{id: "issue-24", repo_key: repo_key}, comment_registry: registry}
 
       assert {:ok, %{"requested" => true, "state" => "In Progress", "held" => true}} =
                Linear.request_human_action(context, @human_action, linear_client: client, tracker: FakeTracker)
@@ -2840,8 +2841,10 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       again = put_in(scope, ["data", "issue"], after_withdrawal)
 
+      context = %{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}, comment_registry: registry}
+
       assert {:ok, %{"requested" => true}} =
-               request_human_action(%{repo_key: "repo-a", issue: %Issue{id: "issue-24", repo_key: "repo-a"}, comment_registry: registry}, again, %{}, %{
+               request_human_action(context, again, %{}, %{
                  "title" => "Re-run the stuck dialyzer job",
                  "why" => "x",
                  "decision" => @human_action["decision"],

@@ -177,10 +177,9 @@ defmodule SymphonyElixir.AgentTools.GitHub do
            :ok <- verify_push_protected_paths(context, workspace, branch, opts),
            {:ok, push_check} <- push_check_settings(context, opts),
            :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)),
-           {:ok, output} <- run_git(["push", "origin", branch], workspace, opts) do
-        with :ok <- record_handoff(context, opts, %{branch: branch}) do
-          {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
-        end
+           {:ok, output} <- run_git(["push", "origin", branch], workspace, opts),
+           :ok <- record_handoff(context, opts, %{branch: branch}) do
+        {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
       end
     end
   end
