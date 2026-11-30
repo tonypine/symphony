@@ -1185,16 +1185,6 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  defp hold_dependency_approval(issue, items, turn_session, opts) do
-    Notifications.emit_issue_event(
-      :dependency_pending_approval,
-      issue,
-      dependency_approval_attrs(issue, items, turn_session, opts)
-    )
-
-    {:hold, items}
-  end
-
   defp dependency_approval_attrs(issue, items, turn_session, opts) do
     %{
       repo_key: Keyword.get(opts, :repo_key),
@@ -2527,8 +2517,6 @@ defmodule SymphonyElixir.AgentRunner do
     Handoff.emitted?(run_repo_key(issue, run_context.opts), issue_id, run_context.progress.head)
   end
 
-  defp handoff_emitted?(_issue, _run_context), do: false
-
   # A CI Fix run whose turn changed nothing while checks run on the PR head it started on has nothing
   # to repair yet, and another turn would only find them running again (TP-1175). It ends in a CI
   # wait, which counts towards neither the idle turns nor a dispatch loop (`{:ci_pending, info}`, as an
@@ -3025,8 +3013,6 @@ defmodule SymphonyElixir.AgentRunner do
     normalize_issue_state(state_name) == "merging"
   end
 
-  defp merging_state?(_state_name), do: false
-
   # A landing agent that ends its turn while the PR head's checks are pending would only spend
   # turns finding them still pending. End the run and tell the orchestrator, which holds the
   # issue in `Merging` until the CI poller sees that head settle. Only the checks the base branch
@@ -3087,8 +3073,6 @@ defmodule SymphonyElixir.AgentRunner do
     StateMachine.active_states(Config.settings!())
     |> Enum.any?(fn active_state -> normalize_issue_state(active_state) == normalized_state end)
   end
-
-  defp active_issue_state?(_state_name), do: false
 
   defp selected_worker_host(nil, []), do: nil
 

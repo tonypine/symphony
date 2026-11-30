@@ -871,8 +871,6 @@ defmodule SymphonyElixir.Linear.Client do
     end
   end
 
-  defp normalize_issue_id(_issue_id), do: nil
-
   defp issue_order_index(ids) when is_list(ids) do
     ids
     |> Enum.with_index()
