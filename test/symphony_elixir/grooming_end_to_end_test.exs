@@ -21,11 +21,17 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.mkdir_p!(prompts)
     claude = Path.join(root, "fake-claude")
 
-    # The prompt comes on stdin. Grooming's opens with its own words, so the script tells it apart.
+    # The prompt comes in two parts: what every turn of its kind shares in the system prompt file,
+    # and the turn's own on stdin. Grooming's opens with its own words, so the script tells it apart.
     File.write!(claude, """
     #!/bin/sh
     prompt="#{prompts}/$(date +%s)-$$.txt"
-    cat > "$prompt"
+    : > "$prompt"
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--append-system-prompt-file" ]; then cat "$2" >> "$prompt"; fi
+      shift
+    done
+    cat >> "$prompt"
     if grep -q "this turn is Grooming" "$prompt"; then pwd > "#{root}/grooming.cwd"; fi
     if grep -q "this turn is Grooming" "$prompt"; then cat "#{root}/grooming.jsonl"; else cat "#{root}/run.jsonl"; fi
     exit 0

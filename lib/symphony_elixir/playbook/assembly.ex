@@ -11,6 +11,14 @@ defmodule SymphonyElixir.Playbook.Assembly do
   are joined by a blank line, and each file's text goes in as written, so it sees
   the same Liquid variables as the rest of the body.
 
+  The sections that say the same thing for every ticket come first, in slot order, then the
+  `{{ ticket_marker }}` variable on its own line, then the sections that read the ticket (a partial that
+  takes `issue` or `attempt`, a file that names one of the ticket's variables in a Liquid tag),
+  in slot order too. What stands before the marker is the same text for every ticket of a repo
+  and run kind, so a harness can send it once as a system prompt and reuse it from its cache
+  (`SymphonyElixir.PromptBuilder.split/1`). The prompt builder gives the variable a value no
+  ticket's text can hold, and writes `ticket_marker/0` where it stood.
+
   The front matter's `playbook` map, which stays in the protected `WORKFLOW.md`, can
   move a partial to another slot, add one the aggregate leaves out, or drop one with
   `false` (`partials`), and names the lock file `dependency_guardrail` cites
@@ -29,6 +37,9 @@ defmodule SymphonyElixir.Playbook.Assembly do
   @settings_keys ~w(instructions lockfile partials)
   @instruction_file ~r/\A(\d+)-[^\/]+\.md\z/
   @left_trimmed ~w(ticket_types plan_pipeline)
+  @ticket_marker "<!-- symphony:ticket -->"
+  @ticket_vars ~w(issue attempt pr reviewer_comments ci_failure pr_conflict)
+  @ticket_tag Regex.compile!("\\{[{%][^}]*\\b(" <> Enum.join(@ticket_vars, "|") <> ")\\b")
 
   @type instruction_files :: [{String.t(), String.t()}]
   @type reader :: (String.t() -> {:ok, instruction_files()} | {:error, term()})
@@ -40,6 +51,10 @@ defmodule SymphonyElixir.Playbook.Assembly do
   @doc "Whether `line` is the playbook line, apart from surrounding whitespace."
   @spec directive?(String.t()) :: boolean()
   def directive?(line) when is_binary(line), do: String.trim(line) == @directive
+
+  @doc "The line a built prompt carries between what is the same for every ticket and what reads the ticket."
+  @spec ticket_marker() :: String.t()
+  def ticket_marker, do: @ticket_marker
 
   @doc "The instructions directory the `playbook` settings name, relative to the `WORKFLOW.md`."
   @spec instructions_dir(map()) :: String.t()
@@ -132,10 +147,21 @@ defmodule SymphonyElixir.Playbook.Assembly do
     with {:ok, files} <- read_files(read_instructions, dir),
          :ok <- reject_nested_directive(files, dir) do
       sections = partial_sections(settings, aggregate) ++ file_sections(files)
+      {ticket, static} = sections |> Enum.sort() |> Enum.split_with(&ticket_section?/1)
 
-      {:ok, sections |> Enum.sort() |> Enum.map_join("\n\n", fn {_slot, _order, _name, text} -> text end)}
+      {:ok, Enum.map_join(static ++ marker(static, ticket) ++ ticket, "\n\n", fn {_slot, _order, _name, text} -> text end)}
     end
   end
+
+  # The marker stands between the two parts only when there are two: a playbook whose sections all
+  # read the ticket, or none of them, is one text.
+  defp marker([_ | _], [_ | _]), do: [{nil, nil, nil, "{{ ticket_marker }}"}]
+  defp marker(_static, _ticket), do: []
+
+  # A partial reads the ticket when it takes one of the ticket's variables; a file, when a Liquid
+  # tag of its text names one.
+  defp ticket_section?({_slot, 0, name, _text}), do: Enum.any?(Playbook.vars(name), &(&1 in @ticket_vars))
+  defp ticket_section?({_slot, 1, _name, text}), do: Regex.match?(@ticket_tag, text)
 
   defp read_files(read_instructions, dir) do
     case read_instructions.(dir) do

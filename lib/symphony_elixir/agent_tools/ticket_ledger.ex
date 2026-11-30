@@ -82,6 +82,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "name" => "ticket_events",
         "description" =>
           "Read the current ticket's history of events (Symphony's ledger), oldest first: findings, steps, evidence, notes, runs, verdicts and moves. " <>
+            "What the ticket waited on from moment to moment and its past pauses (#{Enum.map_join(TicketEvents.wait_types(), ", ", &"`#{&1}`")}) are left out unless `types` names them. " <>
             "Each event carries its id, seq, time, type, actor, summary, payload, the head it was recorded on and its artifacts (id, kind, label, url). " <>
             "A finding's `finding.recorded` carries `finding`: its `state` (`open`, `resolved_awaiting_qa`, `reopened`, `confirmed`), its `resolution` and the head it was `resolved_on`, the event that `reopened_by` it and the resolution it `superseded`, and the verdict's `confirmed_by`. " <>
             "`open_findings: true` keeps the findings QA has not confirmed fixed (open, resolved awaiting QA, reopened); `types`, `since` (ISO 8601, exclusive), `run_id` and `limit` (at most #{@max_limit}) narrow the read.",
@@ -210,7 +211,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   def events(context, args) do
     with {:ok, %{issue_id: issue_id}} <- ticket(context),
          {:ok, opts} <- query_opts(args),
-         events when is_list(events) <- TicketEvents.query(issue_id, opts),
+         events when is_list(events) <- TicketEvents.query(issue_id, without_waits(opts)),
          stored when is_list(stored) <- RunStore.list_ticket_events(issue_id, []) do
       findings = stored |> TicketEvents.findings() |> Map.new(&{&1.finding.id, &1})
       {:ok, %{"events" => Enum.map(events, &(&1 |> event_json() |> put_present("finding", finding_json(findings[&1.id]))))}}
@@ -351,6 +352,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp repo_refusal(:missing_issue_id), do: refusal("no_ticket", "This session has no current ticket.")
   defp repo_refusal(reason), do: refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
+
+  # What the ticket waited on says nothing of its work, so a read that names no types leaves it
+  # out; a read that names the types gets them.
+  defp without_waits(opts), do: if(Keyword.has_key?(opts, :types), do: opts, else: [except: TicketEvents.wait_types()] ++ opts)
 
   defp query_opts(args) do
     Enum.reduce_while(args, {:ok, []}, fn {key, value}, {:ok, opts} ->

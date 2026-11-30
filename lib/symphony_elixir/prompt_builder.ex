@@ -53,6 +53,8 @@ defmodule SymphonyElixir.PromptBuilder do
   @ticket_state_signals 50
   @open_pr_limit 10
   @open_pr_file_limit 15
+  @ticket_marker SymphonyElixir.Playbook.Assembly.ticket_marker()
+  @ticket_separator "\n\n" <> @ticket_marker <> "\n\n"
   @go_on "Go on with the whole summary"
   @cancel "Cancel the ticket"
   @compact_ci_log_truncation_marker "[Symphony truncated earlier CI log lines to fit the compact prompt]"
@@ -125,20 +127,30 @@ defmodule SymphonyElixir.PromptBuilder do
       |> default_prompt(workflow_source, prompt_mode)
       |> parse_template!()
 
-    template
-    |> render_template!(%{
-      "attempt" => Keyword.get(opts, :attempt),
-      "agent" => to_solid_value(agent_context),
-      "repo_key" => repo_key,
-      "run" => to_solid_map(run),
-      "state_machine" => @state_machine,
-      "issue" => issue |> strip_decisions(opts) |> prompt_issue_map(repo_key) |> put_plan_body(plan_text) |> to_solid_map(),
-      "pr" => issue |> prompt_pr_map(opts) |> to_solid_map(),
-      "reviewer_comments" => to_solid_value(reviewer_comments),
-      "ci_failure" => to_solid_value(ci_failure),
-      "pr_conflict" => to_solid_value(pr_conflict)
-    })
-    |> prepend_managed_context(prompt_mode, agent_context, repo_block(issue, run), qa_mode, run)
+    issue_map = issue |> strip_decisions(opts) |> prompt_issue_map(repo_key) |> put_plan_body(plan_text)
+
+    # The playbook's line between its two parts renders as a value no ticket's text can hold.
+    marker = "symphony-ticket-" <> Base.url_encode64(:crypto.strong_rand_bytes(18))
+
+    {static, body} =
+      template
+      |> render_template!(%{
+        "ticket_marker" => marker,
+        "attempt" => Keyword.get(opts, :attempt),
+        "agent" => to_solid_value(agent_context),
+        "repo_key" => repo_key,
+        "run" => to_solid_map(run),
+        "state_machine" => @state_machine,
+        "issue" => to_solid_map(issue_map),
+        "pr" => issue |> prompt_pr_map(opts) |> to_solid_map(),
+        "reviewer_comments" => to_solid_value(reviewer_comments),
+        "ci_failure" => to_solid_value(ci_failure),
+        "pr_conflict" => to_solid_value(pr_conflict)
+      })
+      |> static_and_ticket(marker)
+      |> managed_parts(prompt_mode, agent_context, repo_block(issue, run), qa_mode, run)
+
+    body
     |> append_extra_prompt(Keyword.get(opts, :extra_prompt) || Keyword.get(opts, :prompt_context))
     |> append_reviewer_comments(reviewer_comments)
     |> append_ci_failure(ci_failure)
@@ -154,6 +166,63 @@ defmodule SymphonyElixir.PromptBuilder do
     |> append_linear_input_warnings(linear_input_warnings)
     |> append_codex_transport_output_guard(agent_context)
     |> prepend_messages(opts)
+    |> String.replace(@ticket_marker, "")
+    |> after_static(static)
+  end
+
+  @doc """
+  The two parts of a prompt `build_prompt/2` built from a workflow that takes the whole playbook
+  (`{% render "playbook" %}`): what is the same for every ticket of the repo and run kind (the
+  managed context, the ticket tools and the playbook's sections that read no ticket), and what
+  is this ticket's and this run's. A harness that caches its system prompt sends the first as one
+  and the second as the message (`SymphonyElixir.ClaudeCode.AppServer`). `{nil, prompt}` for any
+  other prompt.
+  """
+  @spec split(String.t()) :: {String.t() | nil, String.t()}
+  def split(prompt) when is_binary(prompt) do
+    case String.split(prompt, @ticket_separator, parts: 2) do
+      [static, ticket] -> {static, ticket}
+      [prompt] -> {nil, prompt}
+    end
+  end
+
+  @doc "A prompt as one text, for a harness that takes no system prompt: `split/1`'s two parts, one after the other."
+  @spec join(String.t()) :: String.t()
+  def join(prompt) when is_binary(prompt), do: String.replace(prompt, @ticket_separator, "\n\n", global: false)
+
+  @doc """
+  A prompt of two parts that `split/1` reads back: `shared`, the text every turn of its kind
+  carries, and `own`, this turn's.
+  """
+  @spec two_parts(String.t(), String.t()) :: String.t()
+  def two_parts(shared, own) when is_binary(shared) and is_binary(own), do: after_static(own, shared)
+
+  @doc "`prompt` as `agent_module` takes it: in its two parts for the Claude harness, which splits them, and as one text (`join/1`) for any other."
+  @spec for_harness(module(), String.t()) :: String.t()
+  def for_harness(SymphonyElixir.ClaudeCode.AppServer, prompt) when is_binary(prompt), do: prompt
+  def for_harness(_agent_module, prompt) when is_binary(prompt), do: join(prompt)
+
+  defp after_static(body, nil), do: body
+  defp after_static(body, static), do: static <> @ticket_separator <> body
+
+  defp static_and_ticket(rendered, marker) do
+    case String.split(rendered, marker, parts: 2) do
+      [static, ticket] -> {String.trim(static), String.trim(ticket)}
+      [rendered] -> {nil, rendered}
+    end
+  end
+
+  defp managed_parts({nil, body}, prompt_mode, agent_context, repo_block, qa_mode, run),
+    do: {nil, prepend_managed_context(body, prompt_mode, agent_context, repo_block, qa_mode, run)}
+
+  # The repo block is the same for every turn of the run, so it sits in the shared part.
+  defp managed_parts({static, ticket}, _prompt_mode, agent_context, repo_block, qa_mode, run) do
+    system =
+      [managed_issue_context(agent_context), repo_block, ticket_tools_lines(), static]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n\n")
+
+    {system, [run_lines(run), qa_mode, ticket] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")}
   end
 
   @doc """
@@ -503,16 +572,29 @@ defmodule SymphonyElixir.PromptBuilder do
   """
   @spec ticket_tools_paragraph(%{kind: String.t() | nil, step_runner: boolean()}) :: String.t()
   def ticket_tools_paragraph(%{kind: kind, step_runner: step_runner}) do
-    [
-      "Ticket tools:",
-      "",
-      "- `ticket_events` reads this ticket's history (Symphony's ledger) and `ticket_record` adds an event to it. Symphony fills the run, phase and head; " <>
-        "verdicts, moves, pauses and questions are Symphony's, and `ticket_record` refuses them.",
-      "- `ticket_plan` reads what the ticket works from when it has a plan: the ask, the plan and its checks, each with its state. A run records a check it proves as `check.proved`, " <>
-        "and something it finds that is not this ticket's to solve as a `note` with the `tag` `discovery` (`base_fault` for a fault of the base branch).",
-      "- " <> records_line(kind),
-      step_runner_line(step_runner)
-    ]
+    [ticket_tools_lines(), "- " <> records_line(kind), step_runner_line(step_runner)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  # What every run kind is told of the ticket tools.
+  defp ticket_tools_lines do
+    Enum.join(
+      [
+        "Ticket tools:",
+        "",
+        "- `ticket_events` reads this ticket's history (Symphony's ledger) and `ticket_record` adds an event to it. Symphony fills the run, phase and head; " <>
+          "verdicts, moves, pauses and questions are Symphony's, and `ticket_record` refuses them.",
+        "- `ticket_plan` reads what the ticket works from when it has a plan: the ask, the plan and its checks, each with its state. A run records a check it proves as `check.proved`, " <>
+          "and something it finds that is not this ticket's to solve as a `note` with the `tag` `discovery` (`base_fault` for a fault of the base branch)."
+      ],
+      "\n"
+    )
+  end
+
+  # What this run's kind records with the ticket tools, where the prompt turns to the ticket.
+  defp run_lines(%{kind: kind, step_runner: step_runner}) do
+    ["This run:", "", "- " <> records_line(kind), step_runner_line(step_runner)]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n")
   end

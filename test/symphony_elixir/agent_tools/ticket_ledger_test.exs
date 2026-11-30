@@ -68,6 +68,17 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
   end
 
   describe "the user walkthrough" do
+    test "a read that names no types leaves out what the ticket waited on, and one that names the type gets it", ctx do
+      note = record!("note", %{text: "Kept the old column."}, actor: {:agent, "run-1", "implementation"})
+      wait = record!("situation.changed", %{to: "waiting_on_you", word: "Paused", cause: "Dispatch is paused: updating."}, [])
+
+      assert {true, %{"events" => [%{"id" => id}]}} = call("ticket_events", %{}, session(ctx))
+      assert id == note.id
+
+      assert {true, %{"events" => [%{"id" => id}]}} = call("ticket_events", %{"types" => ["situation.changed"]}, session(ctx))
+      assert id == wait.id
+    end
+
     test "a rework run asks for its open findings across heads and gets them with their screenshot links, naming no ticket", ctx do
       qa = [actor: {:agent, "qa-1", "qa"}]
 

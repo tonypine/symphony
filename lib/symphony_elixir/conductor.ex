@@ -35,7 +35,8 @@ defmodule SymphonyElixir.Conductor do
 
   A turn is a run of kind `conductor` (`runs.conductor` picks its harness, provider and model), in
   an empty folder under the workspace root, with read-only tools and no issue, so it can neither
-  write nor read the repository; the facts are its prompt (`priv/conductor/prompt.md`). It is
+  write nor read the repository; the facts are its prompt (`priv/conductor/prompt.md`), and its only
+  tools are Symphony's own, which read the ticket's record. It is
   recorded as a run (`run.started`, `run.ended` with its tokens and model, `counted: false` so the
   dispatch-loop guard never counts it, and a run record whose tokens count toward the ticket), and
   writes `conductor.instructions` and, when it has one, `conductor.update` on the ticket's record.
@@ -162,6 +163,7 @@ defmodule SymphonyElixir.Conductor do
     DirectorMoves,
     Orchestrator,
     Pauses,
+    PromptBuilder,
     PromptSafety,
     PrWatch,
     Questions,
@@ -1170,7 +1172,19 @@ defmodule SymphonyElixir.Conductor do
     |> String.replace("{{sub_tickets_form}}", form(junction, facts))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
-    |> String.replace("{{facts}}", Jason.encode!(facts, pretty: true))
+    |> instructions_and_facts(Jason.encode!(facts, pretty: true))
+  end
+
+  # The prompt in two parts (`PromptBuilder.two_parts/2`): the instructions, the same for every
+  # turn at a junction, and the paragraph that heads the facts with the facts, this turn's own. A
+  # harness that caches its system prompt reads the first from its cache.
+  defp instructions_and_facts(text, facts) do
+    {instructions, facts_paragraphs} = text |> String.trim() |> String.split("\n\n") |> Enum.split(-2)
+
+    PromptBuilder.two_parts(
+      Enum.join(instructions, "\n\n"),
+      facts_paragraphs |> Enum.map_join("\n\n", &String.trim/1) |> String.replace("{{facts}}", facts)
+    )
   end
 
   # Every turn on a ticket with sub-tickets is told the one form that changes them, in the same words.
@@ -1875,9 +1889,10 @@ defmodule SymphonyElixir.Conductor do
   defp head(plan), do: with(%{commit_sha: head} <- CiPoller.observed_head(plan.issue_id, repo_key: plan.repo_key), do: head)
 
   # One turn in a harness session of `runs.conductor`'s profile, in an empty folder under the
-  # workspace root, with read-only tools and no issue: its text candidates and its tokens. A
-  # Grooming turn runs in the ticket's workspace when it has one, which is kept, and is not held to
-  # one model turn, so it can read the code before it answers.
+  # workspace root, with Symphony's read-only tools alone and no issue: its text candidates and its
+  # tokens. A Grooming turn runs in the ticket's workspace when it has one, which is kept, with
+  # Claude's own tools too, and is not held to one model turn, so it can read the code before it
+  # answers.
   defp harness_turn(plan, issue, run_id, prompt, agent_module) do
     settings = plan.repo_key |> Config.settings_for_repo!() |> Config.for_run(plan.run_profile)
     max_turns = if plan.junction == @grooming, do: settings.execution.max_turns, else: 1
@@ -1889,7 +1904,8 @@ defmodule SymphonyElixir.Conductor do
     owner = self()
     on_message = fn message -> send(owner, {:conductor_message, message}) end
     common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: :read_only]
-    session_opts = [worker_host: nil, run_profile: plan.run_profile, read_only: true] ++ common
+    tools = [read_only: true, builtin_tools: plan.junction == @grooming]
+    session_opts = [worker_host: nil, run_profile: plan.run_profile] ++ tools ++ common
     turn_opts = [on_message: on_message, run_kind: "conductor"] ++ common
 
     try do
@@ -1903,7 +1919,7 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp session_turn(agent_module, session, prompt, issue, turn_opts) do
-    result = agent_module.run_turn(session, prompt, issue, turn_opts)
+    result = agent_module.run_turn(session, PromptBuilder.for_harness(agent_module, prompt), issue, turn_opts)
     turn_result(result, drain_messages([]))
   after
     agent_module.stop_session(session)

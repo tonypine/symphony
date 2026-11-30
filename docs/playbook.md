@@ -47,7 +47,18 @@ of `WORKFLOW.md`. Its body is then one line:
 
 Symphony expands that line when it loads the workflow, before Solid parses it. It
 becomes the partials below, each on its slot, with the repo's instruction files
-between them by number:
+between them by number.
+
+The sections that read no ticket come first. The ones that read the ticket follow, after a
+marker line: the partials that take `issue` or `attempt` (`continuation_context`,
+`issue_context`, `ticket_types`, `plan_pipeline`), and any instruction file that names
+`issue`, `attempt`, `pr`, `reviewer_comments`, `ci_failure` or `pr_conflict` in a Liquid tag.
+Each group keeps its slot order. The text before the marker is the same for every ticket, so
+the `claude` harness sends it as a system prompt, which the next ticket's session reads from
+the prompt cache instead of paying for it again. Keep ticket variables out of an instruction
+file that should stay in that shared part.
+
+The slots:
 
 | Slot | Partial |
 | --- | --- |
@@ -167,9 +178,9 @@ it with a left-trimming tag right after `parent_tickets`:
 `ticket_types` routes a ticket by its type label (`type:bug`, `type:feature` or `plan`) and runs
 the readiness check on bugs and features. The templates the operator writes those tickets from,
 and the steps to create them in Linear, are in [`ticket-templates/`](ticket-templates/README.md).
-It renders nothing for a ticket with no type label; render it with a left-trimming tag right after
-your Step 0 routing, so an untyped ticket's prompt stays byte-identical. `{% render "playbook" %}`
-already does, on slot 52: number your Step 0 file 51 or lower and your Step 1 file 52 or higher:
+It renders nothing for a ticket with no type label; render it with a left-trimming tag, so an
+untyped ticket's prompt stays byte-identical. `{% render "playbook" %}` already does: it reads the
+ticket, so it comes after the ticket's context, with the other sections that do:
 
 ```liquid
 {%- render "ticket_types", issue: issue %}

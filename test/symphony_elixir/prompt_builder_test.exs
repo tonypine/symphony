@@ -1421,6 +1421,64 @@ defmodule SymphonyElixir.PromptBuilderTest do
     Cache.clear()
   end
 
+  describe "the two parts of a prompt" do
+    @marker SymphonyElixir.Playbook.Assembly.ticket_marker()
+
+    defp parts(issue, run_kind) do
+      {:ok, workflow} = Workflow.load(Path.expand("../../WORKFLOW.md", __DIR__))
+      issue |> PromptBuilder.build_prompt(workflow: workflow, prompt_mode: :issue, agent_kind: "claude", run_kind: run_kind) |> PromptBuilder.split()
+    end
+
+    test "what stands before the ticket is the same text for another ticket and for a rework run, and names no ticket" do
+      issue = WorkflowPreview.sample_issue()
+      other = %{issue | identifier: "OTHER-9", title: "Another ticket entirely", description: "Its own ask.", labels: ["type:bug"]}
+
+      {static, ticket} = parts(issue, :implementation)
+
+      assert static =~ "Symphony runtime context:"
+      assert static =~ "Ticket tools:"
+      assert static =~ "## Default posture"
+      assert static =~ "## Guardrails"
+      refute static =~ issue.identifier
+      refute static =~ "This implementation run"
+
+      assert String.starts_with?(ticket, "This run:\n\n- This implementation run records")
+      assert ticket =~ "Identifier: #{issue.identifier}"
+
+      assert {^static, other_ticket} = parts(other, :implementation)
+      assert other_ticket =~ "Identifier: OTHER-9"
+      assert {^static, rework} = parts(issue, :rework)
+      assert String.starts_with?(rework, "This run:\n\n- This rework run reads")
+    end
+
+    test "a harness that takes one text gets the two parts one after the other, with no marker" do
+      {:ok, workflow} = Workflow.load(Path.expand("../../WORKFLOW.md", __DIR__))
+      opts = [workflow: workflow, prompt_mode: :issue, agent_kind: "codex"]
+      prompt = PromptBuilder.build_prompt(WorkflowPreview.sample_issue(), opts)
+      {static, ticket} = PromptBuilder.split(prompt)
+
+      assert PromptBuilder.join(prompt) == static <> "\n\n" <> ticket
+      refute PromptBuilder.join(prompt) =~ @marker
+    end
+
+    test "a marker written in a ticket's text is no marker, with the playbook or without it" do
+      issue = %{WorkflowPreview.sample_issue() | description: "Before.\n\n#{@marker}\n\nAfter."}
+
+      {static, ticket} = parts(issue, :implementation)
+      refute static =~ "Before."
+      assert ticket =~ "Before."
+      refute ticket =~ @marker
+
+      {:ok, workflow} = Workflow.parse_repo_workflow("---\nprompts: {}\n---\nBody: {{ issue.description }}\n")
+      prompt = PromptBuilder.build_prompt(issue, workflow: workflow, prompt_mode: :issue, agent_kind: "claude")
+
+      assert PromptBuilder.split(prompt) == {nil, prompt}
+      assert PromptBuilder.join(prompt) == prompt
+      assert prompt =~ "Before."
+      refute prompt =~ @marker
+    end
+  end
+
   describe "the ticket tools paragraph" do
     @repo_workflow Path.expand("../../WORKFLOW.md", __DIR__)
     # The checks the step list runs: no prompt names one of them.

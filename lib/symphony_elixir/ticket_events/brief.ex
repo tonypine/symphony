@@ -1,8 +1,9 @@
 defmodule SymphonyElixir.TicketEvents.Brief do
   @moduledoc """
   The summary of a ticket's history that every agent prompt carries (`SymphonyElixir.PromptBuilder`,
-  behind `ledger.prompt_brief_enabled`): the ticket's record and every event of its stream
-  (`SymphonyElixir.TicketEvents`), as text.
+  behind `ledger.prompt_brief_enabled`): what is true of the ticket now and what its runs did, from
+  its record and its events (`SymphonyElixir.TicketEvents`), as text. What the ticket waited on
+  before (`SymphonyElixir.TicketEvents.wait_types/0`) is counted and left to the `ticket_events` tool.
 
   Its sections, in order:
 
@@ -10,11 +11,8 @@ defmodule SymphonyElixir.TicketEvents.Brief do
       (`SymphonyElixir.Pauses`) waits on.
     * **Brief**: the ticket's brief (`SymphonyElixir.TicketBrief`), the newest `brief.written`, in
       full with who wrote it and when; `none` until a run wrote one. A groomed ticket
-      (`SymphonyElixir.TicketPlan`) has three sections in its place: **Ask**, every ask word for
-      word with where it came from; **Plan**, the current plan's version, when and why it was
-      written, its shape, layers and summary (its whole text is `ticket_plan`'s); and **Checks**,
-      each check of the plan with its kind, where it stands (`SymphonyElixir.TicketChecks`) and
-      its statement.
+      (`SymphonyElixir.TicketPlan`) has one line in its place: its ask, plan and checks are the
+      prompt's own plan text and `ticket_plan`'s, and are not written twice.
     * **Decisions**: every request (a `decision.requested`, or a Question's `question.asked`) with
       its answer or withdrawal, every open request, and every ruling a person recorded without a
       request.
@@ -33,15 +31,18 @@ defmodule SymphonyElixir.TicketEvents.Brief do
     * **Other events**: every event outside a run, one line each from its summary, newest first.
       Findings, notes, briefs and the decision events Decisions shows are not repeated there; a withdrawal
       or a later answer naming no request it shows is. Nor are a groomed ticket's asks, proofs
-      and waivers, which its Ask and Checks sections show.
+      and waivers, which `ticket_plan` reads. What the ticket waited on from moment to moment and
+      its past pauses (`SymphonyElixir.TicketEvents.wait_types/0`) are not listed either: the pauses
+      that hold now are the first section's, so a last line counts them and names the tool that
+      reads them.
 
-  Nothing is left out to fit a size: the size the prompt builder checks
+  No section is cut to fit a size: the size the prompt builder checks
   (`ledger.prompt_brief_max_tokens`) is a guard against something absurd, not a budget. The text
   depends only on the record and the events, never on the clock, so the same ledger renders the
   same bytes.
   """
 
-  alias SymphonyElixir.{Messages, RunStore, TicketBrief, TicketChecks, TicketEvents, TicketPlan, TicketState}
+  alias SymphonyElixir.{Messages, RunStore, TicketBrief, TicketEvents, TicketPlan, TicketState}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
   @type t :: %{
@@ -108,7 +109,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
     text =
       [
         phase_section(state),
-        if(plan, do: plan_sections(plan, events), else: brief_section(TicketBrief.current(events))),
+        if(plan, do: plan_section(), else: brief_section(TicketBrief.current(events))),
         decisions_section(decisions),
         findings_section(findings),
         notes_section(notes),
@@ -151,39 +152,8 @@ defmodule SymphonyElixir.TicketEvents.Brief do
     )
   end
 
-  # A groomed ticket: what was asked, the plan it works from and where each check stands.
-
-  defp plan_sections(plan, events) do
-    asks = section("Ask", TicketPlan.ask(events), fn ask -> [indent("- #{time(ask.at)}, #{ask_source(ask.source, ask.from)}: " <> (ask.text || ""), "  ")] end)
-
-    written =
-      Enum.join(
-        [
-          "Plan (version #{plan.version}, written #{time(plan.at)}: #{plan.reason}):",
-          "- Shape: #{plan.shape}",
-          "- Layers: #{layers(plan.layers)}",
-          indent("- Summary: " <> plan.summary, "  ")
-        ],
-        "\n"
-      )
-
-    checks =
-      section("Checks", TicketChecks.list(events), fn check ->
-        [indent("- #{check.id}, #{check.kind}, #{check_state(check)}: " <> check.statement, "  ")]
-      end)
-
-    Enum.join([asks, written, checks], "\n\n")
-  end
-
-  defp ask_source("message", _from), do: "from a message"
-  defp ask_source("parent", from), do: "from the parent ticket" <> suffix(" ", from)
-  defp ask_source(_linear, _from), do: "from the ticket's description"
-
-  @proofs %{"test" => "a test", "qa" => "QA", "design" => "the design", "attached" => "an attachment", "ci" => "the pull request's CI", "sub_tickets" => "its sub-tickets"}
-
-  defp check_state(%{state: :proved, proved_by: %{by: by}}), do: "proved by #{Map.get(@proofs, by, by)}"
-  defp check_state(%{state: :waived, waived: %{reason: reason}}), do: "waived (#{reason})"
-  defp check_state(%{state: :open, proof: proof}), do: "open, to be proved by #{Map.get(@proofs, proof, proof)}"
+  # A groomed ticket's ask, plan and checks are the prompt's plan text, which `ticket_plan` reads again.
+  defp plan_section, do: "Ask, plan and checks:\n- `ticket_plan` reads them."
 
   # Decisions: each request with the event that ended it (nil while open), and each ruling, in the
   # order they were made.
@@ -397,8 +367,17 @@ defmodule SymphonyElixir.TicketEvents.Brief do
   defp other_section(events, decisions, sectioned) do
     shown = for decision <- decisions, %Event{id: id} <- Tuple.to_list(decision), into: MapSet.new(), do: id
     sectioned = @section_types ++ sectioned
-    other = events |> Enum.filter(&(is_nil(&1.run_id) and &1.type not in sectioned and not MapSet.member?(shown, &1.id))) |> Enum.reverse()
-    section("Other events, newest first", other, fn event -> ["- #{time(event.at)} " <> summary_line(event)] end)
+    {waits, other} = events |> Enum.filter(&(is_nil(&1.run_id) and &1.type not in sectioned and not MapSet.member?(shown, &1.id))) |> Enum.split_with(&(&1.type in TicketEvents.wait_types()))
+    listed = section("Other events, newest first", Enum.reverse(other), fn event -> ["- #{time(event.at)} " <> summary_line(event)] end)
+    listed <> waits_line(length(waits))
+  end
+
+  defp waits_line(0), do: ""
+  defp waits_line(count), do: "\n- Not listed: #{count} earlier waits and pauses, which `ticket_events` reads when its `types` name them."
+
+  defp summary_line(event) do
+    %{title: title, detail: detail} = summary(event)
+    title <> suffix(": ", detail) <> files(event.artifacts)
   end
 
   # An event's title with its whole free text: what the latest run's events show.
@@ -409,11 +388,6 @@ defmodule SymphonyElixir.TicketEvents.Brief do
       {:ok, fields} -> fields |> Enum.map(&text(event, &1)) |> present() |> Enum.join(": ")
       :error -> summary(event).detail
     end
-  end
-
-  defp summary_line(event) do
-    %{title: title, detail: detail} = summary(event)
-    title <> suffix(": ", detail) <> files(event.artifacts)
   end
 
   defp summary(%Event{summary: %{title: _title} = summary}), do: summary
@@ -438,9 +412,6 @@ defmodule SymphonyElixir.TicketEvents.Brief do
 
   defp files([]), do: ""
   defp files(ids), do: " (files: #{Enum.join(ids, ", ")})"
-
-  defp layers([]), do: "none"
-  defp layers(layers), do: Enum.join(layers, ", ")
 
   # A multi-line text keeps its lines, each continuation indented under its bullet.
   defp indent(line, prefix), do: line |> String.split(~r/\r?\n/) |> Enum.join("\n" <> prefix)
