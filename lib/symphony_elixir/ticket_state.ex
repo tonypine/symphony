@@ -27,7 +27,9 @@ defmodule SymphonyElixir.TicketState do
   `SymphonyElixir.Pauses.Backfill`), so it never converts it again; and what the pause projector
   last applied to Linear from the pause and the questions (`projected`,
   `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of the Decisions section and the
-  questions' request comments and replies; and the plan's brief as it entered `Plan Review`
+  questions' request comments and replies; and the description Symphony last wrote to the ticket in
+  Linear (`shown_description`, `SymphonyElixir.TicketDescription`), which its next write starts from,
+  so no write reads the description back; and the plan's brief as it entered `Plan Review`
   (`plan_brief`, `SymphonyElixir.PlanBrief`): the review brief, the sub-tickets and the open choices,
   with when they were read, and why the last capture failed (`plan_brief_error`, nil when it didn't);
   and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
@@ -336,6 +338,7 @@ defmodule SymphonyElixir.TicketState do
           questions: [Questions.question()],
           pause_backfilled_at: DateTime.t() | nil,
           projected: projected() | nil,
+          shown_description: String.t() | nil,
           plan_brief: PlanBrief.t() | nil,
           plan_brief_error: String.t() | nil,
           legacy_history: legacy_history() | nil,
@@ -446,6 +449,7 @@ defmodule SymphonyElixir.TicketState do
       questions: record |> Map.get(:questions) |> Questions.normalize() |> carried_requests(Map.get(record, :holds)),
       pause_backfilled_at: map_datetime(record, :pause_backfilled_at),
       projected: normalize_projected(Map.get(record, :projected)),
+      shown_description: text(Map.get(record, :shown_description)),
       plan_brief: PlanBrief.normalize(Map.get(record, :plan_brief)),
       plan_brief_error: map_string(record, :plan_brief_error),
       legacy_history: carried_history(record),
@@ -496,6 +500,7 @@ defmodule SymphonyElixir.TicketState do
       questions: [],
       pause_backfilled_at: nil,
       projected: nil,
+      shown_description: nil,
       plan_brief: nil,
       plan_brief_error: nil,
       legacy_history: nil,
@@ -797,14 +802,12 @@ defmodule SymphonyElixir.TicketState do
 
   @doc """
   Appends the `entries` whose key the record does not hold yet to its decisions, each once, and
-  returns the record with its whole list. When the record holds no decision yet, the `backfill` ones
-  (the decisions a description recorded before the store kept them) go first, so a ticket is
-  backfilled once and never twice. A record nothing is added to is returned as it was.
+  returns the record with its whole list. A record nothing is added to is returned as it was.
   """
-  @spec put_decisions(t(), [map()], [map()], DateTime.t()) :: t()
-  def put_decisions(record, entries, backfill \\ [], at \\ DateTime.utc_now()) when is_list(entries) and is_list(backfill) do
+  @spec put_decisions(t(), [map()], DateTime.t()) :: t()
+  def put_decisions(record, entries, at \\ DateTime.utc_now()) when is_list(entries) do
     record = normalize(record)
-    base = if record.decisions == [], do: normalize_decisions(backfill), else: record.decisions
+    base = record.decisions
     keys = MapSet.new(base, & &1.key)
     added = entries |> normalize_decisions() |> Enum.reject(&MapSet.member?(keys, &1.key))
 

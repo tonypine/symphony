@@ -1590,8 +1590,10 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
 
     test "writes the answer into the description's Decisions section, so the next run reads it", %{opts: opts} do
-      put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Add checkout."}])
+      put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Edited in Linear."}])
       set_decision_hold()
+      # The section is written into the description the record took at filing, never read from Linear.
+      :ok = RunStore.update_ticket_state("pr", %{description: "Add checkout."})
 
       assert {:ok, %{move: "decide"}} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), request_comment_id: "comment-1"}, opts)
 
@@ -1631,7 +1633,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       refute description =~ "**Unlocks"
       assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = SymphonyElixir.Decisions.recorded(description)
       assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = RunStore.get_ticket_state("pr").decisions
-      assert [%{path: "WORKFLOW.md", decision: "D1"}] = SymphonyElixir.PathUnlock.grants(%{pr("In Progress") | description: description})
+      assert [%{path: "WORKFLOW.md", decision: "D1"}] = SymphonyElixir.PathUnlock.grants(pr("In Progress"))
     end
 
     test "Decide answers the Question the ticket waits on with the Director's pick", %{opts: opts} do

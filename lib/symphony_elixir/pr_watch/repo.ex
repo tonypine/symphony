@@ -629,8 +629,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # watched states instead of the active ones and by the worker as the Linear read is: no Linear read.
   # With `assignee: me` before any poll learned the viewer, no record could count as assigned, so the
   # tick fails instead of dropping every watched ticket. The rulings a Linear read gives are the
-  # decisions the store recorded on the ticket, which R18's recommendation and the protected paths
-  # gate's grants (`PathUnlock.grants/1`) read with the record's description.
+  # decisions the store recorded on the ticket, which R18's recommendation reads.
   defp recorded_issues(state, settings) do
     with records when is_list(records) <- store(state).list_ticket_states(state.repo_key),
          {:ok, route} <- Config.repo(state.repo_key),

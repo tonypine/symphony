@@ -568,7 +568,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     # ticket's decisions, then the hold cleared.
     defp answer!(issue_id, key, title, answer) do
       entry = SymphonyElixir.Decisions.entry(key, ~D[2026-10-16], title, title, answer)
-      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, issue_id, [entry], [])
+      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, issue_id, [entry])
       withdraw!(issue_id)
     end
 
@@ -1615,8 +1615,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
       # The operator allows the change: it lands on the updated head.
       picked = SymphonyElixir.Decisions.entry("request-1", ~D[2026-10-29], request.title, request.question, "Allow the change", ["WORKFLOW.md"])
-      {:ok, description} = SymphonyElixir.Decisions.put("Ship it.", [picked])
-      World.update(:issues, &Map.update!(&1, issue_id, fn issue -> %{issue | description: description} end))
+      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, issue_id, [picked])
       withdraw!(issue_id)
       tick!(pid)
 
@@ -1877,10 +1876,9 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       unlocks = SymphonyElixir.PathUnlock.picked_paths(decision, ["Allow the change"])
       assert unlocks == ["WORKFLOW.md"]
 
-      # The person picks Allow: the answer is recorded with its paths, and the hold clears.
+      # The person picks Allow: the answer is recorded with its paths in the ticket's record, and the hold clears.
       picked = SymphonyElixir.Decisions.entry("request-1", ~D[2026-10-20], decision.title, decision.question, "Allow the change", unlocks)
-      {:ok, description} = SymphonyElixir.Decisions.put("Ship it.", [picked])
-      World.update(:issues, &Map.update!(&1, issue_id, fn issue -> %{issue | description: description} end))
+      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, issue_id, [picked])
       withdraw!(issue_id)
 
       pr!("1", head_sha: "head-1-2")

@@ -2290,7 +2290,9 @@ The QA agent:
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
   state), above Symphony's own blocks, written again when an ask, a plan version, a proof or a
   waiver is recorded, in the same pass as the Decisions section; the walkthrough's `Proved by:`
-  block below is not written there. A ticket with no plan keeps the behaviour below.
+  block below is not written there. A ticket with no plan keeps the behaviour below. No write of
+  Symphony's to a filed ticket's description reads it back from Linear: each starts from the text
+  Symphony last wrote, kept on the ticket's record, else the description the record took at filing.
 - **Walkthrough proofs.** The person writing a ticket describes the user's flow in plain steps and
   names no test and no check. The implementer, who writes the tests, ends each step a test of its PR
   covers with `Proved by: <test>` through `linear_record_walkthrough_proofs`, which records each
@@ -3884,8 +3886,7 @@ Rules:
   marker written above `---`). A section that holds a request more than once MUST be rewritten once,
   each entry kept at its first place and numbered again. The store record is the source of truth: a
   section missing an entry the record holds, or missing altogether, is drift and MUST be rewritten
-  from the record on the next read that sees it. A ticket whose record holds no decision while its
-  description has a section MUST be backfilled from the section once, with no duplicate entries.
+  from the record on the next read that sees it. Decisions MUST NOT be read back from the description.
   The implementation, reviewer and QA prompts MUST render the decisions from the store record, with
   no Linear read, the reviewer and QA prompts with the rule that a finding contradicting a
   recorded decision is not a finding; a reviewer finding that names a recorded decision

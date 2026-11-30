@@ -25,7 +25,6 @@ defmodule SymphonyElixir.TicketObservationTest do
     def clear_machine_label(issue_id, name), do: answer({:clear_machine_label, issue_id, name}, :ok)
     def fetch_issue_states_by_ids(issue_ids), do: answer({:fetch_issue_states_by_ids, issue_ids}, {:ok, []})
     def create_reply(issue_id, comment_id, body), do: answer({:create_reply, issue_id, comment_id, body}, :ok)
-    def fetch_issue_description(issue_id), do: answer({:fetch_issue_description, issue_id}, {:ok, "Do the work."})
     def update_issue_description(issue_id, description), do: answer({:update_issue_description, issue_id, description}, :ok)
 
     defp answer(call, default) do
@@ -1108,13 +1107,13 @@ defmodule SymphonyElixir.TicketObservationTest do
 
     test "the labels and section the pause projector could not write are written once Linear answers (TP-1243)", %{repo_key: repo_key} do
       ticket = {:ticket, repo_key, "issue-observed"}
-      on_exit(fn -> for call <- [:fetch_issue_description, :update_issue_description], do: :persistent_term.erase({ReconcileTracker, call}) end)
+      on_exit(fn -> for call <- [:update_issue_description], do: :persistent_term.erase({ReconcileTracker, call}) end)
 
       # Answered while Linear was down: the record is right, its projection pending.
       marked!(repo_key, "In Progress", :pause)
       {:ok, _pause} = SymphonyElixir.Pauses.set(ticket, SymphonyElixir.Pauses.ticket_reason(:dependency, "TP-12"))
       entry = SymphonyElixir.Decisions.entry("comment-1", ~D[2026-10-30], "Add the signing secret", "Add the secret?", "Drop signing")
-      {:ok, _decisions} = RunStore.record_ticket_decisions(repo_key, "issue-observed", [entry], [])
+      {:ok, _decisions} = RunStore.record_ticket_decisions(repo_key, "issue-observed", [entry])
 
       Application.put_env(:symphony_elixir, :pause_projector, true)
       on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)

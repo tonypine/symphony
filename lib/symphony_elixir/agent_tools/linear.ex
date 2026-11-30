@@ -36,6 +36,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.RunKind
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SensitivePath
+  alias SymphonyElixir.TicketDescription
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.TicketSignals
@@ -1915,10 +1916,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
   Writes the Symphony summary block at the end of the current issue's description: the status, the
   review brief and artifact links, and one new changelog entry dated today (UTC) on top of the
   ones the block holds, with a line for each push and verdict on the ticket's history
-  (`IssueSummary.event_entries/1`), capped. The description is read right before the write, and every byte
-  outside the block stays as it is, so a person's edit between runs survives. The read and the
-  write hold the description's lock (`SymphonyElixir.DescriptionLock`), so the projector, which
-  writes the same description, never writes between them. Fields holding a
+  (`IssueSummary.event_entries/1`), capped. The description is never read from Linear: the block is
+  set in the description Symphony last wrote, else the one the record took at filing
+  (`SymphonyElixir.TicketDescription`), and the whole text is written and kept on the record. That
+  build and write hold the description's lock (`SymphonyElixir.DescriptionLock`), so the projector,
+  which writes the same description, never writes between them. Fields holding a
   secret pattern are refused before any Linear call.
   """
   @spec update_issue_summary(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -1931,13 +1933,17 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
+  # The description is built from the record (`TicketDescription`), never read from Linear, and
+  # kept on it once written. A ticket with no record, or a store that can't be read, writes nothing.
   defp write_issue_summary(issue_id, summary, opts) do
-    with {:ok, body} <- graphql(@issue_description_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, description} <- IssueSummary.put(issue["description"], summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
+    store = Keyword.get(opts, :store, RunStore)
+
+    with {:ok, base} <- TicketDescription.read(issue_id, store),
+         {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
          variables = %{id: issue_id, description: description},
          {:ok, response} <- graphql(@update_issue_description_mutation, variables, opts),
          {:ok, response} <- check_mutation_success(response, "issueUpdate") do
+      _ = TicketDescription.remember(issue_id, description, store)
       {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
     end
   end

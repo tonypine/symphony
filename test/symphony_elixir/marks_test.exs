@@ -104,21 +104,6 @@ defmodule SymphonyElixir.MarksTest do
       record!(ticket, "message.read", %{message_id: first.id, run_id: "run-1"}, run_id: "run-1")
       assert %{unread_messages: 0} = read.()
     end
-
-    # TP-1700 c5: a message an older Symphony recorded from the Linear description, and the reply
-    # under it, stay in the record and count in neither mark, as the events feed leaves them out.
-    test "a stored Linear description echo counts as neither an unread message nor a new event", %{ticket: ticket} do
-      read = fn -> Marks.read(RunStore.get_ticket_state(ticket.issue_id), events(ticket)) end
-      echo = %{text: "## Ask\n\nKeep my [filter](x).", source: "linear_description"}
-      stored = record!(ticket, "message.sent", echo, at: at(1), actor: {:person, "a person, in the Linear description"})
-      record!(ticket, "conductor.update", %{junction: "message", text: "Nothing new."}, at: at(2), parent: stored.id)
-
-      assert %{unread_messages: 0, new_since_looked: 0} = read.()
-
-      record!(ticket, "message.sent", %{text: "Keep the button."}, at: at(3), actor: {:person, "the Director"})
-      assert %{unread_messages: 1, new_since_looked: 1} = read.()
-      assert stored.id in Enum.map(events(ticket), & &1.id)
-    end
   end
 
   test "person/0 is the Director" do

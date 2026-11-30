@@ -15,8 +15,8 @@ defmodule SymphonyElixir.Decisions do
         - **Scope:** Deferred to TP-891
 
   An answer that picks an option unlocking agent-protected paths (`SymphonyElixir.PathUnlock`)
-  records them in a hidden line under its entry, `<!-- symphony:unlocks WORKFLOW.md -->`, which
-  `PathUnlock.grants/1` reads back.
+  records them with the decision in the store record, which `PathUnlock.grants/1` reads, and the
+  section shows them in a hidden line under its entry, `<!-- symphony:unlocks WORKFLOW.md -->`.
 
   An entry carries the id of the request comment it answers, so writing the same answer again
   changes nothing. The id is read from its marker wherever it stands in the section, since Linear
@@ -28,8 +28,7 @@ defmodule SymphonyElixir.Decisions do
   The ticket's store record (`SymphonyElixir.TicketState`'s `decisions`, kept by
   `SymphonyElixir.RunStore`) is the source of truth, and the section is its projection: every write
   goes to the store first, then the section is projected into the description.
-  A ticket whose store record holds no decision yet while its description has a section is
-  backfilled from the section, once.
+  Neither `stored/2` nor `record/3` reads the description.
 
   A decision is recorded when the Director answers it: the Director's Decide writes its picks
   (`SymphonyElixir.DirectorMoves`) through `record/3`, and Record a decision on a ticket's page
@@ -53,7 +52,18 @@ defmodule SymphonyElixir.Decisions do
 
   require Logger
 
-  alias SymphonyElixir.{Config, IssueSummary, PathUnlock, PromptSafety, RunStore, TicketState, Tracker}
+  alias SymphonyElixir.{
+    Config,
+    DescriptionLock,
+    IssueSummary,
+    PathUnlock,
+    PromptSafety,
+    RunStore,
+    TicketDescription,
+    TicketState,
+    Tracker
+  }
+
   alias SymphonyElixir.Pauses.Projector
 
   @start_marker "<!-- symphony:decisions:start -->"
@@ -392,39 +402,33 @@ defmodule SymphonyElixir.Decisions do
   def ruling?(_body), do: false
 
   @doc """
-  The decisions recorded on `issue` (a map with its `:id`, `:description` and `:repo_key`), read
-  from its store record in the order they were recorded and labelled `D1`, `D2`… A record that holds
-  none while the description has a section is backfilled from it first. When the store can't be
-  read, the description's section is what is returned. `opts[:repo_key]` overrides the issue's repo.
+  The decisions recorded on `issue` (a map with its `:id`), read from its store record in the order
+  they were recorded and labelled `D1`, `D2`… None when the store can't be read. `opts[:store]`
+  overrides the store.
   """
   @spec stored(map(), keyword()) :: [recorded()]
   def stored(issue, opts \\ []) when is_map(issue) do
-    description = Map.get(issue, :description) || ""
-
     with issue_id when is_binary(issue_id) <- Map.get(issue, :id),
-         {:ok, repo_key} <- repo_key(issue_repo_key(opts, issue)),
-         {:ok, decisions} <- store_decisions(repo_key, issue_id, [], description, opts) do
+         {:ok, decisions} <- read_decisions(Keyword.get(opts, :store, RunStore), issue_id) do
       label(decisions)
     else
-      _unavailable -> label(backfill(description))
+      _unavailable -> []
     end
   end
-
-  defp issue_repo_key(opts, issue), do: Keyword.put(opts, :repo_key, Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key))
 
   defp label(decisions), do: decisions |> Enum.with_index(1) |> Enum.map(fn {decision, index} -> Map.put(decision, :id, "D#{index}") end)
 
   @doc """
   Records `entries` on the issue: the ones its store record lacks go into it, then the record is
-  projected into the description's section, read through the tracker right before the write so a
-  person's edit since the last read survives. Nothing is written to the description when its section
-  already shows every recorded decision, each once. `opts[:repo_key]` names the ticket's repo (else
-  the configured one), `opts[:tracker]` overrides the tracker and `opts[:description]` is a
-  description already read, checked before any Linear read.
+  projected into the description's section, built from the record and never read from Linear
+  (`SymphonyElixir.TicketDescription`): by the pause projector while it owns the section
+  (`Projector.project_now/2`), else here. Nothing is written when the section already shows every
+  recorded decision, each once. `opts[:repo_key]` names the ticket's repo (else the configured one),
+  and `opts[:tracker]` and `opts[:store]` override the tracker and the store.
   """
   @spec record(String.t(), [entry()], keyword()) :: :ok | {:error, term()}
   def record(issue_id, entries, opts) when is_binary(issue_id) and is_list(entries) do
-    write = if Projector.owns?(), do: &store_and_project/3, else: &project_decisions/3
+    write = if Projector.owns?(), do: &store_and_project/3, else: &store_and_write/3
 
     case logged(issue_id, write.(issue_id, entries, opts)) do
       {:ok, _written} -> :ok
@@ -439,28 +443,47 @@ defmodule SymphonyElixir.Decisions do
 
   defp logged(_issue_id, result), do: result
 
-  # The store first, then the description.
-  defp project_decisions(issue_id, entries, opts) do
-    tracker = Keyword.get(opts, :tracker, Tracker)
-    read? = Keyword.has_key?(opts, :description)
-
+  # The store first; the projector writes the section from the record. A projection Linear refuses
+  # is pending on the record, which the reconciler applies again, so the decision is recorded.
+  defp store_and_project(issue_id, entries, opts) do
     with {:ok, repo_key} <- repo_key(opts),
-         {:ok, description} <- description(tracker, issue_id, opts),
-         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, description, opts) do
-      project(tracker, issue_id, description, decisions, not read?)
+         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, opts) do
+      _ = Projector.project_now({:ticket, repo_key, issue_id}, Keyword.take(opts, [:tracker, :store]))
+      {:ok, :stored}
     end
   end
 
-  # The store only; the projector writes the section from the record. A projection Linear refuses
-  # is pending on the record, which the reconciler applies again, so the decision is recorded.
-  defp store_and_project(issue_id, entries, opts) do
+  # The store first, then the section into the description Symphony last wrote, under the
+  # description's lock (`DescriptionLock`): a run's summary tool writes it too.
+  defp store_and_write(issue_id, entries, opts) do
     tracker = Keyword.get(opts, :tracker, Tracker)
+    store = Keyword.get(opts, :store, RunStore)
 
     with {:ok, repo_key} <- repo_key(opts),
-         {:ok, description} <- description(tracker, issue_id, opts),
-         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, description, opts) do
-      _ = Projector.project_now({:ticket, repo_key, issue_id}, Keyword.take(opts, [:tracker, :store]))
-      {:ok, :stored}
+         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, opts) do
+      DescriptionLock.locked(issue_id, fn -> write_section(tracker, store, issue_id, decisions) end)
+    end
+  end
+
+  # A record gone or unreadable writes nothing: the decisions are stored, and the section is
+  # written at the next write.
+  defp write_section(tracker, store, issue_id, decisions) do
+    with {:ok, base} <- TicketDescription.read(issue_id, store), do: write_section(tracker, store, issue_id, base, decisions)
+  end
+
+  defp write_section(tracker, store, issue_id, base, decisions) do
+    case put(base, decisions) do
+      {:ok, ^base} ->
+        {:ok, :unchanged}
+
+      {:ok, updated} ->
+        with :ok <- tracker.update_issue_description(issue_id, updated) do
+          _ = TicketDescription.remember(issue_id, updated, store)
+          {:ok, :written}
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -471,74 +494,23 @@ defmodule SymphonyElixir.Decisions do
     end
   end
 
-  defp description(tracker, issue_id, opts) do
-    case Keyword.fetch(opts, :description) do
-      {:ok, description} -> {:ok, description || ""}
-      :error -> fresh_description(tracker, issue_id)
-    end
-  end
-
-  defp fresh_description(tracker, issue_id) do
-    with {:ok, description} <- tracker.fetch_issue_description(issue_id), do: {:ok, description || ""}
-  end
-
-  # The record's decisions once `entries` are in it. A record that holds none takes the ones
-  # `description` records first; the store is written only when that adds a decision.
-  defp store_decisions(repo_key, issue_id, entries, description, opts) do
+  # The record's decisions once `entries` are in it; the store is written only when that adds a
+  # decision.
+  defp store_decisions(repo_key, issue_id, entries, opts) do
     store = Keyword.get(opts, :store, RunStore)
-    backfill = backfill(description)
 
     with {:ok, stored} <- read_decisions(store, issue_id) do
-      known = if stored == [], do: backfill, else: stored
-
-      case missing(entries, Enum.map(known, & &1.key), known) do
-        [] when known == stored -> {:ok, stored}
-        new -> write_decisions(store, repo_key, issue_id, new, backfill)
+      case missing(entries, Enum.map(stored, & &1.key), stored) do
+        [] -> {:ok, stored}
+        new -> store.record_ticket_decisions(repo_key, issue_id, new)
       end
     end
-  end
-
-  defp write_decisions(store, repo_key, issue_id, new, backfill) do
-    store.record_ticket_decisions(repo_key, issue_id, new, backfill)
   end
 
   defp read_decisions(store, issue_id) do
     case store.get_ticket_state(issue_id) do
       {:error, _reason} = error -> error
       record -> {:ok, TicketState.decisions(record)}
-    end
-  end
-
-  # The decisions a description's section records, as entries the store keeps.
-  defp backfill(description) do
-    for decision <- recorded(description) do
-      decision |> Map.delete(:id) |> Map.update!(:date, &parse_date/1)
-    end
-  end
-
-  defp parse_date(text) do
-    case Date.from_iso8601(text) do
-      {:ok, date} -> date
-      {:error, _invalid} -> text
-    end
-  end
-
-  # Projects the record's decisions into `description`. A description read earlier is checked
-  # first and read again before any write, so a person's edit since that read survives.
-  defp project(tracker, issue_id, description, decisions, fresh?) do
-    case put(description, decisions) do
-      {:ok, ^description} ->
-        {:ok, :unchanged}
-
-      {:ok, updated} when fresh? ->
-        with :ok <- tracker.update_issue_description(issue_id, updated), do: {:ok, :written}
-
-      {:ok, _stale} ->
-        with {:ok, fresh} <- fresh_description(tracker, issue_id),
-             do: project(tracker, issue_id, fresh, decisions, true)
-
-      {:error, _reason} = error ->
-        error
     end
   end
 

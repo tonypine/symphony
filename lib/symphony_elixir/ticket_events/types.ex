@@ -208,10 +208,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   100,000 characters), through the control API's
   note endpoint, each message its own event (`SymphonyElixir.Messages`); one that answers, in the
   person's own words, the question the ticket is held on names it (`question_id`,
-  `SymphonyElixir.DirectorMoves.answer_held_question/4`). A `source` of `linear_description` marks a
-  message an older Symphony recorded from the Linear description: it is still read, nothing writes
-  one any more, and the Conductor and the timeline leave it out
-  (`SymphonyElixir.Messages.without_echoes/1`). `message.read` is
+  `SymphonyElixir.DirectorMoves.answer_held_question/4`). `message.read` is
   machinery-only: the run (`run_id`) whose prompt was given the message (`message_id`, the
   `message.sent` event's id) as new, keyed by the message so it is given to one run only.
 
@@ -938,7 +935,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:person],
       run_kinds: [],
       required: [text: {:string, 100_000}],
-      optional: [question_id: :string, source: {:enum, ~w(linear_description)}] ++ @signal,
+      optional: [question_id: :string] ++ @signal,
       idempotency: :writer
     },
     "message.read" => %{

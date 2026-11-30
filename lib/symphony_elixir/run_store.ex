@@ -877,6 +877,30 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Deletes the ticket's stored events whose `id` is among `ids`, in one durable transaction: a
+  one-time cleanup of events an earlier release wrote (`SymphonyElixir.TicketEvents.EchoCleanup`).
+  Every other event stays as it is, with its `seq`, and an id the ticket does not hold is ignored.
+  """
+  @spec delete_ticket_events(String.t(), [String.t()]) :: :ok | {:error, term()}
+  def delete_ticket_events(_issue_id, []), do: :ok
+
+  def delete_ticket_events(issue_id, ids) when is_binary(issue_id) and is_list(ids) do
+    ids = MapSet.new(ids)
+
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        @ticket_events_table
+        |> :mnesia.read(issue_id, :write)
+        |> Enum.filter(&ticket_event_row_in?(&1, ids))
+        |> Enum.each(&:mnesia.delete_object/1)
+      end)
+    end
+  end
+
+  defp ticket_event_row_in?({@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record}, ids),
+    do: MapSet.member?(ids, Event.normalize(record).id)
+
+  @doc """
   Adds `artifact_ids` to the artifacts of the ticket's stored event `seq`, in one durable transaction:
   files that exist only after the event was written (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
   Everything else about the event stays, an id it already holds is not added twice, and a `seq` the
@@ -1107,23 +1131,22 @@ defmodule SymphonyElixir.RunStore do
 
   @doc """
   Appends the decisions in `entries` the ticket's record does not hold yet
-  (`TicketState.put_decisions/4`), and returns the record's whole list. A record that holds no
-  decision yet takes the `backfill` ones first. A record is created only when a decision is added.
+  (`TicketState.put_decisions/3`), and returns the record's whole list. A record is created only
+  when a decision is added.
   The read-modify-write runs in one durable transaction, so two writers never record a decision
   twice.
   """
-  @spec record_ticket_decisions(String.t(), String.t(), [map()], [map()]) ::
+  @spec record_ticket_decisions(String.t(), String.t(), [map()]) ::
           {:ok, [TicketState.decision()]} | {:error, term()}
-  def record_ticket_decisions(repo_key, issue_id, entries, backfill)
-      when is_binary(issue_id) and is_list(entries) and is_list(backfill) do
+  def record_ticket_decisions(repo_key, issue_id, entries) when is_binary(issue_id) and is_list(entries) do
     with {:ok, repo_key} <- normalize_repo_key(repo_key),
          :ok <- ensure_started() do
-      durable_transaction(fn -> write_ticket_decisions(repo_key, issue_id, entries, backfill) end)
+      durable_transaction(fn -> write_ticket_decisions(repo_key, issue_id, entries) end)
       |> unwrap_nested_error()
     end
   end
 
-  def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :invalid_issue_id}
+  def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :invalid_issue_id}
 
   @doc """
   Marks the path-unlock grants in `ids` as used by `run_id` in the ticket's record
@@ -3085,10 +3108,10 @@ defmodule SymphonyElixir.RunStore do
     :ok
   end
 
-  defp write_ticket_decisions(repo_key, issue_id, entries, backfill) do
+  defp write_ticket_decisions(repo_key, issue_id, entries) do
     record = read_or_new_ticket_record(repo_key, issue_id)
 
-    case TicketState.put_decisions(record, entries, backfill) do
+    case TicketState.put_decisions(record, entries) do
       ^record ->
         {:ok, record.decisions}
 

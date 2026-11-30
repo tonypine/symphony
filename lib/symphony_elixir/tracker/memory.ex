@@ -183,14 +183,6 @@ defmodule SymphonyElixir.Tracker.Memory do
     end
   end
 
-  @spec fetch_issue_description(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def fetch_issue_description(issue_id) do
-    case Enum.find(issue_entries(), &(&1.id == issue_id)) do
-      %Issue{description: description} -> {:ok, description}
-      nil -> {:error, :issue_not_found}
-    end
-  end
-
   @doc """
   Writes the description of an issue in `:memory_tracker_issues`, so the next read sees it, and
   reports `{:memory_tracker_description_update, issue_id, description}`.

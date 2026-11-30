@@ -753,9 +753,9 @@ defmodule SymphonyElixir.ReviewAgentTest do
           "Defer to TP-891: don't make that change."
         )
 
-      {:ok, description} = SymphonyElixir.Decisions.put("Reviewer findings need quoted evidence.", [decision])
       # Its own ticket: the store keeps a ticket's decisions once they are recorded.
-      %{issue() | id: "issue-review-decided", description: description}
+      {:ok, _decisions} = SymphonyElixir.RunStore.record_ticket_decisions("default", "issue-review-decided", [decision])
+      %{issue() | id: "issue-review-decided", description: "Reviewer findings need quoted evidence."}
     end
 
     defp decided_finding(summary, decision) do
@@ -785,10 +785,8 @@ defmodule SymphonyElixir.ReviewAgentTest do
       end
     end
 
-    # Answers the description read with the node's description and sends the write back.
+    # Sends the description write back.
     defmodule RulingTracker do
-      def fetch_issue_description(_issue_id), do: {:ok, "Reviewer findings need quoted evidence."}
-
       def update_issue_description(issue_id, description) do
         send(self(), {:description_written, issue_id, description})
         :ok

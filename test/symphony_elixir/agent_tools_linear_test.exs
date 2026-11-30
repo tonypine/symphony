@@ -30,6 +30,12 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
   # The tracker a new sub-issue is read back from to go on Symphony's records: each id is the issue
   # `Process.get(:observed)` names (its identifier), in Todo.
+  # A run store that can't be read; it reports any write.
+  defmodule UnreadableStore do
+    def get_ticket_state(_issue_id), do: {:error, :down}
+    def update_ticket_state(issue_id, attrs), do: send(self(), {:kept, issue_id, attrs}) && :ok
+  end
+
   defmodule ObservedTracker do
     def fetch_issue_states_by_ids(ids) do
       named = Process.get(:observed, %{})
@@ -2140,8 +2146,9 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       "changelog_entry" => "Opened the PR"
     }
 
-    test "writes only the summary block, keeping a person's edit made between runs" do
-      linear = description_linear("## Goal\n\nShip it.")
+    test "builds the description from Symphony's record, never reading it from Linear, and keeps what it wrote" do
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "## Goal\n\nShip it."})
+      linear = description_linear("Something else in Linear.")
       client = description_client(self(), linear)
       context = %{issue_id: "issue-current"}
 
@@ -2150,33 +2157,34 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       first = Agent.get(linear, & &1)
       assert length == String.length(first)
-      assert_received {:linear_called, "SymphonyAgentIssueDescription", %{id: "issue-current"}}
+      refute_received {:linear_called, "SymphonyAgentIssueDescription", _variables}
       assert_received {:linear_called, "SymphonyAgentUpdateIssueDescription", %{id: "issue-current"}}
       assert String.starts_with?(first, "## Goal\n\nShip it.\n\n<!-- symphony:summary:start -->")
       assert first =~ "**Status:** PR open, waiting on Auto Review"
       assert first =~ "**Review brief:** [Review brief](https://linear.app/acme/issue/TP-7#comment-brief)"
       assert first =~ "- [PR #12](https://github.com/acme/app/pull/12)"
       assert first =~ "- 2026-10-06: Opened the PR"
+      assert RunStore.get_ticket_state("issue-current").shown_description == first
 
-      # A person edits the text before the block and adds a line after it.
+      # A person's edit in Linear is never read: the next write starts from what Symphony wrote.
       Agent.update(linear, fn description -> String.replace(description, "Ship it.", "Ship it, and test it.") <> "\n\nAdded by a person." end)
 
       second_attrs = %{"status" => "Merged", "links" => %{"artifacts" => []}, "changelog_entry" => "Merged the PR"}
       assert {:ok, _result} = Linear.update_issue_summary(context, second_attrs, linear_client: client, today: ~D[2026-10-07])
 
       second = Agent.get(linear, & &1)
-      assert String.starts_with?(second, "## Goal\n\nShip it, and test it.\n\n<!-- symphony:summary:start -->")
-      assert String.ends_with?(second, "<!-- symphony:summary:end -->\n\nAdded by a person.")
+      assert String.starts_with?(second, "## Goal\n\nShip it.\n\n<!-- symphony:summary:start -->")
+      assert String.ends_with?(second, "<!-- symphony:summary:end -->")
       assert second =~ "**Status:** Merged"
       refute second =~ "PR open"
       refute second =~ "pull/12"
       assert second =~ "- 2026-10-07: Merged the PR\n- 2026-10-06: Opened the PR\n\n<!-- symphony:summary:end -->"
-      assert SymphonyElixir.IssueSummary.strip(second) == "## Goal\n\nShip it, and test it.\n\nAdded by a person."
+      assert RunStore.get_ticket_state("issue-current").shown_description == second
     end
 
-    test "refuses a description with an unterminated block, writing nothing" do
-      linear = description_linear("Goal\n\n<!-- symphony:summary:start -->\nhalf")
-      client = description_client(self(), linear)
+    test "refuses a description Symphony last wrote with an unterminated block, writing nothing" do
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", shown_description: "Goal\n\n<!-- symphony:summary:start -->\nhalf"})
+      client = description_client(self(), description_linear("Goal"))
 
       assert {:error, :summary_block_unterminated} =
                Linear.update_issue_summary(%{issue_id: "issue-current"}, @summary_attrs, linear_client: client)
@@ -2184,21 +2192,27 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refute_received {:linear_called, "SymphonyAgentUpdateIssueDescription", _variables}
     end
 
-    test "returns Linear's failures" do
-      no_issue = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => nil}}} end
+    test "a ticket with no record, or a store that can't be read, writes nothing to Linear and keeps nothing" do
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
+      context = %{issue_id: "issue-current"}
 
-      assert {:error, :issue_not_found} =
-               Linear.update_issue_summary(%{issue_id: "issue-current"}, @summary_attrs, linear_client: no_issue)
+      opts = [linear_client: no_linear]
 
-      failed = fn
-        query, _variables, _opts ->
-          if query =~ "SymphonyAgentIssueDescription",
-            do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => nil}}}},
-            else: {:ok, %{"data" => %{"issueUpdate" => %{"success" => false}}}}
-      end
+      assert {:error, :no_ticket_record} = Linear.update_issue_summary(context, @summary_attrs, opts)
+      assert RunStore.get_ticket_state("issue-current") == nil
+
+      assert {:error, :down} = Linear.update_issue_summary(context, @summary_attrs, [store: UnreadableStore] ++ opts)
+      refute_received {:kept, _issue_id, _attrs}
+    end
+
+    test "returns Linear's failures, keeping nothing" do
+      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
+      failed = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issueUpdate" => %{"success" => false}}}} end
 
       assert {:error, {:linear_mutation_failed, "issueUpdate", _response}} =
                Linear.update_issue_summary(%{issue_id: "issue-current"}, @summary_attrs, linear_client: failed)
+
+      assert RunStore.get_ticket_state("issue-current").shown_description == nil
     end
 
     test "rejects invalid and secret-bearing fields before calling Linear" do

@@ -39,7 +39,10 @@ defmodule SymphonyElixir.AgentRunnerPathUnlockTest do
   end
 
   test "the ticket's next run gets the unlocked path in its sandbox, tools and prompt, and so do later runs; other tickets don't", ctx do
-    {:ok, description} = Decisions.put("Drop the setting.", [Decisions.entry("ruling-c1", ~D[2026-10-14], nil, nil, @grant)])
+    # The same decision recorded on both tickets: its grant names TP-760 only.
+    ruling = Decisions.entry("ruling-c1", ~D[2026-10-14], nil, nil, @grant)
+    for issue_id <- ["issue-TP-760", "issue-TP-761"], do: {:ok, _recorded} = RunStore.record_ticket_decisions("repo-a", issue_id, [ruling])
+    description = "Drop the setting."
 
     assert :ok = run(ctx, "TP-760", description)
     assert_receive {:turn, session_opts, turn_opts, prompt}
