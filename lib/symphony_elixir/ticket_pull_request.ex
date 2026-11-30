@@ -220,12 +220,9 @@ defmodule SymphonyElixir.TicketPullRequest do
   defp require_source(_source), do: {:error, :invalid_source}
 
   defp log_finished({:ok, _changed}, _url, _state), do: :ok
-  defp log_finished(error, url, state), do: log_error(error, "mark the pull request #{url} #{state}")
 
-  defp log_error(:ok, _action), do: :ok
-
-  defp log_error({:error, reason}, action) do
-    Logger.warning("Failed to #{action}: #{inspect(reason)}")
+  defp log_finished({:error, reason}, url, state) do
+    Logger.warning("Failed to mark the pull request #{url} #{state}: #{inspect(reason)}")
     :ok
   end
 end
