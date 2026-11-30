@@ -133,7 +133,8 @@ defmodule SymphonyElixir.OrchestratorDispatchShadowTest do
 
     # A by-id read during the run already holds a later copy, still in Rework, before the move.
     later = issue(ctx.repo_key, 1, state: "Rework", updated_at: DateTime.add(@linear_at, 30))
-    {:ok, :updated} = TicketObservation.observe(ctx.repo_key, later, source: :by_id)
+    # Only its updatedAt is newer, so it changes nothing but the record's linear_updated_at.
+    {:ok, :unchanged} = TicketObservation.observe(ctx.repo_key, later, source: :by_id)
 
     # The move writes the record first; the poll it forces reads after that write, but Linear still
     # serves a copy from before it (its updatedAt older than the record's phase), which the record
@@ -162,7 +163,7 @@ defmodule SymphonyElixir.OrchestratorDispatchShadowTest do
     fetcher = fn _repo ->
       :ok = TicketSignals.record_phase(ctx.repo_key, issue_id, "Code Review")
       moved = issue(ctx.repo_key, 1, state: "Code Review", updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, moved, source: :by_id)
+      {:ok, :unchanged} = TicketObservation.observe(ctx.repo_key, moved, source: :by_id)
       {:ok, [rework]}
     end
 

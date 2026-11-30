@@ -1283,9 +1283,9 @@ defmodule SymphonyElixir.TicketStateTest do
 
       assert {^record, :unchanged} = TicketState.observe(record, linear_issue(), DateTime.add(@observed_at, 60), :poll)
 
-      renamed = linear_issue(%{title: "Renamed", updated_at: DateTime.add(@linear_at, 60)})
-      assert {%{observed_from: :by_id}, :changed} = TicketState.observe(record, renamed, DateTime.add(@observed_at, 60), :by_id)
-      assert {%{observed_from: nil}, :changed} = TicketState.observe(record, renamed, DateTime.add(@observed_at, 60))
+      relabeled = linear_issue(%{labels: ["backend"], updated_at: DateTime.add(@linear_at, 60)})
+      assert {%{observed_from: :by_id}, :changed} = TicketState.observe(record, relabeled, DateTime.add(@observed_at, 60), :by_id)
+      assert {%{observed_from: nil}, :changed} = TicketState.observe(record, relabeled, DateTime.add(@observed_at, 60))
     end
 
     test "reads an unknown source and a malformed removal time as nil" do

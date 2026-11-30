@@ -503,7 +503,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       eventually(fn -> Map.has_key?(:sys.get_state(pid).slot_waiting, read_id) end)
 
       record = RunStore.get_ticket_state(read_id)
-      assert {record.observed_from, record.linear_updated_at} == {:by_id, read.updated_at}
+      # The read's only news is its newer updatedAt, which the record keeps as it is.
+      assert record.linear_updated_at == read.updated_at
       assert {:ok, %Issue{state: "In Progress"}} = Orchestrator.revalidate_issue_from_record_for_test(read, repo_key, true)
 
       # A webhook moved it to another active phase after the read: the retry does not start.

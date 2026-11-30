@@ -303,7 +303,7 @@ defmodule SymphonyElixir.TicketObservationTest do
              }
 
     owned!(repo_key, "Code Review")
-    assert {:ok, :updated} = on_record(repo_key, hand_move("Done"), @now)
+    assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), @now)
     assert %{phase: "Code Review"} = RunStore.get_ticket_state("issue-observed")
     assert TicketObservation.summary().drift == %{detected: 0, reverted: 0, revert_failed: 0, recent: []}
 
