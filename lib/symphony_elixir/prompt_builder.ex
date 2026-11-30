@@ -704,7 +704,7 @@ defmodule SymphonyElixir.PromptBuilder do
   part of the prompt that is the same at every turn of the run. Nil for another kind, or for a
   ticket whose record names no configured repository (a run of it never starts: `AgentRunner.run/3`).
   """
-  @spec repo_block(map(), %{kind: String.t() | nil}) :: String.t() | nil
+  @spec repo_block(map(), %{required(:kind) => String.t() | nil, optional(atom()) => term()}) :: String.t() | nil
   def repo_block(issue, %{kind: kind}) when kind in @repo_block_kinds and is_map(issue) do
     case TicketRepo.attributes(%{issue: issue}, log: false) do
       {:ok, attributes} -> repo_block_text(attributes)
