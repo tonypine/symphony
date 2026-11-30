@@ -149,9 +149,14 @@ defmodule SymphonyElixir.Playbook.Assembly do
       sections = partial_sections(settings, aggregate) ++ file_sections(files)
       {ticket, static} = sections |> Enum.sort() |> Enum.split_with(&ticket_section?/1)
 
-      {:ok, Enum.map_join(static ++ [{nil, nil, nil, "{{ ticket_marker }}"}] ++ ticket, "\n\n", fn {_slot, _order, _name, text} -> text end)}
+      {:ok, Enum.map_join(static ++ marker(static, ticket) ++ ticket, "\n\n", fn {_slot, _order, _name, text} -> text end)}
     end
   end
+
+  # The marker stands between the two parts only when there are two: a playbook whose sections all
+  # read the ticket, or none of them, is one text.
+  defp marker([_ | _], [_ | _]), do: [{nil, nil, nil, "{{ ticket_marker }}"}]
+  defp marker(_static, _ticket), do: []
 
   # A partial reads the ticket when it takes one of the ticket's variables; a file, when a Liquid
   # tag of its text names one.

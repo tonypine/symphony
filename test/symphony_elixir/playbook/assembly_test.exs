@@ -62,6 +62,13 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
              )
   end
 
+  test "a playbook whose sections all read the ticket, or none of them, is one text with no marker" do
+    no_partials = %{"partials" => Map.new(Playbook.aggregate(), fn {name, _slot} -> {name, false} end)}
+
+    assert expand!(~s({% render "playbook" %}), no_partials, files([{"010-rules.md", "Repo rules."}])) == "Repo rules."
+    assert expand!(~s({% render "playbook" %}), no_partials, files([{"010-ticket.md", "On `{{ issue.identifier }}`."}])) == "On `{{ issue.identifier }}`."
+  end
+
   test "front matter settings move, add and drop partials and leave out dependency_guardrail without a lock file" do
     settings = %{
       "instructions" => "prompt",
