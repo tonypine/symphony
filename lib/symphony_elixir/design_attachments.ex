@@ -22,6 +22,7 @@ defmodule SymphonyElixir.DesignAttachments do
   alias SymphonyElixir.{Artifacts, Config, RunStore, Secret, TicketEvents}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Client
+  alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.TicketEvents.Event
 
   @type_name "design.stored"
@@ -57,7 +58,15 @@ defmodule SymphonyElixir.DesignAttachments do
   def store(repo_key, issue, opts \\ [])
 
   @spec store(String.t() | nil, map(), keyword()) :: [file()]
+  # Its Linear requests, the read and each download, are audited as this ticket's.
   def store(repo_key, %{id: issue_id} = issue, opts) when is_binary(repo_key) and is_binary(issue_id) do
+    ticket = %{issue_id: issue_id, issue_identifier: Map.get(issue, :identifier), repo_key: repo_key}
+    LinearUsage.with_context(ticket, fn -> store_files(repo_key, issue, opts) end)
+  end
+
+  def store(_repo_key, _issue, _opts), do: []
+
+  defp store_files(repo_key, %{id: issue_id} = issue, opts) do
     with %Schema{tracker: %{kind: "linear"} = tracker} <- settings(repo_key, opts),
          [] <- stored_events(issue_id),
          {:ok, identifier, attachments} <- attachments(issue_id, opts) do
@@ -84,8 +93,6 @@ defmodule SymphonyElixir.DesignAttachments do
         []
     end
   end
-
-  def store(_repo_key, _issue, _opts), do: []
 
   @doc "The design files on the record of the ticket `issue_id`, as `store/3` kept them."
   @spec list(String.t() | nil) :: [file()]
@@ -168,8 +175,11 @@ defmodule SymphonyElixir.DesignAttachments do
     end
   end
 
+  # The download goes through `Client.storage/2`, which writes its Linear audit entry.
   defp download(download_client, url, headers) do
-    case download_client.(url, headers: headers, decode_body: false, retry: false, receive_timeout: 30_000) do
+    get = fn -> download_client.(url, headers: headers, decode_body: false, retry: false, receive_timeout: 30_000) end
+
+    case Client.storage(:download, get) do
       {:ok, %{status: 200, body: body}} when is_binary(body) and byte_size(body) <= @max_file_bytes -> {:ok, body}
       {:ok, %{status: 200, body: body}} when is_binary(body) -> {:error, {:too_large, byte_size(body)}}
       {:ok, %{status: status}} -> {:error, {:http_status, status}}

@@ -5825,7 +5825,9 @@ Orchestrator behavior on tracker errors:
 - Usage by caller: count every Linear request against its caller (orchestrator, CI poller, PR review
   poller, post-PR transition, `agent:<identifier>` for an agent run and its tools) over
   a rolling hour, and by query (the GraphQL operation name, `unnamed` without one), and show the
-  counts in the status snapshot (`linear_usage` in `/api/v1/state`).
+  counts in the status snapshot (`linear_usage` in `/api/v1/state`). These counts are in memory, for
+  the rate limit; the record of every request is the audit stream's `linear_request` records
+  (§13.3), which survive a restart.
 - Webhook deliveries: with `linear.webhooks.enabled`, accept Linear's workspace webhook at
   `POST /api/v1/linear/webhook` (`404` while off, `401` when the `Linear-Signature` check fails,
   `200` otherwise, as Linear requires) and count each delivery by `type` and `action`, in memory,
@@ -5931,6 +5933,43 @@ Audit records SHOULD include:
 - `event_type`
 - event-specific details for prompts, tool calls, file changes, PR actions, tracker state/comment
   actions, and token usage when available
+
+Every request sent to the tracker MUST also be written to the audit stream once, durably, so the
+operator can measure what still reads or writes the tracker. In Symphony a `linear_request` record
+(`SymphonyElixir.Linear.Audit`) is written by the one place each kind of Linear request goes
+through: the GraphQL client (`SymphonyElixir.Linear.Client.graphql/3`), file uploads to and
+downloads from Linear's storage (`SymphonyElixir.Linear.Client.storage/2`), and the macOS app's own
+requests, which it reports (`POST /api/v1/control/audit/linear`). It holds `timestamp`,
+`operation` (the GraphQL operation name; `anonymous:<field>` for an unnamed document, `fileUpload`,
+`fileDownload`), `access` (`read` or `write`), `transport` (`graphql`, `upload`, `download`),
+`caller` (`orchestrator`, `ci_poller`, `pr_review_poller`, `human_actions`, `plan_brief`,
+`conductor`, `agent:<identifier>`, `mac_app`, `other`), `tool` (the agent tool, when one made it),
+`issue_id` and `issue_identifier` (the ticket the request concerns), `repo_key`,
+`run_id` and `run_kind` (when a run made it), `filed` (whether Symphony held a record of the ticket
+when it was sent: a touch of a filed ticket, else ingest), `outcome` (`ok`, `error`,
+`rate_limited`), `status` (the HTTP status), `sent` (false when nothing left Symphony: the local
+rate-limit gate refused it, or no key) and `duration_ms`. It MUST NOT hold the variables, a body, a
+URL, a header or a token: names and ids only. A retry is a new request and a new record.
+
+The ticket a request concerns is the one its `issueId` variable names; else the one its caller
+names when it sends it, whatever the document calls it (`$id`): a read by id or by identifier, a
+plan's review brief and its further comment pages, the lookup of a ticket's id, a relation made
+from a ticket; else the run's ticket. Nothing else of the variables is read. The ticket is resolved
+against Symphony's record by id or by identifier, which gives the record's id, identifier and repo
+and decides `filed`; a ticket with no record keeps the id or the identifier it was named by. A
+request about several tickets (the read by ids) is still one record: it names them all in
+`issue_ids` (with no `issue_id`) and the ones Symphony held a record of in `filed_issue_ids`, and
+it is `filed` when one of them is.
+
+Every Linear webhook delivery received is written as a `linear_webhook_delivery` record:
+`webhook_type`, `action`, `issue_id`, `issue_identifier` (an `Issue` delivery's own; for another
+type, such as a `Comment`, the issue it belongs to), `filed` (whether Symphony held a record of
+that ticket before the delivery was observed, read from that record for every delivery type; false
+for a delivery with no ticket or a rejected one), `outcome` (`acted_on` when the
+observation filed the ticket, `unchanged` when it failed, `dropped` for a ticket already held, one
+no repo takes, or a delivery not observed, `rejected` for a delivery refused with `401` or `404`)
+and `detail` (the observation, or the reason it was rejected). A rejected delivery's payload is
+unverified, so its record holds the reason only.
 
 Prompt audit records MUST NOT store full prompt bodies. They SHOULD store a prompt hash and a
 short redacted preview. Configured secrets and secret environment values MUST be scrubbed before
@@ -6965,14 +7004,33 @@ Minimum endpoints:
   - The response also has `filters` (the filters applied) and `repos` and `tags`: every repo key
     and tag the records have, before filtering.
 
-- `GET /api/v1/audit?from=&to=&issue=&repo=&type=&run_id=&since=`
+- `GET /api/v1/audit?from=&to=&issue=&repo=&type=&run_id=&caller=&operation=&access=&since=&until=`
   - The local audit records of the inclusive UTC date range (default today), oldest first, as NDJSON
     (`application/x-ndjson`), redacted; the filters
-    match exactly. `download=1` adds a `content-disposition` for `symphony-audit.ndjson`.
+    match exactly. `caller`, `operation` and `access` (`read` or `write`) are fields of the Linear
+    request records (§13.3), and `issue` also matches a record that names the ticket among its
+    `issue_ids`; `since` keeps records at or after a timestamp and `until` those before
+    one. `download=1` adds a `content-disposition` for `symphony-audit.ndjson`.
   - `limit=N` pages from the start of the range: `x-next-cursor` names the cursor that reads the
     next page with `cursor=`. `last=N` instead serves the N newest matching records (still oldest
     first) and sets `x-audit-truncated: true` when older ones matched too; it can't be combined
     with `limit` or `cursor`. A bad filter returns `400` `invalid_audit_filter`.
+
+- `GET /api/v1/audit/linear/summary?from=&to=&since=&until=&issue=&repo=&caller=&operation=&access=&run_id=`
+  - The Linear audit records (§13.3) of the range, counted: `requests` (`total`, `sent`, `reads`,
+    `writes`, and the same counts under `filed`, touches of a ticket Symphony held a record of, and
+    `ingest`, the rest), `by_ticket` (keyed by `issue_id`, else the identifier of a ticket with
+    no record, `none` for requests about no ticket, with its `issue_identifier`; a request about
+    several tickets counts once under each, filed or ingest as that ticket was, so the rows can sum
+    past `requests.total`), `by_caller` and `by_operation`, each row with the same counts and
+    largest first, and `webhook_deliveries` (`total`, `by_outcome`). The response also has `from`,
+    `to`, `since` and `until`. A bad filter returns `400` `invalid_audit_filter`.
+
+- `POST /api/v1/control/audit/linear` (control token)
+  - The macOS app reports a Linear request it sent itself (its Add Repo sheet lists Linear's
+    projects, teams and labels with the key): `operation`, `access`, `outcome`, `duration_ms` and an
+    optional `status`. It writes the `linear_request` record under the caller `mac_app` and answers
+    `202`; a malformed report is `400` `invalid_report`.
 
 - `GET /api/v1/audit/verify?date=` (or `from=&to=`, at most 31 days; default today)
   - The hash-chain verification of each day's audit file, for the Mac app's Audit view. `days`

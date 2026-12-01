@@ -149,6 +149,14 @@ defmodule SymphonyElixir.AgentRunner do
     worker_host = selected_worker_host(Keyword.get(opts, :worker_host), settings.worker.ssh_hosts)
     Usage.put_caller({:agent, Map.get(issue, :identifier)})
 
+    Usage.put_context(%{
+      run_id: Keyword.get(opts, :run_id),
+      run_kind: profile_kind(Keyword.get(opts, :run_profile)),
+      issue_id: Map.get(issue, :id),
+      issue_identifier: Map.get(issue, :identifier),
+      repo_key: repo_key
+    })
+
     Logger.info("Starting agent run for #{issue_context(issue)} worker_host=#{worker_host_for_log(worker_host)}")
 
     case guard_closed_pull_request(issue, codex_update_recipient, opts, worker_host) do
@@ -446,6 +454,10 @@ defmodule SymphonyElixir.AgentRunner do
         issue
     end
   end
+
+  # The run profile is a `Config.Runs.Run` struct, which has no Access.
+  defp profile_kind(%{kind: kind}) when not is_nil(kind), do: to_string(kind)
+  defp profile_kind(_profile), do: nil
 
   defp kept_workspace_synced?(issue, head_ref, opts, nil) do
     repo_key = run_repo_key(issue, opts)

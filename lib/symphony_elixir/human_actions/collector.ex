@@ -19,6 +19,7 @@ defmodule SymphonyElixir.HumanActions.Collector do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.{Action, Request}
+  alias SymphonyElixir.Linear.Usage
   alias SymphonyElixir.{RunStore, SubIssueWait, TicketState}
 
   # An issue's comments past the first read come in pages of this size, up to this many pages.
@@ -134,6 +135,11 @@ defmodule SymphonyElixir.HumanActions.Collector do
     end
   end
 
+  # Its audit entry names the ticket whose comments it reads (`SymphonyElixir.Linear.Audit`).
+  defp read_page(issue_id, variables, linear_client) do
+    Usage.with_context(%{issue_id: issue_id}, fn -> linear_client.(@comments_query, variables, []) end)
+  end
+
   # Past the cap, the issue keeps what was read rather than failing the whole update.
   defp more_pages(_issue_id, _field, _page_info, 0, _linear_client), do: {:ok, []}
 
@@ -145,7 +151,7 @@ defmodule SymphonyElixir.HumanActions.Collector do
       {:next, cursor} ->
         variables = %{id: issue_id, size: @more_page_size, cursor: cursor}
 
-        with {:ok, body} <- linear_client.(@comments_query, variables, []),
+        with {:ok, body} <- read_page(issue_id, variables, linear_client),
              {:ok, nodes, page_info} <- connection_page(body, field),
              {:ok, pages} <- more_pages(issue_id, field, page_info, pages_left - 1, linear_client) do
           {:ok, [nodes | pages]}

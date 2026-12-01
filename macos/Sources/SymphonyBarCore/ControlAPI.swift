@@ -99,6 +99,8 @@ public enum ControlAction: Equatable {
     case saveView(TicketViewDraft)
     /// Deletes the saved view `id`, named `name`, for every client.
     case deleteView(id: String, name: String)
+    /// Tells Symphony about a Linear request the app sent itself, so its audit log holds it.
+    case linearRequest(LinearRequestReport)
 
     /// The request a decision answers: its Question, by the id the Inbox row carries (TP-1240), or, from a Symphony
     /// whose row names none, the request comment its answer replies under. Symphony accepts either.
@@ -216,6 +218,8 @@ public enum ControlAction: Equatable {
             return "api/v1/control/view"
         case let .deleteView(id, _):
             return "api/v1/control/view/\(id)"
+        case .linearRequest:
+            return "api/v1/control/audit/linear"
         }
     }
 
@@ -246,7 +250,7 @@ public enum ControlAction: Equatable {
              .queueMove, .slots,
              .message, .blocker,
              .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .providerReserve, .looked,
-             .saveView, .deleteView:
+             .saveView, .deleteView, .linearRequest:
             return nil
         }
     }
@@ -321,6 +325,8 @@ public enum ControlAction: Equatable {
             return ["issue_identifier": identifier, "text": text]
         case let .looked(identifier, repoKey):
             return repoKey.map { ["issue_identifier": identifier, "repo_key": $0] } ?? ["issue_identifier": identifier]
+        case let .linearRequest(report):
+            return report.body
         }
     }
 
@@ -395,6 +401,8 @@ public enum ControlAction: Equatable {
             return draft.id == nil ? "Couldn't save the view “\(draft.name)”" : "Couldn't change the view “\(draft.name)”"
         case let .deleteView(_, name):
             return "Couldn't delete the view “\(name)”"
+        case .linearRequest:
+            return "Couldn't report a Linear request to the audit log"
         }
     }
 }

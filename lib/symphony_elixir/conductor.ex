@@ -183,6 +183,7 @@ defmodule SymphonyElixir.Conductor do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.TicketEvents.Event
 
   @prompt_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "prompt.md"]))
@@ -1026,6 +1027,15 @@ defmodule SymphonyElixir.Conductor do
     # A ticket with sub-tickets: every turn on it but Grooming reads the one form that changes them.
     plan = Map.put_new_lazy(plan, :family, fn -> junction != @grooming and Tree.family?(issue_id) end)
     run_id = "conductor-" <> Event.ulid(DateTime.utc_now())
+    # Its Linear requests are audited as the Conductor's, with this turn's run (`Linear.Audit`).
+    audit_context = %{run_id: run_id, run_kind: "conductor", issue_id: issue_id, issue_identifier: issue.identifier, repo_key: Map.get(plan, :repo_key)}
+
+    LinearUsage.with_caller(:conductor, fn ->
+      LinearUsage.with_context(audit_context, fn -> run_gated_turn(plan, issue, run_id, opts) end)
+    end)
+  end
+
+  defp run_gated_turn(%{junction: junction, issue_id: issue_id} = plan, issue, run_id, opts) do
     started_at = DateTime.utc_now()
     record = record(issue_id, opts)
     phase = record.phase || issue.state
@@ -1744,7 +1754,7 @@ defmodule SymphonyElixir.Conductor do
   defp ask_person(nil, _plan, _issue, _run_id), do: :ok
 
   defp ask_person(request, plan, issue, run_id) do
-    ticket = %{id: plan.issue_id, state: issue.state, repo_key: plan.repo_key}
+    ticket = %{id: plan.issue_id, state: issue.state, repo_key: Map.get(plan, :repo_key)}
 
     with nil <- Questions.open_stage_question({:ticket, plan.repo_key, plan.issue_id}, issue.state),
          {:ok, options} <- options_with_moves(request.options, plan, issue, run_id) do
