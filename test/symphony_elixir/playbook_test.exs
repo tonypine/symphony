@@ -246,8 +246,11 @@ defmodule SymphonyElixir.PlaybookTest do
 
     assert flat =~ "The workpad is the agent's log, and nobody reviewing needs to read it."
     assert flat =~ "One brief per ticket."
-    assert flat =~ "When one exists, edit it in place with `linear_update_comment`, never post a second brief."
-    assert flat =~ "Only the first handoff creates it, with `linear_add_comment`."
+
+    assert flat =~
+             "Only the first handoff creates it, with `linear_add_comment`; " <>
+               "each later one edits it in place with `linear_update_comment`, never posting a second brief."
+
     assert flat =~ "Write it before the state move that hands the ticket over."
 
     for section <- [
@@ -320,7 +323,9 @@ defmodule SymphonyElixir.PlaybookTest do
              "Edit the existing review brief in place with `linear_update_comment` (never post a second one): " <>
                "bring every part up to date and list under `What changed since the last brief` one line per change"
 
-    assert flat =~ "When one exists, edit it in place with `linear_update_comment`, never post a second brief."
+    assert flat =~
+             "Only the first handoff creates it, with `linear_add_comment`; " <>
+               "each later one edits it in place with `linear_update_comment`, never posting a second brief."
 
     # PR to Code Review.
     assert flat =~
