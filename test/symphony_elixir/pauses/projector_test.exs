@@ -442,11 +442,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       # The tool finds the ticket's repository on its record, which must be a configured one.
       :ok = RunStore.put_ticket_state(TicketState.new("default", @issue_id, %{description: @walkthrough}))
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => @issue_id, "description" => @walkthrough}}}},
-          else: flunk("the tool must not write the description itself")
-      end
+      client = fn _query, _variables, _opts -> flunk("the tool must not write the description itself") end
 
       issue = %Issue{id: @issue_id, identifier: "TP-817"}
 
