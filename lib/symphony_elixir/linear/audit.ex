@@ -295,7 +295,7 @@ defmodule SymphonyElixir.Linear.Audit do
     end
   end
 
-  defp identifier?(value), do: is_binary(value) and Regex.match?(~r/\A[A-Z][A-Z0-9]*-[0-9]+\z/, value)
+  defp identifier?(value) when is_binary(value), do: Regex.match?(~r/\A[A-Z][A-Z0-9]*-[0-9]+\z/, value)
 
   defp record_field(nil, _field), do: nil
   defp record_field(record, field), do: Map.get(record, field)
