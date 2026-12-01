@@ -1,8 +1,8 @@
 ---
 name: linear
 description: |
-  Use Symphony's scoped Linear dynamic tools for current-issue reads and narrow
-  current-issue writes.
+  Use Symphony's scoped Linear dynamic tools for narrow current-issue writes
+  and the issue's documents.
 ---
 
 # Linear Tools
@@ -11,22 +11,7 @@ Use the scoped `linear_*` tools exposed by Symphony's app-server session. These
 tools inject the current issue id server-side and do not accept issue id
 arguments from prompts.
 
-## Read Tools
-
-- `linear_get_current_issue` with `{}`: full fields for the current issue.
-- `linear_get_subissues` with `{}`: direct children of the current issue.
-- `linear_get_parent_issue` with `{}`: parent issue, or `null`.
-- `linear_get_comments` with optional `{"limit": 50}`: current issue comments,
-  newest first.
-- `linear_get_related_issues` with `{}`: the current issue's family as summaries
-  (relation, id, identifier, title, state): the issues it blocks and is blocked
-  by, its parent, its siblings and its sub-issues. With
-  `{"identifier": "TP-12", "comment_limit": 50}` it reads one of them in full
-  (description, state, labels, `relations`, comments newest first), for example
-  a sibling's QA report or the parent's workpad. Any issue outside the family is
-  refused with `issue_outside_family` and the list of identifiers it can read.
-
-## Write Tools
+## Tools
 
 - `linear_update_state` with `{"state_name_or_id": "Rework"}`: resolves the
   state against the current issue team's workflow. Unknown states are a no-op.
@@ -34,8 +19,7 @@ arguments from prompts.
   or `{"assignee": "<user_id>"}`.
 - `linear_add_comment` with `{"body": "..."}`: adds a comment to the current
   issue and records ownership for this run. Add `"parent_id": "<comment id>"`
-  to reply under a comment on the current issue (`linear_get_comments` shows a
-  reply's thread in `parent.id`).
+  to reply under a comment on the current issue.
 - `linear_update_comment` with `{"comment_id": "...", "body": "..."}`: only for
   comments created earlier by this run.
 - `linear_delete_comment` with `{"comment_id": "..."}`: only for comments

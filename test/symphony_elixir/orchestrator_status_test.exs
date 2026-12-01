@@ -5574,7 +5574,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       assert age_ms >= 120_000
 
       # A call younger than a minute is not shown yet; the call that ended is no longer shown.
-      send(pid, {:mcp_tool_call, issue.id, {:started, :list_call, %{call | name: "linear_get_comments", started_at: DateTime.utc_now()}}})
+      send(pid, {:mcp_tool_call, issue.id, {:started, :list_call, %{call | name: "linear_get_document", started_at: DateTime.utc_now()}}})
       send(pid, {:mcp_tool_call, issue.id, {:finished, :sync_call}})
       assert %{running: [%{pending_tool: nil}]} = GenServer.call(pid, :snapshot)
       send(pid, {:mcp_tool_call, issue.id, {:finished, :list_call}})
@@ -5600,7 +5600,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       # Two minutes is past the default minute but short of the configured five.
       deadline = DateTime.add(DateTime.utc_now(), 600, :second)
       two_minutes_ago = DateTime.add(DateTime.utc_now(), -120, :second)
-      young_call = %{name: "linear_get_comments", started_at: two_minutes_ago, deadline: deadline}
+      young_call = %{name: "linear_get_document", started_at: two_minutes_ago, deadline: deadline}
       send(pid, {:mcp_tool_call, issue.id, {:started, :young_call, young_call}})
       assert %{running: [%{pending_tool: nil}]} = GenServer.call(pid, :snapshot)
 

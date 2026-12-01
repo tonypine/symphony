@@ -563,8 +563,6 @@ defmodule SymphonyElixir.PromptBuilderTest do
     assert prompt =~ "You are working on Linear ticket `ACME-3612`."
     assert prompt =~ "- Use the `ticket_plan` tool to load the ticket's ask"
     assert prompt =~ "- Use the `ticket_events` tool to read the ticket's history"
-    refute prompt =~ "linear_get_current_issue"
-    refute prompt =~ "linear_get_comments"
     assert prompt =~ "read `WORKFLOW.md` in small sections"
     assert prompt =~ "Never launch an app, an `NSApplication`, or a window on the host"
     assert prompt =~ "Take UI screenshots offscreen only, with SwiftUI `ImageRenderer`"

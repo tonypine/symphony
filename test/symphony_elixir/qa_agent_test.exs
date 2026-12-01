@@ -1380,7 +1380,7 @@ defmodule SymphonyElixir.QaAgentTest do
 
       assert prompt =~ "You are verifying user journeys, not running a script."
       assert prompt =~ "Automated end-to-end suites (Playwright and friends) belong to CI"
-      assert prompt =~ "read the parent issue and its plan documents with your Linear tools"
+      assert prompt =~ "read the parent's plan documents with `linear_get_document`"
       assert prompt =~ "Journeys to verify, from the ticket's `## User walkthrough`:"
       assert prompt =~ "1. Run `symphony check`."
       assert prompt =~ "anything under an `After release` heading, is not yours to run"
@@ -1607,7 +1607,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ ~r/Agents cannot change these paths: the sandbox denies the writes and CI fails a PR whose own\s+commits touch them: `WORKFLOW.md`, /
       assert prompt =~ "`.agents/skills`"
       assert prompt =~ "`.claude/settings.json`"
-      assert prompt =~ ~r/it files a sub-issue \(read them with `linear_get_subissues`\)/
+      assert prompt =~ ~r/it files a sub-issue or names the follow-up ticket in its\s+`## Symphony Workpad` comment\./
 
       assert prompt =~
                ~r/When\s+such a hand-off exists, the criterion is out of this PR's scope: mark its step `skipped`, name the\s+follow-up ticket's identifier in `details`, and do not fail the verdict on it\./

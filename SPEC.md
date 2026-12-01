@@ -562,7 +562,7 @@ findings, each with its file and line range, its comments and unread files, and 
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
+`restart`; `force` is legacy; an Ask for Changes or a Rework carries the person's `reason`), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result, which the run that ran the tests records
@@ -5355,8 +5355,8 @@ Optional client-side tool extension:
 
 - An implementation MAY expose a limited set of client-side tools to the agent session.
 - Current standardized optional tools: scoped Linear tools whose protocol-facing names match
-  `^[a-zA-Z0-9_-]+$`, such as `linear_get_current_issue`, `linear_get_comments`, and
-  `linear_update_state`, and scoped GitHub tools such as `github_get_pull_request`,
+  `^[a-zA-Z0-9_-]+$`, such as `linear_update_state`, `linear_add_comment`, and
+  `linear_create_subissue`, and scoped GitHub tools such as `github_get_pull_request`,
   `github_fetch_origin`, `github_sync_base`, `github_push_branch`, `github_merge_pull_request`,
   and `github_ci_log`.
 - If implemented, supported tools SHOULD be advertised to the agent session during startup using the
@@ -5366,40 +5366,30 @@ Optional client-side tool extension:
 
 Scoped Linear tool extension contract:
 
-- Purpose: expose narrow, current-issue Linear reads and writes using Symphony's configured tracker
-  auth for the current session.
+- Purpose: expose narrow, current-issue Linear writes, and reads of what Symphony's record does not
+  hold (the documents a ticket's runs created), using Symphony's configured tracker auth for the
+  current session. What the record holds (the ticket's state, phase, ask, plan, checks, comments,
+  sub-tickets, dependencies, decisions and pull request) an agent reads through Symphony's own
+  tools (`ticket_plan`, `ticket_events`, `ticket_repo`).
 - Availability: only meaningful when `issues.provider == "linear"` and valid Linear auth is configured.
 - Tool names MUST be safe for the targeted protocol's tool-name schema; dotted names such as
-  `linear.get_current_issue` MUST NOT be advertised to Codex Responses API sessions.
+  `linear.update_state` MUST NOT be advertised to Codex Responses API sessions.
 - Tools MUST be scoped server-side to the current issue; prompt-supplied issue id arguments MUST be
   rejected.
-- Suggested baseline tools: `linear_get_current_issue`, `linear_get_subissues`,
-  `linear_get_parent_issue`, `linear_get_comments`, `linear_get_related_issues`,
-  `linear_update_state`, `linear_add_comment`, `linear_update_comment`, `linear_delete_comment`,
+- Suggested baseline tools: `linear_update_state`, `linear_add_comment`, `linear_update_comment`, `linear_delete_comment`,
   `linear_attach_url`, `linear_attach_file`, `linear_create_subissue`, `linear_update_subissue`,
   `linear_add_blocked_by`, `linear_create_project_update`, `linear_create_document`,
   `linear_update_document`, `linear_get_document`, `linear_update_issue_summary`,
   `linear_record_walkthrough_proofs`, `linear_request_human_action`, and
   `linear_withdraw_human_action`.
 - `linear_add_comment` MAY take a `parent_id` naming a comment on the current issue; the comment is
-  then posted as a reply under it. `linear_get_comments` SHOULD return each reply's parent id.
-- `linear_get_related_issues` MAY read beyond the current issue, but only inside its family: the
-  issues it blocks or is blocked by, its parent, its siblings (the parent's other children) and its
-  sub-issues. Without arguments it lists them as summaries. With an `identifier` (and an optional
-  `comment_limit`) it reads that one issue's state, labels, relations and comments, the comments
-  wrapped, truncated and secret-redacted like the current issue's reads, so a sub-issue can read
-  its siblings' QA reports and its parent's workpad. Any other identifier MUST
-  fail with an explicit error that lists the family, before the issue is read. It stays read-only
-  and is available to the read-only reviewer and QA scopes.
+  then posted as a reply under it.
 - No Linear tool an agent is given MUST return or change the title or description of a filed
-  ticket: the current issue, its parent, its siblings, its sub-issues and its blockers, at any
-  depth of a response. A run reads its ticket's ask and plan from Symphony's record (`ticket_plan`).
+  ticket, at any depth of a response. A run reads its ticket's ask and plan from Symphony's record (`ticket_plan`).
   `linear_create_subissue` is the one tool taking a ticket title and description, for the ticket it
   creates; `linear_update_issue_summary` writes only Symphony's summary block and returns no
   description text.
-- Reads whose comments reach the agent (`linear_get_current_issue`,
-  `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue` and a
-  `linear_get_related_issues` read by `identifier`) SHOULD ask Linear for pre-signed
+- Reads whose text reaches the agent (`linear_get_document`) SHOULD ask Linear for pre-signed
   upload URLs with the `public-file-urls-expire-in` header, so the agent can download attached
   images and files from `uploads.linear.app` without a Linear credential. The Elixir
   implementation signs for six hours, re-signs on every read, and lists `uploads.linear.app` in the

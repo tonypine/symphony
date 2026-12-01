@@ -101,21 +101,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @subissues_query """
-  query SymphonyAgentSubissues($id: String!, $first: Int!) {
-    issue(id: $id) {
-      children(first: $first) {
-        nodes {
-          id
-          identifier
-          state { id name type }
-          url
-        }
-      }
-    }
-  }
-  """
-
   @parent_issue_query """
   query SymphonyAgentParentIssue($id: String!) {
     issue(id: $id) {
@@ -132,50 +117,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @comments_query """
   query SymphonyAgentIssueComments($id: String!, $limit: Int!) {
     issue(id: $id) {
-      comments(last: $limit, orderBy: createdAt) {
-        nodes {
-          id
-          body
-          createdAt
-          updatedAt
-          user { id name }
-          parent { id }
-        }
-      }
-    }
-  }
-  """
-
-  # The current issue's family in Linear: its parent, siblings and sub-issues. The tickets it depends
-  # on and those that depend on it are Symphony's own (`related_issues/1`), never Linear's links.
-  @related_issues_query """
-  query SymphonyAgentRelatedIssues($id: String!, $first: Int!) {
-    issue(id: $id) {
-      id
-      parent {
-        id
-        identifier
-        state { name }
-        children(first: $first) {
-          nodes { id identifier state { name } }
-        }
-      }
-      children(first: $first) {
-        nodes { id identifier state { name } }
-      }
-    }
-  }
-  """
-
-  @related_issue_query """
-  query SymphonyAgentRelatedIssue($id: String!, $limit: Int!) {
-    issue(id: $id) {
-      id
-      identifier
-      priority
-      state { id name type }
-      labels { nodes { name } }
-      url
       comments(last: $limit, orderBy: createdAt) {
         nodes {
           id
@@ -557,16 +498,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  @spec get_subissues(context(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def get_subissues(context, opts \\ []) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- signed_graphql(@subissues_query, %{id: issue_id, first: @related_issue_first}, opts) do
-      with {:ok, nodes} <- fetch_path(body, ["data", "issue", "children", "nodes"], []) do
-        {:ok, without_ticket_text(nodes)}
-      end
-    end
-  end
-
   @spec get_parent_issue(context(), keyword()) :: {:ok, map() | nil} | {:error, term()}
   def get_parent_issue(context, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
@@ -583,60 +514,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, nodes} <- fetch_path(body, ["data", "issue", "comments", "nodes"], []) do
       {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_comments", opts))}
     end
-  end
-
-  @spec get_related_issues(context(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def get_related_issues(context, opts \\ []), do: fetch_related_issues(context, opts)
-
-  @doc """
-  Reads one issue of the current issue's family (its parent, a sibling, a sub-issue, or an issue
-  it blocks or is blocked by) with its comments, newest first. Any other issue is refused.
-  """
-  @spec get_related_issue(context(), String.t() | nil, integer() | nil, keyword()) :: {:ok, map()} | {:error, term()}
-  def get_related_issue(context, identifier, comment_limit, opts \\ []) do
-    with {:ok, identifier} <- validate_related_identifier(identifier),
-         {:ok, limit} <- normalize_limit(comment_limit),
-         {:ok, related} <- fetch_related_issues(context, opts),
-         {:ok, issue_id, relations} <- family_member(related, identifier),
-         {:ok, body} <- signed_graphql(@related_issue_query, %{id: issue_id, limit: limit}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, issue |> without_ticket_text() |> wrap_related_issue(relations, context, opts)}
-    end
-  end
-
-  defp fetch_related_issues(context, opts) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- graphql(@related_issues_query, %{id: issue_id, first: @related_issue_first}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, related_issues(issue) ++ family_issues(issue)}
-    end
-  end
-
-  defp validate_related_identifier(identifier) do
-    if non_blank?(identifier), do: {:ok, identifier |> String.trim() |> String.upcase()}, else: {:error, :invalid_related_issue_identifier}
-  end
-
-  defp family_member(related, identifier) do
-    case Enum.filter(related, &(is_binary(&1["identifier"]) and String.upcase(&1["identifier"]) == identifier)) do
-      [] ->
-        {:error, {:issue_outside_family, identifier, related |> Enum.map(& &1["identifier"]) |> Enum.uniq()}}
-
-      [%{"id" => issue_id} | _rest] = matches ->
-        {:ok, issue_id, matches |> Enum.map(&family_relation/1) |> Enum.uniq()}
-    end
-  end
-
-  defp family_relation(%{"relation" => "relation", "type" => type}), do: type
-  defp family_relation(%{"relation" => "inverse_relation"}), do: "blocked_by"
-  defp family_relation(%{"relation" => relation}), do: relation
-
-  defp wrap_related_issue(issue, relations, context, opts) do
-    comments = get_in(issue, ["comments", "nodes"]) || []
-
-    issue
-    |> Map.put("labels", Enum.map(get_in(issue, ["labels", "nodes"]) || [], & &1["name"]))
-    |> Map.put("relations", relations)
-    |> Map.put("comments", comments |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_related_issues", opts)))
   end
 
   @spec update_state(context(), String.t()) :: {:ok, map()} | {:error, term()}
@@ -2410,70 +2287,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp upload_asset_url(_upload), do: {:error, :asset_url_missing}
 
   defp content_type(path), do: MIME.from_path(path)
-
-  # The tickets the current issue depends on (`blocked_by`) and those that depend on it (`blocks`),
-  # as Symphony stores them (`depends_on`): Linear's blocker links are not read.
-  defp related_issues(%{"id" => issue_id}) when is_binary(issue_id) do
-    blocked_by =
-      case RunStore.dependencies(issue_id) do
-        entries when is_list(entries) ->
-          for {entry, record} <- entries, do: stored_relation("inverse_relation", entry.issue_id, entry.identifier, record)
-
-        {:error, _reason} ->
-          []
-      end
-
-    blocks =
-      case RunStore.list_all_ticket_states() do
-        records when is_list(records) ->
-          for record <- records,
-              record = TicketState.normalize(record),
-              Enum.any?(record.depends_on, &(&1.issue_id == issue_id)),
-              do: stored_relation("relation", record.issue_id, record.issue_identifier, record)
-
-        _unreadable ->
-          []
-      end
-
-    blocks ++ blocked_by
-  end
-
-  defp related_issues(_issue), do: []
-
-  defp stored_relation(direction, id, identifier, record) do
-    record = record && TicketState.normalize(record)
-
-    %{
-      "relation" => direction,
-      "type" => "blocks",
-      "id" => id,
-      "identifier" => identifier || (record && record.issue_identifier),
-      "state" => record && record.phase
-    }
-  end
-
-  # The parent, the parent's other children, and the current issue's own children.
-  defp family_issues(issue) do
-    parent = Map.get(issue, "parent")
-    siblings = Enum.reject(child_nodes(parent), &(&1["id"] == issue["id"]))
-
-    Enum.map(List.wrap(parent), &family_entry(&1, "parent")) ++
-      Enum.map(siblings, &family_entry(&1, "sibling")) ++
-      Enum.map(child_nodes(issue), &family_entry(&1, "sub_issue"))
-  end
-
-  defp child_nodes(%{"children" => %{"nodes" => nodes}}) when is_list(nodes), do: nodes
-  defp child_nodes(_issue), do: []
-
-  defp family_entry(issue, relation), do: Map.put(family_summary(issue), "relation", relation)
-
-  defp family_summary(issue) do
-    %{
-      "id" => issue["id"],
-      "identifier" => issue["identifier"],
-      "state" => get_in(issue, ["state", "name"])
-    }
-  end
 
   # A filed ticket's title and description are not what a run reads: its ask and plan are Symphony's
   # record (`ticket_plan`). The reads select neither, and drop them at any depth all the same.

@@ -190,12 +190,16 @@ defmodule SymphonyElixir.PlaybookTest do
     assert flat =~ "**Resume:** the parent is in `Todo` or `In Progress`, has sub-tickets in `Backlog` only"
     assert flat =~ "keep every artifact document, comment and sub-ticket already made"
     assert flat =~ "never file a sub-ticket a second time"
-    assert flat =~ "### Plan revision run (a person commented on the plan under review)"
-    assert flat =~ "State: only `Plan Review`. A comment on a parent in any other state starts no revision"
-    assert flat =~ "a comment starting with `Supervisor review:` or `Supervisor note:` never triggers a run, in any state"
+    assert flat =~ "### Plan revision run (a person asked for changes to the plan under review)"
+    assert flat =~ "(Ask for Changes or Send Decisions in the Director, or a message)"
+    assert flat =~ "State: only `Plan Review`. To have a plan in any other state revised, a person moves the parent to `Rework`"
+    # Each source the revision and the re-plan read holds what they need: the Director's move
+    # carries its reason on the ticket's history (DirectorMovesTest proves it).
+    assert flat =~ "an Ask for Changes is the `reason` of the Director's `changes` move, a `person.action` event in the ticket's history (`ticket_events`)"
+    assert flat =~ "the answers Send Decisions gave to the plan's questions are the ticket's Decisions; a message is in its Messages."
+    assert flat =~ "Read why the plan was rejected: the `reason` of the Director's `rework` move, a `person.action` event in the ticket's history (`ticket_events`)."
     assert flat =~ "documents with `linear_update_document`, the HTML screens as the `Plan pipeline` says, and artifact comments (use cases, features, journeys and so on) with `linear_update_comment`"
     assert flat =~ "Leave every sub-ticket outside `Backlog` as it is."
-    assert flat =~ "Reply under each comment with `linear_add_comment` and its `parent_id`"
     assert flat =~ "Never move it to `Waiting on sub-tickets` and never promote a sub-ticket"
     assert flat =~ "**Re-plan:** the parent is in `Rework` because a person rejected the plan."
   end
@@ -246,8 +250,11 @@ defmodule SymphonyElixir.PlaybookTest do
 
     assert flat =~ "The workpad is the agent's log, and nobody reviewing needs to read it."
     assert flat =~ "One brief per ticket."
-    assert flat =~ "When one exists, edit it in place with `linear_update_comment`, never post a second brief."
-    assert flat =~ "Only the first handoff creates it, with `linear_add_comment`."
+
+    assert flat =~
+             "Only the first handoff creates it, with `linear_add_comment`; " <>
+               "each later one edits it in place with `linear_update_comment`, never posting a second brief."
+
     assert flat =~ "Write it before the state move that hands the ticket over."
 
     for section <- [
@@ -279,7 +286,7 @@ defmodule SymphonyElixir.PlaybookTest do
     refute body =~ "**Final verification**"
     assert flat =~ "Approve: Approve Plan in the Director, which moves the parent to `Waiting on sub-tickets`"
     assert flat =~ "Reject: Reject Plan in the Director, which moves the parent to `Rework`; Symphony cancels its `Backlog` sub-tickets"
-    assert flat =~ "or ask for changes (Ask for Changes in the Inbox, or a comment on any part of the plan)"
+    assert flat =~ "answer the plan's questions (Send Decisions in the Inbox), or ask for changes (Ask for Changes in the Inbox, or a message)"
     assert flat =~ "keeps its sub-tickets and updates this brief. Nothing is approved until you approve it."
     assert flat =~ "Approve: nothing to do, or confirm the merge decision when manual review is on."
     assert flat =~ "Approve: reply under the `## Decision needed:` comment with the option you pick; the hold clears and the ticket continues where it stopped."
@@ -320,7 +327,9 @@ defmodule SymphonyElixir.PlaybookTest do
              "Edit the existing review brief in place with `linear_update_comment` (never post a second one): " <>
                "bring every part up to date and list under `What changed since the last brief` one line per change"
 
-    assert flat =~ "When one exists, edit it in place with `linear_update_comment`, never post a second brief."
+    assert flat =~
+             "Only the first handoff creates it, with `linear_add_comment`; " <>
+               "each later one edits it in place with `linear_update_comment`, never posting a second brief."
 
     # PR to Code Review.
     assert flat =~
@@ -330,8 +339,7 @@ defmodule SymphonyElixir.PlaybookTest do
     # Human-action handoffs.
     assert flat =~ "After a `linear_request_human_action` request, leave the review brief (see `Review brief`) pointing to the request"
 
-    # The brief is never read as a person's comment on the plan, and the workpad points to it.
-    assert flat =~ "skip the workpad, the review brief, QA reports"
+    # The workpad points to the brief.
     assert flat =~ "The workpad is the agent's log: plan, checklist, validation evidence and notes."
     assert flat =~ "The person reviewing reads the `## Review brief` comment instead"
     assert flat =~ "The one comment written for the person is the review brief, edited in place at each handoff."
@@ -355,6 +363,29 @@ defmodule SymphonyElixir.PlaybookTest do
     for word <- ["Supervisor check", "Auto Review", "In Review", "Human Review", "exact steps"] do
       refute flat =~ word
     end
+  end
+
+  test "no instruction names a Linear read of the ticket or a comment on a plan as a way to change it" do
+    root = Path.expand("../..", __DIR__)
+    instructions = for path <- Path.wildcard(Path.join(root, ".symphony/instructions/*.md")), do: {Path.relative_to(path, root), File.read!(path)}
+    skill = {"priv/skills/linear/SKILL.md", File.read!(Path.join(root, "priv/skills/linear/SKILL.md"))}
+    texts = Enum.to_list(Playbook.partials()) ++ instructions ++ [skill]
+    assert instructions != []
+
+    for {name, text} <- texts do
+      flat = String.replace(text, ~r/\s+/, " ")
+
+      for tool <- ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_comments linear_get_related_issues) do
+        refute text =~ tool, "#{name} names #{tool}"
+      end
+
+      for claim <- ["or a comment on the plan", "or a comment on any part", "or a comment)", "A comment on any part brings"] do
+        refute flat =~ claim, "#{name} names a comment as a way to change a plan: #{claim}"
+      end
+    end
+
+    assert {:ok, review_brief} = Playbook.fetch("review_brief")
+    assert String.replace(review_brief, ~r/\s+/, " ") =~ "each later one edits it in place with `linear_update_comment`"
   end
 
   test "scoped_tools lists the document tools for a ticket's long-lived artifacts" do

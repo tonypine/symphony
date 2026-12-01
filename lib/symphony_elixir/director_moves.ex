@@ -339,9 +339,14 @@ defmodule SymphonyElixir.DirectorMoves do
     with {:ok, to_state} <- target(move, issue, settings),
          {:ok, comment} <- apply_move(move, issue, to_state, input, opts),
          {:ok, to_state} <- start_revision(move, issue, to_state, comment, settings, opts) do
-      finish(move, issue, to_state, comment, opts)
+      finish(move, issue, to_state, comment, opts, %{}, reason_detail(move, input))
     end
   end
+
+  # The reason of an Ask for Changes or a Rework goes on the move's `person.action` event, so the
+  # run the move starts reads what the person asked from the ticket's history (`ticket_events`).
+  defp reason_detail(move, %{reason: reason}) when move in [:changes, :rework], do: %{reason: String.trim(reason)}
+  defp reason_detail(_move, _input), do: %{}
 
   @doc """
   The Director's Decide on a Question with no ticket: one asked on Symphony itself or on a
@@ -1818,14 +1823,15 @@ defmodule SymphonyElixir.DirectorMoves do
       {:error, reason} -> Logger.warning("Failed to record director_move audit event: issue_id=#{issue.id} reason=#{inspect(reason)}")
     end
 
-    record_person_action(move, issue, from_state, to_state, Map.take(extra, [:run_stopped]))
+    record_person_action(move, issue, from_state, to_state, Map.take(extra, [:run_stopped, :reason]))
   end
 
   # Each move the audit records is also the Director's action on the ticket's events, best effort.
   # A Decide records none: its answer is the `decision.recorded` that `SymphonyElixir.Decisions`
   # writes, a Cancel's is its `ticket.cancelled` and a free move's its `ticket.moved`. The control API authenticates one shared
   # token, so the actor is the Director.
-  # A restart's also says whether it ended a run (`run_stopped`).
+  # A restart's also says whether it ended a run (`run_stopped`), and an Ask for Changes' or a
+  # Rework's carries the person's `reason`.
   defp record_person_action(move, _issue, _from_state, _to_state, _details) when move in ["decide", "cancel", "move"], do: :ok
 
   defp record_person_action(move, %Issue{repo_key: repo_key, id: issue_id}, from_state, to_state, details) when is_binary(repo_key) do

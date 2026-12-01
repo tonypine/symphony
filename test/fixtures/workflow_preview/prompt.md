@@ -112,9 +112,8 @@ at its end, through `linear_update_issue_summary(status, links, changelog_entry)
 Images and files attached to the ticket appear in its comments as
 `https://uploads.linear.app/...` links that Symphony has pre-signed, so they download
 without a Linear key: save one with `curl -sSfL -o "$TMPDIR/<name>" '<link>'` and open
-the saved file (an image reads like any other file). A link expires after six hours;
-read the comments again with `linear_get_comments` for a fresh one. Do not copy these
-links into comments or the workpad: they stop working.
+the saved file (an image reads like any other file). A link expires after six hours.
+Do not copy these links into comments or the workpad: they stop working.
 
 
 ## Command and output hygiene
@@ -534,8 +533,8 @@ Rules for every plan ticket run:
   rejected plan's sub-tickets still in `Backlog`, lists them in one comment starting
   `Cancelled for re-plan:`, and starts a re-plan run. Each batch Symphony promotes
   or cancels is listed in one comment on the parent.
-- A person asks for a change to the plan under review with Ask for Changes in the
-  Director (or a comment on the plan): Symphony moves the
+- A person asks for a change to the plan under review with Ask for Changes or Send
+  Decisions in the Director, or a message: Symphony moves the
   parent to `Rework` itself, and the run revises the plan in place and hands it back
   to `Plan Review`. That is a revision, not a rejection: the plan's sub-tickets stay,
   and Symphony posts no `Cancelled for re-plan:` comment.
@@ -557,14 +556,14 @@ Which plan run this is:
 
 - **New plan:** the parent has no sub-tickets yet. Follow the plan run below.
 - **Resume:** the parent is in `Todo` or `In Progress`, has sub-tickets in `Backlog`
-  only, and no person commented since the plan was last handed over for review. A
+  only, and no person asked for changes since the plan was last handed over for review. A
   previous run stopped midway (a usage limit, a crash, a person moving it back).
-  Read the workpad and the newest comments, keep every artifact document, comment
+  Read the workpad and the ticket's history (`ticket_events`), keep every artifact document, comment
   and sub-ticket already made, do only what is left of the plan run below (never
   file a sub-ticket a second time), leave the review brief (see `Review brief`), and
   hand the parent over as the plan run's last step says.
 - **Revise:** the parent is in `Rework` because Symphony moved it there when a person
-  commented on the plan under review, and its plan's sub-tickets are all still there
+  asked for changes to the plan under review, and its plan's sub-tickets are all still there
   (no `Cancelled for re-plan:` comment). Follow the plan revision run below: the plan
   is revised in place, not rebuilt.
 - **Re-plan:** the parent is in `Rework` because a person rejected the plan.
@@ -573,8 +572,8 @@ Which plan run this is:
 
 ### Plan run (a new plan: no `Sub-issues` in the issue context, or the parent is in `Rework` after a rejection)
 
-1. Read the ticket's ask (the `ticket_plan` tool) and its comments, and write the
-   planned split in the workpad.
+1. Read the ticket's ask (the `ticket_plan` tool) and its history (`ticket_events`),
+   and write the planned split in the workpad.
 2. Create each sub-ticket with `linear_create_subissue`, in the order they should
    land. Each one must be deliverable as a single PR, with its own acceptance
    criteria and a line naming any earlier sub-ticket it depends on. For every
@@ -609,7 +608,9 @@ Which plan run this is:
 When the parent is in `Rework` because a person rejected the plan (Symphony's
 `Cancelled for re-plan:` comment is on it):
 
-- Read every review comment and write in the workpad what the new plan changes.
+- Read why the plan was rejected: the `reason` of the Director's `rework` move, a
+  `person.action` event in the ticket's history (`ticket_events`). Write in the
+  workpad what the new plan changes.
 - Symphony has cancelled the rejected plan's sub-tickets that were still in
   `Backlog`, and listed them in a comment on the parent. A `Backlog` sub-ticket a
   person added outside the plan run (a follow-up idea) stays; leave it alone and
@@ -622,31 +623,22 @@ When the parent is in `Rework` because a person rejected the plan (Symphony's
   `What changed since the last brief`, and hand the parent over again as step 5
   says.
 
-### Plan revision run (a person commented on the plan under review)
+### Plan revision run (a person asked for changes to the plan under review)
 
-When a person asks for changes (Ask for Changes in the Director, or a comment) on a
-plan ticket in `Plan Review` whose plan is not approved yet, Symphony moves it to `Rework` and starts this run. It changes the
+When a person asks for changes (Ask for Changes or Send Decisions in the Director, or a
+message) on a plan ticket in `Plan Review` whose plan is not approved yet, Symphony moves it to `Rework` and starts this run. It changes the
 plan in place; it is not a re-plan, and the plan's sub-tickets stay as they are.
 
 What triggers it:
 
-- State: only `Plan Review`. A comment on a parent in any other state starts no
-  revision; to have that plan revised, a person moves the parent to `Rework` with
-  Move to… in the Director.
-- Openers: a comment starting with `Supervisor review:` or `Supervisor note:` never
-  triggers a run, in any state, like Symphony's own comments (the workpad, the
-  review brief, QA reports, `Action needed` requests, the promote and cancel lists,
-  and notes starting `Symphony stopped`, `Symphony parked`, `Symphony couldn't`,
-  `Symphony turned off` or `Symphony quality gate`). The supervisor posts as the operator, and plan
-  approval stays the operator's call.
+- State: only `Plan Review`. To have a plan in any other state revised, a person
+  moves the parent to `Rework` with Move to… in the Director.
 
-1. Read every comment since the plan was handed over for review (newest first with
-   `linear_get_comments`). Only people's comments count: skip the workpad, the
-   review brief, QA reports, `Action needed` requests, Symphony's promote and cancel
-   lists, supervisor notes (`Supervisor review:`, `Supervisor note:`), and integration
-   bots. List in the workpad what each comment asks. The answers to the plan's
-   questions are people's comments too: replies under the requests the plan run
-   raised, also recorded as the ticket's Decisions. Apply each answer
+1. Read what was asked since the plan was handed over for review: an Ask for
+   Changes is the `reason` of the Director's `changes` move, a `person.action` event
+   in the ticket's history (`ticket_events`); the answers Send Decisions gave to the
+   plan's questions are the ticket's Decisions; a message is in its Messages. List in
+   the workpad what each one asks. Apply each answer
    to the plan, and ask any choice the revision leaves open with
    `linear_request_human_action`, as the plan run's step 4 says.
 2. Edit the existing artifacts in place instead of posting new copies: documents
@@ -662,22 +654,19 @@ What triggers it:
 4. The parent's own description is the definition of done the epic review resolves, so
    a change that adds or drops a requirement belongs in its rows and its
    `## User walkthrough`. Your tools do not change the parent's description: state the
-   new wording in the review brief's `What changed since the last brief` and in your
-   reply under the comment, so the person approving the plan can set it.
-5. Reply under each comment with `linear_add_comment` and its `parent_id`: what
-   changed, or why nothing did for a question or a pushback.
-6. Record the changes in the workpad `Notes`. Edit the existing review brief in place
+   new wording in the review brief's `What changed since the last brief`, so the
+   person approving the plan can set it.
+5. Record the changes in the workpad `Notes`. Edit the existing review brief in place
    with `linear_update_comment` (never post a second one): bring every part up to date
    and list under `What changed since the last brief` one line per change and the
-   comment it answers. Then hand the parent back to `Plan Review` with
+   ask it answers. Then hand the parent back to `Plan Review` with
    `linear_update_state` and end the turn. Never
    move it to `Waiting on sub-tickets` and never promote a sub-ticket: approval stays
    a person's move.
 
-A comment on an approved plan (the parent in `Waiting on sub-tickets`, or back in
-`Plan Review` with sub-tickets promoted) changes nothing. Under a new top-level
-comment Symphony replies once that, if it asks for a plan change, moving the parent
-to `Rework` (Move to… in the Director) re-plans it while keeping the sub-tickets already promoted.
+An approved plan (the parent in `Waiting on sub-tickets`, or back in `Plan Review`
+with sub-tickets promoted) is not revised in place: moving the parent to `Rework`
+(Move to… in the Director) re-plans it while keeping the sub-tickets already promoted.
 
 ### The epic close (`Epic Review`; no run of yours)
 
@@ -828,10 +817,9 @@ handoff, leave one comment written for whoever judges the work next, headed
 agent reads it, and with manual review on so does the person confirming the merge),
 a plan handed off to `Plan Review`, and a `linear_request_human_action` decision.
 
-- One brief per ticket. Before writing, look for a comment starting `## Review brief`
-  with `linear_get_comments`. When one exists, edit it in place with
-  `linear_update_comment`, never post a second brief. Only the first handoff creates
-  it, with `linear_add_comment`.
+- One brief per ticket. Only the first handoff creates it, with `linear_add_comment`;
+  each later one edits it in place with `linear_update_comment`, never posting a
+  second brief.
 - Write it before the state move that hands the ticket over.
 - Write for a person who has not read the workpad, the PR or the logs: short, plain
   words, and links instead of pasted content. Never paste a secret, a log or an
@@ -887,9 +875,8 @@ Write `None.` under `Decisions needed` when nothing is open. Fill in
 - **Plan review** (a plan parent in `Plan Review`):
   - Approve: Approve Plan in the Director, which moves the parent to
     `Waiting on sub-tickets`; Symphony promotes its `Backlog` sub-tickets to `Todo`.
-  - Change: answer the plan's questions (Send Decisions in the Inbox, or a reply under
-    each request), or ask for changes (Ask for Changes in the Inbox, or a comment on
-    any part of the plan); Symphony moves the parent to `Rework` and a revision run
+  - Change: answer the plan's questions (Send Decisions in the Inbox), or ask for
+    changes (Ask for Changes in the Inbox, or a message); Symphony moves the parent to `Rework` and a revision run
     edits the plan in place, keeps its sub-tickets and updates this brief. Nothing is
     approved until you approve it.
   - Reject: Reject Plan in the Director, which moves the parent to `Rework`; Symphony cancels
