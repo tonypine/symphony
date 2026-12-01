@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Dispatch.DependsOnTest do
       assert %{depends_on: [%{issue_id: "a", identifier: "MT-1", kind: :done}]} = record("b")
       refute Map.has_key?(record("b"), :blockers)
 
-      # A read of Linear rewrites the record (its phase) and leaves the dependency.
+      # The read of Linear that files the ticket writes its fields, keeps its phase and leaves the dependency.
       issue = %Issue{
         id: "b",
         identifier: "MT-2",
@@ -58,8 +58,8 @@ defmodule SymphonyElixir.Dispatch.DependsOnTest do
         updated_at: DateTime.utc_now()
       }
 
-      assert {:ok, _outcome} = TicketObservation.observe(@repo, issue)
-      assert %{phase: "In Progress", depends_on: [%{issue_id: "a", kind: :done}]} = record("b")
+      assert {:ok, :updated} = TicketObservation.observe(@repo, issue)
+      assert %{phase: "Todo", title: "Depends", depends_on: [%{issue_id: "a", kind: :done}]} = record("b")
 
       # A caller writing back a record it read before, or naming the field, changes nothing of it.
       :ok = RunStore.put_ticket_state(%{record("b") | depends_on: []})

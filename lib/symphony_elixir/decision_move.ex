@@ -5,7 +5,7 @@ defmodule SymphonyElixir.DecisionMove do
   A question Symphony asks may offer an option whose answer is a move: QA's "Send it back to
   Rework" and "Merge without a QA result", a closed pull request's "Cancel". The option carries
   that move as data (`option/2`), so a pick never asks the person to also drag the ticket by hand,
-  which under `dispatch.source: record` is drift moved back anyway. The Question keeps the move on
+  which would change nothing anyway: a move made in Linear by hand never reaches Symphony's record. The Question keeps the move on
   its option (`SymphonyElixir.Questions`). When the person answers with the Inbox's Decide
   (`SymphonyElixir.DirectorMoves`), the picked option's move (`picked/2`) is performed through the
   guard (`perform/4`).

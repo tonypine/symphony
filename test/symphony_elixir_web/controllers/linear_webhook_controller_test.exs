@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Webhook, as: LinearWebhook
   alias SymphonyElixir.Linear.Webhook.Deliveries
-  alias SymphonyElixir.{TicketObservation, TicketState}
+  alias SymphonyElixir.{TicketObservation, TicketSignals}
 
   @endpoint SymphonyElixirWeb.Endpoint
   @secret "lin_wh_test_secret"
@@ -70,67 +70,44 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
   describe "an Issue delivery and the ticket's record" do
     @updated_at "2026-10-29T09:00:00.000Z"
 
-    test "writes the new priority into the record the poll keeps; the next poll finds nothing and counts webhook first" do
+    # TP-1712 c4: once filed, a ticket changes through Symphony only. A delivery about it is
+    # verified, answered 200 and counted, and changes nothing, whatever it carries: no record write,
+    # no ticket event, no announcement, no poll or cycle asked for.
+    test "a delivery about a ticket Symphony holds is answered, counted and changes nothing, whatever it carries" do
       repo_key = Config.repo_key!()
+      Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, orchestrator: self())
       {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
+      :ok = TicketSignals.record_phase(repo_key, "issue-hook", "Code Review")
+      stored = RunStore.get_ticket_state("issue-hook")
+      events = RunStore.list_ticket_events("issue-hook", [])
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+      later = "2026-10-29T09:01:00.000Z"
 
-      conn = post_signed(issue_delivery("update", %{"priority" => 1, "updatedAt" => "2026-10-29T09:01:00.000Z"}))
+      changes = [
+        %{"state" => %{"id" => "state-9", "name" => "Done", "type" => "completed"}},
+        %{"labels" => [%{"id" => "label-2", "name" => "Frontend"}]},
+        %{"priority" => 4},
+        %{"assignee" => %{"id" => "user-9", "name" => "Grace"}},
+        %{"parentId" => "other-epic"}
+      ]
 
-      assert json_response(conn, 200) == %{"status" => "accepted"}
-      assert %{priority: 1, phase: "In Progress", observed_from: :webhook, labels: ["backend"]} = RunStore.get_ticket_state("issue-hook")
+      for fields <- changes do
+        body = issue_delivery("update", Map.put(fields, "updatedAt", later))
+        assert json_response(post_signed(body), 200) == %{"status" => "accepted"}
+      end
 
-      assert %{
-               recent: [%{type: "Issue", action: "update", identifier: "ACME-9", observation: :updated}],
-               observations: %{updated: 1, unrouted: 0, stale: 0, error: 0}
-             } = Deliveries.summary()
+      remove = delivery_body(%{"type" => "Issue", "action" => "remove", "data" => %{"id" => "issue-hook", "identifier" => "ACME-9"}})
+      assert json_response(post_signed(remove), 200) == %{"status" => "accepted"}
 
-      # The poll then reads the same ticket from Linear.
-      repolled = polled_issue(priority: 1, updated_at: ~U[2026-10-29 09:01:00.000Z])
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, repolled, compare: true)
-      assert %{webhook_first: 1, poll_first: 0, poll_first_recent: []} = TicketObservation.summary().compare
+      assert RunStore.get_ticket_state("issue-hook") == stored
+      assert RunStore.list_ticket_events("issue-hook", []) == events
+
+      assert %{total: 6, observations: %{unchanged: 5, updated: 0}, recent: [%{action: "remove", observation: nil} | _]} = Deliveries.summary()
+      refute_received {:"$gen_cast", _request}
+      refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
     end
 
-    test "a delivery carrying an open blocker link writes no blocker, no dependency and no pause into the record" do
-      repo_key = Config.repo_key!()
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
-      blocker = %{"type" => "blocks", "issue" => %{"id" => "issue-blocker", "identifier" => "ACME-8", "state" => %{"name" => "Todo"}}}
-
-      conn = post_signed(issue_delivery("update", %{"priority" => 1, "inverseRelations" => [blocker], "updatedAt" => "2026-10-29T09:01:00.000Z"}))
-
-      assert json_response(conn, 200) == %{"status" => "accepted"}
-      record = "issue-hook" |> RunStore.get_ticket_state() |> TicketState.normalize()
-      assert %{priority: 1, depends_on: []} = record
-      refute Map.has_key?(record, :blockers)
-      assert TicketState.pause_reasons(record) == []
-    end
-
-    test "names each ticket and field a read had to correct before the webhook brought it" do
-      repo_key = Config.repo_key!()
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
-
-      # A by-id read finds a new priority no delivery brought.
-      corrected = polled_issue(priority: 3, updated_at: ~U[2026-10-29 09:02:00.000Z])
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, corrected, source: :by_id, now: ~U[2026-10-29 09:03:00Z])
-
-      assert %{
-               webhook_first: 0,
-               poll_first: 1,
-               poll_first_recent: [%{identifier: "ACME-9", fields: [:priority], source: :by_id, at: ~U[2026-10-29 09:03:00Z]}]
-             } = TicketObservation.summary().compare
-    end
-
-    test "drops an older delivery and counts it stale" do
-      repo_key = Config.repo_key!()
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 1))
-
-      older = issue_delivery("update", %{"priority" => 4, "updatedAt" => "2026-10-29T08:59:00.000Z"})
-      assert json_response(post_signed(older), 200) == %{"status" => "accepted"}
-
-      assert RunStore.get_ticket_state("issue-hook").priority == 1
-      assert %{recent: [%{observation: :stale}], observations: %{stale: 1}} = Deliveries.summary()
-    end
-
-    test "writes nothing for a ticket the poll has no record of, and counts it unrouted" do
+    test "writes nothing for a ticket no repo's poll scope takes, and counts it unrouted" do
       created = issue_delivery("create", %{})
       other_team = issue_delivery("create", %{"team" => %{"id" => "team-x", "key" => "NOPE", "name" => "Nope"}})
 
@@ -141,19 +118,6 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
       summary = Deliveries.summary()
       assert [%{action: "create", observation: :unrouted} | _] = summary.recent
       assert %{unrouted: 2, updated: 0} = summary.observations
-    end
-
-    test "marks the record removed for an Issue remove delivery; a comment is only counted" do
-      {:ok, :updated} = TicketObservation.observe(Config.repo_key!(), polled_issue([]))
-
-      remove = delivery_body(%{"type" => "Issue", "action" => "remove", "data" => %{"id" => "issue-hook", "identifier" => "ACME-9"}})
-      assert json_response(post_signed(remove), 200)
-      assert %DateTime{} = RunStore.get_ticket_state("issue-hook").removed_at
-
-      comment = delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "c1", "body" => "hi", "issueId" => "issue-hook"}})
-      assert json_response(post_signed(comment), 200)
-
-      assert %{recent: [%{type: "Comment", observation: nil}, %{action: "remove", observation: :removed} | _]} = Deliveries.summary()
     end
 
     # TP-1700 c3: a Comment delivery is acknowledged and changes nothing: no record change, no
@@ -190,68 +154,6 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
       refute_received {:"$gen_cast", _request}
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
       refute_received {:plan_read, _id}
-    end
-
-    test "an updated delivery polls the ticket's repo at once; unchanged, stale and unrouted ones ask for nothing" do
-      repo_key = Config.repo_key!()
-      Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, orchestrator: self())
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
-
-      done = issue_delivery("update", %{"state" => %{"id" => "state-9", "name" => "Done", "type" => "completed"}, "updatedAt" => "2026-10-29T09:01:00.000Z"})
-      assert json_response(post_signed(done), 200) == %{"status" => "accepted"}
-      assert_receive {:"$gen_cast", {:request_refresh, ^repo_key, :now}}
-
-      assert json_response(post_signed(done), 200)
-      assert json_response(post_signed(issue_delivery("update", %{"priority" => 4, "updatedAt" => "2026-10-29T08:59:00.000Z"})), 200)
-      assert json_response(post_signed(issue_delivery("create", %{"id" => "issue-new", "identifier" => "ACME-10"})), 200)
-
-      assert Enum.map(Deliveries.summary().recent, & &1.observation) == [:unrouted, :stale, :unchanged, :updated]
-
-      refute_received {:"$gen_cast", _request}
-    end
-
-    # TP-1364: Linear tells the child it moved, never the parent it left.
-    test "a child re-parented away reads its old parent again, so the parent's record lists no child" do
-      repo_key = Config.repo_key!()
-      Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, orchestrator: self())
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue([]))
-
-      child = %{id: "issue-hook", identifier: "ACME-9", state: "In Progress"}
-      parent = polled_issue(id: "parent-hook", identifier: "ACME-8", state: "Waiting on sub-tickets", sub_issues: [child])
-      {:ok, :updated} = TicketObservation.observe(repo_key, parent)
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{parent | sub_issues: [], updated_at: ~U[2026-10-29 09:01:00.000Z]}])
-      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
-
-      moved =
-        delivery_body(%{
-          "type" => "Issue",
-          "action" => "update",
-          "data" => issue_delivery_data(%{"parentId" => "other-epic", "updatedAt" => "2026-10-29T09:01:00.000Z"}),
-          "updatedFrom" => %{"parentId" => "parent-hook"}
-        })
-
-      assert json_response(post_signed(moved), 200) == %{"status" => "accepted"}
-      assert_receive {:ticket_record, ^repo_key, "parent-hook", :changed, [:sub_issues]}, 2_000
-      assert %{sub_issues: [], observed_from: :webhook} = RunStore.get_ticket_state("parent-hook")
-    end
-
-    test "a removal polls the ticket's repo at once; a removal with no record and a comment ask for nothing" do
-      repo_key = Config.repo_key!()
-      Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, orchestrator: self())
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue([]))
-
-      remove = delivery_body(%{"type" => "Issue", "action" => "remove", "data" => %{"id" => "issue-hook", "identifier" => "ACME-9"}})
-      assert json_response(post_signed(remove), 200)
-      assert_receive {:"$gen_cast", {:request_refresh, ^repo_key, :now}}
-
-      unknown = delivery_body(%{"type" => "Issue", "action" => "remove", "data" => %{"id" => "issue-never-seen", "identifier" => "ACME-11"}})
-      comment = delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "c1", "body" => "hi", "issueId" => "issue-hook"}})
-      assert json_response(post_signed(unknown), 200)
-      assert json_response(post_signed(comment), 200)
-
-      assert Enum.map(Deliveries.summary().recent, & &1.observation) == [nil, :no_record, :removed]
-      refute_received {:"$gen_cast", _request}
     end
 
     test "still answers 200 when the record write fails, logged and counted as an error" do

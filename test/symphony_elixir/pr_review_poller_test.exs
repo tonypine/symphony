@@ -655,7 +655,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       end
 
       # A webhook said ACME-1781 was removed: its record stays, and it is never listed.
-      assert :ok = RunStore.put_ticket_state(TicketState.mark_removed(RunStore.get_ticket_state(removed.id), now))
+      assert :ok = RunStore.put_ticket_state(Map.put(RunStore.get_ticket_state(removed.id), :removed_at, now))
 
       comment = %{id: "comment-1", kind: "inline_comment", author: "reviewer", body: "Please handle this edge case.", path: "lib/a.ex", line: 1}
       comment = Map.merge(comment, %{created_at: comment_at, updated_at: comment_at})

@@ -11,7 +11,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, SubIssueWait}
   alias SymphonyElixir.PhaseSteps.WindowTests
   alias SymphonyElixir.PrWatch.Competitors
-  alias SymphonyElixir.{StateMachine, TicketSignals, TicketState, TicketStateReconciler, TokenBudget}
+  alias SymphonyElixir.{StateMachine, TicketSignals, TicketState, TokenBudget}
   alias SymphonyElixir.TicketEvents.Journal
 
   @waiting "Waiting on sub-tickets"
@@ -3174,13 +3174,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert event.summary.title == "Moved to In Progress from Backlog"
       assert RunStore.list_ticket_events("pr", types: ["person.action"]) == []
       assert [%{"move" => "move", "from_state" => "Backlog", "to_state" => "In Progress"}] = audit_records()
-
-      # The reconciler reads Linear in the phase the record owns: nothing to move back.
-      assert {:ok, _outcome} =
-               SymphonyElixir.TicketObservation.observe("repo-director", %{pr("In Progress") | repo_key: "repo-director"}, dispatch_source: "record")
-
-      assert %{phase: "In Progress", phase_owner: :symphony} = RunStore.get_ticket_state("pr")
-      assert RunStore.list_ticket_events("pr", types: ["drift.detected"]) == []
     end
 
     test "a park whose question was never asked has its reason released too; a block report's question stays", %{opts: opts} do
@@ -3270,20 +3263,20 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert %{phase: "Todo"} = RunStore.get_ticket_state("pr")
     end
 
-    test "a ticket created in Linear in Todo (phase owner external) moves to Backlog and stays there", %{opts: opts} do
+    # TP-1712 c8: the move writes the record's phase itself; no read of Linear brings it back. The
+    # ticket's Linear state is left where it was, and the record moves anyway.
+    test "a ticket filed in Todo (phase owner external) moves to Backlog on its record, with no read of Linear", %{opts: opts} do
       RunStore.delete_ticket_state("pr")
       put_issues([%{pr("Todo") | repo_key: "repo-director"}])
-      {:stamped, record} = TicketStateReconciler.reconcile(TicketState.new("repo-director", "pr"), "Todo")
-      :ok = RunStore.put_ticket_state(record)
+      {:ok, :updated} = SymphonyElixir.TicketObservation.observe("repo-director", %{pr("Todo") | repo_key: "repo-director"})
       assert %{phase: "Todo", phase_owner: :external} = RunStore.get_ticket_state("pr")
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :linear_down}])
 
-      assert {:ok, %{from_state: "Todo", to_state: "Backlog", moved: true}} = DirectorMoves.move(:move, "MOT-40", %{to: "Backlog"}, opts)
-      assert_received {:memory_tracker_state_update, "pr", "Backlog"}
-      assert %{phase: "Backlog", phase_owner: :symphony} = record = RunStore.get_ticket_state("pr")
+      log = capture_log(fn -> assert {:ok, %{from_state: "Todo", to_state: "Backlog", moved: true}} = DirectorMoves.move(:move, "MOT-40", %{to: "Backlog"}, opts) end)
 
-      # Linear still reading Todo is drift on a phase Symphony now owns: the record keeps Backlog.
-      assert {:kept, %{phase: "Backlog"}, %{linear_phase: "Todo"}} =
-               TicketStateReconciler.reconcile(record, "Todo", DateTime.utc_now(), "record")
+      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
+      assert %{phase: "Backlog", phase_owner: :symphony} = RunStore.get_ticket_state("pr")
+      assert log =~ "Linear refused the move"
     end
 
     test "a Backlog ticket Symphony has no record of is read from Linear, recorded, and moved to Todo", %{opts: opts} do

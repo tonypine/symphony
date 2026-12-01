@@ -122,7 +122,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert Enum.map(record, & &1.created_at) == Enum.map(cache, & &1.created_at)
     end
 
-    test "on a route whose assignee is not the tracker's, once a webhook reassigns its tickets" do
+    test "on a route whose assignee is not the tracker's, once Symphony reassigns its tickets" do
       workflow!(tracker_assignee: "tracker-worker")
       route = %{name: repo_key(), assignee: "route-worker"}
       [mt_1, mt_2, mt_3] = issues = for n <- 1..3, do: issue("t#{n}", "MT-#{n}", "Todo", assignee_id: "route-worker")
@@ -130,13 +130,13 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       {cache, _record} = assert_same_candidates!(issues, route)
       assert identifiers(cache) == ["MT-1", "MT-2", "MT-3"]
 
-      # A webhook gives MT-2 to the tracker's assignee and unassigns MT-3. The next poll asks Linear for
-      # the route's assignee only, so neither comes back, and the record leaves both out.
+      # MT-2's record goes to the tracker's assignee and MT-3's is unassigned. The next poll asks Linear
+      # for the route's assignee only, so neither comes back, and the record leaves both out.
       later = ~U[2026-10-29 10:00:00Z]
       reassigned = [mt_1, %{mt_2 | assignee_id: "tracker-worker", updated_at: later}, %{mt_3 | assignee_id: nil, updated_at: later}]
 
       for issue <- tl(reassigned) do
-        assert {:ok, :updated} = TicketObservation.observe(repo_key(), issue, source: :webhook)
+        :ok = RunStore.update_ticket_state(issue.id, %{assignee: issue.assignee_id, linear_updated_at: later})
       end
 
       cache = poll!(reassigned, route)
@@ -155,7 +155,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
     test "are counted under the reason that leaves each out, and never read from the store" do
       records = [
         observed(issue("candidate", "MT-1", "Todo")),
-        "removed" |> issue("MT-2", "Todo") |> observed() |> TicketState.mark_removed(@observed_at),
+        "removed" |> issue("MT-2", "Todo") |> observed() |> Map.put(:removed_at, @observed_at),
         TicketState.new(repo_key(), "unobserved", %{issue_identifier: "MT-3", phase: "Todo", title: "Held only"}),
         observed(issue("untitled", "MT-4", "Todo", title: nil)),
         observed(issue("done", "MT-5", "Done")),
@@ -257,7 +257,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       end
 
       # A webhook said MT-4 was removed, and MT-5 was never observed: neither is listed.
-      removed = "removed" |> issue("MT-4", "Code Review") |> observed() |> TicketState.mark_removed(@observed_at)
+      removed = "removed" |> issue("MT-4", "Code Review") |> observed() |> Map.put(:removed_at, @observed_at)
       assert :ok = RunStore.put_ticket_state(removed)
       unobserved = %{issue_identifier: "MT-5", phase: "Code Review", title: "Held"}
       assert :ok = RunStore.put_ticket_state(TicketState.new("default", "unobserved", unobserved))
@@ -364,6 +364,26 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
     end
   end
 
+  describe "a parent's sub-issues" do
+    test "follow its children's records, with a child filed later joining them, and no read of the parent" do
+      done_child = issue("child-1", "MT-41", "Todo", created_at: ~U[2026-10-02 09:00:00Z])
+      unfiled = %{id: "child-x", identifier: "MT-49", state: "Todo"}
+      parent = issue("parent", "MT-40", @waiting, labels: ["plan"], sub_issues: [link(done_child), unfiled])
+
+      # The child moved to Done through Symphony after the parent was filed; a second child was filed
+      # under the parent later.
+      later = issue("child-2", "MT-42", "In Progress", parent: %{identifier: "MT-40"}, created_at: ~U[2026-10-03 09:00:00Z])
+      records = [observed(parent), %{observed(done_child) | phase: "Done"}, observed(later)]
+
+      expected = [%{id: "child-1", identifier: "MT-41", state: "Done"}, unfiled, %{id: "child-2", identifier: "MT-42", state: "In Progress"}]
+      assert %Issue{sub_issues: ^expected} = Candidates.with_sub_issues(Candidates.issue_from_record(observed(parent)), records)
+      assert [%Issue{sub_issues: ^expected} | _children] = Candidates.issues_from_records(records)
+
+      assert %{candidates: candidates} = from_records(records)
+      assert %Issue{sub_issues: ^expected} = Enum.find(candidates, &(&1.id == "parent"))
+    end
+  end
+
   defp assert_same_candidates!(issues, route \\ %{name: repo_key()}) do
     cache = poll!(issues, route)
     # The poll's sweep of the pauses sets none for these tickets: nothing waits on another yet.
@@ -407,12 +427,9 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
 
   # What the poll writes into a ticket's record (`TicketObservation.observe/3`).
   defp observed(%Issue{} = issue) do
-    {record, :changed} =
-      repo_key()
-      |> TicketState.new(issue.id)
-      |> TicketState.observe(issue, @observed_at, :poll)
-
-    record
+    repo_key()
+    |> TicketState.new(issue.id)
+    |> TicketState.observe(issue, @observed_at, :poll)
   end
 
   # A ticket depended on, outside the polled set: only its record, which the gate reads.

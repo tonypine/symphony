@@ -88,7 +88,6 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.Repo.FetchLog,
           SymphonyElixir.Routing.PollLog,
           SymphonyElixir.TicketObservation,
-          SymphonyElixir.Dispatch.Shadow,
           SymphonyElixir.PullRequestPage,
           SymphonyElixir.Repo.Fetcher,
           SymphonyElixir.McpServer,

@@ -1706,9 +1706,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       :counters.put(clock, 1, 60)
       flush()
 
-      # A webhook delivery's title and priority change is announced with those fields only.
-      renamed = %{ticket | title: "Renamed", priority: 1, updated_at: DateTime.add(@now, 60)}
-      {:ok, :updated} = TicketObservation.observe(repo_key, renamed, source: :webhook)
+      # A title and priority change announced with those fields only, and another repo's change.
+      send(pid, {:ticket_record, repo_key, "1", :changed, [:title, :priority]})
       send(pid, {:ticket_record, "other-repo", "1", :changed, [:phase]})
       redecided!(pid)
       assert watch(repo_key, "1") == before

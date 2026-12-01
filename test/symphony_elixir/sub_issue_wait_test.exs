@@ -5,7 +5,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
 
   alias SymphonyElixir.Config.{Schema, SystemSchema}
   alias SymphonyElixir.{RunKind, RunStore, SubIssueWait}
-  alias SymphonyElixir.{TicketObservation, TicketPlan, TicketPullRequest, TicketSignals, TicketState}
+  alias SymphonyElixir.{TicketPlan, TicketPullRequest, TicketSignals, TicketState}
 
   @waiting "Waiting on sub-tickets"
 
@@ -675,7 +675,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute RunStore.merged_wait?("orphaned")
     end
 
-    test "TP-1565: a close through the read by id moves the record to Done, and the drift check after it moves nothing" do
+    test "TP-1565: a close through the read by id moves the record to Done" do
       repo_key = "default"
       RunStore.delete_ticket_state("by-id")
       sub_issues = [%{id: "child-1", identifier: "MT-2002", state: "Canceled"}]
@@ -696,12 +696,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert %{phase: "Done"} = RunStore.get_ticket_state("by-id")
       refute RunStore.merged_wait?("by-id")
 
-      # Linear now says Done, and so does the record: the drift check moves nothing back.
-      done = %{candidate | state: "Done", updated_at: DateTime.utc_now()}
-      assert {:ok, _outcome} = TicketObservation.observe(repo_key, done)
-      refute_received {:memory_tracker_state_update, "by-id", _state}
-      refute Enum.any?(TicketObservation.summary().drift.recent, &(&1.identifier == "MT-2001"))
-      assert %{phase: "Done"} = RunStore.get_ticket_state("by-id")
     end
 
     test "TP-1565: a close whose record cannot move keeps the merge's mark, and the next pass closes it" do
@@ -892,11 +886,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
   end
 
   describe "the close of a ticket read by id (no repo key)" do
-    setup do
-      {:ok, moves} = Task.Supervisor.start_link()
-      %{moves: moves}
-    end
-
     # The real adapter's by-id read carries no repo key: the tracker here holds the ticket without one.
     defp waiting_by_id(issue_id, sub_issues) do
       RunStore.delete_ticket_state(issue_id)
@@ -907,19 +896,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       by_id
     end
 
-    defp observe_on_record(issue, moves) do
-      observed = %{issue | updated_at: DateTime.add(DateTime.utc_now(), 60, :second)}
-      result = TicketObservation.observe("default", observed, dispatch_source: "record", task_supervisor: moves)
-
-      for pid <- Task.Supervisor.children(moves) do
-        ref = Process.monitor(pid)
-        assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
-      end
-
-      result
-    end
-
-    test "moves the record to Done with Linear, so the drift check finds nothing to move back", %{moves: moves} do
+    test "moves the record to Done with Linear" do
       by_id = waiting_by_id("by-id", [%{id: "child-1", identifier: "MT-2002", state: "Done"}])
       :ok = RunStore.put_merged_wait("by-id")
       candidate = %{by_id | repo_key: "default"}
@@ -931,11 +908,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert %{phase: "Done", phase_owner: :symphony} = RunStore.get_ticket_state("by-id")
       refute RunStore.merged_wait?("by-id")
       assert [%{name: "merge settled"}] = ticket_signals("by-id")
-
-      # Linear now says Done, as the record does: no drift, so nothing moves it back.
-      assert {:ok, _outcome} = observe_on_record(%{by_id | state: "Done"}, moves)
-      refute_received {:memory_tracker_state_update, "by-id", _state}
-      assert %{phase: "Done"} = RunStore.get_ticket_state("by-id")
     end
 
     # main's rule (TP-1565) holds: the repo key is the issue's own, never looked up in the record.
@@ -966,7 +938,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert RunStore.merged_wait?("keyless")
     end
 
-    test "closes a stranded ticket: waiting, its merge mark gone, its record saying the pull request merged", %{moves: moves} do
+    test "closes a stranded ticket: waiting, its merge mark gone, its record saying the pull request merged" do
       settings = Config.settings!()
       terminal_states = settings.tracker.terminal_states
       by_id = waiting_by_id("stranded", [%{id: "child-1", identifier: "MT-2002", state: "Canceled"}])
@@ -987,8 +959,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       Orchestrator.close_finished_parents_for_test([candidate], orchestrator_state())
       assert_received {:memory_tracker_state_update, "stranded", "Done"}
       assert %{phase: "Done"} = RunStore.get_ticket_state("stranded")
-      assert {:ok, _outcome} = observe_on_record(%{by_id | state: "Done"}, moves)
-      refute_received {:memory_tracker_state_update, "stranded", _state}
     end
 
     test "reads the merge from the watcher's last read of the pull request" do

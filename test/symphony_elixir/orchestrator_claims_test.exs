@@ -178,11 +178,13 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
     assert :sys.get_state(pid).claimed == MapSet.new([refreshing.id, "issue-blocking"])
   end
 
-  test "a running ticket moved by hand has its record updated by the next tick's by-id read, before the repo poll" do
-    moved = %{issue("issue-moved", "MT-MOVED", "Rework") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    {:ok, :updated} = TicketObservation.observe("default", %{moved | state: "In Progress", updated_at: ~U[2026-10-29 09:00:00Z]})
+  test "a running ticket whose record Symphony moved to a terminal phase is stopped by the next tick, whatever Linear says" do
+    running_issue = %{issue("issue-moved", "MT-MOVED", "In Progress") | updated_at: ~U[2026-10-29 09:00:00Z]}
+    {:ok, :updated} = TicketObservation.observe("default", running_issue)
     pid = start_orchestrator!(:MovedOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [moved])
+    # Linear still says In Progress; a by-id read of it would keep the run going.
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [running_issue])
+    Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     agent_pid = spawn(fn -> receive do: (:stop -> :ok) end)
     on_exit(fn -> Process.exit(agent_pid, :kill) end)
     not_due = System.monotonic_time(:millisecond) + 3_600_000
@@ -191,8 +193,8 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
       running = %{
         pid: agent_pid,
         ref: nil,
-        identifier: moved.identifier,
-        issue: %{moved | state: "In Progress"},
+        identifier: running_issue.identifier,
+        issue: running_issue,
         repo_key: "default",
         started_at: DateTime.utc_now(),
         last_codex_timestamp: nil,
@@ -200,73 +202,19 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
         last_codex_event: nil
       }
 
-      %{state | running: %{moved.id => running}, claimed: MapSet.new([moved.id]), repo_poll_due_at_ms: %{"default" => not_due}}
+      %{state | running: %{running_issue.id => running}, claimed: MapSet.new([running_issue.id]), repo_poll_due_at_ms: %{"default" => not_due}}
     end)
 
-    # The orchestrator publishes its snapshot on a timer, whenever it lands; one now shows the
-    # running entry has what the snapshot reads.
-    send(pid, :publish_snapshot)
-    TicketObservation.reset()
-    send(pid, :run_poll_cycle)
-    wait_until(fn -> RunStore.get_ticket_state(moved.id).phase == "Rework" end)
-    wait_until_idle(pid)
-    assert :sys.get_state(pid).repo_poll_due_at_ms["default"] == not_due
-
-    # An older by-id answer than the record holds is dropped: the record keeps the newer fact.
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{moved | state: "Todo", updated_at: ~U[2026-10-29 09:30:00Z]}])
-    send(pid, :run_poll_cycle)
-    wait_until(fn -> TicketObservation.summary().stale >= 1 end)
-    wait_until_idle(pid)
-
-    record = RunStore.get_ticket_state(moved.id)
-    assert {record.phase, record.linear_updated_at} == {"Rework", ~U[2026-10-29 10:00:00Z]}
-    :sys.replace_state(pid, &%{&1 | running: %{}, claimed: MapSet.new()})
-  end
-
-  test "the dispatch prefetch writes what it read into the candidates' records" do
-    parked = %{issue("issue-prefetch-parked", "MT-PREFETCH", "Backlog") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    # The record an earlier poll made; a by-id read only updates a record the reads already keep.
-    {:ok, :updated} = TicketObservation.observe("default", %{parked | state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]})
-    pid = start_orchestrator!(:PrefetchOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
-
-    # The repo poll is not due; its cache still holds the ticket in Todo, so dispatch reads it again.
-    :sys.replace_state(pid, fn state ->
-      cached = %{issues: [%{parked | state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]}], fetched_at_ms: System.monotonic_time(:millisecond)}
-      not_due = System.monotonic_time(:millisecond) + 3_600_000
-      %{state | repo_poll_due_at_ms: %{"default" => not_due}, repo_poll_cache: %{"default" => cached}}
-    end)
+    put_ticket_phase("default", running_issue.id, "Done")
 
     capture_log(fn ->
       send(pid, :run_poll_cycle)
-      wait_until(fn -> match?(%{phase: "Backlog"}, RunStore.get_ticket_state(parked.id)) end)
+      wait_until(fn -> :sys.get_state(pid).running == %{} end)
+      wait_until_idle(pid)
     end)
 
-    assert :sys.get_state(pid).running == %{}
-  end
-
-  test "the revalidation before a start writes what it read into the ticket's record" do
-    parked = %{issue("issue-revalidated", "MT-REVALIDATED", "Backlog") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    {:ok, :updated} = TicketObservation.observe("default", %{parked | state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]})
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
-
-    candidates = [%{parked | state: "Todo"}]
-    state = orchestrator_state()
-    capture_log(fn -> send(self(), {:state, Orchestrator.dispatch_chosen_issues_for_test(candidates, state)}) end)
-
-    assert_received {:state, %{running: running}}
-    assert running == %{}
-    assert %{phase: "Backlog", issue_identifier: "MT-REVALIDATED", observed_from: :by_id} = RunStore.get_ticket_state(parked.id)
-  end
-
-  test "a by-id read of a ticket no repo has a record of writes no record; the poll files it" do
-    unseen = %{issue("issue-by-id-unseen", "MT-UNSEEN", "Backlog") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [unseen])
-
-    capture_log(fn -> Orchestrator.dispatch_chosen_issues_for_test([%{unseen | state: "Todo"}], orchestrator_state()) end)
-
-    assert RunStore.get_ticket_state(unseen.id) == nil
-    assert TicketObservation.summary().unrouted >= 1
+    refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
+    assert %{phase: "Done"} = RunStore.get_ticket_state(running_issue.id)
   end
 
   # Started with no issues in Linear, so its first poll dispatches nothing.

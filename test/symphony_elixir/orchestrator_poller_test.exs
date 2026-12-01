@@ -407,8 +407,8 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     :ok
   end
 
-  defp dispatch_from!(source, extra \\ "") do
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: #{source}\n" <> extra)
+  defp append_symphony_yml!(yaml) do
+    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> yaml)
     Cache.clear()
   end
 
@@ -452,8 +452,7 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     :ok
   end
 
-  test "on the record source each repo is polled every linear.reconcile_interval_ms, after the usual stagger: three reads per repo in fifteen minutes" do
-    dispatch_from!("record")
+  test "each repo is polled every linear.reconcile_interval_ms, after the usual stagger: three reads per repo in fifteen minutes" do
 
     {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 15 * @minute)
     settle()
@@ -462,12 +461,12 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     assert polled == ["web", "api", "web", "api", "web", "api"]
     assert state.repo_poll_due_at_ms == %{"web" => 15 * @minute, "api" => 15 * @minute + 30_000}
 
-    # The poll is the reconciler: it ran, and the new tickets it read were applied.
-    assert %{last_run_at: %DateTime{}, applied: 2} = TicketObservation.summary().reconcile
+    # The poll ran, and filed the new tickets it read.
+    assert %{last_run_at: %DateTime{}} = TicketObservation.summary().reconcile
   end
 
   test "the interval follows linear.reconcile_interval_ms" do
-    dispatch_from!("record", "linear:\n  reconcile_interval_ms: 60000\n")
+    append_symphony_yml!("linear:\n  reconcile_interval_ms: 60000\n")
 
     {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 3 * @minute)
     settle()
@@ -476,20 +475,7 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     assert state.repo_poll_due_at_ms == %{"web" => 3 * @minute, "api" => 3 * @minute + 30_000}
   end
 
-  test "on the poll source the repo poll keeps issues.poll_interval_ms and only observes" do
-    dispatch_from!("poll")
-
-    {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 15 * @minute)
-
-    # Both repos at boot, then one repo a cycle, each every other cycle: fifteen reads per repo in
-    # fifteen minutes, and web's at the start of the next one.
-    assert Enum.frequencies(polled) == %{"web" => 16, "api" => 15}
-    assert state.repo_poll_due_at_ms == %{"web" => 15 * @minute, "api" => 15 * @minute - 30_000}
-    assert TicketObservation.summary().reconcile == %{last_run_at: nil, applied: 0, reapplied: 0, unobserved_filled: 0}
-  end
-
-  test "on the record source a failed poll is tried again after issues.poll_interval_ms" do
-    dispatch_from!("record")
+  test "a failed poll is tried again after issues.poll_interval_ms" do
     state = %Orchestrator.State{poll_interval_ms: 30_000}
 
     failing = fn _repo -> {:error, :linear_unavailable} end

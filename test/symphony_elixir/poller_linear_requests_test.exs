@@ -167,24 +167,9 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
 
   describe "the orchestrator's tick" do
     # The repo poll's own requests (the poll, and the reads it makes once per interval) are left
-    # out: the tick's by-id reads are the difference between the sources.
-    test "under dispatch.source: poll reads its running, watched and stopped tickets by id" do
+    # out: the tick reads its running, watched and stopped tickets from their records.
+    test "sends no Linear request but the repo poll's" do
       start_linear!(4)
-      dispatch_from!("poll")
-      observe_records()
-
-      {result, _state} = Orchestrator.run_repo_poll_task_for_test(tick_state(), repos(), 0)
-
-      assert %{"SymphonyLinearPoll" => _polls, "SymphonyLinearIssuesById" => 3} = linear_requests()
-      assert {:ok, [%Issue{id: "issue-1", state: "Code Review"}]} = result.running_result
-      queries = linear_queries()
-      assert {"SymphonyLinearPoll", _query} = List.keyfind(queries, "SymphonyLinearPoll", 0)
-      refute Enum.any?(queries, fn {_operation, query} -> query =~ ~r/inverseRelations|issueRelation/ end)
-    end
-
-    test "under dispatch.source: record sends no Linear request but the repo poll's" do
-      start_linear!(4)
-      dispatch_from!("record")
       observe_records()
       Usage.reset()
 
@@ -197,12 +182,10 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
       assert {:ok, [%Issue{id: "issue-4"}]} = result.stopped_result
     end
 
-    test "under dispatch.source: record a watched plan parent in Plan Review is read by id no more" do
+    test "a watched plan parent in Plan Review is taken from its record" do
       start_linear!(4)
-      dispatch_from!("record")
       observe_records()
-      parent = %Issue{id: "issue-2", identifier: "TEAM-2", title: "The plan", state: "Plan Review", labels: ["plan"], updated_at: DateTime.add(@now, 60)}
-      {:ok, :updated} = TicketObservation.observe(@repo_key, parent, source: :poll)
+      :ok = RunStore.update_ticket_state("issue-2", %{phase: "Plan Review", labels: ["plan"], linear_updated_at: DateTime.add(@now, 60)})
       Usage.reset()
 
       {result, _state} = Orchestrator.run_repo_poll_task_for_test(tick_state(), repos(), 0)

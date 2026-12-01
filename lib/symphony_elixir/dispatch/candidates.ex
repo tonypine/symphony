@@ -18,8 +18,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   issue's, for the readers that rebuild a ticket from its record.
 
   `from_records/4` and `issue_from_record/1` are pure: no store read, no Linear read, no process. The
-  orchestrator calls them every poll cycle, to dispatch from them under `dispatch.source: record` and
-  for the shadow (`SymphonyElixir.Dispatch.Shadow`) either way. Under `dispatch.source: record` the PR
+  orchestrator calls them every poll cycle, to dispatch from them. Under `dispatch.source: record` the PR
   and CI watcher takes its watched tickets from them too, with its watched states in place of the
   active ones, and the PR review poller and the CI poller take theirs from `issues_in_phases/2`, which
   reads every repo's records from the store.
@@ -73,17 +72,58 @@ defmodule SymphonyElixir.Dispatch.Candidates do
       terminal: Orchestrator.terminal_state_set(settings)
     }
 
+    records = Enum.map(records, &TicketState.normalize/1)
+    children = children_index(records)
+
     {candidates, excluded} =
       Enum.reduce(records, {[], empty_excluded()}, fn record, {candidates, excluded} ->
-        record = TicketState.normalize(record)
-
         case exclusion(record, filter) do
-          nil -> {[%{issue_from_record(record) | repo_key: repo_key} | candidates], excluded}
+          nil -> {[%{with_children(issue_from_record(record), children) | repo_key: repo_key} | candidates], excluded}
           reason -> {candidates, Map.update!(excluded, reason, &(&1 + 1))}
         end
       end)
 
     %{candidates: Enum.sort_by(candidates, &{&1.identifier, &1.id}), excluded: excluded}
+  end
+
+  @doc """
+  The issues `issue_from_record/1` gives for `records`, each with its sub-issues as its children's
+  records say them (`with_sub_issues/2`).
+  """
+  @spec issues_from_records([map()]) :: [Issue.t()]
+  def issues_from_records(records) when is_list(records) do
+    records = Enum.map(records, &TicketState.normalize/1)
+    children = children_index(records)
+    Enum.map(records, &with_children(issue_from_record(&1), children))
+  end
+
+  @doc """
+  `issue` with its sub-issues as the records in `records` say them: each sub-issue its record was
+  filed with takes its child's phase, and a child filed later (a record whose parent names `issue`)
+  joins them. A filed ticket's state lives in its own record, so a parent's sub-issues follow its
+  children's records, never a read of the parent from Linear. A sub-issue with no record keeps the
+  state it was filed with.
+  """
+  @spec with_sub_issues(Issue.t(), [map()]) :: Issue.t()
+  def with_sub_issues(%Issue{} = issue, records) when is_list(records),
+    do: with_children(issue, records |> Enum.map(&TicketState.normalize/1) |> children_index())
+
+  defp children_index(records) do
+    %{
+      phases: for(%{issue_id: id, phase: phase} <- records, is_binary(id) and is_binary(phase), into: %{}, do: {id, phase}),
+      by_parent:
+        records
+        |> Enum.filter(&(match?(%{identifier: identifier} when is_binary(identifier), &1.parent) and is_binary(&1.issue_id)))
+        |> Enum.sort_by(&{&1.created_at == nil, &1.created_at && DateTime.to_unix(&1.created_at, :microsecond), &1.issue_identifier})
+        |> Enum.group_by(& &1.parent.identifier, &%{id: &1.issue_id, identifier: &1.issue_identifier, state: &1.phase})
+    }
+  end
+
+  defp with_children(%Issue{sub_issues: filed} = issue, %{phases: phases, by_parent: by_parent}) do
+    filed = List.wrap(filed)
+    known = MapSet.new(filed, &Map.get(&1, :id))
+    later = for child <- Map.get(by_parent, issue.identifier, []), not MapSet.member?(known, child.id), do: child
+    %{issue | sub_issues: Enum.map(filed ++ later, &%{&1 | state: Map.get(phases, Map.get(&1, :id), Map.get(&1, :state))})}
   end
 
   @doc """

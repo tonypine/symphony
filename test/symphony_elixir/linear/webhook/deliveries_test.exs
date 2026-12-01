@@ -22,7 +22,7 @@ defmodule SymphonyElixir.Linear.Webhook.DeliveriesTest do
              last_rejected_reason: nil,
              counts: [],
              rejected_reasons: [],
-             observations: %{updated: 0, unchanged: 0, stale: 0, unrouted: 0, removed: 0, no_record: 0, error: 0},
+             observations: %{updated: 0, unchanged: 0, unrouted: 0, error: 0},
              recent: []
            }
   end
@@ -71,7 +71,7 @@ defmodule SymphonyElixir.Linear.Webhook.DeliveriesTest do
 
     summary = Deliveries.summary()
 
-    assert %{updated: 2, unrouted: 1, unchanged: 0, stale: 0, removed: 0, no_record: 0, error: 0} = summary.observations
+    assert %{updated: 2, unrouted: 1, unchanged: 0, error: 0} = summary.observations
     assert Enum.map(summary.recent, & &1.observation) == [nil, :updated, :unrouted, :updated]
   end
 

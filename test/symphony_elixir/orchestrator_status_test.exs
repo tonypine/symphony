@@ -339,10 +339,10 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert claimed == MapSet.new()
   end
 
-  test "dispatch after a readiness task uses the issues that task read, and reads Linear only for the ones it did not" do
+  test "dispatch after a readiness task judges each issue from its record, with no read of Linear" do
     write_workflow_file!(Workflow.workflow_file_path(), quality_gate: %{enabled: false})
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
-    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :PrefetchedDispatchOrchestrator))
+    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :RecordDispatchOrchestrator))
 
     on_exit(fn ->
       Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms)
@@ -350,39 +350,30 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     end)
 
     wait_for_orchestrator_state(pid, &(is_nil(&1.repo_poll_task_ref) and not &1.poll_check_in_progress), 5_000)
-    prefetched = %Issue{id: "issue-prefetched", identifier: "MT-PREFETCHED", title: "Prefetched", state: "Todo"}
-    unread = %Issue{id: "issue-unread", identifier: "MT-UNREAD", title: "Unread", state: "Todo"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [prefetched, %{unread | state: "Backlog"}])
+    parked = %Issue{id: "issue-parked", identifier: "MT-PARKED", title: "Parked", state: "Todo", updated_at: ~U[2026-11-30 09:00:00Z]}
+    {:ok, :updated} = SymphonyElixir.TicketObservation.observe(Config.repo_key!(), parked, source: :poll)
+    # Symphony parked it after the cycle chose it; Linear still says Todo.
+    put_ticket_phase(Config.repo_key!(), parked.id, "Backlog")
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
 
-    send_readiness_result = fn issues, dispatch_refresh ->
+    send_readiness_result = fn issues ->
       ref = make_ref()
       :sys.replace_state(pid, &%{&1 | dispatch_readiness_tasks: %{ref => %{kind: :poll, issues: issues}}})
       result = %{now_ms: System.monotonic_time(:millisecond), age_gc_result: :skipped, quota: nil}
-      send(pid, {ref, {:dispatch_readiness_result, Map.put(result, :dispatch_refresh, dispatch_refresh)}})
+      send(pid, {ref, {:dispatch_readiness_result, result}})
       get_orchestrator_state(pid)
     end
 
-    # The task read the issue parked: dispatch skips it without asking Linear, which would hang here.
+    # A read of Linear would hang here.
     Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
 
     log =
       capture_log(fn ->
-        state = send_readiness_result.([prefetched], %{ids: MapSet.new([prefetched.id]), result: {:ok, [%{prefetched | state: "Backlog"}]}})
+        state = send_readiness_result.([parked])
         assert state.running == %{}
-        assert state.dispatch_refresh == nil
       end)
 
-    assert log =~ ~s(Skipping stale dispatch after issue refresh: issue_id=issue-prefetched issue_identifier=MT-PREFETCHED state="Backlog")
-
-    # A failed read skips the dispatch as a failed refresh does.
-    log = capture_log(fn -> send_readiness_result.([prefetched], %{ids: MapSet.new([prefetched.id]), result: {:error, :linear_down}}) end)
-    assert log =~ "Skipping dispatch; issue refresh failed for issue_id=issue-prefetched issue_identifier=MT-PREFETCHED: :linear_down"
-
-    # An issue the task did not read is read from Linear at dispatch.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 0)
-    log = capture_log(fn -> send_readiness_result.([unread], %{ids: MapSet.new([prefetched.id]), result: {:ok, [prefetched]}}) end)
-    assert log =~ ~s(Skipping stale dispatch after issue refresh: issue_id=issue-unread issue_identifier=MT-UNREAD state="Backlog")
-    assert get_orchestrator_state(pid).running == %{}
+    assert log =~ ~s(Skipping stale dispatch after issue refresh: issue_id=issue-parked issue_identifier=MT-PARKED state="Backlog")
   end
 
   test "an agent's stream of events writes its run's metadata to the run store a bounded number of times" do

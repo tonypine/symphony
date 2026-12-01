@@ -507,17 +507,6 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     assert {:ok, %Issue{repo_key: "default"}} = Orchestrator.revalidate_issue_for_dispatch_for_test(polled, fetcher)
   end
 
-  test "a poll pass that dispatches from the unkeyed by-id read logs no missing repo key" do
-    standalone = issue("standalone", "MT-888", "Todo")
-    unkeyed = %{standalone | repo_key: nil}
-    state = %{orchestrator_state() | dispatch_refresh: %{ids: MapSet.new(["standalone"]), result: {:ok, [unkeyed]}}}
-
-    {state, log} = dispatch_with_log([standalone], state)
-
-    assert Map.has_key?(state.running, "standalone")
-    refute log =~ "with no repo key"
-  end
-
   test "with several repos, an issue with no repo key is not dispatched and says why", ctx do
     write_skipped_workflow!(ctx,
       repos: [

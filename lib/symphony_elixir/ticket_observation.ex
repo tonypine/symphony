@@ -1,81 +1,40 @@
 defmodule SymphonyElixir.TicketObservation do
   @moduledoc """
-  Writes what Symphony reads of a ticket in Linear into its record (`SymphonyElixir.TicketState`),
-  so the record learns from every poll: the ticket's state as the record's `phase`, its title,
-  description, team, project, labels, priority, assignee, sub-issues (each by id, identifier and
-  state), parent, URL, creation time and Linear's `updatedAt`. Linear's blocker links are not read: a
-  ticket's dependencies are Symphony's own (`depends_on`, written by `SymphonyElixir.RunStore`).
+  Files a ticket Symphony has not seen from what a read of Linear says of it, into its record
+  (`SymphonyElixir.TicketState`): the ticket's state as the record's `phase` (unless a move of
+  Symphony's already wrote one), its title, description, team, project, labels, priority, assignee,
+  sub-issues (each by id, identifier and state), parent, URL, creation time and Linear's
+  `updatedAt`. Linear's blocker links are not read: a ticket's dependencies are Symphony's own
+  (`depends_on`, written by `SymphonyElixir.RunStore`).
 
-  `observe/3` reads the record (a new one when the ticket has none), applies
-  `SymphonyElixir.TicketState.observe/4` and writes the observed fields back through
-  `SymphonyElixir.RunStore.update_ticket_state/3` only when one changed, so an identical poll writes
-  nothing and a write never touches the record's pause, verdicts or other fields. A fact older than
-  the record's `linear_updated_at` is dropped. A read whose only news is a newer `updatedAt` (an
-  edit of a filed ticket's title or description, which the record never takes) is unchanged: it
-  writes only the record's `linear_updated_at`, `observed_at` and `observed_from`, so an older fact
-  read after it is still dropped, and announces nothing and asks for no poll. The record keeps which
-  read it last took (`observed_from`: the poll, a by-id read, the PR and CI watcher or a webhook
-  delivery). Only
-  `SymphonyElixir.Dispatch.Candidates` reads the observed fields, and an observation records no
-  ledger event, except for drift. A ticket's title and description are taken from the read that
-  first observes it (the read that files it); once it has a record, no read changes them: the ask is
-  Symphony's record, changed only through Symphony (`SymphonyElixir.TicketState.observe/4`).
+  Linear is only for creating tickets. Once a ticket is filed (its record was observed once:
+  `observed_at` is set), no read of Linear changes its record: its phase, labels, priority,
+  assignee, sub-issues and everything else change through Symphony only. An observation of a filed
+  ticket writes nothing, records no event, announces nothing and asks for no cycle, whatever Linear
+  says, a removal included. A filed parent's sub-issues follow its sub-tickets' records
+  (`SymphonyElixir.TicketSignals.sync_parent/1`).
 
-  Drift: under `dispatch.source: record`, the phase of a record Symphony owns (`phase_owner:
-  :symphony`, written by a move of Symphony's or the Director's) is not read back from Linear. When
-  Linear says another state, the observation keeps the record's phase (the other fields apply as
-  usual), records `drift.detected` with both states, moves the ticket back in Linear to the record's
-  phase (`SymphonyElixir.Tracker.update_issue_state/2`) and records `drift.reverted`, or
-  `drift.revert_failed` with the error (a crash of the move included). Nobody is asked: the hand move
-  is rolled back. The move back runs in a task of its own once the record is written, so a slow
-  Linear never holds up the read that found the drift, and a webhook delivery's bound never cuts it
-  off before its outcome is recorded. A ticket has one move back under way at a time: an observation
-  that finds the drift meanwhile adds nothing. A failed move back is tried again by the next
-  observation that finds the same difference, never sooner, and each event is written once per
-  Linear fact (its `updatedAt`). A Linear state read before the record's
-  phase was written (`updatedAt` older than `phase_at`) is an older fact: the phase is kept and
-  nothing is moved. A phase an observation wrote (`:external`, such as a new ticket's Todo) follows
-  Linear, and under `dispatch.source: poll` every phase does, as before. A record the Director
-  cancelled (`SymphonyElixir.DirectorMoves`' `:cancel`, phase `Canceled` owned by Symphony) is
-  terminal once Linear took the cancel: a later Linear state is no drift on it, and is applied as
-  Linear wrote it. While the cancel's Linear write is still pending (a `:phase` mark on the record),
-  Linear's state is drift as on any phase Symphony owns, and the ticket is moved back to Canceled.
+  `observe/3` files the ticket under `repo_key`. A filing writes no ledger event. A new record
+  filed by a read other than the poll's or a by-id read is announced as
+  `{:ticket_record, repo_key, issue_id, :changed, fields}`
+  (`SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records/0`), so the orchestrator asks for
+  a cycle of its repo at once; the poll's and the by-id reads' filings tell the situation recorder.
 
-  `observe_delivery/2` observes what a Linear webhook delivery says (`SymphonyElixir.Linear.Webhook.parse/1`)
-  the same way, under the repo that already holds the ticket's record, or marks the record removed. A
-  ticket with no record yet is filed under the one repo whose poll scope takes it
-  (`SymphonyElixir.Routing.PollScope`), from a by-id read of it. `observe_held/2` does the same for a
-  by-id read, which carries no repo key either, and leaves a ticket with no record to the poll.
+  `observe_delivery/2` takes a verified Linear webhook delivery
+  (`SymphonyElixir.Linear.Webhook.parse/1`). A delivery about a ticket Symphony holds a record of is
+  `:unchanged`: nothing is written. A ticket with no record yet is filed under the one repo whose
+  poll scope takes it (`SymphonyElixir.Routing.PollScope`), from a by-id read of it, and asks for a
+  poll of that repo at once (`SymphonyElixir.Orchestrator.request_refresh/3`).
 
-  A delivery that changes a record (`:updated`, or `:removed`) asks for a poll of the record's repo
-  at once (`SymphonyElixir.Orchestrator.request_refresh/3`), so dispatch reads the change from Linear
-  within seconds instead of at the next timed poll; the orchestrator coalesces the requests as it
-  does Symphony's own moves. A by-id read or a poll asks for none.
-
-  A write that changed a record, other than the poll's and a by-id read's, and a removal, are
-  announced as `{:ticket_record, repo_key, issue_id, :changed, fields}`
-  (`SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records/0`), `fields` naming the observed
-  fields the write changed (all of them for a new record, `[:removed_at]` for a removal): with
-  `dispatch.source: record` the orchestrator asks for a cycle of the ticket's repo at once, and the
-  PR watcher re-decides the ticket when its phase changed. The poll's and the by-id
-  reads' changes are not announced, since the cycle that made them dispatches from them right after.
-
-  Every read other than a webhook delivery is compared with the webhook: a read that changes a field
-  the webhook carries (state, identifier, labels, priority, assignee, URL) of an existing
-  record, while `linear.webhooks.enabled` is on, counts as "poll first", and the last ten keep the
-  ticket and the fields; a read that changes none of them while the record's last change came from a
-  webhook counts as "webhook first", once for each change the webhook brought.
-
-  Reconcile: under `dispatch.source: record` the repo poll runs on `linear.reconcile_interval_ms` and
-  only reconciles the record with Linear (`reconcile_all/3`). It observes the repo's tickets as any
-  poll does (a change made in Linear is applied, drift moved back), then, in a task of its own, projects
-  again what the record marks as failed (`pending_projection`: a move of Symphony's whose Linear write
-  failed, the pause's labels) and reads by id the repo's records no read observed yet, once each. It never
+  `reconcile_all/3` is the repo poll's: it files the polled tickets Symphony has not seen, then, in
+  a task of its own, projects again what the record marks as failed (`pending_projection`: a move of
+  Symphony's whose Linear write failed, the pause's labels), files from a by-id read the repo's
+  records no read observed yet, and captures again a plan's brief whose capture failed. It never
   decides a phase: it re-projects the record's own.
 
-  What each observation did, and the drift it found, are counted in a public ETS table owned by this
-  server, for the state payload: the counts are diagnostic and start again from zero when Symphony
-  restarts. Without the server (some tests), counting is a no-op and the summary is all zeros.
+  What each observation did is counted in a public ETS table owned by this server, for the state
+  payload: the counts are diagnostic and start again from zero when Symphony restarts. Without the
+  server (some tests), counting is a no-op and the summary is all zeros.
   """
 
   use GenServer
@@ -91,89 +50,36 @@ defmodule SymphonyElixir.TicketObservation do
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @table __MODULE__
-  @outcomes [:updated, :unchanged, :stale]
-  @recent_limit 10
-  @canceled_phases ["canceled", "cancelled"]
+  @outcomes [:updated, :unchanged]
   # The records no read observed yet that one reconcile reads by id: one Linear page.
   @fill_limit 50
   # Well under Linear's 5 s delivery timeout, which also covers the signature check and the relay.
   @delivery_timeout_ms 2_000
-  # The record's fields an `Issue` webhook delivery carries, which a later read should find unchanged.
-  @webhook_fields [:issue_identifier, :phase, :labels, :priority, :assignee, :url]
 
-  @type outcome :: :updated | :unchanged | :stale
+  @typedoc "`:updated` when the observation filed the ticket, `:unchanged` when Symphony already holds it."
+  @type outcome :: :updated | :unchanged
 
   @typedoc """
   What `observe_delivery/2` did with a delivery: an observation's outcome, `:unrouted` (no repo, or
-  several, hold a record of the ticket), `:removed` (a record marked removed), `:no_record` (a
-  removal of a ticket with no record) or `:error` (the store refused it, or the observation crashed
-  or timed out).
+  several, would file the ticket) or `:error` (the store or the by-id read failed, or the
+  observation crashed or timed out).
   """
-  @type delivery_outcome :: outcome() | :unrouted | :removed | :no_record | :error
+  @type delivery_outcome :: outcome() | :unrouted | :error
 
   @typedoc "How many observations had each outcome."
-  @type counts :: %{
-          updated: non_neg_integer(),
-          unchanged: non_neg_integer(),
-          stale: non_neg_integer(),
-          errors: non_neg_integer()
-        }
-
-  @typedoc "How many issues of a by-id read had each outcome, and how many no single repo holds."
-  @type held_counts :: %{
-          updated: non_neg_integer(),
-          unchanged: non_neg_integer(),
-          stale: non_neg_integer(),
-          unrouted: non_neg_integer(),
-          errors: non_neg_integer()
-        }
-
-  @typedoc "A read that changed fields a webhook should have brought first."
-  @type poll_first :: %{
-          identifier: String.t() | nil,
-          fields: [atom()],
-          source: TicketState.observation_source(),
-          at: DateTime.t()
-        }
-
-  @type compare :: %{webhook_first: non_neg_integer(), poll_first: non_neg_integer(), poll_first_recent: [poll_first()]}
-
-  @typedoc "A drift an observation found on a phase Symphony owns, and whether moving the ticket back worked."
-  @type drift_entry :: %{
-          identifier: String.t() | nil,
-          record_phase: String.t(),
-          linear_phase: String.t(),
-          outcome: :reverted | :revert_failed,
-          at: DateTime.t()
-        }
-
-  @type drift :: %{
-          detected: non_neg_integer(),
-          reverted: non_neg_integer(),
-          revert_failed: non_neg_integer(),
-          recent: [drift_entry()]
-        }
+  @type counts :: %{updated: non_neg_integer(), unchanged: non_neg_integer(), errors: non_neg_integer()}
 
   @typedoc """
-  What the reconciler did since Symphony started: when it last ran, how many changes made in Linear
-  its observations applied, how many failed projections it made again, and how many records no read
-  had observed it filled.
+  What the reconciler did since Symphony started: when it last ran, how many failed projections it
+  made again, and how many records no read had observed it filed.
   """
-  @type reconcile :: %{
-          last_run_at: DateTime.t() | nil,
-          applied: non_neg_integer(),
-          reapplied: non_neg_integer(),
-          unobserved_filled: non_neg_integer()
-        }
+  @type reconcile :: %{last_run_at: DateTime.t() | nil, reapplied: non_neg_integer(), unobserved_filled: non_neg_integer()}
 
   @type summary :: %{
           updated: non_neg_integer(),
           unchanged: non_neg_integer(),
-          stale: non_neg_integer(),
           unrouted: non_neg_integer(),
           errors: non_neg_integer(),
-          compare: compare(),
-          drift: drift(),
           reconcile: reconcile()
         }
 
@@ -189,21 +95,15 @@ defmodule SymphonyElixir.TicketObservation do
   end
 
   @doc """
-  Observes one `issue` of `repo_key`. `opts`:
+  Observes one `issue` of `repo_key`: files it when Symphony holds no filed record of it. `opts`:
 
   - `:now` — the observation time, defaulting to now
   - `:source` — the read it came from (`t:SymphonyElixir.TicketState.observation_source/0`),
     defaulting to `:poll`
-  - `:compare` — whether a read that changes a webhook field counts as "poll first", defaulting to
-    `linear.webhooks.enabled`
-  - `:dispatch_source` — `"record"` or `"poll"`, defaulting to `dispatch.source`: under `"record"` a
-    phase Symphony owns is kept and Linear moved back (see the module doc)
-  - `:task_supervisor` — the `Task.Supervisor` the move back runs under, defaulting to
-    `SymphonyElixir.TaskSupervisor`
 
-  Returns `{:ok, :updated}` when the record changed and was written, `{:ok, :unchanged}` when it
-  already held what the issue says, `{:ok, :stale}` when the issue is older than the record (it is
-  dropped), and `{:error, reason}` when the store refused the read or the write.
+  Returns `{:ok, :updated}` when the ticket was filed, `{:ok, :unchanged}` when Symphony already
+  holds a filed record of it (nothing is written), and `{:error, reason}` when the store refused the
+  read or the write.
   """
   @spec observe(String.t(), Issue.t(), keyword()) :: {:ok, outcome()} | {:error, term()}
   def observe(repo_key, %Issue{id: issue_id} = issue, opts \\ []) when is_binary(issue_id) do
@@ -212,7 +112,7 @@ defmodule SymphonyElixir.TicketObservation do
 
     result =
       with {:ok, stored} <- read(issue_id) do
-        observe_record(repo_key, stored, issue, {now, source}, opts)
+        if filed?(stored), do: {:ok, :unchanged}, else: file(repo_key, stored, issue, {now, source})
       end
 
     count(result)
@@ -220,83 +120,114 @@ defmodule SymphonyElixir.TicketObservation do
   end
 
   @doc """
-  Observes what a verified Linear webhook delivery says (`SymphonyElixir.Linear.Webhook.parse/1`):
-  an `Issue` create or update goes through `observe/3` with `source: :webhook`, under the repo whose
-  record of the ticket the reads already keep, an `Issue` remove marks the ticket's record in
-  every configured repo removed. Any other delivery (a `Comment` one included) is not observed, and
-  gives nil.
-
-  A ticket no configured repo has a record of yet (a new one) is filed under the one repo whose poll
-  would return it, as `SymphonyElixir.Routing.PollScope.route/3` decides from the delivery's fields.
-  A delivery carries no sub-issues, so the record is written from a by-id read of the
-  ticket (`:tracker`'s `fetch_issue_states_by_ids/1`, default `SymphonyElixir.Tracker`), still with
-  `source: :webhook`: a new record is `:updated`, asks for the poll below and is announced, so under
-  `dispatch.source: record` a new ticket dispatches from its first delivery. A ticket no repo's scope
-  or several take, or whose scope the delivery can't settle, is `:unrouted` and nothing is written:
-  the next poll files it; so is one the read doesn't return, and a failed read is `:error`. A ticket
-  held in several repos is `:unrouted` too, as the poll counts it a conflict.
+  Observes what a verified Linear webhook delivery says (`SymphonyElixir.Linear.Webhook.parse/1`).
+  An `Issue` create or update about a ticket a configured repo holds a record of is `:unchanged`:
+  nothing is written, whatever it carries. A ticket no configured repo has a record of yet (a new
+  one) is filed under the one repo whose poll would return it, as
+  `SymphonyElixir.Routing.PollScope.route/3` decides from the delivery's fields. A delivery carries
+  no sub-issues, so the record is written from a by-id read of the ticket (`:tracker`'s
+  `fetch_issue_states_by_ids/1`, default `SymphonyElixir.Tracker`) with `source: :webhook`: it is
+  `:updated`, asks the orchestrator for a poll of that repo at once and is announced, so a new
+  ticket dispatches from its first delivery. A ticket no repo's scope or several take, or whose
+  scope the delivery can't settle, is `:unrouted` and nothing is written: the next poll files it;
+  so is one the read doesn't return, and a failed read is `:error`. Any other delivery (a removal
+  or a `Comment` one included) is not observed, and gives nil.
 
   The work runs in a task bounded by `:timeout_ms` (default two seconds, well under the five Linear
-  waits for an answer), so a crash or a hang is logged and returned as `:error`, never raised. A
-  drift's move back runs outside that bound, in a task of its own.
-  A delivery that updated a record, or marked one removed, asks the orchestrator for a poll of that
-  repo at once; no other outcome asks for one.
+  waits for an answer), so a crash or a hang is logged and returned as `:error`, never raised.
   `opts`: `:repos`, `:timeout_ms`, `:orchestrator` (the server asked for the poll, default
   `SymphonyElixir.Orchestrator`), `:tracker`, `:tracker_settings` and `:viewer_id` (those of
   `SymphonyElixir.Routing.PollScope.route/3`), and those of `observe/3`.
   """
   @spec observe_delivery(Webhook.parsed(), keyword()) :: delivery_outcome() | nil
   def observe_delivery(parsed, opts \\ []) do
-    if observed_delivery?(parsed), do: bounded(parsed, opts)
+    if match?({:issue, _action, %Issue{}, _updated_at}, parsed), do: bounded(parsed, opts)
   end
 
   @doc """
-  Observes the parents a child's delivery touched (`SymphonyElixir.Linear.Webhook.parent_ids/1`):
-  a child re-parented away, filed, removed or moved to another state changes its parent's sub-issue
-  list, but Linear sends that change to the child, never to the parent. So the parents are read by
-  id (one Linear request, `:tracker`'s `fetch_issue_states_by_ids/1`) and each observed like a
-  delivery (`source: :webhook`) under the repo whose record of it the reads already keep: a changed
-  record is announced and asks for a poll of its repo at once, so a parent left with no open
-  sub-issue closes out within seconds. A parent no repo holds a record of is left to the poll
-  (`unrouted`), and a failed read is counted under `errors`. Returns the counts, as
-  `observe_held/2` does. `opts`: `:repos`, `:orchestrator`, `:tracker`, and those of `observe/3`.
+  Files the tickets of the repo poll's read (`issues`) Symphony has not seen, under `repo_key`, oldest
+  first, and returns how many had each outcome. Then, in a task of its own (`:task_supervisor`), so
+  the caller never waits on Linear:
+
+  - each projection the record marks as failed (`TicketState.pending_projection`) is made again from
+    the record as it is right before the write: a phase Symphony owns is written to Linear
+    (`Tracker.update_issue_state/2`), the labels and Decisions section the pause projector renders
+    applied again (`SymphonyElixir.Pauses.Projector.apply/2`), and that mark dropped (counted under
+    `reapplied`); a newer mark written meanwhile stays. A projection the poll's issue already shows
+    is dropped with no write; one whose phase is no longer Symphony's, or whose ticket an older
+    build marked removed, is dropped too; one whose write fails stays for the next run.
+  - the repo's records no read observed yet (no `observed_at`, not removed, never found
+    missing) and the poll did not return are read by id, at most 50 a run, and filed (counted
+    under `unobserved_filled`). One Linear does not return (archived or deleted) is marked
+    `not_found_at` and not read again.
+  - each record in `Plan Review` whose capture of the plan's brief failed (`plan_brief_error`) is
+    captured again (`SymphonyElixir.PlanBrief.retry_failed/3`).
+
+  `opts`: `:tracker` (default `SymphonyElixir.Tracker`), `:task_supervisor` (default
+  `SymphonyElixir.TaskSupervisor`), and those of `observe/3`.
   """
-  @spec observe_parents([String.t()], keyword()) :: held_counts()
-  def observe_parents(parent_ids, opts) when is_list(parent_ids) do
+  @spec reconcile_all(String.t(), [Issue.t()], keyword()) :: counts()
+  def reconcile_all(repo_key, issues, opts) when is_binary(repo_key) and is_list(issues) do
+    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
+    counts = observe_each(repo_key, issues, opts)
+    remember_reconcile(now)
+    follow_up(repo_key, issues, opts)
+    counts
+  end
+
+  @doc """
+  Files `issues` that may belong to several repos, such as the PR and CI watcher's read, which
+  covers every repo. Each issue goes to the repo it routes to (`SymphonyElixir.Routing.Resolver.with_repo_key/2`;
+  an issue that already has a key keeps it), and an issue no repo takes is skipped. `opts`: `:repos`,
+  defaulting to the configured repos, and those of `observe/3`. Returns the outcomes across repos.
+  """
+  @spec observe_routed([Issue.t()], keyword()) :: counts()
+  def observe_routed(issues, opts \\ []) when is_list(issues) do
     {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
-    {orchestrator, opts} = Keyword.pop(opts, :orchestrator, Orchestrator)
-    empty = Map.put(empty_summary(), :unrouted, 0)
 
-    with [_ | _] = ids <- Enum.uniq(parent_ids),
-         {:ok, issues} <- fetch_by_ids(Keyword.get(opts, :tracker, Tracker), ids) do
-      opts = Keyword.put(opts, :source, :webhook)
-      Enum.reduce(issues, empty, &observe_parent(&1, repos, orchestrator, opts, &2))
-    else
-      [] ->
-        empty
-
-      {:error, reason} ->
-        Logger.warning("Reading the parents of a delivered sub-issue failed parent_ids=#{inspect(parent_ids)}: #{inspect(reason)}")
-        bump(:errors)
-        %{empty | errors: 1}
-    end
-  end
-
-  defp observe_parent(issue, repos, orchestrator, opts, acc) do
-    {outcome, repo_key} = observe_held_issue(issue, repos, opts)
-    if outcome == :updated, do: Orchestrator.request_refresh(orchestrator, repo_key, due: :now)
-    Map.update!(acc, held_count_key(outcome), &(&1 + 1))
+    issues
+    |> Enum.flat_map(&route(&1, repos))
+    |> Enum.group_by(fn {repo_key, _issue} -> repo_key end, fn {_repo_key, issue} -> issue end)
+    |> Enum.reduce(empty_summary(), fn {repo_key, repo_issues}, acc ->
+      Map.merge(acc, observe_each(repo_key, repo_issues, opts), fn _outcome, left, right -> left + right end)
+    end)
   end
 
   @doc """
-  Observes every issue of `issues` for `repo_key` (see `observe/3`), oldest first, and returns how
-  many had each outcome. A store error is logged with the issue it was for and counted under `errors`; it never
-  stops the others.
+  How many observations had each outcome since Symphony started, how many deliveries no single repo
+  would file (`unrouted`), and what the reconciler did.
   """
-  @spec observe_all(String.t(), [Issue.t()], keyword()) :: counts()
-  def observe_all(repo_key, issues, opts) when is_list(issues) do
-    # Oldest first, then by identifier: the tickets this read shows Symphony for the first time join
-    # the dispatch queue in that order (`SymphonyElixir.Dispatch.Queue`).
+  @spec summary() :: summary()
+  def summary do
+    entries = :ets.tab2list(@table)
+
+    [:unrouted, :errors | @outcomes]
+    |> Map.new(&{&1, lookup(entries, &1, 0)})
+    |> Map.put(:reconcile, %{
+      last_run_at: lookup(entries, :reconcile_last_run_at, nil),
+      reapplied: lookup(entries, :reconcile_reapplied, 0),
+      unobserved_filled: lookup(entries, :reconcile_unobserved_filled, 0)
+    })
+  rescue
+    ArgumentError ->
+      empty_summary()
+      |> Map.put(:unrouted, 0)
+      |> Map.put(:reconcile, %{last_run_at: nil, reapplied: 0, unobserved_filled: 0})
+  end
+
+  @doc "Forgets every count."
+  @spec reset() :: :ok
+  def reset do
+    :ets.delete_all_objects(@table)
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
+  # Oldest first, then by identifier: the tickets this read shows Symphony for the first time join
+  # the dispatch queue in that order (`SymphonyElixir.Dispatch.Queue`). A store error is logged with
+  # the issue it was for and counted under `errors`; it never stops the others.
+  defp observe_each(repo_key, issues, opts) do
     issues
     |> Enum.sort_by(&created_order/1)
     |> Enum.reduce(empty_summary(), fn issue, acc ->
@@ -311,130 +242,6 @@ defmodule SymphonyElixir.TicketObservation do
     end)
   end
 
-  @doc """
-  Reconciles `repo_key`'s ticket records with what the repo poll read of Linear (`issues`), as the
-  repo poll does under `dispatch.source: record`. Each issue is observed (`observe_all/3`): a change
-  made in Linear is applied (counted under `applied`), and drift on a phase Symphony owns is moved
-  back. Then, in a task of its own (`:task_supervisor`), so the caller never waits on Linear:
-
-  - each projection the record marks as failed (`TicketState.pending_projection`) is made again from
-    the record as it is right before the write: a phase Symphony owns is written to Linear
-    (`Tracker.update_issue_state/2`), the labels and Decisions
-    section the pause projector renders applied again (`SymphonyElixir.Pauses.Projector.apply/2`),
-    and that mark dropped (counted
-    under `reapplied`); a newer mark written meanwhile stays. A projection the poll's issue already
-    shows is dropped with no write; one whose phase is no longer Symphony's, or whose ticket was
-    removed, is dropped too; one whose write fails stays for the next run.
-  - the repo's records no read observed yet (no `linear_updated_at`, not removed, never found
-    missing) and the poll did not return are read by id, at most 50 a run, and observed (counted
-    under `unobserved_filled`). One Linear does not return (archived or deleted) is marked
-    `not_found_at` and not read again.
-  - the repo's parents in `Plan Review`, `Waiting on sub-tickets` or `Epic Review` the poll did not
-    return are read by id, at most 50 a run, and observed, so a sub-issue list a missed delivery
-    left behind (a child re-parented away, cancelled or deleted) is current within one interval.
-  - each record in `Plan Review` whose capture of the plan's brief failed (`plan_brief_error`) is
-    captured again (`SymphonyElixir.PlanBrief.retry_failed/3`).
-
-  Returns the observations' counts. `opts`: `:tracker` (default `SymphonyElixir.Tracker`),
-  `:task_supervisor` (default `SymphonyElixir.TaskSupervisor`), and those of `observe/3`.
-  """
-  @spec reconcile_all(String.t(), [Issue.t()], keyword()) :: counts()
-  def reconcile_all(repo_key, issues, opts) when is_binary(repo_key) and is_list(issues) do
-    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    counts = observe_all(repo_key, issues, opts)
-    remember_reconcile(now, counts.updated)
-    follow_up(repo_key, issues, opts)
-    counts
-  end
-
-  @doc """
-  Observes the issues of a by-id read, which carries no repo key, the way `observe_delivery/2`
-  observes a delivery: each issue goes through `observe/3` under the repo whose record of the ticket
-  the reads already keep. A ticket no configured repo has a record of yet is skipped and counted
-  `unrouted`, as the poll creates its record; one held in several repos is `unrouted` too, as the poll
-  counts it a conflict. A store error is logged with the issue it was for and counted under `errors`.
-  `opts`: `:repos`, defaulting to the configured repos, and those of `observe/3`.
-  """
-  @spec observe_held([Issue.t()], keyword()) :: held_counts()
-  def observe_held(issues, opts \\ []) when is_list(issues) do
-    {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
-
-    Enum.reduce(issues, Map.put(empty_summary(), :unrouted, 0), fn issue, acc ->
-      {outcome, _repo_key} = observe_held_issue(issue, repos, opts)
-      key = held_count_key(outcome)
-      Map.update!(acc, key, &(&1 + 1))
-    end)
-  end
-
-  @doc """
-  Observes `issues` that may belong to several repos, such as the PR and CI watcher's read, which
-  covers every repo. Each issue goes to the repo it routes to (`SymphonyElixir.Routing.Resolver.with_repo_key/2`;
-  an issue that already has a key keeps it), and an issue no repo takes is skipped. `opts`: `:repos`,
-  defaulting to the configured repos, and those of `observe/3`. Returns the outcomes across repos.
-  """
-  @spec observe_routed([Issue.t()], keyword()) :: counts()
-  def observe_routed(issues, opts \\ []) when is_list(issues) do
-    {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
-
-    issues
-    |> Enum.flat_map(&route(&1, repos))
-    |> Enum.group_by(fn {repo_key, _issue} -> repo_key end, fn {_repo_key, issue} -> issue end)
-    |> Enum.reduce(empty_summary(), fn {repo_key, repo_issues}, acc ->
-      Map.merge(acc, observe_all(repo_key, repo_issues, opts), fn _outcome, left, right -> left + right end)
-    end)
-  end
-
-  @doc """
-  How many observations had each outcome since Symphony started, how many issues of a by-id read or
-  a delivery no single repo holds a record of (`unrouted`), the comparison with the
-  webhook: how many reads found the webhook first, how many the poll first, and the last ten poll
-  first, newest first, and the drift on phases Symphony owns: how many observations found it, how
-  many moved the ticket back and how many failed to, and the last ten, newest first.
-  """
-  @spec summary() :: summary()
-  def summary do
-    entries = :ets.tab2list(@table)
-    poll_first = lookup(entries, :poll_first, 0)
-    detected = lookup(entries, :drift_detected, 0)
-
-    counts = Map.new([:unrouted, :errors | @outcomes], &{&1, lookup(entries, &1, 0)})
-
-    counts
-    |> Map.put(:compare, %{
-      webhook_first: lookup(entries, :webhook_first, 0),
-      poll_first: poll_first,
-      poll_first_recent: recent(entries, :poll_first, poll_first)
-    })
-    |> Map.put(:drift, %{
-      detected: detected,
-      reverted: lookup(entries, :drift_reverted, 0),
-      revert_failed: lookup(entries, :drift_revert_failed, 0),
-      recent: recent(entries, :drift, detected)
-    })
-    |> Map.put(:reconcile, %{
-      last_run_at: lookup(entries, :reconcile_last_run_at, nil),
-      applied: lookup(entries, :reconcile_applied, 0),
-      reapplied: lookup(entries, :reconcile_reapplied, 0),
-      unobserved_filled: lookup(entries, :reconcile_unobserved_filled, 0)
-    })
-  rescue
-    ArgumentError ->
-      empty_summary()
-      |> Map.put(:unrouted, 0)
-      |> Map.put(:compare, %{webhook_first: 0, poll_first: 0, poll_first_recent: []})
-      |> Map.put(:drift, %{detected: 0, reverted: 0, revert_failed: 0, recent: []})
-      |> Map.put(:reconcile, %{last_run_at: nil, applied: 0, reapplied: 0, unobserved_filled: 0})
-  end
-
-  @doc "Forgets every count."
-  @spec reset() :: :ok
-  def reset do
-    :ets.delete_all_objects(@table)
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
   defp observe_issue(repo_key, %Issue{id: issue_id} = issue, opts) when is_binary(issue_id), do: observe(repo_key, issue, opts)
 
   defp observe_issue(_repo_key, _issue, _opts) do
@@ -442,9 +249,8 @@ defmodule SymphonyElixir.TicketObservation do
     {:error, :invalid_issue}
   end
 
-  defp remember_reconcile(now, applied) do
+  defp remember_reconcile(now) do
     :ets.insert(@table, {:reconcile_last_run_at, now})
-    bump(:reconcile_applied, applied)
   rescue
     ArgumentError -> :ok
   end
@@ -474,7 +280,6 @@ defmodule SymphonyElixir.TicketObservation do
             do: reproject(repo_key, record.issue_id, TicketState.projection_of(mark), Map.get(polled, record.issue_id), tracker)
 
         fill_unobserved(repo_key, records, polled, tracker, opts)
-        refresh_parents(repo_key, records, polled, tracker, opts)
         PlanBrief.retry_failed(repo_key, records, [])
 
       {:error, reason} ->
@@ -487,8 +292,7 @@ defmodule SymphonyElixir.TicketObservation do
   # Makes a failed projection again from the record's truth, unless the poll already shows it or it
   # no longer applies, and drops its mark once Linear holds it. The record is read again right before
   # the write, so a move or a pause since the run listed the records is the one written; and only that
-  # read's mark is dropped, so a mark written while Linear is written stays for the next run. A move
-  # that lands in Linear between this read and the write is drift, which the next observation moves back.
+  # read's mark is dropped, so a mark written while Linear is written stays for the next run.
   defp reproject(repo_key, issue_id, projection, polled, tracker) do
     with %{} = stored <- RunStore.get_ticket_state(issue_id),
          record = TicketState.normalize(stored),
@@ -558,13 +362,13 @@ defmodule SymphonyElixir.TicketObservation do
   # and not read again, so the next run reads the next ones.
   defp fill_unobserved(repo_key, records, polled, tracker, opts) do
     ids =
-      for %{linear_updated_at: nil, removed_at: nil, not_found_at: nil, issue_id: issue_id} <- records,
+      for %{observed_at: nil, removed_at: nil, not_found_at: nil, issue_id: issue_id} <- records,
           not Map.has_key?(polled, issue_id),
           do: issue_id
 
     with [_ | _] = ids <- Enum.take(ids, @fill_limit),
          {:ok, issues} <- fetch_by_ids(tracker, ids) do
-      counts = observe_all(repo_key, issues, Keyword.put(opts, :source, :by_id))
+      counts = observe_each(repo_key, issues, Keyword.put(opts, :source, :by_id))
       bump(:reconcile_unobserved_filled, counts.updated)
       returned = MapSet.new(issues, & &1.id)
       now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
@@ -575,44 +379,6 @@ defmodule SymphonyElixir.TicketObservation do
       {:error, reason} -> Logger.warning("Ticket reconcile: reading the unobserved records failed repo_key=#{repo_key}: #{inspect(reason)}")
     end
   end
-
-  # The repo's parents in `Plan Review`, `Waiting on sub-tickets` or `Epic Review` the poll did not
-  # return (`Plan Review` is never polled), read by id at most `@fill_limit` a run, so a sub-issue
-  # list a missed delivery left behind is current within one interval. Records no read observed yet
-  # are `fill_unobserved/5`'s.
-  defp refresh_parents(repo_key, records, polled, tracker, opts) do
-    states = Keyword.get_lazy(opts, :parent_states, fn -> parent_states(repo_key) end)
-
-    ids =
-      for %{phase: phase, linear_updated_at: %DateTime{}, removed_at: nil, not_found_at: nil} = record <- records,
-          is_binary(phase) and normalize_state(phase) in states,
-          issue_id = record.issue_id,
-          not Map.has_key?(polled, issue_id),
-          do: issue_id
-
-    with [_ | _] = ids <- Enum.take(ids, @fill_limit),
-         {:ok, issues} <- fetch_by_ids(tracker, ids) do
-      observe_all(repo_key, issues, Keyword.put(opts, :source, :by_id))
-      :ok
-    else
-      [] -> :ok
-      {:error, reason} -> Logger.warning("Ticket reconcile: reading the parents failed repo_key=#{repo_key}: #{inspect(reason)}")
-    end
-  end
-
-  defp parent_states(repo_key) do
-    case Config.settings_for_repo(repo_key) do
-      {:ok, %{tracker: tracker}} ->
-        for state <- [tracker.plan_review_state, tracker.waiting_on_sub_issues_state, tracker.epic_review_state],
-            is_binary(state),
-            do: normalize_state(state)
-
-      {:error, _reason} ->
-        []
-    end
-  end
-
-  defp normalize_state(state), do: state |> String.trim() |> String.downcase()
 
   defp mark_not_found(repo_key, issue_id, now) do
     case RunStore.update_ticket_state(issue_id, %{not_found_at: now, updated_at: now}) do
@@ -627,273 +393,42 @@ defmodule SymphonyElixir.TicketObservation do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  defp observe_record(repo_key, stored, %Issue{id: issue_id} = issue, {now, source}, opts) do
-    record = reroute(stored, repo_key, source) || TicketState.new(repo_key, issue_id)
-    owned = owned_phase(stored, issue, opts)
+  # Files the ticket: a new record, or the observed fields of one a move of Symphony's wrote before
+  # any read observed the ticket, whose phase it keeps (`TicketState.observe/4`).
+  defp file(repo_key, stored, %Issue{id: issue_id} = issue, {now, source}) do
+    observed = (stored || TicketState.new(repo_key, issue_id)) |> TicketState.observe(issue, now, source)
 
-    case record |> TicketState.observe(keep_phase(issue, owned), now, source) |> rerouted(stored) do
-      {_record, :stale} ->
-        {:ok, :stale}
-
-      {_record, :unchanged} ->
-        with :ok <- advance(stored, issue, now, source) do
-          compare(source, stored, stored, now, opts)
-          revert(owned, stored, issue, now, opts)
-          {:ok, :unchanged}
-        end
-
-      {observed, :changed} ->
-        change = {repo_key, issue_id, changed(stored, observed)}
-        revert = fn -> revert(owned, stored, issue, now, opts) end
-        stored |> write_and_compare(observed, source, now, opts, revert) |> announce(change, source)
+    with {:ok, :updated} = written <- write(stored, observed) do
+      :ok = TicketSignals.sync_parent(issue_id)
+      announce(written, {observed.repo_key, issue_id, changed(stored, observed)}, source)
     end
   end
 
-  # Linear's newer `updatedAt` on a read that changes nothing else is kept as the record's
-  # `linear_updated_at`, with the read's time and source, so a fact older than it is dropped as stale
-  # and the record says which read it last took, with nothing announced. The read is not stale, so a
-  # different `updatedAt` is a newer one.
-  defp advance(stored, %Issue{updated_at: %DateTime{} = updated_at} = issue, now, source) do
-    if TicketState.normalize(stored).linear_updated_at == updated_at,
-      do: :ok,
-      else: RunStore.update_ticket_state(stored.issue_id, TicketState.read_stamps(issue, now, source))
-  end
+  defp filed?(nil), do: false
+  defp filed?(stored), do: TicketState.normalize(stored).observed_at != nil
 
-  defp advance(_stored, _issue, _now, _source), do: :ok
-
-  # A ticket's one record follows its route: the repo poll that returns it (each repo polls its own
-  # scope, the project a ticket is in) moves the same record to that repo, with its questions, pause
-  # and events. Every other read keeps the repository the record has.
-  defp reroute(%{repo_key: held_by} = stored, repo_key, :poll) when held_by != repo_key do
-    Logger.info("Ticket record re-routed issue_id=#{stored.issue_id} from_repo_key=#{held_by} repo_key=#{repo_key}")
-    %{TicketState.normalize(stored) | repo_key: repo_key}
-  end
-
-  defp reroute(stored, _repo_key, _source), do: stored
-
-  # A re-route alone is a change to write, even when Linear's fields are the same.
-  defp rerouted({observed, :unchanged}, %{repo_key: held_by}) when observed.repo_key != held_by, do: {observed, :changed}
-  defp rerouted(result, _stored), do: result
-
-  defp observed_delivery?({:issue, _action, %Issue{}, _updated_at}), do: true
-  defp observed_delivery?({:issue_removed, issue_id, _identifier}), do: is_binary(issue_id)
-  defp observed_delivery?(_parsed), do: false
-
-  # A changed record is announced (`ObservabilityPubSub.subscribe_ticket_records/0`), so dispatch from
+  # A new record is announced (`ObservabilityPubSub.subscribe_ticket_records/0`), so dispatch from
   # the record considers it at once; not for the poll's and the by-id reads, which the cycle that
   # made them dispatches from right after.
-  defp announce({:ok, :updated} = written, {repo_key, issue_id, fields}, source) when source not in [:poll, :by_id] do
+  defp announce(written, {repo_key, issue_id, fields}, source) when source not in [:poll, :by_id] do
     :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, fields)
     written
   end
 
-  # Nothing else tells the situation recorder of what a read brought, such as a sub-ticket that ended.
-  defp announce({:ok, :updated} = written, {_repo_key, issue_id, _fields}, _source) do
+  # Nothing else tells the situation recorder of what a read brought, such as a sub-ticket filed.
+  defp announce(written, {_repo_key, issue_id, _fields}, _source) do
     SituationRecorder.ticket_changed(issue_id)
     written
   end
 
-  defp announce(result, _change, _source), do: result
-
-  # The observed fields an observation changed, every one of a new record's, without the times that
-  # say when it was read.
+  # The observed fields the filing wrote, without the times that say when it was read.
   defp changed(stored, observed) do
     before = if stored, do: TicketState.observation(stored), else: %{}
 
-    fields =
-      for {field, value} <- TicketState.observation(observed),
-          field not in [:linear_updated_at, :observed_at, :observed_from, :updated_at],
-          Map.get(before, field) != value,
-          do: field
-
-    if stored && stored.repo_key != observed.repo_key, do: fields ++ [:repo_key], else: fields
-  end
-
-  # `revert` moves a drifted ticket back once the record is written (`revert/5`).
-  defp write_and_compare(stored, observed, source, now, opts, revert) do
-    with {:ok, :updated} = written <- write(stored, observed) do
-      compare(source, stored, observed, now, opts)
-      revert.()
-      written
-    end
-  end
-
-  # A read compares with the webhook only when it isn't one, and only for a ticket that had a record.
-  defp compare(:webhook, _stored, _observed, _now, _opts), do: :ok
-  defp compare(_source, nil, _observed, _now, _opts), do: :ok
-
-  defp compare(source, stored, observed, now, opts) do
-    stored = TicketState.normalize(stored)
-    changed = Enum.reject(@webhook_fields, &(Map.get(stored, &1) == Map.get(observed, &1)))
-
-    cond do
-      changed != [] -> if(compare?(opts), do: poll_first(observed, changed, source, now), else: :ok)
-      stored.observed_from == :webhook -> webhook_first(stored)
-      true -> :ok
-    end
-  end
-
-  # The last ten entries kept under `{tag, seq}`, newest first, of `count` so far.
-  defp recent(entries, tag, count),
-    do: for(n <- count..max(count - @recent_limit + 1, 1)//-1, {_key, entry} <- [List.keyfind(entries, {tag, n}, 0)], do: entry)
-
-  # What the observation does with Linear's state: nil applies it; `:older` keeps the record's phase,
-  # as Linear's state was read before Symphony wrote it; a drift keeps it and moves Linear back. Only
-  # under `dispatch.source: record`, on a record whose phase Symphony owns and Linear contradicts.
-  # A record the Director cancelled is terminal once Linear took the cancel: a later Linear state is
-  # applied, never drift. While the cancel's Linear write is still pending (a `:phase` mark), a Linear
-  # state is drift like any other, so the record stays Canceled until the reconciler projects it.
-  defp owned_phase(nil, _issue, _opts), do: nil
-
-  defp owned_phase(stored, %Issue{state: linear_phase} = issue, opts) do
-    record = TicketState.normalize(stored)
-
-    cond do
-      not owned?(record, linear_phase) -> nil
-      linear_phase == record.phase or not record_source?(opts) -> nil
-      older?(issue.updated_at, record.phase_at) -> :older
-      canceled?(record.phase) and not projection_pending?(record) -> nil
-      true -> %{identifier: record.issue_identifier || issue.identifier, record_phase: record.phase, linear_phase: linear_phase}
-    end
-  end
-
-  defp owned?(record, linear_phase), do: record.phase_owner == :symphony and is_binary(record.phase) and is_binary(linear_phase)
-
-  defp canceled?(phase), do: String.downcase(String.trim(phase)) in @canceled_phases
-
-  defp projection_pending?(record), do: Enum.any?(record.pending_projection, &(TicketState.projection_of(&1) == :phase))
-
-  defp record_source?(opts), do: Keyword.get_lazy(opts, :dispatch_source, &Config.dispatch_source/0) == "record"
-
-  defp older?(%DateTime{} = fact, %DateTime{} = written), do: DateTime.compare(fact, written) == :lt
-  defp older?(_fact, _written), do: false
-
-  # A missing state keeps the record's phase (`TicketState.observe/4`).
-  defp keep_phase(issue, nil), do: issue
-  defp keep_phase(issue, _owned), do: %{issue | state: nil}
-
-  # Starts moving a drifted ticket back in a task of its own (`:task_supervisor`), so the Linear call
-  # lies outside the read that found the drift: a webhook delivery's bound can't cut it off before its
-  # outcome is recorded. A move back that can't start is left to the next observation, as the record
-  # already keeps its phase.
-  defp revert(%{} = drift, stored, issue, now, opts) do
-    move = Map.merge(drift, %{repo_key: stored.repo_key, issue_id: stored.issue_id, fact: drift_fact(drift, issue.updated_at), at: now})
-    supervisor = Keyword.get(opts, :task_supervisor, SymphonyElixir.TaskSupervisor)
-    {:ok, _pid} = Task.Supervisor.start_child(supervisor, fn -> move_back(move) end)
-    :ok
-  catch
-    kind, reason ->
-      Logger.warning("Ticket drift: the move back did not start issue_id=#{stored.issue_id} issue_identifier=#{drift.identifier}: #{inspect({kind, reason})}")
-  end
-
-  defp revert(_owned, _stored, _issue, _now, _opts), do: :ok
-
-  # Records the drift, moves the ticket back in Linear to the record's phase and records how that
-  # went, one move back of a ticket at a time: one that finds another under way adds nothing. Each
-  # event is keyed by the Linear fact, so the next observation of the same fact, which tries the move
-  # again, adds no duplicate. The counts are kept and the ticket let go before the outcome is
-  # recorded, so whoever reads that outcome finds both settled.
-  defp move_back(%{repo_key: repo_key, issue_id: issue_id, record_phase: record_phase, linear_phase: linear_phase} = move) do
-    slot = {:moving_back, repo_key, issue_id}
-
-    if claim(slot) do
-      payload = %{record_phase: record_phase, linear_phase: linear_phase}
-
-      Logger.info("Ticket drift: Linear shows #{linear_phase}, the record holds #{record_phase}; moving it back issue_id=#{issue_id} issue_identifier=#{move.identifier}")
-      record_drift(move, "drift.detected", payload)
-
-      {outcome, type, payload} =
-        case move_in_linear(issue_id, record_phase) do
-          :ok ->
-            {:reverted, "drift.reverted", payload}
-
-          {:error, reason} ->
-            Logger.warning("Ticket drift: moving back to #{record_phase} failed issue_id=#{issue_id} issue_identifier=#{move.identifier}: #{inspect(reason)}")
-            {:revert_failed, "drift.revert_failed", Map.put(payload, :error, inspect(reason))}
-        end
-
-      remember_drift(move |> Map.take([:identifier, :record_phase, :linear_phase, :at]) |> Map.put(:outcome, outcome))
-      release(slot)
-      record_drift(move, type, payload)
-    end
-
-    :ok
-  end
-
-  # A crash of the move is a failed move, so the drift always gets its outcome.
-  defp move_in_linear(issue_id, phase) do
-    Tracker.update_issue_state(issue_id, phase)
-  catch
-    kind, reason -> {:error, {kind, reason}}
-  end
-
-  # The ticket's move back slot, held by the task moving it back. A slot whose task died without
-  # letting go (a crash, or its supervisor restarted) is taken over. Without the table (some tests)
-  # nothing is held.
-  defp claim(slot) do
-    :ets.insert_new(@table, {slot, self()}) or take_over(slot)
-  rescue
-    ArgumentError -> true
-  end
-
-  defp take_over(slot) do
-    with [{^slot, holder}] <- :ets.lookup(@table, slot),
-         false <- Process.alive?(holder) do
-      :ets.delete_object(@table, {slot, holder})
-      :ets.insert_new(@table, {slot, self()})
-    else
-      _held_or_let_go -> false
-    end
-  end
-
-  defp release(slot) do
-    :ets.delete_object(@table, {slot, self()})
-  rescue
-    ArgumentError -> true
-  end
-
-  defp drift_fact(drift, %DateTime{} = updated_at), do: "#{drift.record_phase}:#{drift.linear_phase}:#{DateTime.to_iso8601(updated_at)}"
-  defp drift_fact(_drift, _updated_at), do: nil
-
-  defp record_drift(%{repo_key: repo_key, issue_id: issue_id, fact: fact, at: at}, type, payload) do
-    key = if fact, do: "#{type}:#{fact}"
-    TicketSignals.record_event(repo_key, issue_id, type, payload, idempotency: key, at: at)
-  end
-
-  # Counts the drift and its outcome, and keeps it among the last ten.
-  defp remember_drift(%{outcome: outcome} = entry) do
-    seq = :ets.update_counter(@table, :drift_detected, 1, {:drift_detected, 0})
-    bump(if outcome == :reverted, do: :drift_reverted, else: :drift_revert_failed)
-    :ets.insert(@table, {{:drift, seq}, entry})
-    :ets.delete(@table, {:drift, seq - @recent_limit})
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
-  defp compare?(opts), do: Keyword.get_lazy(opts, :compare, fn -> Webhook.settings().enabled end)
-
-  defp poll_first(observed, fields, source, now) do
-    seq = :ets.update_counter(@table, :poll_first, 1, {:poll_first, 0})
-    :ets.insert(@table, {{:poll_first, seq}, %{identifier: observed.issue_identifier, fields: fields, source: source, at: now}})
-    :ets.delete(@table, {:poll_first, seq - @recent_limit})
-    :ok
-  rescue
-    ArgumentError -> :ok
-  end
-
-  # Once for each change a webhook brought: the record's `observed_at` names that change.
-  defp webhook_first(stored) do
-    key = {:confirmed, stored.repo_key, stored.issue_id}
-
-    if :ets.lookup(@table, key) != [{key, stored.observed_at}] do
-      :ets.insert(@table, {key, stored.observed_at})
-      bump(:webhook_first)
-    end
-
-    :ok
-  rescue
-    ArgumentError -> :ok
+    for {field, value} <- TicketState.observation(observed),
+        field not in [:linear_updated_at, :observed_at, :observed_from, :updated_at],
+        Map.get(before, field) != value,
+        do: field
   end
 
   defp bounded(parsed, opts) do
@@ -920,49 +455,23 @@ defmodule SymphonyElixir.TicketObservation do
   end
 
   defp parsed_issue_id({:issue, _action, %Issue{id: id}, _updated_at}), do: id
-  defp parsed_issue_id({:issue_removed, id, _identifier}), do: id
 
+  # A delivery about a ticket a configured repo holds is `:unchanged`, and nothing is written. One
+  # with no record is filed (`file_new/3`), and its repo polled at once.
   defp observe_parsed({:issue, _action, issue, _updated_at}, opts) do
     {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
     {orchestrator, opts} = Keyword.pop(opts, :orchestrator, Orchestrator)
-    {outcome, repo_key} = observe_held_issue(issue, repos, Keyword.put(opts, :source, :webhook), :file)
+    opts = Keyword.put(opts, :source, :webhook)
+
+    {outcome, repo_key} =
+      case holder(issue, repos) do
+        :held -> held()
+        :none -> file_new(issue, repos, opts)
+        {:error, repo_key, reason} -> held_failed(repo_key, issue, reason)
+      end
+
     if outcome == :updated, do: Orchestrator.request_refresh(orchestrator, repo_key, due: :now)
     outcome
-  end
-
-  defp observe_parsed({:issue_removed, issue_id, _identifier}, opts) do
-    {repos, opts} = Keyword.pop_lazy(opts, :repos, &configured_repos/0)
-    {orchestrator, opts} = Keyword.pop(opts, :orchestrator, Orchestrator)
-    now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    removals = for repo_key <- repo_keys(repos), do: {repo_key, mark_removed(repo_key, issue_id, now)}
-    for {repo_key, :removed} <- removals, do: Orchestrator.request_refresh(orchestrator, repo_key, due: :now)
-    outcomes = Enum.map(removals, fn {_repo_key, outcome} -> outcome end)
-
-    cond do
-      :error in outcomes -> :error
-      :removed in outcomes -> :removed
-      true -> :no_record
-    end
-  end
-
-  # A delivery or a by-id read updates the record the reads already keep. A ticket no repo has a
-  # record of yet is filed by a delivery (`new: :file`) under the one repo whose poll scope takes it
-  # (`PollScope.route/3`), so a new ticket dispatches from its first delivery; a by-id read leaves it
-  # unrouted for the poll. Gives the outcome with the repo it was observed under (nil when none).
-  defp observe_held_issue(issue, repos, opts, new \\ :unrouted)
-
-  defp observe_held_issue(%Issue{id: issue_id} = issue, repos, opts, new) when is_binary(issue_id) do
-    case {holder(issue, repos), new} do
-      {{:ok, repo_key}, _new} -> observe_under(repo_key, issue, opts)
-      {:none, :file} -> file_new(issue, repos, opts)
-      {{:error, repo_key, reason}, _new} -> held_failed(repo_key, issue, reason)
-      {:none, _new} -> unrouted()
-    end
-  end
-
-  defp observe_held_issue(_issue, _repos, _opts, _new) do
-    bump(:errors)
-    {:error, nil}
   end
 
   defp observe_under(repo_key, issue, opts),
@@ -1003,17 +512,17 @@ defmodule SymphonyElixir.TicketObservation do
     {delivered(repo_key, issue, {:error, reason}), repo_key}
   end
 
-  defp held_count_key(:error), do: :errors
-  defp held_count_key(outcome), do: outcome
+  defp held do
+    bump(:unchanged)
+    {:unchanged, nil}
+  end
 
-  # The repo that holds the ticket's one record, when it is one of `repos`.
+  # Whether Symphony holds a filed record of the ticket. A record no read observed yet (a move of
+  # Symphony's wrote it first) is filed from the delivery like a new ticket.
   defp holder(%Issue{id: issue_id}, repos) do
-    repo_keys = repo_keys(repos)
-
     case read(issue_id) do
-      {:ok, nil} -> :none
-      {:ok, %{repo_key: held_by}} -> if held_by in repo_keys, do: {:ok, held_by}, else: :none
-      {:error, reason} -> {:error, List.first(repo_keys), reason}
+      {:ok, stored} -> if filed?(stored), do: :held, else: :none
+      {:error, reason} -> {:error, repos |> repo_keys() |> List.first(), reason}
     end
   end
 
@@ -1022,24 +531,6 @@ defmodule SymphonyElixir.TicketObservation do
 
   defp delivered(repo_key, issue, {:error, reason}) do
     log_failure(repo_key, issue, reason)
-    :error
-  end
-
-  defp mark_removed(repo_key, issue_id, now) do
-    with {:ok, stored} when not is_nil(stored) <- read_held(repo_key, issue_id),
-         removed = TicketState.mark_removed(stored, now),
-         :ok <- RunStore.update_ticket_state(issue_id, Map.take(removed, [:removed_at, :updated_at])) do
-      :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, [:removed_at])
-      :removed
-    else
-      {:ok, nil} -> :no_record
-      {:error, reason} -> removal_failed(repo_key, issue_id, reason)
-    end
-  end
-
-  defp removal_failed(repo_key, issue_id, reason) do
-    Logger.warning("Ticket removal failed for issue_id=#{issue_id} repo_key=#{repo_key}: #{inspect(reason)}")
-    bump(:errors)
     :error
   end
 
@@ -1079,15 +570,6 @@ defmodule SymphonyElixir.TicketObservation do
     end
   end
 
-  # The record `repo_key` holds: the ticket's one record when its repository is `repo_key` (a record
-  # another repository holds is that one's: `SymphonyElixir.RunStore` reads by ticket first).
-  defp read_held(repo_key, issue_id) do
-    case read(issue_id) do
-      {:ok, %{repo_key: held_by}} when held_by != repo_key -> {:ok, nil}
-      result -> result
-    end
-  end
-
   defp write(nil, observed) do
     with :ok <- RunStore.put_ticket_state(observed), do: {:ok, :updated}
   end
@@ -1111,7 +593,7 @@ defmodule SymphonyElixir.TicketObservation do
     ArgumentError -> :ok
   end
 
-  defp empty_summary, do: %{updated: 0, unchanged: 0, stale: 0, errors: 0}
+  defp empty_summary, do: %{updated: 0, unchanged: 0, errors: 0}
 
   defp issue_id(%Issue{id: id}), do: id
   defp issue_id(_issue), do: nil
