@@ -49,7 +49,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     receive do
       {:ran, command, _dir, _env, _timeout_ms} -> ran([command | commands])
     after
-      0 -> Enum.reverse(commands)
+      0 -> commands |> Enum.reverse() |> Enum.reject(&(&1 == "git status --porcelain"))
     end
   end
 
@@ -83,18 +83,21 @@ defmodule SymphonyElixir.StaticChecksTest do
     formatting = fn command, dir, _env, timeout_ms ->
       send(test_pid, {:ran, command, dir, %{}, timeout_ms})
       if command =~ "mix format", do: File.write!(Path.join(dir, "lib/app.ex"), "defmodule App do\nend\n# formatted\n")
-      {:ok, {"", 0}}
+      # `mix format` follows the project's inputs: it also rewrote a file outside the change.
+      status = if Process.put(:status_read, true), do: " M lib/app.ex\n M lib/other.ex\nR  a.ex -> lib/moved.ex\n", else: " M lib/app.ex\n"
+      {:ok, {if(command =~ "git status", do: status, else: ""), 0}}
     end
 
     outcome = StaticChecks.fix_and_check(ctx.workspace, groups, command_runner: formatting)
 
-    assert_received {:ran, "mix format lib/app.ex", ^workspace, %{}, timeout_ms} when timeout_ms <= 300_000
+    assert_received {:ran, "git status --porcelain", ^workspace, %{}, _timeout_ms}
+    assert_received {:ran, "mix format", ^workspace, %{}, timeout_ms} when timeout_ms <= 300_000
     macos = Path.join(workspace, "macos")
     assert_received {:ran, "swiftlint lint --quiet Sources/Core/Shift.swift", ^macos, %{}, _timeout_ms}
 
     assert ran() == ["mix compile --warnings-as-errors", "mix credo --strict --format oneline lib/app.ex", "gofmt -w cmd/main.go", "go vet ./cmd"]
 
-    assert outcome.formatted == ["lib/app.ex"]
+    assert outcome.formatted == ["lib/app.ex", "lib/other.ex", "lib/moved.ex"]
     assert Enum.map(outcome.results, &{&1.name, &1.project_dir, &1.status}) == [{"mix compile", ".", :ok}, {"credo", ".", :ok}, {"swiftlint", "macos", :ok}, {"go vet", "tools", :ok}]
     assert StaticChecks.findings_count(outcome) == 0
     refute StaticChecks.timed_out?(outcome)
@@ -133,6 +136,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     groups = StaticChecks.group_by_project("default", ctx.workspace, ctx.files)
 
     answers = [
+      {"git status", {:ok, {"fatal: not a git repository\n", 128}}},
       {"mix format", {:ok, {"zsh: command not found: mix\n", 127}}},
       {"mix compile", {:ok, {"ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL Command \"mix\" not found\n", 1}}},
       {"credo", {:timeout, "linting"}},
@@ -161,7 +165,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     outcome = StaticChecks.check(ctx.workspace, groups, command_runner: runner([{"gofmt", {:ok, {"cmd/main.go\n", 0}}}, {"mix format", {:ok, {"lib/app.ex\n", 1}}}]))
 
     assert ran() == [
-             "mix format --check-formatted lib/app.ex",
+             "mix format --check-formatted",
              "mix compile --warnings-as-errors",
              "mix credo --strict --format oneline lib/app.ex",
              "swiftlint lint --quiet Sources/Core/Shift.swift",

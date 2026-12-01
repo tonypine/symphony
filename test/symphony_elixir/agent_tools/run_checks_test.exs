@@ -27,6 +27,9 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
         command =~ "merge-base" ->
           {:ok, {Process.get(:listing, @listing), 0}}
 
+        command == "git status --porcelain" ->
+          {:ok, {"", 0}}
+
         command =~ "mix format" ->
           send(test_pid, {:ran, command})
           File.write!(Path.join(dir, "lib/app.ex"), "defmodule App do\nend\n")
@@ -84,7 +87,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert {true, result} = call(session(ctx))
 
-    assert ran() == ["mix format lib/app.ex lib/new.ex", "mix compile --warnings-as-errors", "mix credo --strict --format oneline lib/app.ex lib/new.ex"]
+    assert ran() == ["mix format", "mix compile --warnings-as-errors", "mix credo --strict --format oneline lib/app.ex lib/new.ex"]
 
     assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "run_checks rewrote these files: commit them.", "calls_left" => 2, "recorded" => event_id} = result
 

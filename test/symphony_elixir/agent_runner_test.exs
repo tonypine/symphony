@@ -320,7 +320,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert :ok = Task.await(task, 10_000)
 
     assert_received {:step_command, "mix compile --warnings-as-errors", %{"SYMPHONY_CHANGED_ELIXIR_FILES" => "lib/a.ex"}}
-    assert_received {:step_command, "mix format --check-formatted lib/a.ex", _env}
+    assert_received {:step_command, "mix format --check-formatted", _env}
 
     completed = for %{type: "step.completed", payload: payload} <- step_events(), do: {payload.step_id, payload.outcome}
 

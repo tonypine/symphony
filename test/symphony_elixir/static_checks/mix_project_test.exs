@@ -44,14 +44,15 @@ defmodule SymphonyElixir.StaticChecks.MixProjectTest do
     %{dir: dir, setup: %{workspace: dir, project_dir: dir}}
   end
 
-  test "an Elixir project formats its changed Elixir files", ctx do
+  test "an Elixir project formats by its own formatter inputs, when an Elixir file changed", ctx do
     assert MixProject.name() == "Elixir"
     assert MixProject.project?(ctx.dir)
     refute MixProject.project?(Path.join(ctx.dir, "lib"))
 
     assert [%{name: "mix format", command: command, check: check, parse: parse}] = MixProject.fixers(["lib/app.ex", "test/app_test.exs", "lib/page.html.heex", "README.md"], ctx.setup)
-    assert command == ["mix", "format", "lib/app.ex", "test/app_test.exs", "lib/page.html.heex"]
-    assert check == ["mix", "format", "--check-formatted", "lib/app.ex", "test/app_test.exs", "lib/page.html.heex"]
+    assert command == ["mix", "format"]
+    assert check == ["mix", "format", "--check-formatted"]
+    assert [%{command: ["mix", "format"]}] = MixProject.fixers(["lib/page.html.heex"], ctx.setup)
 
     assert parse.(@not_formatted) == [%{file: "lib/app.ex", line: nil, message: "not formatted"}, %{file: "test/app_test.exs", line: nil, message: "not formatted"}]
     assert MixProject.fixers(["README.md", "mix.lock"], ctx.setup) == []

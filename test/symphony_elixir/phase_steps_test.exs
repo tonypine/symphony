@@ -357,7 +357,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %Step{id: "handoff"}, nil} = run_static(context)
 
       assert ran_commands([]) |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 =~ "merge-base")) == [
-               "mix format --check-formatted lib/a.ex",
+               "mix format --check-formatted",
                "mix compile --warnings-as-errors",
                "cd tools && gofmt -l cmd/main.go",
                "cd tools && go vet ./cmd"

@@ -12,7 +12,9 @@ defmodule SymphonyElixir.StaticChecks do
   is a file under no project: nothing runs that the project does not declare.
 
   `fix_and_check/3` runs, per project, the fixers in write mode and then the checks, and says which
-  of the files a fixer changed (their contents before and after). `check/3` changes nothing: it
+  files a fixer changed: the given files whose contents differ afterwards, and any other file
+  `git status --porcelain` lists only afterwards (a formatter that follows the project's own inputs
+  may rewrite a file outside the change). `check/3` changes nothing: it
   runs each fixer's check variant, then the checks. Both run one command after the other in the
   project's directory, all within one timeout (`timeout_ms/0` unless `:timeout_ms` says otherwise),
   and return each tool's findings as `file:line: message` lines with the file relative to the
@@ -102,6 +104,8 @@ defmodule SymphonyElixir.StaticChecks do
     run = run(workspace, opts)
     files = groups |> Enum.flat_map(& &1.files) |> Enum.uniq()
     before = Map.new(files, &{&1, digest(workspace, &1)})
+    fixing? = Enum.any?(groups, &(&1.fixers != []))
+    dirty = if fixing?, do: dirty_files(run), else: []
 
     results =
       Enum.flat_map(groups, fn group ->
@@ -109,7 +113,20 @@ defmodule SymphonyElixir.StaticChecks do
         fixed ++ Enum.map(group.checks, &run_tool(&1, &1.command, false, group, run))
       end)
 
-    %{formatted: Enum.filter(files, &(digest(workspace, &1) != Map.fetch!(before, &1))), results: results}
+    rewritten = Enum.filter(files, &(digest(workspace, &1) != Map.fetch!(before, &1)))
+    newly_dirty = if fixing?, do: dirty_files(run) -- dirty, else: []
+
+    %{formatted: Enum.uniq(rewritten ++ newly_dirty), results: results}
+  end
+
+  # The files `git status --porcelain` lists in the workspace, none when git can't say.
+  defp dirty_files(run) do
+    remaining_ms = max(run.deadline - System.monotonic_time(:millisecond), 1)
+
+    case run.runner.("git status --porcelain", run.workspace, %{}, remaining_ms) do
+      {:ok, {output, 0}} -> for line <- String.split(output, "\n", trim: true), do: line |> String.slice(3..-1//1) |> String.split(" -> ") |> List.last()
+      _unreadable -> []
+    end
   end
 
   @doc "Runs each group's fixers in their check variant, then its checks, changing no file (see the moduledoc). `opts` as `fix_and_check/3`."

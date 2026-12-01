@@ -2,8 +2,10 @@ defmodule SymphonyElixir.StaticChecks.MixProject do
   @moduledoc """
   The `SymphonyElixir.StaticChecks.Adapter` of an Elixir project (`mix.exs`).
 
-  Its fixer is `mix format` on the changed `.ex`, `.exs` and `.heex` files (`--check-formatted` as
-  its check variant). Its checks, when one of those files changed: `mix compile
+  Its fixer is `mix format` with no file argument (`mix format --check-formatted` as its check
+  variant), when a `.ex`, `.exs` or `.heex` file changed: the project's own `.formatter.exs` says
+  which files it formats, so a file the project leaves out of its inputs is never rewritten or
+  reported. Its checks, when one of those files changed: `mix compile
   --warnings-as-errors`; `mix credo --strict` on the changed `.ex` and `.exs` files when `mix.exs`
   names `:credo`, printed one issue a line (`--format oneline`); and `mix specs.check` when the
   project has the task (`lib/mix/tasks/specs.check.ex`) and a `.ex` file changed.
@@ -34,12 +36,12 @@ defmodule SymphonyElixir.StaticChecks.MixProject do
       [] ->
         []
 
-      formatted ->
+      _formatted ->
         [
           %{
             name: "mix format",
-            command: ["mix", "format" | formatted],
-            check: ["mix", "format", "--check-formatted" | formatted],
+            command: ["mix", "format"],
+            check: ["mix", "format", "--check-formatted"],
             parse: &Adapter.unformatted(&1, @unformatted)
           }
         ]

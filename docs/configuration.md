@@ -4807,14 +4807,14 @@ first, then the checks, all within 5 minutes.
 
 | Adapter | Project marker | Fixers | Checks |
 | --- | --- | --- | --- |
-| Elixir | `mix.exs` | `mix format <changed .ex, .exs, .heex files>` (step: `--check-formatted`) | `mix compile --warnings-as-errors`; `mix credo --strict --format oneline <changed .ex, .exs files>` when `mix.exs` names `:credo`; `mix specs.check` when the project has `lib/mix/tasks/specs.check.ex` and a `.ex` file changed |
+| Elixir | `mix.exs` | `mix format` with no file argument, when a `.ex`, `.exs` or `.heex` file changed: the project's `.formatter.exs` says which files it formats (step: `mix format --check-formatted`) | `mix compile --warnings-as-errors`; `mix credo --strict --format oneline <changed .ex, .exs files>` when `mix.exs` names `:credo`; `mix specs.check` when the project has `lib/mix/tasks/specs.check.ex` and a `.ex` file changed |
 | Gradle | `settings.gradle(.kts)` and `gradlew` | `./gradlew ktlintFormat`, when a Kotlin file changed and a build file names ktlint (the root's build or settings file, `gradle/libs.versions.toml`, or the build file of a changed file's module) | `./gradlew ktlintCheck`, on the same condition |
 | Swift package | `Package.swift` | `swiftformat <changed .swift files>` when the package has `.swiftformat` (step: `--lint`) | `swiftlint lint --quiet <changed .swift files>` when it has `.swiftlint.yml`. No compile |
 | Go | `go.mod` | `gofmt -w <changed .go files>` (step: `gofmt -l`, which fails when it lists a file) | `go vet <the changed files' package dirs>` |
 | Node package | `package.json` | `prettier --write --ignore-unknown <changed files>` when the package lists `prettier` (step: `--check`) | `tsc --noEmit --pretty false` when it lists `typescript` and has `tsconfig.json`; `eslint <changed js, jsx, ts, tsx files>` when it lists `eslint`. All through the lockfile's package manager |
 
-It returns `formatted`, the changed files a fixer rewrote (their contents before and after), which the
-run must commit, and `checks`: each check with its `project` and its `result`, `ok`, `findings` with
+It returns `formatted`, the files a fixer rewrote (the changed files whose contents differ afterwards,
+and any other file `git status --porcelain` lists only afterwards), which the run must commit, and `checks`: each check with its `project` and its `result`, `ok`, `findings` with
 its findings as `file:line: message` lines read from what the tool printed (its last 30 lines when
 nothing reads), `unavailable` when the host does not have the tool (exit status 127, or a package
 manager that finds no such command), which is not a failure, or `no_result` when the time ran out. At
