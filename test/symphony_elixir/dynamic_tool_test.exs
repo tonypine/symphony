@@ -4,7 +4,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
   alias SymphonyElixir.TicketEvents
@@ -638,19 +637,12 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       client = fn query, variables, _opts ->
         send(test_pid, {:linear_client_called, query, variables})
-
-        if query =~ "SymphonyAgentCommentBody" do
-          {:ok, %{"data" => %{"comment" => %{"body" => "Can this be split?"}}}}
-        else
-          {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
-        end
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
       end
 
       opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, linear_client: client]
 
       assert DynamicTool.execute("linear_add_comment", %{"body" => "Done", "parent_id" => " c1 "}, opts)["success"] == true
-      assert_received {:linear_client_called, parent_query, %{id: "c1"}}
-      assert parent_query =~ "SymphonyAgentCommentBody"
       assert_received {:linear_client_called, query, %{issueId: "issue-current", parentId: "c1", body: "Done"}}
       assert query =~ "SymphonyAgentAddReply"
       assert CommentRegistry.owned?(registry, "reply")
@@ -1575,7 +1567,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     test "writes the block through AgentTools.Linear, from the record, while no other writer has the description" do
       :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
 
-      client = fn query, variables, _opts ->
+      client = fn _query, variables, _opts ->
         # While the write is in flight, another writer of the same description waits.
         other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked("issue-current", fn -> :wrote_after end) end)
         send(self(), {:other_writer, other, Task.yield(other, 100)})
@@ -2170,7 +2162,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         title: "Re-run CI",
         question: "Re-run CI?",
         why: "w",
-        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}]
+        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}],
+        if_unanswered: "u",
+        recommendation_reason: "r"
       }
 
       {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
@@ -2461,14 +2455,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "add_comment refuses a reply under a request whose options unlock a protected path" do
-    options = [%{label: "Allow it", effect: "x", unlocks: ["WORKFLOW.md"]}, %{label: "Keep it", effect: "y"}]
-    request = Request.render_hold(%{title: "Change it", question: "q", why: "w", options: options}, "In Progress")
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-current") end)
+    :ok = put_ticket_record("issue-current")
+    options = [%{label: "Allow it", effect: "x", unlocks: ["WORKFLOW.md"], recommended: true}, %{label: "Keep it", effect: "y"}]
+    request = %{title: "Change it", question: "q", why: "w", options: options, if_unanswered: "u", recommendation_reason: "r"}
+    {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
+    :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{projected: %{comments: %{id => %{comment: "request-1"}}}})
 
-    client = fn query, _variables, _opts ->
-      if query =~ "SymphonyAgentCommentBody",
-        do: {:ok, %{"data" => %{"comment" => %{"body" => request}}}},
-        else: flunk("an agent's answer to an unlocking request should not be posted")
-    end
+    client = fn _query, _variables, _opts -> flunk("an agent's answer to an unlocking request should not be posted") end
 
     response = DynamicTool.execute("linear_add_comment", %{"body" => "1", "parent_id" => "request-1"}, issue: %Issue{id: "issue-current"}, linear_client: client)
 
