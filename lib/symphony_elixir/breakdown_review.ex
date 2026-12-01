@@ -10,21 +10,25 @@ defmodule SymphonyElixir.BreakdownReview do
   The plan's sub-issues are the ones created while the parent was worked into `Plan Review`, so a
   sub-issue a person added under the parent before or after that run is left alone.
 
-  Symphony only polls, so it reads the parent's state history to see the move. Only a person's
-  move approves: Symphony records each time it moves a parent itself, and a move within a minute of
-  that is not read as the person's, since Symphony and the reviewer can share one Linear user. That
-  record separates the two ways a parent reaches `Rework` as well: the machine moves
-  it there to revise the plan in place when a person comments on it, and only a person's own move to
-  `Rework` rejects the plan and cancels its sub-issues. A sub-issue is acted on only when it has sat
+  The review reads the parent's history from Symphony's record, never from Linear (`history/2`):
+  its moves are its `phase.entered` events, and each sub-issue's creation is the `ticket.filed`
+  event the parent's run recorded when it filed it, so a sub-issue no run of Symphony's filed (one a
+  person added) has none and is never moved. A sub-issue's latest state change is when its own
+  record's phase last changed. Only a person's move approves: Symphony records each time it moves a
+  parent itself, and a move within a minute of that is not read as the person's. That record
+  separates the two ways a parent reaches `Rework` as well: the machine moves it there to revise the
+  plan in place when the Director asks for changes or answers its questions
+  (`SymphonyElixir.DirectorMoves`), and only a person's own move to `Rework` rejects the plan and
+  cancels its sub-issues. A sub-issue is acted on only when it has sat
   in `Backlog` since before that move, which keeps both actions idempotent across polls and restarts:
   a sub-issue a human moves back to `Backlog` later is left alone, and
   so is one created after the move, such as the sub-issues of the re-planned breakdown.
   """
 
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.PlanReview
   alias SymphonyElixir.SubIssueWait
-  alias SymphonyElixir.Tracker
   alias SymphonyElixir.TransitionGuard
 
   @backlog_state "Backlog"
@@ -37,6 +41,26 @@ defmodule SymphonyElixir.BreakdownReview do
 
   @typedoc "What the review asks of a parent: promote its plan, or cancel it before a re-plan."
   @type action :: :promote | :replace
+
+  @typedoc "A state change of the parent: when it happened and the states it moved between."
+  @type state_change :: %{at: DateTime.t(), from: String.t() | nil, to: String.t()}
+
+  @typedoc """
+  What the review acts on: the parent's state changes, and each sub-issue with when Symphony filed
+  it (nil for one it did not file) and when its record's phase last changed (nil when unknown).
+  """
+  @type history :: %{
+          state_changes: [state_change()],
+          sub_issues: [
+            %{
+              id: String.t() | nil,
+              identifier: String.t() | nil,
+              state: String.t() | nil,
+              created_at: DateTime.t() | nil,
+              state_changed_at: DateTime.t() | nil
+            }
+          ]
+        }
 
   @doc """
   The action a `breakdown` parent with sub-issues in `Backlog` may need: `:promote` in the
@@ -65,6 +89,49 @@ defmodule SymphonyElixir.BreakdownReview do
   def backlog_sub_issue_ids(_issue), do: []
 
   @doc """
+  The parent's history as Symphony's record holds it, read from `store` (`SymphonyElixir.RunStore`):
+  its moves (`phase.entered`, a second one naming the phase it is already in being no move), and its
+  sub-issues with when the parent's run filed each (`ticket.filed`, by identifier) and when each
+  one's record last changed phase. A store that can't be read answers its error.
+  """
+  @spec history(Issue.t(), module()) :: {:ok, history()} | {:error, term()}
+  def history(%Issue{id: issue_id, sub_issues: sub_issues}, store) when is_binary(issue_id) do
+    case store.list_ticket_events(issue_id, types: ["phase.entered", "ticket.filed"]) do
+      {:error, _reason} = error ->
+        error
+
+      events ->
+        filed = for %Event{type: "ticket.filed", payload: %{identifier: identifier}, at: %DateTime{} = at} <- events, into: %{}, do: {identifier, at}
+        sub_issues = for %{} = sub_issue <- List.wrap(sub_issues), do: history_sub_issue(sub_issue, filed, store)
+        {:ok, %{state_changes: state_changes(events), sub_issues: sub_issues}}
+    end
+  end
+
+  defp state_changes(events) do
+    for(%Event{type: "phase.entered", payload: %{to: to} = payload, at: %DateTime{} = at} <- events, do: %{at: at, from: Map.get(payload, :from), to: to})
+    |> Enum.dedup_by(& &1.to)
+  end
+
+  defp history_sub_issue(sub_issue, filed, store) do
+    %{
+      id: Map.get(sub_issue, :id),
+      identifier: Map.get(sub_issue, :identifier),
+      state: Map.get(sub_issue, :state),
+      created_at: Map.get(filed, Map.get(sub_issue, :identifier)),
+      state_changed_at: phase_at(Map.get(sub_issue, :id), store)
+    }
+  end
+
+  defp phase_at(id, store) when is_binary(id) do
+    case store.get_ticket_state(id) do
+      %{phase_at: %DateTime{} = at} -> at
+      _unknown -> nil
+    end
+  end
+
+  defp phase_at(_id, _store), do: nil
+
+  @doc """
   The sub-issues `action` applies to: those in `Backlog` since before the move that asked for it,
   and for `:replace` only those created by the rejected plan's run, between the parent's state
   change before its latest move to `Plan Review` and that move. With no such move as the parent's
@@ -73,7 +140,7 @@ defmodule SymphonyElixir.BreakdownReview do
   Symphony itself last moved the parent: an approval at that time is Symphony's, and approves
   nothing, and a rejection there is Symphony's own revise of the plan, which rejects nothing.
   """
-  @spec sub_issues_to_move(action(), Tracker.breakdown_history(), term(), DateTime.t() | nil) :: [map()]
+  @spec sub_issues_to_move(action(), history(), term(), DateTime.t() | nil) :: [map()]
   def sub_issues_to_move(action, %{state_changes: changes, sub_issues: sub_issues}, settings, own_move_at \\ nil) do
     with %DateTime{} = at <- decided_at(action, latest(changes), settings, own_move_at),
          {from, to} <- plan_window(action, changes, at, settings) do
@@ -129,7 +196,7 @@ defmodule SymphonyElixir.BreakdownReview do
   end
 
   # A person's move of the parent to `Rework` rejects the plan. The machine moves the parent there
-  # itself to revise it in place when a person comments on the plan, so its own move
+  # itself to revise it in place when the Director asks for changes, so its own move
   # (`own_move_at`) rejects nothing: only a move Symphony did not make cancels the plan's sub-issues.
   defp decided_at(:replace, %{to: to, at: at}, _settings, own_move_at) do
     if state_matches?(to, @rework_state) and not own_move?(at, own_move_at), do: at

@@ -398,7 +398,7 @@ defmodule SymphonyElixir.WorkspaceWorktreeBranchesTest do
           issue_ids: ["issue-refreshing"],
           metadata: %{identifier: "TP-223", repo_key: "default", workspace_path: nil}
         },
-        make_ref() => %{kind: :plan_comments, issue_ids: ["issue-parent"], newest: nil}
+        make_ref() => %{kind: :breakdown_review, issue_ids: ["issue-parent"], backlog: []}
       }
     }
 

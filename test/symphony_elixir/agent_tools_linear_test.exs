@@ -2807,7 +2807,6 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       on_exit(fn ->
         Application.put_env(:symphony_elixir, :pause_projector, false)
         Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
-        Application.delete_env(:symphony_elixir, :memory_tracker_plan_comments)
       end)
     end
 
@@ -2838,9 +2837,9 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       context = on_record("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
       assert {:ok, %{"questionId" => id}} = projected_request(context, human_action_scope())
       assert_received {:memory_tracker_comment, "issue-24", body}
-
-      linear = %{state_changes: [], comments: [%{id: "comment-1", body: body, parent_id: nil, created_at: nil}]}
-      Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{"issue-24" => linear})
+      # The projector keeps the id Linear gave its request comment on the ticket's record.
+      record = SymphonyElixir.TicketState.normalize(SymphonyElixir.RunStore.get_ticket_state("issue-24"))
+      assert %{comments: %{^id => %{comment: request_id}}} = record.projected
 
       scope =
         withdrawal_scope([
@@ -2850,7 +2849,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert {:ok, %{"withdrawn" => true, "questionIds" => [^id], "replyCommentIds" => ["reply-to-comment-2"]}} = withdraw_human_action(context, scope)
 
-      assert_received {:memory_tracker_reply, "issue-24", "comment-1", "## Action withdrawn\n\n" <> _reason}
+      assert_received {:memory_tracker_reply, "issue-24", ^request_id, "## Action withdrawn\n\n" <> _reason}
       refute_received {:linear_called, "SymphonyAgentAddReply", %{parentId: "comment-1"}}
       assert_received {:linear_called, "SymphonyAgentAddReply", %{parentId: "comment-2"}}
     end

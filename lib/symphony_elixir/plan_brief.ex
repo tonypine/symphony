@@ -3,17 +3,16 @@ defmodule SymphonyElixir.PlanBrief do
   A plan's brief on the ticket's record (`plan_brief`, `SymphonyElixir.TicketState`), read once when
   the plan enters `Plan Review` instead of on every read of the Inbox.
 
-  `capture/2` reads the ticket once from Linear (its comments, sub-issues, labels and state moves,
-  the fields the Inbox reads) and builds what the Inbox shows of a plan with the same code
-  (`SymphonyElixir.Inbox.Item.plan_from_node/2`): the `## Review brief` comment parsed
-  (`SymphonyElixir.Inbox.ReviewBrief`), the sub-tickets in landing order with their state, and the
-  open choices the plan run asked, each with the id of its Question. It stores them with when they
-  were read (`read_at`) and clears `plan_brief_error`; a capture that fails stores `plan_brief: nil`
-  and the reason in `plan_brief_error`, which the reconciler reads to try again (`retry_failed/2`).
-
-  The record is the truth of the ticket's phase: Symphony writes `Plan Review` on the record before
-  Linear is asked, so the read may still show the state the plan left. The capture reads the ticket
-  as the phase its record holds.
+  `capture/2` builds what the Inbox shows of a plan from the ticket's record: whether it is a plan
+  (label `plan` or `breakdown` on the record) and its sub-tickets in landing order (the record's
+  sub-issues, each with the title, URL, phase and filing time its own record holds). The plan's
+  open choices are its open Questions (`SymphonyElixir.Questions`), which the Inbox reads from the
+  record itself (`SymphonyElixir.Inbox.Item.from_plan_brief/2`), so the capture stores none. The
+  one thing only Linear holds is the plan run's latest `## Review brief` comment, which it reads
+  from the ticket's comments and parses (`SymphonyElixir.Inbox.ReviewBrief`). It stores them with
+  when they were read (`read_at`) and clears `plan_brief_error`; a capture that fails stores
+  `plan_brief: nil` and the reason in `plan_brief_error`, which the reconciler reads to try again
+  (`retry_failed/2`).
 
   Two things capture it, each in a task of its own bounded in time (`capture_async/2`): a move of
   Symphony's into `Plan Review` (`SymphonyElixir.TicketSignals.record_phase/3`), which a plan
@@ -25,44 +24,30 @@ defmodule SymphonyElixir.PlanBrief do
 
   require Logger
 
-  alias SymphonyElixir.{Config, PlanReview, RunStore}
+  alias SymphonyElixir.{Config, PlanReview, RunStore, TicketState}
   alias SymphonyElixir.HumanActions.Collector
-  alias SymphonyElixir.Inbox.{Item, ReviewBrief}
-  alias SymphonyElixir.Linear.{Client, Usage}
+  alias SymphonyElixir.Inbox.ReviewBrief
+  alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.Tracker.Memory
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @timeout_ms 15_000
   @comment_last 30
-  @history_first 50
-  @children_first 50
-  @attachments_first 10
 
+  # Only the review brief comment is read from Linear: everything else of the plan is on the record.
   @query """
-  query SymphonyPlanBrief($id: String!, $commentLast: Int!, $historyFirst: Int!, $childrenFirst: Int!, $attachmentsFirst: Int!) {
+  query SymphonyPlanBrief($id: String!, $commentLast: Int!) {
     issue(id: $id) {
       id
-      identifier
-      title
-      description
-      url
-      state { name }
-      labels { nodes { name } }
-      attachments(first: $attachmentsFirst) { nodes { url } }
-      children(first: $childrenFirst) { nodes { identifier title url createdAt state { name } } }
       comments(last: $commentLast, orderBy: createdAt) {
-        nodes { id body createdAt parent { id } }
+        nodes { id body createdAt }
         pageInfo { hasPreviousPage startCursor }
-      }
-      history(first: $historyFirst) {
-        nodes { createdAt fromState { name } toState { name } }
-        pageInfo { hasNextPage endCursor }
       }
     }
   }
   """
 
-  @typedoc "A sub-ticket of the plan as the read saw it."
+  @typedoc "A sub-ticket of the plan as its record holds it."
   @type sub_ticket :: %{
           identifier: String.t() | nil,
           title: String.t() | nil,
@@ -72,8 +57,8 @@ defmodule SymphonyElixir.PlanBrief do
 
   @typedoc """
   The plan's brief: the review brief parsed (`ReviewBrief.parse/1`, nil when the plan has none), its
-  sub-tickets in landing order, its open choices as the Inbox shows a request (each with its
-  `question_id`) and when they were read.
+  sub-tickets in landing order, its choices (none: a plan's open choices are the Questions on its
+  record) and when they were read.
   """
   @type t :: %{
           brief: ReviewBrief.parsed() | ReviewBrief.raw() | nil,
@@ -86,10 +71,10 @@ defmodule SymphonyElixir.PlanBrief do
   @type ticket :: {String.t(), String.t()}
 
   @doc """
-  Reads the plan of `ticket` from Linear and stores it on the record (see the moduledoc). Returns the
-  brief stored, `:skipped` when the repo's tracker is neither Linear nor a memory tracker with an
-  issues file, which is read in Linear's place (nothing is written), or the
-  reason the capture failed, which the record keeps in `plan_brief_error`.
+  Builds the plan of `ticket` from its record, with its review brief read from Linear, and stores it
+  on the record (see the moduledoc). Returns the brief stored, `:skipped` when the repo's tracker is
+  neither Linear nor a memory tracker with an issues file, which is read in Linear's place (nothing
+  is written), or the reason the capture failed, which the record keeps in `plan_brief_error`.
 
   `opts`: `:linear_client` (`(query, variables, opts) -> {:ok, body} | {:error, reason}`, default
   `SymphonyElixir.Linear.Client.graphql/3`), `:settings` (the repo's, default
@@ -101,20 +86,12 @@ defmodule SymphonyElixir.PlanBrief do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
 
     case settings(repo_key, opts) do
-      {:ok, %{tracker: %{kind: "linear"}} = settings} ->
-        result =
-          with {:ok, node} <- read(issue_id, opts),
-               do: plan(node, settings, now)
-
-        store(repo_key, issue_id, result)
+      {:ok, %{tracker: %{kind: "linear"}}} ->
+        store(repo_key, issue_id, plan(issue_id, fn -> read(issue_id, opts) end, now))
 
       # A memory tracker's issues file is a fake Linear (a QA server's seed): its issue is read there.
-      {:ok, %{tracker: %{kind: "memory", memory_issues_file: path}} = settings} when is_binary(path) ->
-        result =
-          with {:ok, node} <- memory_node(repo_key, issue_id),
-               do: plan(node, settings, now)
-
-        store(repo_key, issue_id, result)
+      {:ok, %{tracker: %{kind: "memory", memory_issues_file: path}}} when is_binary(path) ->
+        store(repo_key, issue_id, plan(issue_id, fn -> memory_node(repo_key, issue_id) end, now))
 
       {:ok, _settings} ->
         :skipped
@@ -217,13 +194,7 @@ defmodule SymphonyElixir.PlanBrief do
   defp read(issue_id, opts) do
     client = Keyword.get(opts, :linear_client, &Client.graphql/3)
 
-    variables = %{
-      id: issue_id,
-      commentLast: @comment_last,
-      historyFirst: @history_first,
-      childrenFirst: @children_first,
-      attachmentsFirst: @attachments_first
-    }
+    variables = %{id: issue_id, commentLast: @comment_last}
 
     case client.(@query, variables, []) do
       {:ok, %{"data" => %{"issue" => %{} = node}}} -> read_more(node, client)
@@ -244,16 +215,51 @@ defmodule SymphonyElixir.PlanBrief do
     with {:ok, [node]} <- Collector.read_more_pages([node], client), do: {:ok, node}
   end
 
-  # The node is read as the phase the record holds: the move into `Plan Review` is written on the
-  # record first, and Linear's may not have landed yet.
-  defp plan(node, settings, now) do
-    node = Map.put(node, "state", %{"name" => PlanReview.state(settings)})
+  # A plan is a ticket whose record carries the label `plan` or `breakdown`; its review brief is the
+  # one thing `read_node` reads, from Linear.
+  defp plan(issue_id, read_node, now) do
+    record = ticket_record(issue_id)
 
-    case Item.plan_from_node(node, settings) do
-      %{} = plan -> {:ok, %{brief: plan.brief, sub_tickets: plan.sub_tickets, choices: plan.decisions, read_at: now}}
-      nil -> {:error, :not_a_plan}
+    if Enum.any?(record.labels, &Issue.breakdown_label?/1) do
+      with {:ok, node} <- read_node.(),
+           do: {:ok, %{brief: brief(node), sub_tickets: sub_tickets(record), choices: [], read_at: now}}
+    else
+      {:error, :not_a_plan}
     end
   end
+
+  # A store error reads as no record: `TicketState.normalize/1` turns it into an empty one.
+  defp ticket_record(issue_id), do: TicketState.normalize(RunStore.get_ticket_state(issue_id))
+
+  # The latest `## Review brief` comment, parsed.
+  defp brief(node) do
+    node
+    |> get_in(["comments", "nodes"])
+    |> List.wrap()
+    |> Enum.filter(&ReviewBrief.brief?(&1["body"]))
+    |> Enum.max_by(&(&1["createdAt"] || ""), fn -> nil end)
+    |> case do
+      %{"body" => body} -> ReviewBrief.parse(body)
+      nil -> nil
+    end
+  end
+
+  # Plans file their sub-tickets in landing order: each sub-issue of the record, as its own record
+  # holds it, in the order they were filed; one Symphony keeps no record of comes last.
+  defp sub_tickets(record) do
+    record.sub_issues
+    |> Enum.map(fn link -> {link, sub_record(link)} end)
+    |> Enum.sort_by(fn {_link, sub} -> filed_at(sub) end)
+    |> Enum.map(fn {link, sub} ->
+      %{identifier: sub.issue_identifier || link.identifier, title: sub.title, url: sub.url, state: sub.phase || link.state}
+    end)
+  end
+
+  defp sub_record(%{id: id}) when is_binary(id), do: ticket_record(id)
+  defp sub_record(_link), do: TicketState.normalize(nil)
+
+  defp filed_at(%{created_at: %DateTime{} = at}), do: {0, DateTime.to_unix(at, :microsecond)}
+  defp filed_at(_sub), do: {1, 0}
 
   defp store(repo_key, issue_id, {:ok, brief}) do
     case write(repo_key, issue_id, %{plan_brief: brief, plan_brief_error: nil}) do

@@ -3,27 +3,7 @@ defmodule SymphonyElixir.Tracker do
   Adapter boundary for issue tracker reads and writes.
   """
 
-  alias SymphonyElixir.{Config, Linear.Issue, MachineLabels, PlanComments}
-
-  @typedoc "A state change in an issue's history: when it happened and the states it moved between."
-  @type state_change :: %{at: DateTime.t(), from: String.t() | nil, to: String.t()}
-
-  @typedoc """
-  What Symphony reads to act on a `breakdown` parent's review: the parent's state changes, and each
-  sub-issue with its creation time and the time of its latest state change (nil when it never moved).
-  """
-  @type breakdown_history :: %{
-          state_changes: [state_change()],
-          sub_issues: [
-            %{
-              id: String.t() | nil,
-              identifier: String.t() | nil,
-              state: String.t() | nil,
-              created_at: DateTime.t() | nil,
-              state_changed_at: DateTime.t() | nil
-            }
-          ]
-        }
+  alias SymphonyElixir.{Config, Linear.Issue, MachineLabels}
 
   @typedoc """
   A workflow state as `SymphonyElixir.StateProvisioning` and the Setup checks read it: its name, the
@@ -86,8 +66,7 @@ defmodule SymphonyElixir.Tracker do
   @callback update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
   @callback add_issue_label(String.t(), String.t()) :: :ok | {:error, term()}
   @callback remove_issue_label(String.t(), String.t()) :: :ok | {:error, term()}
-  @callback fetch_breakdown_history(String.t()) :: {:ok, breakdown_history()} | {:error, term()}
-  @callback fetch_plan_comments(String.t()) :: {:ok, PlanComments.feedback()} | {:error, term()}
+  @callback create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   @callback create_reply(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   @callback workflow_state_exists?(String.t(), [String.t()]) :: {:ok, boolean()} | {:error, term()}
   @callback workflow_states() :: {:ok, [workflow_state()]} | {:error, term()}
@@ -210,16 +189,13 @@ defmodule SymphonyElixir.Tracker do
     end
   end
 
-  @spec fetch_breakdown_history(String.t()) :: {:ok, breakdown_history()} | {:error, term()}
-  def fetch_breakdown_history(issue_id) when is_binary(issue_id) do
-    adapter().fetch_breakdown_history(issue_id)
-  end
-
-  @doc "The issue's state changes and comments, which `SymphonyElixir.PlanComments` acts on."
-  @spec fetch_plan_comments(String.t()) :: {:ok, PlanComments.feedback()} | {:error, term()}
-  def fetch_plan_comments(issue_id) when is_binary(issue_id) do
-    adapter().fetch_plan_comments(issue_id)
-  end
+  @doc """
+  Posts `body` on the issue and answers the id Linear gave the new comment, so a writer that needs
+  it later (a reply under it) keeps it from the write rather than reading the comments back.
+  """
+  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def create_comment_with_id(issue_id, body) when is_binary(issue_id) and is_binary(body),
+    do: adapter().create_comment_with_id(issue_id, body)
 
   @doc "Replaces the issue's description with `description`."
   @spec update_issue_description(String.t(), String.t()) :: :ok | {:error, term()}

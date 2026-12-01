@@ -162,8 +162,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
       url: record.url,
       repo_key: record.repo_key,
       created_at: record.created_at,
-      updated_at: record.linear_updated_at,
-      last_comment_at: record.last_comment_at
+      updated_at: record.linear_updated_at
     }
   end
 

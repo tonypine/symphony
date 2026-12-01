@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.PullRequestPageTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.PullRequestPage
 
   setup do
@@ -102,69 +103,80 @@ defmodule SymphonyElixir.PullRequestPageTest do
       assert_received {:github, "https://git.example.com/acme/app/pull/7"}
     end
 
-    test "names the ticket the pull request is attached to in Linear, with what it waits on now" do
-      test_pid = self()
-
-      linear = fn query, variables, _opts ->
-        send(test_pid, {:linear, query, variables})
-        {:ok, %{"data" => %{"attachmentsForURL" => %{"nodes" => [%{"issue" => node("TP-7", "Other")}, %{"issue" => node("TP-892", "Rework")}]}, "issues" => %{"nodes" => []}}}}
+    test "names the ticket whose pull request record holds the pull request, with what it waits on now" do
+      pull_requests = fn "symphony" ->
+        [
+          %{issue_id: "id-TP-6", pr_url: "https://github.com/tonypine/symphony/pull/447"},
+          %{issue_id: "id-TP-7", pr_url: @url},
+          %{issue_id: "id-TP-892", pr_url: @url},
+          %{issue_id: "id-TP-404", pr_url: @url}
+        ]
       end
 
       live = fn -> %{running: MapSet.new(), you: MapSet.new(["id-TP-892"])} end
-      {:ok, page} = PullRequestPage.fetch("symphony", "448", opts(linear_client: linear, live: live))
-
+      {:ok, page} = PullRequestPage.fetch("symphony", "448", opts(ticket_pull_requests: pull_requests, live: live))
       assert page.ticket == %{identifier: "TP-892", title: "Title of TP-892", state: "Rework", waiting_on: "you"}
-      assert_received {:linear, query, %{url: @url, withIdentifier: true, filter: %{"number" => %{"eq" => 892}}}}
-      assert query =~ "SymphonyPullRequestPage"
 
-      {:ok, page} = PullRequestPage.fetch("symphony", "448", opts(linear_client: linear))
+      {:ok, page} = PullRequestPage.fetch("symphony", "448", opts(ticket_pull_requests: pull_requests))
       assert page.ticket.waiting_on == "a slot"
+
+      # With none the pull request names, the first one that holds it.
+      untitled = fn _url -> {:ok, pr(title: "Untitled", head_ref_name: "feature")} end
+      {:ok, page} = PullRequestPage.fetch("symphony", "448", opts(ticket_pull_requests: pull_requests, pull_request: untitled))
+      assert page.ticket.identifier == "TP-7"
     end
 
-    test "falls back to the ticket Symphony's PR review record names, then to none" do
-      linear = fn _query, %{withIdentifier: with?, filter: filter}, _opts ->
-        send(self(), {:filter, with?, filter})
-        {:ok, %{"data" => %{"attachmentsForURL" => %{"nodes" => []}, "issues" => %{"nodes" => if(with?, do: [node("TP-5", "Todo")], else: [])}}}}
-      end
-
+    test "falls back to the ticket Symphony's PR review record names, then to the one the pull request names, then to none" do
       reviews = fn "symphony" -> [%{issue_id: "id-TP-5", issue_identifier: "TP-5", pr_url: @url}] end
       untitled = fn _url -> {:ok, pr(title: "Untitled", head_ref_name: "feature")} end
 
-      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(linear_client: linear, pr_reviews: reviews, pull_request: untitled))
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(pr_reviews: reviews, pull_request: untitled))
       assert page.ticket.identifier == "TP-5"
-      assert_received {:filter, true, %{"team" => %{"key" => %{"eq" => "TP"}}, "number" => %{"eq" => 5}}}
 
-      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(linear_client: linear, pull_request: untitled))
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts())
+      assert page.ticket.identifier == "TP-892"
+
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(pull_request: untitled))
       assert page.ticket == nil
-      assert_received {:filter, false, %{}}
+
+      not_a_ticket = fn "symphony" -> [%{issue_identifier: "not a ticket", pr_url: @url}] end
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(pr_reviews: not_a_ticket, pull_request: untitled))
+      assert page.ticket == nil
     end
 
-    test "an identifier Symphony's record holds that isn't a ticket's is looked up by URL only" do
-      linear = fn _query, %{withIdentifier: with?}, _opts ->
-        send(self(), {:with_identifier, with?})
-        {:ok, %{"data" => %{"attachmentsForURL" => %{"nodes" => []}}}}
-      end
+    test "a ticket's phase reads as done, waiting on you in the backlog, or unknown without one" do
+      done = fn "symphony" -> [record("TP-892", "Done")] end
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(ticket_states: done))
+      assert %{state: "Done", waiting_on: nil} = page.ticket
 
-      reviews = fn "symphony" -> [%{issue_identifier: "not a ticket", pr_url: @url}] end
-      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(linear_client: linear, pr_reviews: reviews))
-      assert page.ticket == nil
-      assert_received {:with_identifier, false}
+      backlog = fn "symphony" -> [record("TP-892", "Backlog")] end
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(ticket_states: backlog))
+      assert page.ticket.waiting_on == "you"
+
+      no_phase = fn "symphony" -> [record("TP-892", nil)] end
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(ticket_states: no_phase, settings_fun: fn _repo_key -> {:error, :unknown_repo} end))
+      assert %{state: nil, waiting_on: "a slot"} = page.ticket
+
+      unsettled = opts(ticket_states: done, settings_fun: fn _repo_key -> {:error, :unknown_repo} end)
+      {:ok, page} = PullRequestPage.fetch("symphony", 448, unsettled)
+      assert page.ticket.waiting_on == "a slot"
     end
 
-    test "a failed Linear read leaves the ticket out, and Symphony's record still gives the history" do
-      failing = fn _query, _variables, _opts -> {:error, :timeout} end
+    test "records that can't be read leave the ticket out, and Symphony's record still gives the history" do
       reviews = fn "symphony" -> [%{issue_id: "id-TP-892", issue_identifier: "TP-892", pr_url: @url}] end
       record = ticket_record([verdict("code_review", "c1", "approve", ~U[2026-10-13 10:00:00Z])], [])
+      unreadable = fn _repo_key -> {:error, :store_down} end
 
-      log =
-        capture_log(fn ->
-          {:ok, page} = PullRequestPage.fetch("symphony", 448, opts(linear_client: failing, pr_reviews: reviews, ticket_state: fn "id-TP-892" -> record end))
-          assert page.ticket == nil
-          assert [%{kind: "code_review", verdict: "approve"}] = page.review_history
-          assert page.review_state == "approved"
-        end)
+      {:ok, page} =
+        PullRequestPage.fetch(
+          "symphony",
+          448,
+          opts(ticket_states: unreadable, ticket_pull_requests: unreadable, pr_reviews: reviews, ticket_state: fn "id-TP-892" -> record end)
+        )
 
-      assert log =~ "could not read the ticket"
+      assert page.ticket == nil
+      assert [%{kind: "code_review", verdict: "approve"}] = page.review_history
+      assert page.review_state == "approved"
     end
 
     test "review history is the PR's verdicts oldest first, each with the reason its run recorded" do
@@ -229,7 +241,7 @@ defmodule SymphonyElixir.PullRequestPageTest do
       assert page.health.overlaps == []
     end
 
-    test "with GitHub unavailable it serves what Linear and Symphony's records know" do
+    test "with GitHub unavailable it serves what Symphony's records know" do
       reviews = fn "symphony" ->
         [
           %{issue_id: "id-TP-892", issue_identifier: "TP-892", pr_url: @url, landing: %{files: ["lib/a.ex"]}},
@@ -296,15 +308,16 @@ defmodule SymphonyElixir.PullRequestPageTest do
   end
 
   defp opts(overrides \\ []) do
-    linear = fn _query, _variables, _opts ->
-      {:ok, %{"data" => %{"attachmentsForURL" => %{"nodes" => [%{"issue" => node("TP-892", "Rework")}]}, "issues" => %{"nodes" => []}}}}
-    end
+    records = [record("TP-892", "Rework"), record("TP-7", "Todo"), record("TP-5", "Todo"), record("TP-6", "Todo")]
+    {:ok, settings} = Schema.parse(%{"tracker" => %{"kind" => "linear", "terminal_states" => ["Done"]}})
 
     Keyword.merge(
       [
         github_repos: %{"symphony" => "tonypine/symphony", "app" => "acme/app"},
         pull_request: fn _url -> {:ok, pr()} end,
-        linear_client: linear,
+        ticket_states: fn _repo_key -> records end,
+        ticket_pull_requests: fn _repo_key -> [] end,
+        settings_fun: fn _repo_key -> {:ok, settings} end,
         ticket_state: fn _issue_id -> nil end,
         pr_reviews: fn _repo_key -> [] end,
         ttl_ms: 0
@@ -340,14 +353,8 @@ defmodule SymphonyElixir.PullRequestPageTest do
 
   defp file(path, additions, deletions), do: %{path: path, additions: additions, deletions: deletions}
 
-  defp node(identifier, state) do
-    %{
-      "id" => "id-" <> identifier,
-      "identifier" => identifier,
-      "title" => "Title of " <> identifier,
-      "state" => %{"name" => state, "type" => "started"}
-    }
-  end
+  # A ticket's record as the store lists it.
+  defp record(identifier, phase), do: %{repo_key: "symphony", issue_id: "id-" <> identifier, issue_identifier: identifier, title: "Title of " <> identifier, phase: phase}
 
   defp verdict(kind, head, outcome, at), do: %{kind: kind, head_sha: head, outcome: outcome, recorded_at: at}
   defp signal(name, at, details), do: %{name: name, at: at, details: details}

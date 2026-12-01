@@ -200,10 +200,11 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
     end
 
     test "counts the answers given since the plan entered review, and keeps a captured choice the record holds no Question of", %{plan: plan} do
-      [choice] = plan.plan_brief.choices
+      [open] = plan.questions
+      # Briefs captured before choices were Questions on the record still hold them.
+      choice = %{question_id: open.id, comment_id: "c-plan", title: open.title}
       legacy = %{choice | question_id: nil, title: "A choice asked before questions"}
       answer = fn at -> %{text: "CSV", option: 1, by: %{kind: :person, name: "Director"}, at: at, scope: :ticket} end
-      [open] = plan.questions
 
       questions = [
         %{open | id: "q-before", state: :answered, answer: answer.(~U[2026-10-20 06:59:00Z])},

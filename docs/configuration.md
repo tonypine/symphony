@@ -270,8 +270,9 @@ issues:
   lists its team keys; without it, the project is in the teams of its issues. Symphony writes into
   the file as into Linear: a state move (with an entry in the issue's `"history"`), a label, a
   comment and a reply (`"comments"`), each moving the issue's `"updatedAt"`. With an issues file a
-  plan's brief is read from the file instead of Linear when the plan enters `Plan Review`, so the
-  Inbox, built from the tickets' records, lists it there.
+  plan's review brief comment is read from the file instead of Linear when the plan enters
+  `Plan Review` (the rest of its brief comes from the tickets' records), so the Inbox, built from
+  the records, lists it there.
 - `poll_interval_ms`: issue candidate polling cadence. Each scheduler tick costs roughly one Linear
   request per running, watched, and due-repo lookup (about 3 per tick with work in flight), so the
   default `30000` spends about 360 of a personal key's 2,500 requests/hour before agent tool calls.
@@ -3299,7 +3300,7 @@ active state, assigned to the worker (the route's `assignee`, else `tracker.assi
 terminal is a candidate, rebuilt with the record's state, priority, labels, assignee, open blockers,
 sub-issues and parent. The record keeps no comments, so a candidate the last poll also returned
 takes its text from the poll, with its team, project, branch and the `updatedAt` they were read at:
-the dispatch gates (holds, the review flow, the slots), the plan-comment reader and the quality gate
+the dispatch gates (holds, the review flow, the slots) and the quality gate
 then run on it as on a polled ticket. Just before its run starts the ticket is checked against its
 record instead of being read again from Linear: it starts only while its record is still observed,
 assigned to the worker, not removed and in the phase it was chosen in, with a Linear `updatedAt` no
@@ -3325,10 +3326,8 @@ ticket whose record left the active states stops its run and a stopped ticket st
 removed reads as a ticket Linear no longer returns; a ticket with no observed record is not judged
 that cycle, as when a read fails. Each keeps the text Symphony already holds for it (the poll's, else
 its run's). A watched plan parent in Plan Review is taken from its record too: no poll reads that
-state, and no `Comment` webhook delivery is read (`docs/linear-webhooks.md`), so its record keeps
-the newest comment's time only a read that carries its comments brought, and the plan-comment
-reader, which acts on watched tickets only, reads the plan's comments when that time is newer than
-the last it acted on, with no by-id read of the parent on any cycle. A retry's own read
+state, and nothing reads its comments: a person changes a plan through the Director (Ask for
+Changes), never by a comment in Linear. A retry's own read
 of its ticket is written into the record, so the check before its start is never older than that
 read.
 

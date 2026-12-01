@@ -8,14 +8,13 @@ defmodule SymphonyElixir.PullRequestPage do
 
   1. GitHub, in one `gh pr view` (`SymphonyElixir.GitHub.PullRequest.fetch_page/2`): title, body,
      state, dates, changed files, commits and checks;
-  2. Linear, in one query (`SymphonyPullRequestPage`): the ticket the pull request is attached to,
-     else the ticket Symphony's PR review record names, else the one its title or branch starts
-     with;
-  3. Symphony's records: the ticket's Code Review and QA verdicts, with the reason its signals
-     ledger keeps for each, and the overlap map of the PR review poller
-     (`SymphonyElixir.LandingOrder`) for the other open pull requests it tracks.
+  2. Symphony's records: the ticket whose pull request record (`SymphonyElixir.TicketPullRequest`)
+     holds the pull request, else the ticket Symphony's PR review record names, else the one its
+     title or branch starts with, with its title and phase; the ticket's Code Review and QA
+     verdicts, with the reason its signals ledger keeps for each; and the overlap map of the PR
+     review poller (`SymphonyElixir.LandingOrder`) for the other open pull requests it tracks.
 
-  When GitHub can't be read, the page carries what Linear and Symphony's records know, with
+  When GitHub can't be read, the page carries what Symphony's records know, with
   `github: "unavailable"`. A page GitHub answered is kept for one poll interval
   (`polling.interval_ms`) per pull request, in an ETS table this server owns; without the server
   nothing is kept. The ticket's `waiting_on` depends on what runs, so it is filled on each read from
@@ -27,26 +26,15 @@ defmodule SymphonyElixir.PullRequestPage do
   require Logger
 
   alias SymphonyElixir.{Config, RunStore, TicketState}
+  alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Inbox.{Mentions, References}
-  alias SymphonyElixir.Linear.Client
 
   @table __MODULE__
   @verdict_kinds ["code_review", "qa"]
   @review_outcomes ["approve", "request_changes", "block"]
   @pull_request_url ~r{/pull/(\d+)(?:[/?#]|$)}
-  @identifier ~r/^([A-Z][A-Z0-9]*)-(\d+)$/
-
-  @ticket_fields """
-  id identifier title url state { name type }
-  """
-
-  @query """
-  query SymphonyPullRequestPage($url: String!, $filter: IssueFilter!, $withIdentifier: Boolean!) {
-    attachmentsForURL(url: $url) { nodes { issue { #{@ticket_fields} } } }
-    issues(filter: $filter, first: 1) @include(if: $withIdentifier) { nodes { #{@ticket_fields} } }
-  }
-  """
+  @backlog_types ["backlog", "triage"]
 
   # Where a changed file belongs, first match wins: `area/1`.
   @areas [
@@ -69,17 +57,15 @@ defmodule SymphonyElixir.PullRequestPage do
     {:ok, nil}
   end
 
-  @doc false
-  @spec query() :: {String.t(), map()}
-  def query, do: {@query, %{}}
-
   @doc """
   The page of pull request `number` of the repo `repo_key`. Options, each defaulting to the real
   thing:
 
   - `:github_repos`: each repo key's GitHub repository (`owner/repo`, or `host/owner/repo`);
   - `:pull_request`: `(url) -> {:ok, PullRequest.page()} | {:error, reason}`;
-  - `:linear_client`: `(query, variables, opts) -> {:ok, body} | {:error, reason}`;
+  - `:ticket_states`: `(repo_key) -> [record]`, the repo's ticket records;
+  - `:ticket_pull_requests`: `(repo_key) -> [record]`, the repo's ticket pull request records;
+  - `:settings_fun`: a repo key's settings, for its terminal states;
   - `:ticket_state`: `(issue_id) -> record | nil`, the ticket's one record;
   - `:pr_reviews`: `(repo_key) -> [record]`, the repo's PR review records;
   - `:live`: `() -> References.live()`, what runs and waits on the Director now;
@@ -183,8 +169,8 @@ defmodule SymphonyElixir.PullRequestPage do
   defp page(repo_key, number, url, pr, opts) do
     reviews = pr_reviews(repo_key, opts)
     own_review = Enum.find(reviews, &(pull_request_number(Map.get(&1, :pr_url)) == number)) || %{}
-    node = read_ticket(url, Map.get(own_review, :issue_identifier) || pull_request_ticket(pr), opts)
-    history = ticket_history((node && node["id"]) || Map.get(own_review, :issue_id), opts)
+    record = read_ticket(repo_key, number, own_review, pull_request_ticket(pr), opts)
+    history = ticket_history((record && record.issue_id) || Map.get(own_review, :issue_id), opts)
     verdicts = verdicts(history, pr)
     code_review = Enum.filter(verdicts, &(&1.kind == "code_review"))
 
@@ -193,7 +179,7 @@ defmodule SymphonyElixir.PullRequestPage do
       url: url,
       title: nil,
       repo_key: repo_key,
-      ticket: ticket(node),
+      ticket: ticket(record, opts),
       github: "unavailable",
       state: nil,
       review_state: References.review_state(%{}, Enum.reverse(code_review)),
@@ -249,15 +235,15 @@ defmodule SymphonyElixir.PullRequestPage do
 
   # The ticket
 
-  defp ticket(nil), do: nil
+  defp ticket(nil, _opts), do: nil
 
-  defp ticket(node) do
+  defp ticket(record, opts) do
     %{
-      identifier: node["identifier"],
-      title: node["title"],
-      state: get_in(node, ["state", "name"]),
+      identifier: record.issue_identifier,
+      title: record.title,
+      state: record.phase,
       waiting_on: nil,
-      facts: References.facts(node)
+      facts: facts(record, opts)
     }
   end
 
@@ -268,34 +254,70 @@ defmodule SymphonyElixir.PullRequestPage do
 
   defp live_page(page, _opts), do: page
 
-  # The ticket the pull request is attached to in Linear, else the one Symphony's records or the
-  # pull request name.
-  defp read_ticket(url, identifier, opts) do
-    {query, limits} = query()
-    filter = identifier_filter(identifier)
+  # What `References.waiting_on/2` reads of the ticket's record: its phase, read as a terminal state,
+  # a backlog one or a started one, and its stored dependencies still open.
+  defp facts(record, opts) do
+    %{
+      issue_id: record.issue_id,
+      state: record.phase,
+      state_type: state_type(record, opts),
+      open_blockers: DependsOn.open_identifiers(record.issue_id)
+    }
+  end
 
-    variables = Map.merge(limits, %{url: url, filter: filter || %{}, withIdentifier: filter != nil})
-
-    case Keyword.get(opts, :linear_client, &Client.graphql/3).(query, variables, []) do
-      {:ok, %{"data" => %{} = data}} ->
-        attached = for %{"issue" => %{"id" => id} = issue} when is_binary(id) <- List.wrap(get_in(data, ["attachmentsForURL", "nodes"])), do: issue
-        named = for %{"id" => id} = issue when is_binary(id) <- List.wrap(get_in(data, ["issues", "nodes"])), do: issue
-        Enum.find(attached, &(&1["identifier"] == identifier)) || List.first(attached) || List.first(named)
-
-      other ->
-        Logger.warning("Pull request page: could not read the ticket of #{url} from Linear: #{inspect(other)}")
-        nil
+  defp state_type(%{phase: phase, repo_key: repo_key}, opts) when is_binary(phase) do
+    cond do
+      normalize(phase) in Enum.map(terminal_states(repo_key, opts), &normalize/1) -> "completed"
+      normalize(phase) in @backlog_types -> normalize(phase)
+      true -> "started"
     end
   end
 
-  defp identifier_filter(identifier) when is_binary(identifier) do
-    case Regex.run(@identifier, identifier) do
-      [_, team, number] -> %{"team" => %{"key" => %{"eq" => team}}, "number" => %{"eq" => String.to_integer(number)}}
-      nil -> nil
+  defp state_type(_record, _opts), do: nil
+
+  defp terminal_states(repo_key, opts) do
+    settings_fun = Keyword.get(opts, :settings_fun, &Config.settings_for_repo/1)
+
+    case settings_fun.(repo_key) do
+      {:ok, settings} -> settings.tracker.terminal_states
+      {:error, _reason} -> []
     end
   end
 
-  defp identifier_filter(_identifier), do: nil
+  defp normalize(state), do: state |> String.trim() |> String.downcase()
+
+  # The ticket whose pull request record holds the pull request (the one the pull request names
+  # first, when several do), else the one Symphony's PR review record or the pull request names.
+  defp read_ticket(repo_key, number, own_review, identifier, opts) do
+    records = ticket_records(repo_key, opts)
+    by_id = Map.new(records, &{&1.issue_id, &1})
+    named = Map.get(own_review, :issue_identifier) || identifier
+
+    attached =
+      for %{issue_id: issue_id} = pull_request <- listed(opts, :ticket_pull_requests, &RunStore.list_ticket_pull_requests/1, repo_key),
+          pull_request_number(Map.get(pull_request, :pr_url)) == number,
+          record = Map.get(by_id, issue_id),
+          record != nil,
+          do: record
+
+    Enum.find(attached, &(&1.issue_identifier == named)) || List.first(attached) ||
+      Map.get(by_id, Map.get(own_review, :issue_id)) ||
+      Enum.find(records, &(is_binary(named) and &1.issue_identifier == named))
+  end
+
+  defp ticket_records(repo_key, opts) do
+    opts
+    |> listed(:ticket_states, &RunStore.list_ticket_states/1, repo_key)
+    |> Enum.map(&TicketState.normalize/1)
+  end
+
+  # A store error reads as no records.
+  defp listed(opts, key, default, repo_key) do
+    case Keyword.get(opts, key, default).(repo_key) do
+      records when is_list(records) -> records
+      _error -> []
+    end
+  end
 
   # Symphony's records
 
