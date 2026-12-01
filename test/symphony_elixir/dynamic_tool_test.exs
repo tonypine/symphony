@@ -639,12 +639,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       client = fn query, variables, _opts ->
         send(test_pid, {:linear_client_called, query, variables})
 
-        cond do
-          query =~ "SymphonyAgentCommentBody" ->
-            {:ok, %{"data" => %{"comment" => %{"body" => "Can this be split?"}}}}
-
-          true ->
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
+        if query =~ "SymphonyAgentCommentBody" do
+          {:ok, %{"data" => %{"comment" => %{"body" => "Can this be split?"}}}}
+        else
+          {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
         end
       end
 

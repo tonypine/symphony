@@ -362,7 +362,7 @@ defmodule SymphonyElixir.PlaybookTest do
     instructions = for path <- Path.wildcard(Path.join(root, ".symphony/instructions/*.md")), do: {Path.relative_to(path, root), File.read!(path)}
     skill = {"priv/skills/linear/SKILL.md", File.read!(Path.join(root, "priv/skills/linear/SKILL.md"))}
     texts = Enum.to_list(Playbook.partials()) ++ instructions ++ [skill]
-    assert length(instructions) > 0
+    assert instructions != []
 
     for {name, text} <- texts do
       flat = String.replace(text, ~r/\s+/, " ")
