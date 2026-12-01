@@ -3455,7 +3455,7 @@ question tool asks it as a request (`request: true`), and a machine step's is as
 - The orchestrator serializes state mutations through one authority to avoid duplicate dispatch.
 - `claimed` and `running` checks are REQUIRED before launching any worker.
 - Tracker calls the orchestrator waits on (a retry's issue refresh, the post-PR and blocked-state
-  moves, plan-parent parking, reviews, closes and plan comments) SHOULD run outside the
+  moves, plan-parent parking, reviews and closes) SHOULD run outside the
   orchestrator's message loop, with the result delivered back as a message. A claimed issue's claim
   stays held until the result is handled, so no poll dispatches it meanwhile. The pre-dispatch
   refresh of the issues a dispatch pass may start is read the same way, in the task that checks
@@ -4222,37 +4222,25 @@ An issue is dispatch-eligible only if all are true:
 - Plan review rule:
   - The plan run leaves its sub-issues in `Backlog` and hands the parent over to `Plan Review`
     (`linear_update_state` allows `Plan Review` for a plan parent only).
-  - Comments: a person's comment on a plan parent's plan is read on the poll that follows
-    it. Only comments with a user and no bot actor count, and not Symphony's own (the workpad, the
-    review brief, a QA report, an `Action needed` request, a promote or cancel record, a
-    run-failure note, its own replies, and every comment its last run on the parent posted), nor a
-    supervisor's note (one
-    starting `Supervisor review:` or `Supervisor note:`). The service and the reviewer
-    can share one Linear user, so the run's comments are told apart by id, which the run reports as
-    it ends, and the others by how they start. The service reads the parent's history and comments
-    only when the poll shows a comment newer than the last one it acted on.
-    - Plan under review (the parent in `Plan Review`, its plan not approved): the service moves the
-      parent to `Rework`, where a `breakdown` run revises the plan in place: it edits the artifact
-      comments, updates, files or cancels `Backlog` sub-issues only, replies under each comment,
-      and hands the parent back to `Plan Review`, keeping its sub-issues. A
-      comment counts when it is newer than the start of the service's last run on the parent and
-      no later comment of that run answers it in its thread, so a comment made while the run
-      worked is acted on once the parent is back in `Plan Review`. When the run's comments are
-      unknown (a run from before a restart), a comment counts when it is newer than the parent's
-      latest move into `Plan Review` and than the end of that run.
-    - Approved plan (the parent in the waiting state, or in `Plan Review` with its plan approved):
-      nothing is dispatched and the plan is unchanged. Under each top-level comment newer than the
-      parent's latest move into its state, the end of the service's last run on it and the
-      service's start, the service replies once that if the comment asks for a plan change,
-      `Rework` re-plans it. Replies inside a thread get nothing.
+  - Feedback: a person asks for changes to a plan under review (the parent in `Plan Review`, its
+    plan not approved) through the Director (`changes`, or `decisions` answering its questions,
+    Section 13): the move sends the parent to `Rework` itself, where a `breakdown` run revises the
+    plan in place: it edits the artifact comments, updates, files or cancels `Backlog` sub-issues
+    only, and hands the parent back to `Plan Review`, keeping its sub-issues. An approved plan (the
+    parent in the waiting state, or in `Plan Review` with its plan approved) is not revised that
+    way. A comment written in the tracker starts nothing: the service never reads a filed ticket's
+    comments.
     - A person's move to `Rework` keeps its meaning: a full re-plan.
   - Approval: on each poll, for a plan parent in the waiting state with a sub-issue in
-    `Backlog` that is not running or claimed, the service reads the parent's state history. When
+    `Backlog` that is not running or claimed, the service reads the parent's history from its own
+    record: its moves (`phase.entered` events), each sub-issue's filing (the parent's `ticket.filed`
+    events; a sub-issue no run of the service filed has none and never moves) and each sub-issue's
+    latest phase change (its own record). When
     its latest state change is `Plan Review` to the waiting state, every sub-issue that has been in
     `Backlog` since before that change (created before it, no state change after it) moves to
     `Todo` in one batch. Their stored dependencies keep the order. A parent the service parked from
     `In Progress` was not approved, so nothing moves. Only a person's move approves: the service
-    and the reviewer can share one Linear user, so the service durably records when it moves a
+    durably records when it moves a
     parent to the waiting state itself (before the move), and a change within 60 seconds of that
     record is not an approval. While that record cannot be read nothing moves.
   - Rejection: for a plan parent a person moved to `Rework` with a sub-issue in `Backlog`, the rejected
@@ -5746,16 +5734,14 @@ An implementation MUST support these tracker adapter operations:
 
 An implementation that reviews plans (Section 8, plan review rule) also supports:
 
-4. `fetch_breakdown_history(issue_id)`
-   - Return the issue's state changes (time, from state, to state) and each sub-issue's id,
-     identifier, state, creation time, and latest state-change time. The Linear adapter reads up to
-     50 history entries of the parent and 20 of each of up to 50 sub-issues.
-5. `fetch_plan_comments(issue_id)`
-   - Return the issue's state changes and its comments (id, body, creation time, the thread's
-     first comment id for a reply, and whether an integration posted it). The Linear adapter reads
-     up to 50 history entries and the newest 50 comments.
-6. `create_reply(issue_id, comment_id, body)`
+4. `create_comment_with_id(issue_id, body)`
+   - Post `body` on the issue and return the id the tracker gave the new comment, so a later reply
+     goes under it without reading the comments back.
+5. `create_reply(issue_id, comment_id, body)`
    - Post `body` on the issue as a reply under `comment_id`.
+
+A plan review reads the parent's history from the service's own record, never from the tracker:
+its moves (`phase.entered` events) and each sub-issue's filing (`ticket.filed` events).
 
 ### 11.2 Query Semantics (Linear)
 
@@ -7374,14 +7360,12 @@ Minimum endpoints:
     | `decide` | any ticket waiting on a `Needs Decision` hold | no move, else the state `move` names (`rework` or `done`), through the guard | the answer, written to the Question `question_id` names (or the one the request comment `request_comment_id` names in its hidden line, still accepted) before any Linear request, then posted as a reply under the request comment; `picks` are required |
     | `undo` | the state the ticket's last move put it in | the state it came from; a `decide` also reopens its Question and sets its hold again | none |
 
-  - `decisions` and `changes` start the plan's revision themselves, on every round, rather than
-    wait for the plan comment poll: the move to `Rework` is recorded as Symphony's own, so the
+  - `decisions` and `changes` start the plan's revision themselves, on every round (a comment
+    written in Linear starts nothing): the move to `Rework` is recorded as Symphony's own, so the
     plan's sub-tickets are kept, and as a `plan_review` `verdict.recorded` and a `phase.entered`
     event naming the move. When Linear refuses that move, the answers stay posted and the move
     answers `502` `move_incomplete` (`failed`: `revise`); the plan stays in `Plan Review` and the
     Inbox counts the answers as `unapplied_answers`. Neither move is undoable.
-  - The comments are the Director's, not Symphony's: none starts like a comment Symphony posts
-    itself, so the plan comment poll counts them as a person's too.
   - `undo` takes back the last move on the ticket within 10 seconds of it, only while the ticket is
     still where the move put it and, for an approved plan, before Symphony promoted its sub-tickets;
     otherwise it answers `409`. A comment the move posted stays. A `restart` is never undoable: it

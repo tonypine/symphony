@@ -8,7 +8,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   alias SymphonyElixir.Dispatch.Slots
   alias SymphonyElixir.Inbox.{FromRecord, Item}
   alias SymphonyElixir.Linear.Client
-  alias SymphonyElixir.{Pauses, PlanComments, Questions, RunStore, SelfHeal, SubIssueWait}
+  alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, SubIssueWait}
   alias SymphonyElixir.PhaseSteps.WindowTests
   alias SymphonyElixir.PrWatch.Competitors
   alias SymphonyElixir.{StateMachine, TicketSignals, TicketState, TicketStateReconciler, TokenBudget}
@@ -584,9 +584,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert_received {:memory_tracker_description_update, "plan", description}
       assert [%{key: "q1", answer: "In the checkout"}, %{key: "q2", answer: "The buyer's, converted at checkout"}] = SymphonyElixir.Decisions.recorded(description)
 
-      # The replies are the Director's comments on a plan under review: a reply written in Linear
-      # starts the same revision through the comment poll.
-      assert PlanComments.human?(%{bot?: false, body: first})
       assert [%{"move" => "decisions", "comment" => comment}] = audit_records()
       assert comment =~ "Where are gift cards bought?"
     end
@@ -641,7 +638,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert_received {:memory_tracker_comment, "plan", body}
       assert body == "Changes asked by the Director:\n\nAsk the questions in plain words"
-      assert PlanComments.human?(%{bot?: false, body: body})
       assert_received {:memory_tracker_state_update, "plan", "Rework"}
       assert [%{"move" => "changes", "to_state" => "Rework"}] = audit_records()
       assert [{"phase.entered", %{via: "changes", to: "Rework"}}] = ticket_events("repo-director", "plan", "phase.entered")
@@ -1449,7 +1445,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
       on_exit(fn ->
         Application.put_env(:symphony_elixir, :pause_projector, false)
         Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result)
-        Application.delete_env(:symphony_elixir, :memory_tracker_plan_comments)
       end)
 
       :ok
@@ -1460,7 +1455,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
     test "Decide writes one reply, the projection of the answer, byte for byte as before", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Add checkout."}])
       id = ask_signing()
-      linear_comments("pr", [%{id: "comment-1", body: "## Decision needed: x\n\n<!-- symphony:question #{id} -->", parent_id: nil, created_at: nil}])
+      projected_request("pr", id, "comment-1")
 
       assert {:ok, %{moved: false, commented: true}} =
                DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), question_id: id, request_comment_id: "comment-1"}, opts)
@@ -1476,7 +1471,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       ticket = {:ticket, "repo-director", "pr"}
       put_issues([])
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :linear_down})
-      linear_comments("pr", [%{id: "comment-1", body: "## Decision needed: x\n\n<!-- symphony:question #{id} -->", parent_id: nil, created_at: nil}])
+      projected_request("pr", id, "comment-1")
 
       capture_log(fn -> assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), question_id: id}, opts) end)
 
@@ -1500,7 +1495,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert :ok = DecisionRequest.ask(%{id: "plan", state: "Plan Review", repo_key: "repo-director"}, signing_request(), [])
       assert_received {:memory_tracker_comment, "plan", _body}
       [%{id: id}] = Questions.open({:ticket, "repo-director", "plan"})
-      linear_comments("plan", [%{id: "c-p", body: "## Decision needed: x\n\n<!-- symphony:question #{id} -->", parent_id: nil, created_at: nil}])
+      projected_request("plan", id, "c-p")
 
       pick = %{question: signing_request().question, answer: "Add the secrets", question_id: id, request_comment_id: "c-p"}
       assert {:ok, %{to_state: "Rework"}} = DirectorMoves.move(:decisions, "MOT-30", %{picks: [pick]}, opts)
@@ -2221,17 +2216,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:error, {:linear, :boom}} = DirectorMoves.undo("MOT-40", opts)
       assert {:ok, _result} = DirectorMoves.undo("MOT-40", opts)
-    end
-  end
-
-  test "the Director's comments count as a person's, not as Symphony's own" do
-    for body <- [
-          DirectorMoves.decisions_comment([%{question: "Where?", answer: "B"}]),
-          DirectorMoves.rework_comment("Split it"),
-          DirectorMoves.restart_comment("MOT-40", "Start over"),
-          DirectorMoves.backlog_comment("Later")
-        ] do
-      assert PlanComments.human?(%{bot?: false, body: body})
     end
   end
 
@@ -3422,9 +3406,11 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
   end
 
-  defp linear_comments(issue_id, comments) do
-    linear = %{state_changes: [], comments: comments}
-    Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{issue_id => linear})
+  # The request comment the pause projector posted for the question, as the ticket's record keeps it.
+  defp projected_request(issue_id, question_id, comment_id) do
+    projected = TicketState.normalize(RunStore.get_ticket_state(issue_id)).projected || %{labels: [], section: nil}
+    comments = Map.put(Map.get(projected, :comments) || %{}, question_id, %{comment: comment_id, reply: nil})
+    :ok = RunStore.update_ticket_state(issue_id, %{projected: Map.put(projected, :comments, comments)})
   end
 
   defp picks, do: [%{question: "Add the signing secrets, or ship unsigned builds?", answer: "Add the secrets"}]

@@ -521,7 +521,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       # The next poll sees it In Review: it waits for a human's review, and nothing is promoted.
       reviewed = Orchestrator.review_breakdown_parents_for_test([in_review], state)
       assert reviewed.breakdown_reviews == %{}
-      refute_received {:memory_tracker_breakdown_history, _issue_id}
       refute_received {:memory_tracker_state_update, _issue_id, _state}
     end
 

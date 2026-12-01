@@ -15,8 +15,7 @@ defmodule SymphonyElixir.TicketState do
   team, project, labels, priority, assignee, sub-issues (each by id, identifier and state), parent,
   URL, creation time and Linear's `updatedAt`, with when it was observed, which read
   brought the last change (`observed_from`) and when a webhook said the ticket was removed
-  (`removed_at`), and when the ticket's newest comment was made (`last_comment_at`, from a read's
-  comments), and the projections to Linear that failed and wait for the reconciler
+  (`removed_at`), and the projections to Linear that failed and wait for the reconciler
   (`pending_projection`, `mark_projection/4`), and when the reconciler's by-id read of a record no
   read had observed did not find the ticket, archived or deleted in Linear (`not_found_at`), so it
   does not read it again; dispatch ignores it; and the ticket's `pause` (`SymphonyElixir.Pauses`):
@@ -331,7 +330,6 @@ defmodule SymphonyElixir.TicketState do
           observed_at: DateTime.t() | nil,
           observed_from: observation_source() | nil,
           removed_at: DateTime.t() | nil,
-          last_comment_at: DateTime.t() | nil,
           pending_projection: [projection()],
           not_found_at: DateTime.t() | nil,
           pause: Pauses.pause() | nil,
@@ -387,7 +385,7 @@ defmodule SymphonyElixir.TicketState do
   @filed_fields [:title, :description]
 
   # The fields an observation of the ticket in Linear writes (`observe/4`).
-  @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at last_comment_at)a
+  @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at)a
 
   # The observed fields whose change is a change of the ticket: Linear's `updatedAt` moves with every
   # edit in Linear, including the ones the record never takes (its title and description once filed).
@@ -442,7 +440,6 @@ defmodule SymphonyElixir.TicketState do
       observed_at: map_datetime(record, :observed_at),
       observed_from: observation_source(Map.get(record, :observed_from)),
       removed_at: map_datetime(record, :removed_at),
-      last_comment_at: map_datetime(record, :last_comment_at),
       pending_projection: normalize_projections(Map.get(record, :pending_projection)),
       not_found_at: map_datetime(record, :not_found_at),
       pause: Pauses.normalize(Map.get(record, :pause)),
@@ -493,7 +490,6 @@ defmodule SymphonyElixir.TicketState do
       observed_at: nil,
       observed_from: nil,
       removed_at: nil,
-      last_comment_at: nil,
       pending_projection: [],
       not_found_at: nil,
       pause: nil,
@@ -685,24 +681,6 @@ defmodule SymphonyElixir.TicketState do
   defp stale?(%DateTime{} = known, %DateTime{} = fact), do: DateTime.compare(fact, known) == :lt
   defp stale?(_known, _fact), do: false
 
-  # The newest comment a read carries, never older than the one the record already knows: a read
-  # holds the ticket's last comments only, and a delivery none (`:unknown`).
-  defp latest_comment_at(comments, known) when is_list(comments) do
-    comments
-    |> Enum.flat_map(fn
-      %{created_at: %DateTime{} = at} -> [at]
-      _comment -> []
-    end)
-    |> Enum.reduce(known, &later/2)
-  end
-
-  defp latest_comment_at(_comments, known), do: known
-
-  defp later(at, known), do: if(newer?(at, known), do: at, else: known)
-
-  defp newer?(_at, nil), do: true
-  defp newer?(at, known), do: DateTime.compare(at, known) == :gt
-
   defp observed_fields(issue, record, source) do
     kept = if source == :webhook, do: @kept_when_missing ++ @kept_when_delivery_lacks, else: @kept_when_missing
 
@@ -720,8 +698,7 @@ defmodule SymphonyElixir.TicketState do
       parent: issue.parent,
       url: issue.url,
       created_at: issue.created_at,
-      linear_updated_at: issue.updated_at,
-      last_comment_at: latest_comment_at(issue.comments, record.last_comment_at)
+      linear_updated_at: issue.updated_at
     ]
     |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in kept) or (field in @filed_fields and filed?(record)) end)
     |> Map.new()

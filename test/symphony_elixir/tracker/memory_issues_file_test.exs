@@ -121,13 +121,6 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
     Application.delete_env(:symphony_elixir, :memory_tracker_labels_list)
   end
 
-  test "a scripted plan-comments error is answered as it is" do
-    Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, {:error, :boom})
-    assert Memory.fetch_plan_comments("issue-1") == {:error, :boom}
-  after
-    Application.delete_env(:symphony_elixir, :memory_tracker_plan_comments)
-  end
-
   test "with issues set in the environment, a priority edits the issue there" do
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [
       %Issue{id: "issue-1", identifier: "QA-1", state: "Todo", priority: 4},

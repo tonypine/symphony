@@ -181,6 +181,24 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   @doc """
+  Posts a comment as `create_comment/2` does and answers its id (`memory-comment-` and a random
+  suffix), the same id the issues file keeps for it.
+  """
+  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def create_comment_with_id(issue_id, body) do
+    case next_result(:memory_tracker_create_comment_result) do
+      :ok ->
+        id = comment_id()
+        put_file_comment(issue_id, body, nil, id)
+        send_event({:memory_tracker_comment, issue_id, body})
+        {:ok, id}
+
+      error ->
+        error
+    end
+  end
+
+  @doc """
   Writes the description of an issue in `:memory_tracker_issues`, so the next read sees it, and
   reports `{:memory_tracker_description_update, issue_id, description}`.
   """
@@ -281,26 +299,6 @@ defmodule SymphonyElixir.Tracker.Memory do
 
       :error ->
         update_file_issue(issue_id, &Map.put(&1, "priority", priority))
-    end
-  end
-
-  @spec fetch_breakdown_history(String.t()) :: {:ok, SymphonyElixir.Tracker.breakdown_history()} | {:error, term()}
-  def fetch_breakdown_history(issue_id) do
-    send_event({:memory_tracker_breakdown_history, issue_id})
-
-    case Application.get_env(:symphony_elixir, :memory_tracker_breakdown_histories, %{}) do
-      {:error, _reason} = error -> error
-      histories -> {:ok, Map.get(histories, issue_id, %{state_changes: [], sub_issues: []})}
-    end
-  end
-
-  @spec fetch_plan_comments(String.t()) :: {:ok, SymphonyElixir.PlanComments.feedback()} | {:error, term()}
-  def fetch_plan_comments(issue_id) do
-    send_event({:memory_tracker_plan_comments, issue_id})
-
-    case Application.get_env(:symphony_elixir, :memory_tracker_plan_comments, %{}) do
-      {:error, _reason} = error -> error
-      feedback -> {:ok, Map.get(feedback, issue_id, %{state_changes: [], comments: []})}
     end
   end
 
@@ -555,11 +553,13 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   # A comment, or a reply under `parent_id`, in the issues file, with an id of its own.
-  defp put_file_comment(issue_id, body, parent_id) do
+  defp comment_id, do: "memory-comment-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+  defp put_file_comment(issue_id, body, parent_id, id \\ comment_id()) do
     file_only(fn ->
       update_file_issue(issue_id, fn entry ->
         comment = %{
-          "id" => "memory-comment-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower),
+          "id" => id,
           "body" => body,
           "createdAt" => now_iso8601(),
           "parent" => parent_id && %{"id" => parent_id}

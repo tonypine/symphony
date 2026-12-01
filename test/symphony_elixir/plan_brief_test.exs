@@ -2,8 +2,6 @@ defmodule SymphonyElixir.PlanBriefTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.HumanActions.Request
-  alias SymphonyElixir.Inbox.Item
   alias SymphonyElixir.{PlanBrief, TicketObservation, TicketSignals, TicketState}
   alias SymphonyElixirWeb.Presenter
 
@@ -60,55 +58,34 @@ defmodule SymphonyElixir.PlanBriefTest do
     settings
   end
 
+  # The plan's record: a ticket labelled `plan` with its two sub-issues, each with a record of its own
+  # (filed in landing order: TP-91 before TP-92).
   defp put_record(phase, attrs \\ %{}) do
-    :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, Map.merge(%{phase: phase, issue_identifier: "TP-90"}, attrs)))
+    put_sub_ticket("sub-92", "TP-92", "Card screens", ~U[2026-10-02 10:00:00Z], "Backlog")
+    put_sub_ticket("sub-91", "TP-91", "Card model", ~U[2026-10-01 10:00:00Z], "Todo")
+
+    plan = %{
+      phase: phase,
+      issue_identifier: "TP-90",
+      labels: ["plan"],
+      sub_issues: [%{id: "sub-92", identifier: "TP-92", state: "Backlog"}, %{id: "sub-91", identifier: "TP-91", state: "Backlog"}]
+    }
+
+    :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, Map.merge(plan, attrs)))
+  end
+
+  defp put_sub_ticket(issue_id, identifier, title, created_at, phase) do
+    attrs = %{issue_identifier: identifier, title: title, url: "https://linear.app/acme/issue/" <> identifier, created_at: created_at, phase: phase}
+    :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, issue_id, attrs))
   end
 
   defp record, do: normalized(@repo_key)
 
   defp normalized(_repo_key), do: TicketState.normalize(RunStore.get_ticket_state(@issue_id))
 
-  defp request_body(question_id) do
-    Request.render_hold(
-      %{
-        title: "Card lifetime",
-        question: "How long does a gift card last?",
-        why: "The screens need it.",
-        if_unanswered: "TP-91 waits.",
-        options: [%{label: "One year", effect: "Cards expire after a year.", recommended: true}, %{label: "Two years", effect: "Cards last two years."}],
-        recommendation_reason: "Most shops pick one year."
-      },
-      "In Progress"
-    ) <> "\n\n<!-- symphony:question #{question_id} -->"
-  end
-
-  defp child(identifier, title, created_at, state \\ "Backlog"),
-    do: %{"identifier" => identifier, "title" => title, "url" => "https://linear.app/acme/issue/" <> identifier, "createdAt" => created_at, "state" => %{"name" => state}}
-
-  # The plan as Linear reads it: still in `Rework`, as the move into `Plan Review` was written on the
-  # record first and Linear's has not landed yet.
-  defp plan_node(attrs \\ %{}) do
-    Map.merge(
-      %{
-        "id" => @issue_id,
-        "identifier" => "TP-90",
-        "title" => "Gift cards",
-        "url" => "https://linear.app/acme/issue/TP-90",
-        "state" => %{"name" => "Rework"},
-        "labels" => %{"nodes" => [%{"name" => "plan"}]},
-        "attachments" => %{"nodes" => []},
-        "children" => %{"nodes" => [child("TP-92", "Card screens", "2026-10-02T10:00:00Z"), child("TP-91", "Card model", "2026-10-01T10:00:00Z", "Todo")]},
-        "comments" => %{
-          "nodes" => [
-            %{"id" => "brief", "body" => @brief, "createdAt" => "2026-10-30T11:00:00Z"},
-            %{"id" => "q1", "body" => request_body("question-1"), "createdAt" => "2026-10-30T10:59:00Z"}
-          ],
-          "pageInfo" => %{"hasPreviousPage" => false}
-        },
-        "history" => %{"nodes" => [], "pageInfo" => %{"hasNextPage" => false}}
-      },
-      attrs
-    )
+  # The plan's comments as Linear reads them: the review brief is the one thing read there.
+  defp plan_node(comments \\ [%{"id" => "brief", "body" => @brief, "createdAt" => "2026-10-30T11:00:00Z"}]) do
+    %{"id" => @issue_id, "comments" => %{"nodes" => comments, "pageInfo" => %{"hasPreviousPage" => false}}}
   end
 
   # A Linear client that answers the plan query with `answer` and tells the test what it was asked.
@@ -134,7 +111,7 @@ defmodule SymphonyElixir.PlanBriefTest do
   end
 
   describe "capture/2" do
-    test "stores the brief, the sub-tickets in landing order and the open choices with their question ids, as the Inbox shows them" do
+    test "stores the review brief and the sub-tickets in landing order as their records hold them" do
       put_record("Plan Review")
 
       assert {:ok, brief} = PlanBrief.capture(@ticket, [now: @read_at] ++ opts())
@@ -142,41 +119,53 @@ defmodule SymphonyElixir.PlanBriefTest do
       assert_received {:linear_read, query, %{id: @issue_id}}
       assert query =~ "SymphonyPlanBrief"
 
-      assert %{brief: %{format: "parsed", headline: "The gift card plan."}, read_at: @read_at} = brief
+      assert %{brief: %{format: "parsed", headline: "The gift card plan."}, choices: [], read_at: @read_at} = brief
 
-      assert [%{identifier: "TP-91", title: "Card model", state: "Todo"}, %{identifier: "TP-92", state: "Backlog"}] =
-               brief.sub_tickets
-
-      assert [%{comment_id: "q1", question_id: "question-1", title: "Card lifetime", options: [%{label: "One year", recommended: true}, _two]}] =
-               brief.choices
+      assert [
+               %{identifier: "TP-91", title: "Card model", url: "https://linear.app/acme/issue/TP-91", state: "Todo"},
+               %{identifier: "TP-92", title: "Card screens", state: "Backlog"}
+             ] = brief.sub_tickets
 
       assert %{plan_brief: ^brief, plan_brief_error: nil} = record()
       assert PlanBrief.from_record(record()) == brief
+    end
 
-      # The same plan, read in `Plan Review`, is what the Inbox's plan builder reads.
-      plan = Item.plan_from_node(plan_node(%{"state" => %{"name" => "Plan Review"}}), settings())
-      assert plan.brief == brief.brief
-      assert plan.sub_tickets == brief.sub_tickets
-      assert plan.decisions == brief.choices
+    test "a sub-issue Symphony keeps no record of comes last, as its link names it" do
+      sub_issues = [
+        %{identifier: "TP-99", state: "Todo"},
+        %{id: "elsewhere", identifier: "TP-98"},
+        %{id: "sub-91", identifier: "TP-91"}
+      ]
+
+      put_record("Plan Review", %{sub_issues: sub_issues})
+
+      assert {:ok, %{sub_tickets: [%{identifier: "TP-91", title: "Card model"}, unknown, unlinked]}} =
+               PlanBrief.capture(@ticket, opts())
+
+      assert Enum.sort([unknown.identifier, unlinked.identifier]) == ["TP-98", "TP-99"]
+      assert %{title: nil, url: nil} = unknown
     end
 
     test "a revision's capture replaces the brief" do
       put_record("Plan Review")
       {:ok, _first} = PlanBrief.capture(@ticket, [now: @read_at] ++ opts())
 
-      revised =
-        plan_node(%{
-          "children" => %{
-            "nodes" => [child("TP-91", "Card model", "2026-10-01T10:00:00Z"), child("TP-93", "Card emails", "2026-10-03T10:00:00Z")]
-          },
-          "comments" => %{"nodes" => [%{"id" => "brief", "body" => String.replace(@brief, "The gift card plan.", "The revised plan.")}]}
-        })
+      put_sub_ticket("sub-93", "TP-93", "Card emails", ~U[2026-10-03 10:00:00Z], "Backlog")
+      sub_issues = [%{id: "sub-93", identifier: "TP-93"}, %{id: "sub-91", identifier: "TP-91"}]
+      :ok = RunStore.update_ticket_state(@issue_id, %{sub_issues: sub_issues})
+      revised = plan_node([%{"id" => "brief", "body" => String.replace(@brief, "The gift card plan.", "The revised plan.")}])
 
       later = DateTime.add(@read_at, 60)
       {:ok, _second} = PlanBrief.capture(@ticket, [now: later] ++ opts(revised))
 
       assert %{brief: %{headline: "The revised plan."}, choices: [], read_at: ^later} = revised_brief = record().plan_brief
       assert [%{identifier: "TP-91"}, %{identifier: "TP-93"}] = revised_brief.sub_tickets
+    end
+
+    test "a plan without a review brief stores none" do
+      put_record("Plan Review")
+      node = plan_node([%{"id" => "c1", "body" => "A note."}])
+      assert {:ok, %{brief: nil, sub_tickets: [_, _]}} = PlanBrief.capture(@ticket, opts(node))
     end
 
     test "a failed read stores no brief and the reason, which a later capture clears" do
@@ -190,7 +179,7 @@ defmodule SymphonyElixir.PlanBriefTest do
       assert %{plan_brief: %{brief: %{format: "parsed"}}, plan_brief_error: nil} = record()
     end
 
-    test "an issue Linear doesn't return, an answer it can't read and a ticket that is no plan are failures" do
+    test "an issue Linear doesn't return, an answer it can't read and a record that is no plan are failures" do
       put_record("Plan Review")
       no_issue = failing(fn -> {:ok, %{"data" => %{"issue" => nil}}} end)
       unreadable = failing(fn -> {:ok, %{"errors" => [%{}]}} end)
@@ -198,7 +187,12 @@ defmodule SymphonyElixir.PlanBriefTest do
       ExUnit.CaptureLog.capture_log(fn ->
         assert {:error, :issue_not_found} = PlanBrief.capture(@ticket, no_issue)
         assert {:error, {:unexpected_response, %{"errors" => _}}} = PlanBrief.capture(@ticket, unreadable)
-        assert {:error, :not_a_plan} = PlanBrief.capture(@ticket, opts(plan_node(%{"labels" => %{"nodes" => []}})))
+        assert_received {:linear_read, _query, %{id: @issue_id}}
+        assert_received {:linear_read, _query, %{id: @issue_id}}
+
+        :ok = RunStore.update_ticket_state(@issue_id, %{labels: []})
+        assert {:error, :not_a_plan} = PlanBrief.capture(@ticket, opts())
+        refute_received {:linear_read, _query, _variables}
       end)
 
       assert %{plan_brief: nil, plan_brief_error: ":not_a_plan"} = record()
@@ -224,7 +218,7 @@ defmodule SymphonyElixir.PlanBriefTest do
       write_workflow_file!(Workflow.workflow_file_path(), tracker_memory_issues_file: "issues.json")
       repo_key = Config.repo_key!()
 
-      for id <- [@issue_id, "plan-unknown"], do: :ok = RunStore.put_ticket_state(TicketState.new(repo_key, id, %{phase: "Plan Review"}))
+      for id <- [@issue_id, "plan-unknown"], do: :ok = RunStore.put_ticket_state(TicketState.new(repo_key, id, %{phase: "Plan Review", labels: ["plan"]}))
 
       assert {:ok, %{brief: nil, sub_tickets: []}} = PlanBrief.capture({repo_key, @issue_id}, now: @read_at)
       assert %{plan_brief: %{read_at: @read_at}, plan_brief_error: nil} = normalized(repo_key)
@@ -238,6 +232,23 @@ defmodule SymphonyElixir.PlanBriefTest do
           assert {:error, {:store, :ticket_state_not_found}} = PlanBrief.capture(@ticket, opts())
           down = failing(fn -> {:error, :down} end)
           assert {:error, {:store, :ticket_state_not_found}} = PlanBrief.capture(@ticket, down)
+        end)
+
+      assert log =~ "Plan brief: the record could not be written issue_id=#{@issue_id}"
+    end
+
+    test "a plan whose record is gone once its brief is read can't take the brief" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{phase: "Plan Review", labels: ["plan"]}))
+
+      removing =
+        failing(fn ->
+          RunStore.delete_ticket_state(@issue_id)
+          {:ok, %{"data" => %{"issue" => plan_node()}}}
+        end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:store, :ticket_state_not_found}} = PlanBrief.capture(@ticket, removing)
         end)
 
       assert log =~ "Plan brief: the record could not be written issue_id=#{@issue_id}"
@@ -317,7 +328,7 @@ defmodule SymphonyElixir.PlanBriefTest do
       assert {:ok, %{plan_brief: payload}} = Presenter.issue_payload("TP-90", pid, 1_000)
       GenServer.stop(pid)
 
-      assert %{brief: %{headline: "The gift card plan."}, choices: [%{question_id: "question-1"}]} = payload
+      assert %{brief: %{headline: "The gift card plan."}, choices: []} = payload
       assert [%{identifier: "TP-91"}, %{identifier: "TP-92"}] = payload.sub_tickets
       assert is_binary(payload.read_at)
       assert {:ok, _json} = Jason.encode(payload)

@@ -42,7 +42,6 @@ defmodule SymphonyElixir.TicketStateTest do
                observed_at: nil,
                observed_from: nil,
                removed_at: nil,
-               last_comment_at: nil,
                pending_projection: [],
                not_found_at: nil,
                pause: nil,
@@ -235,7 +234,6 @@ defmodule SymphonyElixir.TicketStateTest do
                observed_at: nil,
                observed_from: nil,
                removed_at: nil,
-               last_comment_at: nil,
                pending_projection: [],
                not_found_at: nil,
                pause: nil,
@@ -1074,7 +1072,7 @@ defmodule SymphonyElixir.TicketStateTest do
     @created_at ~U[2026-10-01 08:00:00Z]
     @team %{key: "ACME", name: "Acme"}
     @project %{id: "project-1", name: "Symphony", slug_id: "symphony-1a2b"}
-    @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at last_comment_at)a
+    @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at)a
 
     defp linear_issue(attrs \\ %{}) do
       struct!(
@@ -1117,27 +1115,9 @@ defmodule SymphonyElixir.TicketStateTest do
                  url: "https://linear.app/acme/issue/ACME-1",
                  created_at: @created_at,
                  linear_updated_at: @linear_at,
-                 last_comment_at: nil,
                  observed_at: @observed_at,
                  updated_at: @observed_at
                }
-    end
-
-    test "a read's comments give the newest comment's time, never older than the record's" do
-      first = ~U[2026-10-29 08:10:00Z]
-      newest = ~U[2026-10-29 08:20:00Z]
-
-      older = %{author: "Tony", body: "Two", created_at: first}
-      comments = [%{author: "Tony", body: "One", created_at: newest}, older, %{author: "Bot", body: "Three"}]
-
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(%{comments: comments}), @observed_at)
-      assert record.last_comment_at == newest
-
-      # A read whose last comments are older, none, or a delivery that carries none, keeps it.
-      later = DateTime.add(@observed_at, 60)
-      assert {^record, :unchanged} = TicketState.observe(record, linear_issue(%{comments: [older]}), later)
-      assert {^record, :unchanged} = TicketState.observe(record, linear_issue(%{comments: []}), later)
-      assert {^record, :unchanged} = TicketState.observe(record, linear_issue(%{comments: :unknown}), later, :webhook)
     end
 
     test "the same issue again changes nothing, and keeps the first observation's time" do

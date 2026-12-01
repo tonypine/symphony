@@ -30,16 +30,15 @@ defmodule SymphonyElixir.Inbox.Item do
 
   `from_question/2`, `from_plan_brief/2` and `from_pause/2` build the items from the ticket's record
   (`SymphonyElixir.TicketState`): an open Question (`SymphonyElixir.Questions`), the plan's brief
-  captured as it entered `Plan Review` (`SymphonyElixir.PlanBrief`, which reads it with
-  `plan_from_node/2`) and a pause with a reason the Director may release
+  captured as it entered `Plan Review` (`SymphonyElixir.PlanBrief`, which builds it from the record,
+  with only its review brief comment read from Linear) and a pause with a reason the Director may release
   (`SymphonyElixir.Pauses`). `SymphonyElixir.Inbox.FromRecord` lists them; nothing here reads a
   Linear comment for an answer.
   """
 
-  alias SymphonyElixir.{CiFix, DecisionRequest, PlanBrief, TicketState}
+  alias SymphonyElixir.{CiFix, PlanBrief, TicketState}
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.HumanActions.{Collector, Waiting}
-  alias SymphonyElixir.Inbox.ReviewBrief
+  alias SymphonyElixir.HumanActions.Waiting
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.MergeConfirmation
   alias SymphonyElixir.PlanReview
@@ -58,86 +57,6 @@ defmodule SymphonyElixir.Inbox.Item do
           required(:review) => map(),
           optional(:subject) => :symphony | :repository
         }
-
-  @option_pattern ~r/^\*\*(.+?)\*\*(\s*\(recommended\))?\s*[:—-]?\s*(.*)$/i
-
-  @doc """
-  What the Inbox shows of a plan, read from its Linear issue node (the fields
-  `SymphonyElixir.PlanBrief` reads), or nil when the node is no plan (label `plan` or `breakdown`) in
-  `settings`' `Plan Review`: its latest `## Review brief` comment parsed, its sub-tickets in landing
-  order and its open choices, each the request the plan run raised with the id of its Question.
-  """
-  @spec plan_from_node(map(), Schema.t()) :: %{brief: map() | nil, sub_tickets: [map()], decisions: [map()]} | nil
-  def plan_from_node(node, settings) do
-    labels = node |> get_in(["labels", "nodes"]) |> List.wrap() |> Enum.map(& &1["name"])
-
-    if PlanReview.in_state?(get_in(node, ["state", "name"]), settings) and Enum.any?(labels, &Issue.breakdown_label?/1),
-      do: %{brief: brief(node), sub_tickets: sub_tickets(node), decisions: plan_decisions(node, settings)}
-  end
-
-  # A request as the Inbox shows it, an action's or a plan's: what it asks, why, what waits until it
-  # is answered, the options with their trade-offs and why the recommended one. `comment_id` is what
-  # the answer replies under, and `question_id` the Question its hidden line names (nil for a request
-  # written before questions carried it), which the Director's answer answers.
-  defp request_review(node, comment_id, request) do
-    %{
-      comment_id: comment_id,
-      question_id: question_id(node, comment_id),
-      title: request.title,
-      question: request.question,
-      why: request.why,
-      if_unanswered: request.if_unanswered,
-      unblocks: request.unblocks,
-      steps: request.steps,
-      options: request.options |> Enum.zip(request.tradeoffs) |> Enum.map(fn {text, tradeoffs} -> Map.put(option(text), :tradeoffs, tradeoffs) end),
-      recommendation_reason: request.recommendation_reason
-    }
-  end
-
-  # A plan's open choices are requests like any other, raised through the writer: each one with
-  # options, oldest first, in the order the plan raised them. A hand-written request with only steps
-  # is no choice to answer.
-  defp plan_decisions(node, settings) do
-    node
-    |> Collector.open_requests(settings)
-    |> Enum.filter(fn {_comment_id, request} -> request.options != [] end)
-    |> Enum.sort_by(&posted_at/1)
-    |> Enum.map(fn {comment_id, request} -> request_review(node, comment_id, request) end)
-  end
-
-  defp posted_at({_comment_id, %{created_at: %DateTime{} = at}}), do: DateTime.to_unix(at, :microsecond)
-  defp posted_at(_request), do: 0
-
-  @doc "A rendered request option (`**Label** (recommended): effect`) as its label, effect and whether it is recommended."
-  @spec option(String.t()) :: %{label: String.t(), effect: String.t() | nil, recommended: boolean()}
-  def option(text) do
-    case Regex.run(@option_pattern, String.trim(text)) do
-      [_, label, recommended, effect] -> %{label: String.trim(label), effect: blank_to_nil(effect), recommended: recommended != ""}
-      nil -> %{label: String.trim(text), effect: nil, recommended: false}
-    end
-  end
-
-  defp brief(node) do
-    node
-    |> comments()
-    |> Enum.filter(&ReviewBrief.brief?(&1["body"]))
-    |> Enum.max_by(&(&1["createdAt"] || ""), fn -> nil end)
-    |> case do
-      %{"body" => body} -> ReviewBrief.parse(body)
-      nil -> nil
-    end
-  end
-
-  # Plans file their sub-tickets in landing order.
-  defp sub_tickets(node) do
-    node
-    |> get_in(["children", "nodes"])
-    |> List.wrap()
-    |> Enum.sort_by(&(&1["createdAt"] || ""))
-    |> Enum.map(fn child ->
-      %{identifier: child["identifier"], title: child["title"], url: child["url"], state: get_in(child, ["state", "name"])}
-    end)
-  end
 
   @doc """
   The `:action` item of `question`, an open Question on `record` (a normalized
@@ -281,7 +200,8 @@ defmodule SymphonyElixir.Inbox.Item do
     }
   end
 
-  # A Question as `request_review/3` shows a request.
+  # A Question as the Inbox shows a request: what it asks, why, what waits until it is answered,
+  # the options with their trade-offs and why the recommended one.
   defp question_review(record, question) do
     %{
       comment_id: projected_comment(record, question.id),
@@ -364,12 +284,6 @@ defmodule SymphonyElixir.Inbox.Item do
   defp clarify_ask(%{kind: :clarification}), do: "Answer the quality gate's questions"
   defp clarify_ask(%{kind: :error}), do: "The quality gate couldn't score the ticket"
   defp clarify_ask(_entry), do: "Rewrite the ticket: the quality gate skipped it"
-
-  defp comments(node), do: node |> get_in(["comments", "nodes"]) |> List.wrap()
-
-  defp question_id(node, comment_id) do
-    with %{"body" => body} <- Enum.find(comments(node), &(&1["id"] == comment_id)), do: DecisionRequest.question_id(body)
-  end
 
   defp blank_to_nil(text) do
     case String.trim(text) do

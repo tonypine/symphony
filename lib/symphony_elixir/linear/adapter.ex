@@ -6,12 +6,23 @@ defmodule SymphonyElixir.Linear.Adapter do
   @behaviour SymphonyElixir.Tracker
 
   alias SymphonyElixir.Linear.{Client, Issue}
-  alias SymphonyElixir.{PlanComments, Tracker}
+  alias SymphonyElixir.Tracker
 
   @create_comment_mutation """
   mutation SymphonyCreateComment($issueId: String!, $body: String!) {
     commentCreate(input: {issueId: $issueId, body: $body}) {
       success
+    }
+  }
+  """
+
+  @create_comment_with_id_mutation """
+  mutation SymphonyCreateCommentWithId($issueId: String!, $body: String!) {
+    commentCreate(input: {issueId: $issueId, body: $body}) {
+      success
+      comment {
+        id
+      }
     }
   }
   """
@@ -307,80 +318,6 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
-  # Bounded so the nested connection stays cheap; a breakdown parent is read only while it has
-  # Backlog sub-issues, and the transition that matters is a recent one.
-  @breakdown_history_query """
-  query SymphonyBreakdownHistory($id: String!) {
-    issue(id: $id) {
-      history(first: 50) {
-        nodes {
-          createdAt
-          fromState {
-            name
-          }
-          toState {
-            name
-          }
-        }
-      }
-      children(first: 50) {
-        nodes {
-          id
-          identifier
-          createdAt
-          state {
-            name
-          }
-          history(first: 20) {
-            nodes {
-              createdAt
-              toState {
-                name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  """
-
-  # The newest comments are the ones that matter: a comment counts only after the parent's latest
-  # move into its state.
-  @plan_comments_query """
-  query SymphonyPlanComments($id: String!) {
-    issue(id: $id) {
-      history(first: 50) {
-        nodes {
-          createdAt
-          fromState {
-            name
-          }
-          toState {
-            name
-          }
-        }
-      }
-      comments(last: 50, orderBy: createdAt) {
-        nodes {
-          id
-          body
-          createdAt
-          parent {
-            id
-          }
-          user {
-            id
-          }
-          botActor {
-            id
-          }
-        }
-      }
-    }
-  }
-  """
-
   @spec fetch_candidate_issues() :: {:ok, [term()]} | {:error, term()}
   def fetch_candidate_issues, do: client_module().fetch_candidate_issues()
 
@@ -407,6 +344,17 @@ defmodule SymphonyElixir.Linear.Adapter do
       :ok
     else
       false -> {:error, :comment_create_failed}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :comment_create_failed}
+    end
+  end
+
+  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def create_comment_with_id(issue_id, body) when is_binary(issue_id) and is_binary(body) do
+    with {:ok, response} <- client_module().graphql(@create_comment_with_id_mutation, %{issueId: issue_id, body: body}),
+         %{"success" => true, "comment" => %{"id" => id}} when is_binary(id) <- get_in(response, ["data", "commentCreate"]) do
+      {:ok, id}
+    else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :comment_create_failed}
     end
@@ -631,36 +579,6 @@ defmodule SymphonyElixir.Linear.Adapter do
     end
   end
 
-  @spec fetch_breakdown_history(String.t()) :: {:ok, Tracker.breakdown_history()} | {:error, term()}
-  def fetch_breakdown_history(issue_id) when is_binary(issue_id) do
-    with {:ok, response} <- client_module().graphql(@breakdown_history_query, %{id: issue_id}),
-         %{} = issue <- get_in(response, ["data", "issue"]) do
-      {:ok,
-       %{
-         state_changes: issue |> history_nodes() |> Enum.flat_map(&state_change/1),
-         sub_issues: issue |> get_in(["children", "nodes"]) |> List.wrap() |> Enum.map(&history_sub_issue/1)
-       }}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :issue_not_found}
-    end
-  end
-
-  @spec fetch_plan_comments(String.t()) :: {:ok, PlanComments.feedback()} | {:error, term()}
-  def fetch_plan_comments(issue_id) when is_binary(issue_id) do
-    with {:ok, response} <- client_module().graphql(@plan_comments_query, %{id: issue_id}),
-         %{} = issue <- get_in(response, ["data", "issue"]) do
-      {:ok,
-       %{
-         state_changes: issue |> history_nodes() |> Enum.flat_map(&state_change/1),
-         comments: issue |> get_in(["comments", "nodes"]) |> List.wrap() |> Enum.map(&plan_comment/1)
-       }}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :issue_not_found}
-    end
-  end
-
   @spec workflow_state_exists?(String.t(), [String.t()]) :: {:ok, boolean()} | {:error, term()}
   def workflow_state_exists?(state_name, teams) when is_binary(state_name) and is_list(teams) do
     with {:ok, response} <- client_module().graphql(@workflow_states_query, %{stateName: state_name}),
@@ -819,48 +737,6 @@ defmodule SymphonyElixir.Linear.Adapter do
     wanted = String.downcase(team)
     Enum.any?(state_teams, fn state_team -> wanted in [String.downcase(to_string(state_team["key"])), String.downcase(to_string(state_team["id"]))] end)
   end
-
-  defp history_nodes(issue), do: issue |> get_in(["history", "nodes"]) |> List.wrap()
-
-  # History entries for other edits (title, labels, ...) carry no target state.
-  defp state_change(%{"toState" => %{"name" => to}} = entry) when is_binary(to) do
-    case parse_datetime(entry["createdAt"]) do
-      %DateTime{} = at -> [%{at: at, from: get_in(entry, ["fromState", "name"]), to: to}]
-      nil -> []
-    end
-  end
-
-  defp state_change(_entry), do: []
-
-  defp history_sub_issue(child) do
-    %{
-      id: child["id"],
-      identifier: child["identifier"],
-      state: get_in(child, ["state", "name"]),
-      created_at: parse_datetime(child["createdAt"]),
-      state_changed_at: child |> history_nodes() |> Enum.flat_map(&state_change/1) |> Enum.map(& &1.at) |> Enum.max(DateTime, fn -> nil end)
-    }
-  end
-
-  # A comment without a user came from an integration, as does one with a bot actor.
-  defp plan_comment(comment) do
-    %{
-      id: comment["id"],
-      body: comment["body"],
-      created_at: parse_datetime(comment["createdAt"]),
-      parent_id: get_in(comment, ["parent", "id"]),
-      bot?: is_map(comment["botActor"]) or not is_map(comment["user"])
-    }
-  end
-
-  defp parse_datetime(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, datetime, _offset} -> datetime
-      _ -> nil
-    end
-  end
-
-  defp parse_datetime(_value), do: nil
 
   defp client_module do
     Application.get_env(:symphony_elixir, :linear_client_module, Client)

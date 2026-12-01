@@ -35,7 +35,7 @@ defmodule SymphonyElixir.DirectorMoves do
     Decisions section (`SymphonyElixir.Decisions`); a pick without one goes into one comment with the picked options. The move itself then
     starts Symphony's plan revision, on every round: a plan under review moves to `Rework` through the
     `:plan_revise` transition, recorded as Symphony's own move, so the revision run keeps the plan's
-    sub-tickets (`SymphonyElixir.PlanComments` sends a comment written in Linear the same way).
+    sub-tickets (`SymphonyElixir.PlanComments` says when a plan is revised).
     Nothing is approved: the plan comes back to `Plan Review`. An approved plan stays where it is;
   - `:changes`: a plan in `Plan Review` gets the Director's reason as a comment, which starts the same
     revision the same way: the plan is changed and keeps its sub-tickets. `:rework` is the
@@ -125,9 +125,6 @@ defmodule SymphonyElixir.DirectorMoves do
   paused the ticket on, and does what the picked option asks: Unblock, Restart, or nothing; an
   answer in the Director's own words goes to the ticket's Conductor, which acts on it.
   `run_again/2` is the Unblock the Conductor's answer to those words makes.
-
-  The comments are the Director's: none starts like one of Symphony's own, so the plan comment
-  poll counts them as a person's comment too.
 
   Every move's target becomes the phase of the ticket's record
   (`SymphonyElixir.TicketSignals.record_phase/3`) before Linear's state move, so the record never
@@ -807,9 +804,9 @@ defmodule SymphonyElixir.DirectorMoves do
   defp stopped_note(true), do: "; its run was ended, so it stays stopped until you restart or unblock it"
   defp stopped_note(_stopped), do: ""
 
-  # The answers or the changes are posted, so the move itself starts the plan's revision rather than
-  # wait for the comment poll to notice its own comments: the parent goes to `Rework`, as
-  # `PlanComments` sends it there for a comment written in Linear. The move is recorded as
+  # The answers or the changes are posted, and the move itself starts the plan's revision: a comment
+  # in Linear starts nothing. The parent goes to `Rework` when `PlanComments` says the plan is under
+  # review. The move is recorded as
   # Symphony's own before it is made, so `BreakdownReview` never reads it as the Director's
   # rejection, which would cancel the plan's sub-tickets. An approved plan is not revised from
   # comments, so it stays in place.

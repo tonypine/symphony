@@ -4,7 +4,7 @@ defmodule SymphonyElixir.BreakdownReviewTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{BreakdownReview, RunStore, SubIssueWait, TicketState}
-  alias SymphonyElixir.Linear.Adapter
+  alias SymphonyElixir.TicketEvents.Event
 
   @waiting "Waiting on sub-tickets"
   @started ~U[2026-10-02 08:00:00Z]
@@ -21,14 +21,14 @@ defmodule SymphonyElixir.BreakdownReviewTest do
   end
 
   defmodule UnreadableRunStore do
+    defdelegate list_ticket_events(issue_id, opts), to: SymphonyElixir.RunStore
+    defdelegate get_ticket_state(issue_id), to: SymphonyElixir.RunStore
     def get_own_state_move(_issue_id), do: {:error, :node_not_running}
   end
 
-  defmodule HistoryClient do
-    def graphql(query, variables) do
-      send(self(), {:graphql_called, query, variables})
-      Process.get(:history_client_result)
-    end
+  # A store whose ticket events can't be read.
+  defmodule UnreadableHistoryStore do
+    def list_ticket_events(_issue_id, _opts), do: {:error, :timeout}
   end
 
   setup do
@@ -164,6 +164,27 @@ defmodule SymphonyElixir.BreakdownReviewTest do
     end
   end
 
+  describe "history/2" do
+    test "reads the parent's moves and its sub-issues' filing from the record" do
+      put_history("parent", [change("In Progress", "Plan Review", @reviewed), change("Plan Review", "Plan Review", @reviewed), approval()], [
+        history_sub("c1", "Backlog", state_changed_at: @planned),
+        history_sub("c2", "Backlog", created_at: nil)
+      ])
+
+      parent = parent(@waiting, [sub("c1", "Backlog"), sub("c2", "Backlog"), %{id: nil, identifier: nil, state: "Backlog"}])
+
+      assert {:ok, %{state_changes: changes, sub_issues: [c1, c2, unknown]}} = BreakdownReview.history(parent, RunStore)
+      assert changes == [change("In Progress", "Plan Review", @reviewed), approval()]
+      assert %{id: "c1", created_at: @planned, state_changed_at: @planned} = c1
+      # A sub-issue no run of Symphony's filed, or one without a record, has neither time.
+      assert %{id: "c2", created_at: nil, state_changed_at: nil} = c2
+      assert %{id: nil, created_at: nil, state_changed_at: nil} = unknown
+
+      assert {:ok, %{sub_issues: []}} = BreakdownReview.history(%{parent | sub_issues: :unknown}, RunStore)
+      assert {:error, :timeout} = BreakdownReview.history(parent, UnreadableHistoryStore)
+    end
+  end
+
   describe "move/3" do
     test "promotes to Todo and cancels in whichever canceled state the team has" do
       assert {:ok, "Todo"} = BreakdownReview.move(:promote, "c1", Tracker.Memory)
@@ -221,10 +242,8 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       refute_received {:memory_tracker_comment, _id, _body}
       assert state.breakdown_reviews == %{"parent" => ["c1", "c2"]}
 
-      # Re-polling the same candidate neither asks Linear again nor promotes again.
-      assert_received {:memory_tracker_breakdown_history, "parent"}
+      # Re-polling the same candidate promotes nothing again.
       assert review([parent], state) == state
-      refute_received {:memory_tracker_breakdown_history, _id}
 
       # Once the parent needs nothing it is forgotten.
       promoted = %{parent | sub_issues: [sub("c1", "Todo"), sub("c2", "Todo")]}
@@ -237,7 +256,6 @@ defmodule SymphonyElixir.BreakdownReviewTest do
 
       state = review([parent], orchestrator_state())
 
-      assert_received {:memory_tracker_breakdown_history, "parent"}
       refute_received {:memory_tracker_state_update, _id, _state}
       refute_received {:memory_tracker_comment, _id, _body}
       assert state.breakdown_reviews == %{"parent" => ["c1"]}
@@ -253,15 +271,12 @@ defmodule SymphonyElixir.BreakdownReviewTest do
 
       state = review([parked, %{parked | id: "in-review", state: "Plan Review"}], orchestrator_state())
       refute_received {:memory_tracker_state_update, _id, _state}
-      assert_received {:memory_tracker_breakdown_history, "parent"}
-      refute_received {:memory_tracker_breakdown_history, "in-review"}
       assert state.breakdown_reviews == %{"parent" => ["c1"]}
 
       running = %{orchestrator_state() | running: %{"parent" => %{}}}
       assert review([parked], running).breakdown_reviews == %{}
       claimed = %{orchestrator_state() | claimed: MapSet.new(["parent"]), breakdown_reviews: %{"parent" => []}}
       assert review([parked], claimed).breakdown_reviews == %{"parent" => []}
-      refute_received {:memory_tracker_breakdown_history, _id}
     end
 
     test "Symphony's own move to the waiting state promotes nothing; a person's later approval does" do
@@ -273,7 +288,6 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       put_history("parent", [approval()], subs)
 
       state = review([parent], orchestrator_state())
-      assert_received {:memory_tracker_breakdown_history, "parent"}
       refute_received {:memory_tracker_state_update, _id, _state}
       refute_received {:memory_tracker_comment, _id, _body}
       assert state.breakdown_reviews == %{"parent" => ["c1", "c2"]}
@@ -283,7 +297,7 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       refute_received {:memory_tracker_state_update, _id, _state}
 
       # The human sends it back to Plan Review and approves it.
-      put_history("parent", [approval(), change(@waiting, "Plan Review", @later), approval(DateTime.add(@later, 300))], subs)
+      put_history("parent", [change(@waiting, "Plan Review", @later), approval(DateTime.add(@later, 300))], [])
       review([parent], orchestrator_state())
       assert_received {:memory_tracker_state_update, "c1", "Todo"}
       assert_received {:memory_tracker_state_update, "c2", "Todo"}
@@ -305,9 +319,12 @@ defmodule SymphonyElixir.BreakdownReviewTest do
 
     test "a failed read or move is retried on the next poll" do
       parent = parent(@waiting, [sub("c1", "Backlog")])
-      Application.put_env(:symphony_elixir, :memory_tracker_breakdown_histories, {:error, :timeout})
 
-      log = capture_log(fn -> assert review([parent], orchestrator_state()).breakdown_reviews == %{} end)
+      log =
+        capture_log(fn ->
+          assert review([parent], orchestrator_state(), run_store: UnreadableHistoryStore).breakdown_reviews == %{}
+        end)
+
       assert log =~ "Failed to read breakdown parent history"
       assert log =~ ":timeout"
 
@@ -326,10 +343,6 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       assert log =~ "Failed to comment on breakdown parent"
       assert log =~ ":boom"
       Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result)
-
-      # With no history configured the memory tracker reports no state changes.
-      Application.delete_env(:symphony_elixir, :memory_tracker_breakdown_histories)
-      assert review([parent], orchestrator_state()).breakdown_reviews == %{"parent" => ["c1"]}
     end
 
     test "after promotion only the sub-ticket no stored dependency holds dispatches first" do
@@ -386,8 +399,10 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       no_backlog = %{replanned | sub_issues: [sub("c1", "Canceled"), sub("c2", "Todo")]}
       assert Orchestrator.should_dispatch_issue_for_test(no_backlog, orchestrator_state())
 
-      Application.put_env(:symphony_elixir, :memory_tracker_breakdown_histories, {:error, :timeout})
-      capture_log(fn -> assert review([replanned], orchestrator_state()).breakdown_reviews == %{} end)
+      capture_log(fn ->
+        assert review([replanned], orchestrator_state(), run_store: UnreadableHistoryStore).breakdown_reviews == %{}
+      end)
+
       refute Orchestrator.should_dispatch_issue_for_test(replanned, orchestrator_state())
     end
 
@@ -454,72 +469,6 @@ defmodule SymphonyElixir.BreakdownReviewTest do
     end
   end
 
-  describe "Linear adapter" do
-    setup do
-      Application.put_env(:symphony_elixir, :linear_client_module, HistoryClient)
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :linear_client_module) end)
-    end
-
-    test "reads the parent's state changes and each sub-issue's latest state change" do
-      Process.put(
-        :history_client_result,
-        {:ok,
-         %{
-           "data" => %{
-             "issue" => %{
-               "history" => %{
-                 "nodes" => [
-                   %{"createdAt" => "2026-10-02T10:00:00Z", "fromState" => %{"name" => "Plan Review"}, "toState" => %{"name" => @waiting}},
-                   %{"createdAt" => "2026-10-02T09:30:00Z", "fromState" => nil, "toState" => nil},
-                   %{"createdAt" => "not a date", "toState" => %{"name" => "Todo"}}
-                 ]
-               },
-               "children" => %{
-                 "nodes" => [
-                   %{
-                     "id" => "c1",
-                     "identifier" => "TP-2",
-                     "createdAt" => "2026-10-02T09:00:00Z",
-                     "state" => %{"name" => "Backlog"},
-                     "history" => %{
-                       "nodes" => [
-                         %{"createdAt" => "2026-10-02T09:00:00Z", "toState" => %{"name" => "Backlog"}},
-                         %{"createdAt" => "2026-10-02T11:00:00Z", "toState" => %{"name" => "Backlog"}},
-                         %{"createdAt" => "2026-10-02T12:00:00Z"}
-                       ]
-                     }
-                   },
-                   %{"id" => "c2", "identifier" => "TP-3", "createdAt" => nil, "state" => nil}
-                 ]
-               }
-             }
-           }
-         }}
-      )
-
-      assert {:ok, history} = Adapter.fetch_breakdown_history("parent")
-      assert_received {:graphql_called, query, %{id: "parent"}}
-      assert query =~ "SymphonyBreakdownHistory"
-
-      assert history.state_changes == [%{at: @approved, from: "Plan Review", to: @waiting}]
-
-      assert history.sub_issues == [
-               %{id: "c1", identifier: "TP-2", state: "Backlog", created_at: @planned, state_changed_at: @later},
-               %{id: "c2", identifier: "TP-3", state: nil, created_at: nil, state_changed_at: nil}
-             ]
-
-      assert {:ok, %{state_changes: [], sub_issues: []}} = Tracker.fetch_breakdown_history("missing")
-    end
-
-    test "reports a missing issue and passes client errors through" do
-      Process.put(:history_client_result, {:ok, %{"data" => %{"issue" => nil}}})
-      assert {:error, :issue_not_found} = Adapter.fetch_breakdown_history("parent")
-
-      Process.put(:history_client_result, {:error, :timeout})
-      assert {:error, :timeout} = Adapter.fetch_breakdown_history("parent")
-    end
-  end
-
   defp review(issues, state, opts \\ []), do: Orchestrator.review_breakdown_parents_for_test(issues, state, opts)
 
   defp parent(state, sub_issues) do
@@ -548,10 +497,32 @@ defmodule SymphonyElixir.BreakdownReviewTest do
 
   defp change(from, to, at), do: %{at: at, from: from, to: to}
 
+  # The parent's history as Symphony's record holds it: its moves as `phase.entered` events, each
+  # sub-issue's filing as the parent's `ticket.filed` event, and a sub-issue's latest state change
+  # as its own record's `phase_at`.
   defp put_history(issue_id, changes, sub_issues) do
-    histories = %{issue_id => history(changes, sub_issues)}
-    Application.put_env(:symphony_elixir, :memory_tracker_breakdown_histories, histories)
+    repo_key = Config.repo_key!()
+
+    moves =
+      for change <- changes,
+          do: event(repo_key, issue_id, "phase.entered", %{from: change.from, to: change.to}, change.at)
+
+    filed =
+      for %{created_at: %DateTime{} = at} = sub <- sub_issues do
+        payload = %{identifier: sub.identifier, kind: "split_off", title: "Sub"}
+        event(repo_key, issue_id, "ticket.filed", payload, at)
+      end
+
+    events = Enum.sort_by(moves ++ filed, & &1.at, DateTime)
+    if events != [], do: {:ok, _events} = RunStore.append_ticket_events(events)
+
+    for %{id: id, state_changed_at: %DateTime{} = at} <- sub_issues,
+        do: :ok = RunStore.put_ticket_state(TicketState.new(repo_key, id, %{phase: "Backlog", phase_at: at}))
+
+    :ok
   end
+
+  defp event(repo_key, issue_id, type, payload, at), do: %Event{repo_key: repo_key, issue_id: issue_id, type: type, payload: payload, at: at}
 
   defp ids(sub_issues), do: Enum.map(sub_issues, & &1.id)
 

@@ -41,11 +41,11 @@ defmodule SymphonyElixir.Pauses.Projector do
   `:pause`): the reconciler applies it again (`SymphonyElixir.TicketObservation.reconcile_all/3`).
   A second apply of the same record writes nothing.
 
-  Each comment is written once: `projected.comments` keeps, by question id, the request comment's id
-  and the stamp of the ending whose reply was written. Linear's comments (`fetch_plan_comments/1`)
-  are read only when one is to be written, so a request posted before the projector, or a reply a
-  person wrote under it in Linear (which is the answer), is found and not written again. A record
-  whose comments were never projected counts the questions that already ended as replied.
+  Each comment is written once, decided from the record alone: `projected.comments` keeps, by
+  question id, the id Linear gave the request comment when the projector posted it and the stamp of
+  the ending whose reply was written. Linear's comments are never read: a question is answered
+  through Symphony, never by a reply typed in Linear. A record whose comments were never projected
+  counts the questions that already ended as replied.
 
   A repair of a ticket whose labels drifted
   (`force: true`) compares with the labels Linear shows instead, the ones the repair just read
@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   require Logger
 
-  alias SymphonyElixir.{DecisionRequest, Decisions, DescriptionLock, IssueSummary, RunStore}
+  alias SymphonyElixir.{Decisions, DescriptionLock, IssueSummary, RunStore}
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.{TicketDescription, TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
 
@@ -88,7 +88,6 @@ defmodule SymphonyElixir.Pauses.Projector do
           question_id: String.t(),
           title: String.t(),
           comment: String.t(),
-          since: DateTime.t() | nil,
           stamp: String.t() | nil,
           reply: String.t() | nil
         }
@@ -169,7 +168,6 @@ defmodule SymphonyElixir.Pauses.Projector do
         question_id: question.id,
         title: question.title,
         comment: Request.render_question(question, record.phase),
-        since: Map.get(question, :reopened_at),
         stamp: ended && elem(ended, 0),
         reply: ended && elem(ended, 1)
       }
@@ -339,17 +337,15 @@ defmodule SymphonyElixir.Pauses.Projector do
   defp put_proofs(description, %{projection: nil, proofs: proofs}), do: Walkthrough.put_proofs(description, proofs)
   defp put_proofs(description, _groomed), do: description
 
-  # The comments to write: a request not on Linear yet, a reply for an ending the projector has not
+  # The comments to write: a request not posted yet, a reply for an ending the projector has not
   # projected. A record whose comments were never projected counts the questions that already ended
-  # as projected, since their comments were written before the projector wrote them. Linear's
-  # comments are read once, and only when there is one to write.
+  # as projected, since their comments were written before the projector wrote them.
   defp apply_comments(tracker, issue_id, last, desired) do
     last = last || ended_as_replied(desired)
 
-    case Enum.filter(desired, &to_write?(&1, Map.get(last, &1.question_id))) do
-      [] -> {last, []}
-      writes -> write_comments(tracker, issue_id, last, writes)
-    end
+    desired
+    |> Enum.filter(&to_write?(&1, Map.get(last, &1.question_id)))
+    |> Enum.reduce({last, []}, &write_comment(tracker, issue_id, &1, &2))
   end
 
   defp ended_as_replied(desired) do
@@ -358,85 +354,37 @@ defmodule SymphonyElixir.Pauses.Projector do
     end
   end
 
-  defp write_comments(tracker, issue_id, last, writes) do
-    case call(fn -> tracker.fetch_plan_comments(issue_id) end) do
-      {:ok, %{comments: on_linear}} -> Enum.reduce(writes, {last, []}, &write_comment(tracker, issue_id, on_linear, &1, &2))
-      {:error, reason} -> {last, [reason]}
-    end
-  end
-
   defp to_write?(%{stamp: nil}, entry), do: entry == nil
   defp to_write?(%{stamp: stamp}, entry), do: entry == nil or entry.reply != stamp
 
-  defp write_comment(tracker, issue_id, on_linear, comment, {written, errors}) do
-    entry = Map.get(written, comment.question_id)
-
-    case comment_write(tracker, issue_id, on_linear, comment, entry) do
+  defp write_comment(tracker, issue_id, comment, {written, errors}) do
+    case comment_write(tracker, issue_id, comment, Map.get(written, comment.question_id)) do
       {:ok, entry} -> {Map.put(written, comment.question_id, entry), errors}
       {:error, reason} -> {written, errors ++ [reason]}
     end
   end
 
-  # An open question: its request, found on Linear or posted once.
-  defp comment_write(tracker, issue_id, on_linear, %{stamp: nil} = comment, _entry) do
-    case request_on_linear(on_linear, comment) do
-      %{id: id} -> {:ok, %{comment: id, reply: nil}}
-      nil -> landed(fn -> tracker.create_comment(issue_id, comment.comment) end, %{comment: nil, reply: nil})
-    end
+  # An open question: its request, posted once, with the id Linear gave the new comment.
+  defp comment_write(tracker, issue_id, %{stamp: nil} = comment, _entry) do
+    with {:ok, id} <- call(fn -> tracker.create_comment_with_id(issue_id, comment.comment) end),
+         do: {:ok, %{comment: id, reply: nil}}
   end
 
-  # An ended question: its reply under the request, unless Linear already shows one since it was asked
-  # (a person's reply in Linear is the answer) or the answer posts none. A request the projector never
-  # saw on Linear takes no reply; one it posted but Linear no longer lists takes it as a comment.
-  defp comment_write(tracker, issue_id, on_linear, comment, entry) do
-    case {request_on_linear(on_linear, comment), entry} do
-      {%{id: id}, _entry} ->
-        reply_once(tracker, issue_id, id, comment, replied?(on_linear, id, comment.since))
+  # An ended question: its reply under the request the projector posted, unless the answer posts
+  # none. A request whose id the record lacks takes the reply as a comment; a question whose request
+  # the projector never posted takes none.
+  defp comment_write(tracker, issue_id, %{reply: reply} = comment, %{comment: id}) when is_binary(id) and is_binary(reply),
+    do: landed(fn -> tracker.create_reply(issue_id, id, reply) end, %{comment: id, reply: comment.stamp})
 
-      {nil, %{comment: id}} when is_binary(id) ->
-        reply_once(tracker, issue_id, id, comment, false)
+  defp comment_write(tracker, issue_id, %{reply: reply} = comment, %{}) when is_binary(reply),
+    do: landed(fn -> tracker.create_comment(issue_id, reply) end, %{comment: nil, reply: comment.stamp})
 
-      {nil, %{}} when is_binary(comment.reply) ->
-        landed(fn -> tracker.create_comment(issue_id, comment.reply) end, %{comment: nil, reply: comment.stamp})
-
-      {nil, _entry} ->
-        {:ok, %{comment: nil, reply: comment.stamp}}
-    end
-  end
-
-  defp reply_once(_tracker, _issue_id, id, %{reply: reply} = comment, replied?) when replied? or reply == nil, do: {:ok, %{comment: id, reply: comment.stamp}}
-  defp reply_once(tracker, issue_id, id, comment, _replied?), do: landed(fn -> tracker.create_reply(issue_id, id, comment.reply) end, %{comment: id, reply: comment.stamp})
+  defp comment_write(_tracker, _issue_id, comment, entry), do: {:ok, %{comment: entry && entry.comment, reply: comment.stamp}}
 
   # The entry once the write landed.
   defp landed(write, entry) do
     with :ok <- call(write), do: {:ok, entry}
   end
-
-  # The request comment of the question: the one whose hidden line names it, else the newest one
-  # with its title and no hidden line, as requests posted before questions carried an id.
-  defp request_on_linear(on_linear, %{question_id: id, title: title}) do
-    top = Enum.filter(on_linear, &(&1.parent_id == nil and is_binary(&1.body)))
-
-    Enum.find(top, &(DecisionRequest.question_id(&1.body) == id)) ||
-      top
-      |> Enum.filter(&(DecisionRequest.question_id(&1.body) == nil and titled?(&1.body, title)))
-      |> List.last()
-  end
-
-  defp titled?(body, title) do
-    case Request.parse(body) do
-      %{title: parsed} -> Request.normalize_title(parsed) == Request.normalize_title(title)
-      nil -> false
-    end
-  end
-
-  # A reply under the request, after the question was reopened when it was.
-  defp replied?(on_linear, request_id, since) do
-    Enum.any?(on_linear, &(&1.parent_id == request_id and after?(&1.created_at, since)))
-  end
-
-  defp after?(%DateTime{} = at, %DateTime{} = since), do: DateTime.compare(at, since) == :gt
-  defp after?(_at, _since), do: true
 
   defp remember(%{projected: projected}, projected, _store), do: :ok
 
