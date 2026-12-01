@@ -918,17 +918,19 @@ defmodule SymphonyElixir.QaAgentTest do
       end
     end
 
-    test "marks the steps a parent walkthrough reports for its verification checklist" do
-      text =
-        ~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","checklist":true},{"name":"Open Settings","status":"pass","checklist":false},{"name":"Quit","status":"pass"}]})
+    test "keeps the check of the epic's plan a step names" do
+      text = ~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","check":" c1 "},{"name":"Quit","status":"pass"}]})
 
-      assert {:ok, %{steps: [row, walkthrough, plain]}} = QaAgent.parse_response(text)
-      assert row == %{name: "UC1", status: "pass", details: "", evidence: [], checklist: true}
-      refute Map.has_key?(walkthrough, :checklist)
-      refute Map.has_key?(plain, :checklist)
+      assert {:ok, %{steps: [named, plain]}} = QaAgent.parse_response(text)
+      assert named == %{name: "UC1", status: "pass", details: "", evidence: [], check: "c1"}
+      refute Map.has_key?(plain, :check)
 
       assert {:error, {:malformed_qa_response, :invalid_steps}} =
-               QaAgent.parse_response(~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","checklist":"yes"}]}))
+               QaAgent.parse_response(~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","check":1}]}))
+
+      # The older checklist flag is not a field the tool takes any more.
+      assert {:error, {:malformed_qa_response, :invalid_step_field}} =
+               QaAgent.parse_response(~s({"verdict":"pass","steps":[{"name":"UC1","status":"pass","checklist":true}]}))
     end
 
     test "keeps the gap label and the blockers a failing step names" do
@@ -1281,7 +1283,7 @@ defmodule SymphonyElixir.QaAgentTest do
       refute QaAgent.prompt(job(), nil) =~ "Recorded decisions"
     end
 
-    test "an epic review judges the epic itself at the base branch head against its own checklist" do
+    test "an epic review judges the epic itself at the base branch head against the checks of its plan" do
       epic =
         issue(%{
           id: "issue-epic",
@@ -1295,6 +1297,7 @@ defmodule SymphonyElixir.QaAgentTest do
           job(%{
             issue: epic,
             epic_review: true,
+            epic_checks: [%{id: "c1", statement: "The settings window opens."}, %{id: "c3", statement: "The export works."}],
             base_ref: "origin/main",
             journey: %{
               source: "the epic's acceptance criteria",
@@ -1309,19 +1312,22 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "Every sub-ticket of this epic has merged, and the epic now has to close itself"
       assert prompt =~ "the head of `origin/main`"
       assert prompt =~ "files every gap as a follow-up sub-ticket in `Todo`"
-      assert prompt =~ "Epic checklist (TP-823, this epic's own acceptance criteria and user walkthrough)"
+      assert prompt =~ "Epic checks (TP-823, the checks of this epic's plan in Symphony's record)"
+      assert prompt =~ "- [c1] The settings window opens.\n- [c3] The export works."
       assert prompt =~ "You are verifying the epic itself, not running a script"
       assert prompt =~ "It never fails or blocks the ticket."
       assert prompt =~ "Journeys to verify, from the epic's acceptance criteria:\n- [ ] The settings window opens"
       assert String.replace(prompt, ~r/\s+/, " ") =~ "Do not walk it and do not read CI for it."
-      assert prompt =~ ~s("checklist": true | false)
+      assert prompt =~ ~s("check": "<the id of the epic's check the step resolves, such as c1>")
+      refute prompt =~ "checklist"
 
       flat = String.replace(prompt, ~r/\s+/, " ")
 
       assert flat =~
-               ~s(Every row of the epic's checklist is a required step. Report each row as its own step with `"checklist": true` and the status `pass` or `fail`)
+               ~s(Every check below is a required step. Report each one as its own step with `"check"` set to its id and the status `pass` or `fail`)
 
-      assert flat =~ "Symphony does not accept `pass` when no checklist row is reported or most of them are skipped"
+      assert flat =~ "Symphony does not accept `pass` when no check is resolved or most of them are left unresolved"
+      assert flat =~ "Symphony records each check you found met as proved on the epic."
       assert flat =~ "a follow-up sub-ticket"
 
       # A follow-up must be checkable on its own PR; one that needs another merge first is two.

@@ -35,7 +35,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
       and, once the pull request was reviewed before, `since_last_review` (`changed` or
       `unchanged`); its `comments` (the change request's lines) and the `unread_files`;
     * QA's `summary`, its `steps` (each with its `name`, `status`, `details`, `evidence`,
-      `environment` and an epic review's `checklist`, `gap`, `defect` and `blocked_by`) and its
+      `environment` and an epic review's `check`, `gap`, `defect` and `blocked_by`; a verdict
+      stored before it may carry the older `checklist` flag) and its
       `qa_findings` (each with the one `line` the report reads, and the `summary`, `step`,
       `viewport`, `expected`, `actual` and `evidence` it was given).
 
@@ -339,6 +340,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
                      since_last_review: {:optional, {:enum, ~w(changed unchanged)}}
                    ]}
   # A QA verdict's step and finding, as the qa_verdict tool takes them (`SymphonyElixir.QaAgent.Verdict`).
+  # `checklist` marked an epic's checklist row in a verdict stored before the epic review named its
+  # plan's checks (`check`); it still loads.
   @qa_step {:map,
             [
               name: :string,
@@ -347,6 +350,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
               evidence: {:optional, {:list, :string}},
               environment: {:optional, {:enum, ~w(fixture live)}},
               checklist: {:optional, :boolean},
+              check: {:optional, :string},
               gap: {:optional, :string},
               defect: {:optional, :string},
               blocked_by: {:optional, {:list, :string}}

@@ -183,6 +183,29 @@ defmodule SymphonyElixir.PlaybookTest do
     refute prompt =~ "The `breakdown` label is"
   end
 
+  test "parent_tickets makes the plan's checks on the record the epic's definition of done, changed by a message" do
+    template = Solid.parse!(~s({% render "parent_tickets" %}))
+    {:ok, rendered, []} = Solid.render(template, %{}, file_system: {FileSystem, nil})
+    flat = rendered |> IO.iodata_to_binary() |> String.replace(~r/\s+/, " ")
+
+    assert flat =~ "The epic's definition of done is the checks of its plan in Symphony's record, which the `ticket_plan` tool reads"
+    assert flat =~ "never rows of the parent's Linear description"
+
+    assert flat =~
+             "A change that adds, drops or rewords a requirement arrives as a message (the control API's message, or the Conductor's own powers), " <>
+               "and the Conductor writes it into the plan and its checks on the record."
+
+    assert flat =~ "Never ask an agent or a person to change the parent's Linear description"
+    assert flat =~ "It resolves each check of the epic's plan in Symphony's record against what actually shipped, and records the proof of every check it finds met."
+    assert flat =~ "never as an edit of the parent's Linear description"
+
+    refute flat =~ "Keep the parent's own description the definition of done"
+    refute flat =~ "Keep the parent's description the definition of done"
+    refute flat =~ "so the person approving the plan can set it"
+    refute flat =~ "checklist row"
+    refute flat =~ "requirement rows"
+  end
+
   test "parent_tickets resumes a stopped plan and revises one under review without re-planning" do
     assert {:ok, body} = Playbook.fetch("parent_tickets")
     flat = String.replace(body, ~r/\s+/, " ")

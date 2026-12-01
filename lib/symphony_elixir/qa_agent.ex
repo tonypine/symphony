@@ -134,7 +134,7 @@ defmodule SymphonyElixir.QaAgent do
           required(:status) => String.t(),
           required(:details) => String.t(),
           required(:evidence) => [String.t()],
-          optional(:checklist) => true,
+          optional(:check) => String.t(),
           optional(:gap) => String.t(),
           optional(:blocked_by) => [String.t()],
           optional(:defect) => String.t()
@@ -174,6 +174,7 @@ defmodule SymphonyElixir.QaAgent do
           optional(:live_server_url) => String.t(),
           optional(:host_ports) => [pos_integer()],
           optional(:epic_review) => boolean(),
+          optional(:epic_checks) => [%{id: String.t(), statement: String.t()}],
           optional(:base_ref) => String.t(),
           optional(:journey) => %{
             required(:source) => String.t(),
@@ -344,8 +345,9 @@ defmodule SymphonyElixir.QaAgent do
   Builds the QA prompt for `job`; `parent` is the parent of a sub-ticket as Symphony's record holds
   it (`parent/1`). A job with
   `:epic_review` is the epic review of a plan parent: `job.issue` is the epic
-  itself, its worktree is at the base branch head, and its own acceptance criteria and user
-  walkthrough are the checklist the review resolves (see `SymphonyElixir.EpicReview`).
+  itself, its worktree is at the base branch head, and the checks of its current plan in Symphony's
+  record (`:epic_checks`) are what the review resolves, each step naming the check it resolves (see
+  `SymphonyElixir.EpicReview`).
   """
   @spec prompt(job(), map() | nil) :: String.t()
   def prompt(job, parent) do
@@ -973,24 +975,21 @@ defmodule SymphonyElixir.QaAgent do
     """
   end
 
-  # The epic review's checklist is the epic's own: the acceptance criteria and user walkthrough the
-  # plan wrote into its description, which the review resolves row by row. `SymphonyElixir.EpicReview`
-  # counts the `checklist` steps and does not accept a `pass` that skipped them.
+  # The epic's definition of done is the checks of its current plan in Symphony's record, never rows
+  # of its description. Each step names the check it resolves by id, so `SymphonyElixir.EpicReview`
+  # maps the answer back to the checks without matching words, proves each one met and does not
+  # accept a `pass` that left them unresolved.
   defp epic_section(%{epic_review: true} = job) do
     """
-    Epic checklist (#{job.issue.identifier}, this epic's own acceptance criteria and user walkthrough):
-    Every row of the epic's checklist is a required step. Report each row as its own step with
-    `"checklist": true` and the status `pass` or `fail`, with the evidence in `details`. A row the
-    merged result on `#{Map.get(job, :base_ref)}` does not meet is a gap: mark it `fail` and put the
-    gap in `findings`, so Symphony can file it as a follow-up sub-ticket. Expand a row that groups
-    several IDs (such as "UC1 to UC8", or a range of sub-tickets) into one step per ID, named after
-    the ID, with its own verdict. Reuse the evidence that already exists: the merged sub-tickets'
-    commits in `git log`, the tests that cover the row, the plan documents, and the code. Mark a row `skipped` only for a reason you state in
-    `details` that this QA host cannot get past, such as a check only a person or a device this host
-    lacks can do, and set `needs_person` when that is why. The number of rows, or not having walked
-    them one by one, is not a reason. Symphony does not accept `pass` when no checklist row is
-    reported or most of them are skipped: it reports the review as `blocked` and hands it to a
-    person.
+    Epic checks (#{job.issue.identifier}, the checks of this epic's plan in Symphony's record):
+    #{epic_checks_text(job)}
+    Reuse the evidence that already exists: the merged sub-tickets' commits in `git log`, the tests
+    that cover a check, the plan documents, and the code. Mark a check `skipped` only for a reason
+    you state in `details` that this QA host cannot get past, such as a check only a person or a
+    device this host lacks can do, and set `needs_person` when that is why. The number of checks, or
+    not having walked them one by one, is not a reason. Symphony does not accept `pass` when no check
+    is resolved or most of them are left unresolved: it reports the review as `blocked` and hands it
+    to a person. Symphony records each check you found met as proved on the epic.
 
     Each gap must be checkable on its own PR, before that PR merges: the QA of a follow-up runs
     against its own PR head, and the QA tools are served by the running Symphony app, not by that
@@ -1015,9 +1014,28 @@ defmodule SymphonyElixir.QaAgent do
 
   defp epic_section(_job), do: ""
 
+  defp epic_checks_text(%{epic_checks: [_ | _] = checks} = job) do
+    """
+    Every check below is a required step. Report each one as its own step with `"check"` set to its
+    id and the status `pass` or `fail`, with the evidence in `details`; several steps may name the
+    same check, and it counts as met only when every one of them passes. A check the merged result
+    on `#{Map.get(job, :base_ref)}` does not meet is a gap: mark it `fail` and put the gap in
+    `findings`, so Symphony can file it as a follow-up sub-ticket.
+
+    #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{&1.statement}")}
+    """
+  end
+
+  defp epic_checks_text(_job) do
+    """
+    This epic holds no checks in Symphony's record: judge it from its ask, its plan documents and the
+    journeys its sub-tickets delivered, one step per requirement you verify.
+    """
+  end
+
   defp checklist_field(%{epic_review: true}),
     do:
-      ~s(,\n      "checklist": true | false,\n      "gap": "<optional: a short label for a failing step>",\n      "blocked_by": ["<optional: gap labels or epic sub-ticket identifiers it waits on>"],\n      "defect": "<for a failing step: a few words naming the defect it rests on>"])
+      ~s(,\n      "check": "<the id of the epic's check the step resolves, such as c1>",\n      "gap": "<optional: a short label for a failing step>",\n      "blocked_by": ["<optional: gap labels or epic sub-ticket identifiers it waits on>"],\n      "defect": "<for a failing step: a few words naming the defect it rests on>"])
 
   defp checklist_field(_job), do: ""
 

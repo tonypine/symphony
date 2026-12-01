@@ -109,7 +109,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
         "enum" => ["fixture", "live"],
         "description" => "Where you proved the step: fixture (the committed state fixtures) or live (Symphony's own server on the QA host)."
       },
-      "checklist" => %{"type" => "boolean", "description" => "Epic review: the step is one of the epic's checklist rows."},
+      "check" => %{"type" => "string", "description" => "Epic review: the id of the epic's check the step resolves, such as c1."},
       "gap" => %{"type" => "string", "description" => "Epic review: a short label for a failing step."},
       "blocked_by" => %{"type" => "array", "items" => %{"type" => "string"}, "description" => "Epic review: gap labels or sub-tickets it waits on."},
       "defect" => %{"type" => "string", "description" => "Epic review: a few words naming the defect a failing step rests on."}
@@ -215,7 +215,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
   def describe_error(:missing_fail_findings), do: "a fail needs at least one finding or failing step."
   def describe_error(:missing_blocked_reason), do: "a blocked verdict needs a non-empty `reason`."
   def describe_error(:unknown_field), do: "the verdict names a field the tool does not take; use only the fields of the valid shape."
-  def describe_error(:invalid_step_field), do: "a step names a field the tool does not take; a step takes name, status, details, evidence, environment, checklist, gap, blocked_by and defect."
+  def describe_error(:invalid_step_field), do: "a step names a field the tool does not take; a step takes name, status, details, evidence, environment, check, gap, blocked_by and defect."
   def describe_error(:invalid_finding_field), do: "a finding names a field the tool does not take; a finding takes summary, step, viewport, expected, actual and evidence."
   def describe_error(:invalid_step_environment), do: "a step's `environment` must be fixture or live."
   def describe_error(:invalid_evidence), do: "`evidence` and `blocked_by` must be lists of strings."
@@ -240,7 +240,7 @@ defmodule SymphonyElixir.QaAgent.Verdict do
     with :ok <- each_known(steps, Map.keys(@step_schema["properties"]), :invalid_step_field),
          :ok <- each_valid(steps, &valid_environment?/1, :invalid_step_environment),
          :ok <- each_valid(steps, &(string_entries?(&1, "evidence") and string_entries?(&1, "blocked_by")), :invalid_evidence),
-         :ok <- each_valid(steps, &(string_fields?(&1, ~w(details gap defect)) and Map.get(&1, "checklist") in [nil, true, false]), :invalid_steps) do
+         :ok <- each_valid(steps, &string_fields?(&1, ~w(details check gap defect)), :invalid_steps) do
       steps
       |> Enum.map(&coerce_step/1)
       |> collect(:invalid_steps)
@@ -254,8 +254,8 @@ defmodule SymphonyElixir.QaAgent.Verdict do
          {:ok, status} <- Map.fetch(@step_statuses, word(Map.get(step, "status"))) do
       coerced =
         %{name: name, status: status, details: trimmed(Map.get(step, "details")) || "", evidence: step |> Map.get("evidence") |> List.wrap() |> string_list()}
-        |> put_if(:checklist, true, Map.get(step, "checklist") == true)
         |> put_environment(Map.get(step, "environment"))
+        |> put_trimmed(:check, Map.get(step, "check"))
         |> put_trimmed(:gap, Map.get(step, "gap"))
         |> put_trimmed(:defect, Map.get(step, "defect"))
 

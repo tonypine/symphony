@@ -132,8 +132,9 @@ rg -n -i -e 'in linear|by hand' \
   - "a person already promoted it" (twice): fixed, "the plan's approval or a person's Move to…
     already promoted it".
   - The reply to a comment on an approved plan, "moving the parent to `Rework`": fixed, names Move to….
-  - "so the person approving the plan can set it": stays. It edits the parent's description, which is
-    Linear's (TP-1359).
+  - "so the person approving the plan can set it": fixed (TP-1706). The epic's definition of done is
+    its plan's checks in Symphony's record; a change to it arrives as a message and changes the plan
+    and its checks, and nobody edits the parent's Linear description.
 - `ticket_types.liquid`:
   - "This ticket has the `plan` / `type:bug` / `type:feature` label": stays. It says what the ticket
     is and tells nobody to act.

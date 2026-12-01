@@ -86,11 +86,11 @@ Which plan run this is:
    out-of-scope improvements` says: the implementer names each step's test. One
    journey never sits both in a sub-ticket's walkthrough and in an end-to-end
    sub-ticket: the end-to-end sub-ticket owns it, and the other leaves it out.
-3. Keep the parent's own description the definition of done the epic review resolves:
-   its requirement rows and, when it has one, its `## User walkthrough`. The review
-   reads them off the parent, so a requirement no sub-ticket delivers is a plan gap —
-   fix the plan, not the checklist. File no verification sub-ticket: the epic
-   closes itself (`The epic close`).
+3. The epic's definition of done is the checks of its plan in Symphony's record,
+   which the `ticket_plan` tool reads: the epic review resolves each of them, never
+   rows of the parent's Linear description. A check no sub-ticket delivers is a plan
+   gap: fix the plan. File no verification sub-ticket: the epic closes itself
+   (`The epic close`).
 4. Ask each choice the plan leaves open with `linear_request_human_action`, one
    request per choice, before the handoff: the person answers them in the Inbox, by
    an option or in their own words, and the answers come back as the ticket's
@@ -153,11 +153,13 @@ What triggers it:
    ones, and cancel the ones the change drops with a `cancel_reason` saying why. A
    `Backlog` sub-ticket whose scope the change reshapes is cancelled with its reason
    and filed again as a new one. Leave every sub-ticket outside `Backlog` as it is.
-4. The parent's own description is the definition of done the epic review resolves, so
-   a change that adds or drops a requirement belongs in its rows and its
-   `## User walkthrough`. Your tools do not change the parent's description: state the
-   new wording in the review brief's `What changed since the last brief`, so the
-   person approving the plan can set it.
+4. The checks of the parent's plan in Symphony's record are the definition of done the
+   epic review resolves. A change that adds, drops or rewords a requirement arrives as
+   a message (the control API's message, or the Conductor's own powers), and the
+   Conductor writes it into the plan and its checks on the record. Never ask an agent or
+   a person to change the parent's Linear description: Symphony does not read it once
+   the ticket is filed. Name each check the change adds, drops or rewords in the review
+   brief's `What changed since the last brief`.
 5. Record the changes in the workpad `Notes`. Edit the existing review brief in place
    with `linear_update_comment` (never post a second one): bring every part up to date
    and list under `What changed since the last brief` one line per change and the
@@ -179,8 +181,8 @@ No run of yours and no verification sub-ticket closes the epic. It closes itself
   epic review there — no event, no person's move, no sign-off.
 - The review is machine-owned: Symphony runs the deterministic pre-checks and then a
   QA agent against the **default branch**, at its head commit, and the agent never
-  moves the ticket. It walks the parent's `## User walkthrough` and its requirement
-  rows against what actually shipped, and it resolves each checklist row it finds.
+  moves the ticket. It resolves each check of the epic's plan in Symphony's record
+  against what actually shipped, and records the proof of every check it finds met.
 - A clean epic passes and lands in `Done`: on the board the path reads Plan Review ->
   Waiting on sub-tickets -> Epic Review -> Done.
 - An epic with a gap comes back: the review files what it found as a sub-ticket in
@@ -193,9 +195,10 @@ No run of yours and no verification sub-ticket closes the epic. It closes itself
 
 What that asks of a plan run:
 
-- Keep the parent's description the definition of done: the review resolves its
-  requirement rows and its `## User walkthrough`, so a requirement no sub-ticket
-  delivers belongs in the plan.
+- The plan's checks on the record are the definition of done: the review resolves
+  them, so a requirement no sub-ticket delivers belongs in the plan, and a change to
+  what the epic must deliver arrives as a message that changes the plan and its
+  checks, never as an edit of the parent's Linear description.
 - Never file a verification sub-ticket, and never move a parent into
   `Epic Review` or out of it: `linear_update_state` refuses both, because those moves
   are Symphony's.

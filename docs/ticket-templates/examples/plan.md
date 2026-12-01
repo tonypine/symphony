@@ -141,8 +141,9 @@ J1's steps.
 8. `Seasonal schedules`: Seasonal adjustment (Attractive), J5, S11.
 9. `Share a routine with a plant-sitter`: Share (Attractive), J6, S12.
 
-No verification sub-ticket: once every sub-ticket is done, the epic review checks the parent's
-`Done when` against the default branch.
+No verification sub-ticket: once every sub-ticket is done, the epic review resolves the checks of
+the parent's plan in Symphony's record against the default branch. Its Linear description is not
+read once it is filed: a change to what the epic must deliver arrives as a message.
 
 Accessibility and offline use are Must-be across every screen, so each sub-ticket carries them in
 its acceptance criteria instead of a ticket of their own.
