@@ -26,6 +26,15 @@ defmodule SymphonyElixir.InboxTest do
     )
   end
 
+  describe "Item.from_subject_question/2" do
+    test "shows an option a backfilled question stored with no effect as having none" do
+      [question] = SymphonyElixir.Questions.normalize([%{id: "q-1", state: :open, title: "Pick one", options: [%{label: "Go", effect: "  "}, %{label: "Stay", effect: "Nothing moves."}]}])
+
+      assert %{subject: :symphony, review: %{options: [%{label: "Go", effect: nil}, %{label: "Stay", effect: "Nothing moves."}]}} =
+               Item.from_subject_question(:symphony, question)
+    end
+  end
+
   describe "Item.from_quality_gate/1" do
     test "reads a quality-gate entry" do
       assert %{kind: :clarify, ask: "The quality gate couldn't score the ticket", waiting_since: ~U[2026-10-01 07:00:00Z], review: %{held: false, found: "LLM call failed"}} =
