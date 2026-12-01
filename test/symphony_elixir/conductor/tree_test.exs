@@ -379,7 +379,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     defp waiting!(ctx, sub_issues, sub_tickets \\ two()) do
       {:ok, _event} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan(sub_tickets), %{reason: "Grooming", by: "grooming"}))
       :ok = TicketSignals.record_phase("default", ctx.issue_id, @waiting)
-      :ok = RunStore.update_ticket_state(ctx.issue_id, %{sub_issues: sub_issues, team: ctx.issue.team, assignee: "user-1"})
+      # Filed, as the poll files a ticket: the orchestrator reads a filed ticket from its record.
+      :ok = RunStore.update_ticket_state(ctx.issue_id, %{sub_issues: sub_issues, team: ctx.issue.team, assignee: "user-1", observed_at: DateTime.utc_now()})
       parent = %{ctx.issue | state: @waiting, sub_issues: sub_issues}
       children = for sub <- sub_issues, do: %Issue{id: sub.id, identifier: sub.identifier, state: sub.state}
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [parent | children])
@@ -455,15 +456,15 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       Orchestrator.close_finished_parents_for_test([parent], state)
       refute_received {:memory_tracker_state_update, _parent, "Done"}
 
-      Application.put_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result, {:error, :timeout})
       candidates = [parent, nil, %{parent | state: "Todo"}]
-      log = capture_log(fn -> Orchestrator.tend_groomed_parents_for_test(candidates, state) end)
+      record = RunStore.get_ticket_state(ctx.issue_id)
+      tend = fn -> capture_log(fn -> Orchestrator.tend_groomed_parents_for_test(candidates, state) end) end
+      log = ticket_records_unreadable(tend)
       assert log =~ "Failed to refresh a ticket before its Conductor turn; retrying next poll: issue_id=#{ctx.issue_id}"
+      :ok = RunStore.put_ticket_state(record)
 
-      # A sub-ticket filed since the cached poll: no turn is owed any more.
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result)
-      filed = %{parent | sub_issues: ended() ++ [%{id: "c3", identifier: "MT-3", state: "Todo"}]}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [filed])
+      # A sub-ticket filed since the cached poll, on the ticket's record: no turn is owed any more.
+      :ok = RunStore.update_ticket_state(ctx.issue_id, %{sub_issues: ended() ++ [%{id: "c3", identifier: "MT-3", state: "Todo"}]})
       assert capture_log(fn -> Orchestrator.tend_groomed_parents_for_test([parent], state) end) == ""
       assert Facts.events(ctx.issue_id) |> Enum.filter(&(&1.type == "run.started")) == []
     end

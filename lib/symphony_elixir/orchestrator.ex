@@ -1792,15 +1792,14 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The newest observed record of each ticket across the repos, as the issue it describes (its
-  # sub-issues as its children's records say them), or `:removed`.
+  # Each filed ticket's record (`observed_at` set), as the issue it describes (its sub-issues as
+  # its children's records say them), or `:removed`.
   defp recorded_issues(records) do
     records = Enum.map(records, &TicketState.normalize/1)
     issues = records |> Candidates.issues_from_records() |> Map.new(&{&1.id, &1})
 
     records
-    |> Enum.filter(&(is_binary(&1.issue_id) and &1.linear_updated_at != nil))
-    |> Enum.sort_by(& &1.linear_updated_at, DateTime)
+    |> Enum.filter(&(is_binary(&1.issue_id) and &1.observed_at != nil))
     |> Map.new(fn
       %{removed_at: nil} = record -> {record.issue_id, Map.fetch!(issues, record.issue_id)}
       record -> {record.issue_id, :removed}
@@ -2526,26 +2525,12 @@ defmodule SymphonyElixir.Orchestrator do
     issues |> dispatch_chosen_issues(state) |> await_tracker_tasks()
   end
 
-  @filed_for_test_at ~U[2000-01-01 00:00:00Z]
-
   defp file_candidate_for_test(%Issue{id: issue_id} = issue, %State{} = state) when is_binary(issue_id) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = record ->
-        if TicketState.normalize(record).linear_updated_at, do: :ok, else: put_filed_for_test(record, issue)
-
-      _none ->
-        repo_key = issue_repo_key(issue) || state.repo_key || Config.repo_key!()
-        put_filed_for_test(TicketState.new(repo_key, issue_id), issue)
-    end
+    _outcome = TicketObservation.observe(issue_repo_key(issue) || state.repo_key || Config.repo_key!(), issue)
+    :ok
   end
 
   defp file_candidate_for_test(_issue, _state), do: :ok
-
-  defp put_filed_for_test(record, %Issue{} = issue) do
-    issue = %{issue | updated_at: issue.updated_at || @filed_for_test_at}
-    filed = TicketState.observe(record, issue, DateTime.utc_now(), :poll)
-    :ok = RunStore.put_ticket_state(filed)
-  end
 
   @doc false
   @spec start_usage_limit_canary_for_test(State.t(), UsageLimit.key(), ([String.t()] -> term())) :: State.t()

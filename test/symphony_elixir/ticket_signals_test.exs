@@ -181,6 +181,7 @@ defmodule SymphonyElixir.TicketSignalsTest do
       # A sub-ticket the parent's record doesn't list yet is added.
       assert :ok = TicketSignals.sync_parent("child-2")
       assert [%{state: "Done"}, %{id: "child-2", identifier: "MT-3", state: "Backlog"}] = RunStore.get_ticket_state("parent-1").sub_issues
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
 
       # Nothing new: nothing is written or announced.
       assert :ok = TicketSignals.sync_parent("child-2")

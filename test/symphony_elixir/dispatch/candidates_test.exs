@@ -171,8 +171,8 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert Enum.sum(Map.values(excluded)) + 1 == length(records)
     end
 
-    test "a record without linear_updated_at is never a candidate, whatever else it holds" do
-      record = %{observed(issue("todo", "MT-1", "Todo")) | linear_updated_at: nil}
+    test "a record never filed (no observed_at) is never a candidate, whatever else it holds" do
+      record = %{observed(issue("todo", "MT-1", "Todo")) | observed_at: nil}
 
       assert %{candidates: [], excluded: %{unobserved: 1}} = from_records([record])
     end

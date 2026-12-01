@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   (assigned to the worker, in an active state, not terminal), over issues rebuilt from what the
   records observed of Linear (`SymphonyElixir.TicketObservation`).
 
-  A record that was never observed (no `linear_updated_at`) is left out, so a half-populated store
+  A record that was never filed (no `observed_at`) is left out, so a half-populated store
   cannot dispatch from guesswork, and so is one a webhook said was removed. Every record left out is
   counted under the reason it was left out, so the counts explain each ticket missing from the
   candidates.
@@ -46,7 +46,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   many records each reason left out:
 
   - `removed`: a webhook said the ticket was removed (`removed_at`);
-  - `unobserved`: no read of Linear observed it (`linear_updated_at` is nil);
+  - `unobserved`: it was never filed from a read of Linear (`observed_at` is nil);
   - `incomplete`: it has no identifier, title or state, which a polled issue needs to be a candidate;
   - `unassigned`: its assignee is not the worker's;
   - `terminal`: its state is one of the terminal states;
@@ -214,7 +214,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   defp exclusion(record, filter) do
     cond do
       record.removed_at != nil -> :removed
-      record.linear_updated_at == nil -> :unobserved
+      record.observed_at == nil -> :unobserved
       Enum.any?([record.issue_id, record.issue_identifier, record.title, record.phase], &is_nil/1) -> :incomplete
       not assigned?(record.assignee, filter.assignee_ids) -> :unassigned
       MapSet.member?(filter.terminal, normalize_state(record.phase)) -> :terminal

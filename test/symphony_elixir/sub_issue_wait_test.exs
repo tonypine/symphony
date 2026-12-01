@@ -529,14 +529,16 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       open = [%{id: "child-1", identifier: "MT-1602", state: "Todo"}]
       parent = %Issue{id: "parent-retry", identifier: "MT-1601", title: "Parent", state: "In Progress", labels: ["breakdown"], sub_issues: open}
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [parent])
-      Application.put_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result, {:error, :timeout})
+      file_tickets!([parent])
 
-      log = capture_log(fn -> assert Orchestrator.park_breakdown_parents_for_test([parent], state).parked_parents == MapSet.new() end)
+      log =
+        ticket_records_unreadable(fn ->
+          capture_log(fn -> assert Orchestrator.park_breakdown_parents_for_test([parent], state).parked_parents == MapSet.new() end)
+        end)
+
       assert log =~ "Failed to refresh breakdown parents before parking"
-      assert log =~ ":timeout"
       refute_received {:memory_tracker_state_update, _issue_id, _state}
 
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result)
       assert Orchestrator.park_breakdown_parents_for_test([parent], state).parked_parents == MapSet.new(["parent-retry"])
       assert_received {:memory_tracker_state_update, "parent-retry", @waiting}
     end
@@ -630,15 +632,16 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert RunStore.merged_wait?("waiting-running")
       :ok = RunStore.put_merged_wait("waiting")
 
-      # A sub-ticket filed since the cached poll keeps it waiting; one gone from the fresh read is left too.
-      filed = %{waiting | sub_issues: sub_issues ++ [%{id: "child-4", identifier: "MT-1708", state: "Todo"}]}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [filed])
+      # A sub-ticket filed since the cached poll keeps it waiting; one whose record is marked removed is
+      # left too. Each close reads the ticket's record again.
+      put_ticket_phase("default", "waiting", @waiting)
+      :ok = RunStore.update_ticket_state("waiting", %{sub_issues: sub_issues ++ [%{id: "child-4", identifier: "MT-1708", state: "Todo"}]})
       Orchestrator.close_finished_parents_for_test([waiting], state)
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
+      :ok = RunStore.update_ticket_state("waiting", %{sub_issues: sub_issues, removed_at: DateTime.utc_now()})
       Orchestrator.close_finished_parents_for_test([waiting], state)
       refute_received {:memory_tracker_state_update, _issue_id, _state}
 
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [waiting])
+      :ok = RunStore.update_ticket_state("waiting", %{removed_at: nil})
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :boom})
 
       log = capture_log(fn -> Orchestrator.close_finished_parents_for_test([waiting], state) end)
@@ -646,6 +649,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert log =~ "Failed to comment on an issue waiting on its sub-issues: issue_id=waiting issue_identifier=MT-1701 reason=:boom"
 
       :ok = RunStore.put_merged_wait("waiting")
+      put_ticket_phase("default", "waiting", @waiting)
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
       log = capture_log(fn -> Orchestrator.close_finished_parents_for_test([waiting], state) end)
       assert log =~ "Failed to move an issue whose sub-issues are finished to Done; retrying next poll: issue_id=waiting"
@@ -653,9 +657,9 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       # A failed move keeps the record, so the next poll retries.
       assert RunStore.merged_wait?("waiting")
 
-      Application.put_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result, {:error, :timeout})
-      log = capture_log(fn -> Orchestrator.close_finished_parents_for_test([waiting], state) end)
-      assert log =~ "Failed to refresh issues waiting on sub-issues before closing them; retrying next poll reason=:timeout"
+      close = fn -> capture_log(fn -> Orchestrator.close_finished_parents_for_test([waiting], state) end) end
+      log = ticket_records_unreadable(close)
+      assert log =~ "Failed to refresh issues waiting on sub-issues before closing them; retrying next poll reason="
       refute_received {:memory_tracker_state_update, _issue_id, _state}
     end
 
@@ -695,29 +699,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute log =~ "Moving a ticket with no record key"
       assert %{phase: "Done"} = RunStore.get_ticket_state("by-id")
       refute RunStore.merged_wait?("by-id")
-    end
-
-    test "TP-1565: a close whose record cannot move keeps the merge's mark, and the next pass closes it" do
-      RunStore.delete_ticket_state("no-key")
-      sub_issues = [%{id: "child-1", identifier: "MT-2102", state: "Done"}]
-      waiting = %Issue{id: "no-key", identifier: "MT-2101", title: "Work", state: @waiting, labels: ["improvement"], sub_issues: sub_issues}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [waiting])
-      :ok = RunStore.put_merged_wait("no-key")
-
-      # Neither the candidate nor the read carries a repo key: no record to move, so nothing moves.
-      log = capture_log(fn -> Orchestrator.close_finished_parents_for_test([waiting], orchestrator_state()) end)
-      assert log =~ "Failed to move an issue whose sub-issues are finished to Done; retrying next poll: issue_id=no-key"
-      assert log =~ ":no_repo_key"
-      refute_received {:memory_tracker_state_update, "no-key", _state}
-      assert RunStore.merged_wait?("no-key")
-
-      capture_log([level: :info], fn ->
-        Orchestrator.close_finished_parents_for_test([%{waiting | repo_key: "default"}], orchestrator_state())
-      end)
-
-      assert_received {:memory_tracker_state_update, "no-key", "Done"}
-      assert %{phase: "Done"} = RunStore.get_ticket_state("no-key")
-      refute RunStore.merged_wait?("no-key")
     end
 
     test "TP-1565: a ticket stranded in the waiting state with no mark closes from its record's merged pull request" do

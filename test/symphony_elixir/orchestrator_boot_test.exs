@@ -87,8 +87,9 @@ defmodule SymphonyElixir.OrchestratorBootTest do
     assert_received {:polled, "api"}
     assert Enum.map(dispatchable, &{&1.identifier, &1.repo_key}) == [{"ACME-1238", "web"}, {"ACME-7", "api"}]
 
-    # The timed polls stay spread: web's next one interval on, api's on its stagger slot.
-    assert state.repo_poll_due_at_ms == %{"web" => 60_000, "api" => 90_000}
+    # The timed polls stay spread: web's next one `linear.reconcile_interval_ms` (five minutes) on,
+    # api's on its stagger slot.
+    assert state.repo_poll_due_at_ms == %{"web" => 300_000, "api" => 330_000}
   end
 
   test "a lifted pause runs a cycle at once; one in flight is followed by another, never dropped" do

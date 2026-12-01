@@ -23,10 +23,10 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
 
   test "a retry whose dispatch finds the issue parked releases the claim, so the next poll can dispatch it" do
     parked = issue("issue-parked", "MT-PARK", "Backlog")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
+    file_tickets!([parked])
     state = %{orchestrator_state() | claimed: MapSet.new([parked.id])}
 
-    # The retry's own refresh still sees the issue active; the dispatch refresh sees it parked.
+    # The retry's own read still sees the issue active; the dispatch's read of its record sees it parked.
     log =
       capture_log(fn ->
         assert {:noreply, state} =
@@ -49,8 +49,10 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
   end
 
   test "a retry whose dispatch finds the issue gone releases the claim" do
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
     gone = issue("issue-gone", "MT-GONE", "In Progress")
+    # Its record, which an earlier build marked removed: the dispatch's read of it finds no ticket.
+    file_tickets!([gone])
+    :ok = RunStore.update_ticket_state(gone.id, %{removed_at: DateTime.utc_now()})
     state = %{orchestrator_state() | claimed: MapSet.new([gone.id])}
 
     log =
@@ -68,7 +70,7 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
 
   test "a poll dispatch that finds the issue stale leaves claims alone" do
     parked = issue("issue-poll-parked", "MT-POLL", "Backlog")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
+    file_tickets!([parked])
 
     candidates = [%{parked | state: "Todo"}]
     state = orchestrator_state()
@@ -121,14 +123,12 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
     assert Orchestrator.snapshot(Module.concat(__MODULE__, :SweepOrchestrator), 5_000).claimed == Enum.sort(["issue-retrying", "issue-waiting", gated.id, readying.id])
   end
 
-  test "the poll keeps the claims of Linear tasks that hold them until they answer" do
+  test "the poll keeps the claims of the tasks that hold them until they answer" do
     refreshing = issue("issue-refreshing", "MT-REFRESH", "In Progress")
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :TrackerTaskOrchestrator))
 
     on_exit(fn ->
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms)
-
       try do
         if Process.alive?(pid), do: GenServer.stop(pid)
       catch
@@ -141,29 +141,18 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
       is_nil(state.repo_poll_task_ref) and not state.poll_check_in_progress
     end)
 
-    # The retry's refresh waits on Linear far longer than the test.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
-    token = make_ref()
-
+    # The retry's read of the ticket's record is in flight in a task, which holds its claim.
     :sys.replace_state(pid, fn state ->
       %{
         state
-        | retry_attempts: %{refreshing.id => %{attempt: 1, retry_token: token, identifier: refreshing.identifier, repo_key: Config.repo_key!()}},
-          claimed: MapSet.new([refreshing.id, "issue-blocking", "issue-commenting", "issue-orphan"]),
+        | claimed: MapSet.new([refreshing.id, "issue-blocking", "issue-commenting", "issue-orphan"]),
           tracker_tasks: %{
+            make_ref() => %{kind: :retry_refresh, issue_ids: [refreshing.id]},
             make_ref() => %{kind: :blocked_hold, issue_ids: ["issue-blocking"]},
             make_ref() => %{kind: :comment, issue_ids: ["issue-commenting"]}
           }
       }
     end)
-
-    tasks_before = Task.Supervisor.children(SymphonyElixir.TaskSupervisor)
-    send(pid, {:retry_issue, refreshing.id, token})
-    :sys.get_state(pid)
-    [refresh_task] = Task.Supervisor.children(SymphonyElixir.TaskSupervisor) -- tasks_before
-    on_exit(fn -> Task.Supervisor.terminate_child(SymphonyElixir.TaskSupervisor, refresh_task) end)
-    assert Enum.any?(Map.values(:sys.get_state(pid).tracker_tasks), &match?(%{kind: :retry_refresh, issue_ids: ["issue-refreshing"]}, &1))
-    assert :sys.get_state(pid).retry_attempts == %{}
 
     log =
       capture_log(fn ->

@@ -515,13 +515,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       ]
     )
 
+    # A candidate read from its record carries the record's repo key; one with none is held.
     unkeyed = issue("unkeyed", "MT-UNKEYED", "Todo", repo_key: nil)
 
-    {state, log} = dispatch_with_log([unkeyed], orchestrator_state())
-
-    refute Map.has_key?(state.running, "unkeyed")
-    assert %{reason: "it has no repo key and several repos are configured, so its pause can't be read", rule: :no_repo_key} = state.dispatch_skipped["unkeyed"]
-    refute log =~ "with no repo key;"
     refute Orchestrator.should_dispatch_issue_for_test(unkeyed, orchestrator_state())
     refute Orchestrator.dispatch_revalidated_issue_for_test(unkeyed, true)
   end
@@ -547,9 +543,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     state = Orchestrator.dispatch_chosen_issues_for_test([held], held_state)
     assert %{reason: "Claude 5-hour limit reached", rule: :usage_limit} = state.dispatch_skipped["held"]
 
-    # Linear no longer returns the issue when dispatch reads it again.
-    tracked([])
+    # The issue's record, which an earlier build marked removed, when dispatch reads it again.
     gone = issue("gone", "MT-GONE", "Todo")
+    file_tickets!([gone])
+    :ok = RunStore.update_ticket_state(gone.id, %{removed_at: DateTime.utc_now()})
     state = Orchestrator.dispatch_chosen_issues_for_test([gone], orchestrator_state())
 
     assert %{reason: "not started: the issue read again before dispatch was no longer dispatchable, or no worker was free"} =
@@ -684,7 +681,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     # The lift sends the held retry on at once, with the attempt it had. The running entry lives
     # only as long as the fake agent, and `wait_until/2` gives up silently after two seconds on a
     # loaded runner (TP-1325): the run's record, written as it starts, is what stays.
-    tracked([held])
+    file_tickets!([held])
     assert {:ok, %{paused: false}} = Orchestrator.resume_dispatch(pid)
     # A continuation may follow it once it ends; the first run is the retry's.
     assert %{issue_id: "held", attempt: 3} = "default" |> await_issue_runs("held") |> List.last()

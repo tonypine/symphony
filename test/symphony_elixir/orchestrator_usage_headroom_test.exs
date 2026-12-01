@@ -301,7 +301,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     write_headroom_workflow!(ctx)
     pid = start_orchestrator(ctx, :ContinuationOrchestrator)
     continuing = issue("issue-headroom-continue", "MT-CONTINUE")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [continuing])
+    tracked!([continuing])
     state = %{:sys.get_state(pid) | usage_limits: %{@anthropic => headroom_hold(ctx)}}
     metadata = %{identifier: continuing.identifier, continuation: true}
 
@@ -316,7 +316,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     continuing = issue("issue-headroom-deferred", "MT-DEFERRED")
     # Listed after the boot poll, or it dispatches a run whose continuation replaces the planted retry.
     pid = start_orchestrator(ctx, :DeferredContinuationOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [continuing])
+    tracked!([continuing])
     token = make_ref()
 
     :sys.replace_state(pid, fn state ->
@@ -353,7 +353,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     continuing = issue("issue-headroom-gate-deferred", "MT-GATE-DEFERRED")
     # Listed after the boot poll, or it dispatches a run whose continuation replaces the planted retry.
     pid = start_orchestrator(ctx, :GateDeferredContinuationOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [continuing])
+    tracked!([continuing])
     token = make_ref()
 
     :sys.replace_state(pid, fn state ->
@@ -391,7 +391,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     failed = issue("issue-headroom-gate-failure", "MT-GATE-FAILURE")
     # Listed after the boot poll, or it dispatches a run whose continuation replaces the planted retry.
     pid = start_orchestrator(ctx, :GateDeferredFailureOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [failed])
+    tracked!([failed])
     token = make_ref()
 
     :sys.replace_state(pid, fn state ->
@@ -480,13 +480,13 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     write_headroom_workflow!(%{ctx | fake_claude: fake_claude},
       agent_usage_limit: %{resume_margin_seconds: 0},
       execution_providers: %{anthropic: %{reserve: 0.9}},
-      tracker_active_states: ["Todo"],
+      tracker_active_states: ["Todo", "In Progress"],
       poll_interval_ms: 250
     )
 
     first = issue("issue-headroom-walk", "MT-WALK", %{state: "Todo"})
     queued = issue("issue-headroom-queued", "MT-QUEUED", %{state: "Todo"})
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [first])
+    tracked!([first])
     name = Module.concat(__MODULE__, :WalkthroughOrchestrator)
     runs_for = fn issue_id -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue_id)) end
 
@@ -497,7 +497,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
 
       # 1. The warning puts the hold in place and the running issue finishes normally.
       wait_until(fn -> SymphonyElixirWeb.Presenter.state_payload(name, 15_000).usage_limits != [] end)
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [first, queued])
+      tracked!([first, queued])
 
       # 2. The state API carries the banner; the issue's continuation runs while new work waits.
       payload = SymphonyElixirWeb.Presenter.state_payload(name, 15_000)
@@ -831,7 +831,7 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
       hold = headroom_hold(ctx, %{window: "seven_day", reserve: 0.7, utilization: 0.72})
       :ok = RunStore.put_usage_limits(%{@anthropic => hold})
       queued = issue("issue-reserve-queued", "MT-QUEUED", %{state: "Todo"})
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [queued])
+      tracked!([queued])
       runs_for = fn issue_id -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue_id)) end
 
       capture_log(fn ->
@@ -854,5 +854,11 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
       assert RunStore.put_headroom_lifts(%{}) == :ok
       assert RunStore.get_headroom_lifts() == %{}
     end
+  end
+
+  # The tickets Linear returns, each filed in Symphony's record, which dispatch and a retry read.
+  defp tracked!(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+    file_tickets!(issues)
   end
 end
