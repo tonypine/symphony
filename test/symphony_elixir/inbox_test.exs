@@ -28,7 +28,8 @@ defmodule SymphonyElixir.InboxTest do
 
   describe "Item.from_subject_question/2" do
     test "shows an option a backfilled question stored with no effect as having none" do
-      [question] = SymphonyElixir.Questions.normalize([%{id: "q-1", state: :open, title: "Pick one", options: [%{label: "Go", effect: "  "}, %{label: "Stay", effect: "Nothing moves."}]}])
+      options = [%{label: "Go", effect: "  "}, %{label: "Stay", effect: "Nothing moves."}]
+      [question] = SymphonyElixir.Questions.normalize([%{id: "q-1", state: :open, title: "Pick one", options: options}])
 
       assert %{subject: :symphony, review: %{options: [%{label: "Go", effect: nil}, %{label: "Stay", effect: "Nothing moves."}]}} =
                Item.from_subject_question(:symphony, question)
