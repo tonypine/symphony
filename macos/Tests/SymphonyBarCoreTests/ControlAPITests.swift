@@ -362,6 +362,35 @@ final class ControlAPITests: XCTestCase {
         )
     }
 
+    /// "Stop new runs at" with no symphony.yml named (TP-1719) posts the percent, or an explicit null for none, to the
+    /// provider's reserve path, and names what failed when Symphony refuses or is too old to know the route.
+    func testProviderReserveRequestsAndResponses() throws {
+        let set = ControlAPI.request(.providerReserve("anthropic", name: "Anthropic", percent: 95), base: base, token: "secret")
+        XCTAssertEqual(set.httpMethod, "POST")
+        XCTAssertEqual(set.url?.absoluteString, "http://127.0.0.1:4010/api/v1/control/providers/anthropic/reserve")
+        let setBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(set.httpBody)) as? [String: Any])
+        XCTAssertEqual(setBody["percent"] as? Int, 95)
+        let none = ControlAPI.request(.providerReserve("anthropic", name: "Anthropic", percent: nil), base: base, token: "secret")
+        XCTAssertEqual(String(data: try XCTUnwrap(none.httpBody), encoding: .utf8), #"{"percent":null}"#)
+        XCTAssertNil(ControlAction.providerReserve("anthropic", name: "Anthropic", percent: 95).moveIdentifier)
+
+        let action = ControlAction.providerReserve("anthropic", name: "Anthropic", percent: 95)
+        XCTAssertEqual(ControlAPI.result(action, statusCode: 200, data: Data(#"{"reserve":0.95}"#.utf8)), .done)
+        XCTAssertEqual(
+            ControlAPI.result(
+                action, statusCode: 502,
+                data: Data(#"{"error":{"code":"config_error","message":"Symphony couldn't change execution.providers.anthropic.reserve in symphony.yml"}}"#.utf8)
+            ),
+            .failed("Couldn't stop new runs on Anthropic at 95 %: Symphony couldn't change execution.providers.anthropic.reserve in symphony.yml (HTTP 502)")
+        )
+        XCTAssertEqual(
+            ControlAPI.result(.providerReserve("anthropic", name: "Anthropic", percent: nil), statusCode: 404, data: Data("Not Found".utf8)),
+            .failed(
+                "Couldn't remove Anthropic's reserve: this Symphony is older than the app and can't take a reserve from it. Name its symphony.yml in Settings to change the reserve there."
+            )
+        )
+    }
+
     func testSendFallsBackToTheDefaultURL() async throws {
         try "0123abcd".write(to: root.appendingPathComponent("control_token"), atomically: false, encoding: .utf8)
         var sent: URLRequest?
