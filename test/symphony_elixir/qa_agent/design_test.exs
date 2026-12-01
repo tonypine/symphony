@@ -37,8 +37,9 @@ defmodule SymphonyElixir.QaAgent.DesignTest do
     [gone] = stored!("issue-qa", nil, [{"???", ".webp", "img"}, {"gone.png", ".png", "gone"}]) |> Enum.drop(1)
     File.rm!(Store.path(gone))
 
-    log = capture_log(fn -> assert [%{path: path, issue: "TP-900"}] = Design.fetch(issue(), dir) end)
+    log = capture_log(fn -> send(self(), {:fetched, Design.fetch(issue(), dir)}) end)
 
+    assert_received {:fetched, [%{path: path, issue: "TP-900"}]}
     assert Path.basename(path) == "TP-900-file.webp"
     assert log =~ ~s(QA could not place the design file "gone.png" of TP-900: :expired)
   end

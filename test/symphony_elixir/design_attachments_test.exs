@@ -42,8 +42,8 @@ defmodule SymphonyElixir.DesignAttachmentsTest do
     opts = [settings: settings, linear_client: linear_client, download_client: download_client]
 
     assert [
-             %{title: "Before and after.png", extension: ".png", artifact: shot, identifier: "TP-900"},
-             %{title: "screens.html", extension: ".html", artifact: screens},
+             %{title: "screens.html", extension: ".html", artifact: screens, identifier: "TP-900"},
+             %{title: "Before and after.png", extension: ".png", artifact: shot},
              %{title: "Flow diagram", extension: ".svg"}
            ] = DesignAttachments.store(@repo_key, %{id: "issue-qa", identifier: "TP-900"}, opts)
 
@@ -58,7 +58,9 @@ defmodule SymphonyElixir.DesignAttachmentsTest do
 
     assert [%{type: "design.stored", artifacts: artifacts, payload: %{identifier: "TP-900"}}] = TicketEvents.query("issue-qa", types: ["design.stored"])
     assert screens in artifacts
-    assert [%{title: "Before and after.png", artifact: ^shot, identifier: "TP-900"} | _rest] = DesignAttachments.list("issue-qa")
+
+    assert [%{title: "screens.html", artifact: ^screens, identifier: "TP-900"}, %{title: "Before and after.png", artifact: ^shot} | _rest] =
+             DesignAttachments.list("issue-qa")
 
     no_call = fn _query, _variables, _opts -> flunk("Linear must not be read twice") end
     assert [] = DesignAttachments.store(@repo_key, %{id: "issue-qa"}, Keyword.put(opts, :linear_client, no_call))
