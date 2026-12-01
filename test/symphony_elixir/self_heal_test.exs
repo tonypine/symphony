@@ -71,6 +71,11 @@ defmodule SymphonyElixir.SelfHealTest do
 
     def clear_machine_label(_issue_id, _label), do: :ok
 
+    # The read back of a fix ticket the real filer just filed.
+    def fetch_issue_states_by_ids(ids) do
+      {:ok, for(id <- ids, do: %Issue{id: id, identifier: "TP-900", state: "Todo"})}
+    end
+
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
       Process.get(:comment_result, :ok)
@@ -172,8 +177,8 @@ defmodule SymphonyElixir.SelfHealTest do
 
   # A ticket-state record carrying self-heal bookkeeping, as a previous run would have left it.
   # Symphony's record of the ticket `identifier` (a fix ticket, a covering one), in `phase`.
-  defp put_ticket(identifier, issue_id, phase) do
-    record = TicketState.new(@symphony_repo_key, issue_id, %{issue_identifier: identifier, phase: phase})
+  defp put_ticket(identifier, issue_id, phase, repo_key \\ @symphony_repo_key) do
+    record = TicketState.new(repo_key, issue_id, %{issue_identifier: identifier, phase: phase})
     Process.put(:tickets, Map.put(Process.get(:tickets, %{}), issue_id, record))
   end
 
@@ -526,6 +531,30 @@ defmodule SymphonyElixir.SelfHealTest do
       assert %{kind: :environment, waits_on: %{condition: "self_heal:worker_host"}, text: "The QA machine is not reachable", releasable: true} = reason
       assert reason.set_by == Dependencies.setter(:fix_ticket)
       assert SelfHeal.environment_reason?(reason)
+    end
+
+    test "a fix ticket it just filed is on the records at once: the next heal reuses it and attaches, with no webhook or poll between" do
+      observe = fn repo_key, filed -> {:ok, put_ticket(filed.identifier, filed.id, filed.state, repo_key)} end
+
+      opts =
+        heal_opts(outcome(:environment_unreachable),
+          fixer: SymphonyElixir.SelfHeal.Fixer,
+          repo: fn _scope -> {:ok, %{team: "TP", projects: ["Fix Project"]}} end,
+          scope_filter: fn _repo -> {:ok, %{}} end,
+          observe: observe,
+          terminal_states: ["Done", "Canceled"]
+        )
+
+      assert :filed = SelfHeal.heal(issue(), opts)
+      assert %{"i1" => %{issue_identifier: @fix_ticket, repo_key: @symphony_repo_key}} = Process.get(:tickets)
+
+      # The ticket's bookkeeping, as the store keeps it, names the fix ticket the next heal finds.
+      Process.put(:ticket_states, [recorded(@repo_key, @issue_id, Process.get(:recorded_self_heal))])
+      assert :filed = SelfHeal.heal(issue(), opts)
+
+      assert [_one] = Enum.filter(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
+      assert {"i1", evidence} = Process.get(:comment)
+      assert evidence =~ ":environment_unreachable"
     end
 
     test "reuses the open fix ticket another ticket already filed for the same failure, attaching the evidence" do

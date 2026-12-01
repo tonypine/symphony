@@ -8233,9 +8233,9 @@ infrastructure.
 - Service CLI exits with success when application starts and shuts down normally.
 - Service CLI exits nonzero when startup fails or the host process exits abnormally.
 - One-shot CLI mode is `symphony run <issue-identifier> [--config path] [--timeout duration] [--no-retry]`.
-- One-shot mode loads `symphony.yml` and the matched repo `WORKFLOW.md` through the normal config
-  and repo-route resolution path, resolves the issue through the tracker, and runs exactly one
-  synchronous issue lifecycle.
+- One-shot mode loads `symphony.yml`, reads the issue and its repo from Symphony's record of it (an
+  issue Symphony holds no record of is not found), loads that repo's `WORKFLOW.md`, and runs exactly
+  one synchronous issue lifecycle.
 - One-shot mode starts only the runtime dependencies needed by the agent path, durable run store,
   scoped tools, and verification support. It MUST NOT start the polling loop, HTTP server,
   dashboard, PR review poller, CI poller, or durable retry-queue dispatch loop.

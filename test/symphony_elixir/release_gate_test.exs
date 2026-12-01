@@ -37,6 +37,32 @@ defmodule SymphonyElixir.ReleaseGateTest do
       send(Process.get(:release_gate_test), {:moved, issue_id, state})
       Process.get(:release_gate_move_reply, :ok)
     end
+
+    # The read back of a fix ticket the real filer just filed, and the comment it attaches.
+    def fetch_issue_states_by_ids(ids), do: {:ok, for(id <- ids, do: %SymphonyElixir.Linear.Issue{id: id, identifier: "TP-1520", state: "Todo"})}
+
+    def create_comment(issue_id, body) do
+      send(Process.get(:release_gate_test), {:comment, issue_id, body})
+      :ok
+    end
+  end
+
+  # The Linear client the real filer's adapter files through.
+  defmodule LinearClient do
+    @moduledoc false
+    def graphql(query, _variables) do
+      cond do
+        query =~ "SymphonyTeams" ->
+          {:ok, %{"data" => %{"teams" => %{"nodes" => [%{"id" => "t1", "key" => "TP"}]}}}}
+
+        query =~ "SymphonyCreateIssueScope" ->
+          {:ok, %{"data" => %{"team" => %{"id" => "t1", "states" => %{"nodes" => [%{"id" => "s-todo", "name" => "Todo"}]}, "projects" => %{"nodes" => []}}}}}
+
+        query =~ "SymphonyCreateIssue" ->
+          send(Process.get(:release_gate_test), :filed_in_linear)
+          {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "id-TP-1520", "identifier" => "TP-1520", "url" => "https://linear.app/t/TP-1520"}}}}}
+      end
+    end
   end
 
   setup do
@@ -172,6 +198,33 @@ defmodule SymphonyElixir.ReleaseGateTest do
     # A ticket whose state Linear does not say is not written on either.
     put_issue("TP-1520", :unknown)
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(later, opts) end)
+  end
+
+  test "the fix ticket it just filed is on the records at once: the next failure is added to it, with no webhook or poll between", %{opts: opts} do
+    previous = Application.get_env(:symphony_elixir, :linear_client_module)
+    Application.put_env(:symphony_elixir, :linear_client_module, LinearClient)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:symphony_elixir, :linear_client_module, previous),
+        else: Application.delete_env(:symphony_elixir, :linear_client_module)
+    end)
+
+    opts =
+      Keyword.merge(opts,
+        fixer: SymphonyElixir.SelfHeal.Fixer,
+        repo: fn _scope -> {:ok, %{team: "TP", projects: []}} end,
+        scope_filter: fn _repo -> {:ok, %{}} end,
+        observe: fn _repo_key, filed -> {:ok, put_record(filed.identifier, filed.state)} end
+      )
+
+    capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
+    assert_received :filed_in_linear
+
+    capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
+    assert_received {:comment, "id-TP-1520", body}
+    assert body =~ "(attempt 2)"
+    refute_received :filed_in_linear
   end
 
   test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do

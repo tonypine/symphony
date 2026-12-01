@@ -2,7 +2,7 @@ defmodule SymphonyElixir.OneShotTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.ClaudeCode.AppServer
-  alias SymphonyElixir.OneShot
+  alias SymphonyElixir.{OneShot, TicketState}
 
   setup do
     write_workflow_file!(Workflow.workflow_file_path())
@@ -11,7 +11,7 @@ defmodule SymphonyElixir.OneShotTest do
 
   test "successful one-shot run writes durable run-store record" do
     issue = memory_issue("issue-success", "ACME-SUCCESS")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
     workspace = Path.join(System.tmp_dir!(), "symphony-success-#{System.unique_integer([:positive])}")
 
     deps =
@@ -33,16 +33,16 @@ defmodule SymphonyElixir.OneShotTest do
   test "the run record carries the ticket's PR from Symphony's record, and none once it closed" do
     pr_url = "https://github.com/example/repo/pull/1012"
     issue = memory_issue("issue-recorded-pr", "ACME-PR")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
     :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, pr_url, "auto/ACME-PR")
 
     assert {:ok, %{status: "success"}} = OneShot.run("ACME-PR", deps: deps(), no_retry: true)
     assert [%{issue_id: "issue-recorded-pr", pull_request_url: ^pr_url}] = RunStore.list_runs("default", :all)
 
     :ok = RunStore.clear()
+    seed(issue)
     :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, pr_url, "auto/ACME-PR")
     :ok = SymphonyElixir.TicketPullRequest.mark_finished("default", pr_url, "closed")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
 
     assert {:ok, %{status: "success"}} = OneShot.run("ACME-PR", deps: deps(), no_retry: true)
     assert [%{issue_id: "issue-recorded-pr", pull_request_url: nil}] = RunStore.list_runs("default", :all)
@@ -50,7 +50,7 @@ defmodule SymphonyElixir.OneShotTest do
 
   test "tool progress heartbeats are not recorded in the run-store record" do
     issue = memory_issue("issue-heartbeat", "ACME-HEARTBEAT")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
 
     deps =
       deps(%{
@@ -73,7 +73,7 @@ defmodule SymphonyElixir.OneShotTest do
 
   test "tool progress heartbeats drained after a timeout are not recorded" do
     issue = memory_issue("issue-heartbeat-timeout", "ACME-HEARTBEAT-TIMEOUT")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
 
     deps =
       deps(%{
@@ -98,7 +98,7 @@ defmodule SymphonyElixir.OneShotTest do
 
   test "agent failure exhausts bounded retry attempts" do
     issue = memory_issue("issue-failure", "ACME-FAILURE")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
     parent = self()
 
     deps =
@@ -130,7 +130,7 @@ defmodule SymphonyElixir.OneShotTest do
 
   test "timeout kills the agent task, keeps the workspace for the next run, and records timeout" do
     issue = memory_issue("issue-timeout", "ACME-TIMEOUT")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
     workspace = Path.join([Config.settings!().workspace.root, "default", "ACME-TIMEOUT"])
     File.mkdir_p!(workspace)
 
@@ -158,9 +158,16 @@ defmodule SymphonyElixir.OneShotTest do
     assert [%{status: "timeout", issue_id: "issue-timeout", workspace_path: ^workspace}] = RunStore.list_runs("default", :all)
   end
 
+  test "a ticket Symphony holds no record of is not found, and nothing runs" do
+    deps = deps(%{start_agent_task: fn _issue, _recipient, _opts -> flunk("a ticket with no record started a run") end})
+
+    assert {:error, :ticket_record_not_found} = OneShot.run("ACME-UNRECORDED", deps: deps, no_retry: true)
+    assert RunStore.list_runs("default", :all) == []
+  end
+
   test "invalid timeout is a configuration error" do
     issue = memory_issue("issue-timeout-config", "ACME-TIMEOUT-CONFIG")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    seed(issue)
 
     assert {:config_error, :invalid_timeout} =
              OneShot.run("ACME-TIMEOUT-CONFIG",
@@ -173,8 +180,7 @@ defmodule SymphonyElixir.OneShotTest do
     Map.merge(
       %{
         start_runtime: fn -> :ok end,
-        fetch_issue: &Tracker.fetch_issue_by_identifier/1,
-        repos: &Config.repos/0,
+        fetch_issue: &SymphonyElixir.TicketRecord.fetch/1,
         settings_for_repo: &Config.settings_for_repo/1,
         ensure_verification_runtime: fn _repo_key -> :ok end,
         start_agent_task: fn _issue, _recipient, _opts ->
@@ -187,6 +193,11 @@ defmodule SymphonyElixir.OneShotTest do
       },
       overrides
     )
+  end
+
+  # The ticket's record in Symphony, which the one-shot reads it from.
+  defp seed(%Issue{} = issue) do
+    :ok = RunStore.put_ticket_state(TicketState.new("default", issue.id, %{issue_identifier: issue.identifier, phase: issue.state, title: issue.title}))
   end
 
   defp memory_issue(id, identifier) do

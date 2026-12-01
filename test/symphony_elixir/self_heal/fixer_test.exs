@@ -15,8 +15,13 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     def list_all_ticket_states, do: Process.get(:records, [])
   end
 
-  # The tracker the fixer comments on.
+  # The tracker the fixer reads a filed ticket back from and comments on.
   defmodule Tracker do
+    def fetch_issue_states_by_ids(ids) do
+      Process.put(:read_back, ids)
+      Process.get(:read_back_result, {:ok, [%Issue{id: "i1", identifier: "TP-900", title: "Self-heal"}]})
+    end
+
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
       Process.get(:comment_result, :ok)
@@ -101,8 +106,21 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
   end
 
   # The scope repo, and the issue filter its route polls with (no assignee unless a test gives one).
+  # A filed ticket is read back through `Tracker` and observed into the records `Store` lists.
   defp repo(team, projects, scope_filter \\ {:ok, %{}}) do
-    [repo: fn _scope -> {:ok, %{team: team, projects: projects}} end, scope_filter: fn _repo -> scope_filter end]
+    [
+      repo: fn _scope -> {:ok, %{team: team, projects: projects}} end,
+      scope_filter: fn _repo -> scope_filter end,
+      tracker: Tracker,
+      store: Store,
+      observe: &observe/2
+    ]
+  end
+
+  defp observe(repo_key, issue) do
+    record = TicketState.new(repo_key, issue.id, %{issue_identifier: issue.identifier})
+    Process.put(:records, [record | Process.get(:records, [])])
+    Process.get(:observe_result, {:ok, :updated})
   end
 
   defp assignee_filter(ids), do: {:ok, %{"assignee" => %{"id" => %{"in" => ids}}}}
@@ -135,7 +153,9 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
         scope_filter: fn repo ->
           send(self(), {:scope_filter, repo})
           assignee_filter(["viewer-id"])
-        end
+        end,
+        tracker: Tracker,
+        observe: &observe/2
       ]
 
       assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, %Issue{assignee_id: "someone-else"}), opts)
@@ -258,6 +278,30 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
       assert {:error, {:self_heal_team_unknown, @scope}} = Fixer.create(create_attrs(), opts)
 
       assert {:error, :repo_not_found} = Fixer.create(create_attrs(), repo: fn _scope -> {:error, :repo_not_found} end)
+    end
+  end
+
+  describe "a fix ticket it files" do
+    import ExUnit.CaptureLog
+
+    test "is on Symphony's records at once, so its evidence attaches with no webhook or poll between" do
+      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"]))
+      assert Process.get(:read_back) == ["i1"]
+      assert [%{repo_key: @scope, issue_id: "i1"}] = Process.get(:records)
+
+      assert :ok = Fixer.attach("TP-900", "the evidence", repo("TP", ["Fix Project"]))
+      assert Process.get(:comment) == {"i1", "the evidence"}
+    end
+
+    test "stays filed when it can't be read back or recorded, and says so" do
+      Process.put(:read_back_result, {:error, :rate_limited})
+      log = capture_log(fn -> assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"])) end)
+      assert log =~ "Could not put TP-900 on Symphony's records once filed: {:error, :rate_limited}"
+
+      Process.delete(:read_back_result)
+      Process.put(:observe_result, {:error, :store_down})
+      log = capture_log(fn -> assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"])) end)
+      assert log =~ "Could not put TP-900 on Symphony's records once filed: {:error, :store_down}"
     end
   end
 

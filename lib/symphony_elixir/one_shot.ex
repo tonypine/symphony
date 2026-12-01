@@ -10,16 +10,12 @@ defmodule SymphonyElixir.OneShot do
     AgentRunner,
     Config,
     Linear.Issue,
-    Routing.Resolver,
     RunStore,
     TicketPullRequest,
-    TicketState,
-    Tracker,
+    TicketRecord,
     URLUtils,
     Verification
   }
-
-  alias SymphonyElixir.Config.SystemSchema
 
   @default_max_attempts 4
   @failure_retry_base_ms 10_000
@@ -29,7 +25,6 @@ defmodule SymphonyElixir.OneShot do
   @type deps :: %{
           optional(:start_runtime) => (-> :ok | {:error, term()}),
           optional(:fetch_issue) => (String.t() -> {:ok, Issue.t()} | {:error, term()}),
-          optional(:repos) => (-> {:ok, [SystemSchema.Repo.t() | map()]} | {:error, term()}),
           optional(:settings_for_repo) => (String.t() | nil -> {:ok, Config.Schema.t()} | {:error, term()}),
           optional(:ensure_verification_runtime) => (String.t() | nil -> :ok | {:error, term()}),
           optional(:start_agent_task) => (Issue.t(), pid(), keyword() -> Task.t()),
@@ -100,8 +95,7 @@ defmodule SymphonyElixir.OneShot do
     Map.merge(
       %{
         start_runtime: &start_minimal_runtime/0,
-        fetch_issue: &Tracker.fetch_issue_by_identifier/1,
-        repos: &Config.repos/0,
+        fetch_issue: &TicketRecord.fetch/1,
         settings_for_repo: &Config.settings_for_repo/1,
         ensure_verification_runtime: &ensure_verification_runtime/1,
         start_agent_task: &start_agent_task/3,
@@ -114,25 +108,8 @@ defmodule SymphonyElixir.OneShot do
     )
   end
 
-  defp resolve_issue(issue_identifier, deps) do
-    with {:ok, %Issue{} = issue} <- deps.fetch_issue.(issue_identifier),
-         {:ok, repos} <- deps.repos.() do
-      route_issue(issue, repos)
-    end
-  end
-
-  defp route_issue(%Issue{} = issue, repos) when is_list(repos) do
-    case Resolver.resolve(issue, repos) do
-      {:matched, repo} ->
-        {:ok, %{issue | repo_key: repo_name(repo)}}
-
-      {:conflict, repos} ->
-        {:error, {:ambiguous_repo_route, issue.identifier || issue.id, Enum.map(repos, &repo_name/1)}}
-
-      :unmatched ->
-        {:error, {:repo_route_not_found, issue.identifier || issue.id}}
-    end
-  end
+  # The ticket and its repository, from Symphony's record of it: a ticket with no record is not found.
+  defp resolve_issue(issue_identifier, deps), do: deps.fetch_issue.(issue_identifier)
 
   defp run_with_retries(%Issue{} = issue, settings, deps, opts) do
     max_attempts = max_attempts(opts)
@@ -310,20 +287,9 @@ defmodule SymphonyElixir.OneShot do
   end
 
   defp start_agent_task(%Issue{} = issue, recipient, opts) when is_pid(recipient) and is_list(opts) do
-    # The run takes its repository from the ticket's record, so the ticket this one-shot routed
-    # belongs to that repository on the record before its run starts.
-    :ok = ensure_ticket_record(issue, Keyword.fetch!(opts, :repo_key))
-
     Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn ->
       AgentRunner.run(issue, recipient, opts)
     end)
-  end
-
-  defp ensure_ticket_record(%Issue{id: issue_id}, repo_key) do
-    case RunStore.get_ticket_state(issue_id) do
-      nil -> RunStore.put_ticket_state(TicketState.new(repo_key, issue_id))
-      _record -> :ok
-    end
   end
 
   defp persist_run_start(run_store, entry) do
@@ -527,11 +493,6 @@ defmodule SymphonyElixir.OneShot do
   defp child_id(%{id: id}), do: id
   defp child_id({module, _opts}) when is_atom(module), do: module
   defp child_id(module) when is_atom(module), do: module
-
-  defp repo_name(%SystemSchema.Repo{name: name}), do: name
-  defp repo_name(%{name: name}), do: name
-  defp repo_name(%{"name" => name}), do: name
-  defp repo_name(repo), do: inspect(repo)
 
   defp new_run_id(issue_id) when is_binary(issue_id) do
     "#{issue_id}-oneshot-#{System.system_time(:microsecond)}-#{System.unique_integer([:positive])}"
