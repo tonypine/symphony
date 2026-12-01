@@ -345,11 +345,15 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
     end
 
-    test "a record older than the candidate, or one the filter leaves out, starts nothing", ctx do
+    test "a record in the candidate's phase starts though Linear's updatedAt is newer than the record's", ctx do
+      # Symphony's own move rewrote the ticket in Linear after the record last took Linear's time.
       candidate = issue(ctx.repo_key, 1, updated_at: DateTime.add(@linear_at, 60))
       {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 1), source: :poll)
-      assert {:skip, %Issue{}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
+      assert {:ok, %Issue{id: id}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
+      assert id == candidate.id
+    end
 
+    test "a record the filter leaves out, or none, starts nothing", ctx do
       # Unassigned now, no record at all, or a store that refuses the read.
       observe!(ctx.repo_key, [issue(ctx.repo_key, 2, assignee_id: nil)], :poll)
       write_workflow_file!(Workflow.workflow_file_path(), tracker_assignee: "user-2")
