@@ -191,10 +191,9 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert {:ok, _issue} = Linear.get_current_issue(context, linear_client: linear_client)
       assert {:ok, []} = Linear.get_comments(context, 1, linear_client: linear_client)
-      assert {:ok, _parent} = Linear.get_parent_issue(context, linear_client: linear_client)
       assert {:ok, _response} = Linear.add_comment(context, "Read the screenshot", linear_client: linear_client)
 
-      for operation <- ~w(SymphonyAgentCurrentIssue SymphonyAgentIssueComments SymphonyAgentParentIssue) do
+      for operation <- ~w(SymphonyAgentCurrentIssue SymphonyAgentIssueComments) do
         assert_receive {:linear_client_opts, ^operation, [sign_file_urls: true]}
       end
 
@@ -446,24 +445,6 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       after
         File.rm_rf(workspace)
       end
-    end
-
-    test "a parent read comes back without a title or description" do
-      linear_client = fn query, _variables, _opts ->
-        assert query =~ "SymphonyAgentParentIssue"
-
-        {:ok,
-         %{
-           "data" => %{
-             "issue" => %{
-               "parent" => %{"id" => "parent-1", "title" => "Parent <title>", "description" => "Parent <description>"}
-             }
-           }
-         }}
-      end
-
-      assert {:ok, parent} = Linear.get_parent_issue(%{issue_id: "issue-current"}, linear_client: linear_client)
-      assert parent == %{"id" => "parent-1"}
     end
 
     test "refuses a bad comment limit before calling Linear" do

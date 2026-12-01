@@ -59,10 +59,12 @@ defmodule SymphonyElixir.QaAgent do
   Each pass also gets a private temp folder of its own (see `tmp_dirs/2`), which a Claude
   session gets as `CLAUDE_CODE_TMPDIR` and a Codex session as `TMPDIR`, so the agent's
   `$TMPDIR` is in it rather than in the `/tmp/claude-<uid>` every Claude session shares or
-  Symphony's own temp folder. The HTML screens and images attached to the ticket and its parent
-  are downloaded into that folder before the agent starts and named in the prompt
+  Symphony's own temp folder. The HTML screens and images attached to the ticket and its parent,
+  which Symphony kept on each ticket's record when it filed it (`SymphonyElixir.DesignAttachments`),
+  are copied into that folder before the agent starts and named in the prompt
   (`SymphonyElixir.QaAgent.Design`), and the `:qa` scope's `linear_get_document` reads the
-  parent's documents too, so the agent judges a UI against the plan's Screens design. Processes
+  parent's documents too, so the agent judges a UI against the plan's Screens design. A
+  sub-ticket's parent (its asks, plan and checks) is read from Symphony's record (`parent/1`). Processes
   the agent left running under the
   worktree or that folder, even detached ones, are stopped before both are removed (see
   `SymphonyElixir.LeftoverProcesses`).
@@ -82,7 +84,7 @@ defmodule SymphonyElixir.QaAgent do
   require Logger
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.{AgentTelemetry, AgentTmpDir, AgentTools, Artifacts, LeftoverProcesses}
+  alias SymphonyElixir.{AgentTelemetry, AgentTmpDir, Artifacts, LeftoverProcesses, RunStore, TicketChecks, TicketPlan}
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution.Mcp.Server, as: McpServer
@@ -339,7 +341,8 @@ defmodule SymphonyElixir.QaAgent do
                  )
 
   @doc """
-  Builds the QA prompt for `job`; `parent` is the parent issue for sub-tickets. A job with
+  Builds the QA prompt for `job`; `parent` is the parent of a sub-ticket as Symphony's record holds
+  it (`parent/1`). A job with
   `:epic_review` is the epic review of a plan parent: `job.issue` is the epic
   itself, its worktree is at the base branch head, and its own acceptance criteria and user
   walkthrough are the checklist the review resolves (see `SymphonyElixir.EpicReview`).
@@ -1040,18 +1043,29 @@ defmodule SymphonyElixir.QaAgent do
   defp parent_section(%{} = parent) do
     """
 
-    Parent issue (this is a sub-ticket; its acceptance criteria apply too):
-    Identifier: #{Map.get(parent, "identifier")}
-    #{PromptSafety.linear_issue_title(Map.get(parent, "title") || "")}
-    #{PromptSafety.linear_issue_body(Map.get(parent, "description") || "")}
+    Parent issue (this is a sub-ticket; its plan and checks apply too), from Symphony's record:
+    Identifier: #{parent.identifier}
+    #{PromptSafety.linear_issue_title(parent.title || "")}
+    What the person asked for:
+    #{parent.asks |> Enum.map_join("\n", &PromptSafety.ticket_plan_body(&1 || "")) |> blank_or("(none recorded)")}
+    Plan:
+    #{parent_plan(parent.plan)}
+    Checks:
+    #{parent.checks |> Enum.map_join("\n", &"- [#{&1.id}] #{&1.kind}, proof: #{&1.proof}, #{&1.state}: #{&1.statement}") |> blank_or("(none)")}
     """
   end
 
   defp parent_section(_parent), do: ""
 
+  defp parent_plan(%{summary: summary, text: text}), do: PromptSafety.ticket_plan_body("#{summary}\n\n#{text}")
+  defp parent_plan(_plan), do: "(none)"
+
+  defp blank_or("", fallback), do: fallback
+  defp blank_or(text, _fallback), do: text
+
   # QA judges a UI by sight against the design (ADR 0003). The design usually sits on the plan
-  # parent, so the parent's documents are readable in this pass and its attached screens were
-  # downloaded before it started (`SymphonyElixir.QaAgent.Design`).
+  # parent, so the parent's documents are readable in this pass and its screens, kept on its record,
+  # were copied in before it started (`SymphonyElixir.QaAgent.Design`).
   defp design_section(job, parent) do
     owners = if is_map(parent), do: "this ticket's and the parent's", else: "this ticket's"
 
@@ -1249,8 +1263,8 @@ defmodule SymphonyElixir.QaAgent do
                :ok <- QaDriver.take_vm(driver, vm_lease_opts(job, opts)),
                {:ok, host_ports} <- host_ports(driver),
                {:ok, job} <- start_qa_host_dev_server(driver, job, settings, opts) do
-            job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, settings, opts)})
-            parent = fetch_parent(job, worktree, settings, opts)
+            job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, opts)})
+            parent = parent(job.issue)
 
             agent_module
             |> run_pass(job, worktree, qa_settings, parent, opts)
@@ -1907,29 +1921,34 @@ defmodule SymphonyElixir.QaAgent do
     end
   end
 
-  defp fetch_design(job, settings, opts) do
-    Design.fetch(job.issue, Keyword.fetch!(opts, :qa_tmp_dir), settings, Keyword.take(opts, [:linear_client, :download_client]))
+  defp fetch_design(job, opts) do
+    Design.fetch(job.issue, Keyword.fetch!(opts, :qa_tmp_dir))
   end
 
-  defp fetch_parent(job, worktree, settings, opts) do
-    case parent_issue(job.issue, worktree, settings, opts) do
-      {:ok, %{} = parent} ->
-        parent
+  @doc """
+  The parent of a sub-ticket as Symphony's record holds it (`SymphonyElixir.TicketPlan.parent_id/1`):
+  its identifier and title, every ask, its current plan and its checks with where each stands. Nil
+  when the ticket has no parent on the record.
+  """
+  @spec parent(Issue.t()) :: map() | nil
+  def parent(%Issue{id: issue_id}) when is_binary(issue_id) do
+    with parent_id when is_binary(parent_id) <- TicketPlan.parent_id(issue_id),
+         %{} = record <- RunStore.get_ticket_state(parent_id) do
+      events = parent_id |> RunStore.list_ticket_events([]) |> List.wrap()
 
-      {:ok, nil} ->
-        nil
-
-      {:error, reason} ->
-        Logger.warning("QA could not read the parent issue for #{job.issue.identifier}: #{inspect(reason)}")
-        nil
+      %{
+        identifier: Map.get(record, :issue_identifier),
+        title: Map.get(record, :title),
+        asks: Enum.map(TicketPlan.ask(events), & &1.text),
+        plan: TicketPlan.current(events),
+        checks: TicketChecks.list(events)
+      }
+    else
+      _none -> nil
     end
   end
 
-  defp parent_issue(%Issue{} = issue, worktree, %Schema{tracker: %{kind: "linear"}}, opts) do
-    AgentTools.Linear.get_parent_issue(%{issue: issue, workspace: worktree}, Keyword.take(opts, [:linear_client]))
-  end
-
-  defp parent_issue(_issue, _worktree, _settings, _opts), do: {:ok, nil}
+  def parent(_issue), do: nil
 
   defp qa_host_failure({:dev_server_build_failed, :timeout}), do: "did not finish its build_cmd in time"
   defp qa_host_failure({:dev_server_build_failed, status}), do: "failed its build_cmd (exit #{status})"

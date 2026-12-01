@@ -297,7 +297,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   not run, the token limit stopped it, or the pass ended with no verdict.
 
   `opts`: `:qa_tmp_dir` (the pass's temp folder, required), `:qa_driver` and
-  `:qa_android_driver`, `:qa_parent` (the parent issue), `:on_message` (each agent message, as the
+  `:qa_android_driver`, `:qa_parent` (the parent as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent message, as the
   pass forwards them), `:qa_driver_module` (default `SymphonyElixir.QaDriver`) and
   `:qa_launch_settle_ms`.
   """

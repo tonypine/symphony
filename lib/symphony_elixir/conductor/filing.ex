@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Conductor.Filing do
   require Logger
 
   alias SymphonyElixir.Conductor.{Facts, Tree}
-  alias SymphonyElixir.{Config, RunStore, SelfHeal, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Config, DesignAttachments, RunStore, SelfHeal, TicketEvents, TicketPlan}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.{Event, Summary}
@@ -357,6 +357,8 @@ defmodule SymphonyElixir.Conductor.Filing do
     for {what, attempt} <- attempts, {:error, reason} <- [attempt.()] do
       Logger.warning("Conductor filed the sub-ticket #{identifier} of #{from} but could not #{what}: #{if is_binary(reason), do: reason, else: inspect(reason)}")
     end
+
+    _stored = DesignAttachments.store(route.repo, child)
 
     filed
   end

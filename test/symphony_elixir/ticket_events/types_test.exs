@@ -13,6 +13,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     message.sent message.read
     conductor.update conductor.instructions conductor.steer conductor.intervention
     ask.recorded plan.written check.proved check.waived
+    design.stored
   )
 
   describe "catalog/0" do

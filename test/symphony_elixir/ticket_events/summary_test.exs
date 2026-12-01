@@ -97,6 +97,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Reran the failed checks", detail: "A check failed on PR #741: Symphony reran it once"}},
     {"ticket.filed", %{identifier: "TP-1500", kind: "split_off", title: "Split the parser"}, [], %{title: "Split off TP-1500", detail: "Split the parser"}},
     {"ticket.filed_from", %{from: "MOT-93", by: "conductor"}, [], %{title: "Filed by the Conductor from MOT-93", detail: nil}},
+    {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "MOT-93"}, ["a1"], %{title: "Kept 1 design file from Linear", detail: "screens.html"}},
     {"ask.recorded", %{text: "Show the plan on the ticket page.", source: "linear"}, [], %{title: "Ask recorded", detail: "Show the plan on the ticket page."}},
     {"plan.written", %{version: 1, reason: "Grooming", summary: "The ticket page shows the plan."}, [], %{title: "Plan written", detail: "The ticket page shows the plan."}},
     {"check.proved", %{check_id: "c1", by: "test", test: "plan_test.exs › shows the plan"}, [], %{title: "Check proved by a test", detail: "c1 · plan_test.exs › shows the plan"}},
@@ -627,7 +628,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"plan.written", %{version: 2, reason: "A sub-ticket ended.", by: "recalibration", shape: "split", summary: "Two parts."}},
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
       {"check.waived", %{check_id: "c1", reason: "Nothing can test it."}},
-      {"conductor.intervention", %{action: "replanned", reason: "The ask changed.", by: "TP-1", target: "TP-2"}}
+      {"conductor.intervention", %{action: "replanned", reason: "The ask changed.", by: "TP-1", target: "TP-2"}},
+      {"design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}], identifier: "TP-1"}}
     ]
 
     @log_words [~r/\bR\d+[a-z]?\b/, ~r/\b[a-z0-9]+_[a-z0-9_]+\b/, ~r/\b[0-9a-f]{40}\b/, ~r/claude-/]
@@ -642,6 +644,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
           pattern <- @log_words do
         refute line =~ pattern, "#{type}: #{line}"
       end
+    end
+
+    test "the design files kept at filing are counted and named" do
+      assert render("design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}]}) ==
+               %{title: "Kept 1 design file from Linear", detail: "screens.html"}
+
+      two = [%{title: "a.png", extension: ".png", artifact: "a1"}, %{title: "b.png", extension: ".png", artifact: "a2"}]
+      assert render("design.stored", %{files: two}).title == "Kept 2 design files from Linear"
     end
 
     test "an old machine note reads in the same words, and a commit by its short hash" do

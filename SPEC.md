@@ -645,7 +645,10 @@ and remove one only after a new ask or when the Conductor writes it outside Groo
 of its own, for an outcome nothing inside the ticket's life can prove: on a ticket with sub-tickets
 at any turn, and on one without at the turns that may waive a check),
 `conductor.intervention` (machine only: what the Conductor of another ticket did to this one,
-`stopped`, `replanned`, `canceled`, `replaced` or `added`, and why) and
+`stopped`, `replanned`, `canceled`, `replaced` or `added`, and why),
+`design.stored` (machine only: the design files attached to the ticket in Linear, its HTML screens
+and images, kept in the artifact store when Symphony filed it, each with its title, extension and
+artifact; QA's design step reads them from there) and
 `note` (which may carry a `tag` its writer gives it: `discovery`, something a run found that is not its
 own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events` reads every ticket's events, and
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
@@ -2161,7 +2164,9 @@ are the `code_review` run kind's (`runs.code_review`, Section 5.4.8c).
 An implementation run writes its code, runs its checks and pushes, with no reviewer pass before
 the push.
 
-The reviewer SHOULD receive the issue context plus the pull request's committed diff, SHOULD judge
+The reviewer SHOULD receive the issue context plus the pull request's committed diff, and the
+validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
+`step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
 structured verdict of `approve`, `request_changes`, or `block`. Reviewer
