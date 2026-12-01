@@ -571,6 +571,17 @@ defmodule SymphonyElixir.PromptBuilderTest do
     refute prompt =~ String.duplicate("D", 100)
   end
 
+  test "compact prompt of an implementation run carries its ticket's repository block, other kinds' do not" do
+    issue_id = "issue-compact-repo-#{System.unique_integer([:positive])}"
+    :ok = put_ticket_record(issue_id)
+    issue = %Issue{id: issue_id, identifier: "MT-CR", title: "Compact repo", state: "In Progress"}
+
+    assert PromptBuilder.build_compact_prompt(issue, run_kind: "implementation") =~
+             "Repository (this ticket's, from Symphony's record; the `ticket_repo` tool reads the same):"
+
+    refute PromptBuilder.build_compact_prompt(issue, run_kind: "qa") =~ "Repository (this ticket's"
+  end
+
   test "compact prompt tolerates sparse and non-string issue metadata" do
     prompt =
       PromptBuilder.build_compact_prompt(%{
