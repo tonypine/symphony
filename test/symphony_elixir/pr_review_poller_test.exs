@@ -4,7 +4,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Notifications.Event
   alias SymphonyElixir.PrReviewPoller
-  alias SymphonyElixir.{TicketObservation, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{Messages, TicketObservation, TicketPlan, TicketPullRequest, TicketState}
 
   @repo_key "default"
 
@@ -3070,14 +3070,23 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       }
     )
 
-    issue =
-      in_review_issue(
-        updated_at: now,
-        state: "Done",
-        comments: [%{author: "Operator", body: "Remember to update docs.", created_at: now}]
-      )
+    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    {:ok, _ask} = TicketPlan.record_ask(@repo_key, "issue-1780", "Show the review manager.")
+
+    {:ok, _plan} =
+      TicketPlan.write(@repo_key, "issue-1780", %{
+        reason: "Grooming",
+        by: "grooming",
+        shape: "single",
+        layers: ["logic"],
+        summary: "Watch merged pull requests.",
+        text: "Reflect once the pull request merges.",
+        checks: [%{id: "c1", kind: "outcome", statement: "Learnings are captured.", proof: "test"}],
+        size: %{tokens: 100_000, runs: 1}
+      })
+
+    {:ok, _message} = Messages.send_message(@repo_key, "issue-1780", "Remember to update docs.")
 
     Application.put_env(
       :symphony_elixir,
@@ -3124,6 +3133,10 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert settings.model == "claude-haiku-4-5-20251001"
     assert request.system =~ "Return ONLY strict JSON"
     assert request.user =~ "Repository:\ngithub.com/example/repo"
+    assert request.user =~ "What the person asked for:\nShow the review manager."
+    assert request.user =~ "Plan:\nWatch merged pull requests.\n\nReflect once the pull request merges."
+    assert request.user =~ "Messages from the person:\nRemember to update docs."
+    assert request.user =~ ~r/Ticket history \(newest events\):\n- ask\.recorded: /
     assert request.user =~ "Prefer the existing StatusDashboard helpers."
     assert request.user =~ "[truncated]"
     assert request.user =~ "mix test"

@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   require Logger
 
   alias SymphonyElixir.Conductor.{Answer, Facts, Tree}
-  alias SymphonyElixir.{Config, RunStore, TicketEvents, TicketPlan, TicketProjection}
+  alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.{Tracker, Workspace, WorkspaceCleanup}
@@ -134,7 +134,9 @@ defmodule SymphonyElixir.Conductor.Grooming do
   @doc """
   Records what was asked on `issue`, once: its description (the issue's, else the `record`'s) with
   Symphony's own blocks taken out, or its title when the description is blank, as an `ask.recorded`
-  from Linear. Nothing when `events` already hold an ask. The words are never cut.
+  from Linear. Nothing when `events` already hold an ask. The words are never cut. Once the ask is
+  recorded, the ticket's design attachments are kept on its record too
+  (`SymphonyElixir.DesignAttachments.store/3`, given `opts`); one that cannot be kept never stops it.
 
   `:ok` when the ticket's ask is on its record. `{:error, reason}` when it is not, and the turn must
   not run then, since its plan would stand in Linear in place of words Symphony does not hold:
@@ -144,12 +146,15 @@ defmodule SymphonyElixir.Conductor.Grooming do
       its record Grooming is never due on it again (`due?/2`), so the run starts.
     * any other reason: the store refused the ask. The try failed (`failed/3`).
   """
-  @spec record_ask(String.t(), Issue.t(), map(), [Event.t()]) :: :ok | {:error, :ask_too_long | term()}
-  def record_ask(repo_key, %Issue{id: issue_id} = issue, record, events) when is_list(events) do
+  @spec record_ask(String.t(), Issue.t(), map(), [Event.t()], keyword()) :: :ok | {:error, :ask_too_long | term()}
+  def record_ask(repo_key, %Issue{id: issue_id} = issue, record, events, opts \\ []) when is_list(events) do
     with [] <- TicketPlan.ask(events),
-         text when is_binary(text) <- ask_text(issue.description || Map.get(record, :description)) || ask_text(issue.title || Map.get(record, :title)) do
-      record_ask_text(repo_key, issue_id, text)
+         text when is_binary(text) <- ask_text(issue.description || Map.get(record, :description)) || ask_text(issue.title || Map.get(record, :title)),
+         :ok <- record_ask_text(repo_key, issue_id, text) do
+      _stored = DesignAttachments.store(repo_key, issue, opts)
+      :ok
     else
+      {:error, _reason} = error -> error
       _recorded_or_none -> :ok
     end
   end

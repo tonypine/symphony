@@ -877,6 +877,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [kind: {:enum, ~w(split_off follow_up)}] ++ @signal,
       idempotency: {:fields, [:from]}
     },
+    # The design files attached to the ticket in Linear, kept on its record when Symphony filed it
+    # (`SymphonyElixir.DesignAttachments`): each file's title, extension and artifact, the files on the event.
+    "design.stored" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [files: {:list, {:map, [title: {:string, 300}, extension: {:string, 10}, artifact: :string]}}],
+      optional: [identifier: :string] ++ @signal,
+      idempotency: :writer
+    },
     "conductor.update" => %{
       writers: [:machine],
       run_kinds: [],

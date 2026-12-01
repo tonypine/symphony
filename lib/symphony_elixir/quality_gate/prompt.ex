@@ -6,9 +6,17 @@ defmodule SymphonyElixir.QualityGate.Prompt do
   ambiguity markers, and sandbox dependency, and to reply with a strict JSON
   payload of the form
   `{"score": <1-10>, "reason": "<one-sentence>", "questions": ["..."]}`.
+
+  Beside the issue's title, labels, state and description, the prompt carries what Symphony's record
+  of the ticket holds (`SymphonyElixir.TicketEvents`): every ask a person recorded, the messages a
+  person sent and the notes runs wrote, oldest first.
   """
 
-  alias SymphonyElixir.{Linear.Issue, PromptSafety}
+  alias SymphonyElixir.{Linear.Issue, Messages, PromptSafety, TicketEvents, TicketPlan}
+  alias SymphonyElixir.TicketEvents.Event
+
+  @record_types ["ask.recorded", "message.sent", "note"]
+  @record_limit 10_000
 
   @system_instructions """
   You evaluate Linear issues for autonomous code-agent readiness.
@@ -43,7 +51,8 @@ defmodule SymphonyElixir.QualityGate.Prompt do
 
   @spec user_prompt(Issue.t()) :: String.t()
   def user_prompt(%Issue{} = issue) do
-    linear_input_warnings = linear_input_warnings(issue)
+    record = record_lines(issue.id)
+    linear_input_warnings = linear_input_warnings(issue, record)
 
     """
     Identifier: #{present(issue.identifier)}
@@ -51,7 +60,7 @@ defmodule SymphonyElixir.QualityGate.Prompt do
     Labels: #{format_labels(issue.labels)}
     State: #{present(issue.state)}
 
-    #{format_comments(issue.comments)}
+    #{format_record(record)}
 
     Description:
     #{present_linear(issue.description, "(no description)", &PromptSafety.linear_issue_body/1)}
@@ -76,52 +85,27 @@ defmodule SymphonyElixir.QualityGate.Prompt do
   defp format_labels(labels) when is_list(labels), do: Enum.join(labels, ", ")
   defp format_labels(_labels), do: "(none)"
 
-  defp format_comments(comments) when is_list(comments) and comments != [] do
-    formatted =
-      comments
-      |> Enum.map(&format_comment/1)
-      |> Enum.reject(&(&1 == ""))
+  defp record_lines(issue_id) do
+    events = for %Event{} = event <- List.wrap(is_binary(issue_id) && TicketEvents.query(issue_id, types: @record_types, limit: :all)), do: event
 
-    if formatted == [] do
-      ""
-    else
-      "Recent comments:\n" <> Enum.join(formatted, "\n\n")
-    end
+    Enum.map(TicketPlan.ask(events), &"[Ask @ #{format_datetime(&1.at)}]\n#{&1.text}") ++
+      Enum.map(Messages.messages(events), &"[Message @ #{format_datetime(&1.at)}]\n#{&1.payload[:text]}") ++
+      for(%Event{type: "note", payload: payload} = event <- events, payload[:status] != true, do: "[Note @ #{format_datetime(event.at)}]\n#{payload[:text]}")
   end
 
-  defp format_comments(_comments), do: ""
+  defp format_record([]), do: ""
 
-  defp format_comment(%{body: body} = comment) when is_binary(body) do
-    author = present(Map.get(comment, :author), "Unknown")
-    created_at = format_comment_datetime(Map.get(comment, :created_at))
-
-    "[#{author} @ #{created_at}]\n#{PromptSafety.linear_issue_comment_body(body)}"
+  defp format_record(lines) do
+    "Symphony's record of the ticket (asks, messages and notes):\n" <> PromptSafety.linear_block(Enum.join(lines, "\n\n"), "ticket_record", @record_limit)
   end
 
-  defp format_comment(_comment), do: ""
-
-  defp linear_input_warnings(%Issue{} = issue) do
-    sources =
-      [
-        {"issue.title", issue.title},
-        {"issue.description", issue.description}
-      ] ++ issue_comment_warning_sources(issue.comments)
-
-    PromptSafety.warning_fields(sources)
+  defp linear_input_warnings(%Issue{} = issue, record) do
+    PromptSafety.warning_fields([
+      {"issue.title", issue.title},
+      {"issue.description", issue.description},
+      {"ticket_record", Enum.join(record, "\n\n")}
+    ])
   end
 
-  defp issue_comment_warning_sources(comments) when is_list(comments) do
-    comments
-    |> Enum.with_index(1)
-    |> Enum.map(fn {comment, index} -> {"issue.comments[#{index}].body", comment_body(comment)} end)
-  end
-
-  defp issue_comment_warning_sources(_comments), do: []
-
-  defp comment_body(%{body: body}), do: body
-  defp comment_body(%{"body" => body}), do: body
-  defp comment_body(_comment), do: nil
-
-  defp format_comment_datetime(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
-  defp format_comment_datetime(_datetime), do: "unknown time"
+  defp format_datetime(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
 end

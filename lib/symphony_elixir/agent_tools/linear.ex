@@ -100,19 +100,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @parent_issue_query """
-  query SymphonyAgentParentIssue($id: String!) {
-    issue(id: $id) {
-      parent {
-        id
-        identifier
-        state { id name type }
-        url
-      }
-    }
-  }
-  """
-
   @comments_query """
   query SymphonyAgentIssueComments($id: String!, $limit: Int!) {
     issue(id: $id) {
@@ -459,14 +446,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       with {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
         {:ok, issue |> without_ticket_text() |> wrap_issue()}
       end
-    end
-  end
-
-  @spec get_parent_issue(context(), keyword()) :: {:ok, map() | nil} | {:error, term()}
-  def get_parent_issue(context, opts \\ []) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- signed_graphql(@parent_issue_query, %{id: issue_id}, opts) do
-      {:ok, without_ticket_text(get_in(body, ["data", "issue", "parent"]))}
     end
   end
 

@@ -2,11 +2,16 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   @moduledoc """
   Builds structured source material for Code Review's reviewer: the pull request's diff and the
   files around it.
+
+  The validation evidence is the ticket's record (`SymphonyElixir.TicketEvents`): the `evidence`,
+  `tests.ran` and `step.completed` events its runs recorded, newest last, each with the head it was
+  recorded on.
   """
 
   require Logger
 
-  alias SymphonyElixir.{AgentLabels, PromptSafety, TicketJourney}
+  alias SymphonyElixir.{PromptSafety, TicketEvents, TicketJourney}
+  alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.Linear.Issue
 
   @context_radius 6
@@ -16,6 +21,9 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   @per_file_min 12
   @per_file_max 160
   @max_evidence_file_bytes 200_000
+  @evidence_types ["evidence", "tests.ran", "step.completed"]
+  @max_evidence_items 40
+  @evidence_text_limit 20_000
   @lock_files ~w[
     Cargo.lock
     Gemfile.lock
@@ -52,7 +60,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
       acceptance_items = acceptance_criteria_items(raw_acceptance_criteria)
       inventory = changed_file_inventory(name_status, numstat, diff, zero_context_diff)
       changed_paths = Enum.map(inventory, & &1.path)
-      workpad = workpad_evidence(issue.comments)
+      evidence = validation_evidence(issue.id)
       reviewer_comments = reviewer_comments(Keyword.get(opts, :reviewer_comments, []))
       ci_failure = ci_failure(Keyword.get(opts, :ci_failure))
       sanitized_acceptance = present_linear(raw_acceptance_criteria, &PromptSafety.linear_issue_acceptance_criteria/1)
@@ -78,14 +86,14 @@ defmodule SymphonyElixir.ReviewAgent.Context do
         },
         changed_files: inventory,
         adjacent_context: adjacent_context,
-        validation_evidence: workpad,
+        validation_evidence: evidence,
         reviewer_comments: reviewer_comments,
         ci_failure: ci_failure
       }
 
       rendered = render(context_pack)
       coverage = coverage_metadata(context_pack, rendered)
-      warnings = linear_input_warnings(issue, raw_acceptance_criteria, workpad, reviewer_comments, ci_failure)
+      warnings = linear_input_warnings(issue, raw_acceptance_criteria, evidence, reviewer_comments, ci_failure)
 
       if coverage.summarized_files != [] or coverage.generated_lock_files != [] do
         summary =
@@ -670,28 +678,14 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     """
   end
 
-  defp render_validation_evidence(%{present?: false}) do
-    "Validation/workpad evidence:\n(none found)"
+  defp render_validation_evidence(%{items: []}) do
+    "Validation evidence (the ticket's record):\n(none recorded)"
   end
 
-  defp render_validation_evidence(workpad) do
-    checklist =
-      workpad.checklist_items
-      |> Enum.map_join("\n", fn item -> "- [#{item.status}] #{item.text}" end)
-      |> blank_fallback()
-
-    commands = workpad.commands |> Enum.map_join("\n", &"- `#{&1}`") |> blank_fallback()
-
+  defp render_validation_evidence(evidence) do
     """
-    Validation/workpad evidence:
-    Checklist:
-    #{checklist}
-
-    Commands/tests/manual checks:
-    #{commands}
-
-    Sanitized workpad excerpt:
-    #{workpad.body}
+    Validation evidence (the ticket's record: evidence, test runs and steps, oldest first):
+    #{evidence.text}
     """
   end
 
@@ -907,48 +901,46 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     end
   end
 
-  defp workpad_evidence(comments) when is_list(comments) do
-    markers = AgentLabels.known_workpad_markers()
+  defp validation_evidence(issue_id) when is_binary(issue_id) do
+    items =
+      for(%Event{} = event <- List.wrap(TicketEvents.query(issue_id, types: @evidence_types, limit: :all)), do: event)
+      |> Enum.map(&evidence_line/1)
+      |> Enum.take(-@max_evidence_items)
 
-    case Enum.find(comments, fn comment -> Enum.any?(markers, &String.contains?(to_string(Map.get(comment, :body, "")), &1)) end) do
-      nil ->
-        %{present?: false, body: "", checklist_items: [], commands: []}
-
-      comment ->
-        body = Map.get(comment, :body, "")
-
-        %{
-          present?: true,
-          body: present_linear(body, &PromptSafety.linear_issue_comment_body/1),
-          checklist_items: checklist_items(body),
-          commands: validation_commands(body)
-        }
-    end
+    %{items: items, text: present_linear(Enum.join(items, "\n"), &PromptSafety.linear_block(&1, "ticket_validation_evidence", @evidence_text_limit))}
   end
 
-  defp workpad_evidence(_comments), do: %{present?: false, body: "", checklist_items: [], commands: []}
+  defp validation_evidence(_issue_id), do: %{items: [], text: ""}
 
-  defp checklist_items(body) when is_binary(body) do
-    ~r/^\s*-\s+\[(x|X| )\]\s+(.+)$/m
-    |> Regex.scan(body, capture: :all_but_first)
-    |> Enum.map(fn [status, text] -> %{status: if(String.trim(status) == "", do: " ", else: "x"), text: String.trim(text)} end)
+  defp evidence_line(%Event{type: type, payload: payload, head_sha: head}) do
+    "- " <> evidence_text(type, payload) <> head_suffix(head)
   end
 
-  defp validation_commands(body) when is_binary(body) do
-    validation_section(body)
-    |> then(&Regex.scan(~r/`([^`\n]+)`/, &1, capture: :all_but_first))
-    |> List.flatten()
-    |> Enum.map(&String.trim/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
+  defp evidence_text("tests.ran", payload) do
+    skipped = if is_integer(field(payload, :skipped)), do: ", #{field(payload, :skipped)} skipped", else: ""
+    "Tests ran: #{field(payload, :passed)} passed, #{field(payload, :failed)} failed#{skipped}"
   end
 
-  defp validation_section(body) do
-    case Regex.run(~r/^###\s+Validation\s*(.*?)(?=^###\s+|\z)/ims, body, capture: :all_but_first) do
-      [section] -> section
-      _ -> body
-    end
+  defp evidence_text("step.completed", payload) do
+    reason = if is_binary(field(payload, :reason)), do: " (#{field(payload, :reason)})", else: ""
+    "Step #{field(payload, :title) || field(payload, :step_id)}: #{field(payload, :outcome)}#{reason}"
   end
+
+  defp evidence_text("evidence", payload) do
+    proof =
+      case field(payload, :proof) do
+        proof when is_map(proof) -> " (proves step #{field(proof, :step)} with #{field(proof, :test)})"
+        _none -> ""
+      end
+
+    "Evidence: #{field(payload, :caption)}#{proof}"
+  end
+
+  # A payload validated on write has atom keys; a stored record may have kept strings.
+  defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
+
+  defp head_suffix(head) when is_binary(head), do: " [head #{String.slice(head, 0, 8)}]"
+  defp head_suffix(_head), do: ""
 
   defp reviewer_comments(comments) when is_list(comments) do
     comments
@@ -1004,11 +996,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   defp normalize_ci_check(_check), do: %{name: "", conclusion: nil, run_id: nil}
 
-  defp validation_evidence_count(%{present?: false}), do: 0
-
-  defp validation_evidence_count(workpad) do
-    length(workpad.checklist_items) + length(workpad.commands)
-  end
+  defp validation_evidence_count(evidence), do: length(evidence.items)
 
   # A groomed ticket's acceptance criteria are its plan's `outcome` checks (`SymphonyElixir.TicketJourney`).
   defp acceptance_text(issue) do
@@ -1035,7 +1023,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
     |> Enum.reject(&(&1 == ""))
   end
 
-  defp linear_input_warnings(issue, acceptance_criteria, workpad, reviewer_comments, ci_failure) do
+  defp linear_input_warnings(issue, acceptance_criteria, evidence, reviewer_comments, ci_failure) do
     reviewer_warning_sources =
       reviewer_comments
       |> Enum.with_index()
@@ -1045,7 +1033,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
       {"issue.title", issue.title},
       {"issue.description", issue.description},
       {"issue.acceptance_criteria", acceptance_criteria},
-      {"workpad.body", if(workpad.present?, do: workpad.body, else: nil)}
+      {"validation_evidence", Enum.join(evidence.items, "\n")}
     ]
     |> Kernel.++(reviewer_warning_sources)
     |> Kernel.++(ci_failure_warning_sources(ci_failure))
