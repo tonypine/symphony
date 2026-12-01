@@ -298,6 +298,10 @@ defmodule SymphonyElixir.Tracker do
     end
   end
 
+  @doc """
+  The module this boundary delegates to. A caller about a ticket is handed `SymphonyElixir.Tracker`
+  itself, never this module: the adapter takes Linear's ids and would receive the ticket's own.
+  """
   @spec adapter() :: module()
   def adapter do
     case Config.settings!().tracker.kind do

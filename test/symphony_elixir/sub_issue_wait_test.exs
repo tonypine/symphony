@@ -221,7 +221,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute SubIssueWait.wait_on_merge?(%{plain | labels: ["plan"]}, terminal_states, settings)
 
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [groomed])
-      assert :ok = SubIssueWait.wait_on_merge(groomed, settings, Tracker.adapter())
+      assert :ok = SubIssueWait.wait_on_merge(groomed, settings, Tracker)
       assert_received {:memory_tracker_comment, "groomed-merged", waiting}
       assert waiting =~ "the PR merged with sub-tickets still open (MT-2302)"
       assert waiting =~ "one in Backlog included, the Conductor checks the whole ticket against its plan"
@@ -230,7 +230,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       ended = %{groomed | id: "groomed-ended", sub_issues: [%{id: "c1", identifier: "MT-2302", state: "Done"}]}
       groomed!("groomed-ended")
       assert SubIssueWait.wait_on_merge?(ended, terminal_states, settings)
-      assert :ok = SubIssueWait.wait_on_merge(ended, settings, Tracker.adapter())
+      assert :ok = SubIssueWait.wait_on_merge(ended, settings, Tracker)
       assert_received {:memory_tracker_comment, "groomed-ended", checked}
       assert checked == "#{@waiting}: the PR merged and every sub-ticket has ended. Next, the Conductor checks the whole ticket against its plan, and it moves to Done."
 
@@ -909,12 +909,12 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       by_id = waiting_by_id("by-id-record", [])
       :ok = RunStore.put_merged_wait("by-id-record")
 
-      assert {:error, :no_repo_key} = SubIssueWait.close(by_id, Tracker.adapter())
+      assert {:error, :no_repo_key} = SubIssueWait.close(by_id, Tracker)
       refute_received {:memory_tracker_state_update, "by-id-record", _state}
       assert %{phase: @waiting} = RunStore.get_ticket_state("by-id-record")
       assert RunStore.merged_wait?("by-id-record")
 
-      capture_log([level: :info], fn -> assert :ok = SubIssueWait.close(%{by_id | repo_key: "default"}, Tracker.adapter()) end)
+      capture_log([level: :info], fn -> assert :ok = SubIssueWait.close(%{by_id | repo_key: "default"}, Tracker) end)
       assert %{phase: "Done"} = RunStore.get_ticket_state("by-id-record")
       refute RunStore.merged_wait?("by-id-record")
     end
@@ -925,7 +925,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       on_exit(fn -> RunStore.delete_merged_wait("keyless") end)
       keyless = %Issue{id: "keyless", identifier: "MT-2003", title: "Work", state: @waiting, sub_issues: []}
 
-      capture_log(fn -> assert {:error, :no_repo_key} = SubIssueWait.close(keyless, Tracker.adapter()) end)
+      capture_log(fn -> assert {:error, :no_repo_key} = SubIssueWait.close(keyless, Tracker) end)
 
       refute_received {:memory_tracker_state_update, "keyless", _state}
       assert RunStore.merged_wait?("keyless")

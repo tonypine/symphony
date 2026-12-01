@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Tracker.LinearReferenceTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{RunStore, TicketState, Tracker}
+  alias SymphonyElixir.{BreakdownReview, RunStore, SubIssueWait, TicketState, Tracker}
 
   @linear_ref %{system: "linear", id: "lin-uuid-7", key: "LIN-7", url: "https://linear.app/acme/issue/LIN-7"}
 
@@ -97,6 +97,55 @@ defmodule SymphonyElixir.Tracker.LinearReferenceTest do
     refute_received {:memory_tracker_label_removed, _id, _label}
     refute_received {:memory_tracker_related_added, _related, _id}
     refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
+  end
+
+  # The orchestrator hands these lanes the boundary itself, never the raw adapter, so their writes
+  # resolve the ticket's linear reference too.
+  describe "a parent closing to Done once its sub-tickets finish" do
+    test "moves and comments on the Linear issue of the parent's linear reference" do
+      sub_issues = [%{id: "c", identifier: "QA-105", state: "Done"}]
+      parent = %Issue{id: "sym-104", identifier: "QA-104", repo_key: "default", state: "Waiting on sub-tickets", sub_issues: sub_issues}
+
+      capture_log([level: :info], fn -> assert :ok = SubIssueWait.close(parent, Tracker) end)
+
+      assert_received {:memory_tracker_state_update, "lin-uuid-7", "Done"}
+      assert_received {:memory_tracker_comment, "lin-uuid-7", "Every sub-ticket is finished" <> _rest}
+      refute_received {:memory_tracker_state_update, "sym-104", _state}
+      refute_received {:memory_tracker_comment, "sym-104", _body}
+      assert %{phase: "Done"} = RunStore.get_ticket_state("sym-104")
+    end
+
+    test "with no linear reference, moves the record to Done and calls no Linear" do
+      parent = %Issue{id: "sym-local", identifier: "QA-300", repo_key: "default", state: "Waiting on sub-tickets", sub_issues: []}
+
+      capture_log([level: :info], fn -> assert :ok = SubIssueWait.close(parent, Tracker) end)
+
+      refute_received {:memory_tracker_state_update, _id, _state}
+      refute_received {:memory_tracker_comment, _id, _body}
+      assert %{phase: "Done"} = RunStore.get_ticket_state("sym-local")
+    end
+  end
+
+  describe "a breakdown sub-ticket promoted or cancelled" do
+    test "moves the Linear issue of the sub-ticket's linear reference" do
+      assert {:ok, "Todo"} = BreakdownReview.move(:promote, "sym-104", Tracker, %{repo_key: "default"})
+      assert_received {:memory_tracker_state_update, "lin-uuid-7", "Todo"}
+
+      assert {:ok, "Canceled"} = BreakdownReview.move(:replace, "sym-104", Tracker, %{repo_key: "default"})
+      assert_received {:memory_tracker_state_update, "lin-uuid-7", "Canceled"}
+
+      refute_received {:memory_tracker_state_update, "sym-104", _state}
+    end
+
+    test "with no linear reference, moves the record and calls no Linear" do
+      assert {:ok, "Todo"} = BreakdownReview.move(:promote, "sym-local", Tracker, %{repo_key: "default"})
+      assert %{phase: "Todo"} = RunStore.get_ticket_state("sym-local")
+
+      assert {:ok, "Canceled"} = BreakdownReview.move(:replace, "sym-local", Tracker, %{repo_key: "default"})
+      assert %{phase: "Canceled"} = RunStore.get_ticket_state("sym-local")
+
+      refute_received {:memory_tracker_state_update, _id, _state}
+    end
   end
 
   test "no ids, or an id that is not a string, go to the tracker as they are" do

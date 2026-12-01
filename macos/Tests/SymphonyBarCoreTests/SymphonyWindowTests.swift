@@ -327,6 +327,9 @@ final class SymphonyWindowTests: XCTestCase {
         // A ticket's own identifier wins over another ticket's external key.
         let clash = OverviewState(generatedAt: now, blocked: blocked, externalKeys: ["QA-104": ["LIN-70"]])
         XCTAssertEqual(TicketFinder.matches("LIN-70", in: TicketList(state: clash, now: now)).map(\.identifier), ["LIN-70", "QA-104"])
+        // Also among the tickets that only start with what was typed, listed before it or not.
+        XCTAssertEqual(TicketFinder.matches("LIN", in: TicketList(state: clash, now: now)).map(\.identifier), ["LIN-70", "QA-104"])
+        XCTAssertEqual(TicketFinder.matches("lin-", in: TicketList(state: clash, now: now)).map(\.identifier), ["LIN-70", "QA-104"])
     }
 
     func testAnUntrackedIdentifierStillOpensItsPageAndNothingElseDoes() {

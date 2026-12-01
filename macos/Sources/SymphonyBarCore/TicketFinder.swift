@@ -12,7 +12,7 @@ public enum TicketFinder {
     public static let limit = 8
 
     /// The tracked tickets that match what was typed, best first: the identifier or an external key named exactly, then
-    /// the identifiers or external keys that start with it, then the titles that hold every word of it. A ticket's own
+    /// the identifiers that start with it, then the external keys that start with it, then the titles that hold every word of it. A ticket's own
     /// identifier wins over another ticket's external key. Nothing while the field is empty.
     public static func matches(_ query: String, in list: TicketList?) -> [TicketList.Row] {
         let query = query.trimmingWhitespace()
@@ -23,9 +23,10 @@ public enum TicketFinder {
         let exact = list.rows.filter { $0.identifier.uppercased() == upper }
             + list.rows.filter { $0.identifier.uppercased() != upper && keyed($0).contains(upper) }
         let named = Set(exact.map(\.identifier))
-        let prefixed = list.rows.filter { row in
-            !named.contains(row.identifier) && ([row.identifier.uppercased()] + keyed(row)).contains { $0.hasPrefix(upper) }
-        }
+        let ownPrefixed = list.rows.filter { !named.contains($0.identifier) && $0.identifier.uppercased().hasPrefix(upper) }
+        let listed = named.union(ownPrefixed.map(\.identifier))
+        let keyPrefixed = list.rows.filter { row in !listed.contains(row.identifier) && keyed(row).contains { $0.hasPrefix(upper) } }
+        let prefixed = ownPrefixed + keyPrefixed
         let titled = list.rows.filter { row in
             guard !([row.identifier.uppercased()] + keyed(row)).contains(where: { $0.hasPrefix(upper) }), let title = row.title else { return false }
             return words.allSatisfy { title.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
