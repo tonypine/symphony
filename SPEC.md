@@ -5963,7 +5963,9 @@ it is `filed` when one of them is.
 
 Every Linear webhook delivery received is written as a `linear_webhook_delivery` record:
 `webhook_type`, `action`, `issue_id`, `issue_identifier` (an `Issue` delivery's own; for another
-type, such as a `Comment`, the issue it belongs to), `filed`, `outcome` (`acted_on` when the
+type, such as a `Comment`, the issue it belongs to), `filed` (whether Symphony held a record of
+that ticket before the delivery was observed, read from that record for every delivery type; false
+for a delivery with no ticket or a rejected one), `outcome` (`acted_on` when the
 observation filed the ticket, `unchanged` when it failed, `dropped` for a ticket already held, one
 no repo takes, or a delivery not observed, `rejected` for a delivery refused with `401` or `404`)
 and `detail` (the observation, or the reason it was rejected). A rejected delivery's payload is

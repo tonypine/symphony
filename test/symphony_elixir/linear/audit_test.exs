@@ -340,10 +340,16 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
     refute Jason.encode!(entry) =~ @description
 
-    # Another type's ticket is the issue it belongs to, never its own id.
+    # Another type's ticket is the issue it belongs to, never its own id; filed is read from
+    # Symphony's record of that ticket, whatever the delivery's type or outcome.
     attachment = %{"type" => "Attachment", "action" => "create", "data" => %{"id" => "attachment-1", "issue" => %{"id" => issue_id, "identifier" => "ACME-5"}}}
+    refute Audit.delivery_filed?(attachment)
+    :ok = RunStore.put_ticket_state(TicketState.new(Config.repo_key!(), issue_id, %{issue_identifier: "ACME-5", observed_at: DateTime.utc_now()}))
+    assert Audit.delivery_filed?(attachment)
+    refute Audit.delivery_filed?(%{"type" => "Comment", "data" => %{"id" => "comment-1"}})
+    assert Audit.delivery_filed?(%{"type" => "Comment", "data" => %{"issue" => %{"identifier" => "ACME-5"}}})
     :ok = Audit.record_webhook_delivery(attachment, :dropped, nil)
-    assert [_issue, %{"webhook_type" => "Attachment", "issue_id" => ^issue_id, "issue_identifier" => "ACME-5"}] = entries(issue: issue_id)
+    assert [_issue, %{"webhook_type" => "Attachment", "issue_id" => ^issue_id, "issue_identifier" => "ACME-5", "filed" => true}] = entries(issue: issue_id)
   end
 
   describe "the audit API" do

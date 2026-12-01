@@ -49,9 +49,12 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
     case Webhook.verify(body, conn.req_headers, secret: Webhook.secret(webhooks)) do
       :ok ->
         parsed = Webhook.parse(conn.body_params)
+        # Whether Symphony held the ticket is read from its record before the observation, which
+        # may file it: a delivery that files a new ticket is ingest.
+        filed = Audit.delivery_filed?(conn.body_params)
         observation = TicketObservation.observe_delivery(parsed, observation_opts())
         Deliveries.accepted(conn.body_params, DateTime.utc_now(), observation)
-        Audit.record_webhook_delivery(conn.body_params, Audit.webhook_outcome(observation), observation)
+        Audit.record_webhook_delivery(conn.body_params, Audit.webhook_outcome(observation), observation, filed: filed)
         conn |> put_status(200) |> json(%{status: "accepted"})
 
       {:error, reason} ->

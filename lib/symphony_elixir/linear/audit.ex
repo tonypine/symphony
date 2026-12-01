@@ -157,6 +157,10 @@ defmodule SymphonyElixir.Linear.Audit do
   the reason it was rejected. The ticket of an `Issue` delivery is its `data.id` and
   `data.identifier`; of another type (a `Comment`) the issue it belongs to, `data.issueId` or
   `data.issue.id` and `data.issue.identifier`.
+
+  `filed` is `opts`' `:filed`, which the webhook controller reads with `delivery_filed?/1` before
+  the delivery is observed (an observation may file the ticket); without it, it is read from
+  Symphony's record when the entry is written. A delivery with no ticket is not filed.
   """
   @spec record_webhook_delivery(term(), webhook_outcome(), atom() | nil, keyword()) :: :ok
   def record_webhook_delivery(payload, outcome, detail, opts \\ [])
@@ -169,12 +173,28 @@ defmodule SymphonyElixir.Linear.Audit do
       action: name(field(payload, "action")) || "unknown",
       issue_id: issue_id,
       issue_identifier: issue_identifier,
-      filed: if(issue_id, do: detail == :unchanged),
+      filed: Keyword.get_lazy(opts, :filed, fn -> ticket_filed?(issue_id, issue_identifier) end),
       outcome: outcome,
       detail: detail
     }
     |> write(opts)
   end
+
+  @doc """
+  Whether Symphony holds a record of the ticket a webhook delivery concerns (its own for an `Issue`
+  delivery, the issue another type belongs to), by its id, else (no id) its identifier. It reads Symphony's
+  record only, never Linear; a delivery about no ticket is not filed.
+  """
+  @spec delivery_filed?(term()) :: boolean()
+  def delivery_filed?(payload) do
+    {issue_id, issue_identifier} = delivery_ticket(field(payload, "type"), field(payload, "data"))
+    ticket_filed?(issue_id, issue_identifier)
+  end
+
+  # The ticket's id names it when there is one, as for a request; its identifier only otherwise.
+  defp ticket_filed?(nil, nil), do: false
+  defp ticket_filed?(nil, issue_identifier), do: filed?(ticket_record(issue_identifier))
+  defp ticket_filed?(issue_id, _issue_identifier), do: filed?(ticket_record(issue_id))
 
   # The ticket of a delivery: an `Issue` delivery's own id and identifier; the issue another type
   # (a `Comment`, an `Attachment`) belongs to, `data.issueId` or `data.issue`; else none.
