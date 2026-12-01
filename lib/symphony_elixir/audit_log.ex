@@ -191,13 +191,16 @@ defmodule SymphonyElixir.AuditLog do
       events strictly after the cursor are emitted, positioned by raw file order so
       the cursor remains valid across filter changes.
     * `:since` — ISO-8601 timestamp or `DateTime`; only events at/after it are emitted.
+    * `:until` — ISO-8601 timestamp or `DateTime`; only events before it are emitted.
     * `:limit` — positive integer cap on emitted events.
     * `:repo_key` / `:repo`, `:issue`, `:issue_id`, `:issue_identifier`,
-      `:event_type` / `:type`, `:run_id` — exact-match filters.
+      `:event_type` / `:type`, `:run_id`, `:caller`, `:operation`, `:access` (`read` or
+      `write`) — exact-match filters. `caller`, `operation` and `access` are fields of the Linear
+      audit entries (`SymphonyElixir.Linear.Audit`).
     * `:dir` — audit log directory override.
 
   Returns `{:ok, Enumerable.t()}` or `{:error, reason}` where `reason` is
-  `:invalid_date`, `:invalid_cursor`, `:invalid_since`, `:invalid_limit`, or
+  `:invalid_date`, `:invalid_cursor`, `:invalid_since`, `:invalid_until`, `:invalid_limit`, or
   `:invalid_date_range`.
   """
   @spec query(query_opts() | map()) :: {:ok, Enumerable.t()} | {:error, term()}
@@ -209,6 +212,7 @@ defmodule SymphonyElixir.AuditLog do
          :ok <- validate_date_range(from_date, to_date),
          {:ok, cursor} <- normalize_cursor(query_value(opts, [:cursor, "cursor"])),
          {:ok, since} <- normalize_timestamp(query_value(opts, [:since, "since"])),
+         {:ok, until} <- normalize_until(query_value(opts, [:until, "until"])),
          {:ok, limit} <- normalize_limit(query_value(opts, [:limit, "limit"])) do
       filters = query_filters(opts)
       secrets = configured_secret_values(query_keyword_opts(opts))
@@ -221,6 +225,7 @@ defmodule SymphonyElixir.AuditLog do
         |> Stream.map(&redact_value(&1, secrets))
         |> Stream.filter(&event_matches_filters?(&1, filters))
         |> Stream.filter(&event_since?(&1, since))
+        |> Stream.filter(&event_until?(&1, until))
         |> apply_limit(limit)
 
       {:ok, stream}
@@ -903,7 +908,10 @@ defmodule SymphonyElixir.AuditLog do
       issue_id: query_value(opts, [:issue_id, "issue_id"]),
       issue_identifier: query_value(opts, [:issue_identifier, "issue_identifier"]),
       event_type: query_value(opts, [:event_type, :type, "event_type", "type"]),
-      run_id: query_value(opts, [:run_id, "run_id"])
+      run_id: query_value(opts, [:run_id, "run_id"]),
+      caller: query_value(opts, [:caller, "caller"]),
+      operation: query_value(opts, [:operation, "operation"]),
+      access: query_value(opts, [:access, "access"])
     }
   end
 
@@ -911,7 +919,10 @@ defmodule SymphonyElixir.AuditLog do
     repo_matches?(event, filters.repo_key) and
       issue_matches?(event, filters) and
       field_matches?(event, "event_type", filters.event_type) and
-      field_matches?(event, "run_id", filters.run_id)
+      field_matches?(event, "run_id", filters.run_id) and
+      field_matches?(event, "caller", filters.caller) and
+      field_matches?(event, "operation", filters.operation) and
+      field_matches?(event, "access", filters.access)
   end
 
   defp repo_matches?(_event, value) when value in [nil, ""], do: true
@@ -934,6 +945,15 @@ defmodule SymphonyElixir.AuditLog do
   defp event_since?(event, %DateTime{} = since) do
     case DateTime.from_iso8601(Map.get(event, "timestamp", "")) do
       {:ok, timestamp, _offset} -> DateTime.compare(timestamp, since) != :lt
+      _ -> false
+    end
+  end
+
+  defp event_until?(_event, nil), do: true
+
+  defp event_until?(event, %DateTime{} = until) do
+    case DateTime.from_iso8601(Map.get(event, "timestamp", "")) do
+      {:ok, timestamp, _offset} -> DateTime.compare(timestamp, until) == :lt
       _ -> false
     end
   end
@@ -993,6 +1013,13 @@ defmodule SymphonyElixir.AuditLog do
   end
 
   defp normalize_timestamp(_timestamp), do: {:error, :invalid_since}
+
+  defp normalize_until(until) do
+    case normalize_timestamp(until) do
+      {:error, :invalid_since} -> {:error, :invalid_until}
+      result -> result
+    end
+  end
 
   defp normalize_limit(nil), do: {:ok, nil}
   defp normalize_limit(limit) when is_integer(limit) and limit > 0, do: {:ok, limit}

@@ -1231,3 +1231,21 @@ state read after the answer shows the new reserve. It answers `200`
 `{"action": "set_reserve", "provider": "anthropic", "reserve": 0.95, "percent": 95}`; a provider whose
 usage Symphony doesn't read, a missing `percent` or one out of range is `422` `invalid_request`, and a
 file Symphony can't change is `502` `config_error`. Either refusal leaves the file as it is.
+
+# The Linear audit
+
+    POST /api/v1/control/audit/linear  {"operation": "SymphonyBarProjects", "access": "read", "outcome": "ok", "duration_ms": 120, "status": 200}
+
+The macOS app sends Linear a few requests itself, with the key, while its Add Repo sheet lists the
+workspace's projects, a project's teams and its labels. After each one it reports it here, so
+Symphony's audit log holds every Linear request (`SymphonyElixir.Linear.Audit`). `operation` is the
+GraphQL operation name, `access` `read` or `write`, `outcome` `ok`, `error` or `rate_limited`,
+`duration_ms` a whole number of milliseconds, and `status` the HTTP status (absent when Linear wasn't
+reached). Nothing else of the request is read: no key, variables or answer. It writes one
+`linear_request` record under the caller `mac_app` and answers `202` `{"status": "recorded"}`; a
+report missing a field or with one out of range is `400` `invalid_report`.
+
+`GET /api/v1/audit?type=linear_request` reads the records back, with the `caller`, `operation`,
+`access`, `issue`, `since` and `until` filters, and `GET /api/v1/audit/linear/summary` counts them by
+ticket, by caller and by operation, reads apart from writes and touches of a filed ticket apart from
+ingest (SPEC §13.8).

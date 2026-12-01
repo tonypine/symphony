@@ -20,6 +20,24 @@ defmodule SymphonyElixir.LinearUsageTest do
     end
   end
 
+  describe "Usage request context" do
+    test "a process's context drops unknown keys and blanks, nests, and is inherited by its tasks" do
+      on_exit(fn -> Process.delete({Usage, :context}) end)
+      assert Usage.current_context() == %{}
+
+      :ok = Usage.put_context(%{run_id: "run-1", tool: "", issue_id: nil, body: "dropped", repo_key: "acme"})
+      assert Usage.current_context() == %{run_id: "run-1", repo_key: "acme"}
+
+      inner =
+        Usage.with_context(%{tool: "linear_attach_url", run_id: "run-2"}, fn ->
+          Task.async(fn -> Usage.current_context() end) |> Task.await()
+        end)
+
+      assert inner == %{run_id: "run-2", tool: "linear_attach_url", repo_key: "acme"}
+      assert Usage.current_context() == %{run_id: "run-1", repo_key: "acme"}
+    end
+  end
+
   describe "TransientRetry.run/2" do
     test "returns a result that is not an error without waiting" do
       assert TransientRetry.run(fn -> {:ok, :fresh} end) == {:ok, :fresh}

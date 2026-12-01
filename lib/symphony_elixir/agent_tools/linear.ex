@@ -2127,7 +2127,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
       |> Enum.map(fn %{"key" => key, "value" => value} -> {key, value} end)
       |> ensure_content_type_header(content_type)
 
-    case upload_client.(upload_url, headers: headers, body: contents) do
+    case Client.storage(:upload, fn -> upload_client.(upload_url, headers: headers, body: contents) end) do
       {:ok, %{status: status}} when status in 200..299 -> :ok
       {:ok, %{status: status, body: body}} -> {:error, {:file_upload_status, status, body}}
       {:error, reason} -> {:error, {:file_upload_failed, reason}}

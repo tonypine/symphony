@@ -9,6 +9,11 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
   removal): Linear is only for creating tickets, and a filed ticket changes through Symphony only.
   Any other delivery, a `Comment` one included, is answered and counted, and nothing else.
 
+  Every delivery, rejected ones included, is also written to the audit log
+  (`SymphonyElixir.Linear.Audit.record_webhook_delivery/4`) with its type, action, ticket and what
+  Symphony did with it: `acted_on`, `unchanged`, `dropped` or `rejected`. A rejected delivery's
+  payload is unverified, so its entry holds the reason only.
+
   The `Linear-Signature` HMAC is the only authentication, so the route sits outside the
   same-origin and bearer-token pipelines. A rejected delivery is logged by its reason only, never
   with its payload or the secret.
@@ -19,7 +24,7 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
   require Logger
 
   alias Plug.Conn
-  alias SymphonyElixir.Linear.Webhook
+  alias SymphonyElixir.Linear.{Audit, Webhook}
   alias SymphonyElixir.Linear.Webhook.Deliveries
   alias SymphonyElixir.TicketObservation
   alias SymphonyElixirWeb.Plugs.RawBodyReader
@@ -31,6 +36,7 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
     if webhooks.enabled do
       handle_delivery(conn, webhooks)
     else
+      Audit.record_webhook_delivery(%{}, :rejected, :webhooks_off)
       error_response(conn, 404, "not_found", "Linear webhooks are off")
     end
   end
@@ -45,11 +51,13 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
         parsed = Webhook.parse(conn.body_params)
         observation = TicketObservation.observe_delivery(parsed, observation_opts())
         Deliveries.accepted(conn.body_params, DateTime.utc_now(), observation)
+        Audit.record_webhook_delivery(conn.body_params, Audit.webhook_outcome(observation), observation)
         conn |> put_status(200) |> json(%{status: "accepted"})
 
       {:error, reason} ->
         Logger.warning("Rejected Linear webhook delivery reason=#{reason}")
         Deliveries.rejected(reason)
+        Audit.record_webhook_delivery(%{}, :rejected, reason)
         error_response(conn, 401, "invalid_signature", "The webhook signature did not verify")
     end
   end

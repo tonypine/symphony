@@ -99,6 +99,14 @@ Symphony has filed a ticket, its record changes through Symphony only.
 A store refusal, a failed by-id read, a crash or a timeout is logged and counted as `error`; the
 delivery is still answered `200`.
 
+Every delivery, rejected ones included, is also written to the audit log as a
+`linear_webhook_delivery` record: its `webhook_type`, `action`, ticket (`issue_id`,
+`issue_identifier`, `filed`), and what Symphony did with it as `outcome`: `acted_on` (`updated`),
+`unchanged` (`error`), `dropped` (`unchanged`, `unrouted`, or a delivery not observed) or `rejected`
+(a `401` or `404`, with the reason as `detail` and nothing of the unverified payload). Unlike the
+counts below, these survive a restart; `GET /api/v1/audit?type=linear_webhook_delivery` lists them
+and `GET /api/v1/audit/linear/summary` counts them by outcome.
+
 ### What a delivery triggers
 
 A delivery that files a new ticket (`updated`) asks the orchestrator for a cycle of the ticket's

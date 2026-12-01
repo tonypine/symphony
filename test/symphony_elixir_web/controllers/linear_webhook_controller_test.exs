@@ -242,10 +242,44 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
     assert %{rejected: 1, last_rejected_reason: :missing_secret} = Deliveries.summary()
   end
 
+  # TP-1722 c4: every delivery received writes one audit entry with what Symphony did with it.
+  test "writes one audit entry per delivery: its type, action and ticket, and what Symphony did with it" do
+    since = DateTime.utc_now()
+    {:ok, :updated} = TicketObservation.observe(Config.repo_key!(), polled_issue(priority: 2))
+
+    assert json_response(post_signed(issue_delivery("update", %{"title" => "Secret title"})), 200)
+    assert json_response(post_signed(issue_delivery("create", %{"id" => "issue-nope", "team" => %{"id" => "team-x", "key" => "NOPE", "name" => "Nope"}})), 200)
+    assert json_response(post_signed(delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "comment-1", "body" => "Secret body"}})), 200)
+
+    bad = delivery_body(%{"type" => "Issue", "action" => "update", "data" => %{"id" => "issue-hook"}})
+    capture_log(fn -> assert json_response(post_webhook(bad, [{"content-type", "application/json"}, {"linear-signature", "00"}]), 401) end)
+
+    configure_webhooks!(false)
+    assert json_response(post_signed(bad), 404)
+
+    assert [held, unrouted, comment, rejected, off] = webhook_entries(since)
+
+    assert %{"webhook_type" => "Issue", "action" => "update", "issue_id" => "issue-hook", "issue_identifier" => "ACME-9", "outcome" => "dropped", "detail" => "unchanged", "filed" => true} = held
+    assert %{"issue_id" => "issue-nope", "outcome" => "dropped", "detail" => "unrouted", "filed" => false} = unrouted
+    assert %{"webhook_type" => "Comment", "action" => "create", "outcome" => "dropped"} = comment
+    refute Map.has_key?(comment, "detail")
+    assert %{"webhook_type" => "unknown", "outcome" => "rejected", "detail" => "bad_signature"} = rejected
+    refute Map.has_key?(rejected, "issue_id")
+    assert %{"outcome" => "rejected", "detail" => "webhooks_off"} = off
+
+    for entry <- [held, unrouted, comment, rejected, off], do: refute(Jason.encode!(entry) =~ "Secret")
+  end
+
   test "only takes POST" do
     conn = get(build_conn(), "/api/v1/linear/webhook")
 
     assert %{"error" => %{"code" => "method_not_allowed"}} = json_response(conn, 405)
+  end
+
+  defp webhook_entries(since) do
+    :ok = SymphonyElixir.AuditLog.Writer.flush()
+    {:ok, stream} = SymphonyElixir.AuditLog.query(from: Date.add(Date.utc_today(), -1), to: Date.utc_today(), type: "linear_webhook_delivery", since: since)
+    Enum.to_list(stream)
   end
 
   defp configure_webhooks!(enabled) do

@@ -119,7 +119,11 @@ final class AddRepoViewModel: ObservableObject {
         editing key: String? = nil,
         section: EditRepo.Section = .routing,
         linearClient: @escaping (_ apiKey: String) -> LinearClient = {
-            LinearClient(apiKey: $0, endpoint: AppStores.current.linearEndpoint)
+            // Each request the sheet sends Linear is reported to Symphony's audit log.
+            LinearClient(apiKey: $0, endpoint: AppStores.current.linearEndpoint) { report in
+                let stateRoot = StateRoot.locate(environment: AppStores.current.environment)
+                Task { _ = await AppStores.current.sendControl(.linearRequest(report), stateRoot: stateRoot) }
+            }
         },
         gitHubCLI: @escaping () -> GitHubCLI? = {
             GitHubCLI.locate(environment: AppStores.current.environment).map(GitHubCLI.process)

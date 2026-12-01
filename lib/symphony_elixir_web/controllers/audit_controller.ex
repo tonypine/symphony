@@ -1,12 +1,14 @@
 defmodule SymphonyElixirWeb.AuditController do
   @moduledoc """
-  NDJSON API for filtered audit events, and the daily hash-chain verification.
+  NDJSON API for filtered audit events, the daily hash-chain verification, and the summary of the
+  Linear audit entries (`SymphonyElixir.Linear.Audit`).
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
   alias SymphonyElixir.AuditLog
+  alias SymphonyElixir.Linear.Audit, as: LinearAudit
 
   @ndjson_content_type "application/x-ndjson"
   # The most days one verification request reads; each is a full read of that day's file.
@@ -45,6 +47,40 @@ defmodule SymphonyElixirWeb.AuditController do
 
       {:error, reason} ->
         error_response(conn, 400, "invalid_audit_filter", inspect(reason))
+    end
+  end
+
+  @doc """
+  The Linear audit entries from `from` to `to` (dates, today by default) and between `since` and
+  `until` (timestamps), counted by ticket, by caller and by operation, with reads apart from
+  writes and touches of a filed ticket apart from ingest (`SymphonyElixir.Linear.Audit.summary/1`).
+  The `issue`, `repo`, `caller`, `operation`, `access` and `run_id` filters narrow it.
+  """
+  @spec linear_summary(Conn.t(), map()) :: Conn.t()
+  def linear_summary(conn, params) do
+    query_opts = params |> audit_query_opts() |> Keyword.drop([:event_type, :cursor])
+
+    case LinearAudit.summary(query_opts) do
+      {:ok, summary} ->
+        from = Keyword.get(query_opts, :from) || Date.to_iso8601(Date.utc_today())
+        range = %{from: from, to: Keyword.get(query_opts, :to) || from, since: Keyword.get(query_opts, :since), until: Keyword.get(query_opts, :until)}
+        json(conn, Map.merge(range, summary))
+
+      {:error, reason} ->
+        error_response(conn, 400, "invalid_audit_filter", inspect(reason))
+    end
+  end
+
+  @doc """
+  Writes the audit entry of a Linear request the macOS app sent itself (its Add Repo sheet lists
+  Linear's projects, teams and labels with the key): `operation`, `access` (`read` or `write`),
+  `outcome` (`ok`, `error`, `rate_limited`), `duration_ms` and an optional HTTP `status`.
+  """
+  @spec report_linear(Conn.t(), map()) :: Conn.t()
+  def report_linear(conn, params) do
+    case LinearAudit.record_reported_request(params) do
+      :ok -> conn |> put_status(202) |> json(%{status: "recorded"})
+      {:error, :invalid_report} -> error_response(conn, 400, "invalid_report", "operation, access, outcome and duration_ms are required")
     end
   end
 
@@ -144,6 +180,10 @@ defmodule SymphonyElixirWeb.AuditController do
       from: Map.get(params, "from") || Map.get(params, "date_from"),
       to: Map.get(params, "to") || Map.get(params, "date_to"),
       since: Map.get(params, "since"),
+      until: Map.get(params, "until"),
+      caller: Map.get(params, "caller"),
+      operation: Map.get(params, "operation"),
+      access: Map.get(params, "access"),
       cursor: Map.get(params, "cursor")
     ]
   end

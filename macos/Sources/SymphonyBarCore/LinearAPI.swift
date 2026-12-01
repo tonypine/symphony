@@ -23,6 +23,47 @@ public struct URLSessionLinearTransport: LinearTransport {
     }
 }
 
+/// A Linear request the app sent itself, as it reports it to Symphony's audit log (`POST /api/v1/control/audit/linear`):
+/// the operation's name, whether it reads or writes, its outcome, its HTTP status and how long it took. Names only:
+/// never the key, the variables or the answer.
+public struct LinearRequestReport: Equatable {
+    public var operation: String
+    public var access: String
+    public var outcome: String
+    public var durationMs: Int
+    public var status: Int?
+
+    public init(operation: String, access: String = "read", outcome: String, durationMs: Int, status: Int?) {
+        self.operation = operation
+        self.access = access
+        self.outcome = outcome
+        self.durationMs = durationMs
+        self.status = status
+    }
+
+    var body: [String: Any] {
+        var body: [String: Any] = ["operation": operation, "access": access, "outcome": outcome, "duration_ms": durationMs]
+        if let status { body["status"] = status }
+        return body
+    }
+
+    /// The outcome of a request: `ok`, `rate_limited` when Linear said so, `error` otherwise.
+    static func outcome<Payload>(_ result: Result<Payload, LinearFailure>) -> String {
+        switch result {
+        case .success: "ok"
+        case .failure(.rateLimited): "rate_limited"
+        case .failure: "error"
+        }
+    }
+
+    /// The name a GraphQL document gives its operation (`query SymphonyBarProjects(...)`), `unnamed` without one.
+    static func operationName(_ query: String) -> String {
+        let words = query.split(whereSeparator: { $0.isWhitespace || $0 == "(" || $0 == "{" })
+        guard words.count > 1, words[0] == "query" || words[0] == "mutation" else { return "unnamed" }
+        return String(words[1])
+    }
+}
+
 /// A Linear project a repo's route can name.
 public struct LinearProject: Equatable, Identifiable {
     public var id: String
@@ -149,11 +190,19 @@ public struct LinearClient {
     private let apiKey: String
     private let transport: LinearTransport
     private let endpoint: URL
+    /// Told about each request sent, so Symphony's audit log holds the requests the app makes to Linear itself.
+    private let report: (LinearRequestReport) -> Void
 
-    public init(apiKey: String, transport: LinearTransport = URLSessionLinearTransport(), endpoint: URL = LinearClient.endpoint) {
+    public init(
+        apiKey: String,
+        transport: LinearTransport = URLSessionLinearTransport(),
+        endpoint: URL = LinearClient.endpoint,
+        report: @escaping (LinearRequestReport) -> Void = { _ in }
+    ) {
         self.apiKey = apiKey.trimmingWhitespace()
         self.transport = transport
         self.endpoint = endpoint
+        self.report = report
     }
 
     /// The workspace's projects, sorted by name.
@@ -225,7 +274,7 @@ public struct LinearClient {
         var cursor: String?
         for _ in 0..<Self.maxPages {
             let page: Connection<Node>
-            switch await fetch(request(query: query, variables: variables, after: cursor), as: type) {
+            switch await fetch(request(query: query, variables: variables, after: cursor), operation: LinearRequestReport.operationName(query), as: type) {
             case let .success(data):
                 guard let found = connection(data) else { return .failure(.unreadable) }
                 page = found
@@ -239,9 +288,18 @@ public struct LinearClient {
         return .success(nodes)
     }
 
-    private func fetch<Payload: Decodable>(_ request: URLRequest, as type: Payload.Type) async -> Result<Payload, LinearFailure> {
-        guard let (body, response) = try? await transport.send(request) else { return .failure(.unreachable) }
-        return Self.parse(body, statusCode: response.statusCode, as: type)
+    /// Sends one request and reports it (`report`), whatever its outcome.
+    private func fetch<Payload: Decodable>(_ request: URLRequest, operation: String, as type: Payload.Type) async -> Result<Payload, LinearFailure> {
+        let started = Date()
+        let sent = try? await transport.send(request)
+        let result: Result<Payload, LinearFailure> = sent.map { Self.parse($0.0, statusCode: $0.1.statusCode, as: type) } ?? .failure(.unreachable)
+        report(LinearRequestReport(
+            operation: operation,
+            outcome: LinearRequestReport.outcome(result),
+            durationMs: max(0, Int(Date().timeIntervalSince(started) * 1000)),
+            status: sent?.1.statusCode
+        ))
+        return result
     }
 
     /// Turns a GraphQL response into its data or the failure it reports. Linear answers a bad key and the rate limit
