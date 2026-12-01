@@ -107,6 +107,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
         title: "Add it",
         state: Keyword.get(attrs, :state, phase_name(phase)),
         url: "https://linear.app/i/TP-7",
+        repo_key: @repo_key,
         description: Keyword.get(attrs, :description),
         rulings: Keyword.get(attrs, :rulings, [])
       },

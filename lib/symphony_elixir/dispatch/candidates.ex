@@ -18,8 +18,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   issue's, for the readers that rebuild a ticket from its record.
 
   `from_records/4` and `issue_from_record/1` are pure: no store read, no Linear read, no process. The
-  orchestrator calls them every poll cycle, to dispatch from them. Under `dispatch.source: record` the PR
-  and CI watcher takes its watched tickets from them too, with its watched states in place of the
+  orchestrator calls them every poll cycle, to dispatch from them. The PR and CI watcher takes its watched tickets from them too, with its watched states in place of the
   active ones, and the PR review poller and the CI poller take theirs from `issues_in_phases/2`, which
   reads every repo's records from the store.
   """
@@ -133,7 +132,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
 
   @doc """
   The tickets of every configured repo whose records are in one of `phases`, rebuilt as issues: what
-  the Linear read of those states (`SymphonyElixir.Tracker.fetch_issues_by_states/1`) returns, without
+  the Linear read of those states (`SymphonyElixir.Tracker.fetch_issues_by_states_with_failures/1`) returns, without
   a Linear request. Each repo's records go through `from_records/4` with its route, its settings and
   `phases` in place of the active states, so a record a webhook marked removed, one never observed and
   one assigned to someone else are left out as the Linear read leaves them out.

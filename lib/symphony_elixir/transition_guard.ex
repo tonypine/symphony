@@ -6,7 +6,7 @@ defmodule SymphonyElixir.TransitionGuard do
   the PR and CI watcher, the PR review poller, the Code Review, QA and epic review runs, the
   runner, the Director app, the workpad bootstrap, the Linear tool's human-action request and withdrawal, and its sub-issue
   cancel — are performed by `perform/4`, the only caller of `Tracker.update_issue_state/2` besides
-  the move back of a hand move under `dispatch.source: record` (`SymphonyElixir.TicketObservation`),
+  the move back of a hand move (`SymphonyElixir.TicketObservation`),
   which puts Linear back to the phase the record already holds. An
   agent's request to set a state (the Linear tool's `update_state`) is validated by
   `resolve_request/2`, which applies the machine's refusals and redirects and returns the same
@@ -293,8 +293,9 @@ defmodule SymphonyElixir.TransitionGuard do
 
   The record is written first: with `ctx.repo_key`, the ticket's record takes the target as its
   phase (`SymphonyElixir.TicketSignals.record_phase/3`) before Linear is asked, so Symphony's record
-  never lags Symphony's own move. A move with no repo key has no record to write: it is logged at
-  error with the key it tried, and Linear moves as before. Linear is its projection: a write Linear refuses leaves the record
+  never lags Symphony's own move. Without `ctx.repo_key` the ticket's record names its repo; a ticket
+  with neither has no record to write, so its move is refused with `{:error, :no_repo_key}` and
+  nothing is written to Linear. Linear is its projection: a write Linear refuses leaves the record
   moved, is logged with the ticket's identifier (`ctx.issue_identifier`, else the record's) and the
   target, is marked on the record for the reconciler to project again
   (`SymphonyElixir.TicketSignals.mark_projection/4`), and comes back as the error it was. A target the ticket's team doesn't have
@@ -323,11 +324,33 @@ defmodule SymphonyElixir.TransitionGuard do
         {:error, {:open_checks, owed}}
 
       true ->
-        repo_key = Map.get(ctx, :repo_key)
-        :ok = warn_keyless(repo_key, issue_id, target, ctx)
+        move_resolved(issue_id, signal, target, ctx, opts)
+    end
+  end
+
+  defp move_resolved(issue_id, signal, target, ctx, opts) do
+    case resolve_repo_key(issue_id, ctx) do
+      nil ->
+        Logger.warning(
+          "Refused a move of a ticket with no record issue_id=#{issue_id} issue_identifier=#{Map.get(ctx, :issue_identifier)} " <>
+            "signal=#{signal} to=#{target}"
+        )
+
+        {:error, :no_repo_key}
+
+      repo_key ->
+        ctx = Map.put(ctx, :repo_key, repo_key)
         before = TicketSignals.recorded_phase(repo_key, issue_id)
         :ok = TicketSignals.record_phase(repo_key, issue_id, target)
         update_state(issue_id, target, ctx, before, opts)
+    end
+  end
+
+  # The ticket's repo: the caller's, else its record's. With neither, the move has no record to write.
+  defp resolve_repo_key(issue_id, ctx) do
+    case Map.get(ctx, :repo_key) do
+      repo_key when is_binary(repo_key) and repo_key != "" -> repo_key
+      _none -> RunStore.ticket_repo_key(issue_id)
     end
   end
 
@@ -347,19 +370,6 @@ defmodule SymphonyElixir.TransitionGuard do
   end
 
   defp closes_on_own_pr?(signal, target), do: state_name_matches?(target, @done_state) and signal in @done_on_own_pr
-
-  # A move with no repo key has no record to write: Linear moves while Symphony's record, its events
-  # and its Inbox see nothing. That is an error, logged with the key it tried.
-  defp warn_keyless(repo_key, issue_id, target, ctx) do
-    if is_binary(repo_key) and repo_key != "" do
-      :ok
-    else
-      Logger.error(
-        "Moving a ticket with no record key; its record takes nothing issue_id=#{issue_id} " <>
-          "issue_identifier=#{Map.get(ctx, :issue_identifier)} to=#{target} repo_key=#{inspect(repo_key)}"
-      )
-    end
-  end
 
   defp update_state(issue_id, target, ctx, before, opts) do
     case Keyword.get(opts, :tracker, Tracker).update_issue_state(issue_id, target) do
@@ -387,16 +397,10 @@ defmodule SymphonyElixir.TransitionGuard do
     end
   end
 
-  defp identifier(issue_id, ctx) do
-    with nil <- Map.get(ctx, :issue_identifier),
-         repo_key when is_binary(repo_key) <- Map.get(ctx, :repo_key),
-         %{issue_identifier: identifier} <- RunStore.get_ticket_state(issue_id) do
-      identifier
-    else
-      identifier when is_binary(identifier) -> identifier
-      _unknown -> nil
-    end
-  end
+  # The ticket's identifier: the caller's, else its record's; nil when neither names it.
+  defp identifier(issue_id, ctx), do: Map.get(ctx, :issue_identifier) || record_identifier(RunStore.get_ticket_state(issue_id))
+
+  defp record_identifier(record), do: if(is_map(record), do: Map.get(record, :issue_identifier))
 
   @doc """
   Validates an agent's request to set the state `state` (its resolved Linear state map). Applies

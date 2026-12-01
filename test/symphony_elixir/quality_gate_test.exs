@@ -20,6 +20,15 @@ defmodule SymphonyElixir.QualityGateTest do
     end
   end
 
+  # The run store the gate reads a ticket's messages from: the ones `issue/2` put for it.
+  defmodule MessageStore do
+    def list_ticket_events(issue_id, types: ["message.sent"]), do: Process.get({:messages, issue_id}, [])
+  end
+
+  defmodule UnreadableStore do
+    def list_ticket_events(_issue_id, _opts), do: {:error, :boom}
+  end
+
   defmodule SeeingProvider do
     @behaviour SymphonyElixir.QualityGate.Provider
 
@@ -55,7 +64,7 @@ defmodule SymphonyElixir.QualityGateTest do
       config = %QualityGateConfig{enabled: false, min_score: 6}
 
       assert %{passed: ^issues, skipped: [], cache: cache} =
-               QualityGate.evaluate(issues, config, %{})
+               evaluate(issues, config, %{})
 
       assert cache == %{}
     end
@@ -64,7 +73,13 @@ defmodule SymphonyElixir.QualityGateTest do
       issues = [issue("ID-1")]
 
       assert %{passed: ^issues, skipped: [], cache: %{}} =
-               QualityGate.evaluate(issues, nil, %{})
+               evaluate(issues, nil, %{})
+    end
+
+    test "with no cache or options given, returns all issues unchanged" do
+      issues = [issue("ID-1")]
+
+      assert %{passed: ^issues, skipped: [], cache: %{}} = QualityGate.evaluate(issues, nil)
     end
   end
 
@@ -79,7 +94,7 @@ defmodule SymphonyElixir.QualityGateTest do
       })
 
       result =
-        QualityGate.evaluate(issues, config, %{},
+        evaluate(issues, config, %{},
           provider_module: StubProvider,
           now: DateTime.utc_now()
         )
@@ -97,7 +112,7 @@ defmodule SymphonyElixir.QualityGateTest do
       config = config_enabled(min_score: 6)
       Process.put(:quality_gate_stub_results, %{"ID-X" => {:ok, %{score: 6, reason: "exactly"}}})
 
-      result = QualityGate.evaluate([issue("ID-X")], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue("ID-X")], config, %{}, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-X"}] = result.passed
       assert result.skipped == []
@@ -107,7 +122,7 @@ defmodule SymphonyElixir.QualityGateTest do
       config = config_enabled(min_score: 6)
       Process.put(:quality_gate_stub_results, %{"ID-LEGACY" => {:ok, %{score: 5, reason: "almost"}}})
 
-      result = QualityGate.evaluate([issue("ID-LEGACY")], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue("ID-LEGACY")], config, %{}, provider_module: StubProvider)
 
       assert result.passed == []
       assert result.awaiting_clarification == []
@@ -132,7 +147,7 @@ defmodule SymphonyElixir.QualityGateTest do
            }}
       })
 
-      result = QualityGate.evaluate([issue("ID-MID")], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue("ID-MID")], config, %{}, provider_module: StubProvider)
 
       assert result.passed == []
       assert result.skipped == []
@@ -176,7 +191,7 @@ defmodule SymphonyElixir.QualityGateTest do
            }}
       })
 
-      first = QualityGate.evaluate([initial_issue], config, %{}, provider_module: StubProvider)
+      first = evaluate([initial_issue], config, %{}, provider_module: StubProvider)
       assert [%{rounds_asked: 1}] = first.awaiting_clarification
 
       answered_issue =
@@ -188,7 +203,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-REPLY" => {:ok, %{score: 8, reason: "clear now"}}})
 
-      second = QualityGate.evaluate([answered_issue], config, first.cache, provider_module: StubProvider)
+      second = evaluate([answered_issue], config, first.cache, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-REPLY"}] = second.passed
       assert second.skipped == []
@@ -199,18 +214,18 @@ defmodule SymphonyElixir.QualityGateTest do
     test "an Inbox answer to the gate's Question re-scores the ticket with the answer in its comments" do
       config = config_enabled(pass_threshold: 6, clarification_floor: 4, max_clarification_rounds: 2)
       Process.put(:quality_gate_stub_results, %{"ID-INBOX" => {:ok, %{score: 5, reason: "needs answer", questions: ["What is done?"]}}})
-      first = QualityGate.evaluate([issue("ID-INBOX")], config, %{}, provider_module: StubProvider, now: ~U[2026-05-05 03:01:00Z])
+      first = evaluate([issue("ID-INBOX")], config, %{}, provider_module: StubProvider, now: ~U[2026-05-05 03:01:00Z])
       assert [%{rounds_asked: 1}] = first.awaiting_clarification
 
       # The same answers keep the cache: nothing is scored again.
       Process.put(:quality_gate_stub_results, %{"ID-INBOX" => {:ok, %{score: 8, reason: "clear now"}}})
-      unchanged = QualityGate.evaluate([issue("ID-INBOX")], config, first.cache, provider_module: StubProvider, answers: %{"ID-INBOX" => []})
+      unchanged = evaluate([issue("ID-INBOX")], config, first.cache, provider_module: StubProvider, answers: %{"ID-INBOX" => []})
       assert [%{rounds_asked: 1}] = unchanged.awaiting_clarification
 
       answer = %{text: "Done means the export runs nightly.", option: nil, at: ~U[2026-05-05 03:05:00Z]}
 
       second =
-        QualityGate.evaluate([issue("ID-INBOX")], config, first.cache,
+        evaluate([issue("ID-INBOX")], config, first.cache,
           provider_module: StubProvider,
           answers: %{"ID-INBOX" => [answer]},
           now: ~U[2026-05-05 03:06:00Z]
@@ -220,7 +235,7 @@ defmodule SymphonyElixir.QualityGateTest do
       assert %{passed?: true, reason: "clear now"} = Map.fetch!(second.cache, "ID-INBOX")
 
       # The answer reads as a comment the provider sees, and it is part of the cache key.
-      third = QualityGate.evaluate([issue("ID-INBOX")], config, second.cache, provider_module: StubProvider, answers: %{"ID-INBOX" => [answer]})
+      third = evaluate([issue("ID-INBOX")], config, second.cache, provider_module: StubProvider, answers: %{"ID-INBOX" => [answer]})
       assert [%Issue{id: "ID-INBOX"}] = third.passed
       assert third.cache == second.cache
     end
@@ -229,23 +244,29 @@ defmodule SymphonyElixir.QualityGateTest do
       config = config_enabled(pass_threshold: 6, clarification_floor: 4)
       answer = %{text: "Only the export module.", option: nil, at: ~U[2026-05-05 03:05:00Z]}
 
-      for comments <- [[%{author: "Operator", body: "Hi", created_at: nil}], :unknown] do
-        seen = %{issue("ID-SEE") | comments: comments}
-        QualityGate.evaluate([seen], config, %{}, provider_module: SeeingProvider, answers: %{"ID-SEE" => [answer]})
+      for comments <- [[%{author: "Operator", body: "Hi", created_at: nil}], []] do
+        seen = issue("ID-SEE", comments: comments)
+        evaluate([seen], config, %{}, provider_module: SeeingProvider, answers: %{"ID-SEE" => [answer]})
         assert_received {:scored_comments, scored}
         assert %{author: "Director (Symphony Inbox)", body: "Answer to the quality gate's questions: Only the export module."} = List.last(scored)
       end
     end
 
+    test "a ticket whose messages can't be read is scored with no comments" do
+      unread = issue("ID-UNREAD", comments: [%{author: "Tony", body: "A message"}])
+      evaluate([unread], config_enabled([]), %{}, provider_module: SeeingProvider, store: UnreadableStore)
+      assert_received {:scored_comments, []}
+    end
+
     test "Start it as it is lets the ticket through without scoring it, once only after the last scoring" do
       config = config_enabled(pass_threshold: 6, clarification_floor: 4, max_clarification_rounds: 2)
       Process.put(:quality_gate_stub_results, %{"ID-START" => {:ok, %{score: 5, reason: "needs answer", questions: ["What is done?"]}}})
-      first = QualityGate.evaluate([issue("ID-START")], config, %{}, provider_module: StubProvider, now: ~U[2026-05-05 03:01:00Z])
+      first = evaluate([issue("ID-START")], config, %{}, provider_module: StubProvider, now: ~U[2026-05-05 03:01:00Z])
 
       start = %{text: "Start it as it is", option: :start, at: ~U[2026-05-05 03:05:00Z]}
 
       second =
-        QualityGate.evaluate([issue("ID-START")], config, first.cache,
+        evaluate([issue("ID-START")], config, first.cache,
           provider_module: StubProvider,
           answers: %{"ID-START" => [start]},
           now: ~U[2026-05-05 03:06:00Z]
@@ -256,15 +277,15 @@ defmodule SymphonyElixir.QualityGateTest do
 
       # An edit after that pick is scored as usual: the pick is older than the last scoring.
       edited = issue("ID-START", updated_at: ~U[2026-05-05 05:00:00Z])
-      third = QualityGate.evaluate([edited], config, second.cache, provider_module: StubProvider, answers: %{"ID-START" => [start]})
+      third = evaluate([edited], config, second.cache, provider_module: StubProvider, answers: %{"ID-START" => [start]})
       assert [%{rounds_asked: 1}] = third.awaiting_clarification
 
       # With no cache entry at all, the pick still lets it through.
-      fresh = QualityGate.evaluate([issue("ID-START")], config, %{}, provider_module: StubProvider, answers: %{"ID-START" => [start]})
+      fresh = evaluate([issue("ID-START")], config, %{}, provider_module: StubProvider, answers: %{"ID-START" => [start]})
       assert [%Issue{id: "ID-START"}] = fresh.passed
 
       # A malformed answers option reads as none.
-      none = QualityGate.evaluate([issue("ID-START")], config, %{}, provider_module: StubProvider, answers: :malformed)
+      none = evaluate([issue("ID-START")], config, %{}, provider_module: StubProvider, answers: :malformed)
       assert [%{rounds_asked: 1}] = none.awaiting_clarification
     end
 
@@ -306,7 +327,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-SELF" => {:ok, %{score: 9, reason: "should not be called"}}})
 
-      result = QualityGate.evaluate([cached_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([cached_issue], config, cache, provider_module: StubProvider)
 
       assert result.passed == []
       assert [%{reason: "cached clarification", comment_posted?: true}] = result.awaiting_clarification
@@ -354,7 +375,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-BUMP" => {:ok, %{score: 9, reason: "should not be called"}}})
 
-      result = QualityGate.evaluate([bumped_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([bumped_issue], config, cache, provider_module: StubProvider)
 
       assert result.passed == []
       assert result.skipped == []
@@ -395,7 +416,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-EDIT" => {:ok, %{score: 8, reason: "rescored"}}})
 
-      result = QualityGate.evaluate([edited_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([edited_issue], config, cache, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-EDIT"}] = result.passed
       assert Map.get(result.cache, "ID-EDIT").reason == "rescored"
@@ -430,7 +451,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-NON-DATETIME" => {:ok, %{score: 8, reason: "rescored"}}})
 
-      result = QualityGate.evaluate([edited_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([edited_issue], config, cache, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-NON-DATETIME"}] = result.passed
       assert Map.get(result.cache, "ID-NON-DATETIME").reason == "rescored"
@@ -474,7 +495,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-HUMAN" => {:ok, %{score: 7, reason: "answered"}}})
 
-      result = QualityGate.evaluate([bumped_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([bumped_issue], config, cache, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-HUMAN"}] = result.passed
       assert Map.get(result.cache, "ID-HUMAN").reason == "answered"
@@ -511,7 +532,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-CAP" => {:ok, %{score: 5, reason: "still vague"}}})
 
-      result = QualityGate.evaluate([issue], config, cache, provider_module: StubProvider)
+      result = evaluate([issue], config, cache, provider_module: StubProvider)
 
       assert result.passed == []
       assert result.awaiting_clarification == []
@@ -522,7 +543,7 @@ defmodule SymphonyElixir.QualityGateTest do
       config = config_enabled(pass_threshold: 6, clarification_floor: 4)
       Process.put(:quality_gate_stub_results, %{"ID-LOW" => {:ok, %{score: 3, reason: "too vague"}}})
 
-      result = QualityGate.evaluate([issue("ID-LOW")], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue("ID-LOW")], config, %{}, provider_module: StubProvider)
 
       assert result.passed == []
       assert result.awaiting_clarification == []
@@ -536,7 +557,7 @@ defmodule SymphonyElixir.QualityGateTest do
         "ID-BAD-SCORE" => {:ok, %{score: "bad", reason: "not numeric"}}
       })
 
-      result = QualityGate.evaluate([issue("ID-BAD-SCORE")], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue("ID-BAD-SCORE")], config, %{}, provider_module: StubProvider)
 
       assert result.passed == []
       assert [%{kind: :error, error: {:invalid_score, "bad"}, reason: reason}] = result.skipped
@@ -559,7 +580,7 @@ defmodule SymphonyElixir.QualityGateTest do
         "ID-WEIRD-CACHE" => {:ok, %{score: 8, reason: "rescored"}}
       })
 
-      result = QualityGate.evaluate([cached_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([cached_issue], config, cache, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-WEIRD-CACHE"}] = result.passed
       assert %{score: 8, reason: "rescored", passed?: true} = Map.fetch!(result.cache, "ID-WEIRD-CACHE")
@@ -586,7 +607,7 @@ defmodule SymphonyElixir.QualityGateTest do
       })
 
       result =
-        QualityGate.evaluate([issue("ID-FEW-QUESTIONS"), issue("ID-BAD-QUESTIONS")], config, %{}, provider_module: StubProvider)
+        evaluate([issue("ID-FEW-QUESTIONS"), issue("ID-BAD-QUESTIONS")], config, %{}, provider_module: StubProvider)
 
       assert [
                %{issue_id: "ID-FEW-QUESTIONS", questions: few_questions},
@@ -622,7 +643,7 @@ defmodule SymphonyElixir.QualityGateTest do
         "ID-MALFORMED-COMMENTS" => {:ok, %{score: 5, reason: "answer needs detail", questions: []}}
       })
 
-      result = QualityGate.evaluate([issue], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue], config, %{}, provider_module: StubProvider)
 
       assert [%{issue_id: "ID-MALFORMED-COMMENTS"}] = result.awaiting_clarification
       assert %{comment_signature: "1:" <> _hash} = Map.fetch!(result.cache, "ID-MALFORMED-COMMENTS")
@@ -674,25 +695,11 @@ defmodule SymphonyElixir.QualityGateTest do
         "ID-WORKPAD" => {:ok, %{score: 9, reason: "should not run"}}
       })
 
-      result = QualityGate.evaluate([cached_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([cached_issue], config, cache, provider_module: StubProvider)
 
       assert result.passed == []
       assert [%{issue_id: "ID-WORKPAD", reason: "needs clarification"}] = result.awaiting_clarification
       assert Map.fetch!(result.cache, "ID-WORKPAD") == Map.fetch!(cache, "ID-WORKPAD")
-    end
-
-    test "comment activity falls back to nil for non-list issue comments" do
-      config = config_enabled(min_score: 6)
-      issue = issue("ID-NON-LIST-COMMENTS", comments: :not_a_list)
-
-      Process.put(:quality_gate_stub_results, %{
-        "ID-NON-LIST-COMMENTS" => {:ok, %{score: 8, reason: "clear"}}
-      })
-
-      result = QualityGate.evaluate([issue], config, %{}, provider_module: StubProvider)
-
-      assert [%Issue{id: "ID-NON-LIST-COMMENTS"}] = result.passed
-      assert %{comment_signature: nil} = Map.fetch!(result.cache, "ID-NON-LIST-COMMENTS")
     end
 
     test "uses cache when issue updated_at has not changed" do
@@ -719,7 +726,7 @@ defmodule SymphonyElixir.QualityGateTest do
         "ID-1" => {:ok, %{score: 1, reason: "should not be called"}}
       })
 
-      result = QualityGate.evaluate([cached_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([cached_issue], config, cache, provider_module: StubProvider)
 
       assert [%Issue{id: "ID-1"}] = result.passed
       assert Map.get(result.cache, "ID-1").reason == "cached"
@@ -748,7 +755,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-1" => {:ok, %{score: 4, reason: "rescored"}}})
 
-      result = QualityGate.evaluate([fresh_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([fresh_issue], config, cache, provider_module: StubProvider)
 
       assert result.passed == []
       assert [%{kind: :scored, score: 4, reason: "rescored", comment_posted?: false}] = result.skipped
@@ -775,7 +782,7 @@ defmodule SymphonyElixir.QualityGateTest do
         }
       }
 
-      result = QualityGate.evaluate([cached_issue], config, cache, provider_module: StubProvider)
+      result = evaluate([cached_issue], config, cache, provider_module: StubProvider)
 
       assert result.passed == []
       assert [%{kind: :scored, comment_posted?: true, score: 3}] = result.skipped
@@ -785,7 +792,7 @@ defmodule SymphonyElixir.QualityGateTest do
       config = config_enabled(min_score: 6, on_error: "pass")
       issues = [issue("ID-FAIL")]
 
-      result = QualityGate.evaluate(issues, config, %{}, provider_module: ErroringProvider)
+      result = evaluate(issues, config, %{}, provider_module: ErroringProvider)
 
       assert [%Issue{id: "ID-FAIL"}] = result.passed
       assert result.skipped == []
@@ -815,7 +822,7 @@ defmodule SymphonyElixir.QualityGateTest do
         }
       }
 
-      result = QualityGate.evaluate(issues, config, cache, provider_module: ErroringProvider)
+      result = evaluate(issues, config, cache, provider_module: ErroringProvider)
 
       assert [%Issue{id: "ID-FAIL"}] = result.passed
       assert result.skipped == []
@@ -827,7 +834,7 @@ defmodule SymphonyElixir.QualityGateTest do
       config = config_enabled(min_score: 6, on_error: "skip")
       issues = [issue("ID-FAIL")]
 
-      result = QualityGate.evaluate(issues, config, %{}, provider_module: ErroringProvider)
+      result = evaluate(issues, config, %{}, provider_module: ErroringProvider)
 
       assert result.passed == []
       assert [%{kind: :error, issue_id: "ID-FAIL", error: :stub_boom, reason: reason}] = result.skipped
@@ -840,7 +847,7 @@ defmodule SymphonyElixir.QualityGateTest do
       System.delete_env("ANTHROPIC_API_KEY")
       config = config_enabled(min_score: 6, on_error: "skip")
 
-      result = QualityGate.evaluate([issue("ID-1")], config, %{}, provider_module: StubProvider)
+      result = evaluate([issue("ID-1")], config, %{}, provider_module: StubProvider)
 
       assert [%{kind: :error, error: :missing_anthropic_api_key}] = result.skipped
       assert result.cache == %{}
@@ -1113,7 +1120,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          result = QualityGate.evaluate([%{not_a_struct: true}], config, %{}, provider_module: StubProvider)
+          result = evaluate([%{not_a_struct: true}], config, %{}, provider_module: StubProvider)
           send(self(), {:result, result})
         end)
 
@@ -1129,7 +1136,7 @@ defmodule SymphonyElixir.QualityGateTest do
 
       Process.put(:quality_gate_stub_results, %{"ID-OPENAI" => {:ok, %{score: 8, reason: "ok"}}})
 
-      result = QualityGate.evaluate([issue("ID-OPENAI")], config, %{})
+      result = evaluate([issue("ID-OPENAI")], config, %{})
 
       assert [%Issue{id: "ID-OPENAI"}] = result.passed
     end
@@ -1148,7 +1155,14 @@ defmodule SymphonyElixir.QualityGateTest do
     }
   end
 
+  # Runs the gate with the ticket messages `issue/2` put in place of the run store.
+  defp evaluate(issues, config, cache, opts \\ []),
+    do: QualityGate.evaluate(issues, config, cache, Keyword.put_new(opts, :store, MessageStore))
+
+  # The ticket `id`; its `comments` are the messages Symphony's record holds for it.
   defp issue(id, opts \\ []) do
+    Process.put({:messages, id}, Enum.map(Keyword.get(opts, :comments, []), &message/1))
+
     %Issue{
       id: id,
       identifier: Keyword.get(opts, :identifier, "ACME-#{id}"),
@@ -1159,6 +1173,15 @@ defmodule SymphonyElixir.QualityGateTest do
       labels: Keyword.get(opts, :labels, []),
       comments: Keyword.get(opts, :comments, []),
       updated_at: Keyword.get(opts, :updated_at, ~U[2026-05-05 03:00:00Z])
+    }
+  end
+
+  defp message(comment) do
+    %SymphonyElixir.TicketEvents.Event{
+      type: "message.sent",
+      actor: %{kind: :person, name: Map.get(comment, :author)},
+      payload: Map.take(Map.put_new(comment, :text, Map.get(comment, :body)), [:text]) |> Map.reject(fn {_key, text} -> is_nil(text) end),
+      at: Map.get(comment, :created_at)
     }
   end
 end

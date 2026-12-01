@@ -151,7 +151,18 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
   # Turns updates on through gh webhook forward and connects `app`; `lib` lacks admin access.
   defp turn_on! do
     section(post_action("turn_on", ~s({"relay": "gh_webhook_forward"})))
-    for step <- ~w(relay gh_ready secret port repo:app repo:lib), do: section(post_action("run_step", Jason.encode!(%{step: step})))
+
+    for step <- ~w(relay gh_ready secret port repo:app repo:lib),
+        do:
+          section(
+            post_action(
+              "run_step",
+              Jason.encode!(%{
+                step: step
+              })
+            )
+          )
+
     section(post_action("test", "{}"))
   end
 
@@ -186,7 +197,13 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
     steps = Map.new(section["steps"], &{&1["id"], &1})
     assert %{"status" => "done"} = steps["repo:app"]
-    assert %{"status" => "failed", "detail" => "You need admin access to acme/lib to add a webhook.", "fix" => "Ask an owner of acme/lib" <> _} = steps["repo:lib"]
+
+    assert %{
+             "status" => "failed",
+             "detail" => "You need admin access to acme/lib to add a webhook.",
+             "fix" => "Ask an owner of acme/lib" <> _
+           } = steps["repo:lib"]
+
     assert %{"status" => "waiting"} = steps["test:app"]
 
     body = Jason.encode!(%{zen: "hi", hook_id: 1, repository: %{html_url: "https://github.com/acme/app"}})
@@ -209,7 +226,12 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
     section = build_conn() |> get("/api/v1/setup") |> section()
     assert section["mode"] == "on"
-    assert %{"status" => "done", "detail" => "received and verified"} = Enum.find(section["steps"], &(&1["id"] == "test:app"))
+
+    assert %{
+             "status" => "done",
+             "detail" => "received and verified"
+           } = Enum.find(section["steps"], &(&1["id"] == "test:app"))
+
     await_build(cache)
     assert %{"mode" => "on", "steps" => steps} = state_section()
     assert %{"status" => "done", "detail" => "received and verified"} = Enum.find(steps, &(&1["id"] == "test:app"))
@@ -224,7 +246,13 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
     turn_on!()
     WebhookSetup.delivered("https://github.com/acme/app", Application.get_env(:symphony_elixir, SymphonyElixirWeb.Endpoint)[:github_updates])
 
-    :ok = Health.save(RunStore, "app", %{Health.new() | last_delivery_at: DateTime.add(@t0, 5), deliveries: 3, signature_failures: [DateTime.add(@t0, -60)]})
+    :ok =
+      Health.save(RunStore, "app", %{
+        Health.new()
+        | last_delivery_at: DateTime.add(@t0, 5),
+          deliveries: 3,
+          signature_failures: [DateTime.add(@t0, -60)]
+      })
 
     watch = %{
       facts: Facts.new(phase: :code_review, pr: :open),
@@ -245,10 +273,19 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
     test "a healthy config has no problems and nothing unchecked, next to github_updates" do
       write_workflow_file!(Workflow.workflow_file_path())
 
-      assert %{"problems" => [], "not_checked" => [], "checked_at" => "2026-10-17T09:00:00Z", "linear_checked_at" => "2026-10-17T09:00:00Z"} =
+      assert %{
+               "problems" => [],
+               "not_checked" => [],
+               "checked_at" => "2026-10-17T09:00:00Z",
+               "linear_checked_at" => "2026-10-17T09:00:00Z"
+             } =
                refresh() |> json_response(200)
 
-      assert %{"problems" => [], "not_checked" => [], "github_updates" => %{"mode" => "off"}} = build_conn() |> get("/api/v1/setup") |> json_response(200)
+      assert %{
+               "problems" => [],
+               "not_checked" => [],
+               "github_updates" => %{"mode" => "off"}
+             } = build_conn() |> get("/api/v1/setup") |> json_response(200)
     end
 
     test "a refresh checks the edited config again, and /api/v1/state carries the same payload" do
@@ -262,7 +299,9 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       if System.get_env("SYMPHONY_WRITE_FIXTURES") == "1", do: File.write!(@problems_fixture, Jason.encode_to_iodata!(problems, pretty: true))
       assert problems == @problems_fixture |> File.read!() |> Jason.decode!()
 
-      assert %{"problems" => [%{"id" => "deprecated_key:auto_review.enabled", "severity" => "warning", "fix" => %{"kind" => "config_edit", "action" => "remove"}}]} =
+      assert %{
+               "problems" => [%{"id" => "deprecated_key:auto_review.enabled", "severity" => "warning", "fix" => %{"kind" => "config_edit", "action" => "remove"}}]
+             } =
                problems
 
       setup = build_conn() |> get("/api/v1/setup") |> json_response(200)
@@ -279,9 +318,34 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       # The `issues` team gives every repo its team, so only routing problems show.
       write_workflow_file!(Workflow.workflow_file_path(), tracker_team: "TP")
       project_id = "8e6f0c39-6a8b-4c1e-9d0e-1f2a3b4c5d6e"
-      Application.put_env(:symphony_elixir, :memory_tracker_projects_list, [%{id: project_id, name: "Symphony", slug_id: "a1abb875ac02"}])
-      Application.put_env(:symphony_elixir, :memory_tracker_teams_list, [%{id: "team-tp", key: "TP", name: "Tony Pine"}])
-      issues = for number <- 1..3, do: %Issue{id: "issue-#{number}", identifier: "TP-#{number}", state: "Todo", project: %{id: project_id}}
+
+      Application.put_env(:symphony_elixir, :memory_tracker_projects_list, [
+        %{
+          id: project_id,
+          name: "Symphony",
+          slug_id: "a1abb875ac02"
+        }
+      ])
+
+      Application.put_env(:symphony_elixir, :memory_tracker_teams_list, [
+        %{
+          id: "team-tp",
+          key: "TP",
+          name: "Tony Pine"
+        }
+      ])
+
+      issues =
+        for number <- 1..3,
+            do: %Issue{
+              id: "issue-#{number}",
+              identifier: "TP-#{number}",
+              state: "Todo",
+              project: %{
+                id: project_id
+              }
+            }
+
       Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
 
       on_exit(fn ->
@@ -299,7 +363,12 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
                "severity" => "error",
                "category" => "routing",
                "repos" => ["symphony"],
-               "fix" => %{"kind" => "config_edit", "path" => "repositories[symphony].route.projects", "action" => "add", "value" => ^project_id}
+               "fix" => %{
+                 "kind" => "config_edit",
+                 "path" => "repositories[symphony].route.projects",
+                 "action" => "add",
+                 "value" => ^project_id
+               }
              } = problem
 
       assert %{"label" => "Resolves", "value" => "0 of 3 come back to symphony"} in problem["details"]
@@ -314,7 +383,9 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       # A second repo routed to the same project.
       route_and_poll!([symphony, %{"key" => "web", "route" => %{"projects" => [project_id]}}])
 
-      assert %{"problems" => [%{"id" => "routing:overlap:symphony+web", "severity" => "error", "repos" => ["symphony", "web"], "fix" => %{"kind" => "open", "target" => "repos"}}]} =
+      assert %{
+               "problems" => [%{"id" => "routing:overlap:symphony+web", "severity" => "error", "repos" => ["symphony", "web"], "fix" => %{"kind" => "open", "target" => "repos"}}]
+             } =
                refresh() |> json_response(200)
     end
 
@@ -352,7 +423,9 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       on_exit(fn -> restore_env("LINEAR_API_KEY", previous) end)
       write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
 
-      assert %{"problems" => [%{"id" => "secret:LINEAR_API_KEY", "severity" => "error", "title" => "Symphony can't read Linear: no ticket is picked up"}]} =
+      assert %{
+               "problems" => [%{"id" => "secret:LINEAR_API_KEY", "severity" => "error", "title" => "Symphony can't read Linear: no ticket is picked up"}]
+             } =
                refresh() |> json_response(200)
     end
 
@@ -363,7 +436,12 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       # Two repos Symphony clones itself and hasn't yet: one warning each, naming its repo.
       repos =
         for key <- ["app", "lib"],
-            do: %{"key" => key, "workflow" => "WORKFLOW.md", "route" => %{"labels" => [key]}, "workspace" => %{"source" => "acme/#{key}"}}
+            do: %{
+              "key" => key,
+              "workflow" => "WORKFLOW.md",
+              "route" => %{"labels" => [key]},
+              "workspace" => %{"source" => "acme/#{key}"}
+            }
 
       path = Workflow.symphony_file_path()
       File.write!(path, String.replace(File.read!(path), ~r/^repositories: .*$/m, "repositories: " <> Jason.encode!(repos)))
@@ -379,10 +457,14 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       assert length(ids.(build_conn() |> post("/api/v1/setup/refresh?repo=", %{}))) == 3
 
       # Between the save and the reload that reads it, the repo isn't Symphony's yet: the app asks again.
-      assert %{"error" => %{"code" => "repo_not_loaded", "message" => "Symphony hasn't read the repo web from symphony.yml yet."}} =
+      assert %{
+               "error" => %{"code" => "repo_not_loaded", "message" => "Symphony hasn't read the repo web from symphony.yml yet."}
+             } =
                build_conn() |> post("/api/v1/setup/refresh?repo=web", %{}) |> json_response(404)
 
-      assert %{"error" => %{"code" => "repo_not_loaded"}} = build_conn() |> get("/api/v1/setup?repo=web") |> json_response(404)
+      assert %{
+               "error" => %{"code" => "repo_not_loaded"}
+             } = build_conn() |> get("/api/v1/setup?repo=web") |> json_response(404)
 
       # The GET filters the last result the same way, next to github_updates.
       write_workflow_file!(Workflow.workflow_file_path())
@@ -402,7 +484,10 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       Workflow.set_symphony_file_path(path)
 
       assert {:error, _reason} = Config.system()
-      assert %{"error" => %{"code" => "repo_not_loaded"}} = build_conn() |> post("/api/v1/setup/refresh?repo=app", %{}) |> json_response(404)
+
+      assert %{
+               "error" => %{"code" => "repo_not_loaded"}
+             } = build_conn() |> post("/api/v1/setup/refresh?repo=app", %{}) |> json_response(404)
     end
 
     test "a refresh is refused from another site's page, and takes no other method" do
@@ -419,8 +504,28 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       end)
 
       write_workflow_file!(Workflow.workflow_file_path(), tracker_team: "TP")
-      wanted = for %{names: [name | _]} <- StateProvisioning.machine_labels(["needs-human"]), name != "Needs Decision", do: name
-      Application.put_env(:symphony_elixir, :memory_tracker_labels_list, Enum.map(wanted, &%{id: &1, name: &1, team_id: "id-TP", team_key: "TP"}))
+
+      wanted =
+        for %{
+              names: [name | _]
+            } <- StateProvisioning.machine_labels(["needs-human"]),
+            name != "Needs Decision",
+            do: name
+
+      Application.put_env(
+        :symphony_elixir,
+        :memory_tracker_labels_list,
+        Enum.map(
+          wanted,
+          &%{
+            id: &1,
+            name: &1,
+            team_id: "id-TP",
+            team_key: "TP"
+          }
+        )
+      )
+
       :ok
     end
 
@@ -436,12 +541,20 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       # 1. Team TP has no `Needs Decision`: a label error with a create_label fix.
       refresh()
       missing = problem(build_conn() |> get("/api/v1/setup") |> json_response(200), "labels:missing:TP:Needs Decision")
-      assert %{"severity" => "error", "fix" => %{"kind" => "linear", "action" => "create_label", "team" => "TP", "name" => "Needs Decision"} = fix} = missing
+
+      assert %{
+               "severity" => "error",
+               "fix" => %{"kind" => "linear", "action" => "create_label", "team" => "TP", "name" => "Needs Decision"} = fix
+             } = missing
 
       # 2. Running it creates exactly that label in TP, and the error is gone.
       payload = post_fix(Jason.encode!(fix)) |> json_response(200)
       assert payload["problems"] == []
-      assert %{name: "Needs Decision", team_id: "TP"} = List.last(Application.get_env(:symphony_elixir, :memory_tracker_labels_list))
+
+      assert %{
+               name: "Needs Decision",
+               team_id: "TP"
+             } = List.last(Application.get_env(:symphony_elixir, :memory_tracker_labels_list))
 
       # The contract the app's Setup decodes for a Linear fix.
       contract = %{"problems" => [missing]}
@@ -520,7 +633,14 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
                "severity" => "error",
                "category" => "statuses",
                "title" => ~s(Team TP has no "QA" state),
-               "fix" => %{"kind" => "linear", "action" => "create_state", "team" => "TP", "name" => "QA", "type" => "started"} = fix
+               "fix" =>
+                 %{
+                   "kind" => "linear",
+                   "action" => "create_state",
+                   "team" => "TP",
+                   "name" => "QA",
+                   "type" => "started"
+                 } = fix
              } = missing
 
       assert %{"after" => "Code Review", "position" => 3.0} = fix
@@ -528,12 +648,27 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       # 2. Posting the fix creates the state in the tracker, and the error is gone.
       payload = post_fix(Jason.encode!(fix)) |> json_response(200)
       assert payload["problems"] == []
-      assert %{name: "QA", team_key: "TP", type: "started", position: 3.0} = List.last(Application.get_env(:symphony_elixir, :memory_tracker_workflow_states_list))
+
+      assert %{
+               name: "QA",
+               team_key: "TP",
+               type: "started",
+               position: 3.0
+             } = List.last(Application.get_env(:symphony_elixir, :memory_tracker_workflow_states_list))
 
       # 3. Three tickets left in In Review, as the poll's drain report finds them: a warning naming
       # them, opening the drain report.
-      issues = for n <- 1..3, do: %Issue{id: "issue-#{n}", identifier: "TP-#{n}", url: "https://linear.app/t/issue/TP-#{n}", state: "In Review"}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+      for n <- 1..3 do
+        :ok =
+          RunStore.put_ticket_state(%{
+            repo_key: Config.repo_key!(),
+            issue_id: "issue-#{n}",
+            issue_identifier: "TP-#{n}",
+            url: "https://linear.app/t/issue/TP-#{n}",
+            phase: "In Review"
+          })
+      end
+
       capture_log(fn -> RetiredStates.report() end)
       refresh()
       retired = problem(setup_payload(), "status_use:retired:In Review")
@@ -552,7 +687,11 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       refresh()
       unknown = problem(setup_payload(), "statuses:unknown:TP:issues.states.active:In Progres")
 
-      assert %{"severity" => "error", "title" => ~s(issues.states.active names "In Progres", which team TP has no state for)} = unknown
+      assert %{
+               "severity" => "error",
+               "title" => ~s(issues.states.active names "In Progres", which team TP has no state for)
+             } = unknown
+
       assert %{"label" => "Key", "value" => "issues.states.active"} in unknown["details"]
       assert %{"label" => "Value", "value" => "In Progres"} in unknown["details"]
       assert unknown["fix"] == %{"kind" => "open", "target" => "settings", "url" => nil}
@@ -570,9 +709,22 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
       fix = problem(setup_payload(), "statuses:missing:TP:QA")["fix"]
       request = Map.take(fix, ~w(kind action team name type after))
 
-      assert request == %{"kind" => "linear", "action" => "create_state", "team" => "TP", "name" => "QA", "type" => "started", "after" => "Code Review"}
+      assert request == %{
+               "kind" => "linear",
+               "action" => "create_state",
+               "team" => "TP",
+               "name" => "QA",
+               "type" => "started",
+               "after" => "Code Review"
+             }
+
       assert post_fix(Jason.encode!(%{fix: request})) |> json_response(200) |> Map.fetch!("problems") == []
-      assert %{name: "QA", type: "started", position: 3.0} = List.last(Application.get_env(:symphony_elixir, :memory_tracker_workflow_states_list))
+
+      assert %{
+               name: "QA",
+               type: "started",
+               position: 3.0
+             } = List.last(Application.get_env(:symphony_elixir, :memory_tracker_workflow_states_list))
     end
 
     test "a create Linear refuses answers its reason and leaves the problem in place" do
@@ -598,13 +750,21 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
     section = section(post_action("run_step", "step=port", [{"content-type", "application/x-www-form-urlencoded"}]))
     assert %{"status" => "done"} = Enum.find(section["steps"], &(&1["id"] == "port"))
 
-    assert %{"error" => %{"code" => "invalid_params"}} = post_action("run_step", "nope", [{"content-type", "application/x-www-form-urlencoded"}]) |> json_response(422)
+    assert %{
+             "error" => %{"code" => "invalid_params"}
+           } = post_action("run_step", "nope", [{"content-type", "application/x-www-form-urlencoded"}]) |> json_response(422)
   end
 
   test "names a wrong action, wrong params, a conflict, and a symphony.yml it can't edit" do
     assert %{"error" => %{"code" => "not_found"}} = post_action("explode", "{}") |> json_response(404)
-    assert %{"error" => %{"code" => "invalid_params"}} = post_action("turn_on", ~s({"relay": "ngrok"})) |> json_response(422)
-    assert %{"error" => %{"code" => "conflict", "message" => "Instant GitHub updates are off. Turn them on first."}} = post_action("run_step", ~s({"step": "relay"})) |> json_response(409)
+
+    assert %{
+             "error" => %{"code" => "invalid_params"}
+           } = post_action("turn_on", ~s({"relay": "ngrok"})) |> json_response(422)
+
+    assert %{
+             "error" => %{"code" => "conflict", "message" => "Instant GitHub updates are off. Turn them on first."}
+           } = post_action("run_step", ~s({"step": "relay"})) |> json_response(409)
 
     File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "github: {}\n")
     Cache.clear()
@@ -617,7 +777,9 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
     assert %{"error" => %{"code" => "config_unavailable"}} = build_conn() |> get("/api/v1/setup") |> json_response(503)
     # Turning off still stops what runs, and says the file needs a hand.
-    assert %{"error" => %{"code" => "config_not_written", "message" => "Symphony couldn't change symphony.yml (it doesn't parse as YAML)." <> _}} =
+    assert %{
+             "error" => %{"code" => "config_not_written", "message" => "Symphony couldn't change symphony.yml (it doesn't parse as YAML)." <> _}
+           } =
              post_action("turn_off", "{}") |> json_response(422)
 
     File.write!(Workflow.symphony_file_path(), "repositories: []\n")

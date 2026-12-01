@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.DispatchConfigTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Config.SystemSchema
+  alias SymphonyElixir.Config.{Schema, SystemSchema}
 
   @base %{
     "issues" => %{"provider" => "memory"},
@@ -16,37 +16,42 @@ defmodule SymphonyElixir.DispatchConfigTest do
     Cache.clear()
   end
 
-  test "dispatches from the poll with a window of 20 cycles when the section is missing" do
+  test "a window of 20 cycles when the section is missing" do
     write_workflow_file!(Workflow.workflow_file_path())
 
-    assert %{source: "poll", shadow_window: 20} = Config.system!().dispatch
-    assert Config.dispatch_source() == "poll"
+    assert %{shadow_window: 20} = Config.system!().dispatch
 
-    assert {:ok, %{dispatch: %{source: "poll", shadow_window: 20}}} =
-             SystemSchema.parse(Map.put(@base, "dispatch", %{"source" => nil, "shadow_window" => nil}))
+    assert {:ok, %{dispatch: %{shadow_window: 20}}} =
+             SystemSchema.parse(Map.put(@base, "dispatch", %{"shadow_window" => nil}))
   end
 
-  test "loads source record and reads the section on each call, so a change applies without a restart" do
-    write_workflow_file!(Workflow.workflow_file_path())
-    assert Config.dispatch_source() == "poll"
+  test "a symphony.yml that still sets dispatch.source loads, says once it does nothing, and drops it" do
+    for value <- ["poll", "record", nil] do
+      # The warnings are logged once per distinct config, so each case parses its own.
+      config = Map.put(@base, "dispatch", %{"source" => value, "shadow_window" => 7})
+      log = capture_log(fn -> send(self(), {:parsed, SystemSchema.parse(config)}) end)
 
+      assert_received {:parsed, {:ok, system}}
+      assert %Schema.Dispatch{shadow_window: 7} = system.dispatch
+      refute Map.has_key?(Map.from_struct(system.dispatch), :source)
+      assert log =~ "symphony.yml `dispatch.source` is deprecated and has no effect: the PR and CI pollers read Symphony's ticket records only"
+      refute system |> SystemSchema.to_config_map() |> inspect() =~ "source: \"#{value}\""
+    end
+  end
+
+  test "an operator file that sets dispatch.source loads, and the setting is no operator key" do
+    write_workflow_file!(Workflow.workflow_file_path())
     append_symphony_yml!("dispatch:\n  source: record\n  shadow_window: 5\n")
 
-    assert Config.dispatch_source() == "record"
-    assert %{source: "record", shadow_window: 5} = Config.system!().dispatch
+    assert %{shadow_window: 5} = Config.system!().dispatch
+    refute "dispatch.source" in SystemSchema.operator_key_paths()
+    assert "dispatch.shadow_window" in SystemSchema.operator_key_paths()
   end
 
-  test "refuses an unknown source and a window that isn't a positive whole number, naming the key" do
-    for {key, value, error} <- [
-          {"source", "webhook", "must be one of: poll, record"},
-          {"source", 3, "is invalid"},
-          {"shadow_window", 0, "must be greater than 0"},
-          {"shadow_window", -1, "must be greater than 0"},
-          {"shadow_window", 2.5, "is invalid"},
-          {"shadow_window", "twenty", "is invalid"}
-        ] do
-      assert {:error, {:invalid_symphony_config, message}} = SystemSchema.parse(Map.put(@base, "dispatch", %{key => value}))
-      assert message == "dispatch.#{key} #{error}"
+  test "refuses a window that isn't a positive whole number, naming the key" do
+    for {value, error} <- [{0, "must be greater than 0"}, {-1, "must be greater than 0"}, {2.5, "is invalid"}, {"twenty", "is invalid"}] do
+      assert {:error, {:invalid_symphony_config, message}} = SystemSchema.parse(Map.put(@base, "dispatch", %{"shadow_window" => value}))
+      assert message == "dispatch.shadow_window #{error}"
     end
   end
 
@@ -60,19 +65,5 @@ defmodule SymphonyElixir.DispatchConfigTest do
   test "still refuses the retired dispatch.max_concurrent with where its setting went" do
     assert {:error, {:invalid_symphony_config, "`dispatch.max_concurrent` is not valid; remove it; use `execution.concurrency.max_total`"}} =
              SystemSchema.parse(Map.put(@base, "dispatch", %{"max_concurrent" => 3, "source" => "poll"}))
-  end
-
-  test "falls back to the defaults while the config can't be read" do
-    File.write!(Workflow.symphony_file_path(), "issues: [\n")
-    Cache.clear()
-
-    assert Config.dispatch_source() == "poll"
-  end
-
-  test "its keys are symphony.yml settings, which the macOS app must edit or a person exempt" do
-    keys = SystemSchema.operator_key_paths()
-
-    assert "dispatch.source" in keys
-    assert "dispatch.shadow_window" in keys
   end
 end

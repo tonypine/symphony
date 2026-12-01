@@ -51,12 +51,6 @@ defmodule SymphonyElixir.Tracker.Memory do
   alias SymphonyElixir.Routing.Resolver
   alias SymphonyElixir.Tracker
 
-  @spec fetch_candidate_issues() :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_candidate_issues do
-    maybe_sleep(:memory_tracker_fetch_candidate_sleep_ms)
-    {:ok, issue_entries()}
-  end
-
   @spec fetch_candidate_issues_for_repo(term()) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_candidate_issues_for_repo(repo) do
     maybe_sleep(:memory_tracker_fetch_candidate_sleep_ms)
@@ -125,8 +119,7 @@ defmodule SymphonyElixir.Tracker.Memory do
     end
   end
 
-  @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_issues_by_states(state_names) do
+  defp fetch_issues_by_states(state_names) do
     maybe_sleep(:memory_tracker_fetch_states_sleep_ms)
 
     normalized_states =

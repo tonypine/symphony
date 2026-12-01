@@ -8,8 +8,7 @@ final class DispatchSettingsTests: XCTestCase {
           root: ~/work
 
         dispatch:
-          source: poll  # until the shadow stays at zero
-          shadow_window: 30
+          shadow_window: 30  # cycles
 
         linear:
           reconcile_interval_ms: 120_000  # two minutes
@@ -21,17 +20,16 @@ final class DispatchSettingsTests: XCTestCase {
 
         """
 
-    private let configSettings = DispatchSettings(source: .poll, shadowWindow: 30, reconcileIntervalMs: 120_000)
+    private let configSettings = DispatchSettings(shadowWindow: 30, reconcileIntervalMs: 120_000)
 
     // MARK: Reading
 
     func testReadsTheSettings() throws {
         XCTAssertEqual(try DispatchSettings.values(in: config), configSettings)
         XCTAssertEqual(
-            try DispatchSettings.values(in: "dispatch:\n  source: record\n  shadow_window: 1_000\n"),
-            DispatchSettings(source: .record, shadowWindow: 1_000)
+            try DispatchSettings.values(in: "dispatch:\n  shadow_window: 1_000\n"),
+            DispatchSettings(shadowWindow: 1_000)
         )
-        XCTAssertEqual(try DispatchSettings.values(in: "dispatch:\n  source: \"record\"\n"), DispatchSettings(source: .record))
         XCTAssertEqual(
             try DispatchSettings.values(in: "linear:\n  reconcile_interval_ms: 90000\n"),
             DispatchSettings(reconcileIntervalMs: 90_000)
@@ -39,22 +37,19 @@ final class DispatchSettingsTests: XCTestCase {
     }
 
     func testMissingAndNullKeysReadAsSymphonysDefaults() throws {
-        let defaults = DispatchSettings(source: .poll, shadowWindow: 20, reconcileIntervalMs: 300_000)
+        let defaults = DispatchSettings(shadowWindow: 20, reconcileIntervalMs: 300_000)
         XCTAssertEqual(DispatchSettings(), defaults)
         XCTAssertEqual(try DispatchSettings.values(in: ""), defaults)
         XCTAssertEqual(try DispatchSettings.values(in: "dispatch:\n"), defaults)
-        XCTAssertEqual(try DispatchSettings.values(in: "dispatch:\n  source: ~\n  shadow_window: null\n"), defaults)
+        XCTAssertEqual(try DispatchSettings.values(in: "dispatch:\n  shadow_window: null\n"), defaults)
         XCTAssertEqual(try DispatchSettings.values(in: "linear:\n  reconcile_interval_ms: ~\n"), defaults)
     }
 
     func testRefusesValuesItCannotRead() {
-        XCTAssertThrowsError(try DispatchSettings.values(in: "dispatch:\n  source: webhook\n")) { error in
-            XCTAssertEqual(error as? DispatchSettingsError, .unknownSource("webhook"))
-        }
         XCTAssertThrowsError(try DispatchSettings.values(in: "dispatch:\n  shadow_window: many\n")) { error in
             XCTAssertEqual(error as? DispatchSettingsError, .unreadable(key: "dispatch.shadow_window", value: "many"))
         }
-        XCTAssertThrowsError(try DispatchSettings.values(in: "dispatch: {source: record}\n")) { error in
+        XCTAssertThrowsError(try DispatchSettings.values(in: "dispatch: {shadow_window: 5}\n")) { error in
             XCTAssertEqual(error as? DispatchSettingsError, .notABlock("dispatch"))
         }
         XCTAssertThrowsError(try DispatchSettings.values(in: "linear:\n  reconcile_interval_ms: often\n")) { error in
@@ -63,10 +58,6 @@ final class DispatchSettingsTests: XCTestCase {
         XCTAssertThrowsError(try DispatchSettings.values(in: "linear: {reconcile_interval_ms: 60000}\n")) { error in
             XCTAssertEqual(error as? DispatchSettingsError, .notABlock("linear"))
         }
-        XCTAssertEqual(
-            DispatchSettingsError.unknownSource("webhook").errorDescription,
-            "`dispatch.source: webhook` in symphony.yml is not poll or record. Change it by hand."
-        )
         XCTAssertEqual(
             DispatchSettingsError.unreadable(key: "dispatch.shadow_window", value: "many").errorDescription,
             "`dispatch.shadow_window: many` in symphony.yml is not a whole number. Change it by hand."
@@ -77,31 +68,24 @@ final class DispatchSettingsTests: XCTestCase {
         )
     }
 
-    func testThePickersWords() {
-        XCTAssertEqual(DispatchSettings.Source.allCases.map(\.title), ["Linear poll", "Symphony's record"])
-    }
-
     // MARK: Writing
 
-    /// The operator switches the picker to Symphony's record: only `dispatch.source` changes, keeping its comment.
-    func testThePickerRewritesOnlyTheSourceLine() throws {
-        var record = configSettings
-        record.source = .record
-        XCTAssertEqual(
-            changedLines(config, try DispatchSettings.updating(config, from: configSettings, to: record)),
-            ["  source: record  # until the shadow stays at zero"]
-        )
+    /// The operator sets the shadow window to 50: only `dispatch.shadow_window` changes, keeping its comment.
+    func testTheWindowFieldRewritesOnlyItsLine() throws {
         XCTAssertEqual(try DispatchSettings.updating(config, from: configSettings, to: configSettings), config)
 
         var window = configSettings
         window.shadowWindow = 50
-        XCTAssertEqual(changedLines(config, try DispatchSettings.updating(config, from: configSettings, to: window)), ["  shadow_window: 50"])
+        XCTAssertEqual(
+            changedLines(config, try DispatchSettings.updating(config, from: configSettings, to: window)),
+            ["  shadow_window: 50  # cycles"]
+        )
     }
 
     /// The operator sets the reconcile interval to 10 minutes: only `linear.reconcile_interval_ms` changes, written in
     /// milliseconds and keeping its comment.
     func testTheReconcileFieldRewritesOnlyItsLineInMilliseconds() throws {
-        let ten = configSettings.setting(source: .poll, shadowWindow: 30, reconcileMinutes: 10)
+        let ten = configSettings.setting(shadowWindow: 30, reconcileMinutes: 10)
         XCTAssertEqual(ten.reconcileIntervalMs, 600_000)
         XCTAssertEqual(
             changedLines(config, try DispatchSettings.updating(config, from: configSettings, to: ten)),
@@ -120,8 +104,8 @@ final class DispatchSettingsTests: XCTestCase {
         XCTAssertEqual(DispatchSettings.reconcileMinutes(60_000), 1)
         XCTAssertEqual(DispatchSettings.reconcileMinutes(1_000), 1)
         let odd = DispatchSettings(reconcileIntervalMs: 90_000)
-        XCTAssertEqual(odd.setting(source: .record, shadowWindow: 20, reconcileMinutes: 2), DispatchSettings(source: .record, reconcileIntervalMs: 90_000))
-        XCTAssertEqual(odd.setting(source: .poll, shadowWindow: 20, reconcileMinutes: 3).reconcileIntervalMs, 180_000)
+        XCTAssertEqual(odd.setting(shadowWindow: 20, reconcileMinutes: 2), DispatchSettings(reconcileIntervalMs: 90_000))
+        XCTAssertEqual(odd.setting(shadowWindow: 20, reconcileMinutes: 3).reconcileIntervalMs, 180_000)
     }
 
     /// The reconcile field refuses anything under one minute: nothing is written.
@@ -129,7 +113,7 @@ final class DispatchSettingsTests: XCTestCase {
         XCTAssertTrue(DispatchSettings.isValidReconcileMinutes(1))
         for minutes in [0, -1] {
             XCTAssertFalse(DispatchSettings.isValidReconcileMinutes(minutes))
-            let new = configSettings.setting(source: .poll, shadowWindow: 30, reconcileMinutes: minutes)
+            let new = configSettings.setting(shadowWindow: 30, reconcileMinutes: minutes)
             XCTAssertThrowsError(try DispatchSettings.updating(config, from: configSettings, to: new)) { error in
                 XCTAssertEqual(error as? DispatchSettingsError, .reconcileUnderOneMinute(minutes * 60_000))
             }
@@ -145,16 +129,12 @@ final class DispatchSettingsTests: XCTestCase {
 
     func testInsertsTheDispatchSectionWhenMissing() throws {
         XCTAssertEqual(
-            try DispatchSettings.updating("issues:\n  provider: linear\n", from: DispatchSettings(), to: DispatchSettings(source: .record)),
-            "issues:\n  provider: linear\ndispatch:\n  source: record\n"
-        )
-        XCTAssertEqual(
             try DispatchSettings.updating(
                 "issues:\n  provider: linear\n",
                 from: DispatchSettings(),
-                to: DispatchSettings(source: .record, shadowWindow: 40)
+                to: DispatchSettings(shadowWindow: 40)
             ),
-            "issues:\n  provider: linear\ndispatch:\n  source: record\n  shadow_window: 40\n"
+            "issues:\n  provider: linear\ndispatch:\n  shadow_window: 40\n"
         )
     }
 
@@ -164,7 +144,7 @@ final class DispatchSettingsTests: XCTestCase {
         for window in [0, -1, -20] {
             XCTAssertFalse(DispatchSettings.isValidWindow(window))
             XCTAssertThrowsError(
-                try DispatchSettings.updating(config, from: configSettings, to: DispatchSettings(source: .poll, shadowWindow: window))
+                try DispatchSettings.updating(config, from: configSettings, to: DispatchSettings(shadowWindow: window))
             ) { error in
                 XCTAssertEqual(error as? DispatchSettingsError, .windowNotPositive(window))
             }
@@ -175,7 +155,7 @@ final class DispatchSettingsTests: XCTestCase {
 
     func testRefusesToWriteIntoAnInlineSection() {
         XCTAssertThrowsError(
-            try DispatchSettings.updating("dispatch: {}\n", from: DispatchSettings(), to: DispatchSettings(source: .record))
+            try DispatchSettings.updating("dispatch: {}\n", from: DispatchSettings(), to: DispatchSettings(shadowWindow: 40))
         ) { error in
             XCTAssertEqual(error as? DispatchSettingsError, .notABlock("dispatch"))
         }
@@ -183,14 +163,14 @@ final class DispatchSettingsTests: XCTestCase {
 
     // MARK: The file
 
-    /// The operator switches to Symphony's record and saves: symphony.yml shows `dispatch.source: record` and nothing
+    /// The operator sets the shadow window to 40 and saves: symphony.yml shows `dispatch.shadow_window: 40` and nothing
     /// else changes.
     func testFileWriteRunsTheCheckOnTheNewTextFirst() async throws {
         let url = try writeConfig()
         let file = SymphonyConfigFile(path: url.path)
         let loaded = try file.readDispatchSettings()
         var new = loaded
-        new.source = .record
+        new.shadowWindow = 40
         var checked: String?
 
         let result = try await file.writeDispatchSettings(new, from: loaded) { path in
@@ -201,8 +181,8 @@ final class DispatchSettingsTests: XCTestCase {
         XCTAssertEqual(result, .passed)
         let written = try String(contentsOf: url, encoding: .utf8)
         XCTAssertEqual(checked, written)
-        XCTAssertEqual(changedLines(config, written), ["  source: record  # until the shadow stays at zero"])
-        XCTAssertEqual(try file.readDispatchSettings(), DispatchSettings(source: .record, shadowWindow: 30, reconcileIntervalMs: 120_000))
+        XCTAssertEqual(changedLines(config, written), ["  shadow_window: 40  # cycles"])
+        XCTAssertEqual(try file.readDispatchSettings(), DispatchSettings(shadowWindow: 40, reconcileIntervalMs: 120_000))
     }
 
     func testFileWriteLeavesTheFileWhenTheCheckFails() async throws {

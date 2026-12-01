@@ -80,7 +80,7 @@ that repository.
 Relative repository workflow paths resolve from the directory containing `symphony.yml`.
 
 Symphony reloads both files when they change. An edit that changes what dispatch reads (a slot
-limit, `tickets.priorities`, the active states, `dispatch.source`) runs a dispatch cycle at once, so
+limit, `tickets.priorities`, the active states) runs a dispatch cycle at once, so
 a ticket it frees starts within seconds instead of at the next poll. An edit it rejects (an unknown or removed key, an
 invalid value, YAML that doesn't parse) does not stop it: it keeps running the last settings that
 loaded, logs the reason, and lists the rejected file under `problems` in `GET /api/v1/setup`
@@ -1789,7 +1789,7 @@ back to Rework** is. **Send it back to Rework** moves the
 ticket to `Rework`. **Merge without a QA result** records a `qa` verdict `skip` (skipped by
 decision) on the change QA judged and moves the ticket to `Merging`, where it merges on its review
 and CI alone. The move is made before the hold clears, so QA never starts again in between, and
-under `dispatch.source: record` no hand move is needed or kept.
+no hand move is needed or kept.
 
 The QA policy gives a pass `scope: none` up front when a `macos_app` pass is selected (by a
 `qa:macos_app` label) although no changed path matches any selected playbook's `paths`, and the
@@ -3268,26 +3268,25 @@ Neither key has a control in the macOS app yet.
 Linear runs, in place of `issues.poll_interval_ms` (a failed poll is still tried again after
 `issues.poll_interval_ms`). The poll only files the tickets Symphony has not seen and projects again
 Symphony's own writes that failed. A whole number of at least `60000` (one minute); a lower value is
-refused, naming `linear.reconcile_interval_ms`. See [`dispatch`](#dispatch). It has no control in the macOS app yet (TP-1228).
+refused, naming `linear.reconcile_interval_ms`. See [`dispatch`](#dispatch). In the macOS app, Settings' Dispatch group holds its control.
 
 ### `dispatch`
 
-The orchestrator dispatches from Symphony's ticket records, whatever this section says: a filed
+The orchestrator, the PR and CI watcher and the two pollers read Symphony's ticket records: a filed
 ticket's state lives in its record, and nothing reads it back from Linear.
 
 ```yaml
 dispatch:
-  source: poll
   shadow_window: 20
 ```
 
-- `source` (default `poll`): where the PR review poller and the CI poller read the tickets they
-  watch: `poll` reads them from Linear, `record` from Symphony's ticket records. It no longer changes
-  where the orchestrator dispatches from.
 - `shadow_window` (default `20`): sized the window of a dispatch shadow report that no longer exists.
   It is still accepted, so every `symphony.yml` loads, and changes nothing.
+- `source` is retired (TP-1713): it chose where the PR review poller, the CI poller and the PR and CI
+  watcher read their tickets, and they read the records only now. A `symphony.yml` that still sets it
+  (`poll` or `record`) loads with a warning that it has no effect.
 
-In the macOS app, Settings' Dispatch group still holds both controls.
+In the macOS app, Settings' Dispatch group holds the shadow window's control.
 
 **Dispatching from the record.** Each poll cycle builds its candidates from every repository's
 ticket records: a record that says the ticket is in an
@@ -3327,30 +3326,29 @@ the Director (Ask for Changes), never by a comment in Linear. A retry, a new tic
 parking and closing of a parent waiting on its sub-tickets, a Conductor turn on such a parent and the
 usage-limit canary read their tickets from the records as well.
 
-**The PR and CI watcher under `record`.** Each watcher's tick takes its watched tickets (those in
+**The PR and CI watcher.** Each watcher's tick takes its watched tickets (those in
 `In Progress`, the code-review state, the QA state, `Rework`, the CI-fix state and `Merging`) from
 its repository's records, by the same filter as dispatch with the watched states in place of the
-active ones, instead of reading those states from Linear: neither its tick nor the confirm read
-after a GitHub delivery makes a Linear request, and a ticket Symphony or the Director moved, which
+active ones: neither its tick nor the confirm read after a GitHub delivery makes a Linear request, and a ticket Symphony or the Director moved, which
 writes the record first, is watched from the next tick. Its GitHub reads are unchanged. Each
 watched ticket carries its record's description, team and project, and the decisions and rulings
 Symphony recorded on it, read from its store: the question about a PR that changes protected files
 ([rule R18](pr-ci-decisions.md)) recommends allowing a change the ticket asked for, a person's Allow
 lets the PR land, and a fix ticket the self-heal lane files goes to the ticket's own team and
-project, as under `poll`, with no Linear read. With `assignee: me`, the watcher waits for a poll to
-learn whose tickets are the worker's: until then its tick fails and keeps what it watched. Under
-`poll` it reads Linear each tick, as before.
+project, with no Linear read. With `assignee: me`, the watcher waits for a poll to learn whose
+tickets are the worker's: until then its tick fails and keeps what it watched.
 
-**The PR review poller and the CI poller under `record`.** Each poll takes its tickets (those in the
-code-review state, the QA state, `Rework` and, where it watches it, `Merging`) from every
-repository's records, by the same filter as dispatch with its states in place of the active ones,
-instead of reading those states from Linear: a poll makes no Linear request, and a record a webhook
-marked removed is never listed. Review comments and CI results still reach their tickets: the
-GitHub reads are unchanged. With `assignee: me` the pollers, like the watcher, wait for a poll to
-learn whose tickets are the worker's, and fail that poll until then. Under `poll` each poll reads
-those states from Linear, as before.
+**The PR review poller and the CI poller.** Each poll takes its tickets
+(those in the code-review state, the QA state, `Rework` and, where it watches it, `Merging`) from
+every repository's records, by the same filter as dispatch with its states in place of the active
+ones: a poll makes no Linear request, and a record a webhook marked removed is never listed. A
+ticket a poll needs outside those states (a merged PR's, say) is read from its record too. Review
+comments and CI results still reach their tickets: the GitHub reads are unchanged. With
+`assignee: me` the pollers, like the watcher, wait for a poll to learn whose tickets are the
+worker's, and fail that poll until then. A merged PR moves its ticket at most once: a ticket whose
+record is closed is never moved by it, and a later poll of the same merged PR moves nothing.
 
-**Hand moves under `record`.** The phase Symphony owns is not read back from Linear. A ticket's
+**Hand moves.** The phase Symphony owns is not read back from Linear. A ticket's
 phase is Symphony's once Symphony or the Director moved it (a claim, a handoff, a verdict, a move
 from the app, an agent's own move through its Linear tool, such as a CI Fix run sending its ticket
 to Rework or a plan run handing its plan to Plan Review); each of those writes the record before
@@ -3378,7 +3376,7 @@ back when Symphony starts, with the same events. Under `poll` every hand move ap
 `revert_failed`, and `recent`, the last ten, newest first, each with `identifier`, `record_phase`,
 `linear_phase`, `outcome` (`reverted` or `revert_failed`) and `at`.
 
-**The poll becomes the reconciler under `record`.** Nothing waits on the repository poll any more:
+**The poll becomes the reconciler.** Nothing waits on the repository poll any more:
 webhooks and Symphony's own moves keep the records, dispatch and the watchers read them, and a
 record change asks for its repository's cycle at once. So the poll runs every
 `linear.reconcile_interval_ms` (five minutes by default) instead of `issues.poll_interval_ms`, one
@@ -3403,8 +3401,7 @@ slot over `issues.poll_interval_ms`, and a poll that fails is tried again after
   makes no request beyond the poll's.
 
 The second and third steps run on their own after the poll, so the cycle never waits on them. The
-reconciler never decides a phase: it only projects the record's own. Under `poll` the repository
-poll runs every `issues.poll_interval_ms` and only observes, as before.
+reconciler never decides a phase: it only projects the record's own.
 
 `/api/v1/state`'s `reconcile` also carries `last_run_at`, `interval_ms`, `applied` (changes made in
 Linear its observations applied), `reapplied` (failed writes it made again) and

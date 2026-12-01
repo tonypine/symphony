@@ -21,6 +21,10 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   ticket falls outside an assignee-filtered poll. With no assignee configured, or when it cannot be
   resolved, it takes the affected ticket's assignee.
 
+  A filed ticket is put on Symphony's records at once (read back by id and observed under the scope
+  repo, `opts[:tracker]` and `opts[:observe]`), so the lanes that read it from its record next find
+  it before any webhook or poll.
+
   The same filer files the Conductor's tickets (`SymphonyElixir.SelfHeal.file_ticket/3`): those
   carry `team: :scope`, so a ticket for another repo goes to that repo's team rather than the
   affected ticket's, and `labels`, set once the ticket exists (a label that cannot be set is
@@ -32,7 +36,7 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
   require Logger
 
-  alias SymphonyElixir.{Config, Linear, RepoTeams}
+  alias SymphonyElixir.{Config, Linear, RepoTeams, TicketObservation, TicketRecord}
   alias SymphonyElixir.Linear.{Client, Issue}
 
   # Linear's priority scale: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
@@ -59,8 +63,29 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
       }
       |> Linear.Adapter.create_issue()
       |> labelled(Map.get(attrs, :labels, []))
+      |> recorded(scope, opts)
     end
   end
+
+  # The ticket just filed goes on Symphony's records now, under the scope repo, read back from the
+  # tracker by id as the Conductor's filing does (`SymphonyElixir.Conductor.Tree.observed/4`): the
+  # lanes that filed it read it from its record from here on (a reused fix ticket, its evidence, its
+  # move to Todo), with no webhook or poll in between. A read back that fails leaves the ticket
+  # filed: it is logged, and the ticket's first delivery or poll records it.
+  defp recorded({:ok, %{id: id, identifier: identifier}} = created, scope, opts) do
+    observe = Keyword.get(opts, :observe, &TicketObservation.observe/2)
+
+    with {:ok, [%Issue{} = issue | _rest]} <- tracker(opts).fetch_issue_states_by_ids([id]),
+         {:ok, _outcome} <- observe.(scope, issue) do
+      :ok
+    else
+      other -> Logger.warning("Could not put #{identifier} on Symphony's records once filed: #{inspect(other)}")
+    end
+
+    created
+  end
+
+  defp recorded(other, _scope, _opts), do: other
 
   defp labelled({:ok, %{id: id, identifier: identifier}} = created, labels) do
     for label <- labels do
@@ -83,10 +108,13 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
   def relate(_issue, _ticket, _opts), do: {:error, :invalid_related}
 
-  @doc "Attaches `body` as a comment on the fix ticket named `identifier`."
+  @doc """
+  Attaches `body` as a comment on the fix ticket named `identifier`, found by its record in Symphony
+  (`SymphonyElixir.TicketRecord`, `opts[:store]`).
+  """
   @spec attach(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def attach(identifier, body, opts) when is_binary(identifier) and is_binary(body) do
-    with {:ok, issue} <- tracker(opts).fetch_issue_by_identifier(identifier) do
+    with {:ok, issue} <- TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       tracker(opts).create_comment(issue.id, body)
     end
   end

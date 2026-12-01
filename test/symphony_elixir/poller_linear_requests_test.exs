@@ -103,48 +103,11 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
 
   @now ~U[2026-05-06 09:00:00Z]
 
-  for watched <- [1, 5] do
-    test "the CI poller sends one Linear read per repository and poll with #{watched} watched issues" do
-      start_linear!(unquote(watched))
-
-      assert {:ok, %{discovered: unquote(watched), processed: unquote(watched)}} =
-               CiPoller.poll_once(github: GreenGitHub, now: @now)
-
-      # `assignee: me` resolves the viewer once; each repository's states are read once. The poll
-      # only observes: the PR and CI watcher projects the machine CI labels, so it writes none.
-      assert linear_requests() == %{"SymphonyLinearViewer" => 1, "SymphonyLinearPoll" => 2}
-
-      # The steady-state budget stays flat as watched issues grow.
-      assert {:ok, %{processed: unquote(watched)}} = CiPoller.poll_once(github: GreenGitHub, now: DateTime.add(@now, 1, :minute))
-      assert linear_requests() == %{"SymphonyLinearPoll" => 2}
-
-      # Ticket reads carry no attachments: each watched ticket's PR comes from Symphony's record,
-      # and no attachment page is read, so none shows in `linear_usage`.
-      refute_ticket_reads_request_attachments()
-    end
-
-    test "the PR review poller sends one Linear read per repository and poll with #{watched} watched issues" do
-      start_linear!(unquote(watched))
-
-      assert {:ok, %{discovered: unquote(watched), processed: unquote(watched)}} =
-               PrReviewPoller.poll_once(github: GreenGitHub, current_gh_user: nil, now: @now)
-
-      assert linear_requests() == %{"SymphonyLinearViewer" => 1, "SymphonyLinearPoll" => 2}
-
-      assert {:ok, %{processed: unquote(watched)}} =
-               PrReviewPoller.poll_once(github: GreenGitHub, current_gh_user: nil, now: DateTime.add(@now, 1, :minute))
-
-      assert linear_requests() == %{"SymphonyLinearPoll" => 2}
-      refute_ticket_reads_request_attachments()
-    end
-  end
-
-  describe "under dispatch.source: record" do
+  describe "the pollers" do
     # The operator's usage block after an hour: neither poller counts a Linear request, and each still
     # reads its tickets' PRs from GitHub, so CI results and review comments still reach them.
     test "the CI poller and the PR review poller send no Linear request and still read every watched ticket's PR" do
       start_linear!(5)
-      dispatch_from!("record")
       learn_viewer!()
       observe_watched(5)
       Usage.reset()
@@ -194,11 +157,6 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
       refute "SymphonyLinearIssuesById" in Enum.map(Usage.snapshot().queries, & &1.query)
       assert {:ok, [%Issue{id: "issue-2", state: "Plan Review", labels: ["plan"]}]} = result.watching_result
     end
-  end
-
-  defp dispatch_from!(source) do
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: #{source}\n")
-    Cache.clear()
   end
 
   defp observe_records do
@@ -252,25 +210,6 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
       running: %{running.id => %{issue: running, identifier: running.identifier}},
       watching: %{"issue-2" => %{}}
     }
-  end
-
-  defp refute_ticket_reads_request_attachments do
-    queries = linear_queries()
-    assert queries != []
-    refute Enum.any?(queries, fn {_operation, query} -> query =~ "attachments" end)
-    # Nor does any read or write touch Linear's blocker links.
-    refute Enum.any?(queries, fn {_operation, query} -> query =~ ~r/inverseRelations|issueRelation/ end)
-    recorded = Enum.map(Usage.snapshot().queries, & &1.query)
-    assert "SymphonyLinearPoll" in recorded
-    refute "SymphonyLinearIssueAttachments" in recorded
-  end
-
-  defp linear_queries(acc \\ []) do
-    receive do
-      {:linear_query, operation, query} -> linear_queries([{operation, query} | acc])
-    after
-      0 -> acc
-    end
   end
 
   defp start_linear!(watched) do

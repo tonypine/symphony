@@ -135,6 +135,7 @@ defmodule SymphonyElixir.AgentRunnerProgressParkTest do
       held = %Issue{id: "issue-progress", identifier: "TP-337", title: "Leave Rework", state: "CI Fix", repo_key: "default", labels: []}
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [held])
       on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+      :ok = RunStore.update_ticket_state("issue-progress", %{issue_identifier: "TP-337", title: "Leave Rework"})
 
       assert {:ok, %{move: "unblock"}} = SymphonyElixir.DirectorMoves.move(:unblock, "TP-337", %{}, server: server)
 

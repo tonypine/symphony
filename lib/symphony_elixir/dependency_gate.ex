@@ -12,7 +12,7 @@ defmodule SymphonyElixir.DependencyGate do
   require Logger
 
   alias SymphonyElixir.AgentTools.TicketRepo
-  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketSignals, Tracker}
+  alias SymphonyElixir.{Config, DecisionRequest, DependencyAudit, Notifications, TicketRecord, TicketSignals}
   alias SymphonyElixir.HumanActions.PlainWords
 
   @type gate :: %{
@@ -133,24 +133,23 @@ defmodule SymphonyElixir.DependencyGate do
   def workspace_missing?(_workspace, _worker_host), do: false
 
   @doc """
-  Returns true when the tracker reports the issue in a terminal state.
+  Returns true when the issue's record in Symphony (`SymphonyElixir.TicketRecord`) is in a terminal
+  phase.
 
   Used before any dependency hold moves state, so an issue that already reached
   a terminal state (for example `Done` after its PR merged) is never reopened.
-  Lookup failures report false so a hold still applies when the state is unknown.
+  A ticket with no record, or a store that can't be read, reports false so a hold still applies
+  when the state is unknown. `opts[:store]` is the store the record is read from.
   """
-  @spec issue_terminal?(term()) :: boolean()
-  def issue_terminal?(issue), do: issue_terminal?(issue, &Tracker.fetch_issue_states_by_ids/1)
-
-  @spec issue_terminal?(term(), ([String.t()] -> term())) :: boolean()
-  def issue_terminal?(%{id: issue_id}, issue_state_fetcher) when is_binary(issue_id) do
-    case issue_state_fetcher.([issue_id]) do
-      {:ok, [%{state: state} | _]} when is_binary(state) -> terminal_state?(state)
+  @spec issue_terminal?(term(), keyword()) :: boolean()
+  def issue_terminal?(issue, opts \\ []) do
+    with %{id: issue_id} when is_binary(issue_id) <- issue,
+         {:ok, %{state: state}} when is_binary(state) <- TicketRecord.fetch(issue_id, opts) do
+      terminal_state?(state)
+    else
       _other -> false
     end
   end
-
-  def issue_terminal?(_issue, _issue_state_fetcher), do: false
 
   @doc """
   Pause the gated issue on a Needs Decision hold and emit the

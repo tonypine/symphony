@@ -11,6 +11,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
   alias SymphonyElixir.{Pauses, Questions, RunStore, SelfHeal, SubIssueWait}
   alias SymphonyElixir.PhaseSteps.WindowTests
   alias SymphonyElixir.PrWatch.Competitors
+  alias SymphonyElixir.Routing.Resolver
   alias SymphonyElixir.{StateMachine, TicketSignals, TicketState, TokenBudget}
   alias SymphonyElixir.TicketEvents.Journal
 
@@ -41,17 +42,20 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
   end
 
-  defmodule CannedLinearClient do
-    def fetch_issue_by_identifier(_identifier), do: Application.fetch_env!(:symphony_elixir, :director_moves_test_fetch)
+  # A run store whose records can't be read.
+  defmodule UnreadableStore do
+    def get_ticket_state(_issue_id), do: {:error, :mnesia_down}
   end
 
-  # The by-id read of a ticket with no record: it answers what the test put in the app env.
-  defmodule ByIdTracker do
-    def fetch_issue_states_by_ids(_ids), do: Application.fetch_env!(:symphony_elixir, :director_moves_test_by_id)
+  # A run store that finds a ticket only by its identifier, in a record that names no repository.
+  defmodule KeylessStore do
+    def get_ticket_state(_issue_id), do: nil
+    def list_all_ticket_states, do: Enum.map(RunStore.list_all_ticket_states(), &Map.put(&1, :repo_key, nil))
   end
 
   defmodule UnwritableStore do
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
+    def list_all_ticket_states, do: RunStore.list_all_ticket_states()
     def put_own_state_move(_issue_id, _at), do: {:error, :boom}
   end
 
@@ -132,7 +136,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
       Application.delete_env(:symphony_elixir, :director_moves_test_activity)
       Application.delete_env(:symphony_elixir, :director_moves_test_close)
       Application.delete_env(:symphony_elixir, :director_moves_test_workspace)
-      Application.delete_env(:symphony_elixir, :director_moves_test_by_id)
       SubIssueWait.reset_for_test(@waiting)
       restore_app_env(:audit_log_dir, previous_audit_dir)
       File.rm_rf(audit_dir)
@@ -511,6 +514,8 @@ defmodule SymphonyElixir.DirectorMovesTest do
       put_issues([%{plan("Plan Review") | repo_key: "repo-director"}])
 
       for request <- ["q1", "q2"] do
+        # The plan is back in Plan Review for each round, as its revision run hands it back.
+        :ok = RunStore.update_ticket_state("plan", %{phase: "Plan Review"})
         assert {:ok, %{to_state: "Rework"}} = DirectorMoves.move(:decisions, "MOT-30", %{picks: [%{question: "Q", answer: "B", request_comment_id: request}]}, opts)
         assert_received {:memory_tracker_reply, "plan", ^request, _reply}
         assert_received {:memory_tracker_state_update, "plan", "Rework"}
@@ -663,57 +668,30 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:error, {:conflict, "MOT-40 is not a plan; changes is for a plan"}} = DirectorMoves.move(:changes, "MOT-40", %{reason: "x"}, opts)
       assert {:error, {:conflict, _message}} = DirectorMoves.move(:changes, "MOT-30", %{reason: "x"}, opts)
 
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [plan("Plan Review")])
+      put_issues([plan("Plan Review")])
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [{:error, :comment_failed}])
       assert {:error, {:linear, :comment_failed}} = DirectorMoves.move(:changes, "MOT-30", %{reason: "x"}, opts)
     end
   end
 
   describe "a move Linear takes only half of" do
-    test "a rework comment whose move Linear refuses is recorded, and not posted twice when sent again", %{opts: opts} do
+    test "a rework comment whose move Linear refuses keeps the move on the record, for the reconciler to project", %{opts: opts} do
       put_issues([%{plan("Plan Review") | repo_key: "repo-director"}])
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_failed}])
 
       assert {:error, {:partial, message}} = DirectorMoves.move(:rework, "MOT-30", %{reason: "No"}, opts)
 
       assert message ==
-               "posted the comment on MOT-30, but Linear refused the move to Rework (:state_failed); send it again to make the move without posting the comment twice"
+               "posted the comment on MOT-30 and moved it to Rework in Symphony, but Linear refused the move (:state_failed); Symphony moves it in Linear again on its own"
 
       assert_received {:memory_tracker_comment, "plan", "Sent to Rework by the Director:\n\nNo"}
 
-      assert [%{"move" => "rework", "from_state" => "Plan Review", "to_state" => "Plan Review", "comment" => "Sent to Rework by the Director:\n\nNo", "failed" => "move"}] =
+      assert [%{"move" => "rework", "from_state" => "Plan Review", "comment" => "Sent to Rework by the Director:\n\nNo", "failed" => "move"}] =
                audit_records()
 
-      # The person action matches its audit record: the ticket stayed where it was.
-      assert ticket_events("repo-director", "plan", "person.action") == [{"person.action", %{action: "move", move: "rework", from: "Plan Review", to: "Plan Review"}}]
-
-      assert {:ok, %{to_state: "Rework", commented: true}} = DirectorMoves.move(:rework, "MOT-30", %{reason: "No"}, opts)
-      refute_received {:memory_tracker_comment, _id, _body}
-      assert_received {:memory_tracker_state_update, "plan", "Rework"}
-
-      # The move that went through carries the person's reason on the ticket's history, for the re-plan run.
-      assert [_refused, {"person.action", %{move: "rework", to: "Rework", reason: "No"}}] = ticket_events("repo-director", "plan", "person.action")
-
-      # Once the move went through, the same reason later is a new comment.
-      assert {:ok, _result} = DirectorMoves.move(:rework, "MOT-30", %{reason: "No"}, opts)
-      assert_received {:memory_tracker_comment, "plan", _body}
-    end
-
-    test "a different reason, or the ticket in another state, posts the comment again", %{opts: opts} do
-      put_issues([pr("Code Review")])
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_failed}])
-      assert {:error, {:partial, _message}} = DirectorMoves.move(:backlog, "MOT-40", %{note: "Later"}, opts)
-      assert_received {:memory_tracker_comment, "pr", _body}
-
-      assert {:ok, _result} = DirectorMoves.move(:backlog, "MOT-40", %{note: "Much later"}, opts)
-      assert_received {:memory_tracker_comment, "pr", "Moved to Backlog by the Director:\n\nMuch later"}
-
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_failed}])
-      assert {:error, {:partial, _message}} = DirectorMoves.move(:backlog, "MOT-40", %{note: "Later"}, opts)
-      assert_received {:memory_tracker_comment, "pr", _body}
-      put_issues([pr("In Progress")])
-      assert {:ok, _result} = DirectorMoves.move(:backlog, "MOT-40", %{note: "Later"}, opts)
-      assert_received {:memory_tracker_comment, "pr", "Moved to Backlog by the Director:\n\nLater"}
+      # The record holds the move and marks it for the reconciler: the move is not sent again.
+      assert %{phase: "Rework", pending_projection: [_projection]} = RunStore.get_ticket_state("plan")
+      assert {:error, {:conflict, _message}} = DirectorMoves.move(:approve_plan, "MOT-30", %{}, opts)
     end
   end
 
@@ -746,6 +724,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert_received {:memory_tracker_comment, "pr", "Moved to Backlog by the Director:\n\nWait for the API"}
       assert_received {:memory_tracker_state_update, "pr", "Backlog"}
 
+      put_issues([pr("In Progress")])
       assert {:ok, %{commented: false}} = DirectorMoves.move(:backlog, "MOT-40", %{note: nil}, opts)
       refute_received {:memory_tracker_comment, _id, _body}
 
@@ -848,6 +827,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{to_state: "Canceled"}} = DirectorMoves.move(:cancel, "MOT-40", %{}, opts)
       refute_received {:close_pr, _url}
 
+      put_issues([cancel_issue("Code Review")])
       Application.put_env(:symphony_elixir, :director_moves_test_activity, {:ok, %{state: "open"}})
       Application.put_env(:symphony_elixir, :director_moves_test_close, {:error, :forbidden})
 
@@ -1327,15 +1307,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert deciding("pr")
     end
 
-    test "a Question the store can't answer stops Send Decisions before any reply", %{opts: opts} do
-      # A plan no repo routes has no record to answer on.
-      put_issues([plan("Plan Review")])
-      picks = [%{question: "Q", answer: "B", question_id: "q-1", request_comment_id: "comment-9"}]
-
-      assert {:error, {:store, "couldn't answer the question on MOT-30: " <> _reason}} = DirectorMoves.move(:decisions, "MOT-30", %{picks: picks}, opts)
-      refute_received {:memory_tracker_reply, _issue_id, _comment_id, _body}
-    end
-
     test "Undo within its window reopens the Question and pauses the ticket on it again", %{opts: opts, clock: clock} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       id = ask_signing()
@@ -1438,7 +1409,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       picks = [%{question: "Q", answer: "B", question_id: "q-gone", request_comment_id: "comment-9"}]
       # Nothing is marked pending: the reply has no Question to post it from, so the move fails as before.
       assert {:error, {:linear, :linear_down}} = DirectorMoves.move(:decisions, "MOT-30", %{picks: picks}, opts)
-      assert RunStore.get_ticket_state("plan") == nil
+      assert TicketState.normalize(RunStore.get_ticket_state("plan")).pending_projection == []
     end
   end
 
@@ -2056,36 +2027,40 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:error, :issue_not_found} = DirectorMoves.undo("MOT-404", opts)
     end
 
-    test "Linear's errors come back, and a failed comment leaves the state alone", %{opts: opts} do
+    test "Linear's errors come back, and a failed comment asks Linear for no move", %{opts: opts} do
       put_issues([plan("Plan Review")])
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :comment_failed})
 
       assert {:error, {:linear, :comment_failed}} = DirectorMoves.move(:rework, "MOT-30", %{reason: "No"}, opts)
       refute_received {:memory_tracker_state_update, _id, _state}
 
+      put_issues([plan("Plan Review")])
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_failed})
       assert {:error, {:linear, :state_failed}} = DirectorMoves.move(:approve_plan, "MOT-30", %{}, opts)
       assert audit_records() == []
     end
 
-    test "a Linear read that fails comes back as Linear's error, and its not-found as not found", %{opts: opts} do
-      write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear", tracker_api_token: "token")
-      Application.put_env(:symphony_elixir, :linear_client_module, CannedLinearClient)
+    test "a ticket with no record is not found, and a record that can't be read is the store's error", %{opts: opts} do
+      put_issues([pr("Todo")])
+      RunStore.delete_ticket_state("pr")
 
-      rate_limited = {:linear_graphql_errors, [%{"message" => "Rate limited"}]}
+      assert DirectorMoves.move(:backlog, "MOT-40", %{}, opts) == {:error, :issue_not_found}
 
-      for {response, expected} <- [
-            {{:error, {:linear_graphql_errors, [%{"message" => "Entity not found: Issue"}]}}, {:error, :issue_not_found}},
-            {{:error, rate_limited}, {:error, {:linear, rate_limited}}},
-            {{:error, :issue_not_found}, {:error, :issue_not_found}},
-            {{:error, :timeout}, {:error, {:linear, :timeout}}}
-          ] do
-        Application.put_env(:symphony_elixir, :director_moves_test_fetch, response)
-        assert DirectorMoves.move(:backlog, "MOT-40", %{}, opts) == expected
-      end
-    after
-      Application.delete_env(:symphony_elixir, :linear_client_module)
-      Application.delete_env(:symphony_elixir, :director_moves_test_fetch)
+      assert {:error, {:store, "couldn't read MOT-40's record: :mnesia_down"}} =
+               DirectorMoves.move(:backlog, "MOT-40", %{}, Keyword.put(opts, :store, UnreadableStore))
+
+      refute_received {:memory_tracker_state_update, _id, _state}
+    end
+
+    test "a Question the store can't answer stops Send Decisions before any reply", %{opts: opts} do
+      # A record that names no repository has no Question to answer on.
+      put_issues([plan("Plan Review")])
+      picks = [%{question: "Q", answer: "B", question_id: "q-1", request_comment_id: "comment-9"}]
+
+      assert {:error, {:store, "couldn't answer the question on MOT-30: " <> _reason}} =
+               DirectorMoves.move(:decisions, "MOT-30", %{picks: picks}, Keyword.put(opts, :store, KeylessStore))
+
+      refute_received {:memory_tracker_reply, _issue_id, _comment_id, _body}
     end
   end
 
@@ -2104,6 +2079,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert %{phase: @waiting} = RunStore.get_ticket_state("plan")
 
       RunStore.delete_ticket_state("plan")
+      put_issues([%{plan("Plan Review") | repo_key: "repo-director"}])
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :linear_down}])
 
       log =
@@ -2216,14 +2192,13 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{to_state: "Plan Review"}} = DirectorMoves.undo("MOT-30", opts)
     end
 
-    test "fails when Linear refuses the move back, and keeps the move to undo", %{opts: opts} do
+    test "a move back Linear refuses is Linear's error, and the record keeps the move back", %{opts: opts} do
       put_issues([pr("In Progress")])
       assert {:ok, _result} = DirectorMoves.move(:backlog, "MOT-40", %{}, opts)
-      put_issues([pr("Backlog")])
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :boom}])
 
       assert {:error, {:linear, :boom}} = DirectorMoves.undo("MOT-40", opts)
-      assert {:ok, _result} = DirectorMoves.undo("MOT-40", opts)
+      assert %{phase: "In Progress"} = RunStore.get_ticket_state("pr")
     end
   end
 
@@ -2253,16 +2228,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
     assert log =~ "Failed to record director_move audit event"
   after
     Application.put_env(:symphony_elixir, :audit_log_dir, Path.join(System.tmp_dir!(), "unused"))
-  end
-
-  test "an event the ledger can't write still makes the move and its audit record", %{opts: opts} do
-    put_issues([%{pr("In Progress") | repo_key: "  "}])
-
-    log = capture_log(fn -> assert {:ok, %{move: "backlog", to_state: "Backlog"}} = DirectorMoves.move(:backlog, "MOT-40", %{}, opts) end)
-
-    assert log =~ "Failed to record the person.action event on issue_id=pr"
-    assert_received {:memory_tracker_state_update, "pr", "Backlog"}
-    assert [%{"move" => "backlog"}] = audit_records()
   end
 
   describe "a question Symphony paused the ticket on" do
@@ -3246,7 +3211,8 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
     test "the phase the ticket leaves is the record's, not the one Linear still shows", %{opts: opts, clock: clock} do
       owned("repo-director", "Todo")
-      put_issues([%{pr("QA") | repo_key: "repo-director"}])
+      # Linear still shows QA; the record says Todo.
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{pr("QA") | repo_key: "repo-director"}])
 
       assert {:ok, %{from_state: "Todo", to_state: "Todo", moved: false}} = DirectorMoves.move(:move, "MOT-40", %{to: "Todo"}, opts)
       refute_received {:memory_tracker_state_update, _id, _state}
@@ -3279,50 +3245,12 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert log =~ "Linear refused the move"
     end
 
-    test "a Backlog ticket Symphony has no record of is read from Linear, recorded, and moved to Todo", %{opts: opts} do
-      RunStore.delete_ticket_state("pr")
-      put_issues([%{pr("Backlog") | repo_key: "repo-director"}])
-      refute RunStore.get_ticket_state("pr")
-
-      assert {:ok, %{from_state: "Backlog", to_state: "Todo", moved: true}} = DirectorMoves.move(:move, "MOT-40", %{to: "Todo"}, opts)
-      assert_received {:memory_tracker_fetch_issue_states_by_ids, ["pr"]}
-      assert_received {:memory_tracker_state_update, "pr", "Todo"}
-
-      assert %{repo_key: "repo-director", phase: "Todo", phase_owner: :symphony, title: "Add checkout", observed_from: :by_id} =
-               "pr" |> RunStore.get_ticket_state() |> TicketState.normalize()
-    end
-
-    test "a ticket with no record whose by-id read fails or doesn't return it is refused, and no record is written", %{opts: opts} do
-      RunStore.delete_ticket_state("pr")
-      put_issues([%{pr("Backlog") | repo_key: "repo-director"}])
-      opts = Keyword.put(opts, :tracker, ByIdTracker)
-
-      Application.put_env(:symphony_elixir, :director_moves_test_by_id, {:ok, []})
-
-      assert {:error, {:conflict, "Symphony couldn't read MOT-40 from Linear to record it, so it can't move it: Linear didn't return it"}} =
-               DirectorMoves.move(:move, "MOT-40", %{to: "Todo"}, opts)
-
-      Application.put_env(:symphony_elixir, :director_moves_test_by_id, {:error, :linear_down})
-
-      assert {:error, {:conflict, "Symphony couldn't read MOT-40 from Linear to record it, so it can't move it: :linear_down"}} =
-               DirectorMoves.move(:move, "MOT-40", %{to: "Todo"}, opts)
-
-      refute RunStore.get_ticket_state("pr")
-      refute_received {:memory_tracker_state_update, _id, _state}
-    end
-
-    test "refuses a phase the repo doesn't name and a ticket in no configured repository", %{opts: opts} do
+    test "refuses a phase the repo doesn't name", %{opts: opts} do
       owned("repo-director", "QA")
       assert {:error, {:invalid, "to is required"}} = DirectorMoves.move(:move, "MOT-40", %{to: " "}, opts)
 
       assert {:error, {:conflict, "Shipping is not a phase of MOT-40's workflow; it names Backlog, Todo, In Progress" <> _rest}} =
                DirectorMoves.move(:move, "MOT-40", %{to: "Shipping"}, opts)
-
-      RunStore.delete_ticket_state("pr")
-      put_issues([pr("QA")])
-
-      assert {:error, {:conflict, "MOT-40 is in no repository Symphony is configured for, so Symphony doesn't track it"}} =
-               DirectorMoves.move(:move, "MOT-40", %{to: "Todo"}, opts)
 
       refute_received {:memory_tracker_state_update, _id, _state}
     end
@@ -3355,7 +3283,42 @@ defmodule SymphonyElixir.DirectorMovesTest do
     end
   end
 
-  defp put_issues(issues), do: Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+  # The tickets as Linear holds them (the memory tracker the moves write to) and as Symphony's record
+  # holds them, which the moves read: a ticket that routes to a repository gets its record, or the
+  # record it has takes the ticket's state and fields.
+  defp put_issues(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+    Enum.each(issues, &put_record/1)
+  end
+
+  defp put_record(%Issue{} = issue) do
+    case Resolver.with_repo_key(issue, Config.system!().repos) do
+      %Issue{repo_key: repo_key} when is_binary(repo_key) -> put_record(issue, repo_key)
+      # A ticket no route names, and no test placed in a repository, is the primary repository's.
+      _unrouted when is_nil(issue.repo_key) -> put_record(issue, Config.repo_key!())
+      _unrouted -> :ok
+    end
+  end
+
+  defp put_record(%Issue{} = issue, repo_key) do
+    fields = %{
+      issue_identifier: issue.identifier,
+      title: issue.title,
+      phase: issue.state,
+      labels: issue.labels,
+      sub_issues: issue.sub_issues,
+      parent: issue.parent,
+      description: issue.description,
+      priority: issue.priority,
+      assignee: issue.assignee_id,
+      url: issue.url
+    }
+
+    case RunStore.get_ticket_state(issue.id) do
+      nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: issue.id}, fields))
+      _record -> :ok = RunStore.update_ticket_state(issue.id, fields)
+    end
+  end
 
   defp conductor_ticket!(phase) do
     put_issues([%{pr(phase) | repo_key: "repo-director"}])

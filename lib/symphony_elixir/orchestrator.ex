@@ -58,6 +58,7 @@ defmodule SymphonyElixir.Orchestrator do
     TicketEvents,
     TicketObservation,
     TicketPullRequest,
+    TicketRecord,
     TicketSignals,
     TicketState,
     TokenBudget,
@@ -2216,6 +2217,9 @@ defmodule SymphonyElixir.Orchestrator do
     :id,
     :identifier,
     :title,
+    :description,
+    :team,
+    :project,
     :state,
     :labels,
     :priority,
@@ -2229,10 +2233,10 @@ defmodule SymphonyElixir.Orchestrator do
   ]
 
   # An issue rebuilt from its record (`Candidates.issue_from_record/1`) decides with what its record
-  # says. What only a Linear read gives (comments, rulings, linked issues and branch) comes from the
-  # issue Symphony already holds for the ticket when it has one (the poll cache's for a candidate, a
-  # run's or the started candidate's for the tick and the revalidation), with the `updatedAt` it was
-  # read at, so the quality gate keys its verdict on the text it scored.
+  # says, its title and description included. What the record does not keep (linked issues and
+  # branch) comes from the issue Symphony already holds for the ticket when it has one (the poll
+  # cache's for a candidate, a run's or the started candidate's for the tick and the revalidation),
+  # with the `updatedAt` it was read at, which the quality gate keys its verdict on.
   defp with_held_text(%Issue{} = issue, nil), do: issue
   defp with_held_text(%Issue{} = issue, %Issue{} = held), do: struct(held, Map.take(issue, @record_issue_fields))
 
@@ -2553,10 +2557,6 @@ defmodule SymphonyElixir.Orchestrator do
   @doc false
   @spec available_slots_for_test(State.t()) :: non_neg_integer()
   def available_slots_for_test(%State{} = state), do: available_slots(state)
-
-  @doc false
-  @spec quality_gate_input_for_test(State.t(), [Issue.t()], term()) :: [Issue.t()]
-  def quality_gate_input_for_test(%State{} = state, issues, context \\ :poll) when is_list(issues), do: with_text_read(issues, state, context)
 
   @doc false
   @spec put_blocked_for_test(State.t(), [Issue.t()]) :: State.t()
@@ -3318,7 +3318,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp start_quality_gate_task(issues, %State{} = state, context, gate_config) do
     cache = state.quality_gate_cache
     comment_keys = state.quality_gate_comment_keys
-    issues = with_text_read(issues, state, context)
 
     case start_async_task(fn ->
            {:quality_gate_result, evaluate_quality_gate_with_comments(issues, gate_config, cache, comment_keys)}
@@ -3334,18 +3333,6 @@ defmodule SymphonyElixir.Orchestrator do
         handle_quality_gate_exit(state, context, reason)
     end
   end
-
-  # The gate scores a ticket's text, which only the poll reads. A poll candidate no repo's poll cache
-  # has (one only the records have) waits for its repo's poll instead of being scored on an empty
-  # description.
-  defp with_text_read(issues, %State{} = state, :poll) do
-    polled = for {_repo, entry} <- state.repo_poll_cache, %Issue{id: id} <- Map.get(entry, :issues, []), into: MapSet.new(), do: id
-    {read, unread} = Enum.split_with(issues, &MapSet.member?(polled, &1.id))
-    if unread != [], do: Logger.debug("Quality gate waits for the poll to read #{Enum.map_join(unread, ", ", &issue_context/1)}")
-    read
-  end
-
-  defp with_text_read(issues, _state, _retry), do: issues
 
   defp evaluate_quality_gate_with_comments(issues, gate_config, cache, comment_keys) do
     questions = quality_gate_questions(issues)
@@ -5129,29 +5116,14 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # Linear answers an unknown identifier with an "Entity not found" GraphQL error rather than a null issue.
-  defp fetch_issue_by_identifier(identifier) do
-    case Tracker.fetch_issue_by_identifier(identifier) do
-      {:error, {:linear_graphql_errors, errors}} = error ->
-        if Tracker.issue_not_found?({:linear_graphql_errors, errors}), do: {:error, :issue_not_found}, else: error
-
-      result ->
-        result
-    end
-  end
-
-  # A start reads the ticket by identifier, which carries no repo key, so it takes its record's: the
-  # run works in the repository the record holds, never the primary one (MOT-104, TP-1566). A ticket
-  # with no repository on its record keeps none, and `refute_no_repository/1` refuses it after the
-  # Start refusals, in `TicketMoves.check(:start)`'s order.
+  # A start reads the ticket by identifier from its record, never from Linear: the run works in the
+  # repository the record holds, never the primary one (MOT-104, TP-1566). A ticket with no record
+  # is not found.
   defp fetch_issue_to_start(identifier) do
-    with {:ok, %Issue{} = issue} <- fetch_issue_by_identifier(identifier) do
-      {:ok, %{issue | repo_key: issue_repo_key(issue) || RunStore.ticket_repo_key(issue.id)}}
+    case TicketRecord.fetch(identifier) do
+      {:ok, %Issue{} = issue} -> {:ok, issue}
+      {:error, reason} -> if TicketRecord.not_found?(reason), do: {:error, :issue_not_found}, else: {:error, reason}
     end
-  end
-
-  defp refute_no_repository(%Issue{} = issue) do
-    if is_binary(issue_repo_key(issue)), do: :ok, else: {:error, {:start_refused, StartNow.no_repository_reason()}}
   end
 
   # Start now (`start_issue/3`) answers with the same reason the state payload's `start` field
@@ -6910,18 +6882,36 @@ defmodule SymphonyElixir.Orchestrator do
     RetiredStates.report()
   end
 
-  defp startup_candidate_issues_result do
-    Tracker.fetch_candidate_issues()
+  # The startup cleanup's tickets come from Symphony's records, never from Linear: the ones in the
+  # active states are tracked, the ones in the terminal states have their workspaces removed.
+  defp startup_record_issues do
+    with {:ok, repos} <- Config.repos() do
+      Enum.reduce_while(repos, {:ok, []}, &add_startup_record_issues/2)
+    end
   end
 
-  defp startup_terminal_issues_result do
-    Tracker.fetch_issues_by_states(Config.settings!().tracker.terminal_states)
+  defp add_startup_record_issues(%{name: repo_key}, {:ok, acc}) do
+    case RunStore.list_ticket_states(repo_key) do
+      records when is_list(records) ->
+        filed = Enum.filter(records, &is_nil(Map.get(&1, :removed_at)))
+        {:cont, {:ok, acc ++ Candidates.issues_from_records(filed)}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
+    end
   end
+
+  defp startup_issues_in({:ok, issues}, states) do
+    wanted = MapSet.new(states, &normalize_issue_state/1)
+    {:ok, Enum.filter(issues, &(is_binary(&1.state) and MapSet.member?(wanted, normalize_issue_state(&1.state))))}
+  end
+
+  defp startup_issues_in({:error, _reason} = error, _states), do: error
 
   defp log_startup_terminal_workspace_cleanup_result({:ok, _issues}), do: :ok
 
   defp log_startup_terminal_workspace_cleanup_result({:error, reason}) do
-    Logger.warning("Skipping startup terminal workspace cleanup; failed to fetch terminal issues: #{inspect(reason)}")
+    Logger.warning("Skipping startup terminal workspace cleanup; failed to read the terminal tickets' records: #{inspect(reason)}")
   end
 
   defp run_terminal_workspace_cleanup(repo_key, {:ok, issues}) do
@@ -6942,8 +6932,10 @@ defmodule SymphonyElixir.Orchestrator do
   defp start_startup_workspace_lifecycle_task(repo_keys, now_ms) when is_list(repo_keys) do
     start_async_task(fn ->
       check_tracker_workflow_states()
-      candidate_issues_result = startup_candidate_issues_result()
-      terminal_issues_result = startup_terminal_issues_result()
+      tracker_settings = Config.settings!().tracker
+      record_issues = startup_record_issues()
+      candidate_issues_result = startup_issues_in(record_issues, tracker_settings.active_states)
+      terminal_issues_result = startup_issues_in(record_issues, tracker_settings.terminal_states)
 
       tracked_issue_identifiers_result =
         startup_tracked_issue_identifiers(candidate_issues_result, terminal_issues_result)
@@ -9428,7 +9420,6 @@ defmodule SymphonyElixir.Orchestrator do
     if server_available?(server) do
       with {:ok, %Issue{} = issue} <- fetch_issue_to_start(identifier),
            :ok <- refute_start(server, issue),
-           :ok <- refute_no_repository(issue),
            {:ok, issue} <- StartNow.follow(issue, fetch: &fetch_issue_to_start/1),
            {:ok, issue} <- claim_for_start(issue) do
         GenServer.call(server, start_message(issue, note, Keyword.get(opts, :slot)))

@@ -78,13 +78,14 @@ defmodule SymphonyElixir.PrWatch.CompetitorsTest do
       refute log =~ "competitors_unlinked"
     end
 
-    test "a competitor whose ticket has no record, or a record still open, has not landed" do
+    test "a competitor whose ticket has no record, a record still open, or one with no phase, has not landed" do
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-3", %{issue_identifier: "TP-3", phase: "QA"}))
-      wait = wait!([link(1), link(3)])
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-5", %{issue_identifier: "TP-5"}))
+      wait = wait!([link(1), link(3), link(5)])
 
-      log = capture_log(fn -> send(self(), {:settled, Competitors.settle(@issue, wait, [link(1), link(3)], race([]), opts())}) end)
+      log = capture_log(fn -> send(self(), {:settled, Competitors.settle(@issue, wait, [link(1), link(3), link(5)], race([]), opts())}) end)
       assert_received {:settled, %{wait: nil, links: []}}
-      assert log =~ "unlinked=TP-1,TP-3"
+      assert log =~ "unlinked=TP-1,TP-3,TP-5"
     end
 
     test "a wait whose reasons the store won't clear stays as it was" do

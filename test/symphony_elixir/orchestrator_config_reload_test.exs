@@ -68,7 +68,7 @@ defmodule SymphonyElixir.OrchestratorConfigReloadTest do
     # Config that can't be read reads as its error, so fixing it is a change too.
     File.write!(Workflow.symphony_file_path(), "repositories: [unclosed\n")
     :ok = Cache.clear()
-    assert {_source, %{nil => {:error, _reason}}} = Settings.read()
+    assert %{nil => {:error, _reason}} = Settings.read()
   end
 
   test "the orchestrator attaches once per name, a restart replaces its handler, and a stop detaches it" do

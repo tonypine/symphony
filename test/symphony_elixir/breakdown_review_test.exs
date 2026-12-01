@@ -35,6 +35,11 @@ defmodule SymphonyElixir.BreakdownReviewTest do
     write_workflow_file!(Workflow.workflow_file_path())
     SubIssueWait.reset_for_test(@waiting)
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+
+    # The sub-tickets are filed: each has its record, which the guard moves.
+    for id <- ["c1", "c2", "c3", "c4"],
+        do: :ok = RunStore.put_ticket_state(TicketState.new(Config.repo_key!(), id, %{issue_identifier: "MT-#{id}", phase: "Backlog"}))
+
     :ok
   end
 
@@ -329,6 +334,7 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       assert log =~ ":timeout"
 
       put_history("parent", [approval()], [history_sub("c1", "Backlog")])
+      %{phase_at: filed_at} = RunStore.get_ticket_state("c1")
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
 
       log = capture_log(fn -> assert review([parent], orchestrator_state()).breakdown_reviews == %{} end)
@@ -336,7 +342,11 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       refute log =~ "Moved"
       refute_received {:memory_tracker_comment, _id, _body}
 
-      # A failed comment is logged; the sub-issues moved, so the review is done.
+      # The refused move left the record in Todo, for the reconciler to project; here the sub-ticket
+      # is back in Backlog, so the next poll moves it again. A failed comment is logged; the
+      # sub-issues moved, so the review is done.
+      assert %{phase: "Todo"} = RunStore.get_ticket_state("c1")
+      :ok = RunStore.update_ticket_state("c1", %{phase: "Backlog", phase_at: filed_at})
       Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result)
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :boom})
       log = capture_log(fn -> assert review([parent], orchestrator_state()).breakdown_reviews == %{"parent" => ["c1"]} end)
@@ -454,6 +464,7 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       ])
 
       put_history("parent-poll", [approval()], [history_sub("c1", "Backlog"), history_sub("c2", "Done")])
+      :ok = RunStore.update_ticket_state("c2", %{phase: "Done"})
 
       orchestrator_name = Module.concat(__MODULE__, :ReviewOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)

@@ -2740,7 +2740,7 @@ Dynamic reload behavior:
   binding, require restart unless the implementation explicitly supports live rebind/re-supervision.
 - The orchestrator refreshes selected live state from config, including polling cadence and global
   concurrency limit.
-- A reload that changes what dispatch reads (the dispatch source, the configured repositories, a
+- A reload that changes what dispatch reads (the configured repositories, a
   repository's active and terminal states, labels, assignee and ticket priorities, the agent slot
   limits and token budgets) SHOULD run a dispatch cycle at once, coalesced with one in flight, so a
   ticket the change frees does not wait for the next poll. A reload that leaves them as they were
@@ -3705,7 +3705,9 @@ re-establishes the hold if checks are still pending.
 
 The orchestrator continues to own active-state dispatch, retry, run-store run records, and
 dashboard-visible agent execution. The PR review poller owns review-comment polling, its rework
-transitions and tracked PR cleanup; the PR and CI watcher owns every CI and merge decision. Pending
+transitions and tracked PR cleanup, and settles a merged PR once: it reads the ticket from its
+record, never moves one whose record is closed, and a later poll of the same merged PR moves nothing.
+The PR and CI watcher owns every CI and merge decision. Pending
 review-comment, merge-conflict, and CI-failure prompt context lookups use the issue's repository
 scope when one is known, and otherwise search the configured repositories.
 
@@ -5702,21 +5704,22 @@ Note:
 
 An implementation MUST support these tracker adapter operations:
 
-1. `fetch_candidate_issues()`
-   - Return issues in configured active states for a configured project.
+1. `fetch_candidate_issues_for_repo(repo)`
+   - Return a repository's issues in the configured active states, which the poll files into the
+     service's records.
 
-2. `fetch_issues_by_states(state_names)`
-   - Used for startup terminal cleanup.
+2. `fetch_issue_states_by_ids(issue_ids)`
+   - Used to file a ticket the service has no record of yet.
 
-3. `fetch_issue_states_by_ids(issue_ids)`
-   - Used for active-run reconciliation.
+Once a ticket is filed, nothing reads it from the tracker: the startup terminal cleanup, a start by
+identifier, the pollers and the gates read the service's own record of it.
 
 An implementation that reviews plans (Section 8, plan review rule) also supports:
 
-4. `create_comment_with_id(issue_id, body)`
+3. `create_comment_with_id(issue_id, body)`
    - Post `body` on the issue and return the id the tracker gave the new comment, so a later reply
      goes under it without reading the comments back.
-5. `create_reply(issue_id, comment_id, body)`
+4. `create_reply(issue_id, comment_id, body)`
    - Post `body` on the issue as a reply under `comment_id`.
 
 A plan review reads the parent's history from the service's own record, never from the tracker:
@@ -5735,7 +5738,7 @@ Linear-specific requirements for `issues.provider == "linear"`:
 - `issues.linear.scope.labels` maps to `labels: { some: { name: { in: [...] } } }`
 - Candidate issue queries build one GraphQL `IssueFilter` variable dynamically,
   omitting unconfigured keys instead of sending null operands.
-- If `issues.linear.assignee` is set, `fetch_candidate_issues()` returns only issues whose Linear
+- If `issues.linear.assignee` is set, `fetch_candidate_issues_for_repo(repo)` returns only issues whose Linear
   assignee matches the configured value by adding `assignee: { id: { in: [...] } }`
   to the server-side candidate filter. The special value `"me"` resolves the current viewer ID.
 - Issue-state refresh still uses the by-id query without an assignee filter and returns requested
@@ -5827,10 +5830,10 @@ Orchestrator behavior on tracker errors:
   settle, is unrouted and the next poll files it. An `Issue` remove changes nothing. The work runs
   within the request and bounded in time; a failure is logged and counted and the answer stays
   `200`.
-- Request budget: the CI and PR review pollers each read their watched states once per poll for
-  every repository together, not once per repository; the PR review poller takes an issue it needs
-  from that read before asking Linear for it. With `assignee: me`, the viewer behind the API key is
-  looked up once and reused.
+- Request budget: the CI and PR review pollers read their watched tickets from Symphony's ticket
+  records, once per poll for every repository together, and make no Linear request; the PR review
+  poller takes an issue it needs outside those from its record. With `assignee: me`, the viewer
+  behind the API key is looked up once and reused.
 
 ### 11.5 Tracker Writes (Important Boundary)
 
@@ -7932,7 +7935,7 @@ on_retry_timer(issue_id, state):
   if missing:
     return state
 
-  candidates = tracker.fetch_candidate_issues()
+  candidates = records.candidates()
   if fetch failed:
     return schedule_retry(state, issue_id, retry_entry.attempt + 1, {
       identifier: retry_entry.identifier,
@@ -8061,7 +8064,6 @@ infrastructure.
 - Per-repo candidate fetch tags returned issues with `repo_key`.
 - Duplicate issue IDs across repo candidate result sets become conflict rows and are excluded from
   dispatch.
-- Empty `fetch_issues_by_states([])` returns empty without API call
 - Pagination preserves order across multiple pages
 - Blockers are normalized from inverse relations of type `blocks`
 - Labels are normalized to lowercase
@@ -8239,9 +8241,9 @@ infrastructure.
 - Service CLI exits with success when application starts and shuts down normally.
 - Service CLI exits nonzero when startup fails or the host process exits abnormally.
 - One-shot CLI mode is `symphony run <issue-identifier> [--config path] [--timeout duration] [--no-retry]`.
-- One-shot mode loads `symphony.yml` and the matched repo `WORKFLOW.md` through the normal config
-  and repo-route resolution path, resolves the issue through the tracker, and runs exactly one
-  synchronous issue lifecycle.
+- One-shot mode loads `symphony.yml`, reads the issue and its repo from Symphony's record of it (an
+  issue Symphony holds no record of is not found), loads that repo's `WORKFLOW.md`, and runs exactly
+  one synchronous issue lifecycle.
 - One-shot mode starts only the runtime dependencies needed by the agent path, durable run store,
   scoped tools, and verification support. It MUST NOT start the polling loop, HTTP server,
   dashboard, PR review poller, CI poller, or durable retry-queue dispatch loop.

@@ -592,14 +592,6 @@ defmodule SymphonyElixir.Config do
   def prompt_brief_max_tokens, do: ledger_setting(:prompt_brief_max_tokens)
 
   @doc """
-  Where the PR and CI pollers read the tickets they watch from: symphony.yml's `dispatch.source`,
-  read on each call, else `poll` (a Linear read). `record` reads the ticket records
-  (`SymphonyElixir.Dispatch.Candidates`). The orchestrator dispatches from the records either way.
-  """
-  @spec dispatch_source() :: String.t()
-  def dispatch_source, do: dispatch_setting(:source)
-
-  @doc """
   How long after a ticket's creation in Linear its first dispatch waits for its relations
   (`SymphonyElixir.Dispatch.Settle`): five seconds. The settle ends then, or at the ticket's next
   record change, whichever comes first, and the ticket is judged from its record. A constant, not a
@@ -645,16 +637,6 @@ defmodule SymphonyElixir.Config do
       end
 
     Map.fetch!(ledger, field)
-  end
-
-  defp dispatch_setting(field) do
-    dispatch =
-      case system() do
-        {:ok, system_config} -> system_config.dispatch
-        {:error, _reason} -> %Schema.Dispatch{}
-      end
-
-    Map.fetch!(dispatch, field)
   end
 
   # A symphony.yml setting with no default of its own: unset, or while symphony.yml can't be

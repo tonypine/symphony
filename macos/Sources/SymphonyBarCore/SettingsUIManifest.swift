@@ -40,7 +40,6 @@ public enum SettingsUIManifest {
         "conductor.watch.run_minutes",
         "conductor.watch.run_tokens",
         "dispatch.shadow_window",
-        "dispatch.source",
         "execution.concurrency.max_total",
         "execution.harnesses",
         "execution.limits.tokens_per_day",

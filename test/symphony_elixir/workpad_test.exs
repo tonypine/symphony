@@ -78,7 +78,8 @@ defmodule SymphonyElixir.WorkpadTest do
       id: "issue-workpad-state-failed",
       identifier: "MT-STATE-FAILED",
       title: "State failure",
-      state: "Todo"
+      state: "Todo",
+      repo_key: Config.repo_key!()
     }
 
     assert {:error, {:workpad_bootstrap_state_update_failed, :rate_limited}} =
@@ -92,7 +93,7 @@ defmodule SymphonyElixir.WorkpadTest do
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [rate_limited])
     Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [rate_limited])
 
-    issue = %Issue{id: "issue-workpad-rate-limited", identifier: "MT-RATE", title: "Rate limited", state: "Todo"}
+    issue = %Issue{id: "issue-workpad-rate-limited", identifier: "MT-RATE", title: "Rate limited", state: "Todo", repo_key: Config.repo_key!()}
 
     log =
       capture_log(fn ->

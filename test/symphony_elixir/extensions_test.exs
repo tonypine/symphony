@@ -14,11 +14,6 @@ defmodule SymphonyElixir.ExtensionsTest do
   @endpoint SymphonyElixirWeb.Endpoint
 
   defmodule FakeLinearClient do
-    def fetch_candidate_issues do
-      send(self(), :fetch_candidate_issues_called)
-      {:ok, [:candidate]}
-    end
-
     def fetch_candidate_issues_for_repo(repo) do
       send(self(), {:fetch_candidate_issues_for_repo_called, repo})
       {:ok, [repo]}
@@ -27,11 +22,6 @@ defmodule SymphonyElixir.ExtensionsTest do
     def fetch_issue_by_identifier(identifier) do
       send(self(), {:fetch_issue_by_identifier_called, identifier})
       {:ok, %SymphonyElixir.Linear.Issue{id: "issue-1", identifier: identifier}}
-    end
-
-    def fetch_issues_by_states(states) do
-      send(self(), {:fetch_issues_by_states_called, states})
-      {:ok, states}
     end
 
     def fetch_issue_states_by_ids(issue_ids) do
@@ -218,10 +208,10 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     assert Config.settings!().tracker.kind == "memory"
     assert SymphonyElixir.Tracker.adapter() == Memory
-    assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_candidate_issues()
+    assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_candidate_issues_for_repo(%{name: "all"})
     assert {:ok, ^issue} = SymphonyElixir.Tracker.fetch_issue_by_identifier("MT-1")
     assert {:error, :issue_not_found} = SymphonyElixir.Tracker.fetch_issue_by_identifier("MT-404")
-    assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issues_by_states([" in progress ", 42])
+    assert {:ok, [^issue], []} = SymphonyElixir.Tracker.fetch_issues_by_states_with_failures([" in progress ", 42])
     assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issue_states_by_ids(["issue-1"])
     assert :ok = SymphonyElixir.Tracker.create_comment("issue-1", "comment")
     assert :ok = SymphonyElixir.Tracker.update_issue_state("issue-1", "Done")
@@ -279,7 +269,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     write_workflow_file!(Workflow.workflow_file_path(), tracker_memory_issues_file: "issues.json")
     assert Config.settings!().tracker.memory_issues_file == issues_file
 
-    assert {:ok, [first, second]} = Memory.fetch_candidate_issues()
+    assert {:ok, [first, second]} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
 
     assert %Issue{
              id: "issue-file-1",
@@ -294,32 +284,29 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     # Read on every fetch, so a test can change the issues while Symphony runs.
     File.write!(issues_file, Jason.encode!([%{"id" => "issue-file-1", "identifier" => "E2E-1", "state" => "Done"}]))
-    assert {:ok, [%Issue{state: "Done"}]} = Memory.fetch_issues_by_states(["Done"])
+    assert {:ok, [%Issue{state: "Done"}], []} = Memory.fetch_issues_by_states_with_failures(["Done"])
 
     log =
       capture_log(fn ->
         File.write!(issues_file, ~s({"id": "not-a-list"}))
-        assert {:ok, []} = Memory.fetch_candidate_issues()
+        assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
         File.rm!(issues_file)
-        assert {:ok, []} = Memory.fetch_candidate_issues()
+        assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
       end)
 
     assert log =~ "Memory tracker could not read issues_file=#{issues_file}"
     assert log =~ ":enoent"
 
     write_workflow_file!(Workflow.workflow_file_path())
-    assert {:ok, []} = Memory.fetch_candidate_issues()
+    assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
 
     File.write!(Workflow.symphony_file_path(), "issues: [\n")
     Cache.clear()
-    assert {:ok, []} = Memory.fetch_candidate_issues()
+    assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
   end
 
   test "linear adapter delegates reads and validates mutation responses" do
     Application.put_env(:symphony_elixir, :linear_client_module, FakeLinearClient)
-
-    assert {:ok, [:candidate]} = Adapter.fetch_candidate_issues()
-    assert_receive :fetch_candidate_issues_called
 
     repo = %{name: "web", team: "ACME"}
     assert {:ok, [^repo]} = Adapter.fetch_candidate_issues_for_repo(repo)
@@ -327,9 +314,6 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     assert {:ok, %Issue{identifier: "ACME-1"}} = Adapter.fetch_issue_by_identifier("ACME-1")
     assert_receive {:fetch_issue_by_identifier_called, "ACME-1"}
-
-    assert {:ok, ["Todo"]} = Adapter.fetch_issues_by_states(["Todo"])
-    assert_receive {:fetch_issues_by_states_called, ["Todo"]}
 
     assert {:ok, ["issue-1"]} = Adapter.fetch_issue_states_by_ids(["issue-1"])
     assert_receive {:fetch_issue_states_by_ids_called, ["issue-1"]}
@@ -2284,24 +2268,27 @@ defmodule SymphonyElixir.ExtensionsTest do
              }
   end
 
-  defmodule DrainTracker do
-    def fetch_issues_by_states(_states), do: {:ok, Process.get(:drain_issues, [])}
-    def fetch_issue_states_by_ids(_ids), do: {:ok, [%{id: "issue-gone", state: "Plan Review"}]}
+  # The run store the drain report reads the tickets' records from.
+  defmodule DrainStore do
+    def list_all_ticket_states, do: Enum.map(Process.get(:drain_issues, []), &SymphonyElixir.TicketState.new("repo-drain", &1.id, &1))
+
+    def get_ticket_state("issue-gone"), do: SymphonyElixir.TicketState.new("repo-drain", "issue-gone", %{phase: "Plan Review"})
+    def get_ticket_state(_id), do: nil
   end
 
   test "the state api shows the drain report: stragglers with their wait, and where the gone ones landed" do
     on_exit(&RetiredStates.reset_for_test/0)
     RetiredStates.reset_for_test()
 
-    Process.put(:drain_issues, [%{id: "issue-gone", identifier: "MT-GONE", state: "Human Review", labels: ["plan"]}])
-    capture_log(fn -> RetiredStates.report(tracker: DrainTracker, now_ms: 0) end)
+    Process.put(:drain_issues, [%{id: "issue-gone", issue_identifier: "MT-GONE", phase: "Human Review", labels: ["plan"]}])
+    capture_log(fn -> RetiredStates.report(store: DrainStore, now_ms: 0) end)
 
     Process.put(:drain_issues, [
-      %{id: "issue-drain", identifier: "MT-DRAIN", title: "Old", url: "https://linear.app/example/issue/MT-DRAIN", state: "In Review", labels: []},
-      %{id: "issue-nourl", identifier: nil, state: "Human Review", labels: []}
+      %{id: "issue-drain", issue_identifier: "MT-DRAIN", title: "Old", url: "https://linear.app/example/issue/MT-DRAIN", phase: "In Review", labels: []},
+      %{id: "issue-nourl", issue_identifier: nil, phase: "Human Review", labels: []}
     ])
 
-    capture_log(fn -> RetiredStates.report(tracker: DrainTracker, now_ms: 1) end)
+    capture_log(fn -> RetiredStates.report(store: DrainStore, now_ms: 1) end)
 
     orchestrator_name = Module.concat(__MODULE__, :DrainOrchestrator)
     {:ok, _pid} = StaticOrchestrator.start_link(name: orchestrator_name, snapshot: static_snapshot())

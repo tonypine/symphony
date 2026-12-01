@@ -219,15 +219,6 @@ defmodule SymphonyElixir.Linear.Client do
   }
   """
 
-  @spec fetch_candidate_issues() :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_candidate_issues do
-    with {:ok, context} <- repo_poll_context(),
-         {:ok, repo_results} <-
-           fetch_repo_issue_results(context.repos, dispatch_states_for(context.tracker), context.tracker, &graphql/2) do
-      {:ok, aggregate_repo_results(repo_results).dispatchable}
-    end
-  end
-
   @spec fetch_candidate_issues_for_repo(term()) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_candidate_issues_for_repo(repo) do
     with {:ok, context} <- repo_poll_context() do
@@ -242,21 +233,6 @@ defmodule SymphonyElixir.Linear.Client do
   @spec fetch_issue_by_identifier(String.t()) :: {:ok, Issue.t()} | {:error, term()}
   def fetch_issue_by_identifier(identifier) when is_binary(identifier) do
     do_fetch_issue_by_identifier(identifier, &graphql/2)
-  end
-
-  @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_issues_by_states(state_names) when is_list(state_names) do
-    normalized_states = Enum.map(state_names, &to_string/1) |> Enum.uniq()
-
-    if normalized_states == [] do
-      {:ok, []}
-    else
-      with {:ok, context} <- repo_poll_context(),
-           {:ok, repo_results} <-
-             fetch_repo_issue_results(context.repos, normalized_states, context.tracker, &graphql/2) do
-        {:ok, dedupe_repo_issues(repo_results)}
-      end
-    end
   end
 
   @doc """

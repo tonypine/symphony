@@ -24,6 +24,12 @@ defmodule SymphonyElixir.PrWatch.LifecycleTest do
     end
 
     def get(key), do: Agent.get(__MODULE__, &Map.fetch!(&1, key))
+    # The issues are Linear's; each change is written into Symphony's records, which the watcher reads.
+    def update(:issues, fun) do
+      Agent.update(__MODULE__, &Map.update!(&1, :issues, fun))
+      SymphonyElixir.PrWatchSupport.mirror_tickets!("default", Map.values(get(:issues)))
+    end
+
     def update(key, fun), do: Agent.update(__MODULE__, &Map.update!(&1, key, fun))
     def call(name, args), do: update(:calls, &(&1 ++ [{name, args}]))
     def calls(name), do: for({^name, args} <- get(:calls), do: args)
@@ -31,11 +37,6 @@ defmodule SymphonyElixir.PrWatch.LifecycleTest do
 
   defmodule Tracker do
     alias SymphonyElixir.PrWatch.LifecycleTest.World
-
-    def fetch_issues_by_states_with_failures(states) do
-      wanted = MapSet.new(states, &String.downcase/1)
-      {:ok, World.get(:issues) |> Map.values() |> Enum.filter(&MapSet.member?(wanted, String.downcase(&1.state))), []}
-    end
 
     def update_issue_state(issue_id, state) do
       World.call(:move, {issue_id, state})
@@ -481,7 +482,7 @@ defmodule SymphonyElixir.PrWatch.LifecycleTest do
       assert %{rule: "R6", kind: :decision, owner: :person, outcome: :applied} = decision(asked)
       assert %{title: "No pull request on TP-40"} = deciding(asked)
       assert %{rule: "R5", kind: :wait, owner: :agent} = decision(waiting)
-      assert RunStore.get_ticket_state(plan) == nil
+      assert %{pr_watch: nil} = RunStore.get_ticket_state(plan)
       Enum.each([asked, waiting], &accounted!/1)
 
       # Asked once a stay: answered and still without a PR, it isn't asked again.

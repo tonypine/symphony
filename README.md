@@ -356,7 +356,7 @@ again on every poll so it finds a restarted Symphony on its new port; press `q` 
 Symphony draws the terminal dashboard itself only when its output is a terminal, so a Symphony whose
 output goes to a file (as under the menu bar app) logs no dashboard frames.
 
-Run a single issue synchronously, without the poll loop or dashboard:
+Run a single issue Symphony already holds a record of synchronously, without the poll loop or dashboard:
 
 ```bash
 ./bin/symphony run ACME-123 --timeout 30m --no-retry

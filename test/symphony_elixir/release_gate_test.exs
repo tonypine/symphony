@@ -9,7 +9,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{BuildInfo, ReleaseGate}
+  alias SymphonyElixir.{BuildInfo, ReleaseGate, TicketState}
   alias SymphonyElixir.Config.SystemSchema
 
   @repo "acme/symphony"
@@ -33,16 +33,35 @@ defmodule SymphonyElixir.ReleaseGateTest do
 
   defmodule Tracker do
     @moduledoc false
-    def fetch_issue_by_identifier(identifier) do
-      case Process.get({:release_gate_issue, identifier}) do
-        nil -> {:error, :not_found}
-        state -> {:ok, %{id: "id-" <> identifier, identifier: identifier, state: state}}
-      end
-    end
-
     def update_issue_state(issue_id, state) do
       send(Process.get(:release_gate_test), {:moved, issue_id, state})
       Process.get(:release_gate_move_reply, :ok)
+    end
+
+    # The read back of a fix ticket the real filer just filed, and the comment it attaches.
+    def fetch_issue_states_by_ids(ids), do: {:ok, for(id <- ids, do: %SymphonyElixir.Linear.Issue{id: id, identifier: "TP-1520", state: "Todo"})}
+
+    def create_comment(issue_id, body) do
+      send(Process.get(:release_gate_test), {:comment, issue_id, body})
+      :ok
+    end
+  end
+
+  # The Linear client the real filer's adapter files through.
+  defmodule LinearClient do
+    @moduledoc false
+    def graphql(query, _variables) do
+      cond do
+        query =~ "SymphonyTeams" ->
+          {:ok, %{"data" => %{"teams" => %{"nodes" => [%{"id" => "t1", "key" => "TP"}]}}}}
+
+        query =~ "SymphonyCreateIssueScope" ->
+          {:ok, %{"data" => %{"team" => %{"id" => "t1", "states" => %{"nodes" => [%{"id" => "s-todo", "name" => "Todo"}]}, "projects" => %{"nodes" => []}}}}}
+
+        query =~ "SymphonyCreateIssue" ->
+          send(Process.get(:release_gate_test), :filed_in_linear)
+          {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "id-TP-1520", "identifier" => "TP-1520", "url" => "https://linear.app/t/TP-1520"}}}}}
+      end
     end
   end
 
@@ -54,6 +73,14 @@ defmodule SymphonyElixir.ReleaseGateTest do
     opts = [fixer: Fixer, tracker: Tracker, gh_runner: gh(), repos: {:ok, repos()}, terminal_states: ["Done", "Canceled"]]
     {:ok, opts: opts ++ [refresh: refresh]}
   end
+
+  # The fix ticket `identifier`'s record in `state`: none for nil, one whose phase is unknown for `:unknown`.
+  defp put_issue(identifier, nil), do: :ok = RunStore.delete_ticket_state("id-" <> identifier)
+  defp put_issue(identifier, :unknown), do: put_record(identifier, nil)
+  defp put_issue(identifier, state), do: put_record(identifier, state)
+
+  defp put_record(identifier, phase),
+    do: :ok = RunStore.put_ticket_state(TicketState.new("symphony", "id-" <> identifier, %{issue_identifier: identifier, phase: phase}))
 
   # A config whose primary repo is Cycle, with Symphony's own repository configured beside it.
   defp repos do
@@ -148,7 +175,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
     assert_received {:create, _attrs, _opts}
 
-    Process.put({:release_gate_issue, "TP-1520"}, "In Progress")
+    put_issue("TP-1520", "In Progress")
     later = build(%{sha: "1111111122222222333333334444444455555555", attempt: 2})
     log = capture_log(fn -> assert ReleaseGate.failed(later, opts) == {:attached, "TP-1520"} end)
     assert log =~ "added it to TP-1520"
@@ -161,16 +188,43 @@ defmodule SymphonyElixir.ReleaseGateTest do
     Process.put({:release_gate_reply, :attach}, {:error, :linear_down})
     assert capture_log(fn -> assert ReleaseGate.failed(later, opts) == {:error, :linear_down} end) =~ "Could not add"
 
-    Process.put({:release_gate_issue, "TP-1520"}, " done ")
+    put_issue("TP-1520", " done ")
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(later, opts) end)
     assert_received {:create, _attrs, _opts}
 
-    Process.put({:release_gate_issue, "TP-1520"}, nil)
+    put_issue("TP-1520", nil)
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(later, opts) end)
 
     # A ticket whose state Linear does not say is not written on either.
-    Process.put({:release_gate_issue, "TP-1520"}, :unknown)
+    put_issue("TP-1520", :unknown)
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(later, opts) end)
+  end
+
+  test "the fix ticket it just filed is on the records at once: the next failure is added to it, with no webhook or poll between", %{opts: opts} do
+    previous = Application.get_env(:symphony_elixir, :linear_client_module)
+    Application.put_env(:symphony_elixir, :linear_client_module, LinearClient)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:symphony_elixir, :linear_client_module, previous),
+        else: Application.delete_env(:symphony_elixir, :linear_client_module)
+    end)
+
+    opts =
+      Keyword.merge(opts,
+        fixer: SymphonyElixir.SelfHeal.Fixer,
+        repo: fn _scope -> {:ok, %{team: "TP", projects: []}} end,
+        scope_filter: fn _repo -> {:ok, %{}} end,
+        observe: fn _repo_key, filed -> {:ok, put_record(filed.identifier, filed.state)} end
+      )
+
+    capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
+    assert_received :filed_in_linear
+
+    capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
+    assert_received {:comment, "id-TP-1520", body}
+    assert body =~ "(attempt 2)"
+    refute_received :filed_in_linear
   end
 
   test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do
@@ -229,7 +283,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(%{repo_key: "cycle"}), opts) end)
     assert_received {:create, %{scope: "symphony", repo_key: "symphony"}, _opts}
 
-    Process.put({:release_gate_issue, "TP-1520"}, "In Progress")
+    put_issue("TP-1520", "In Progress")
 
     # Symphony's ticket is open, and a failure from Cycle's repository files Cycle's own ticket.
     Process.put({:release_gate_reply, :create}, {:ok, %{identifier: "MOT-104"}})
@@ -241,7 +295,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
     assert RunStore.get_github_updates({:release_gate_fix, "symphony"}).identifier == "TP-1520"
 
     # Each repo's next failure is added to its own open ticket.
-    Process.put({:release_gate_issue, "MOT-104"}, "Todo")
+    put_issue("MOT-104", "Todo")
     capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
     assert_received {:attach, "TP-1520", _body}
     capture_log(fn -> assert {:attached, "MOT-104"} = ReleaseGate.failed(%{cycle | attempt: 2}, opts) end)
@@ -271,18 +325,18 @@ defmodule SymphonyElixir.ReleaseGateTest do
 
   describe "the fix ticket is the one thing a red gate lets run (TP-1528)" do
     test "a fix ticket Linear left in Backlog is moved to Todo at once, and on the next failure", %{opts: opts} do
-      Process.put({:release_gate_issue, "TP-1520"}, "Backlog")
+      put_issue("TP-1520", "Backlog")
       log = capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
       assert_received {:moved, "id-TP-1520", "Todo"}
       assert log =~ "TP-1520 was in Backlog; moved it to Todo so it is dispatched"
 
       # In Todo already, it is left where it is.
-      Process.put({:release_gate_issue, "TP-1520"}, "Todo")
+      put_issue("TP-1520", "Todo")
       capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
       refute_received {:moved, _id, _state}
 
       # In Triage on a later failure, and a move Linear refuses is said in the log.
-      Process.put({:release_gate_issue, "TP-1520"}, "Triage")
+      put_issue("TP-1520", "Triage")
       Process.put(:release_gate_move_reply, {:error, :linear_down})
       log = capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 3}), opts) end)
       assert_received {:moved, "id-TP-1520", "Todo"}
@@ -306,7 +360,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
 
     test "a later build that passes the gate lifts the hold and tells the open fix ticket what it still asks for", %{opts: opts} do
       capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
-      Process.put({:release_gate_issue, "TP-1520"}, "In Progress")
+      put_issue("TP-1520", "In Progress")
 
       # The failed attempt of the failed commit's own run, an older build, and another repository's say nothing.
       assert ReleaseGate.passed(build(%{number: 951}), opts) == :ok
@@ -335,13 +389,13 @@ defmodule SymphonyElixir.ReleaseGateTest do
     test "a passing build tells nothing to a fix ticket that already landed, and a comment Linear refuses is logged", %{opts: opts} do
       unknown_step = build(%{failure: %{job: "release gate", step: nil}, number: nil})
       capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(unknown_step, opts) end)
-      Process.put({:release_gate_issue, "TP-1520"}, "Done")
+      put_issue("TP-1520", "Done")
       later = build(%{sha: "6f280e7e11111111222222223333333344444444", number: nil})
       capture_log(fn -> assert ReleaseGate.passed(later, opts) == :green end)
       refute_received {:attach, _identifier, _body}
 
       :ok = RunStore.put_github_updates({:release_gate_fix, "symphony"}, %{identifier: "TP-1520", red: true})
-      Process.put({:release_gate_issue, "TP-1520"}, "Todo")
+      put_issue("TP-1520", "Todo")
       Process.put({:release_gate_reply, :attach}, {:error, :linear_down})
       log = capture_log(fn -> assert ReleaseGate.passed(later, opts) == :green end)
       assert_received {:attach, "TP-1520", body}
@@ -359,7 +413,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
       capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
 
       # Polled among the active tickets: it is dispatchable as it is.
-      Process.put({:release_gate_issue, "TP-1520"}, "Backlog")
+      put_issue("TP-1520", "Backlog")
       assert ReleaseGate.reconcile([%{identifier: "TP-1520"}], "symphony", opts) == :ok
       refute_received {:moved, _id, _state}
 
@@ -368,12 +422,12 @@ defmodule SymphonyElixir.ReleaseGateTest do
       assert_received {:moved, "id-TP-1520", "Todo"}
 
       # A read that fails changes nothing.
-      Process.put({:release_gate_issue, "TP-1520"}, nil)
+      put_issue("TP-1520", nil)
       assert ReleaseGate.reconcile([], "symphony", opts) == :ok
       assert ReleaseGate.hold_reason("symphony", "TP-1") =~ "TP-1520 is fixing it"
 
       # Terminal: the hold lifts.
-      Process.put({:release_gate_issue, "TP-1520"}, "Canceled")
+      put_issue("TP-1520", "Canceled")
       log = capture_log(fn -> assert ReleaseGate.reconcile([], "symphony", opts) == :ok end)
       assert log =~ "fix ticket TP-1520 is Canceled; the gate no longer holds the tickets of symphony"
       assert ReleaseGate.hold_reason("symphony", "TP-1") == nil
@@ -381,7 +435,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
 
     test "a rerun that passes on the commit that failed lifts the hold at once, the fix ticket still open (TP-1583)", %{opts: opts} do
       capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
-      Process.put({:release_gate_issue, "TP-1520"}, "In Progress")
+      put_issue("TP-1520", "In Progress")
       assert ReleaseGate.hold_reason("symphony", "TP-1") =~ "TP-1520 is fixing it"
 
       # Attempt 2 of the same run, on the same commit and run number, passes.
@@ -410,7 +464,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
 
     test "a poll turns the gate green from the builds kept, when the delivery was missed (TP-1583)", %{opts: opts} do
       capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
-      Process.put({:release_gate_issue, "TP-1520"}, "In Progress")
+      put_issue("TP-1520", "In Progress")
 
       # Nothing built since the failure: the poll reads the fix ticket as before and the gate stays red.
       put_build(@sha, %{state: :failed, attempt: 1})
@@ -465,7 +519,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
       capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(%{attempt: nil}), opts) end)
       assert %{attempt: nil, red: true} = RunStore.get_github_updates({:release_gate_fix, "symphony"})
 
-      Process.put({:release_gate_issue, "TP-1520"}, "In Progress")
+      put_issue("TP-1520", "In Progress")
       capture_log(fn -> assert ReleaseGate.passed(build(%{attempt: 2}), opts) == :green end)
       assert ReleaseGate.red_bases(skipped, opts) == []
     end

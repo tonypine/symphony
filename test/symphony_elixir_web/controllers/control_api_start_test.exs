@@ -1,7 +1,8 @@
 defmodule SymphonyElixirWeb.ControlApiStartTest do
   # `POST /control/start` (TP-1329). Sync and on TestSupport: `start_issue` reads the ticket in
-  # the caller from the memory tracker, through the workflow's tracker settings and the
-  # `:memory_tracker_issues` app env, which are global and which other tests rewrite.
+  # the caller from its record, and a claim moves it in the memory tracker, through the workflow's
+  # tracker settings and the `:memory_tracker_issues` app env, which are global and which other
+  # tests rewrite.
   use SymphonyElixir.TestSupport
 
   import Plug.Conn
@@ -54,6 +55,19 @@ defmodule SymphonyElixirWeb.ControlApiStartTest do
 
     Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
     on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+
+    for issue <- issues do
+      :ok =
+        SymphonyElixir.RunStore.put_ticket_state(%{
+          repo_key: issue.repo_key,
+          issue_id: issue.id,
+          issue_identifier: issue.identifier,
+          title: issue.title,
+          phase: issue.state,
+          url: issue.url
+        })
+    end
+
     :ok
   end
 

@@ -979,39 +979,30 @@ private struct ReportsSection: View {
     }
 }
 
-/// `dispatch`: whether dispatch reads its candidates from the Linear poll or from Symphony's record, how many poll
-/// cycles Setup's Dispatch shadow line counts their differences over, and `linear.reconcile_interval_ms`, how often the
-/// Linear poll reconciles the record while dispatch reads it, in minutes.
+/// `dispatch.shadow_window`, kept so a symphony.yml that sets it loads, with no effect, and `linear.reconcile_interval_ms`, how
+/// often the Linear poll runs, in minutes.
 private struct DispatchSection: View {
     @ObservedObject var model: SettingsViewModel
 
     var body: some View {
         SettingsGroup(
             "Dispatch (saved in symphony.yml)",
-            footer: "dispatch.source (default the Linear poll), dispatch.shadow_window (default 20 cycles, at least 1) and "
+            footer: "dispatch.shadow_window (default 20 cycles, at least 1) and "
                 + "linear.reconcile_interval_ms (default 5 minutes, at least 1). Save checks symphony.yml with "
                 + "symphony check first; Symphony reads them on its next poll cycle, no restart needed."
         ) {
-            SettingsRow("Dispatch from") {
-                PopUp(
-                    nil, selection: $model.dispatchSource,
-                    choices: DispatchSettings.Source.allCases.map { PopUpChoice($0, $0.title) }, accessibilityLabel: "Dispatch from"
-                )
-            }
             SettingsRow(
                 "Shadow window",
-                help: "Every poll cycle Symphony also works out the candidates from its own record and compares them with "
-                    + "the poll's. Setup shows the differences over the window. Move dispatch to the record once the "
-                    + "window stays at zero, and back to the poll if anything looks wrong."
+                help: "Symphony dispatches from its own record and no longer compares it with Linear, so this changes "
+                    + "nothing. It stays so a symphony.yml that sets it still loads."
             ) {
                 NumberField(value: $model.dispatchShadowWindow, in: 1...Int.max, accepts: SettingsView.anyWholeNumber, unit: "cycles")
                     .controlLabel("Shadow window in poll cycles")
             }
             SettingsRow(
                 "Reconcile every",
-                help: "While dispatch reads the record, the Linear poll only reconciles it with Linear, at this interval: it "
-                    + "applies changes made in Linear and moves back tickets moved by hand. Setup's Reconcile line shows "
-                    + "what it did."
+                help: "How often the Linear poll runs: it files tickets created in Linear and writes again to Linear what "
+                    + "Symphony failed to write there. Setup's Reconcile line shows what it did."
             ) {
                 NumberField(
                     value: $model.dispatchReconcileMinutes, in: 1...Int.max, accepts: SettingsView.anyWholeNumber, unit: "minutes"
