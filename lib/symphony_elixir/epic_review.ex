@@ -921,10 +921,17 @@ defmodule SymphonyElixir.EpicReview do
     unresolved = Enum.reject(checks, &resolved?(&1, steps(outcome)))
 
     cond do
-      checks == [] -> outcome
-      length(unresolved) == length(checks) -> unresolved_checks(outcome, "The epic review answered pass without a verdict on #{plan_of(issue)}")
-      length(unresolved) * 2 > length(checks) -> unresolved_checks(outcome, unresolved_reason(issue, checks, unresolved))
-      true -> outcome
+      checks == [] ->
+        outcome
+
+      length(unresolved) == length(checks) ->
+        unresolved_checks(outcome, "The epic review answered pass without a verdict on #{plan_of(issue)}")
+
+      length(unresolved) * 2 > length(checks) ->
+        unresolved_checks(outcome, unresolved_reason(issue, checks, unresolved))
+
+      true ->
+        outcome
     end
   end
 
