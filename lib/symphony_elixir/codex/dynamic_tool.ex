@@ -1509,7 +1509,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
     case Map.fetch(@allowed_arguments, tool) do
       {:ok, allowed_arguments} ->
-        with_issue_caller(context.issue, fn ->
+        with_issue_caller(context, tool, fn ->
           with_arguments(tool, arguments, allowed_arguments, &execute_authorized_tool(tool, context, &1, opts))
         end)
 
@@ -1518,9 +1518,25 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  # Linear requests from an agent's tool calls count against its issue.
-  defp with_issue_caller(%{identifier: identifier}, fun) when is_binary(identifier), do: LinearUsage.with_caller({:agent, identifier}, fun)
-  defp with_issue_caller(_issue, fun), do: fun.()
+  # Linear requests from an agent's tool calls count against its issue, and are audited with the
+  # tool, the run and the ticket (`SymphonyElixir.Linear.Audit`).
+  defp with_issue_caller(context, tool, fun) do
+    issue = context.issue || %{}
+
+    audit_context = %{
+      tool: tool,
+      run_id: context.run_id,
+      run_kind: context.run_kind,
+      issue_id: Map.get(issue, :id) || context.issue_id,
+      issue_identifier: Map.get(issue, :identifier),
+      repo_key: Map.get(issue, :repo_key)
+    }
+
+    LinearUsage.with_context(audit_context, fn -> with_agent_caller(Map.get(issue, :identifier), fun) end)
+  end
+
+  defp with_agent_caller(identifier, fun) when is_binary(identifier), do: LinearUsage.with_caller({:agent, identifier}, fun)
+  defp with_agent_caller(_identifier, fun), do: fun.()
 
   @spec tool_specs() :: [map()]
   def tool_specs, do: @tool_schemas

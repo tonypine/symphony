@@ -10,6 +10,10 @@ defmodule SymphonyElixir.Linear.Usage do
   the first process in its `$callers` that has one; anything else counts as
   `other`.
 
+  A process may also carry a request context (`put_context/1`, `with_context/2`): the run, its kind,
+  the agent tool and the ticket its requests concern, inherited the same way. The audit log
+  (`SymphonyElixir.Linear.Audit`) writes it on each request's entry; the counts don't read it.
+
   Counts live in per-minute buckets in a public ETS table owned by this server,
   so recording never waits on a process. Without the server (some tests),
   recording is a no-op and the snapshot is empty.
@@ -21,11 +25,25 @@ defmodule SymphonyElixir.Linear.Usage do
 
   @table __MODULE__
   @caller_key {__MODULE__, :caller}
+  @context_key {__MODULE__, :context}
+  @context_keys [:run_id, :run_kind, :tool, :issue_id, :issue_identifier, :issue_ids, :repo_key]
+  # The keys that name the ticket(s) a request concerns: a context that names a ticket replaces them.
+  @ticket_keys [:issue_id, :issue_identifier, :issue_ids, :repo_key]
   @bucket_ms 60_000
   @window_ms 3_600_000
   @window_buckets div(@window_ms, @bucket_ms)
 
   @type caller :: atom() | {:agent, String.t() | nil}
+  @typedoc "Who a Linear request is for: the run, its kind, the agent tool and the ticket, each optional."
+  @type context :: %{
+          optional(:run_id) => String.t() | nil,
+          optional(:run_kind) => String.t() | atom() | nil,
+          optional(:tool) => String.t() | nil,
+          optional(:issue_id) => String.t() | nil,
+          optional(:issue_identifier) => String.t() | nil,
+          optional(:issue_ids) => [String.t()] | nil,
+          optional(:repo_key) => String.t() | nil
+        }
   @type snapshot :: %{
           window_ms: pos_integer(),
           total: non_neg_integer(),
@@ -59,14 +77,47 @@ defmodule SymphonyElixir.Linear.Usage do
     try do
       fun.()
     after
-      restore_caller(previous)
+      restore(@caller_key, previous)
     end
   end
 
   @doc "The caller the current process's Linear requests count against."
   @spec current_caller() :: caller()
   def current_caller do
-    Process.get(@caller_key) || inherited_caller(Process.get(:"$callers", [])) || :other
+    Process.get(@caller_key) || inherited(@caller_key, Process.get(:"$callers", [])) || :other
+  end
+
+  @doc "Sets the calling process's request context (`t:context/0`); unknown keys and nil values are dropped."
+  @spec put_context(context()) :: :ok
+  def put_context(context) when is_map(context) do
+    Process.put(@context_key, clean_context(context))
+    :ok
+  end
+
+  @doc """
+  Runs `fun` with `context` merged over the current request context, then restores the previous one.
+  A `context` that names a ticket (`:issue_id`, which may hold an id or an identifier,
+  `:issue_identifier`, or `:issue_ids` for a request about several) replaces the current one's
+  ticket and repo, so a read of another ticket is never logged as the outer one's.
+  """
+  @spec with_context(context(), (-> result)) :: result when result: term()
+  def with_context(context, fun) when is_map(context) and is_function(fun, 0) do
+    context = clean_context(context)
+    current = current_context()
+    base = if Enum.any?([:issue_id, :issue_identifier, :issue_ids], &Map.has_key?(context, &1)), do: Map.drop(current, @ticket_keys), else: current
+    previous = Process.put(@context_key, Map.merge(base, context))
+
+    try do
+      fun.()
+    after
+      restore(@context_key, previous)
+    end
+  end
+
+  @doc "The current process's request context, else the first one in its `$callers`, else empty."
+  @spec current_context() :: context()
+  def current_context do
+    Process.get(@context_key) || inherited(@context_key, Process.get(:"$callers", [])) || %{}
   end
 
   @doc "Counts one Linear request for the current caller and the query it sends (`nil` when unnamed)."
@@ -122,15 +173,19 @@ defmodule SymphonyElixir.Linear.Usage do
     |> Enum.sort_by(&{-&1.requests, Map.fetch!(&1, field)})
   end
 
-  defp restore_caller(nil), do: Process.delete(@caller_key)
-  defp restore_caller(previous), do: Process.put(@caller_key, previous)
+  defp clean_context(context) do
+    for {key, value} <- Map.take(context, @context_keys), value not in [nil, "", []], into: %{}, do: {key, value}
+  end
+
+  defp restore(key, nil), do: Process.delete(key)
+  defp restore(key, previous), do: Process.put(key, previous)
 
   # `$callers` holds the local pids that started a task, nearest first.
-  defp inherited_caller(callers) do
+  defp inherited(key, callers) do
     Enum.find_value(callers, fn pid ->
       with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
-           {@caller_key, caller} <- List.keyfind(dictionary, @caller_key, 0) do
-        caller
+           {^key, value} <- List.keyfind(dictionary, key, 0) do
+        value
       else
         _untagged_or_gone -> nil
       end

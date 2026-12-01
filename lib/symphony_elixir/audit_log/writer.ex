@@ -38,6 +38,19 @@ defmodule SymphonyElixir.AuditLog.Writer do
     write(server, {:pr_opened, Map.take(running_entry, @entry_keys), pr_url})
   end
 
+  @doc "Records one audit event (`AuditLog.record/1`) without waiting."
+  @spec record(map(), GenServer.server()) :: :ok
+  def record(attrs, server \\ __MODULE__) when is_map(attrs), do: write(server, {:event, attrs})
+
+  @doc "Waits until every event queued before this call is written."
+  @spec flush(GenServer.server()) :: :ok
+  def flush(server \\ __MODULE__) do
+    case GenServer.whereis(server) do
+      nil -> :ok
+      pid -> GenServer.call(pid, :flush, 30_000)
+    end
+  end
+
   @impl true
   def init(_opts) do
     Process.flag(:trap_exit, true)
@@ -49,6 +62,9 @@ defmodule SymphonyElixir.AuditLog.Writer do
     perform(write)
     {:noreply, state}
   end
+
+  @impl true
+  def handle_call(:flush, _from, state), do: {:reply, :ok, state}
 
   @impl true
   def terminate(_reason, _state), do: drain()
@@ -72,6 +88,10 @@ defmodule SymphonyElixir.AuditLog.Writer do
 
   defp perform({:agent_update, entry, update, token_delta}) do
     record_agent_update_fun().(entry, update, token_delta) |> log_error("record agent update")
+  end
+
+  defp perform({:event, attrs}) do
+    attrs |> AuditLog.record() |> log_error("record #{Map.get(attrs, :event_type)}")
   end
 
   defp perform({:pr_opened, entry, pr_url}) do

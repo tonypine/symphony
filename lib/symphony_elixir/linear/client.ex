@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Linear.Client do
     StateMachine
   }
 
-  alias SymphonyElixir.Linear.{RateLimit, Usage}
+  alias SymphonyElixir.Linear.{Audit, RateLimit, Usage}
 
   @issue_page_size 50
   # Kept small: every polled issue pays for this nested connection in Linear query complexity.
@@ -273,18 +273,76 @@ defmodule SymphonyElixir.Linear.Client do
     payload = build_graphql_payload(query, variables, Keyword.get(opts, :operation_name))
     request_fun = Keyword.get(opts, :request_fun, &post_graphql_request/2)
     now_ms_fun = Keyword.get(opts, :now_ms_fun, &RateLimit.now_ms/0)
+    operation = Map.get(payload, "operationName") || operation_name(query)
+    started = System.monotonic_time(:millisecond)
 
-    with gate when gate in [:ok, :probe] <- RateLimit.check(now_ms_fun.()),
-         {:ok, headers} <- graphql_headers(Keyword.get(opts, :sign_file_urls, false)) do
-      RateLimit.record_request()
-      Usage.record(Map.get(payload, "operationName") || operation_name(query))
+    {result, audit} =
+      with gate when gate in [:ok, :probe] <- RateLimit.check(now_ms_fun.()),
+           {:ok, headers} <- graphql_headers(Keyword.get(opts, :sign_file_urls, false)) do
+        RateLimit.record_request()
+        Usage.record(operation)
 
-      payload
-      |> request_fun.(headers)
-      |> handle_graphql_response(payload, now_ms_fun.(), gate == :probe)
-    else
-      {:error, {:linear_rate_limited, _retry_ms}} = error -> error
-      {:error, reason} -> graphql_request_failed(reason)
+        response = request_fun.(payload, headers)
+        {handle_graphql_response(response, payload, now_ms_fun.(), gate == :probe), [status: response_status(response)]}
+      else
+        {:error, {:linear_rate_limited, _retry_ms}} = error -> {error, [sent: false]}
+        {:error, reason} -> {graphql_request_failed(reason), [sent: false]}
+      end
+
+    Audit.record_request(
+      audit_operation(operation, query),
+      Audit.access(query),
+      audit_outcome(result),
+      System.monotonic_time(:millisecond) - started,
+      [transport: :graphql, issue_id: variable_issue_id(variables)] ++ audit
+    )
+
+    result
+  end
+
+  @doc """
+  Sends one request to Linear's file storage (`kind` `:upload`, a PUT of a file, or `:download`, a GET
+  of one) through `request_fun`, and writes its audit entry (`SymphonyElixir.Linear.Audit`), so no
+  request to Linear goes unlogged. `request_fun` returns `{:ok, response}` or `{:error, reason}`, as
+  `Req` does; the result is returned as it is. A 2xx status is `ok`, a 429 `rate_limited`, anything
+  else an `error`. The URL, the body and the headers are never logged.
+  """
+  @spec storage(:upload | :download, (-> {:ok, term()} | {:error, term()})) :: {:ok, term()} | {:error, term()}
+  def storage(kind, request_fun) when kind in [:upload, :download] and is_function(request_fun, 0) do
+    started = System.monotonic_time(:millisecond)
+    result = request_fun.()
+    status = response_status(result)
+
+    outcome =
+      case status do
+        status when is_integer(status) and status in 200..299 -> :ok
+        429 -> :rate_limited
+        _other -> :error
+      end
+
+    {operation, access} = if kind == :upload, do: {"fileUpload", :write}, else: {"fileDownload", :read}
+
+    Audit.record_request(operation, access, outcome, System.monotonic_time(:millisecond) - started,
+      transport: kind,
+      status: status
+    )
+
+    result
+  end
+
+  defp response_status({:ok, %{status: status}}) when is_integer(status), do: status
+  defp response_status(_result), do: nil
+
+  defp audit_outcome({:ok, _body}), do: :ok
+  defp audit_outcome({:error, {:linear_rate_limited, _retry_ms}}), do: :rate_limited
+  defp audit_outcome({:error, _reason}), do: :error
+
+  # Symphony's own documents name the ticket a request concerns `issueId`; nothing else in the
+  # variables is read, and nothing of them is logged but that id.
+  defp variable_issue_id(variables) do
+    case Map.get(variables, :issueId) || Map.get(variables, "issueId") do
+      id when is_binary(id) and id != "" -> id
+      _none -> nil
     end
   end
 
@@ -811,12 +869,10 @@ defmodule SymphonyElixir.Linear.Client do
   defp do_fetch_issue_states_page(ids, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
     {batch_ids, rest_ids} = Enum.split(ids, @issue_page_size)
 
-    with {:ok, body} <-
-           graphql_fun.(@query_by_ids, %{
-             ids: batch_ids,
-             first: length(batch_ids),
-             commentLast: @enrichment_comment_last
-           }),
+    variables = %{ids: batch_ids, first: length(batch_ids), commentLast: @enrichment_comment_last}
+
+    # The read concerns every ticket of the batch: its audit entry names them (`Linear.Audit`).
+    with {:ok, body} <- Usage.with_context(%{issue_ids: batch_ids}, fn -> graphql_fun.(@query_by_ids, variables) end),
          {:ok, issues} <- decode_linear_response(body, assignee_filter) do
       updated_acc = prepend_page_issues(issues, acc_issues)
       do_fetch_issue_states_page(rest_ids, assignee_filter, graphql_fun, updated_acc, issue_order_index)
@@ -830,14 +886,16 @@ defmodule SymphonyElixir.Linear.Client do
         {:error, :missing_issue_identifier}
 
       id ->
-        with {:ok, body} <-
-               graphql_fun.(@query_by_identifier, %{
-                 id: id,
-                 commentLast: @enrichment_comment_last
-               }) do
+        with {:ok, body} <- read_by_identifier(id, graphql_fun) do
           decode_linear_issue_response(body, nil)
         end
     end
+  end
+
+  # Its audit entry names the ticket, whose identifier Symphony's record resolves.
+  defp read_by_identifier(id, graphql_fun) do
+    variables = %{id: id, commentLast: @enrichment_comment_last}
+    Usage.with_context(%{issue_id: id}, fn -> graphql_fun.(@query_by_identifier, variables) end)
   end
 
   defp normalize_issue_id(issue_id) when is_binary(issue_id) do
@@ -889,6 +947,16 @@ defmodule SymphonyElixir.Linear.Client do
       nil -> nil
     end
   end
+
+  # The audit names a document without an operation name by its first field (`anonymous:viewer`).
+  defp audit_operation(nil, query) do
+    case Regex.run(~r/\{\s*([A-Za-z_][A-Za-z0-9_]*)/, query, capture: :all_but_first) do
+      [field] -> "anonymous:" <> field
+      nil -> nil
+    end
+  end
+
+  defp audit_operation(operation, _query), do: operation
 
   defp linear_error_context(payload, response) when is_map(payload) do
     operation_name =

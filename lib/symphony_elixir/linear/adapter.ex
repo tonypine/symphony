@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Linear.Adapter do
 
   @behaviour SymphonyElixir.Tracker
 
-  alias SymphonyElixir.Linear.{Client, Issue}
+  alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.Tracker
 
   @create_comment_mutation """
@@ -450,10 +450,9 @@ defmodule SymphonyElixir.Linear.Adapter do
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
   def add_related(related, issue_id) when is_binary(related) and is_binary(issue_id) do
     with {:ok, related_id} <- issue_id(related),
-         {:ok, response} <-
-           client_module().graphql(@create_issue_relation_mutation, %{
-             input: %{"issueId" => related_id, "relatedIssueId" => issue_id, "type" => "related"}
-           }),
+         input = %{"issueId" => related_id, "relatedIssueId" => issue_id, "type" => "related"},
+         # Its audit entry names the ticket the link was made from (`SymphonyElixir.Linear.Audit`).
+         {:ok, response} <- Usage.with_context(%{issue_id: issue_id}, fn -> relate(input) end),
          true <- get_in(response, ["data", "issueRelationCreate", "success"]) == true do
       :ok
     else
@@ -463,6 +462,8 @@ defmodule SymphonyElixir.Linear.Adapter do
   end
 
   def add_related(_related, _issue_id), do: {:error, :invalid_related}
+
+  defp relate(input), do: client_module().graphql(@create_issue_relation_mutation, %{input: input})
 
   defp validate_create_issue(attrs) do
     title = attrs |> Map.get(:title) |> blank_nil()
@@ -531,8 +532,11 @@ defmodule SymphonyElixir.Linear.Adapter do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
+  # The read's audit entry names the ticket it looks up (`SymphonyElixir.Linear.Audit`).
   defp issue_id(identifier) do
-    with {:ok, response} <- client_module().graphql(@issue_id_query, %{id: identifier}),
+    lookup = fn -> client_module().graphql(@issue_id_query, %{id: identifier}) end
+
+    with {:ok, response} <- Usage.with_context(%{issue_id: identifier}, lookup),
          %{"id" => id} <- get_in(response, ["data", "issue"]) do
       {:ok, id}
     else

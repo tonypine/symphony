@@ -3,6 +3,8 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
 
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
 
+  alias SymphonyElixir.AuditLog
+  alias SymphonyElixir.AuditLog.Writer, as: AuditLogWriter
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Webhook, as: LinearWebhook
   alias SymphonyElixir.Linear.Webhook.Deliveries
@@ -242,10 +244,72 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
     assert %{rejected: 1, last_rejected_reason: :missing_secret} = Deliveries.summary()
   end
 
+  # TP-1722 c4: every delivery received writes one audit entry with what Symphony did with it.
+  test "writes one audit entry per delivery: its type, action and ticket, and what Symphony did with it" do
+    since = DateTime.utc_now()
+    repo_key = Config.repo_key!()
+    {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
+
+    # The test tracker returns no ticket to a by-id read, so a new ticket's filing is stood in for:
+    # the delivery about issue-fresh files its record as the observation would; every other one is
+    # observed as usual.
+    test_pid = self()
+
+    observe = fn
+      {:issue, _action, %Issue{id: "issue-fresh"}, _updated_at}, _opts ->
+        {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(id: "issue-fresh", identifier: "ACME-10"))
+        :updated
+
+      parsed, _opts ->
+        TicketObservation.observe_delivery(parsed, orchestrator: test_pid)
+    end
+
+    Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, observe_fun: observe)
+
+    assert json_response(post_signed(issue_delivery("update", %{"title" => "Secret title"})), 200)
+    assert json_response(post_signed(issue_delivery("create", %{"id" => "issue-nope", "team" => %{"id" => "team-x", "key" => "NOPE", "name" => "Nope"}})), 200)
+    assert json_response(post_signed(delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "comment-1", "issueId" => "issue-hook", "body" => "Secret body"}})), 200)
+    assert json_response(post_signed(issue_delivery("create", %{"id" => "issue-fresh", "identifier" => "ACME-10"})), 200)
+    assert json_response(post_signed(delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "comment-2", "issueId" => "issue-other", "body" => "Secret body"}})), 200)
+
+    bad = delivery_body(%{"type" => "Issue", "action" => "update", "data" => %{"id" => "issue-hook"}})
+    capture_log(fn -> assert json_response(post_webhook(bad, [{"content-type", "application/json"}, {"linear-signature", "00"}]), 401) end)
+
+    configure_webhooks!(false)
+    assert json_response(post_signed(bad), 404)
+
+    assert [held, unrouted, comment, fresh, other_comment, rejected, off] = webhook_entries(since)
+
+    assert %{"webhook_type" => "Issue", "action" => "update", "issue_id" => "issue-hook", "issue_identifier" => "ACME-9", "outcome" => "dropped", "detail" => "unchanged", "filed" => true} = held
+    assert %{"issue_id" => "issue-nope", "outcome" => "dropped", "detail" => "unrouted", "filed" => false} = unrouted
+    # A Comment delivery's ticket is the issue the comment belongs to, never the comment's own id.
+    # Filed is read from Symphony's record of the ticket, whatever the delivery's type: a Comment
+    # about a held ticket is filed, one about a ticket it holds no record of is not.
+    assert %{"webhook_type" => "Comment", "action" => "create", "outcome" => "dropped", "issue_id" => "issue-hook", "filed" => true} = comment
+    refute Map.has_key?(comment, "detail")
+    assert %{"webhook_type" => "Comment", "issue_id" => "issue-other", "outcome" => "dropped", "filed" => false} = other_comment
+    # A delivery that files a new ticket is ingest: Symphony held no record of it when it arrived.
+    assert %{"issue_id" => "issue-fresh", "outcome" => "acted_on", "detail" => "updated", "filed" => false} = fresh
+    assert RunStore.get_ticket_state("issue-fresh")
+    assert %{"webhook_type" => "unknown", "outcome" => "rejected", "detail" => "bad_signature"} = rejected
+    refute Map.has_key?(rejected, "issue_id")
+    assert %{"outcome" => "rejected", "detail" => "webhooks_off", "filed" => false} = off
+    assert rejected["filed"] == false
+
+    for entry <- [held, unrouted, comment, fresh, other_comment, rejected, off], do: refute(Jason.encode!(entry) =~ "Secret")
+  end
+
   test "only takes POST" do
     conn = get(build_conn(), "/api/v1/linear/webhook")
 
     assert %{"error" => %{"code" => "method_not_allowed"}} = json_response(conn, 405)
+  end
+
+  defp webhook_entries(since) do
+    :ok = AuditLogWriter.flush()
+    today = Date.utc_today()
+    {:ok, stream} = AuditLog.query(from: Date.add(today, -1), to: today, type: "linear_webhook_delivery", since: since)
+    Enum.to_list(stream)
   end
 
   defp configure_webhooks!(enabled) do
