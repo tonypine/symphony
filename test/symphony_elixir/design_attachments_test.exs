@@ -120,6 +120,22 @@ defmodule SymphonyElixir.DesignAttachmentsTest do
     assert TicketEvents.query("issue-plain", types: ["design.stored"]) == []
   end
 
+  test "logs a record it cannot write and still returns the files it kept", %{settings: settings} do
+    title = String.duplicate("t", 300) <> ".png"
+    nodes = [%{"title" => title, "url" => "#{@upload}/long"}]
+    linear_client = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => %{"identifier" => "TP-902", "attachments" => %{"nodes" => nodes}}}}} end
+    download_client = fn _url, _opts -> {:ok, %{status: 200, body: "img"}} end
+
+    log =
+      capture_log(fn ->
+        assert [%{title: ^title}] =
+                 DesignAttachments.store(@repo_key, %{id: "issue-long"}, settings: settings, linear_client: linear_client, download_client: download_client)
+      end)
+
+    assert log =~ "Could not record the design files of issue_id=issue-long"
+    assert DesignAttachments.list("issue-long") == []
+  end
+
   test "reads nothing on other trackers, without an issue id or without the repository's settings", %{settings: settings} do
     no_call = fn _query, _variables, _opts -> flunk("Linear must not be called") end
 

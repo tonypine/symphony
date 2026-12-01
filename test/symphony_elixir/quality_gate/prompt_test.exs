@@ -53,7 +53,7 @@ defmodule SymphonyElixir.QualityGate.PromptTest do
         title: "",
         description: nil,
         labels: [],
-        state: "",
+        state: nil,
         url: nil
       }
 
