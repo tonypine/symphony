@@ -6553,15 +6553,13 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The issue starts only when its record still says what the candidate said: the same phase, and a
-  # Linear `updatedAt` no older than the candidate's. The run starts with the record's fields over
-  # the text the candidate carries, as dispatch from the record builds it.
+  # The issue starts only when its record still holds the phase the candidate was chosen in. The
+  # record is the ticket's state: Linear's `updatedAt` is no part of the judgement, since a filed
+  # ticket's record no longer takes it and Symphony's own moves change it. The run starts with the
+  # record's fields over the text the candidate carries, as dispatch from the record builds it.
   defp unmoved_since?(%Issue{} = recorded, %Issue{} = issue) do
-    normalize_issue_state(recorded.state) == normalize_issue_state(issue.state) and not older?(recorded.updated_at, issue.updated_at)
+    normalize_issue_state(recorded.state) == normalize_issue_state(issue.state)
   end
-
-  defp older?(%DateTime{} = recorded_at, %DateTime{} = candidate_at), do: DateTime.compare(recorded_at, candidate_at) == :lt
-  defp older?(_recorded_at, _candidate_at), do: false
 
   defp dispatch_revalidated_issue?(%Issue{} = issue, terminal_states, true),
     do: active_retry_issue?(issue, terminal_states) and !flow_gated?(issue)
