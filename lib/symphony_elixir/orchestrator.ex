@@ -357,6 +357,9 @@ defmodule SymphonyElixir.Orchestrator do
     # Once, before the first tick: the order Symphony recorded for open sub-tickets becomes stored
     # dependencies, so the dispatch gate holds them (`SymphonyElixir.Dispatch.DependsOn.Backfill`).
     _ = DependsOn.Backfill.run()
+    # Once, before the first tick: a sub-ticket Symphony filed before it wrote the parent on the
+    # sub-ticket's own record gets it (`SymphonyElixir.TicketSignals.backfill_parents/0`).
+    _ = TicketSignals.backfill_parents()
     # The ledger's one-time history backfill runs in a task: startup never waits for it. The pause
     # backfill runs in the same task right after it: it reads the events the ledger's backfill writes.
     TicketEvents.Backfill.start(run: &SymphonyElixir.Pauses.Backfill.run_after_ledger/1)

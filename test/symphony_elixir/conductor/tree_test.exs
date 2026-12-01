@@ -1234,6 +1234,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert {:ok, child} = Tree.create("default", ctx.issue, hd(two()), [])
       from = ctx.issue.identifier
       assert [%{payload: %{from: ^from, by: "conductor", kind: "split_off"}}] = events(child.id, "ticket.filed_from")
+      # Its parent is on its own record at once, with no read of Linear for it.
+      assert %{parent: %{identifier: ^from}} = RunStore.get_ticket_state(child.id)
       assert %{open: false, closed: closed} = Filing.facts(Facts.events(child.id), @on, repos: ["default"])
       assert closed =~ "this ticket was itself filed by the Conductor (from #{from})"
 
