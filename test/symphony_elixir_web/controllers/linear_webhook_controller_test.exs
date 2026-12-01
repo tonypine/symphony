@@ -247,7 +247,24 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
   # TP-1722 c4: every delivery received writes one audit entry with what Symphony did with it.
   test "writes one audit entry per delivery: its type, action and ticket, and what Symphony did with it" do
     since = DateTime.utc_now()
-    {:ok, :updated} = TicketObservation.observe(Config.repo_key!(), polled_issue(priority: 2))
+    repo_key = Config.repo_key!()
+    {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
+
+    # The test tracker returns no ticket to a by-id read, so a new ticket's filing is stood in for:
+    # the delivery about issue-fresh files its record as the observation would; every other one is
+    # observed as usual.
+    test_pid = self()
+
+    observe = fn
+      {:issue, _action, %Issue{id: "issue-fresh"}, _updated_at}, _opts ->
+        {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(id: "issue-fresh", identifier: "ACME-10"))
+        :updated
+
+      parsed, _opts ->
+        TicketObservation.observe_delivery(parsed, orchestrator: test_pid)
+    end
+
+    Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, observe_fun: observe)
 
     assert json_response(post_signed(issue_delivery("update", %{"title" => "Secret title"})), 200)
     assert json_response(post_signed(issue_delivery("create", %{"id" => "issue-nope", "team" => %{"id" => "team-x", "key" => "NOPE", "name" => "Nope"}})), 200)
