@@ -248,15 +248,12 @@ defmodule SymphonyElixir.PlanBrief do
   # holds it, in the order they were filed; one Symphony keeps no record of comes last.
   defp sub_tickets(record) do
     record.sub_issues
-    |> Enum.map(fn link -> {link, sub_record(link)} end)
+    |> Enum.map(fn link -> {link, ticket_record(link.id)} end)
     |> Enum.sort_by(fn {_link, sub} -> filed_at(sub) end)
     |> Enum.map(fn {link, sub} ->
       %{identifier: sub.issue_identifier || link.identifier, title: sub.title, url: sub.url, state: sub.phase || link.state}
     end)
   end
-
-  defp sub_record(%{id: id}) when is_binary(id), do: ticket_record(id)
-  defp sub_record(_link), do: TicketState.normalize(nil)
 
   defp filed_at(%{created_at: %DateTime{} = at}), do: {0, DateTime.to_unix(at, :microsecond)}
   defp filed_at(_sub), do: {1, 0}
