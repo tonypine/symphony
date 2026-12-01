@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Conductor.MessageTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketPlan, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Message, Steer}
   alias SymphonyElixir.Config.{Cache, Schema}
 
@@ -925,8 +925,9 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert_received {:memory_tracker_issue_created, new_id, created}
       assert %{title: "Keep the search text", description: "Also keep the search text.", priority: 1, state: "Todo", team: "MT", project: "p1", assignee_id: "user-1"} = created
       refute Map.has_key?(created, :parent_id)
-      identifier = ctx.record.issue_identifier
-      assert_received {:memory_tracker_related_added, ^identifier, ^new_id}
+      # Linked by its identifier, the finished ticket reaches Linear as its linear reference's id.
+      linear_id = TicketState.linear_id(ctx.record)
+      assert_received {:memory_tracker_related_added, ^linear_id, ^new_id}
 
       assert [%{source: "message", from: from, text: "Also keep the search text."}] = TicketPlan.ask(new_id)
       assert from == message.id

@@ -51,6 +51,17 @@ defmodule SymphonyElixir.Tracker.LinearReferenceTest do
     assert :ok = Tracker.add_related("sym-104", "lin-other")
     assert_received {:memory_tracker_related_added, "lin-uuid-7", "lin-other"}
 
+    # A link names a ticket by its id, its own identifier or an external key: each reaches Linear as
+    # the linear reference's id.
+    assert :ok = Tracker.add_related("QA-104", "lin-other")
+    assert_received {:memory_tracker_related_added, "lin-uuid-7", "lin-other"}
+
+    assert :ok = Tracker.add_related("LIN-7", "sym-104")
+    assert_received {:memory_tracker_related_added, "lin-uuid-7", "lin-uuid-7"}
+
+    assert :ok = Tracker.create_comment("QA-104", "by identifier")
+    assert_received {:memory_tracker_comment, "lin-uuid-7", "by identifier"}
+
     assert {:ok, [%Issue{id: "lin-uuid-7"}]} = Tracker.fetch_issue_states_by_ids(["sym-104"])
     assert_received {:memory_tracker_fetch_issue_states_by_ids, ["lin-uuid-7"]}
   end
@@ -73,6 +84,8 @@ defmodule SymphonyElixir.Tracker.LinearReferenceTest do
     assert :ok = Tracker.clear_machine_label("sym-local", "Blocked")
     assert :ok = Tracker.add_related("sym-local", "sym-104")
     assert :ok = Tracker.add_related("sym-104", "sym-local")
+    assert :ok = Tracker.add_related("QA-300", "QA-104")
+    assert :ok = Tracker.add_related("LIN-7", "QA-300")
     assert {:ok, []} = Tracker.fetch_issue_states_by_ids(["sym-local"])
 
     refute_received {:memory_tracker_comment, _id, _body}

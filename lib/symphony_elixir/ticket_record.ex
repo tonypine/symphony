@@ -80,24 +80,42 @@ defmodule SymphonyElixir.TicketRecord do
   end
 
   @doc """
-  The id of the Linear issue that stands for the ticket `ticket_id` (its `linear` reference's,
+  The id of the Linear issue that stands for the ticket `key` (its `linear` reference's,
   `SymphonyElixir.TicketState.linear_id/1`): `{:ok, linear_id}`, or `:none` when its record holds no
-  `linear` reference, so a write to Linear about it does nothing. An id with no record (a Linear
-  issue Symphony has not filed, or a store that can't be read) is Linear's own and passes as it is.
+  `linear` reference, so a write to Linear about it does nothing. `key` resolves to its ticket as
+  `fetch/2` does: its id, else its own identifier, else an external reference's key.
+
+  A key no record holds passes as it is: it names a Linear issue Symphony has not filed yet (a ticket
+  just created in Linear, before the poll or its webhook files it), which is Linear's own id or key.
+  A store that can't be read passes it the same way.
   """
   @spec linear_id(String.t(), keyword()) :: {:ok, String.t()} | :none
-  def linear_id(ticket_id, opts \\ []) when is_binary(ticket_id) do
+  def linear_id(key, opts \\ []) when is_binary(key) do
     store = Keyword.get(opts, :store, RunStore)
 
-    case store.get_ticket_state(ticket_id) do
+    case record_for(store, key) do
       %{} = record ->
         case TicketState.linear_id(record) do
           nil -> :none
           linear_id -> {:ok, linear_id}
         end
 
+      nil ->
+        {:ok, key}
+    end
+  end
+
+  # By id, whatever the record says of the ticket; else by its identifier or an external key.
+  defp record_for(store, key) do
+    case store.get_ticket_state(key) do
+      %{} = record ->
+        record
+
       _none ->
-        {:ok, ticket_id}
+        case by_key(store, key) do
+          {:ok, record} -> record
+          {:error, _reason} -> nil
+        end
     end
   end
 

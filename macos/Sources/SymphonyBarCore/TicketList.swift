@@ -63,6 +63,8 @@ public struct TicketList: Equatable {
         /// Stuck, failing, routed to more than one repo.
         public var needsAttention: Bool
         public var url: URL?
+        /// The keys of its external references that differ from its identifier (its Linear key, say).
+        public var externalKeys: [String] = []
         /// The inspector's facts, in order.
         public var facts: [Fact]
 
@@ -225,6 +227,7 @@ public struct TicketList: Equatable {
             .map { row in
                 var row = row
                 row.situation = state.snapshot.situation(row.identifier)
+                row.externalKeys = state.externalKeys[row.identifier] ?? []
                 row.sinceText = row.since.map { Overview.duration(Int(reference.timeIntervalSince($0))) } ?? ""
                 row.facts = Self.facts(row) + row.facts
                 return row

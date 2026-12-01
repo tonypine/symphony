@@ -37,6 +37,9 @@ public struct OverviewState: Equatable {
     /// `order`: every open ticket Symphony works by situation, and the candidates in dispatch order (Home's board); nil
     /// from a Symphony that predates it.
     public var order: DispatchOrder?
+    /// `external_keys`: the keys of each ticket's external references that differ from its own identifier (its Linear
+    /// key, say), by its identifier, so Find a ticket finds it by them; empty from a Symphony that predates them.
+    public var externalKeys: [String: [String]]
 
     public struct Run: Equatable {
         public var issueID: String?
@@ -243,7 +246,8 @@ public struct OverviewState: Equatable {
         blocked: [Blocked] = [],
         autoMerge: [AutoMerge] = [],
         silentWaits: [WatchState.SilentWait] = [],
-        order: DispatchOrder? = nil
+        order: DispatchOrder? = nil,
+        externalKeys: [String: [String]] = [:]
     ) {
         self.snapshot = snapshot
         self.generatedAt = generatedAt
@@ -264,6 +268,7 @@ public struct OverviewState: Equatable {
         self.autoMerge = autoMerge
         self.silentWaits = silentWaits
         self.order = order
+        self.externalKeys = externalKeys
     }
 
     /// The Overview's state in a state payload, nil when it isn't one (an error, or not JSON).
@@ -346,7 +351,11 @@ public struct OverviewState: Equatable {
             silentWaits: WatchState.decode(data).silentWaits,
             order: ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
                 .flatMap { $0["order"] as? [String: Any] }
-                .flatMap(DispatchOrder.decode(object:))
+                .flatMap(DispatchOrder.decode(object:)),
+            externalKeys: Dictionary(
+                (payload.externalKeys ?? []).compactMap { entry in entry.identifier.flatMap { id in entry.key.map { (id, [$0]) } } },
+                uniquingKeysWith: +
+            )
         )
     }
 
@@ -497,5 +506,11 @@ public struct OverviewState: Equatable {
         let strayProcesses: [Stray]?
         let blocked: [Blocked]?
         let autoMerge: [AutoMerge]?
+        let externalKeys: [ExternalKey]?
+
+        struct ExternalKey: Decodable {
+            let key: String?
+            let identifier: String?
+        }
     }
 }

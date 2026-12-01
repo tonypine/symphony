@@ -15,6 +15,12 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     def list_all_ticket_states, do: Process.get(:records, [])
   end
 
+  # A run store that finds its records by id too.
+  defmodule RecordStore do
+    def get_ticket_state(issue_id), do: Enum.find(Process.get(:records, []), &(&1.issue_id == issue_id))
+    def list_all_ticket_states, do: Process.get(:records, [])
+  end
+
   # The tracker the fixer reads a filed ticket back from and comments on.
   defmodule Tracker do
     def fetch_issue_states_by_ids(ids) do
@@ -374,5 +380,39 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
       assert {:error, :invalid_related} = Fixer.relate(%Issue{id: nil}, %{identifier: "TP-900"}, [])
       assert {:error, :invalid_related} = Linear.Adapter.add_related(nil, "affected-id")
     end
+
+    test "a follow-up link addresses each ticket by its linear reference, and none is made for a ticket with no linear reference" do
+      linear = %{system: "linear", id: "lin-uuid-7", key: "LIN-7", url: "https://linear.app/acme/issue/LIN-7"}
+
+      Process.put(:records, [
+        TicketState.new(@scope, "sym-104", %{issue_identifier: "QA-104", references: [linear]}),
+        TicketState.new(@scope, "sym-300", %{issue_identifier: "QA-300", references: []})
+      ])
+
+      # The follow-up, named by its own identifier, and the affected ticket, by its own id.
+      assert :ok = Fixer.relate(%Issue{id: "affected-id"}, %{identifier: "QA-104"}, store: RecordStore)
+      assert issue_lookup() == %{id: "lin-uuid-7"}
+      assert relation_input()["relatedIssueId"] == "affected-id"
+
+      Process.delete(:graphql_calls)
+      assert :ok = Fixer.relate(%Issue{id: "sym-104"}, %{identifier: "TP-900"}, store: RecordStore)
+      assert issue_lookup() == %{id: "TP-900"}
+      assert relation_input()["relatedIssueId"] == "lin-uuid-7"
+
+      Process.delete(:graphql_calls)
+      assert :ok = Fixer.relate(%Issue{id: "sym-300"}, %{identifier: "QA-104"}, store: RecordStore)
+      assert :ok = Fixer.relate(%Issue{id: "sym-104"}, %{identifier: "QA-300"}, store: RecordStore)
+      assert Process.get(:graphql_calls, []) == []
+    end
+  end
+
+  defp issue_lookup do
+    {_query, variables} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyIssueId"))
+    variables
+  end
+
+  defp relation_input do
+    {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssueRelation"))
+    input
   end
 end

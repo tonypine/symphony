@@ -382,7 +382,8 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   else in the record names a tracker.
 - Every call to Linear about a ticket (reads, moves, comments, labels, links) addresses the issue by
   the id of the ticket's `linear` reference, never by the ticket's own id; the tracker boundary
-  (`Tracker`) turns one into the other. A ticket with no `linear` reference has no issue in Linear:
+  (`Tracker`) turns one into the other, from the ticket's id, its own identifier or an external key.
+  A value no ticket holds names an issue Symphony has not filed yet and reaches Linear as it is. A ticket with no `linear` reference has no issue in Linear:
   a write about it does nothing and returns as done, and a read of it from Linear is skipped.
   Incoming Linear data (a poll, a by-id read, a webhook delivery) finds its ticket by the `linear`
   reference's id.

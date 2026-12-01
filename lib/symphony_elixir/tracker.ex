@@ -265,7 +265,12 @@ defmodule SymphonyElixir.Tracker do
   @spec create_issue(map()) :: {:ok, created_issue()} | {:error, term()}
   def create_issue(attrs) when is_map(attrs), do: adapter().create_issue(attrs)
 
-  @doc "Records that the issue `related` (an id or an identifier) and the issue `issue_id` are related: a link that holds neither."
+  @doc """
+  Records that the ticket `related` and the ticket `issue_id` are related: a link that holds neither.
+  Each is named by its id, its own identifier or an external key and reaches Linear as its `linear`
+  reference's id (`SymphonyElixir.TicketRecord.linear_id/2`); with either side holding no `linear`
+  reference, no link is made.
+  """
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
   def add_related(related, issue_id) when is_binary(related) and is_binary(issue_id) do
     on_linear(related, :ok, fn linear_related ->

@@ -12,8 +12,10 @@ Every route and read that takes a ticket identifier (`GET /api/v1/:issue_identif
 external references: a ticket holds references (`linear` today, with its id, key such as `TP-1722`
 and URL), and a key that is not a ticket's own identifier resolves to the ticket holding it. A
 ticket's own identifier wins over another ticket's external key. The answer names the ticket by its
-own identifier. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), so
-the app's search and lookups match them too.
+own identifier. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), and
+`GET /api/v1/state` lists under `external_keys` each reference key that differs from its ticket's
+identifier (`identifier`, `key`), so the app's Tickets search and Find a ticket match them too and
+open the ticket under its own identifier.
 
 ## Reading again only on change
 
