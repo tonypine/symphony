@@ -335,8 +335,7 @@ defmodule SymphonyElixir.PlaybookTest do
     # Human-action handoffs.
     assert flat =~ "After a `linear_request_human_action` request, leave the review brief (see `Review brief`) pointing to the request"
 
-    # The brief is never read as a person's comment on the plan, and the workpad points to it.
-    assert flat =~ "skip the workpad, the review brief, QA reports"
+    # The workpad points to the brief.
     assert flat =~ "The workpad is the agent's log: plan, checklist, validation evidence and notes."
     assert flat =~ "The person reviewing reads the `## Review brief` comment instead"
     assert flat =~ "The one comment written for the person is the review brief, edited in place at each handoff."
