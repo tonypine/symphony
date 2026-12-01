@@ -147,12 +147,12 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {%{dispatchable: [rebuilt]}, _state} = capture_cycle(state, ctx.repos, 50)
 
       assert %Issue{priority: 2, description: "Dispatch from the record", comments: ^comments, branch_name: "acme-1-dispatch"} = rebuilt
-      assert {rebuilt.team, rebuilt.project} == {polled.team, polled.project}
+      assert {rebuilt.team, rebuilt.project.id} == {polled.team, polled.project.id}
       # The text comes with the `updatedAt` it was read at, which the quality gate keys a verdict on.
       assert rebuilt.updated_at == @linear_at
     end
 
-    test "with the quality gate on, a verdict on a ticket with comments stays current", ctx do
+    test "with the quality gate on, a verdict stays current while the record moves on", ctx do
       # The stub providers never call out; the gate only needs a key to be configured.
       System.put_env("ANTHROPIC_API_KEY", "test-anthropic-key")
       on_exit(fn -> System.delete_env("ANTHROPIC_API_KEY") end)
@@ -162,36 +162,24 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
 
       score = fn -> QualityGate.evaluate([polled], config, %{}, provider_module: PassProvider) end
       {%{passed: [_polled], cache: cache}, _log} = with_log(score)
-      assert %{passed?: true, comment_signature: signature} = cache[polled.id]
-      assert is_binary(signature)
+      assert %{passed?: true} = cache[polled.id]
 
       # The record moves on after the gate scored the text; the text did not change, so neither does the verdict.
       change_record!(polled.id, %{priority: 2, linear_updated_at: DateTime.add(@linear_at, 60)})
-      {%{dispatchable: [rebuilt]}, state} = capture_cycle(state, ctx.repos, 50)
-
-      assert Orchestrator.quality_gate_input_for_test(state, [rebuilt]) == [rebuilt]
+      {%{dispatchable: [rebuilt]}, _state} = capture_cycle(state, ctx.repos, 50)
 
       assert %{passed: [^rebuilt], cache: ^cache} =
                QualityGate.evaluate([rebuilt], config, cache, provider_module: NoScoreProvider)
     end
 
-    test "with the quality gate on, a ticket only the record has waits for its repo's poll to read its text", ctx do
+    test "a ticket only the record has is a candidate with its record's text", ctx do
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
+      only_record = issue(ctx.repo_key, 3, description: "Filed while the poll was away")
+      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, only_record, source: :watcher)
 
-      {%{dispatchable: dispatchable}, state} = capture_cycle(state, ctx.repos, 50)
+      {%{dispatchable: dispatchable}, _state} = capture_cycle(state, ctx.repos, 50)
       assert identifiers(dispatchable) == ["ACME-1", "ACME-3"]
-      assert identifiers(Orchestrator.quality_gate_input_for_test(state, dispatchable)) == ["ACME-1"]
-
-      # A retry reads its own issue by id, text and all, so the gate scores it.
-      only_record = Enum.find(dispatchable, &(&1.identifier == "ACME-3"))
-      retry = {:active_retry, only_record, 1, %{}}
-      assert Orchestrator.quality_gate_input_for_test(state, [only_record], retry) == [only_record]
-
-      # Once its repo's poll has read it, the gate scores it.
-      {{:poll_at, 60}, state} = Orchestrator.force_repo_due_for_test(state, ctx.repo_key, 60)
-      {%{dispatchable: polled}, state} = cycle(state, ctx.repos, [issue(ctx.repo_key, 1), issue(ctx.repo_key, 3)], 60)
-      assert identifiers(Orchestrator.quality_gate_input_for_test(state, polled)) == ["ACME-1", "ACME-3"]
+      assert %Issue{description: "Filed while the poll was away"} = Enum.find(dispatchable, &(&1.identifier == "ACME-3"))
     end
 
     test "a record change outside the poll asks for a cycle of its repo at once", ctx do

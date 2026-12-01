@@ -39,6 +39,23 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     def get(key), do: Agent.get(__MODULE__, &Map.fetch!(&1, key))
+    # The issues are Linear's; each change is written into Symphony's records, which the watcher reads.
+    def update(:issues, fun) do
+      Agent.update(__MODULE__, &Map.update!(&1, :issues, fun))
+      SymphonyElixir.PrWatchSupport.mirror_tickets!("default", Map.values(get(:issues)))
+    end
+
+    # The fix tickets self-heal files are Linear's too, and read from their records.
+    def update(:fix_tickets, fun) do
+      Agent.update(__MODULE__, &Map.update!(&1, :fix_tickets, fun))
+
+      fix_tickets =
+        for {identifier, state} <- get(:fix_tickets),
+            do: %SymphonyElixir.Linear.Issue{id: "fix-#{identifier}", identifier: identifier, title: "Fix #{identifier}", state: state, labels: []}
+
+      SymphonyElixir.PrWatchSupport.mirror_tickets!("default", fix_tickets)
+    end
+
     def update(key, fun), do: Agent.update(__MODULE__, &Map.update!(&1, key, fun))
     def call(name, args), do: update(:calls, &(&1 ++ [{name, args}]))
     def calls(name), do: for({^name, args} <- get(:calls), do: args)
@@ -49,12 +66,6 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
   defmodule Tracker do
     alias SymphonyElixir.Linear.Issue
     alias SymphonyElixir.PrWatch.SwitchTest.World
-
-    def fetch_issues_by_states_with_failures(states) do
-      wanted = MapSet.new(states, &String.downcase/1)
-      watched = for issue <- Map.values(World.get(:issues)), MapSet.member?(wanted, String.downcase(issue.state)), do: issue
-      {:ok, watched, []}
-    end
 
     def update_issue_state(issue_id, state) do
       World.call(:move, {issue_id, state})
@@ -2243,7 +2254,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
         )
 
       ruling = SymphonyElixir.Decisions.entry("ruling-c1", ~D[2026-10-16], nil, nil, "Unlock WORKFLOW.md for TP-1")
-      World.update(:issues, &Map.update!(&1, issue_id, fn issue -> %{issue | rulings: [ruling]} end))
+      {:ok, projected} = SymphonyElixir.Decisions.put(nil, [ruling])
+      :ok = SymphonyElixir.Decisions.record(issue_id, [ruling], repo_key: @repo_key, description: projected)
 
       # The ticket's newest run with a workspace is where the changed paths are read.
       workspace = Path.join(System.tmp_dir!(), "switch-ws-#{System.unique_integer([:positive])}")

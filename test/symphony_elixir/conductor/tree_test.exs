@@ -1,7 +1,17 @@
 defmodule SymphonyElixir.Conductor.TreeTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketObservation, TicketPlan, UsageLimit}
+  alias SymphonyElixir.{
+    Conductor,
+    Questions,
+    SubIssueWait,
+    TicketChecks,
+    TicketEvents,
+    TicketObservation,
+    TicketPlan,
+    UsageLimit
+  }
+
   alias SymphonyElixir.Conductor.{Facts, Filing, Grooming, Tree}
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.DependsOn
@@ -91,7 +101,9 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
   # Symphony's records take every ticket the tracker holds, as its deliveries and polls put them there.
   defp observe_tracked do
-    for issue <- Application.get_env(:symphony_elixir, :memory_tracker_issues), do: {:ok, _outcome} = TicketObservation.observe("default", issue)
+    for issue <- Application.get_env(:symphony_elixir, :memory_tracker_issues),
+        do: {:ok, _outcome} = TicketObservation.observe("default", issue)
+
     :ok
   end
 
@@ -278,9 +290,6 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       {:ok, _outcome} = TicketObservation.observe("default", existing)
       entries = [%{key: "s1", title: "The API filter", ask: "Add it.", after: [], identifier: "MT-50"}, %{key: "s2", title: "The list", ask: "Read it.", after: []}]
 
-      assert {:error, "its plan was refused: sub-ticket s1 names MT-50, which is not a sub-ticket of this ticket"} =
-               Grooming.write_plan("default", ctx.issue, plan(entries))
-
       assert {:error, "its plan was refused: sub-ticket s1 names MT-50" <> _rest} =
                Grooming.write_plan("default", %Issue{id: "tree-no-record", sub_issues: :unknown}, plan(entries))
 
@@ -360,6 +369,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
         script(call, replies)
         assert capture_log(fn -> assert Tree.split("default", ctx.issue, opts) == {:error, why} end)
         script(call, [])
+        # A move Linear refused is kept on the record; the sub-ticket is back in Backlog for the next try.
+        :ok = RunStore.update_ticket_state("memory-issue-3", %{phase: "Backlog"})
       end
 
       refute Enum.any?(mailbox(), &match?({:memory_tracker_state_update, _parent, @waiting}, &1))

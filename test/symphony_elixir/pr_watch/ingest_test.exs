@@ -20,10 +20,6 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
   @repo_key "default"
   @repo_url "https://github.com/acme/app"
 
-  defmodule FailingTracker do
-    def fetch_issues_by_states_with_failures(_states), do: {:error, :linear_down}
-  end
-
   setup do
     start_supervised!(Parity)
     workflow!(true)
@@ -334,7 +330,7 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
     end
 
     test "a merge brings forward a confirm read waiting on a burst; a later delivery leaves it (TP-1305)" do
-      pid = started!([{"1", "Merging", []}, {"2", "QA", []}])
+      pid = started!([{"1", "Merging", [ci: :pending]}, {"2", "QA", []}])
       flush_timers()
 
       :ok = Ingest.deliver(check_failed("2", "head-2-1"), @repo_url, watchers: [pid])
@@ -364,22 +360,8 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
       refute Process.read_timer(burst)
     end
 
-    test "a confirm read whose Linear read fails leaves the timed tick's backoff alone" do
-      Parity.tickets!(%{tickets: [{"1", "Code Review", []}]})
-      pid = Parity.start!(tracker: FailingTracker)
-      capture_log(fn -> assert {:error, :linear_down} = Repo.poll(pid) end)
-      assert :sys.get_state(pid).failures == 1
-
-      :ok = Ingest.deliver(check_failed("1", "head-1-1"), @repo_url, watchers: [pid])
-      _state = :sys.get_state(pid)
-      log = capture_log(fn -> send(pid, :confirm) && :sys.get_state(pid) end)
-
-      assert log =~ "PR watch tick failed repo_key=default reason=:linear_down"
-      assert :sys.get_state(pid).failures == 1
-    end
-
     test "a merged PR moves its base: the other open PRs on it are re-read 1 s apart, the merged one confirmed" do
-      pid = started!([{"1", "Merging", []}, {"2", "QA", []}, {"3", "Code Review", []}, {"4", "QA", base_ref: "release"}])
+      pid = started!([{"1", "Merging", [ci: :pending]}, {"2", "QA", []}, {"3", "Code Review", []}, {"4", "QA", base_ref: "release"}])
       flush_timers()
 
       :ok = Ingest.deliver(merged("1"), nil, watchers: [pid])

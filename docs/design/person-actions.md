@@ -1,6 +1,6 @@
 # What a person does on a ticket, and how they do it through Symphony
 
-Under `dispatch.source: record`, a person who edits a fact Symphony owns by hand in Linear has made
+A person who edits a fact Symphony owns by hand in Linear has made
 drift, and Symphony undoes it. So every action a person used to take on a ticket in Linear needs a
 Director move. This table lists those actions. Each one was found from what the code reads of
 Linear for a ticket: the observation (`SymphonyElixir.TicketObservation`, `TicketState.observe/4`),

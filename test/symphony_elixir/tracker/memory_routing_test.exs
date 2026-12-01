@@ -75,7 +75,7 @@ defmodule SymphonyElixir.Tracker.MemoryRoutingTest do
                   teams: [%{id: "t1", key: "TP", name: "Tony Pine"}]
                 }}
 
-      assert {:ok, [first, second]} = Memory.fetch_candidate_issues()
+      assert {:ok, [first, second]} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
       assert first.team == %{key: "TP", name: nil}
       assert first.project == %{id: @project.id, name: nil, slug_id: nil}
       assert second.project == nil

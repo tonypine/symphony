@@ -979,8 +979,7 @@ private struct ReportsSection: View {
     }
 }
 
-/// `dispatch`: whether dispatch reads its candidates from the Linear poll or from Symphony's record, how many poll
-/// cycles Setup's Dispatch shadow line counts their differences over, and `linear.reconcile_interval_ms`, how often the
+/// `dispatch`: how many poll cycles Setup's Dispatch shadow line counts its differences over, and `linear.reconcile_interval_ms`, how often the
 /// Linear poll reconciles the record while dispatch reads it, in minutes.
 private struct DispatchSection: View {
     @ObservedObject var model: SettingsViewModel
@@ -988,16 +987,10 @@ private struct DispatchSection: View {
     var body: some View {
         SettingsGroup(
             "Dispatch (saved in symphony.yml)",
-            footer: "dispatch.source (default the Linear poll), dispatch.shadow_window (default 20 cycles, at least 1) and "
+            footer: "dispatch.shadow_window (default 20 cycles, at least 1) and "
                 + "linear.reconcile_interval_ms (default 5 minutes, at least 1). Save checks symphony.yml with "
                 + "symphony check first; Symphony reads them on its next poll cycle, no restart needed."
         ) {
-            SettingsRow("Dispatch from") {
-                PopUp(
-                    nil, selection: $model.dispatchSource,
-                    choices: DispatchSettings.Source.allCases.map { PopUpChoice($0, $0.title) }, accessibilityLabel: "Dispatch from"
-                )
-            }
             SettingsRow(
                 "Shadow window",
                 help: "Every poll cycle Symphony also works out the candidates from its own record and compares them with "

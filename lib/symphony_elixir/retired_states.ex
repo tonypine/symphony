@@ -22,8 +22,8 @@ defmodule SymphonyElixir.RetiredStates do
 
   require Logger
 
-  alias SymphonyElixir.{RunStore, TicketRecord, TicketState, TransitionGuard}
   alias SymphonyElixir.Dispatch.Candidates
+  alias SymphonyElixir.{RunStore, TicketRecord, TicketState, TransitionGuard}
 
   @auto_review_state "auto review"
   @human_review_state "human review"

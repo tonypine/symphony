@@ -681,10 +681,6 @@ defmodule SymphonyElixir.CoreTest do
     assert SymphonyElixir.CiPoller in ci_children
   end
 
-  test "fetch issues by states with empty state set is a no-op" do
-    assert {:ok, []} = Client.fetch_issues_by_states([])
-  end
-
   test "linear client fetches a single issue by identifier" do
     graphql_fun = fn query, variables ->
       send(self(), {:issue_query, query, variables})

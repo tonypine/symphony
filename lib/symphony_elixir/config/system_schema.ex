@@ -48,7 +48,9 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
   @primary_key false
   @deprecations_key {__MODULE__, :deprecation_warnings}
-  # What replaced the keys of the retired legacy state machine (`drop_retired_key/4`).
+  # What replaced the retired keys (`drop_retired_key/4`): `dispatch.source` and those of the retired
+  # legacy state machine.
+  @retired_dispatch_source "the PR and CI pollers read Symphony's ticket records only, so there is no source to choose"
   @retired_state_machine "there is one ticket state machine (`docs/design/state-machine.md`), so no repository picks a version"
   @retired_human_review_state "the Human Review state (`tracker.human_review_state`) is retired; a decision request pauses " <>
                                 "the ticket on a Needs Decision hold, and a plan waits in `issues.states.plan_review`"
@@ -140,7 +142,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "ledger" => ~w(artifact_max_bytes prompt_brief_enabled prompt_brief_max_tokens),
     "reports" => ~w(model cadence triggers),
     "reports.triggers" => ~w(ticket_shipped epic_closed ci_fix_loop self_heal_filed release_installed paused_by_rule),
-    "dispatch" => ~w(source shadow_window),
+    "dispatch" => ~w(shadow_window),
     "conductor" => ~w(enabled junctions timeout_ms grooming_timeout_ms final_check_rounds file_tickets max_filed_tickets watch),
     "conductor.watch" => ~w(enabled run_minutes run_tokens min_interval_minutes max_turns_per_run allow_stop),
     # A run kind's step list (`Schema.Phases`); each kind holds one setting, its `steps` list.
@@ -582,8 +584,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
   defp no_effect_warning(path, replacement),
     do: deprecation_warning(path, replacement, "symphony.yml `#{path}` is deprecated and has no effect: #{replacement}. Remove it")
 
-  # A key the retired legacy state machine read: it still loads, says once per config that it does
-  # nothing now, and is dropped before the section's keys are checked.
+  # A retired key: it still loads, says once per config that it does nothing now, and is dropped
+  # before the section's keys are checked.
   defp drop_retired_key(section, key, path, replacement) do
     if Map.has_key?(section, key) do
       no_effect_warning("#{path}.#{key}", replacement)
@@ -1412,6 +1414,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
   defp normalize_dispatch(config) do
     with {:ok, config} <- section_map(config, "dispatch"),
+         config = drop_retired_key(config, "source", "dispatch", @retired_dispatch_source),
          :ok <- reject_unknown_section_keys(config, section_keys("dispatch"), "dispatch") do
       {:ok, config}
     end

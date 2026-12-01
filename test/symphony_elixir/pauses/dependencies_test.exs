@@ -166,16 +166,16 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
       refute Pauses.paused?(@ticket)
     end
 
-    test "lifts at once when the build has no sha, the dependency can't be read, or a skip label opts out" do
+    test "lifts at once when the build has no sha, the dependency has no merged pull request, or a skip label opts out" do
       depends_on("TP-997", "Done")
 
-      for {issue, build, readable?} <- [
-            {issue(%{state: "In Progress"}), build(nil), true},
+      for {issue, build, merged?} <- [
             {issue(%{state: "In Progress"}), build(), false},
+            {issue(%{state: "In Progress"}), build(nil), true},
             {issue(%{state: "In Progress", labels: [UpdateHold.skip_label()]}), build(), true}
           ] do
         {:ok, _pause} = Pauses.set(@ticket, Pauses.ticket_reason(:dependency, "TP-997"), set_by: @run)
-        if readable?, do: merged_blocker(), else: RunStore.delete_ticket_state("blocker-TP-997")
+        if merged?, do: merged_blocker(), else: put_read("blocker-TP-997", "TP-997", "Done")
 
         assert {1, _cache} = sweep(issue, build, UpdateHold.empty_cache())
         refute Pauses.paused?(@ticket)

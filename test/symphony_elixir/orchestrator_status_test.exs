@@ -82,7 +82,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
   test "snapshot stays responsive while repo poll I/O is in flight" do
     write_workflow_file!(Workflow.workflow_file_path())
     Application.put_env(:symphony_elixir, :memory_tracker_fetch_candidate_sleep_ms, 1)
-    assert {:ok, []} = MemoryTracker.fetch_candidate_issues()
+    assert {:ok, []} = MemoryTracker.fetch_candidate_issues_for_repo(%{name: "all"})
     Application.delete_env(:symphony_elixir, :memory_tracker_fetch_candidate_sleep_ms)
 
     orchestrator_name = Module.concat(__MODULE__, :SlowRepoPollOrchestrator)
@@ -2504,10 +2504,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       )
 
     active_workspace = Path.join([workspace_root, "default", "MT-ACTIVE-STARTUP"])
-    File.mkdir_p!(active_workspace)
-    # Stale relative to now so the test never depends on the wall clock being at
-    # or past a hard-coded date (max_age_days is 1 in this workflow).
-    File.touch!(active_workspace, System.os_time(:second) - 30 * 86_400)
 
     issue = %Issue{
       id: "issue-active-startup-gc",
@@ -2524,9 +2520,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       }
     )
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_candidate_sleep_ms, 300)
-
     orchestrator_name = Module.concat(__MODULE__, :StartupAgeGcActiveOrchestrator)
 
     # A stand-in agent, not the test process: if a poll ever stopped the agent, stopping
@@ -2541,7 +2534,24 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
 
     try do
-      wait_for_orchestrator_state(pid, &is_reference(&1.startup_workspace_lifecycle_task_ref), 500)
+      # The startup task the orchestrator started on its own ends first; then a stale workspace,
+      # scanned before its run started, has its result applied once the run is active.
+      wait_for_orchestrator_state(pid, &is_nil(&1.startup_workspace_lifecycle_task_ref), 1_000)
+      File.mkdir_p!(active_workspace)
+      # Stale relative to now so the test never depends on the wall clock being at
+      # or past a hard-coded date (max_age_days is 1 in this workflow).
+      File.touch!(active_workspace, System.os_time(:second) - 30 * 86_400)
+      {:ok, stale_entries} = Workspace.scan_stale_workspaces("default", DateTime.utc_now())
+      assert Enum.any?(stale_entries, &(&1.identifier == issue.identifier))
+      ref = make_ref()
+
+      result =
+        {:startup_workspace_lifecycle_result,
+         %{
+           now_ms: System.monotonic_time(:millisecond),
+           repo_results: [{"default", %{orphan_sweep_result: {:ok, []}, age_gc_scan: {:ok, stale_entries}}}],
+           quota: %{configured?: false, paused: false, reason: nil}
+         }}
 
       :sys.replace_state(pid, fn state ->
         running_entry = %{
@@ -2559,21 +2569,22 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
           state_reconcile_grace_until_ms: System.monotonic_time(:millisecond) + 60_000
         }
 
-        %{
+        state = %{
           state
-          | running: Map.put(state.running, issue.id, running_entry),
+          | startup_workspace_lifecycle_task_ref: ref,
+            running: Map.put(state.running, issue.id, running_entry),
             claimed: MapSet.put(state.claimed, issue.id)
         }
+
+        {:noreply, state} = Orchestrator.handle_info({ref, result}, state)
+        state
       end)
 
-      wait_for_orchestrator_state(pid, &is_nil(&1.startup_workspace_lifecycle_task_ref), 1_000)
-
+      assert %{startup_workspace_lifecycle_task_ref: nil} = :sys.get_state(pid)
       assert File.exists?(active_workspace)
     after
       if Process.alive?(pid), do: GenServer.stop(pid)
       if Process.alive?(worker_pid), do: send(worker_pid, :finish)
-
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_candidate_sleep_ms)
       File.rm_rf(workspace_root)
     end
   end

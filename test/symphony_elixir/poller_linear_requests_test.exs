@@ -159,11 +159,6 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
     end
   end
 
-  defp dispatch_from!(source) do
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: #{source}\n")
-    Cache.clear()
-  end
-
   defp observe_records do
     for index <- 1..4 do
       issue = %Issue{id: "issue-#{index}", identifier: "TEAM-#{index}", title: "Watched #{index}", state: "Code Review", updated_at: @now}
@@ -215,14 +210,6 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
       running: %{running.id => %{issue: running, identifier: running.identifier}},
       watching: %{"issue-2" => %{}}
     }
-  end
-
-  defp linear_queries(acc \\ []) do
-    receive do
-      {:linear_query, operation, query} -> linear_queries([{operation, query} | acc])
-    after
-      0 -> acc
-    end
   end
 
   defp start_linear!(watched) do

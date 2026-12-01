@@ -2128,10 +2128,11 @@ defmodule SymphonyElixir.Config.Schema do
 
   defmodule Dispatch do
     @moduledoc """
-    `symphony.yml`'s `dispatch` section. `source` (`poll` or `record`) now selects only where the PR
-    and CI pollers read the tickets they watch: the orchestrator dispatches from the ticket records
-    either way. `shadow_window` sized the window of a dispatch shadow report that no longer exists;
-    it is still accepted so every symphony.yml loads, and changes nothing.
+    `symphony.yml`'s `dispatch` section. `shadow_window` sized the window of a dispatch shadow report
+    that no longer exists; it is still accepted so every symphony.yml loads, and changes nothing.
+    `source` chose where the PR and CI pollers read their tickets; they read Symphony's ticket records
+    only now, so it is retired: a file that still sets it loads with a warning, and the key is dropped
+    before the section is read (`SymphonyElixir.Config.SystemSchema`).
     """
     use Ecto.Schema
     import Ecto.Changeset
@@ -2139,18 +2140,15 @@ defmodule SymphonyElixir.Config.Schema do
     @type t :: %__MODULE__{}
 
     @primary_key false
-    @sources ~w(poll record)
 
     embedded_schema do
-      field(:source, :string, default: "poll")
       field(:shadow_window, :integer, default: 20)
     end
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
       schema
-      |> cast(attrs, [:source, :shadow_window], empty_values: [])
-      |> validate_inclusion(:source, @sources, message: "must be one of: #{Enum.join(@sources, ", ")}")
+      |> cast(attrs, [:shadow_window], empty_values: [])
       |> validate_number(:shadow_window, greater_than: 0)
     end
   end

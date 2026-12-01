@@ -1140,7 +1140,7 @@ defmodule SymphonyElixir.QualityGateTest do
   end
 
   # Runs the gate with the ticket messages `issue/2` put in place of the run store.
-  defp evaluate(issues, config, cache \\ %{}, opts \\ []),
+  defp evaluate(issues, config, cache, opts \\ []),
     do: QualityGate.evaluate(issues, config, cache, Keyword.put_new(opts, :store, MessageStore))
 
   # The ticket `id`; its `comments` are the messages Symphony's record holds for it.

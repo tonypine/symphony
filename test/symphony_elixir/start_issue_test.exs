@@ -371,26 +371,16 @@ defmodule SymphonyElixir.StartIssueTest do
 
     test "TP-1566: a ticket read by identifier takes its record's repository to the orchestrator", %{server: server} do
       tracked([bare_issue("cycle-1", "MOT-104", "In Progress")])
-      :ok = RunStore.put_ticket_state(%{repo_key: "cycle", issue_id: "cycle-1", issue_identifier: "MOT-104", phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "cycle", issue_id: "cycle-1", issue_identifier: "MOT-104", title: "Ticket MOT-104", phase: "In Progress"})
 
       assert {:ok, %{started: true}} = Orchestrator.start_issue(server, "MOT-104", nil)
       assert_received {:start_issue_call, %Issue{id: "cycle-1", repo_key: "cycle"}, nil}
     end
 
-    test "TP-1566: a ticket with no repository on its record is refused in the caller, and nothing starts", %{server: server} do
+    test "a ticket Symphony holds no record of is not found, and nothing starts", %{server: server} do
       tracked([bare_issue("nowhere-1", "MT-N1", "Todo")])
 
-      assert {:error, {:start_refused, "The ticket has no repository; it can't be started."}} = Orchestrator.start_issue(server, "MT-N1", nil)
-      refute_received {:start_issue_call, _issue, _note}
-    end
-
-    test "TP-1566: a ticket with no repository gets the Start refusals first, as the ticket read does", %{server: server} do
-      tracked([bare_issue("nowhere-1", "MT-N1", "Backlog"), bare_issue("nowhere-2", "MT-N2", "Todo")])
-
-      assert {:error, {:start_refused, "The ticket is in Backlog; move it to Todo with Move to… first."}} = Orchestrator.start_issue(server, "MT-N1", nil)
-
-      {:ok, _pause} = Pauses.set(:symphony, Pauses.dispatch_reason("deploy window"))
-      assert {:error, {:start_refused, "dispatch is paused by the operator: deploy window"}} = Orchestrator.start_issue(server, "MT-N2", nil)
+      assert {:error, :issue_not_found} = Orchestrator.start_issue(server, "MT-N1", nil)
       refute_received {:start_issue_call, _issue, _note}
     end
 
@@ -433,7 +423,20 @@ defmodule SymphonyElixir.StartIssueTest do
     send(parent, {:snapshot_published, self()})
   end
 
-  defp tracked(issues), do: Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+  # The tickets as Linear holds them (the memory tracker a claim moves) and as Symphony's records
+  # hold them, which a Start reads: a ticket with a repository has its record.
+  defp tracked(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+
+    for %Issue{repo_key: repo_key} = issue <- issues, is_binary(repo_key) do
+      record = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, team: issue.team, url: issue.url}
+
+      case RunStore.get_ticket_state(issue.id) do
+        nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: issue.id}, record))
+        _record -> :ok = RunStore.update_ticket_state(issue.id, record)
+      end
+    end
+  end
 
   defp issue(id, identifier, state), do: %{bare_issue(id, identifier, state) | repo_key: @repo}
 

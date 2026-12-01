@@ -10,7 +10,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     @impl true
     def score(issue, _settings) do
-      if issue.description == "Almost ready" do
+      if issue.comments == [] do
         send(Application.fetch_env!(:symphony_elixir, :memory_tracker_recipient), {:scoring, self()})
 
         receive do
@@ -338,14 +338,14 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     send(pid, :run_poll_cycle)
     assert_receive {:scoring, gate_task}, 5_000
 
-    # The ticket changes while the gate scores what it read before: the next cycle reads the change
-    # and finds the task in flight.
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | description: "Acceptance criteria are clear.", updated_at: ~U[2026-05-05 04:00:00Z]}])
+    # A message reaches the ticket while the gate scores what it read before: the next cycle finds
+    # the task in flight.
+    {:ok, _message} = Messages.send_message(Config.repo_key!(), "issue-deferred-1", "Acceptance criteria are clear.")
 
     # The orchestrator's own startup cycle can still be in flight here and wipe or outlive a single
     # forced cycle, so ask again whenever no cycle is running and the change is not yet read.
     deadline_ms = System.monotonic_time(:millisecond) + 5_000
-    wait_for_deferred_cycle_to_read_change(pid, "issue-deferred-1", deadline_ms)
+    wait_for_deferred_cycle(pid, deadline_ms)
 
     send(gate_task, :release)
 
@@ -850,16 +850,11 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     end
   end
 
-  defp wait_for_deferred_cycle_to_read_change(pid, issue_id, deadline_ms) do
+  defp wait_for_deferred_cycle(pid, deadline_ms) do
     state = :sys.get_state(pid)
 
-    read_the_change? =
-      Enum.any?(state.repo_poll_cache, fn {_repo, entry} ->
-        Enum.any?(Map.get(entry, :issues, []), &(&1.id == issue_id and &1.description != "Almost ready"))
-      end)
-
     cond do
-      read_the_change? and state.cycle_deferred and is_nil(state.repo_poll_task_ref) ->
+      state.cycle_deferred and is_nil(state.repo_poll_task_ref) ->
         :ok
 
       System.monotonic_time(:millisecond) > deadline_ms ->
@@ -867,13 +862,13 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
       state.poll_check_in_progress or not is_nil(state.repo_poll_task_ref) ->
         Process.sleep(10)
-        wait_for_deferred_cycle_to_read_change(pid, issue_id, deadline_ms)
+        wait_for_deferred_cycle(pid, deadline_ms)
 
       true ->
         force_repo_poll_due(pid)
         send(pid, :run_poll_cycle)
         Process.sleep(10)
-        wait_for_deferred_cycle_to_read_change(pid, issue_id, deadline_ms)
+        wait_for_deferred_cycle(pid, deadline_ms)
     end
   end
 

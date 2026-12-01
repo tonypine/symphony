@@ -160,13 +160,6 @@ defmodule SymphonyElixir.QaVerificationSupport do
     def decide(_issue, _settings, _opts), do: {:run, [], "the change delivers or updates a user journey"}
   end
 
-  # The tracker the dependency sweep reads the fix ticket's state from.
-  defmodule FixTicketTracker do
-    def fetch_issue_by_identifier(_identifier), do: Process.get(:fix_ticket_issue, {:error, :not_found})
-    def set_machine_label(_issue_id, _label), do: :ok
-    def clear_machine_label(_issue_id, _label), do: :ok
-  end
-
   def settings!(extra \\ %{}) do
     assert {:ok, settings} =
              Schema.parse(Map.merge(%{"tracker" => %{"kind" => "memory"}, "execution" => @execution, "runs" => @runs}, extra))

@@ -115,7 +115,17 @@ defmodule SymphonyElixir.Conductor.Tree do
   alias SymphonyElixir.Conductor.{Facts, Message}
   alias SymphonyElixir.{Config, DesignAttachments, DirectorMoves, DirectorQueue, Orchestrator, RepoTeams, RunStore}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{SubIssueWait, TicketChecks, TicketEvents, TicketObservation, TicketPlan, TicketRecord, TicketState}
+
+  alias SymphonyElixir.{
+    SubIssueWait,
+    TicketChecks,
+    TicketEvents,
+    TicketObservation,
+    TicketPlan,
+    TicketRecord,
+    TicketState
+  }
+
   alias SymphonyElixir.{Tracker, TransitionGuard}
 
   @urgent 1

@@ -833,7 +833,8 @@ defmodule SymphonyElixir.SelfHealTest do
           signature: ":environment_unreachable"
         })
 
-      Process.put(:ticket_state, previous)
+      # The record of the ticket the Question service can't name.
+      Process.put(:tickets, %{" " => previous})
 
       # A ticket the Question service can't name asks nothing.
       assert {:error, {:self_heal_escalation_failed, {:invalid_subject, {:ticket, @repo_key, " "}}}} =

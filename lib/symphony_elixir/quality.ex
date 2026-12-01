@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Quality do
   @doc false
   @spec build_eval_log_for_test(map(), String.t(), String.t() | nil, keyword()) :: map()
   def build_eval_log_for_test(running_entry, status, error, opts \\ []) do
-    build_eval_log(running_entry, status, error, opts)
+    running_entry |> maybe_refresh_issue(opts) |> build_eval_log(status, error, opts)
   end
 
   @spec runs_payload(map()) :: {:ok, map()} | {:error, term()}

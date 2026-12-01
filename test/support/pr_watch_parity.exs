@@ -61,6 +61,23 @@ defmodule SymphonyElixir.PrWatchParity do
     defp initial, do: %{issues: %{}, prs: %{}, files: %{}, fix_tickets: %{}, calls: [], now: ~U[2026-10-16 12:00:00Z]}
 
     def get(key), do: Agent.get(__MODULE__, &Map.fetch!(&1, key))
+    # The issues are Linear's; each change is written into Symphony's records, which the watcher reads.
+    def update(:issues, fun) do
+      Agent.update(__MODULE__, &Map.update!(&1, :issues, fun))
+      SymphonyElixir.PrWatchSupport.mirror_tickets!("default", Map.values(get(:issues)))
+    end
+
+    # The fix tickets self-heal files are Linear's too, and read from their records.
+    def update(:fix_tickets, fun) do
+      Agent.update(__MODULE__, &Map.update!(&1, :fix_tickets, fun))
+
+      fix_tickets =
+        for {identifier, state} <- get(:fix_tickets),
+            do: %SymphonyElixir.Linear.Issue{id: "fix-#{identifier}", identifier: identifier, title: "Fix #{identifier}", state: state, labels: []}
+
+      SymphonyElixir.PrWatchSupport.mirror_tickets!("default", fix_tickets)
+    end
+
     def update(key, fun), do: Agent.update(__MODULE__, &Map.update!(&1, key, fun))
     def call(name, args), do: update(:calls, &(&1 ++ [{name, args}]))
     def calls, do: get(:calls)
@@ -69,12 +86,6 @@ defmodule SymphonyElixir.PrWatchParity do
   defmodule Tracker do
     @moduledoc false
     alias SymphonyElixir.PrWatchParity.World
-
-    def fetch_issues_by_states_with_failures(states) do
-      wanted = MapSet.new(states, &String.downcase/1)
-      watched = for issue <- Map.values(World.get(:issues)), MapSet.member?(wanted, String.downcase(issue.state)), do: issue
-      {:ok, watched, []}
-    end
 
     def update_issue_state(issue_id, state) do
       World.call(:move, {issue_id, state})
@@ -262,6 +273,9 @@ defmodule SymphonyElixir.PrWatchParity do
       # Every ticket holds a slot, so the watcher acts on it; the tests of a ticket without one
       # pass `holds_slot: &SymphonyElixir.Dispatch.Slots.held?/1`, the record's answer.
       holds_slot: fn _record -> true end,
+      # A poll and a delivery are what these tests compare: a change of a record re-decides nothing
+      # here (`SymphonyElixir.PrWatch.RepoTest` covers the re-decision).
+      follow_records: false,
       timer: fn message, delay_ms -> send(test, {:pr_watch_timer, message, delay_ms}) && make_ref() end
     ]
 

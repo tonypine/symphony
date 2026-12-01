@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.QualityGate do
   @moduledoc """
-  Issue-scoping quality gate. Runs between `Tracker.fetch_candidate_issues/0`
+  Issue-scoping quality gate. Runs between `Tracker.fetch_candidate_issues_for_repo/1`
   and the orchestrator's dispatch loop, asking an LLM to score each candidate
   for agent-readiness on a 1–10 scale.
 
@@ -31,8 +31,8 @@ defmodule SymphonyElixir.QualityGate do
   require Logger
 
   alias SymphonyElixir.{AgentLabels, AuditLog, Config.Schema, Linear.Issue, Messages, RunStore, Secret}
-  alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.QualityGate.Question
+  alias SymphonyElixir.TicketEvents.Event
 
   @anthropic_provider "anthropic"
   @openai_provider "openai"
@@ -162,7 +162,9 @@ defmodule SymphonyElixir.QualityGate do
 
         provider = {provider_override, issue_answers}
 
-        case issue |> with_recorded_comments(store) |> with_answers(issue_answers) |> evaluate_issue(config, cache_acc, now, provider) do
+        recorded = issue |> with_recorded_comments(store) |> with_answers(issue_answers)
+
+        case evaluate_issue(recorded, config, cache_acc, now, provider) do
           {:pass, cache_next} ->
             {[issue | passed], skipped, awaiting, cache_next}
 

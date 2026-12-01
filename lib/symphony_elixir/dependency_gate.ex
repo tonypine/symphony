@@ -142,16 +142,14 @@ defmodule SymphonyElixir.DependencyGate do
   when the state is unknown. `opts[:store]` is the store the record is read from.
   """
   @spec issue_terminal?(term(), keyword()) :: boolean()
-  def issue_terminal?(issue, opts \\ [])
-
-  def issue_terminal?(%{id: issue_id}, opts) when is_binary(issue_id) do
-    case TicketRecord.fetch(issue_id, opts) do
-      {:ok, %{state: state}} when is_binary(state) -> terminal_state?(state)
+  def issue_terminal?(issue, opts \\ []) do
+    with %{id: issue_id} when is_binary(issue_id) <- issue,
+         {:ok, %{state: state}} when is_binary(state) <- TicketRecord.fetch(issue_id, opts) do
+      terminal_state?(state)
+    else
       _other -> false
     end
   end
-
-  def issue_terminal?(_issue, _opts), do: false
 
   @doc """
   Pause the gated issue on a Needs Decision hold and emit the

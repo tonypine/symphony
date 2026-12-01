@@ -61,7 +61,18 @@ defmodule SymphonyElixir.SelfHeal do
 
   require Logger
 
-  alias SymphonyElixir.{CiPoller, Config, DecisionRequest, Pauses, RuleActions, RunStore, TicketRecord, TicketState, Verification}
+  alias SymphonyElixir.{
+    CiPoller,
+    Config,
+    DecisionRequest,
+    Pauses,
+    RuleActions,
+    RunStore,
+    TicketRecord,
+    TicketState,
+    Verification
+  }
+
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.{PlainWords, Request}
   alias SymphonyElixir.Linear.Issue

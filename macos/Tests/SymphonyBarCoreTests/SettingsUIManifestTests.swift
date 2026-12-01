@@ -85,11 +85,11 @@ final class SettingsUIManifestTests: XCTestCase {
         yaml = try record("setting the dispatch-loop limits", {
             try DispatchLoopLimits.updating($0, from: DispatchLoopLimits(), to: loopLimits)
         }, from: yaml)
-        yaml = try record("setting where dispatch reads from, the shadow window and the reconcile interval", {
+        yaml = try record("setting the shadow window and the reconcile interval", {
             try DispatchSettings.updating(
                 $0,
                 from: DispatchSettings(),
-                to: DispatchSettings(source: .record, shadowWindow: 50, reconcileIntervalMs: 600_000)
+                to: DispatchSettings(shadowWindow: 50, reconcileIntervalMs: 600_000)
             )
         }, from: yaml)
         yaml = try record("setting the ledger's artifact size cap and its history summary", {

@@ -461,7 +461,17 @@ defmodule SymphonyElixir.SubIssueWaitTest do
     test "moves a breakdown parent found In Progress with open sub-issues to the waiting state" do
       state = orchestrator_state()
       open = [%{id: "child-1", identifier: "MT-1302", state: "Todo"}]
-      parent = %Issue{id: "parent-park", identifier: "MT-1301", title: "Parent", state: "In Progress", labels: ["breakdown"], sub_issues: open}
+
+      parent = %Issue{
+        id: "parent-park",
+        identifier: "MT-1301",
+        title: "Parent",
+        state: "In Progress",
+        labels: ["breakdown"],
+        sub_issues: open,
+        repo_key: Config.repo_key!()
+      }
+
       running = %{parent | id: "parent-running", identifier: "MT-1303"}
       claimed = %{parent | id: "parent-claimed", identifier: "MT-1304"}
       plain = %Issue{id: "plain", identifier: "MT-1305", title: "Work", state: "In Progress", sub_issues: open}
@@ -487,12 +497,15 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert ^parked_state = Orchestrator.park_breakdown_parents_for_test([parent], parked_state)
       refute_received {:memory_tracker_state_update, _issue_id, _state}
 
-      # Once the cache shows it parked it is forgotten, so a parent moved back by hand is parked again.
+      # Once the cache shows it parked it is forgotten, so a parent moved back (its record in
+      # progress again) is parked again.
       cleared = Orchestrator.park_breakdown_parents_for_test([%{parent | state: @waiting}], parked_state)
       assert cleared.parked_parents == MapSet.new()
+      :ok = RunStore.update_ticket_state("parent-park", %{phase: "In Progress"})
       assert Orchestrator.park_breakdown_parents_for_test([parent], cleared).parked_parents == MapSet.new(["parent-park"])
       assert_received {:memory_tracker_state_update, "parent-park", @waiting}
 
+      :ok = RunStore.update_ticket_state("parent-park", %{phase: "In Progress"})
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
 
       log =

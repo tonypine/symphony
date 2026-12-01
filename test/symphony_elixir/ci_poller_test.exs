@@ -295,7 +295,8 @@ defmodule SymphonyElixir.CiPollerTest do
       put_run(issue, now, "success", "run-#{issue.id}")
     end
 
-    assert {:ok, %{discovered: 3, processed: 3}} = CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
+    assert {:ok, %{discovered: 3, processed: 3}} =
+             CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
   end
 
   test "a Merging head is ready to land once every check its base branch requires passed" do
@@ -872,10 +873,10 @@ defmodule SymphonyElixir.CiPollerTest do
       url: issue.url,
       labels: issue.labels,
       sub_issues: issue.sub_issues,
-      linear_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z]
+      linear_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z],
+      observed_at: ~U[2026-01-01 00:00:00Z]
     })
   end
-
 
   defp multi_repo_config do
     [

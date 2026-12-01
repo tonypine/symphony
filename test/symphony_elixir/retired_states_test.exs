@@ -38,6 +38,7 @@ defmodule SymphonyElixir.RetiredStatesTest do
   # Symphony's record of a ticket in `phase`.
   defp ticket(id, identifier, phase, labels \\ []),
     do: TicketState.new("repo-retired", id, %{issue_identifier: identifier, phase: phase, labels: labels})
+
   defp drain_report, do: RetiredStates.drain_report(Process.get(:drain_record))
 
   test "reads the retired states" do

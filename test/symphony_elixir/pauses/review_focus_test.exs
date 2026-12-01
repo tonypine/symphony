@@ -38,7 +38,16 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     Application.put_env(:symphony_elixir, :pause_projector, true)
     :ok = RunStore.clear()
-    :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-817", title: "T", phase: "In Progress", description: "Ship it."})
+
+    :ok =
+      RunStore.put_ticket_state(%{
+        repo_key: @repo_key,
+        issue_id: @issue_id,
+        issue_identifier: "TP-817",
+        title: "T",
+        phase: "In Progress",
+        description: "Ship it."
+      })
 
     on_exit(fn ->
       Application.put_env(:symphony_elixir, :pause_projector, false)
@@ -63,7 +72,11 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
     assert labels() == ["Blocked", "Needs Decision"]
 
     # The Director's Decide answers the Question the ticket waits on: only its reason goes.
-    assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "TP-817", %{picks: [%{question: @request.question, answer: "Ship today"}], question_id: id}, decide_opts())
+    assert {:ok,
+            %{
+              moved: false
+            }} = DirectorMoves.move(:decide, "TP-817", %{picks: [%{question: @request.question, answer: "Ship today"}], question_id: id}, decide_opts())
+
     assert %{state: :answered, answer: %{text: "Ship today"}} = Questions.find(@ticket, id)
     assert [%{kind: :ticket}] = reasons()
     assert_received {:memory_tracker_label_removed, @issue_id, "Needs Decision"}
@@ -106,7 +119,15 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
     {:ok, carried} = Questions.ask(@ticket, @request, backfilled: true, id: "q-carried", at: @at)
     assert carried.request == nil
 
-    decision = %{key: "comment-0", date: ~D[2026-10-13], title: "Keep the flag", question: "Keep the flag on?", answer: "Keep it on", scope: "As answered"}
+    decision = %{
+      key: "comment-0",
+      date: ~D[2026-10-13],
+      title: "Keep the flag",
+      question: "Keep the flag on?",
+      answer: "Keep it on",
+      scope: "As answered"
+    }
+
     {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, @issue_id, [decision])
 
     # The history backfill records the stored decision as the answer it was.
@@ -114,9 +135,19 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
 
     holds = [
       # A hold an old record kept for a request asked before questions: it becomes an open Question.
-      %{kind: :needs_decision, reason: "Rotate the token?", decision: %{title: "Rotate the CI token", question: "Rotate the CI token now?", options: ["**Rotate it**: Now."]}, set_at: @at},
+      %{
+        kind: :needs_decision,
+        reason: "Rotate the token?",
+        decision: %{title: "Rotate the CI token", question: "Rotate the CI token now?", options: ["**Rotate it**: Now."]},
+        set_at: @at
+      },
       # A hold beside a Question asked live: the Question is the truth, so it writes nothing.
-      %{kind: :blocked, reason: "loop", waits_on: %{type: "dispatch_loop", keys: [], question_id: "q-carried"}, set_at: @at}
+      %{
+        kind: :blocked,
+        reason: "loop",
+        waits_on: %{type: "dispatch_loop", keys: [], question_id: "q-carried"},
+        set_at: @at
+      }
     ]
 
     # Written as a record stored before the holds were retired: the store's own write would drop them.
@@ -130,7 +161,14 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
       end)
 
     # Read, the record drops its holds; a question a Needs Decision hold carried reads as asked with a request.
-    carrying = Map.put(raw, :holds, [%{kind: :needs_decision, decision: %{title: @request.title, question_id: "q-carried"}}])
+    carrying =
+      Map.put(raw, :holds, [
+        %{
+          kind: :needs_decision,
+          decision: %{title: @request.title, question_id: "q-carried"}
+        }
+      ])
+
     assert %{questions: [%{id: "q-carried", request: true}]} = normalized = TicketState.normalize(carrying)
     refute Map.has_key?(normalized, :holds)
 

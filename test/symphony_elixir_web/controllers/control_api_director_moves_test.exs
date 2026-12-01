@@ -5,6 +5,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   import Plug.Test
 
   alias SymphonyElixir.{DecisionMove, DirectorMoves, Questions, RunStore, SubIssueWait, TicketState}
+  alias SymphonyElixir.Routing.Resolver
   alias SymphonyElixirWeb.ControlApiController
 
   setup do
@@ -30,6 +31,12 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
           {:backlog, %{"note" => "Later"}, "MOT-40", "Backlog"},
           {:cancel, %{"note" => "Superseded"}, "MOT-40", "Canceled"}
         ] do
+      # Each move starts from the tickets as set up: a move writes the ticket's record first.
+      put_issues([
+        %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"]},
+        %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}
+      ])
+
       conn = post(action, Map.put(params, "issue_identifier", identifier), moves)
 
       assert conn.status == 200
@@ -440,6 +447,8 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
     assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) == {502, "linear_error", "Linear request failed: :boom"}
+    # The record keeps the move Linear refused; the next one starts from In Progress again.
+    put_issues([%Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}])
 
     retry_ms = DateTime.to_unix(~U[2026-10-04 06:05:00.123Z], :millisecond)
 
@@ -457,7 +466,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :boom}])
 
     assert error(post(:rework, %{"issue_identifier" => "MOT-30", "reason" => "Split it"}, moves)) ==
-             {502, "move_incomplete", "posted the comment on MOT-30, but Linear refused the move to Rework (:boom); send it again to make the move without posting the comment twice"}
+             {502, "move_incomplete", "posted the comment on MOT-30 and moved it to Rework in Symphony, but Linear refused the move (:boom); Symphony moves it in Linear again on its own"}
   end
 
   # Told of a release build's answer, as `SymphonyElixir.ReleaseBuild.delivered/2` is.
@@ -543,25 +552,41 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     comments = %{question_id => %{comment: comment_id, reply: nil}}
     :ok = RunStore.put_ticket_state(%{record | projected: %{labels: [], section: nil, comments: comments}})
   end
+
   # The tickets as Linear holds them (the memory tracker the moves write to) and as Symphony's record
   # holds them, which the moves read: a ticket that routes to a repository gets its record, or the
   # record it has takes the ticket's state and fields.
   defp put_issues(issues) do
     Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
 
-    for issue <- issues do
-      case SymphonyElixir.Routing.Resolver.with_repo_key(issue, Config.system!().repos) do
-        %Issue{repo_key: repo_key} when is_binary(repo_key) ->
-          fields = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, labels: issue.labels, sub_issues: issue.sub_issues}
+    Enum.each(issues, &put_record/1)
+  end
 
-          case RunStore.get_ticket_state(issue.id) do
-            nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: issue.id}, fields))
-            _record -> :ok = RunStore.update_ticket_state(issue.id, fields)
-          end
+  defp put_record(%Issue{} = issue) do
+    case Resolver.with_repo_key(issue, Config.system!().repos) do
+      %Issue{repo_key: repo_key} when is_binary(repo_key) -> put_record(issue, repo_key)
+      # A ticket no route names, and no test placed in a repository, is the primary repository's.
+      _unrouted when is_nil(issue.repo_key) -> put_record(issue, Config.repo_key!())
+      _unrouted -> :ok
+    end
+  end
 
-        _unrouted ->
-          :ok
-      end
+  defp put_record(%Issue{} = issue, repo_key) do
+    fields = %{
+      issue_identifier: issue.identifier,
+      title: issue.title,
+      phase: issue.state,
+      labels: issue.labels,
+      sub_issues: issue.sub_issues
+    }
+
+    put_or_update_record(issue.id, repo_key, fields)
+  end
+
+  defp put_or_update_record(issue_id, repo_key, fields) do
+    case RunStore.get_ticket_state(issue_id) do
+      nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: issue_id}, fields))
+      _record -> :ok = RunStore.update_ticket_state(issue_id, fields)
     end
   end
 end

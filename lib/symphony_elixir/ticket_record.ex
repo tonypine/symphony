@@ -12,9 +12,9 @@ defmodule SymphonyElixir.TicketRecord do
   `opts[:store]` is the store the records are read from (`SymphonyElixir.RunStore`).
   """
 
-  alias SymphonyElixir.{RunStore, TicketState}
   alias SymphonyElixir.Dispatch.Candidates
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.{RunStore, TicketState}
 
   @doc """
   The ticket `id_or_identifier` (its id or its identifier, such as `TP-12`) as its record describes it,

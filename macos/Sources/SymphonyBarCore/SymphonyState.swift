@@ -634,8 +634,16 @@ public struct DispatchShadowReport: Equatable {
         }
     }
 
-    /// `dispatch.source`: `poll` or `record`.
-    public var source: DispatchSettings.Source
+    /// What the dispatcher read its candidates from when the report was made.
+    public enum Source: String, Equatable {
+        /// The Linear poll's cache.
+        case poll
+        /// Symphony's ticket records.
+        case record
+    }
+
+    /// Where dispatch read its candidates from: `poll` or `record`.
+    public var source: Source
     /// `dispatch.shadow_window`: how many cycles `windowDifferences` counts over.
     public var window: Int
     public var cyclesCompared: Int
@@ -647,7 +655,7 @@ public struct DispatchShadowReport: Equatable {
     public var recent: [Difference]
 
     public init(
-        source: DispatchSettings.Source = .poll,
+        source: Source = .poll,
         window: Int = DispatchSettings.defaultShadowWindow,
         cyclesCompared: Int = 0,
         cyclesWithDifferences: Int = 0,
@@ -693,7 +701,7 @@ public struct DispatchShadowReport: Equatable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let wire = (try? decoder.decode(State.self, from: data))?.dispatchShadow else { return nil }
         return DispatchShadowReport(
-            source: wire.source.flatMap(DispatchSettings.Source.init(rawValue:)) ?? .poll,
+            source: wire.source.flatMap(Source.init(rawValue:)) ?? .poll,
             window: wire.window ?? DispatchSettings.defaultShadowWindow,
             cyclesCompared: wire.cyclesCompared ?? 0,
             cyclesWithDifferences: wire.cyclesWithDifferences ?? 0,

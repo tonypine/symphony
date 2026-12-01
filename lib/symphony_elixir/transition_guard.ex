@@ -6,7 +6,7 @@ defmodule SymphonyElixir.TransitionGuard do
   the PR and CI watcher, the PR review poller, the Code Review, QA and epic review runs, the
   runner, the Director app, the workpad bootstrap, the Linear tool's human-action request and withdrawal, and its sub-issue
   cancel — are performed by `perform/4`, the only caller of `Tracker.update_issue_state/2` besides
-  the move back of a hand move under `dispatch.source: record` (`SymphonyElixir.TicketObservation`),
+  the move back of a hand move (`SymphonyElixir.TicketObservation`),
   which puts Linear back to the phase the record already holds. An
   agent's request to set a state (the Linear tool's `update_state`) is validated by
   `resolve_request/2`, which applies the machine's refusals and redirects and returns the same

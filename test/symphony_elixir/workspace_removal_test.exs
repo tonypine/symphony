@@ -116,7 +116,13 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
   end
 
   test "without options the ticket is read from its record against the workflow's terminal states" do
-    :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: Config.repo_key!(), issue_id: "issue-canceled", issue_identifier: "MT-CANCELED", phase: "Canceled"})
+    :ok =
+      SymphonyElixir.RunStore.put_ticket_state(%{
+        repo_key: Config.repo_key!(),
+        issue_id: "issue-canceled",
+        issue_identifier: "MT-CANCELED",
+        phase: "Canceled"
+      })
 
     assert WorkspaceRemoval.ticket_status("MT-CANCELED") == :ended
     assert WorkspaceRemoval.ticket_status("MT-NOWHERE") == :missing

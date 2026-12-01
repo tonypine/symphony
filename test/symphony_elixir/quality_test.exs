@@ -150,7 +150,13 @@ defmodule SymphonyElixir.QualityTest do
     pr_url = "https://github.com/example/repo/pull/1012"
     :ok = SymphonyElixir.TicketPullRequest.record_created("repo-q", "i-recorded", pr_url, "auto/ACME-12")
 
-    entry = %{run_id: "run-quality-12", repo_key: "repo-q", issue: %Issue{id: "i-recorded", identifier: "ACME-12"}, started_at: DateTime.utc_now()}
+    entry = %{
+      run_id: "run-quality-12",
+      repo_key: "repo-q",
+      issue: %Issue{id: "i-recorded", identifier: "ACME-12"},
+      started_at: DateTime.utc_now()
+    }
+
     eval = Quality.build_eval_log_for_test(entry, "success", nil, agent_kind: "codex", transcript_events: nil)
 
     assert eval.pull_request_url == pr_url
@@ -164,9 +170,22 @@ defmodule SymphonyElixir.QualityTest do
   end
 
   test "takes the ticket's labels from Symphony's record of it" do
-    :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: "repo-q", issue_id: "i-labelled", issue_identifier: "ACME-13", phase: "In Progress", labels: ["tech debt"]})
+    :ok =
+      SymphonyElixir.RunStore.put_ticket_state(%{
+        repo_key: "repo-q",
+        issue_id: "i-labelled",
+        issue_identifier: "ACME-13",
+        phase: "In Progress",
+        labels: ["tech debt"]
+      })
 
-    entry = %{run_id: "run-quality-13", repo_key: "repo-q", issue: %Issue{id: "i-labelled", identifier: "ACME-13", labels: ["bug"]}, started_at: DateTime.utc_now()}
+    entry = %{
+      run_id: "run-quality-13",
+      repo_key: "repo-q",
+      issue: %Issue{id: "i-labelled", identifier: "ACME-13", labels: ["bug"]},
+      started_at: DateTime.utc_now()
+    }
+
     eval = Quality.build_eval_log_for_test(entry, "success", nil, agent_kind: "codex", transcript_events: nil)
 
     assert eval.issue_labels == ["tech debt"]

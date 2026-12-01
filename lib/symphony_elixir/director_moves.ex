@@ -130,9 +130,9 @@ defmodule SymphonyElixir.DirectorMoves do
 
   When Linear takes the first of a move's two writes and refuses the second, the move answers
   `{:error, {:partial, message}}` saying what was already done, and still writes the audit record of
-  what changed (with `failed` naming the write that didn't happen). A rework or backlog comment
-  posted without its move is remembered, so sending the move again makes the move without posting
-  the comment twice.
+  what changed (with `failed` naming the write that didn't happen). The ticket's record keeps the
+  move, which the reconciler projects to Linear again (`SymphonyElixir.TransitionGuard`), so the
+  move is not sent again: its ticket is already where it went.
 
   `undo/2` takes back the last move on a ticket within 10 s of it, and only while
   the ticket is still in the state the move put it in, and, for an approved plan, before Symphony
@@ -1566,7 +1566,6 @@ defmodule SymphonyElixir.DirectorMoves do
   defp move_after_comment(move, issue, comment, to_state, opts) do
     case update_state(issue, to_state, move) do
       :ok ->
-        Agent.update(server(opts), &Map.delete(&1, {:posted, issue.id}))
         {:ok, comment}
 
       {:error, {:linear, reason}} when is_binary(comment) ->
@@ -1587,25 +1586,17 @@ defmodule SymphonyElixir.DirectorMoves do
     error
   end
 
-  # A comment posted on this ticket, in this state, by a move whose state change Linear refused
-  # is not posted again.
   defp maybe_post_comment(_issue, nil, _opts), do: :ok
+  defp maybe_post_comment(issue, comment, _opts), do: post_comment(issue, comment)
 
-  defp maybe_post_comment(issue, comment, opts) do
-    if Agent.get(server(opts), &Map.get(&1, {:posted, issue.id})) == {issue.state, comment},
-      do: :ok,
-      else: post_comment(issue, comment)
-  end
-
-  # Linear took the comment and refused the move: the comment is remembered, so sending the move
-  # again doesn't post it twice.
-  defp commented_without_move(move, issue, comment, to_state, reason, opts) do
-    Agent.update(server(opts), &Map.put(&1, {:posted, issue.id}, {issue.state, comment}))
+  # Linear took the comment and refused the move: the record keeps the move, which the reconciler
+  # projects to Linear again.
+  defp commented_without_move(move, issue, comment, to_state, reason, _opts) do
     record_audit(Atom.to_string(move), issue, issue.state, issue.state, comment, %{failed: "move"})
 
     partial(
-      "posted the comment on #{issue.identifier}, but Linear refused the move to #{to_state} (#{inspect(reason)}); " <>
-        "send it again to make the move without posting the comment twice"
+      "posted the comment on #{issue.identifier} and moved it to #{to_state} in Symphony, but Linear refused the move " <>
+        "(#{inspect(reason)}); Symphony moves it in Linear again on its own"
     )
   end
 
