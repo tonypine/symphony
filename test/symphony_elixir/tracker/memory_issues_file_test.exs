@@ -187,6 +187,15 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
       assert {:ok, %Issue{parent: nil}} = Memory.fetch_issue_by_identifier("MEM-9004")
     end
 
+    test "a description write changes only its own issue among `:memory_tracker_issues`" do
+      one = %Issue{id: "one", identifier: "MT-1", state: "Todo", description: "first"}
+      two = %Issue{id: "two", identifier: "MT-2", state: "Todo", description: "second"}
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [one, two])
+
+      assert :ok = Memory.update_issue_description("two", "changed")
+      assert [%Issue{description: "first"}, %Issue{description: "changed"}] = Application.fetch_env!(:symphony_elixir, :memory_tracker_issues)
+    end
+
     test "a scripted failure creates nothing, and an issue needs a title" do
       Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, [{:error, :linear_down}])
       assert {:error, :linear_down} = Memory.create_issue(%{title: "Child"})
