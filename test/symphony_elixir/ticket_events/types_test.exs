@@ -6,7 +6,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
   @types ~w(
     phase.entered hold.set hold.cleared run.started run.started_by_person run.ended run.changed attempt.pushed verdict.recorded
     decision.requested decision.withdrawn decision.recorded person.action
-    step.started step.completed evidence tests.ran finding.recorded finding.resolved finding.confirmed checklist.answered
+    step.started step.completed evidence tests.ran checks.ran finding.recorded finding.resolved finding.confirmed checklist.answered
     ticket.cancelled ticket.moved drift.detected drift.reverted drift.revert_failed
     pause.set pause.reason_added pause.reason_cleared pause.cleared
     question.asked question.answered question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
@@ -117,6 +117,16 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
       assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100)}"
+    end
+
+    test "a run_checks call is its counts, an agent's in any run, and never one ticket_record takes" do
+      payload = %{findings: 2, formatted: 1}
+
+      assert Types.validate("checks.ran", payload, :agent, "implementation") == {:ok, payload}
+      assert Types.validate("checks.ran", %{findings: 2}, :agent, "rework") == {:error, {:invalid_payload, [:formatted]}}
+      assert {:error, {:not_allowed, _reason}} = Types.validate("checks.ran", payload, :machine, nil)
+      refute "checks.ran" in Types.agent_types("implementation")
+      assert Types.shape("checks.ran") == "{findings: integer, formatted: integer}"
     end
 
     test "a test result may name the test files that ran" do

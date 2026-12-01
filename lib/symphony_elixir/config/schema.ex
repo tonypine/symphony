@@ -2185,6 +2185,7 @@ defmodule SymphonyElixir.Config.Schema do
     @window_tests_command "symphony:window_tests"
     @checks_command "symphony:checks"
     @failed_check_command "symphony:failed_check"
+    @static_checks_command "symphony:static_checks"
     # The checks the CI Fix run's failed-check step can't run outside GitHub (TP-1555): a check, or
     # one step of it, and why. Short on purpose; the Director's Settings › Phases lists them
     # (`PhaseDefaults.ciOnlyChecks`).
@@ -2670,6 +2671,15 @@ defmodule SymphonyElixir.Config.Schema do
     def failed_check_command, do: @failed_check_command
 
     @doc """
+    The machine step command Symphony runs itself for the step that checks the changed files: each
+    formatter's check and each fast static check their projects declare, the ones the `run_checks`
+    tool runs for an agent (`SymphonyElixir.StaticChecks`). It fails with their findings and is
+    skipped when no changed file has one.
+    """
+    @spec static_checks_command() :: String.t()
+    def static_checks_command, do: @static_checks_command
+
+    @doc """
     The checks that only CI can prove (TP-1555): the failed-check step does not run them, says so
     with the check's name, and lets the push go ahead. Each is a check's name (`check`, as GitHub
     names the job), the one step of it when only that step is CI's (`step`, nil for the whole
@@ -2717,9 +2727,9 @@ defmodule SymphonyElixir.Config.Schema do
     @doc """
     A kind's default step list, for a `symphony.yml` that doesn't set `phases.<kind>` (decision 2 of
     TP-1085): `implementation` writes the code (delegated), builds it (`make build` when
-    `macos/` changed; `mix compile --warnings-as-errors` when Elixir files did, `mix.lock` included), checks it (format,
-    specs and credo on the changed source files, only when an Elixir source or test file changed:
-    `elixir_source_changed`), tests it (`mix cover.changed` with the changed test files: one pass
+    `macos/` changed; `mix compile --warnings-as-errors` when Elixir files did, `mix.lock` included), checks it (`checks`,
+    Symphony's own `static_checks_command/0`: the formatters' checks and the fast static checks the
+    changed files' projects declare, skipped when no changed file has one), tests it (`mix cover.changed` with the changed test files: one pass
     runs them and the tests of the changed modules and checks those modules' coverage, never the
     whole suite, only when an Elixir source or test file changed, plus
     `swift test` for the changed targets when `macos/` changed), runs the window tests the change
@@ -2869,10 +2879,9 @@ defmodule SymphonyElixir.Config.Schema do
         },
         %{
           "id" => "checks",
-          "title" => "Format, specs and credo",
+          "title" => "Format and static checks",
           "mode" => "machine",
-          "when" => "elixir_source_changed",
-          "command" => "mix format --check-formatted && mix specs.check && (test -z \"$SYMPHONY_CHANGED_ELIXIR_FILES\" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)",
+          "command" => @static_checks_command,
           "timeout_ms" => 600_000,
           "on_fail" => agent_step
         },

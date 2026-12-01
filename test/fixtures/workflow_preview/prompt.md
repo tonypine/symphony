@@ -6,8 +6,8 @@ An implementation run follows these steps (the default list, `phases.implementat
 2. `build` Build · machine · times out after 15 min · on failure returns to `code`
    - when macos/ changed: `cd macos && make build`
    - when Elixir files changed: `mix compile --warnings-as-errors`
-3. `checks` Format, specs and credo · machine · when Elixir source files changed · times out after 10 min · on failure returns to `code`
-   - `mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)`
+3. `checks` Format and static checks · machine · times out after 10 min · on failure returns to `code`
+   - `symphony:static_checks`
 4. `tests` Tests and coverage · machine · times out after 30 min · on failure returns to `code`
    - when Elixir source files changed: `mix cover.changed $SYMPHONY_CHANGED_TEST_FILES`
    - when macos/ changed: `cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER"`
@@ -123,12 +123,13 @@ Do not copy these links into comments or the workpad: they stop working.
   `write_stdin` polling; if a command is still running, wait at least 30
   seconds before polling again unless there is a specific reason to expect
   immediate failure output.
-- Checks are the step list's, not yours. This run follows a step list: after
-  your turn Symphony runs the build and the checks itself, with your session
-  closed, and a step that fails brings the run back to the step it names with
-  its output. Run none of them: write the code, record what you changed, and
-  end the turn. CI is the gate for Dialyzer, which never runs locally either.
-  How tests run is under `Tests`.
+- This run follows a step list: after your turn Symphony runs the build, the
+  checks and the tests itself, with your session closed, and a step that fails
+  brings the run back to the step it names with its output. Never run the
+  build or the full suite yourself: write the code, record what you changed,
+  and end the turn. CI is the gate for Dialyzer, which never runs locally
+  either. How tests run is under `Tests`, and the format and static checks
+  under `Checks`.
 - In sandboxed Elixir runs, `mix` commands need no Hex
   install or env overrides. Symphony passes the host's `MIX_HOME` and
   `MIX_ARCHIVES` to the agent so Hex and Rebar resolve, and points `HEX_HOME`,
@@ -195,6 +196,16 @@ Do not copy these links into comments or the workpad: they stop working.
   repeated run that proves a flaky test fixed (`CI failure triage protocol`).
 - `run_tests` returns the counts and the failures only, and records them on
   the ticket as `tests.ran`: never record that event yourself.
+
+## Checks
+
+- Before you end the code step, run `run_checks` once. Commit the files it
+  formatted. Fix the findings it returns. You may run it again to confirm, at
+  most 3 times per round.
+- Never run the formatter, the linter or the compiler's checks through the
+  shell, whatever the repo's own notes (such as `AGENTS.md`) say.
+- The step list still runs the build and these checks after the step ends,
+  then the tests, the types and the rest.
 
 ## Status map
 
@@ -737,9 +748,9 @@ In this repository, a QA pass of the Director has two environments: the committe
     - For tickets that started as `Todo` with an attached PR, run the full PR feedback sweep protocol immediately after kickoff and before new feature work.
     - Write the ticket's brief before anything else you record: the first `ticket_record` of your first delegated step is a `brief.written`, with `text` (what the ticket does and why, in a person's words, under 1,200 characters: no module names, no endpoint paths, no backticks) and `walkthrough` (the steps a person takes to see it work, as prose). The newest brief is the one the Director shows first and every later run's prompt carries in the ticket's history; the Linear description stays as it is.
     - Record your work on the ticket's history as you go, with `ticket_record`: `step.completed` for each delegated step of the step list when you end it (its `outcome`: `passed`, `failed` with the step it `returns_to`, or `skipped` with a `reason`), `evidence` for every screenshot or output you attach (a `caption` saying what it shows, and the files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`, which refuses a field its type lacks; a measured value goes in the payload's `measures`, one object each with what was measured as `name`, the number as `value`, its `unit`, and `expected` when there is an expected number), and a `note` for a choice a later run should know. The tool's description lists every type's payload shape, and a refused call writes nothing and returns the valid shape. The Director's timeline shows these events as the run works.
-5.  Leave the checks to the step list.
+5.  Leave the build and the full passes to the step list.
     - This run follows a step list: once you end the `code` step, Symphony runs the build and the checks itself, with your session closed. A step that fails brings the run back to `code` with its output: fix what it names and end the step again.
-    - Do not run the build, the format, specs or lint checks or the Swift build yourself, and never Dialyzer: write the code, commit it, record what you changed, and end the turn. How tests run is under `Tests`.
+    - Do not run the build or the Swift build yourself, and never Dialyzer: write the code, commit it, record what you changed, and end the turn. How the format and static checks run is under `Checks`, and tests under `Tests`.
     - A run never pushes a test it has not seen pass: a test that drives an app's window runs in the QA VM in the `window_tests` step (declare a new one in `macos/Tests/window-tests.json`), and when no step can run a test you wrote, stop and say so with the question tool instead of pushing it.
     - Execute every ticket-provided `Validation`/`Test Plan`/`Testing` requirement that is not a check the step list runs (a preview to read, a fixture to render); treat unmet items as incomplete work.
     - You may make temporary local proof edits to validate assumptions; revert every one before you commit, and document them in the workpad `Notes`.
@@ -1067,7 +1078,7 @@ place throughout execution:
 This run:
 
 - This implementation run records the ticket's brief first, as a `brief.written` (what it does and why, and its walkthrough, in a person's words), and again at the handoff when the work changed what the ticket does; `step.completed` for each delegated step as it ends it, `evidence` for every screenshot or output it attaches (the files as the tool's top-level `artifacts`, never inside `payload`; a measured value in `measures`), and each walkthrough step's proof as `evidence` with `proof` (the step and the test), which `linear_record_walkthrough_proofs` records; a `note` keeps a choice worth knowing later.
-- This run follows a step list: Symphony runs its build, checks and tests itself between turns and brings a failure back to the step it names, with the output. Run none of them yourself: write the code, record what you changed, and end the turn; the handoff step pushes.
+- This run follows a step list: Symphony runs its build, checks and tests itself between turns and brings a failure back to the step it names, with the output. Never run them through the shell (`run_checks` and `run_tests` are your tools for what you changed): write the code, record what you changed, and end the turn; the handoff step pushes.
 
 You are working on a Linear ticket `ABC-123`
 

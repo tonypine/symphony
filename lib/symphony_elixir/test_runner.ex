@@ -6,13 +6,15 @@ defmodule SymphonyElixir.TestRunner do
   A repository may hold several projects (Symphony: Elixir at the root, a Swift package in
   `macos/`). `group_by_project/3` finds each file's project, the nearest directory at or above it,
   up to the workspace, whose marker one of the repository's adapters (`adapters/1`,
-  `SymphonyElixir.TestRunner.Adapter`) knows, and groups the files by adapter and project. `run/3`
+  `SymphonyElixir.TestRunner.Adapter`) knows (`SymphonyElixir.ProjectFiles`), and groups the files
+  by adapter and project. `run/3`
   runs each group's one command in its project directory and merges what the groups' results say.
 
   The adapters are found by detection only. `adapters/1` takes the repository, the seam where a
   later per-repository setting would name them.
   """
 
+  alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.TestRunner.{Adapter, ExUnit, GoTest, Gradle, Jest, SwiftPackage, Vitest}
   alias SymphonyElixir.Workspace
 
@@ -81,26 +83,14 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   defp locate(file, workspace, adapters) do
-    found =
-      file
-      |> Path.dirname()
-      |> Stream.iterate(&Path.dirname/1)
-      |> Enum.reduce_while(nil, fn dir, nil ->
-        case Enum.find(adapters, & &1.project?(Path.join(workspace, dir))) do
-          nil when dir == "." -> {:halt, nil}
-          nil -> {:cont, nil}
-          adapter -> {:halt, {adapter, dir}}
-        end
-      end)
-
-    case found do
+    case ProjectFiles.nearest(file, workspace, adapters) do
       nil -> {:error, {:no_project, file}}
-      {adapter, dir} -> test_file(file, adapter, dir)
+      {dir, [adapter | _rest]} -> test_file(file, adapter, dir)
     end
   end
 
   defp test_file(file, adapter, dir) do
-    if adapter.test_file?(relative_to_project(file, dir)), do: {:ok, adapter, dir}, else: {:error, {:not_a_test_file, file, adapter.name(), dir}}
+    if adapter.test_file?(ProjectFiles.relative(file, dir)), do: {:ok, adapter, dir}, else: {:error, {:not_a_test_file, file, adapter.name(), dir}}
   end
 
   defp groups(located) do
@@ -127,10 +117,10 @@ defmodule SymphonyElixir.TestRunner do
 
   defp run_group(group, workspace, deadline, opts) do
     project_dir = workspace |> Path.join(group.project_dir) |> Path.expand()
-    files = Enum.map(group.files, &relative_to_project(&1, group.project_dir))
+    files = Enum.map(group.files, &ProjectFiles.relative(&1, group.project_dir))
     report_path = Path.join(Keyword.get(opts, :report_dir) || System.tmp_dir!(), "symphony-run-tests-#{System.unique_integer([:positive])}.xml")
     setup = %{workspace: workspace, project_dir: project_dir, report_path: report_path}
-    command = group.adapter.command(files, setup) |> Enum.map_join(" ", &shell_quote/1)
+    command = files |> group.adapter.command(setup) |> ProjectFiles.command_line()
     started_at = System.os_time(:second)
     started_ms = System.monotonic_time(:millisecond)
     runner = Keyword.get(opts, :command_runner, &Workspace.run_step_command(&1, &2, nil, &3, &4))
@@ -197,14 +187,5 @@ defmodule SymphonyElixir.TestRunner do
     |> Enum.map(&String.trim_trailing/1)
     |> Enum.reject(&(String.trim(&1) == ""))
     |> Enum.take(-@error_line_limit)
-  end
-
-  defp relative_to_project(file, "."), do: file
-  defp relative_to_project(file, dir), do: Path.relative_to(file, dir)
-
-  defp shell_quote(argument) do
-    if Regex.match?(~r/^[\w@%+=:,.\/-]+$/, argument),
-      do: argument,
-      else: "'" <> String.replace(argument, "'", "'\\''") <> "'"
   end
 end
