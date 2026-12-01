@@ -368,6 +368,12 @@ defmodule SymphonyElixir.QaSeedTest do
     assert {:error, {:pause, {:repository, " "}, {:invalid_subject, {:repository, " "}}}} =
              QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{"repository" => "x"}})))
 
+    # A ticket with no record yet is filed under the blank repository, which is refused.
+    :ok = RunStore.clear()
+    assert {:error, {{:observe, "QA-101"}, :invalid_repo_key}} = QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
+    :ok = RunStore.clear()
+    assert :ok = QaSeed.load(seed_copy(repo_key, & &1))
+
     # The tickets an earlier load filed keep their records; the first write a blank repository makes is refused.
     assert {:error, {{:hold, "QA-102"}, {:invalid_subject, {:ticket, " ", _issue_id}}}} =
              QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))

@@ -161,6 +161,13 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
       assert {:ok, %Issue{state: "Backlog", parent: nil, team: nil}} = Memory.fetch_issue_by_identifier("MEM-9004")
     end
 
+    test "a read of states by id answers the error the test planted" do
+      Application.put_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result, {:error, :planted})
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result) end)
+
+      assert {:error, :planted} = Memory.fetch_issue_states_by_ids(["any"])
+    end
+
     test "an issue created among `:memory_tracker_issues` joins them, and its parent lists it" do
       parent = %Issue{id: "parent", identifier: "MT-1", title: "Parent", state: "Todo", team: %{key: "MT"}, project: %{id: "p1", name: "App"}}
       unread = %Issue{id: "unread", identifier: "MT-2", state: "Todo", sub_issues: :unknown}
