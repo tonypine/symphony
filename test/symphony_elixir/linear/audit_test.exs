@@ -237,6 +237,18 @@ defmodule SymphonyElixir.Linear.AuditTest do
     assert Writer.flush(:"no_writer_#{System.unique_integer([:positive])}") == :ok
   end
 
+  test "records a request with no options and summarizes with no options", ctx do
+    assert Audit.request_type() == "linear_request"
+    assert Audit.webhook_type() == "linear_webhook_delivery"
+    operation = "NoOptions#{System.unique_integer([:positive])}"
+
+    :ok = Usage.with_context(%{run_id: ctx.run_id}, fn -> Audit.record_request(operation, :read, :ok, 2) end)
+
+    assert [%{"operation" => ^operation, "access" => "read", "outcome" => "ok"}] = entries(operation: operation)
+    assert {:ok, %{requests: %{total: total}}} = Audit.summary()
+    assert total >= 1
+  end
+
   describe "a report of a request the macOS app sent itself" do
     test "writes one entry under the caller mac_app with what the report names, and refuses a malformed one", ctx do
       operation = "SymphonyBarProjects#{System.unique_integer([:positive])}"
