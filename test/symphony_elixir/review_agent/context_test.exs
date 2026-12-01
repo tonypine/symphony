@@ -77,7 +77,9 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "evidence", %{caption: "A screenshot."}, actor: agent)
 
       {:ok, _} =
-        TicketEvents.record("ctx-repo", "issue-context", "step.completed", %{step_id: "tests", title: "Run the tests", mode: "delegated", outcome: "skipped", reason: "No tests changed."}, actor: agent)
+        TicketEvents.record("ctx-repo", "issue-context", "step.completed", %{step_id: "tests", title: "Run the tests", mode: "delegated", outcome: "skipped", reason: "No tests changed."},
+          actor: agent
+        )
 
       assert {:ok, source} = Context.build(issue(), repo, "origin/main..HEAD", [], git_fun(repo))
 

@@ -129,11 +129,16 @@ defmodule SymphonyElixir.DesignAttachmentsTest do
 
   test "filing a ticket with design attachments keeps them on its record with its ask", %{settings: settings} do
     nodes = [%{"title" => "screens.html", "url" => "#{@upload}/screens"}]
-    linear_client = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => %{"identifier" => "TP-910", "attachments" => %{"nodes" => nodes}}}}} end
+
+    linear_client = fn _query, _variables, _opts ->
+      {:ok, %{"data" => %{"issue" => %{"identifier" => "TP-910", "attachments" => %{"nodes" => nodes}}}}}
+    end
+
     download_client = fn _url, _opts -> {:ok, %{status: 200, body: "<html>screens</html>"}} end
     issue = %Issue{id: "issue-filed", identifier: "TP-910", title: "Show the screens", description: "Draw the page as the screens show."}
 
-    assert :ok = Grooming.record_ask(@repo_key, issue, %{}, [], settings: settings, linear_client: linear_client, download_client: download_client)
+    opts = [settings: settings, linear_client: linear_client, download_client: download_client]
+    assert :ok = Grooming.record_ask(@repo_key, issue, %{}, [], opts)
 
     assert [%{title: "screens.html", identifier: "TP-910", artifact: artifact}] = DesignAttachments.list("issue-filed")
     assert {:ok, path} = Artifacts.path(artifact)

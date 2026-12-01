@@ -10,9 +10,9 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   require Logger
 
+  alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{PromptSafety, TicketEvents, TicketJourney}
   alias SymphonyElixir.TicketEvents.Event
-  alias SymphonyElixir.Linear.Issue
 
   @context_radius 6
   @max_adjacent_windows 24

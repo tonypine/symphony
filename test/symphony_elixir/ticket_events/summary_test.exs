@@ -647,10 +647,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     end
 
     test "the design files kept at filing are counted and named" do
-      assert render("design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}]}) == %{title: "Kept 1 design file from Linear", detail: "screens.html"}
+      assert render("design.stored", %{files: [%{title: "screens.html", extension: ".html", artifact: "a1"}]}) ==
+               %{title: "Kept 1 design file from Linear", detail: "screens.html"}
 
-      assert render("design.stored", %{files: [%{title: "a.png", extension: ".png", artifact: "a1"}, %{title: "b.png", extension: ".png", artifact: "a2"}]}).title ==
-               "Kept 2 design files from Linear"
+      two = [%{title: "a.png", extension: ".png", artifact: "a1"}, %{title: "b.png", extension: ".png", artifact: "a2"}]
+      assert render("design.stored", %{files: two}).title == "Kept 2 design files from Linear"
     end
 
     test "an old machine note reads in the same words, and a commit by its short hash" do

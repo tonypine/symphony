@@ -2,9 +2,9 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.{Messages, TicketObservation, TicketPlan, TicketPullRequest, TicketState}
   alias SymphonyElixir.Notifications.Event
   alias SymphonyElixir.PrReviewPoller
-  alias SymphonyElixir.{Messages, TicketObservation, TicketPlan, TicketPullRequest, TicketState}
 
   @repo_key "default"
 

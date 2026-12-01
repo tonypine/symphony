@@ -54,9 +54,9 @@ defmodule SymphonyElixir.DesignAttachments do
   `:linear_client` (as `SymphonyElixir.Linear.Client.graphql/3`) and `:download_client` (as
   `Req.get/2`).
   """
-  @spec store(String.t() | nil, map(), keyword()) :: [file()]
   def store(repo_key, issue, opts \\ [])
 
+  @spec store(String.t() | nil, map(), keyword()) :: [file()]
   def store(repo_key, %{id: issue_id} = issue, opts) when is_binary(repo_key) and is_binary(issue_id) do
     with %Schema{tracker: %{kind: "linear"} = tracker} <- settings(repo_key, opts),
          [] <- stored_events(issue_id),
@@ -66,7 +66,11 @@ defmodule SymphonyElixir.DesignAttachments do
       dir = Path.join(System.tmp_dir!(), "symphony-design-#{System.unique_integer([:positive])}")
 
       try do
-        files = for attachment <- attachments, file = copy(repo_key, issue_id, identifier, attachment, dir, api_key, opts), do: file
+        files =
+          for attachment <- attachments,
+              file = copy(repo_key, issue_id, identifier, attachment, dir, api_key, opts),
+              do: file
+
         record(repo_key, issue_id, files)
       after
         File.rm_rf(dir)
@@ -76,7 +80,8 @@ defmodule SymphonyElixir.DesignAttachments do
         Logger.warning("Could not read the design attachments of issue_id=#{issue_id}: #{inspect(reason)}")
         []
 
-      _not_linear_or_stored -> []
+      _not_linear_or_stored ->
+        []
     end
   end
 
