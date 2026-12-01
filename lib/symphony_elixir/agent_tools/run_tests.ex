@@ -4,11 +4,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its adapters run them).
 
   `files` are plain paths relative to the workspace: each must be a file there, with no `..`, and a
-  test file of the project it sits in. Each file runs once per round of the run's `code` step: a
-  round starts at the latest `step.started` of the step `code` this run recorded, else at the run's
-  `run.started`. A file a `tests.ran` of this run named since then is refused: the step list runs
-  the tests again once the step ends. The record is the only source: the files a call ran are
-  recorded on its `tests.ran`, with the counts, on the ticket.
+  test file of the project it sits in. Each file runs once per round of the run's `code` step
+  (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of the step
+  `code` this run recorded, else at the run's `run.started`. A file a `tests.ran` of this run named
+  since then is refused: the step list runs the tests again once the step ends. The record is the
+  only source: the files a call ran are recorded on its `tests.ran`, with the counts, on the ticket.
 
   A group of files that reached no results (a build error, a timeout) is reported with its last
   lines and recorded nowhere, so its files may run again once fixed.
@@ -16,12 +16,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.TicketRepo
+  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
   alias SymphonyElixir.{TestRunner, TicketEvents, WorkspaceHead}
 
   @max_files 50
   @failure_limit 20
-  @code_step "code"
 
   @type error :: {:run_tests, %{String.t() => String.t()}}
 
@@ -78,15 +77,11 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp files_argument(_files), do: refusal("invalid_files", "`files` must list 1 to #{@max_files} test files, relative to the workspace.")
 
-  # The tool runs the command on Symphony's host: a workspace on an SSH worker is not there.
   defp local_workspace(context) do
-    workspace = Map.get(context, :workspace)
-    worker_host = Map.get(Map.get(context, :command_security) || %{}, :worker_host)
-
-    cond do
-      is_binary(worker_host) and worker_host != "" -> refusal("unsupported_for_ssh_worker", "run_tests runs only in a local workspace; this run's is on #{worker_host}.")
-      is_binary(workspace) and File.dir?(workspace) -> {:ok, workspace}
-      true -> refusal("no_workspace", "This session has no workspace.")
+    case CodeStep.local_workspace(context) do
+      {:ok, workspace} -> {:ok, workspace}
+      {:error, {:ssh_worker, worker_host}} -> refusal("unsupported_for_ssh_worker", "run_tests runs only in a local workspace; this run's is on #{worker_host}.")
+      {:error, :no_workspace} -> refusal("no_workspace", "This session has no workspace.")
     end
   end
 
@@ -120,8 +115,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   end
 
   defp not_run_this_round(issue_id, run_id, files) do
-    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["run.started", "step.started", "tests.ran"], limit: :all), do: []
-    ran = events |> since_round_start(run_id) |> Enum.filter(&(&1.type == "tests.ran" and &1.run_id == run_id)) |> Enum.flat_map(&Map.get(&1.payload, :files, []))
+    ran = issue_id |> CodeStep.recorded_this_round(run_id, "tests.ran") |> Enum.flat_map(&Map.get(&1.payload, :files, []))
 
     case Enum.filter(files, &(&1 in ran)) do
       [] ->
@@ -133,21 +127,6 @@ defmodule SymphonyElixir.AgentTools.RunTests do
           "#{Enum.join(again, ", ")} already ran in this round of the code step. Each test file runs once per round: fix what failed and end the step, and the step list runs the tests again."
         )
     end
-  end
-
-  # The events after the round's start: this run's latest `code` step start, else its start.
-  defp since_round_start(events, run_id) do
-    case Enum.find_value([&code_step_start?(&1, run_id), &run_start?(&1, run_id)], &last_index(events, &1)) do
-      nil -> events
-      index -> Enum.drop(events, index + 1)
-    end
-  end
-
-  defp code_step_start?(event, run_id), do: event.type == "step.started" and event.run_id == run_id and event.payload.step_id == @code_step
-  defp run_start?(event, run_id), do: event.type == "run.started" and event.payload.run_id == run_id
-
-  defp last_index(events, start?) do
-    events |> Enum.with_index() |> Enum.filter(fn {event, _index} -> start?.(event) end) |> List.last() |> then(&(&1 && elem(&1, 1)))
   end
 
   defp record(%{counts: nil}, _ticket, _context, _workspace), do: nil

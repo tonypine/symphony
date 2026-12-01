@@ -5,17 +5,19 @@
   `write_stdin` polling; if a command is still running, wait at least 30
   seconds before polling again unless there is a specific reason to expect
   immediate failure output.
-{% if run.step_runner %}- Checks are the step list's, not yours. This run follows a step list: after
-  your turn Symphony runs the build and the checks itself, with your session
-  closed, and a step that fails brings the run back to the step it names with
-  its output. Run none of them: write the code, record what you changed, and
-  end the turn. CI is the gate for Dialyzer, which never runs locally either.
-  How tests run is under `Tests`.
+{% if run.step_runner %}- This run follows a step list: after your turn Symphony runs the build, the
+  checks and the tests itself, with your session closed, and a step that fails
+  brings the run back to the step it names with its output. Never run the
+  build or the full suite yourself: write the code, record what you changed,
+  and end the turn. CI is the gate for Dialyzer, which never runs locally
+  either. How tests run is under `Tests`, and the format and static checks
+  under `Checks`.
 {% else %}- CI is the gate: it runs the slow checks and Dialyzer on every push. Locally,
   a run with no step list runs the push check, nothing heavier: the slow checks
   are several times slower in the sandbox than in CI, CI runs them again
   anyway, and several agents running them at once overload the shared host.
-  How tests run is under `Tests`.
+  How tests run is under `Tests`, and the format and static checks under
+  `Checks`.
 {% endif %}- In sandboxed Elixir runs, `mix` commands need no Hex
   install or env overrides. Symphony passes the host's `MIX_HOME` and
   `MIX_ARCHIVES` to the agent so Hex and Rebar resolve, and points `HEX_HOME`,

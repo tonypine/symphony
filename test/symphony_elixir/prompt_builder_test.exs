@@ -1607,13 +1607,16 @@ defmodule SymphonyElixir.PromptBuilderTest do
     test "implementation and rework leave the checks to their step list" do
       implementation = repo_prompt("implementation")
 
-      assert implementation =~ "Leave the checks to the step list."
+      assert implementation =~ "Leave the build and the full passes to the step list."
+      assert implementation =~ "Before you end the code step, run `run_checks` once. Commit the files it\n  formatted."
+      assert implementation =~ "Never run the formatter, the linter or the compiler's checks through the\n  shell"
+      refute implementation =~ "format, specs or lint checks"
       assert implementation =~ "The `handoff` step pushes."
       assert implementation =~ "`step.completed` for each delegated step of the step list when you end it"
       assert implementation =~ "It records each proof as an `evidence` event with `proof` (the step and the test) on the ticket's history and leaves the description as it is."
 
       rework = repo_prompt("rework")
-      assert rework =~ "Leave the checks to the step list."
+      assert rework =~ "Leave the build and the full passes to the step list."
       assert rework =~ "The `findings` step ran before this turn"
       assert rework =~ "Read the open findings first with `ticket_events` and `open_findings: true`"
       assert rework =~ "Record each finding you fix with `ticket_record` as `finding.resolved`"
@@ -1633,6 +1636,8 @@ defmodule SymphonyElixir.PromptBuilderTest do
       assert rework =~ "Before planning, read the open findings with `ticket_events` and `open_findings: true`"
       assert rework =~ "a run with no step list runs the push check, nothing heavier"
       assert rework =~ "Run the tests of what you changed with `run_tests`, once per file."
+      assert rework =~ "Before you push, run `run_checks`."
+      refute rework =~ "Before you end the code step"
       refute rework =~ "Never run tests or coverage through the shell"
       refute rework =~ "The `findings` step ran before this turn"
     end

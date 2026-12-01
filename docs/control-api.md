@@ -592,6 +592,12 @@ when above 0), with the duration as `summary.detail`.
 { "type": "tests.ran", "run_id": "run-impl-1", "payload": { "passed": 41, "failed": 1, "skipped": 2, "duration_ms": 95000 } }
 ```
 
+A call of the `run_checks` tool is a `checks.ran` event in the same place: `findings` (how many
+findings its static checks returned) and `formatted` (how many files it formatted), both required
+integers of 0 or more. Only the tool records it, never `ticket_record`. Its `summary.title` reads
+"Checks ran: 2 findings" or "Checks ran: no findings", with "1 file formatted" as `summary.detail`
+when it formatted any.
+
 The check a test proves is the `check.proved` the feed already carries: with `by: "test"`, its
 `check_id` (the plan's check) and the `test` the run named. The Director reads both events into typed
 values from these fields only.

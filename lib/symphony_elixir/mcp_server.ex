@@ -979,6 +979,9 @@ defmodule SymphonyElixir.McpServer do
   # and returns what they printed rather than being stopped first.
   defp tool_timeout_ms("run_tests", _context), do: SymphonyElixir.TestRunner.timeout_ms() + 60_000
 
+  # `run_checks` likewise: its commands stop at `StaticChecks.timeout_ms/0`.
+  defp tool_timeout_ms("run_checks", _context), do: SymphonyElixir.StaticChecks.timeout_ms() + 60_000
+
   defp tool_timeout_ms(_tool, context) do
     Map.get_lazy(context, :mcp_tool_timeout_ms, &Config.mcp_tool_timeout_ms/0)
   end
