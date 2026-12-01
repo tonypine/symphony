@@ -25,6 +25,10 @@ defmodule SymphonyElixir.QualityGateTest do
     def list_ticket_events(issue_id, types: ["message.sent"]), do: Process.get({:messages, issue_id}, [])
   end
 
+  defmodule UnreadableStore do
+    def list_ticket_events(_issue_id, _opts), do: {:error, :boom}
+  end
+
   defmodule SeeingProvider do
     @behaviour SymphonyElixir.QualityGate.Provider
 
@@ -70,6 +74,12 @@ defmodule SymphonyElixir.QualityGateTest do
 
       assert %{passed: ^issues, skipped: [], cache: %{}} =
                evaluate(issues, nil, %{})
+    end
+
+    test "with no cache or options given, returns all issues unchanged" do
+      issues = [issue("ID-1")]
+
+      assert %{passed: ^issues, skipped: [], cache: %{}} = QualityGate.evaluate(issues, nil)
     end
   end
 
@@ -240,6 +250,11 @@ defmodule SymphonyElixir.QualityGateTest do
         assert_received {:scored_comments, scored}
         assert %{author: "Director (Symphony Inbox)", body: "Answer to the quality gate's questions: Only the export module."} = List.last(scored)
       end
+    end
+
+    test "a ticket whose messages can't be read is scored with no comments" do
+      evaluate([issue("ID-UNREAD", comments: [%{author: "Tony", body: "A message"}])], config_enabled(), %{}, provider_module: SeeingProvider, store: UnreadableStore)
+      assert_received {:scored_comments, []}
     end
 
     test "Start it as it is lets the ticket through without scoring it, once only after the last scoring" do

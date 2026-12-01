@@ -431,8 +431,7 @@ defmodule SymphonyElixir.Conductor.Tree do
       {:ok, Enum.map(children, &%{id: &1.id, identifier: &1.identifier, title: Map.get(filed, &1.identifier, &1.title)})}
     else
       [] -> {:ok, []}
-      {:error, why} when is_binary(why) -> {:error, why}
-      {:error, reason} -> {:error, "the ticket's sub-tickets could not be read: #{inspect(reason)}"}
+      {:error, reason} -> {:error, if(is_binary(reason), do: reason, else: "the ticket's sub-tickets could not be read: #{inspect(reason)}")}
     end
   end
 
@@ -573,10 +572,8 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   # Whether the record of `issue_id` already depends on `on_issue_id`.
   defp depends_on?(issue_id, on_issue_id) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = record -> Enum.any?(TicketState.normalize(record).depends_on, &(&1.issue_id == on_issue_id))
-      _none -> false
-    end
+    record = RunStore.get_ticket_state(issue_id)
+    is_map(record) and Enum.any?(TicketState.normalize(record).depends_on, &(&1.issue_id == on_issue_id))
   end
 
   # A sub-ticket Symphony created in Backlog starts once its dependencies exist; one a person keeps there stays.

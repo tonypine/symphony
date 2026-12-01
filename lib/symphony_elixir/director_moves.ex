@@ -1167,8 +1167,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp stops_run?(to_state, settings), do: same_state?(to_state, @backlog_state) or Enum.any?(settings.tracker.terminal_states, &same_state?(&1, to_state))
 
   # A best-effort write that failed is reported with what it was for; the move stands.
-  defp log_failed({:error, reason}, what), do: Logger.warning("#{what}: #{inspect(reason)}")
-  defp log_failed(_written, _what), do: :ok
+  defp log_failed(written, what), do: with({:error, reason} <- written, do: Logger.warning("#{what}: #{inspect(reason)}"))
 
   # Unblock lifts the ticket in place: the question it is paused on is answered with its Unblock
   # option, then every reason the Director may release is cleared (`SymphonyElixir.Pauses`, which
@@ -1265,10 +1264,8 @@ defmodule SymphonyElixir.DirectorMoves do
     do: "Unblocked by the Director: #{identifier} goes back to #{from_state} with its workspace and branch as they are."
 
   defp ticket_signals(issue, opts) do
-    case Keyword.get(opts, :store, RunStore).get_ticket_state(issue.id) do
-      %{} = record -> TicketState.signals(record)
-      _none -> []
-    end
+    record = Keyword.get(opts, :store, RunStore).get_ticket_state(issue.id)
+    if is_map(record), do: TicketState.signals(record), else: []
   end
 
   defp lift(issue, clear, opts), do: lift(issue, clear, unblock_comment(issue.identifier), nil, opts)
@@ -1741,13 +1738,12 @@ defmodule SymphonyElixir.DirectorMoves do
   # Rework's carries the person's `reason`.
   defp record_person_action(move, _issue, _from_state, _to_state, _details) when move in ["decide", "cancel", "move"], do: :ok
 
-  defp record_person_action(move, %Issue{repo_key: repo_key, id: issue_id}, from_state, to_state, details) when is_binary(repo_key) do
+  # The ticket was read from its record, so it names the record's repo.
+  defp record_person_action(move, %Issue{repo_key: repo_key, id: issue_id}, from_state, to_state, details) do
     payload = if move in ["unblock", "restart"], do: %{action: move}, else: %{action: "move", move: move}
     payload = payload |> Map.merge(%{from: from_state, to: to_state}) |> Map.merge(details)
     TicketSignals.record_event(repo_key, issue_id, "person.action", payload, actor: @director)
   end
-
-  defp record_person_action(_move, _issue, _from_state, _to_state, _details), do: :ok
 
   # The orchestrator polls the ticket's repo at once, so the Inbox and the dashboard follow the move
   # and what it unblocks (an approved plan's first sub-ticket) dispatches on the next cycle. The

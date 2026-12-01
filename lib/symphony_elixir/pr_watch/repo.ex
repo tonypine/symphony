@@ -855,8 +855,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     Enum.uniq(stored ++ for(%{issue_id: id, released: false} <- entry.links, is_binary(id), do: id))
   end
 
-  defp stored_dependencies(%{} = record), do: TicketState.normalize(record).depends_on
-  defp stored_dependencies(_record), do: []
+  defp stored_dependencies(record), do: TicketState.normalize(record).depends_on
 
   # A ticket waiting on its competitors has its wait judged on the open PRs just read; with none read,
   # the wait stays as it was.
@@ -1690,8 +1689,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # The ticket's answers: the recorded decisions with the answered Questions in their place, and the
   # Questions answered since at the end (`SymphonyElixir.Questions.answers/2`), so an answer reads as
   # soon as it is given, once.
-  defp decisions(%{decisions: decisions} = record) when is_list(decisions), do: Questions.answers(decisions, Map.get(record, :questions, []))
-  defp decisions(_record), do: []
+  defp decisions(record), do: Questions.answers(Map.get(record || %{}, :decisions) || [], Map.get(record || %{}, :questions) || [])
 
   # A check red on the base too holds every PR it fails (R23): said once per base and check while it
   # holds any, and once when it no longer does. A tick GitHub's rate limit cut short tells nothing.
@@ -1723,11 +1721,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp base_run(_unknown), do: ""
 
   # The heads the ticket's runs left, which Symphony put there (`TicketState.dispatches/1`).
-  defp run_heads(%{} = record) do
-    for dispatch <- TicketState.dispatches(record), head <- [dispatch.head, dispatch.outcome && dispatch.outcome.head], is_binary(head), uniq: true, do: head
+  defp run_heads(record) do
+    for dispatch <- TicketState.dispatches(record || %{}), head <- [dispatch.head, dispatch.outcome && dispatch.outcome.head], is_binary(head), uniq: true, do: head
   end
-
-  defp run_heads(nil), do: []
 
   # A failure the head no longer has is no longer the fix run's to read.
   defp settle_fix(fix, facts) do
@@ -1847,11 +1843,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
     Logger.warning("PR watch could not write the facts issue_id=#{issue.id} issue_identifier=#{issue.identifier} reason=#{inspect(reason)}")
   end
 
+  # The repository's records by ticket; none when the store can't be read.
   defp ticket_states(state) do
-    case store(state).list_ticket_states(state.repo_key) do
-      records when is_list(records) -> Map.new(records, &{&1.issue_id, TicketState.normalize(&1)})
-      {:error, _reason} -> %{}
-    end
+    records = store(state).list_ticket_states(state.repo_key)
+    if is_list(records), do: Map.new(records, &{&1.issue_id, TicketState.normalize(&1)}), else: %{}
   end
 
   # The PR review poller's records, by issue: the reviewer comments it keeps for each ticket.
@@ -1874,15 +1869,13 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # update (`SymphonyElixir.Pauses`; `counted?` picks the reasons that count).
   defp hold(record, counted? \\ fn _reason -> true end)
 
-  defp hold(%{questions: questions} = record, counted?) do
+  defp hold(record, counted?) do
     cond do
-      Enum.any?(questions, &(&1.state == :open and &1.request == true)) -> :question
+      Enum.any?(Map.get(record || %{}, :questions) || [], &(&1.state == :open and &1.request == true)) -> :question
       record |> TicketState.pause_reasons() |> Enum.any?(&(&1.kind != :build and counted?.(&1))) -> :blocked
       true -> :none
     end
   end
-
-  defp hold(nil, _counted?), do: :none
 
   # The watched Linear states and the phase each is.
   defp phases(settings) do
@@ -1897,12 +1890,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   # The phase a CI Fix stay returns to, from the state name the record keeps.
-  defp origin(%{ci_fix_origin: origin}, settings) do
-    phase = phase(origin, settings)
+  defp origin(record, settings) do
+    phase = phase(Map.get(record || %{}, :ci_fix_origin), settings)
     if phase in [:code_review, :qa, :rework, :merging], do: phase
   end
-
-  defp origin(nil, _settings), do: nil
 
   defp phase(state, settings) when is_binary(state) do
     Enum.find_value(phases(settings), fn {name, phase} -> normalize(name) == normalize(state) && phase end)

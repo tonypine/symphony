@@ -146,6 +146,15 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
       refute Pauses.paused?(@ticket)
     end
 
+    test "lifts once met when the dependency has no record: no app update is waited for" do
+      {:ok, _pause} = Pauses.set(@ticket, Pauses.ticket_reason(:dependency, "TP-996"), set_by: @run)
+      :ok = RunStore.remove_dependency(@issue_id, "blocker-TP-997")
+
+      assert {2, _cache} = sweep(issue(%{state: "Rework"}), build(), UpdateHold.empty_cache())
+      refute_received :merge_commit_sha
+      refute Pauses.paused?(@ticket)
+    end
+
     test "waits for the running app to include a dependency that fixed Symphony itself, then lifts" do
       merged_blocker()
       depends_on("TP-997", "Done")

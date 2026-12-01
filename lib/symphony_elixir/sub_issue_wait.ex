@@ -346,10 +346,7 @@ defmodule SymphonyElixir.SubIssueWait do
     end
   end
 
-  defp closed?(%Issue{state: state}, terminal_states) when is_binary(state),
-    do: Enum.any?(terminal_states, &(normalize(&1) == normalize(state)))
-
-  defp closed?(_issue, _terminal_states), do: false
+  defp closed?(%Issue{state: state}, terminal_states), do: is_binary(state) and Enum.any?(terminal_states, &(normalize(&1) == normalize(state)))
 
   defp merged?(%Issue{id: issue_id} = issue), do: RunStore.merged_wait?(issue_id) == true or merged_pull_request?(issue)
 

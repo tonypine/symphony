@@ -397,16 +397,10 @@ defmodule SymphonyElixir.TransitionGuard do
     end
   end
 
-  defp identifier(issue_id, ctx) do
-    with nil <- Map.get(ctx, :issue_identifier),
-         repo_key when is_binary(repo_key) <- Map.get(ctx, :repo_key),
-         %{issue_identifier: identifier} <- RunStore.get_ticket_state(issue_id) do
-      identifier
-    else
-      identifier when is_binary(identifier) -> identifier
-      _unknown -> nil
-    end
-  end
+  # The ticket's identifier: the caller's, else its record's; nil when neither names it.
+  defp identifier(issue_id, ctx), do: Map.get(ctx, :issue_identifier) || record_identifier(RunStore.get_ticket_state(issue_id))
+
+  defp record_identifier(record), do: if(is_map(record), do: Map.get(record, :issue_identifier))
 
   @doc """
   Validates an agent's request to set the state `state` (its resolved Linear state map). Applies

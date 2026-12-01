@@ -47,6 +47,12 @@ defmodule SymphonyElixir.DirectorMovesTest do
     def get_ticket_state(_issue_id), do: {:error, :mnesia_down}
   end
 
+  # A run store that finds a ticket only by its identifier, in a record that names no repository.
+  defmodule KeylessStore do
+    def get_ticket_state(_issue_id), do: nil
+    def list_all_ticket_states, do: Enum.map(RunStore.list_all_ticket_states(), &Map.put(&1, :repo_key, nil))
+  end
+
   defmodule UnwritableStore do
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
     def list_all_ticket_states, do: RunStore.list_all_ticket_states()
@@ -2044,6 +2050,17 @@ defmodule SymphonyElixir.DirectorMovesTest do
                DirectorMoves.move(:backlog, "MOT-40", %{}, Keyword.put(opts, :store, UnreadableStore))
 
       refute_received {:memory_tracker_state_update, _id, _state}
+    end
+
+    test "a Question the store can't answer stops Send Decisions before any reply", %{opts: opts} do
+      # A record that names no repository has no Question to answer on.
+      put_issues([plan("Plan Review")])
+      picks = [%{question: "Q", answer: "B", question_id: "q-1", request_comment_id: "comment-9"}]
+
+      assert {:error, {:store, "couldn't answer the question on MOT-30: " <> _reason}} =
+               DirectorMoves.move(:decisions, "MOT-30", %{picks: picks}, Keyword.put(opts, :store, KeylessStore))
+
+      refute_received {:memory_tracker_reply, _issue_id, _comment_id, _body}
     end
   end
 
