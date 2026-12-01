@@ -104,7 +104,7 @@ defmodule SymphonyElixir.Linear.AuditTest do
       refute Map.has_key?(by_ids, "issue_id")
 
       assert [%{"operation" => "SymphonyLinearIssueByIdentifier", "issue_id" => ^filed_id, "issue_identifier" => ^identifier, "filed" => true} = by_identifier] =
-               entries(issue: identifier)
+               entries(issue: identifier, operation: "SymphonyLinearIssueByIdentifier")
 
       assert by_identifier["repo_key"] == Config.repo_key!()
       new_identifier = "NEW-#{n}"
@@ -116,7 +116,7 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
       # A plan's review brief, read by $id outside any run, is the filed ticket's.
       brief_client = linear_client(issue_node(filed_id, false))
-      assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, linear_client: brief_client)
+      assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, linear_client: brief_client, settings: %{tracker: %{kind: "linear"}})
 
       assert [%{"operation" => "SymphonyPlanBrief", "issue_id" => ^filed_id, "filed" => true}] =
                entries(issue: filed_id, operation: "SymphonyPlanBrief")
@@ -426,7 +426,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
       Usage.with_context(%{run_id: ctx.run_id}, fn ->
         Client.fetch_issue_states_by_ids_for_test([filed_id, new_id], read_with(%{"issues" => %{"nodes" => []}}))
-        PlanBrief.capture({Config.repo_key!(), filed_id}, linear_client: linear_client(issue_node(filed_id, false)))
+        brief_opts = [linear_client: linear_client(issue_node(filed_id, false)), settings: %{tracker: %{kind: "linear"}}]
+        assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, brief_opts)
       end)
 
       summary = json_response(get(build_conn(), "/api/v1/audit/linear/summary?run_id=#{ctx.run_id}&since=#{URI.encode_www_form(ctx.since)}"), 200)
