@@ -7319,6 +7319,18 @@ Minimum endpoints:
     (a section written inline, an unreadable file) is `502` `config_error` with why. Requires the
     control bearer token.
 
+- `POST /api/v1/control/providers/:provider/reserve` (OPTIONAL)
+  - Sets where new runs on a provider stop (`execution.providers.<provider>.reserve`): `percent`, a
+    whole percent from 1 to 100 (95 is written as `0.95`), or null for no reserve. It writes that one
+    line of Symphony's own `symphony.yml`, as the slot count is written, so a Director that names no
+    `symphony.yml` of its own can change the reserve. The orchestrator reads the reserves again in the
+    same call and decides the provider's holds at once, as a reload of a changed reserve does, so a
+    state read made after the answer shows the new reserve.
+  - Answers `200` with `provider`, `reserve` (the share, null for none) and `percent`. A provider whose
+    usage Symphony doesn't read, a missing `percent` or one that isn't a whole number from 1 to 100 is
+    `422` and leaves the file as it is; a file the line editor can't change is `502` `config_error`
+    with why. Requires the control bearer token.
+
 - `POST /api/v1/control/view` and `DELETE /api/v1/control/view/:id` (OPTIONAL)
   - Create a saved view (`name`, `filters`, `columns`, `sort`), update the one an `id` names (its
     creation time kept), or delete one. Each is validated against the ticket entity's column

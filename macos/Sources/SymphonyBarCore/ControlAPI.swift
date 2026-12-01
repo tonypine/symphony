@@ -88,6 +88,10 @@ public enum ControlAction: Equatable {
     case pauseProvider(String, name: String)
     /// Resumes the provider `id`: the runs waiting on it go on at once.
     case resumeProvider(String, name: String)
+    /// Sets where new runs on the provider `id` stop, `percent` of any of its usage windows or none (nil), in the
+    /// server's own symphony.yml (`POST /api/v1/control/providers/:provider/reserve`, TP-1719): "Stop new runs at" when
+    /// the app names no symphony.yml of its own. `name` is its name for a person, for the failure line.
+    case providerReserve(String, name: String, percent: Int?)
     /// Marks that the Director looked at the ticket now (TP-1451), in the repository `repoKey` when known: its next
     /// page shows what came after as new. A view mark, not a move: Symphony records no history for it.
     case looked(String, repoKey: String?)
@@ -204,6 +208,8 @@ public enum ControlAction: Equatable {
             return "api/v1/control/providers/\(id)/pause"
         case let .resumeProvider(id, _):
             return "api/v1/control/providers/\(id)/resume"
+        case let .providerReserve(id, _, _):
+            return "api/v1/control/providers/\(id)/reserve"
         case .looked:
             return "api/v1/control/looked"
         case .saveView:
@@ -239,8 +245,8 @@ public enum ControlAction: Equatable {
         case .pause, .pauseWithReason, .pauseForUpdate, .resume, .resumeUpdate, .updateReady, .handover, .tryNow, .liftHold, .stop, .start,
              .queueMove, .slots,
              .message, .blocker,
-             .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .looked, .saveView,
-             .deleteView:
+             .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .providerReserve, .looked,
+             .saveView, .deleteView:
             return nil
         }
     }
@@ -262,6 +268,9 @@ public enum ControlAction: Equatable {
             return ["version": version]
         case let .slots(count):
             return ["count": count]
+        case let .providerReserve(_, _, percent):
+            // No reserve is an explicit null: a missing `percent` is refused.
+            return ["percent": percent.map { $0 as Any } ?? NSNull()]
         case let .saveView(draft):
             return draft.body
         case let .tryNow(condition), let .liftHold(condition):
@@ -378,6 +387,8 @@ public enum ControlAction: Equatable {
             return "Couldn't pause \(name)"
         case let .resumeProvider(_, name):
             return "Couldn't resume \(name)"
+        case let .providerReserve(_, name, percent):
+            return percent.map { "Couldn't stop new runs on \(name) at \($0) %" } ?? "Couldn't remove \(name)'s reserve"
         case let .looked(identifier, _):
             return "Couldn't mark \(identifier) as looked at"
         case let .saveView(draft):
@@ -509,6 +520,9 @@ public enum ControlAPI {
     public static func result(_ action: ControlAction, statusCode: Int, data: Data) -> ControlResult {
         let prefix = action.failurePrefix
         if action == .handover, statusCode == 409 { return .failed(conductorRunning) }
+        if case .providerReserve = action, statusCode == 404, errorMessage(data) == nil {
+            return .failed("\(prefix): this Symphony is older than the app and can't take a reserve from it. Name its symphony.yml in Settings to change the reserve there.")
+        }
         switch statusCode {
         case 200:
             // Symphony answers 200 with `stopped: false` when no agent runs on the ticket.

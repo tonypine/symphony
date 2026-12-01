@@ -9349,6 +9349,18 @@ defmodule SymphonyElixir.Orchestrator do
     if server_available?(server), do: GenServer.call(server, :slots_changed), else: :unavailable
   end
 
+  @doc """
+  Tells the orchestrator that a provider's reserve in `symphony.yml` changed
+  (`SymphonyElixir.ProviderReserves`): in this call it reads the reserves again and decides each
+  changed provider's holds at once (`reserves_changed/2`, as a config reload does), so a state read
+  made after the answer shows the new reserve. Answers the reserves now in force, by provider;
+  `:unavailable` when no orchestrator runs.
+  """
+  @spec reserves_changed(GenServer.server()) :: {:ok, %{optional(String.t()) => float()}} | :unavailable
+  def reserves_changed(server \\ __MODULE__) do
+    if server_available?(server), do: GenServer.call(server, :reserves_changed), else: :unavailable
+  end
+
   @spec pause_dispatch(String.t() | nil) :: {:ok, map()} | :unavailable | {:error, term()}
   def pause_dispatch(reason) do
     pause_dispatch(__MODULE__, reason)
@@ -10017,6 +10029,13 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_call_message(:slots_changed, _from, state) do
     state = rewalk_dispatch_order(%{refresh_runtime_config(state) | dispatch_settings: Settings.read()})
     {:reply, {:ok, dispatch_order_slots(state)}, request_cycle(state)}
+  end
+
+  # The reload the write announces (`Config.Cache.invalidate/1`) then finds the reserves unchanged
+  # and decides nothing a second time.
+  defp handle_call_message(:reserves_changed, _from, state) do
+    state = reserves_changed(state, read_reserves())
+    {:reply, {:ok, state.reserves}, state}
   end
 
   defp handle_call_message(:request_refresh, _from, state) do
