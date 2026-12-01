@@ -1,0 +1,143 @@
+defmodule SymphonyElixir.AgentTools.RunTestsTest do
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.AgentTools.RunTests
+  alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.TicketEvents
+
+  @repo_key "default"
+  @issue_id "issue-run-tests"
+
+  @failing """
+    1) test adds (AppTest)
+       test/a_test.exs:4
+       Assertion with == failed
+       left:  1
+       right: 2
+
+  Finished in 0.2 seconds
+  3 tests, 1 failure, 1 skipped
+  """
+
+  setup do
+    :ok = RunStore.clear()
+    :ok = put_ticket_record(@issue_id, @repo_key)
+
+    workspace = Path.join(System.tmp_dir!(), "run-tests-#{System.unique_integer([:positive])}")
+    for path <- ["mix.exs", "test/a_test.exs", "test/b_test.exs", "lib/app.ex"], do: write!(workspace, path)
+    on_exit(fn -> File.rm_rf(workspace) end)
+
+    test_pid = self()
+
+    runner = fn command, _dir, _env, _timeout_ms ->
+      send(test_pid, {:ran, command})
+      {:ok, {Process.get(:test_output, @failing), 2}}
+    end
+
+    %{workspace: workspace, runner: runner}
+  end
+
+  defp write!(workspace, path) do
+    File.mkdir_p!(Path.dirname(Path.join(workspace, path)))
+    File.write!(Path.join(workspace, path), "")
+  end
+
+  defp session(ctx, extra \\ []) do
+    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", test_command_runner: ctx.runner]
+    |> Keyword.merge(extra)
+  end
+
+  defp call(args, opts) do
+    response = DynamicTool.execute("run_tests", args, opts)
+    {response["success"], Jason.decode!(response["output"])}
+  end
+
+  defp machine_event!(type, payload), do: {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, type, payload, run_id: "run-1")
+
+  test "a coding run has the tool; the reviewer and QA do not" do
+    assert "run_tests" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
+    refute "run_tests" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
+    refute "run_tests" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
+    assert RunTests.tool_spec()["description"] =~ "once per round of the code step"
+  end
+
+  test "it runs the files, returns the failures only and records tests.ran with the files", ctx do
+    assert {true, result} = call(%{"files" => ["test/a_test.exs", "test/a_test.exs"]}, session(ctx))
+    assert_received {:ran, "mix test test/a_test.exs"}
+
+    assert %{"passed" => 1, "failed" => 1, "skipped" => 1, "excluded" => 0, "duration_ms" => 200, "ran" => ["test/a_test.exs"], "recorded" => event_id} = result
+    assert result["failures"] == [%{"test" => "test adds (AppTest)", "location" => "test/a_test.exs:4", "lines" => ["Assertion with == failed", "left:  1", "right: 2"]}]
+
+    assert [%{id: ^event_id, run_id: "run-1", payload: %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"]}}] =
+             RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+  end
+
+  test "a file runs once per round of the code step: the round starts at the code step, else at the run", ctx do
+    machine_event!("run.started", %{run_id: "run-1", run_kind: "implementation"})
+    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+
+    assert {false, %{"error" => %{"reason" => "already_ran", "message" => message}}} = call(%{"files" => ["test/b_test.exs", "test/a_test.exs"]}, session(ctx))
+    assert message =~ "test/a_test.exs already ran in this round of the code step"
+    assert message =~ "the step list runs the tests again"
+
+    # Another run's round is its own.
+    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, run_id: "run-2"))
+
+    machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+  end
+
+  test "a group that reaches no results is reported with its lines and recorded nowhere", ctx do
+    Process.put(:test_output, "== Compilation error in file lib/app.ex ==\n** (CompileError) lib/app.ex:3: undefined function x/0\n")
+
+    assert {true, %{"ran" => false, "recorded" => nil, "errors" => [%{"project" => ".", "lines" => [_header, "** (CompileError) lib/app.ex:3: undefined function x/0"]}]}} =
+             call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+
+    assert RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]) == []
+    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+  end
+
+  test "it shows at most 20 failures", ctx do
+    blocks = for n <- 1..22, do: "  #{n}) test t#{n} (AppTest)\n     test/a_test.exs:#{n}\n     boom\n"
+    Process.put(:test_output, Enum.join(blocks, "\n") <> "\n22 tests, 22 failures\n")
+
+    assert {true, %{"failures" => failures, "more_failures" => "and 2 more"}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    assert length(failures) == 20
+  end
+
+  test "a result the record refuses is still returned, with nothing recorded", ctx do
+    long = "test/" <> String.duplicate("d", 200) <> "/" <> String.duplicate("e", 200) <> "/" <> String.duplicate("f", 100) <> "_test.exs"
+    write!(ctx.workspace, long)
+
+    log = capture_log(fn -> assert {true, %{"failed" => 1, "recorded" => nil}} = call(%{"files" => [long]}, session(ctx)) end)
+    assert log =~ "run_tests could not record tests.ran"
+  end
+
+  test "it refuses what it cannot run, naming why", ctx do
+    refused = fn args, opts ->
+      assert {false, %{"error" => %{"reason" => reason, "message" => message}}} = call(args, opts)
+      {reason, message}
+    end
+
+    assert {"invalid_files", _message} = refused.(%{"files" => []}, session(ctx))
+    assert {:error, {:run_tests, %{"reason" => "invalid_files"}}} = RunTests.run(%{}, %{})
+    assert {"invalid_files", "1 is not a file path."} = refused.(%{"files" => [1]}, session(ctx))
+    assert {"invalid_files", message} = refused.(%{"files" => ["../a_test.exs"]}, session(ctx))
+    assert message =~ "is not a file in the workspace"
+    assert {"invalid_files", _message} = refused.(%{"files" => ["test"]}, session(ctx))
+    assert {"invalid_files", _message} = refused.(%{"files" => ["test/a_test.exs:4"]}, session(ctx))
+    assert {"invalid_files", ~s("lib/app.ex" is not a test file of the ExUnit project at ".".)} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
+
+    File.rm!(Path.join(ctx.workspace, "mix.exs"))
+    assert {"no_test_runner", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx))
+
+    assert {"unsupported_for_ssh_worker", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, command_security: %{worker_host: "w1"}))
+    assert {"no_workspace", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, workspace: nil))
+
+    capture_log(fn ->
+      assert {"no_repo", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, issue: %Issue{id: "no-record"}))
+    end)
+
+    assert {false, %{"error" => %{"code" => "tool_scope_rejected"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, tool_scope: :read_only))
+  end
+end

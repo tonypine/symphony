@@ -577,10 +577,12 @@ ticket's history that every run's prompt carries opens, for a groomed ticket, wi
 
 ## The `tests.ran` event
 
-A run that ran tests records their result on the ticket's history as a `tests.ran` event, through
-`ticket_record`, as numbers it states: `passed` and `failed` (both required, integers of 0 or more) and,
-when it knows them, `skipped` and `duration_ms`. Symphony never reads them out of a command's output or
-any other text, and refuses a record missing a count or holding another field, with the valid shape. In
+A run's test result is a `tests.ran` event on the ticket's history: `passed` and `failed` (both
+required, integers of 0 or more) and, when known, `skipped`, `duration_ms` and the test `files` that
+ran. The `run_tests` tool records it for the run, with the counts its test framework's results state and
+the files it ran; a run that ran tests another way records it through `ticket_record`, as numbers it
+states, never pasted output. A record missing a count or holding another field is refused, with the
+valid shape. In
 the events feed (`GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events`, with or without
 `group=run`) the event sits in its run's group, its `payload` holding those fields as recorded, and its
 `summary.title` reads "Tests ran: 1 failed, 41 passed, 2 skipped" (the failed and skipped counts only

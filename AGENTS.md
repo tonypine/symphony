@@ -28,6 +28,9 @@ This repository contains the Elixir agent orchestration service that polls Linea
 
 ## Tests and Validation
 
+Inside a Symphony run, tests run as the run's instructions say (the `run_tests` tool and the step
+list); the commands below are for working outside a run.
+
 Split checks by cost. Cheap checks run locally before every push; the full test suite, the
 coverage report and Dialyzer run in CI, which is the gate.
 

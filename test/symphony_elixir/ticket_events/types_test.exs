@@ -116,7 +116,13 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
                {:error, {:invalid_payload, [:output]}}
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
-      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer}"
+      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100)}"
+    end
+
+    test "a test result may name the test files that ran" do
+      payload = %{passed: 3, failed: 0, files: ["test/a_test.exs"]}
+      assert Types.validate("tests.ran", payload, :agent, "implementation") == {:ok, payload}
+      assert Types.validate("tests.ran", %{payload | files: [1]}, :agent, "implementation") == {:error, {:invalid_payload, [:files]}}
     end
 
     test "an agent never records a signal: only the machinery's events carry one" do

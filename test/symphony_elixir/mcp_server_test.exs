@@ -1231,6 +1231,31 @@ defmodule SymphonyElixir.McpServerTest do
     end
   end
 
+  test "run_tests outlives its own commands' timeout by a minute, whatever the operator's tool timeout" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+    test_pid = self()
+
+    context = %{
+      issue_id: "issue-1",
+      workspace: System.tmp_dir!(),
+      mcp_tool_timeout_ms: 200,
+      on_tool_call: fn event -> send(test_pid, {:tool_call, event}) end
+    }
+
+    session = start_transport_session!(context, server)
+    socket = connect_session!(session)
+
+    try do
+      request!(socket, 1, "tools/call", %{"name" => "run_tests", "arguments" => %{"files" => []}})
+      assert_received {:tool_call, {:started, _call_id, %{name: "run_tests", started_at: started_at, deadline: deadline}}}
+      assert DateTime.diff(deadline, started_at, :millisecond) == SymphonyElixir.TestRunner.timeout_ms() + 60_000
+    after
+      close_socket(socket)
+      McpServer.stop_session(session, server: server)
+    end
+  end
+
   test "a cancelled tool call stops at once, goes unanswered, and the connection answers the next request" do
     server = unique_server()
     start_supervised!({McpServer, name: server})
