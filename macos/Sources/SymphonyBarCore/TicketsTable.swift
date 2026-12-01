@@ -3,7 +3,7 @@ import Foundation
 // Work › Tickets as the table with filters (TP-1456): the ticket entity's columns as the server's catalog names them
 // (`GET /api/v1/views`' `columns`), a filter chip per filterable column, the columns shown and the sort, all sent as
 // `GET /api/v1/tickets`' query (`docs/control-api.md` § "The column catalog"). The server filters and sorts; the
-// table shows the rows it returns, and the search field narrows them by identifier and title.
+// table shows the rows it returns, and the search field narrows them by identifier, external key and title.
 
 /// A column of the ticket entity's catalog: its name in the API, its type and what it holds.
 public struct TicketColumn: Equatable, Hashable, Identifiable {
@@ -333,17 +333,20 @@ public enum TicketValue: Equatable {
     case time(Date)
 }
 
-/// A row of `GET /api/v1/tickets`: the ticket's issue id and the columns asked for.
+/// A row of `GET /api/v1/tickets`: the ticket's issue id, the keys of its external references (its Linear key, say,
+/// which may differ from its own identifier) and the columns asked for.
 public struct TicketsRow: Equatable, Identifiable {
     public var issueID: String?
     public var identifier: String
+    public var externalKeys: [String]
     public var values: [String: TicketValue]
 
     public var id: String { identifier }
 
-    public init(issueID: String? = nil, identifier: String, values: [String: TicketValue]) {
+    public init(issueID: String? = nil, identifier: String, externalKeys: [String] = [], values: [String: TicketValue]) {
         self.issueID = issueID
         self.identifier = identifier
+        self.externalKeys = externalKeys
         self.values = values
     }
 
@@ -413,7 +416,8 @@ public struct TicketsRow: Equatable, Identifiable {
         }
     }
 
-    /// Whether the search field's `text` finds it: in its identifier or its title, in any case.
+    /// Whether the search field's `text` finds it: in its identifier, an external reference's key or its title, in any
+    /// case.
     public func matches(_ search: String) -> Bool {
         matches(needle: Self.needle(search))
     }
@@ -424,7 +428,9 @@ public struct TicketsRow: Equatable, Identifiable {
     }
 
     func matches(needle: String) -> Bool {
-        needle.isEmpty || identifier.localizedCaseInsensitiveContains(needle) || title.localizedCaseInsensitiveContains(needle)
+        needle.isEmpty || identifier.localizedCaseInsensitiveContains(needle)
+            || externalKeys.contains { $0.localizedCaseInsensitiveContains(needle) }
+            || title.localizedCaseInsensitiveContains(needle)
     }
 
     /// The inspector's facts for a ticket the state doesn't list: each column read, by its header.
@@ -477,12 +483,13 @@ public struct TicketsPayload: Equatable {
     static func row(from entry: [String: Any], types: [String: String]) -> TicketsRow? {
         guard let identifier = entry["identifier"] as? String else { return nil }
         var values: [String: TicketValue] = [:]
-        for (name, raw) in entry where name != "issue_id" {
+        for (name, raw) in entry where name != "issue_id" && name != "references" {
             if let value = value(raw, type: types[name]) {
                 values[name] = value
             }
         }
-        return TicketsRow(issueID: entry["issue_id"] as? String, identifier: identifier, values: values)
+        let keys = (entry["references"] as? [[String: Any]] ?? []).compactMap { $0["key"] as? String }.filter { $0 != identifier }
+        return TicketsRow(issueID: entry["issue_id"] as? String, identifier: identifier, externalKeys: keys, values: values)
     }
 
     static func value(_ raw: Any, type: String?) -> TicketValue? {

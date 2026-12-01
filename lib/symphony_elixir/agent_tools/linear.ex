@@ -39,6 +39,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.TicketDescription
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketJourney
+  alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketSignals
   alias SymphonyElixir.TicketState
   alias SymphonyElixir.Tracker
@@ -442,7 +443,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @spec get_current_issue(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_current_issue(context, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- signed_graphql(@current_issue_query, %{id: issue_id}, opts) do
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- signed_graphql(@current_issue_query, %{id: linear_id}, opts) do
       with {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
         {:ok, issue |> without_ticket_text() |> wrap_issue()}
       end
@@ -453,7 +455,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   def get_comments(context, limit \\ @comment_limit_default, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, normalized_limit} <- normalize_limit(limit),
-         {:ok, body} <- signed_graphql(@comments_query, %{id: issue_id, limit: normalized_limit}, opts),
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- signed_graphql(@comments_query, %{id: linear_id, limit: normalized_limit}, opts),
          {:ok, nodes} <- fetch_path(body, ["data", "issue", "comments", "nodes"], []) do
       {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_comments", opts))}
     end
@@ -489,7 +492,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
     before = TicketSignals.recorded_phase(repo_key, issue_id)
     :ok = TicketSignals.record_phase(repo_key, issue_id, move.to)
 
-    with {:ok, response} <- graphql(@update_issue_state_mutation, %{id: issue_id, stateId: state_id}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(@update_issue_state_mutation, %{id: linear_id, stateId: state_id}, opts),
          {:ok, result} <- check_mutation_success(response, "issueUpdate") do
       record_fix_verdict(repo_key, issue_id, move)
       {:ok, result}
@@ -539,7 +543,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, mutation, variables} <- comment_create(issue_id, body, Keyword.get(opts, :parent_id)),
          :ok <- reject_unlock_answer(issue_id, variables),
          :ok <- SecretScanner.reject_fields_if_secret_pattern([body: body], context, "linear_add_comment", opts),
-         {:ok, response} <- graphql(mutation, variables, opts),
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(mutation, %{variables | issueId: linear_id}, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
       comment_id = get_in(response, ["data", "commentCreate", "comment", "id"])
       CommentRegistry.record(Map.get(context, :comment_registry), comment_id)
@@ -669,8 +674,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_attach_url",
              opts
            ),
+         {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, response} <-
-           graphql(@attach_url_mutation, %{issueId: issue_id, url: normalized_url, title: normalized_title}, opts) do
+           graphql(@attach_url_mutation, %{issueId: linear_id, url: normalized_url, title: normalized_title}, opts) do
       check_mutation_success(response, "attachmentLinkURL")
     end
   end
@@ -700,13 +706,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_attach_file",
              opts
            ),
+         {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, upload} <- request_file_upload(path, opts),
          :ok <- put_upload(contents, upload, content_type(path), opts),
          {:ok, asset_url} <- upload_asset_url(upload),
          {:ok, response} <-
            graphql(
              @attachment_create_mutation,
-             %{issueId: issue_id, url: asset_url, title: normalized_title || Path.basename(path)},
+             %{issueId: linear_id, url: asset_url, title: normalized_title || Path.basename(path)},
              opts
            ),
          {:ok, response} <- check_mutation_success(response, "attachmentCreate") do
@@ -838,7 +845,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
              opts
            ),
          {:ok, repo_key} <- TicketRepo.resolve(context),
-         {:ok, body} <- graphql(@subissue_update_scope_query, %{id: issue_id, first: @related_issue_first}, opts),
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- graphql(@subissue_update_scope_query, %{id: linear_id, first: @related_issue_first}, opts),
          {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
          {:ok, children} <- fetch_path(parent, ["children", "nodes"], []),
          {:ok, child} <- backlog_child(children, identifier) do
@@ -1371,7 +1379,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   # The comment the writer posts, rendered to say the ticket is not going anywhere.
   defp post_request(issue_id, body, opts) do
-    with {:ok, response} <- graphql(@add_comment_mutation, %{issueId: issue_id, body: body}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(@add_comment_mutation, %{issueId: linear_id, body: body}, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
       comment = get_in(response, ["data", "commentCreate", "comment"]) || %{}
       {:ok, %{"requested" => true, "commentId" => comment["id"], "url" => comment["url"]}}
@@ -1441,7 +1450,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp post_project_update(issue_id, body, health, opts) do
-    with {:ok, scope} <- graphql(@project_update_scope_query, %{id: issue_id}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, scope} <- graphql(@project_update_scope_query, %{id: linear_id}, opts),
          {:ok, project_id} <- fetch_path(scope, ["data", "issue", "project", "id"], :issue_has_no_project),
          input = Map.reject(%{"projectId" => project_id, "body" => body, "health" => health}, fn {_key, value} -> is_nil(value) end),
          {:ok, response} <- graphql(@create_project_update_mutation, %{input: input}, opts) do
@@ -1559,7 +1569,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp document_scope(issue_id, opts), do: issue_scope(@document_scope_query, issue_id, opts)
 
   defp issue_scope(query, issue_id, opts) do
-    with {:ok, body} <- graphql(query, %{id: issue_id, first: @document_attachment_first}, opts) do
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- graphql(query, %{id: linear_id, first: @document_attachment_first}, opts) do
       fetch_path(body, ["data", "issue"], :issue_not_found)
     end
   end
@@ -1611,7 +1622,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
       "metadata" => %{@document_metadata_key => document["id"]}
     }
 
-    with {:ok, response} <- graphql(@attach_document_mutation, %{input: input}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(@attach_document_mutation, %{input: %{input | "issueId" => linear_id}}, opts),
          {:ok, _response} <- check_mutation_success(response, "attachmentCreate") do
       {:ok, %{"document" => document_summary(document), "attached" => true}}
     else
@@ -1692,7 +1704,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
     with {:ok, base} <- TicketDescription.read(issue_id, store),
          {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
-         variables = %{id: issue_id, description: description},
+         {:ok, linear_id} <- linear_issue(issue_id),
+         variables = %{id: linear_id, description: description},
          {:ok, response} <- graphql(@update_issue_description_mutation, variables, opts),
          {:ok, response} <- check_mutation_success(response, "issueUpdate") do
       _ = TicketDescription.remember(issue_id, description, store)
@@ -1830,7 +1843,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp create_child_issue(issue_id, {title, description, priority, blocked_by}, placement, {registry, repo_key}, opts) do
-    with {:ok, body} <- graphql(@subissue_scope_query, %{id: issue_id, first: @related_issue_first}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- graphql(@subissue_scope_query, %{id: linear_id, first: @related_issue_first}, opts),
          {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
          {:ok, states} <- fetch_path(parent, ["team", "states", "nodes"], []),
          state_name = child_state_name(placement, parent),
@@ -2015,7 +2029,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
         do: &state_id_matches?(&1, name_or_id),
         else: &state_name_matches?(&1, name_or_id)
 
-    with {:ok, body} <- graphql(@team_states_query, %{id: issue_id}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- graphql(@team_states_query, %{id: linear_id}, opts),
          {:ok, states} <- fetch_path(body, ["data", "issue", "team", "states", "nodes"], []) do
       case Enum.find(states, matches?) do
         %{"id" => _} = state ->
@@ -2385,6 +2400,15 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp current_issue_id(%{issue: %{id: issue_id}}) when is_binary(issue_id) and issue_id != "", do: {:ok, issue_id}
   defp current_issue_id(%{issue: %{"id" => issue_id}}) when is_binary(issue_id) and issue_id != "", do: {:ok, issue_id}
   defp current_issue_id(_context), do: {:error, :missing_current_issue}
+
+  # The Linear issue of the ticket `issue_id`, by its `linear` reference (`TicketRecord.linear_id/2`):
+  # a ticket with none has no issue in Linear, and the tool makes no Linear call for it.
+  defp linear_issue(issue_id) do
+    case TicketRecord.linear_id(issue_id) do
+      {:ok, linear_id} -> {:ok, linear_id}
+      :none -> {:error, :no_linear_reference}
+    end
+  end
 
   defp workspace(%{workspace: workspace}) when is_binary(workspace) and workspace != "", do: {:ok, workspace}
   defp workspace(_context), do: {:error, :missing_workspace}

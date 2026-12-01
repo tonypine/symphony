@@ -873,7 +873,7 @@ defmodule SymphonyElixir.CiPollerTest do
       url: issue.url,
       labels: issue.labels,
       sub_issues: issue.sub_issues,
-      linear_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z],
+      source_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z],
       observed_at: ~U[2026-01-01 00:00:00Z]
     })
   end

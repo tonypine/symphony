@@ -98,7 +98,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       # site, whose `state_id` is what TransitionGuard.resolve_request/2 resolved.
       assert Enum.any?(state_id_lines, &(&1 =~ "$stateId: String!"))
       assert Enum.any?(state_id_lines, &(&1 =~ "input: { stateId: $stateId }"))
-      assert Enum.any?(state_id_lines, &(&1 =~ "graphql(@update_issue_state_mutation, %{id: issue_id, stateId: state_id}"))
+      assert Enum.any?(state_id_lines, &(&1 =~ "graphql(@update_issue_state_mutation, %{id: linear_id, stateId: state_id}"))
 
       # The only other stateId this module hands Linear is a new sub-issue's initial state, built by
       # subissue_input/5 for @create_subissue_mutation and explicitly documented there as outside the
@@ -111,6 +111,42 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       # A new stateId may not appear unnoticed: it must either resolve through the guard or be
       # documented here as another explicit exception.
       assert length(state_id_lines) == 4
+    end
+  end
+
+  describe "the ticket's linear reference" do
+    setup do
+      reference = %{system: "linear", id: "lin-uuid-7", key: "LIN-7", url: nil}
+      :ok = RunStore.put_ticket_state(TicketState.new("default", "sym-104", %{issue_identifier: "QA-104", references: [reference]}))
+      :ok = RunStore.put_ticket_state(TicketState.new("default", "sym-local", %{issue_identifier: "QA-300", references: []}))
+      :ok
+    end
+
+    test "the tools address the Linear issue by the reference's id, not the ticket's own id" do
+      parent = self()
+
+      linear_client = fn _query, variables, _opts ->
+        send(parent, {:linear_variables, variables})
+        {:ok, %{"data" => %{"issue" => %{"id" => "lin-uuid-7", "comments" => %{"nodes" => []}}, "commentCreate" => %{"success" => true}}}}
+      end
+
+      context = %{issue_id: "sym-104", comment_registry: nil}
+      assert {:ok, _issue} = Linear.get_current_issue(context, linear_client: linear_client)
+      assert {:ok, []} = Linear.get_comments(context, 1, linear_client: linear_client)
+      assert {:ok, _response} = Linear.add_comment(context, "A note", linear_client: linear_client)
+
+      assert_received {:linear_variables, %{id: "lin-uuid-7"}}
+      assert_received {:linear_variables, %{id: "lin-uuid-7", limit: 1}}
+      assert_received {:linear_variables, %{issueId: "lin-uuid-7", body: "A note"}}
+      refute_received {:linear_variables, _variables}
+    end
+
+    test "for a ticket with no linear reference, the tools make no Linear call" do
+      no_call = fn _query, _variables, _opts -> flunk("Linear was called") end
+      context = %{issue_id: "sym-local", comment_registry: nil}
+
+      assert {:error, :no_linear_reference} = Linear.add_comment(context, "A note", linear_client: no_call)
+      assert {:error, :no_linear_reference} = Linear.get_current_issue(context, linear_client: no_call)
     end
   end
 

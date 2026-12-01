@@ -19,7 +19,7 @@ defmodule SymphonyElixir.DesignAttachments do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, Config, RunStore, Secret, TicketEvents}
+  alias SymphonyElixir.{Artifacts, Config, RunStore, Secret, TicketEvents, TicketRecord}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Client
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
@@ -116,10 +116,18 @@ defmodule SymphonyElixir.DesignAttachments do
 
   defp stored_events(issue_id), do: issue_id |> RunStore.list_ticket_events(types: [@type_name]) |> List.wrap()
 
+  # Linear is read by the ticket's `linear` reference; a ticket with none has no attachments there.
   defp attachments(issue_id, opts) do
+    case TicketRecord.linear_id(issue_id) do
+      {:ok, linear_id} -> linear_attachments(linear_id, opts)
+      :none -> {:ok, nil, []}
+    end
+  end
+
+  defp linear_attachments(linear_id, opts) do
     linear_client = Keyword.get(opts, :linear_client, &Client.graphql/3)
 
-    case linear_client.(@attachments_query, %{id: issue_id, first: @attachment_first}, []) do
+    case linear_client.(@attachments_query, %{id: linear_id, first: @attachment_first}, []) do
       {:ok, %{"data" => %{"issue" => %{} = issue}}} ->
         nodes =
           (get_in(issue, ["attachments", "nodes"]) || [])

@@ -24,7 +24,7 @@ defmodule SymphonyElixir.PlanBrief do
 
   require Logger
 
-  alias SymphonyElixir.{Config, PlanReview, RunStore, TicketState}
+  alias SymphonyElixir.{Config, PlanReview, RunStore, TicketRecord, TicketState}
   alias SymphonyElixir.HumanActions.Collector
   alias SymphonyElixir.Inbox.ReviewBrief
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
@@ -191,10 +191,18 @@ defmodule SymphonyElixir.PlanBrief do
     end
   end
 
+  # Linear is read by the ticket's `linear` reference; a ticket with none has no issue to read.
   defp read(issue_id, opts) do
+    case TicketRecord.linear_id(issue_id) do
+      {:ok, linear_id} -> read(issue_id, linear_id, opts)
+      :none -> {:error, :no_linear_reference}
+    end
+  end
+
+  defp read(issue_id, linear_id, opts) do
     client = Keyword.get(opts, :linear_client, &Client.graphql/3)
 
-    variables = %{id: issue_id, commentLast: @comment_last}
+    variables = %{id: linear_id, commentLast: @comment_last}
 
     # Its audit entry names the ticket whose brief it reads (`SymphonyElixir.Linear.Audit`).
     case Usage.with_context(%{issue_id: issue_id}, fn -> client.(@query, variables, []) end) do

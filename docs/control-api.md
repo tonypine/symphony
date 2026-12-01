@@ -4,6 +4,17 @@ What `GET /api/v1/:issue_identifier` serves about one ticket, and what each entr
 `GET /api/v1/state`'s `issues` shares with it. The older fields (`status`, `pause`, `watch`) stay for
 the pages that read them.
 
+## A ticket by an external key
+
+Every route and read that takes a ticket identifier (`GET /api/v1/:issue_identifier`, the
+`/api/v1/tickets/:issue_identifier/*` reads, the transcript and watch routes, and the control moves'
+`issue_identifier`, `blocker`, `on`, `before` and `after`) also takes the key of one of the ticket's
+external references: a ticket holds references (`linear` today, with its id, key such as `TP-1722`
+and URL), and a key that is not a ticket's own identifier resolves to the ticket holding it. A
+ticket's own identifier wins over another ticket's external key. The answer names the ticket by its
+own identifier. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), so
+the app's search and lookups match them too.
+
 ## Reading again only on change
 
 `GET /api/v1/:issue_identifier`, `GET /api/v1/tickets/:issue_identifier/decisions` (the ticket's

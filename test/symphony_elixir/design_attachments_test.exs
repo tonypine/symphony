@@ -3,7 +3,7 @@ defmodule SymphonyElixir.DesignAttachmentsTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{Artifacts, DesignAttachments, TicketEvents}
+  alias SymphonyElixir.{Artifacts, DesignAttachments, TicketEvents, TicketState}
   alias SymphonyElixir.Conductor.Grooming
 
   @upload "https://uploads.linear.app/org/asset"
@@ -65,6 +65,25 @@ defmodule SymphonyElixir.DesignAttachmentsTest do
     no_call = fn _query, _variables, _opts -> flunk("Linear must not be read twice") end
     assert [] = DesignAttachments.store(@repo_key, %{id: "issue-qa"}, Keyword.put(opts, :linear_client, no_call))
     assert length(TicketEvents.query("issue-qa", types: ["design.stored"])) == 1
+  end
+
+  test "reads a ticket's attachments by its linear reference, and none without one", %{settings: settings} do
+    recipient = self()
+
+    linear_client = fn _query, variables, _opts ->
+      send(recipient, {:linear_query, variables})
+      {:ok, %{"data" => %{"issue" => %{"identifier" => "LIN-7", "attachments" => %{"nodes" => []}}}}}
+    end
+
+    opts = [settings: settings, linear_client: linear_client]
+    :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "sym-104", %{issue_identifier: "QA-104", references: [%{system: "linear", id: "lin-uuid-7"}]}))
+    :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "sym-local", %{issue_identifier: "QA-300", references: []}))
+
+    assert [] = DesignAttachments.store(@repo_key, %{id: "sym-104", identifier: "QA-104"}, opts)
+    assert_received {:linear_query, %{id: "lin-uuid-7", first: 50}}
+
+    assert [] = DesignAttachments.store(@repo_key, %{id: "sym-local", identifier: "QA-300"}, opts)
+    refute_received {:linear_query, _variables}
   end
 
   test "skips files it cannot download, and a failed read stores nothing", %{settings: settings} do

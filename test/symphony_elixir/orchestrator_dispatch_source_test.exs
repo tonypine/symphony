@@ -142,7 +142,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [polled], 0)
 
       # Symphony raises its priority: the record has the new priority, the cache the text it read.
-      change_record!(polled.id, %{priority: 2, linear_updated_at: DateTime.add(@linear_at, 60)})
+      change_record!(polled.id, %{priority: 2, source_updated_at: DateTime.add(@linear_at, 60)})
 
       {%{dispatchable: [rebuilt]}, _state} = capture_cycle(state, ctx.repos, 50)
 
@@ -165,7 +165,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert %{passed?: true} = cache[polled.id]
 
       # The record moves on after the gate scored the text; the text did not change, so neither does the verdict.
-      change_record!(polled.id, %{priority: 2, linear_updated_at: DateTime.add(@linear_at, 60)})
+      change_record!(polled.id, %{priority: 2, source_updated_at: DateTime.add(@linear_at, 60)})
       {%{dispatchable: [rebuilt]}, _state} = capture_cycle(state, ctx.repos, 50)
 
       assert %{passed: [^rebuilt], cache: ^cache} =
@@ -225,7 +225,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       observe!(ctx.repo_key, [running, watched, stopped, gone], :poll)
       # Symphony raised the running ticket's priority; a watched one's record is marked removed.
       later = DateTime.add(@linear_at, 60)
-      change_record!(running.id, %{priority: 2, linear_updated_at: later})
+      change_record!(running.id, %{priority: 2, source_updated_at: later})
       change_record!(gone.id, %{removed_at: later})
 
       state = %{
@@ -258,7 +258,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       stopped = issue(ctx.repo_key, 1)
       moved = issue(ctx.repo_key, 2)
       observe!(ctx.repo_key, [stopped, moved], :poll)
-      change_record!(moved.id, %{phase: "Backlog", linear_updated_at: DateTime.add(@linear_at, 60)})
+      change_record!(moved.id, %{phase: "Backlog", source_updated_at: DateTime.add(@linear_at, 60)})
 
       for issue <- [stopped, moved], do: :ok = SymphonyElixir.Pauses.stop({:ticket, ctx.repo_key, issue.id}, DateTime.utc_now())
 
@@ -310,7 +310,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {%{dispatchable: [candidate]}, _state} = capture_cycle(state, ctx.repos, 50)
 
       # Symphony raised its priority after the cycle: same phase, newer record, so it starts with it.
-      change_record!(polled.id, %{priority: 2, linear_updated_at: DateTime.add(@linear_at, 60)})
+      change_record!(polled.id, %{priority: 2, source_updated_at: DateTime.add(@linear_at, 60)})
 
       assert {:ok, started} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
       assert %Issue{priority: 2, description: "Dispatch from the record", comments: comments, repo_key: repo_key} = started
@@ -323,7 +323,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {%{dispatchable: [candidate]}, state} = capture_cycle(state, ctx.repos, 50)
 
       # A run moved it on: still an active state, but not the phase it was chosen in.
-      change_record!(candidate.id, %{phase: "In Progress", linear_updated_at: DateTime.add(@linear_at, 60)})
+      change_record!(candidate.id, %{phase: "In Progress", source_updated_at: DateTime.add(@linear_at, 60)})
 
       assert {:skip, %Issue{state: "In Progress"}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
 
@@ -384,7 +384,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert %{phase: "In Progress"} = RunStore.get_ticket_state(polled_id)
 
       # A run moved it to another active phase: the retry does not start.
-      change_record!(polled_id, %{phase: "Rework", linear_updated_at: DateTime.add(@linear_at, 120)})
+      change_record!(polled_id, %{phase: "Rework", source_updated_at: DateTime.add(@linear_at, 120)})
       assert {:skip, %Issue{state: "Rework"}} = Orchestrator.revalidate_issue_from_record_for_test(polled, repo_key, true)
     end
   end
@@ -413,7 +413,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
         is_nil(state.repo_poll_task_ref) and not state.poll_check_in_progress and state.tracker_tasks == %{}
       end)
 
-      assert %{phase: "Backlog", linear_updated_at: @linear_at} = RunStore.get_ticket_state(held.id)
+      assert %{phase: "Backlog", source_updated_at: @linear_at} = RunStore.get_ticket_state(held.id)
     end
   end
 

@@ -266,7 +266,7 @@ defmodule SymphonyElixir.Dispatch.OrderTest do
   defp ticket(id, identifier, phase, fields \\ %{}) do
     :ok =
       RunStore.put_ticket_state(
-        Map.merge(%{repo_key: "default", issue_id: id, issue_identifier: identifier, title: "Ticket #{identifier}", phase: phase, linear_updated_at: DateTime.utc_now()}, fields)
+        Map.merge(%{repo_key: "default", issue_id: id, issue_identifier: identifier, title: "Ticket #{identifier}", phase: phase, source_updated_at: DateTime.utc_now()}, fields)
       )
   end
 

@@ -96,7 +96,14 @@
       "url": "https://linear.app/example/issue/TP-1441",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:35:00Z",
-      "updated_at": "2026-11-12T15:35:00Z"
+      "updated_at": "2026-11-12T15:35:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "TP-1441",
+          "url": "https://linear.app/example/issue/TP-1441"
+        }
+      ]
     },
     {
       "issue_id": "issue-bil-306",
@@ -116,7 +123,14 @@
       "url": "https://linear.app/example/issue/BIL-306",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T12:48:00Z",
-      "updated_at": "2026-11-12T12:48:00Z"
+      "updated_at": "2026-11-12T12:48:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "BIL-306",
+          "url": "https://linear.app/example/issue/BIL-306"
+        }
+      ]
     },
     {
       "issue_id": "issue-shop-305",
@@ -136,7 +150,14 @@
       "url": "https://linear.app/example/issue/SHOP-305",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:38:00Z",
-      "updated_at": "2026-11-12T15:38:00Z"
+      "updated_at": "2026-11-12T15:38:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "SHOP-305",
+          "url": "https://linear.app/example/issue/SHOP-305"
+        }
+      ]
     },
     {
       "issue_id": "issue-shop-301",
@@ -155,7 +176,14 @@
       "url": "https://linear.app/example/issue/SHOP-301",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:54:00Z",
-      "updated_at": "2026-11-12T15:54:00Z"
+      "updated_at": "2026-11-12T15:54:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "SHOP-301",
+          "url": "https://linear.app/example/issue/SHOP-301"
+        }
+      ]
     },
     {
       "issue_id": "issue-tp-1442",
@@ -174,7 +202,14 @@
       "url": "https://linear.app/example/issue/TP-1442",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-11T16:00:00Z",
-      "updated_at": "2026-11-11T16:00:00Z"
+      "updated_at": "2026-11-11T16:00:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "TP-1442",
+          "url": "https://linear.app/example/issue/TP-1442"
+        }
+      ]
     },
     {
       "issue_id": "issue-tp-1480",
@@ -193,7 +228,14 @@
       "url": "https://linear.app/example/issue/TP-1480",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:51:00Z",
-      "updated_at": "2026-11-12T15:51:00Z"
+      "updated_at": "2026-11-12T15:51:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "TP-1480",
+          "url": "https://linear.app/example/issue/TP-1480"
+        }
+      ]
     },
     {
       "issue_id": "issue-bil-307",
@@ -212,7 +254,14 @@
       "url": "https://linear.app/example/issue/BIL-307",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:20:00Z",
-      "updated_at": "2026-11-12T15:20:00Z"
+      "updated_at": "2026-11-12T15:20:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "BIL-307",
+          "url": "https://linear.app/example/issue/BIL-307"
+        }
+      ]
     },
     {
       "issue_id": "issue-shop-311",
@@ -229,7 +278,14 @@
       "url": "https://linear.app/example/issue/SHOP-311",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:58:00Z",
-      "updated_at": "2026-11-12T15:58:00Z"
+      "updated_at": "2026-11-12T15:58:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "SHOP-311",
+          "url": "https://linear.app/example/issue/SHOP-311"
+        }
+      ]
     },
     {
       "issue_id": "issue-tp-1443",
@@ -248,7 +304,14 @@
       "url": "https://linear.app/example/issue/TP-1443",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-11T16:00:00Z",
-      "updated_at": "2026-11-11T16:00:00Z"
+      "updated_at": "2026-11-11T16:00:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "LIN-7",
+          "url": "https://linear.app/example/issue/LIN-7"
+        }
+      ]
     },
     {
       "issue_id": "issue-shop-298",
@@ -267,7 +330,14 @@
       "url": "https://linear.app/example/issue/SHOP-298",
       "created_at": "2026-11-09T16:00:00Z",
       "phase_at": "2026-11-12T15:59:00Z",
-      "updated_at": "2026-11-12T15:59:00Z"
+      "updated_at": "2026-11-12T15:59:00Z",
+      "references": [
+        {
+          "system": "linear",
+          "key": "SHOP-298",
+          "url": "https://linear.app/example/issue/SHOP-298"
+        }
+      ]
     }
   ]
 }

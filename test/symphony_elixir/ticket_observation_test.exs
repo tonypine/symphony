@@ -91,13 +91,35 @@ defmodule SymphonyElixir.TicketObservationTest do
              parent: nil,
              url: "https://linear.app/acme/issue/ACME-7",
              created_at: @created_at,
-             linear_updated_at: @linear_at,
+             source_updated_at: @linear_at,
              observed_at: @now,
              observed_from: :poll
            } = record
 
     assert ticket_events(repo_key, "issue-observed") == []
     refute Map.has_key?(record, :blockers)
+  end
+
+  test "a ticket the poll files holds a linear reference with the issue's id, key and URL, and keeps Linear's identifier", %{repo_key: repo_key} do
+    assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
+
+    record = TicketState.normalize(RunStore.get_ticket_state("issue-observed"))
+    assert record.issue_identifier == "ACME-7"
+    assert record.references == [%{system: "linear", id: "issue-observed", key: "ACME-7", url: "https://linear.app/acme/issue/ACME-7"}]
+  end
+
+  test "a read finds the ticket whose linear reference is the issue, whatever the ticket's own id", %{repo_key: repo_key} do
+    reference = %{system: "linear", id: "issue-observed", key: "OLD-7", url: nil}
+    :ok = RunStore.put_ticket_state(TicketState.new(repo_key, "sym-7", %{issue_identifier: "QA-7", phase: "Backlog", references: [reference]}))
+
+    assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
+    assert RunStore.get_ticket_state("issue-observed") == nil
+
+    record = TicketState.normalize(RunStore.get_ticket_state("sym-7"))
+    assert %{issue_id: "sym-7", phase: "Backlog", observed_at: @now} = record
+    assert record.references == [%{system: "linear", id: "issue-observed", key: "ACME-7", url: "https://linear.app/acme/issue/ACME-7"}]
+
+    assert {:ok, :unchanged} = TicketObservation.observe(repo_key, linear_issue(%{title: "Again"}), now: @now)
   end
 
   # TP-1712 c6: once filed, a ticket changes through Symphony only. A later read of Linear, whatever
@@ -312,6 +334,17 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert %{unchanged: 5} = counts()
     end
 
+    test "a delivery about a ticket held under its own id finds it by its linear reference and changes nothing" do
+      reference = %{system: "linear", id: "issue-observed", key: "ACME-7", url: nil}
+      :ok = RunStore.put_ticket_state(TicketState.new(@project_repo, "sym-7", %{issue_identifier: "QA-7", observed_at: @now, references: [reference]}))
+      stored = RunStore.get_ticket_state("sym-7")
+
+      assert TicketObservation.observe_delivery(delivery(), [repos: @new_ticket_routes] ++ new_ticket_opts()) == :unchanged
+      assert RunStore.get_ticket_state("sym-7") == stored
+      assert RunStore.get_ticket_state("issue-observed") == nil
+      refute_received {:tracker, _call}
+    end
+
     test "a ticket no repo has a record of and no repo's poll scope takes is unrouted and writes nothing" do
       assert TicketObservation.observe_delivery(delivery(), now: @now) == :unrouted
       assert TicketObservation.observe_delivery(delivery(%{team: %{key: "NOPE", name: "Nope"}}), now: @now) == :unrouted
@@ -342,6 +375,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       record = RunStore.get_ticket_state("issue-observed")
       assert %{repo_key: @project_repo, issue_identifier: "ACME-7", phase: "Todo", title: "Read by id", observed_from: :webhook} = record
+      assert record.references == [%{system: "linear", id: "issue-observed", key: "ACME-7", url: "https://linear.app/acme/issue/ACME-7"}]
       assert record.project == %{id: "project-harness", name: "Building the harness", slug_id: "f469eb38bbc5"}
       assert [%{identifier: "ACME-8"}] = record.sub_issues
     end

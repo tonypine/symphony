@@ -601,7 +601,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
           TicketState.new("repo-guard", "issue-9", %{
             phase: "Todo",
             issue_identifier: "MT-9",
-            linear_updated_at: seen
+            source_updated_at: seen
           })
         )
 
@@ -612,7 +612,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
       assert %{
                phase: "In Progress",
                issue_identifier: "MT-9",
-               linear_updated_at: ^seen
+               source_updated_at: ^seen
              } = RunStore.get_ticket_state("issue-9")
     end
 
