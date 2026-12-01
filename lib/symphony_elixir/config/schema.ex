@@ -708,8 +708,8 @@ defmodule SymphonyElixir.Config.Schema do
 
     @type t :: %__MODULE__{}
 
-    # The repo poll's interval under `dispatch.source: record`, where it only reconciles the record
-    # with Linear (`SymphonyElixir.TicketObservation.reconcile_all/3`).
+    # The repo poll's interval: it only files the tickets Symphony has not seen and projects again
+    # Symphony's failed writes (`SymphonyElixir.TicketObservation.reconcile_all/3`).
     @min_reconcile_interval_ms 60_000
 
     @primary_key false
@@ -2128,10 +2128,10 @@ defmodule SymphonyElixir.Config.Schema do
 
   defmodule Dispatch do
     @moduledoc """
-    `symphony.yml`'s `dispatch` section: where the dispatcher reads its candidates from (`source`:
-    `poll`, the poll cache, or `record`, the ticket records) and how many poll cycles the shadow
-    report's window covers (`shadow_window`, `SymphonyElixir.Dispatch.Shadow`). `record` is accepted
-    and changes nothing yet: dispatch reads the poll cache.
+    `symphony.yml`'s `dispatch` section. `source` (`poll` or `record`) now selects only where the PR
+    and CI pollers read the tickets they watch: the orchestrator dispatches from the ticket records
+    either way. `shadow_window` sized the window of a dispatch shadow report that no longer exists;
+    it is still accepted so every symphony.yml loads, and changes nothing.
     """
     use Ecto.Schema
     import Ecto.Changeset

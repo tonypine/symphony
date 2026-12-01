@@ -2941,8 +2941,8 @@ started (`run_id`; its session id arrives with the run) or with the refusal, and
 timeline gets one `run.started_by_person` event with the note.
 
 **Cancel** (`POST /api/v1/control/cancel` with `issue_identifier` and an optional `note`) drops an
-open ticket for good. Under `dispatch.source: record` a hand move to Canceled on a phase Symphony
-owns is drift and is moved back, so this is the way to cancel one. The record's phase becomes the
+open ticket for good. A ticket cancelled or removed in Linear by hand stays as Symphony's record
+holds it, so this is the way to cancel one. The record's phase becomes the
 team's canceled state first (`Canceled`, else `Cancelled`), then Linear follows; a running turn is
 stopped as Stop stops it, without the stop's pause; the ticket's open pull request is closed with
 the note as its comment; its open questions are withdrawn and every hold and pause reason is
@@ -2956,8 +2956,8 @@ they are.
 ticket Symphony tracks in any phase the repo's workflow names, the `phases` `GET /api/v1/state`
 lists: Backlog, the active states, Code Review, QA, Plan Review, Epic Review, CI Fix, the waiting
 state and the closed states. Whoever set the ticket's phase, Symphony or Linear (a ticket a person
-just created in Todo), the move makes it Symphony's. Under `dispatch.source: record` a hand move in
-Linear on such a ticket is drift and is moved back, so this is the way to move one freely. The ticket keeps its workspace, branch and pull request; nothing is
+just created in Todo), the move makes it Symphony's. A move made in Linear by hand changes nothing in
+Symphony, so this is the way to move one freely. The ticket keeps its workspace, branch and pull request; nothing is
 reset. The record's phase is written first, then Linear, and a move Linear refuses stands on the
 record for the reconciler to project. A phase that dispatches starts a cycle at once; a move into
 Backlog or a closed state stops a running turn as Stop does, without the stop's pause. A pause from a
@@ -3234,7 +3234,7 @@ events (`events`) listed under Details; the two intervals there are the same as 
 
 ### `linear`
 
-Linear's workspace webhook, and how often the poll reconciles the ticket records with Linear.
+Linear's workspace webhook, and how often the poll of Linear runs.
 
 ```yaml
 linear:
@@ -3246,13 +3246,14 @@ linear:
 
 `webhooks` describes the one webhook the operator creates for the Linear workspace, so Linear can
 tell Symphony of every ticket change the moment it happens, as GitHub's webhooks do for pull
-requests. Symphony receives its deliveries at `POST /api/v1/linear/webhook`, counts them
-(`linear_webhooks` in `/api/v1/state`) and writes what an `Issue` delivery says into the ticket's
-record. A ticket no repository has a record of yet (a new one) is filed at once under the one
-repository whose poll would return it, decided from the delivery's team, project, labels and
+requests. Symphony receives its deliveries at `POST /api/v1/linear/webhook` and counts them
+(`linear_webhooks` in `/api/v1/state`). Linear is only for creating tickets: a delivery about a
+ticket Symphony already holds changes nothing, whatever it carries (a state, labels, priority,
+assignee or a removal). A ticket no repository has a record of yet (a new one) is filed at once under
+the one repository whose poll would return it, decided from the delivery's team, project, labels and
 assignee as that repository's poll filters them, from a by-id read of the ticket (a delivery carries
-no blockers or sub-issues). Under `dispatch.source: record` the new record runs a dispatch cycle, so
-a new Todo ticket starts within seconds instead of at the next reconcile. A ticket two
+no sub-issues). The new record runs a dispatch cycle, so a new Todo ticket starts within seconds
+instead of at the next poll. A ticket two
 repositories' polls would both return, or one whose scope its delivery can't settle (`assignee: me`
 before a poll learned whose key it is, a team named by its id), is left to the poll.
 `enabled` defaults to `false`. `secret` is the signing secret Linear shows when the webhook
@@ -3264,15 +3265,15 @@ its `Linear-Signature` header is the HMAC-SHA256 of the raw body with the secret
 Neither key has a control in the macOS app yet.
 
 `reconcile_interval_ms` (default `300000`, five minutes) is how often each repository's poll of
-Linear runs while `dispatch.source` is `record`, in place of `issues.poll_interval_ms`. A whole
-number of at least `60000` (one minute); a lower value is refused, naming
-`linear.reconcile_interval_ms`. Under `poll` it does nothing. See the reconciler under
-[`dispatch`](#dispatch). It has no control in the macOS app yet (TP-1228).
+Linear runs, in place of `issues.poll_interval_ms` (a failed poll is still tried again after
+`issues.poll_interval_ms`). The poll only files the tickets Symphony has not seen and projects again
+Symphony's own writes that failed. A whole number of at least `60000` (one minute); a lower value is
+refused, naming `linear.reconcile_interval_ms`. See [`dispatch`](#dispatch). It has no control in the macOS app yet (TP-1228).
 
 ### `dispatch`
 
-Where the dispatcher reads its candidates from, and the shadow report that proves the ticket
-records give the same answer as the poll before the dispatcher trusts them.
+The orchestrator dispatches from Symphony's ticket records, whatever this section says: a filed
+ticket's state lives in its record, and nothing reads it back from Linear.
 
 ```yaml
 dispatch:
@@ -3280,22 +3281,16 @@ dispatch:
   shadow_window: 20
 ```
 
-- `source` (default `poll`): `poll` dispatches from the poll cache, the tickets each repository's
-  last poll of Linear returned. `record` dispatches from Symphony's ticket records, which the polls,
-  the by-id reads, the PR and CI watcher, Linear's webhook and Symphony's own moves keep (see
-  below).
-- `shadow_window` (default `20`): how many poll cycles the report's window covers. A whole number
-  above 0.
+- `source` (default `poll`): where the PR review poller and the CI poller read the tickets they
+  watch: `poll` reads them from Linear, `record` from Symphony's ticket records. It no longer changes
+  where the orchestrator dispatches from.
+- `shadow_window` (default `20`): sized the window of a dispatch shadow report that no longer exists.
+  It is still accepted, so every `symphony.yml` loads, and changes nothing.
 
-Symphony reads both on each poll cycle, so a change applies without a restart. In the macOS app,
-Settings' Dispatch group holds both: a "Dispatch from" picker (Linear poll, Symphony's record) and
-the window as a number of cycles, which Save refuses below 1. Setup's Dispatch shadow line shows the
-report below: the cycles compared, the differences in the window and when the last one appeared,
-with the last ten differences under a disclosure. Against a Symphony without the report the line
-says it is not available.
+In the macOS app, Settings' Dispatch group still holds both controls.
 
-**Dispatching from the record.** With `source: record`, each poll cycle builds its candidates from
-every repository's ticket records instead of the poll cache: a record that says the ticket is in an
+**Dispatching from the record.** Each poll cycle builds its candidates from every repository's
+ticket records: a record that says the ticket is in an
 active state, assigned to the worker (the route's `assignee`, else `tracker.assignee`) and not
 terminal is a candidate, rebuilt with the record's state, priority, labels, assignee, open blockers,
 sub-issues and parent. The record keeps no comments, so a candidate the last poll also returned
@@ -3308,28 +3303,29 @@ older than the candidate's, and its blockers and the other dispatch gates still 
 otherwise it is skipped as a stale dispatch, as a read from Linear would skip it. The run starts with
 the record's fields over the candidate's text. With `quality_gate.enabled`, a candidate only the
 record has waits for its repository's poll to read its text, which a change to its record asks for
-at once, rather than being scored without a description. The polls keep running and keep the
-records up to date; a ticket the record has and the last poll did not return is dispatched, and
-one the poll returned whose record is gone is not. Nothing dispatches
-after a start until every repository's first poll has answered, so a record left from before the
-restart is refreshed first. A repository whose records can't be read gives no candidates that cycle.
+at once, rather than being scored without a description. The polls keep running and file the
+tickets Symphony has not seen; a ticket the record has and the last poll did not return is
+dispatched, and one the poll returned whose record is gone is not. Nothing dispatches after a start
+until every repository's first poll has answered, so a ticket filed while Symphony was down has its
+record first. A repository whose records can't be read gives no candidates that cycle. A parent's
+sub-issues follow its children's records: each takes its child's phase, and a child filed later
+joins them, so a parent waiting on its sub-tickets is parked, closed and tended without a read of
+the parent from Linear.
 
-A change to a record outside the poll cycle (a webhook delivery, the PR and CI watcher's read, a
-removal) asks for a cycle of the ticket's repository at once while `source` is `record`, as a move
-Symphony or the Director makes there always does, so a ticket the change frees starts within
-seconds instead of at the next timed poll. Under `poll` the change waits for the repository's poll.
+A change to a record outside the poll cycle (a new ticket filed by a webhook delivery or the PR and
+CI watcher, a move Symphony or the Director makes) asks for a cycle of the ticket's repository at
+once, so a ticket the change frees starts within seconds instead of at the next timed poll.
 
-**The poll cycle's own reads under `record`.** Each cycle also refreshes the tickets Symphony is
-running, watching after a run and holding for an operator's stop. Under `record` it takes
-them from their records in one store read instead of reading each group from Linear by id: a running
-ticket whose record left the active states stops its run and a stopped ticket stays skipped while its record is a candidate. A record a webhook marked
-removed reads as a ticket Linear no longer returns; a ticket with no observed record is not judged
-that cycle, as when a read fails. Each keeps the text Symphony already holds for it (the poll's, else
-its run's). A watched plan parent in Plan Review is taken from its record too: no poll reads that
-state, and nothing reads its comments: a person changes a plan through the Director (Ask for
-Changes), never by a comment in Linear. A retry's own read
-of its ticket is written into the record, so the check before its start is never older than that
-read.
+**The poll cycle's own reads.** Each cycle also refreshes the tickets Symphony is running, watching
+after a run and holding for an operator's stop. It takes them from their records in one store read,
+never from Linear: a running ticket whose record left the active states stops its run and a stopped
+ticket stays skipped while its record is a candidate. A record marked removed reads as a ticket that
+is gone; a ticket with no observed record is not judged that cycle, as when a read fails. Each keeps
+the text Symphony already holds for it (the poll's, else its run's). A watched plan parent in Plan
+Review is taken from its record too, and nothing reads its comments: a person changes a plan through
+the Director (Ask for Changes), never by a comment in Linear. A retry, a new ticket's settle, the
+parking and closing of a parent waiting on its sub-tickets, a Conductor turn on such a parent and the
+usage-limit canary read their tickets from the records as well.
 
 **The PR and CI watcher under `record`.** Each watcher's tick takes its watched tickets (those in
 `In Progress`, the code-review state, the QA state, `Rework`, the CI-fix state and `Merging`) from
@@ -3413,54 +3409,6 @@ poll runs every `issues.poll_interval_ms` and only observes, as before.
 `/api/v1/state`'s `reconcile` also carries `last_run_at`, `interval_ms`, `applied` (changes made in
 Linear its observations applied), `reapplied` (failed writes it made again) and
 `unobserved_filled` (records it filled), counted since Symphony started.
-
-Setting `source` back to `poll` is the rollback: the next cycle dispatches from the poll cache
-again, and no run is stopped or restarted.
-
-**The shadow report.** Every poll cycle, whatever `source` says, Symphony also works out each
-repository's candidates from the side it doesn't dispatch from and compares the two sets: a ticket
-only the poll has, a ticket only the record has, and a ticket both have with a different state or
-priority. The report names the poll and the record sides the same way whichever is in use. A
-repository whose poll has not answered yet is left out of the cycle. The comparison reads
-Symphony's store, never Linear, and writes nothing. `/api/v1/state` returns the report as
-`dispatch_shadow`:
-
-- `source` and `window`: the two settings;
-- `cycles_compared` and `cycles_with_differences`: the cycles since Symphony started;
-- `window_cycles` and `window_differences`: the last `window` cycles, and how many differences
-  they found together (a difference that lasts three cycles counts three times);
-- `recent`: the last ten differences that appeared, newest first, each with `repo_key`,
-  `issue_id`, `identifier`, `side` (`poll` or `record` for a ticket only that side has, `both` for
-  a ticket both have), `field` (`candidate` for a ticket only one side has, else `state` or
-  `priority`), what each side has (`poll`, `record`: the state for `candidate`, nothing on the side
-  without the ticket) and `at`.
-
-- `record_newer`: the differences the record being newer explains, counted apart: `count` since
-  Symphony started, and `recent`, the last five, newest first, each with `identifier` and `side`.
-
-A difference means the two sides disagree and the record is not the fresher side, so one side is
-behind. A difference in a ticket's state, or in whether it is a candidate at all, is the record
-being the fresher side, not drift, in two cases:
-
-- the record changed after Linear was read for the poll cache: Symphony's own move, which writes
-  the record before Linear (a ticket the poll still lists in Merging that Symphony closed once its
-  PR merged, or one Symphony promoted that the poll doesn't list yet), a person's move or a removal
-  a webhook delivered, or a newer read of the ticket while the poll ran;
-- Symphony wrote the record's phase (`phase_owner: symphony`) after the ticket's last change in the
-  poll snapshot (its `updatedAt`), even when the read came later: the cycle Symphony's own move
-  forces can read Linear before Linear serves the move. A person's move leaves `updatedAt` after
-  Symphony's phase write, so it stays a difference.
-
-Either counts under `record_newer` instead, once while it lasts, and the repository's next poll
-compares the two again on a fresh snapshot, so a lag that is real still shows. A priority
-difference, a ticket the record has never observed, and a ticket whose record has no phase time yet
-(written before Symphony kept one) are always differences.
-
-A difference is logged at warning level once while it lasts (`Dispatch shadow difference:`), and
-once more if it comes back after it cleared. `window_differences` staying at zero across a window
-of tickets is the sign that `source: record` will dispatch what the poll would; `record_newer`
-ticking up meanwhile is Symphony's own moves landing between a poll and the comparison, or not yet
-served by Linear when the poll read it.
 
 ### `notifications`
 

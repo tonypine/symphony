@@ -37,6 +37,8 @@ defmodule SymphonyElixir.TestSupport do
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,
           put_ticket_phase: 3,
+          file_tickets!: 1,
+          file_tickets!: 2,
           put_ticket_record: 1,
           put_ticket_record: 2,
           on_ticket_record: 1,
@@ -446,6 +448,21 @@ defmodule SymphonyElixir.TestSupport do
   def on_ticket_record(issue) do
     :ok = put_ticket_record(Map.fetch!(issue, :id), Map.get(issue, :repo_key))
     issue
+  end
+
+  @doc """
+  Files each of `issues` in Symphony's record, in `repo_key`'s repository (each issue's own
+  `repo_key`, else the test's configured repository), as the repo poll files a ticket it has not
+  seen, and returns `issues`. Dispatch, a retry and the reconcile of running tickets read a filed
+  ticket from its record only, so a ticket a test only puts in the memory tracker is never seen.
+  """
+  def file_tickets!(issues, repo_key \\ nil) when is_list(issues) do
+    Enum.each(issues, fn issue ->
+      key = repo_key || Map.get(issue, :repo_key) || SymphonyElixir.Config.repo_key!()
+      {:ok, _outcome} = SymphonyElixir.TicketObservation.observe(key, issue)
+    end)
+
+    issues
   end
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})

@@ -56,8 +56,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
       a rerun and CI Fix; a head GitHub can't update loses that mark, so R22 and R21 follow.
     * `merge_now`, `arm`, `disarm` – the GitHub calls of a landing. A `merge_now` that merged closes
       the ticket out in the same step, as `close_ticket` does: Symphony made the merge, so the record
-      holds Done before Linear's GitHub automation moves the ticket there, and the observation reads
-      that move as unchanged instead of moving it back as drift.
+      holds Done at once, from Symphony's own write.
     * `land_agent` – says on the ticket that a landing agent takes the PR over; the orchestrator
       dispatches it.
     * `close_ticket` – a merged PR moves its ticket to Done, or to the waiting state when its started
@@ -453,8 +452,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
   end
 
   # Symphony made the merge, so it knows the outcome first: the ticket is closed out in the same
-  # step, and the record holds Done before Linear's GitHub automation moves the ticket there too,
-  # which the observation then reads as unchanged, never as drift. A close-out that fails leaves it
+  # step, and the record holds Done from Symphony's own write. A close-out that fails leaves it
   # to R2 on the next read, as for a PR merged by anyone else.
   defp perform(%Action{kind: :merge_now}, ctx) do
     with :ok <- AutoMerge.merge(ctx.read, github_opts(ctx)) do

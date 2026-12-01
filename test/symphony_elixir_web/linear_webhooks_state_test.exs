@@ -48,7 +48,7 @@ defmodule SymphonyElixirWeb.LinearWebhooksStateTest do
     :ok
   end
 
-  test "the linear_webhooks section: the settings, the delivery counts and the webhook-or-poll comparison, with ISO 8601 times" do
+  test "the linear_webhooks section: the settings and the delivery counts, with ISO 8601 times" do
     Deliveries.accepted(%{"type" => "Issue", "action" => "update", "data" => %{"identifier" => "TP-7"}}, ~U[2026-10-29 09:00:00Z], :updated)
     Deliveries.rejected(:bad_signature, ~U[2026-10-29 09:01:00Z])
 
@@ -64,9 +64,8 @@ defmodule SymphonyElixirWeb.LinearWebhooksStateTest do
              "last_rejected_reason" => "bad_signature",
              "counts" => [%{"type" => "Issue", "action" => "update", "count" => 1}],
              "rejected_reasons" => [%{"reason" => "bad_signature", "count" => 1}],
-             "observations" => %{"updated" => 1, "unchanged" => 0, "stale" => 0, "unrouted" => 0, "removed" => 0, "no_record" => 0, "error" => 0},
-             "recent" => [%{"type" => "Issue", "action" => "update", "identifier" => "TP-7", "observation" => "updated", "received_at" => "2026-10-29T09:00:00Z"}],
-             "compare" => %{"webhook_first" => 0, "poll_first" => 0, "poll_first_recent" => []}
+             "observations" => %{"updated" => 1, "unchanged" => 0, "unrouted" => 0, "error" => 0},
+             "recent" => [%{"type" => "Issue", "action" => "update", "identifier" => "TP-7", "observation" => "updated", "received_at" => "2026-10-29T09:00:00Z"}]
            }
   end
 end

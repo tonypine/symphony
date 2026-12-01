@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   (assigned to the worker, in an active state, not terminal), over issues rebuilt from what the
   records observed of Linear (`SymphonyElixir.TicketObservation`).
 
-  A record that was never observed (no `linear_updated_at`) is left out, so a half-populated store
+  A record that was never filed (no `observed_at`) is left out, so a half-populated store
   cannot dispatch from guesswork, and so is one a webhook said was removed. Every record left out is
   counted under the reason it was left out, so the counts explain each ticket missing from the
   candidates.
@@ -18,8 +18,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   issue's, for the readers that rebuild a ticket from its record.
 
   `from_records/4` and `issue_from_record/1` are pure: no store read, no Linear read, no process. The
-  orchestrator calls them every poll cycle, to dispatch from them under `dispatch.source: record` and
-  for the shadow (`SymphonyElixir.Dispatch.Shadow`) either way. Under `dispatch.source: record` the PR
+  orchestrator calls them every poll cycle, to dispatch from them. Under `dispatch.source: record` the PR
   and CI watcher takes its watched tickets from them too, with its watched states in place of the
   active ones, and the PR review poller and the CI poller take theirs from `issues_in_phases/2`, which
   reads every repo's records from the store.
@@ -47,7 +46,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   many records each reason left out:
 
   - `removed`: a webhook said the ticket was removed (`removed_at`);
-  - `unobserved`: no read of Linear observed it (`linear_updated_at` is nil);
+  - `unobserved`: it was never filed from a read of Linear (`observed_at` is nil);
   - `incomplete`: it has no identifier, title or state, which a polled issue needs to be a candidate;
   - `unassigned`: its assignee is not the worker's;
   - `terminal`: its state is one of the terminal states;
@@ -73,17 +72,63 @@ defmodule SymphonyElixir.Dispatch.Candidates do
       terminal: Orchestrator.terminal_state_set(settings)
     }
 
+    records = Enum.map(records, &TicketState.normalize/1)
+    children = children_index(records)
+
     {candidates, excluded} =
       Enum.reduce(records, {[], empty_excluded()}, fn record, {candidates, excluded} ->
-        record = TicketState.normalize(record)
-
         case exclusion(record, filter) do
-          nil -> {[%{issue_from_record(record) | repo_key: repo_key} | candidates], excluded}
+          nil -> {[%{with_children(issue_from_record(record), children) | repo_key: repo_key} | candidates], excluded}
           reason -> {candidates, Map.update!(excluded, reason, &(&1 + 1))}
         end
       end)
 
     %{candidates: Enum.sort_by(candidates, &{&1.identifier, &1.id}), excluded: excluded}
+  end
+
+  @doc """
+  The issues `issue_from_record/1` gives for `records`, each with its sub-issues as its children's
+  records say them (`with_sub_issues/2`).
+  """
+  @spec issues_from_records([map()]) :: [Issue.t()]
+  def issues_from_records(records) when is_list(records) do
+    records = Enum.map(records, &TicketState.normalize/1)
+    children = children_index(records)
+    Enum.map(records, &with_children(issue_from_record(&1), children))
+  end
+
+  @doc """
+  `issue` with its sub-issues as the records in `records` say them: each sub-issue its record was
+  filed with takes its child's phase, and a child filed later (a record whose parent names `issue`)
+  joins them. A filed ticket's state lives in its own record, so a parent's sub-issues follow its
+  children's records, never a read of the parent from Linear. A sub-issue with no record keeps the
+  state it was filed with.
+  """
+  @spec with_sub_issues(Issue.t(), [map()]) :: Issue.t()
+  def with_sub_issues(%Issue{} = issue, records) when is_list(records),
+    do: with_children(issue, records |> Enum.map(&TicketState.normalize/1) |> children_index())
+
+  defp children_index(records) do
+    %{
+      phases: Map.new(for(%{issue_id: id, phase: phase} <- records, is_binary(id) and is_binary(phase), do: {id, phase})),
+      by_parent:
+        records
+        |> Enum.filter(&(child_record?(&1) and is_binary(&1.issue_id)))
+        |> Enum.sort_by(&{&1.created_at == nil, created_at_us(&1.created_at), &1.issue_identifier})
+        |> Enum.group_by(& &1.parent.identifier, &%{id: &1.issue_id, identifier: &1.issue_identifier, state: &1.phase})
+    }
+  end
+
+  defp child_record?(%{parent: %{identifier: identifier}}) when is_binary(identifier), do: true
+  defp child_record?(_record), do: false
+
+  defp created_at_us(created_at), do: created_at && DateTime.to_unix(created_at, :microsecond)
+
+  defp with_children(%Issue{sub_issues: filed} = issue, %{phases: phases, by_parent: by_parent}) do
+    filed = List.wrap(filed)
+    known = MapSet.new(filed, &Map.get(&1, :id))
+    later = for child <- Map.get(by_parent, issue.identifier, []), not MapSet.member?(known, child.id), do: child
+    %{issue | sub_issues: Enum.map(filed ++ later, &%{&1 | state: Map.get(phases, Map.get(&1, :id), Map.get(&1, :state))})}
   end
 
   @doc """
@@ -169,7 +214,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   defp exclusion(record, filter) do
     cond do
       record.removed_at != nil -> :removed
-      record.linear_updated_at == nil -> :unobserved
+      record.observed_at == nil -> :unobserved
       Enum.any?([record.issue_id, record.issue_identifier, record.title, record.phase], &is_nil/1) -> :incomplete
       not assigned?(record.assignee, filter.assignee_ids) -> :unassigned
       MapSet.member?(filter.terminal, normalize_state(record.phase)) -> :terminal

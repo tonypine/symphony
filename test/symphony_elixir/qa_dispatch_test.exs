@@ -197,12 +197,12 @@ defmodule SymphonyElixir.QaDispatchTest do
     test "a refusal outside a retry asks for no further cycle, so a refused cycle never loops" do
       SymphonyElixir.PrWatchSupport.put_watch!(@designed_repo, @issue_id, head_sha: "abc123", decision: :dispatch)
       qa_ticket = issue(@designed_repo, "QA")
-      refresh = %{ids: MapSet.new([@issue_id]), result: {:ok, [%{qa_ticket | state: "Backlog"}]}}
+      # The ticket's record moved to Backlog after the cycle chose it.
+      put_ticket_phase(@designed_repo, @issue_id, "Backlog")
 
       log =
         capture_log(fn ->
-          state = %{retry_state() | dispatch_refresh: refresh}
-          send(self(), {:state, Orchestrator.dispatch_chosen_issues_for_test([qa_ticket], state)})
+          send(self(), {:state, Orchestrator.dispatch_chosen_issues_for_test([qa_ticket], retry_state())})
         end)
 
       assert log =~ ~s(refused_by="candidate_issue?")

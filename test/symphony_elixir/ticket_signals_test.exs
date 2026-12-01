@@ -166,13 +166,47 @@ defmodule SymphonyElixir.TicketSignalsTest do
     refute_received {:polled, "repo-b"}
   end
 
+  describe "sync_parent/1" do
+    test "a sub-ticket's phase reaches its parent's sub-issues, with no read of Linear, and the parent is announced" do
+      parent = TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", phase: "Waiting on sub-tickets", sub_issues: [%{id: "child-1", identifier: "MT-2", state: "Todo"}]})
+      :ok = RunStore.put_ticket_state(parent)
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-1", %{issue_identifier: "MT-2", phase: "Todo", parent: %{identifier: "MT-1"}}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-2", %{issue_identifier: "MT-3", phase: "Backlog", parent: %{identifier: "MT-1"}}))
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+
+      assert :ok = TicketSignals.record_phase(@repo_key, "child-1", "Done")
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
+      assert [%{id: "child-1", identifier: "MT-2", state: "Done"}] = RunStore.get_ticket_state("parent-1").sub_issues
+
+      # A sub-ticket the parent's record doesn't list yet is added.
+      assert :ok = TicketSignals.sync_parent("child-2")
+      assert [%{state: "Done"}, %{id: "child-2", identifier: "MT-3", state: "Backlog"}] = RunStore.get_ticket_state("parent-1").sub_issues
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
+
+      # Nothing new: nothing is written or announced.
+      assert :ok = TicketSignals.sync_parent("child-2")
+      refute_received {:ticket_record, @repo_key, "parent-1", :changed, _fields}
+    end
+
+    test "a ticket with no parent, or whose parent Symphony holds no record of, changes nothing" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "orphan", %{issue_identifier: "MT-4", phase: "Todo", parent: %{identifier: "MT-99"}}))
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+
+      assert :ok = TicketSignals.sync_parent("orphan")
+      assert :ok = TicketSignals.sync_parent("no-record")
+      assert :ok = TicketSignals.record_phase(@repo_key, "lone", "Todo")
+      assert_received {:ticket_record, @repo_key, "lone", :changed, [:phase]}
+      refute_received {:ticket_record, _repo_key, _issue_id, :changed, [:sub_issues]}
+    end
+  end
+
   describe "record_phase/3" do
     test "creates the record in the phase when the ticket has none" do
       assert :ok = TicketSignals.record_phase(@repo_key, "issue-1", "In Progress")
       assert %{phase: "In Progress", updated_at: %DateTime{}} = RunStore.get_ticket_state("issue-1")
     end
 
-    test "moves an existing record and leaves what a read of Linear wrote, so a later read still wins" do
+    test "moves an existing record and leaves what the read that filed it wrote" do
       seen = ~U[2026-10-29 10:00:00Z]
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-1", %{phase: "Todo", issue_identifier: "MT-1", title: "Add checkout", linear_updated_at: seen}))
 

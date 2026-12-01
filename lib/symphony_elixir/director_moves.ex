@@ -43,7 +43,7 @@ defmodule SymphonyElixir.DirectorMoves do
   - `:backlog`: an open ticket gets the note as a comment when there is one, then moves to `Backlog`;
     the questions its run asked are withdrawn with the reason (`SymphonyElixir.Questions.withdraw_lapsed/3`);
   - `:cancel`: an open ticket is dropped for good, a person's decision (principle 6) that a hand
-    move to Canceled can't make on a phase Symphony owns, since that is drift moved back. The
+    move to Canceled in Linear can't make, since no change made in Linear reaches the record. The
     record's phase becomes the team's canceled state first, then Linear follows, through the guard
     (`SymphonyElixir.DecisionMove.perform/4`, which tries `Canceled`, then `Cancelled`). A running
     turn is stopped as `/control/stop` stops it, without the stop's pause; the ticket's open
@@ -51,8 +51,7 @@ defmodule SymphonyElixir.DirectorMoves do
     (`SymphonyElixir.Questions.withdraw_lapsed/3`, "The ticket was cancelled."), and every pause
     reason is cleared. The ticket's events get one `ticket.cancelled` with the note, the stop
     and the pull requests closed; its workspace goes on the usual cleanup of a terminal ticket. A
-    record cancelled this way is terminal: a later Linear state is no drift on it
-    (`SymphonyElixir.TicketObservation`). A ticket other open tickets hold a stored dependency on
+    ticket other open tickets hold a stored dependency on
     is refused, naming them ("TP-976 can't be cancelled: TP-977 and TP-978 depend on it. Remove those
     dependencies first."), until those dependencies are removed. Undo puts the record and Linear back to the phase before;
     the pull request it closed, the run it stopped and the questions it withdrew stay as they are;

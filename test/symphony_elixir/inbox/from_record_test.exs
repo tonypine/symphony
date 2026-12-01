@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
       |> Enum.map(fn %{"createdAt" => at} -> at |> DateTime.from_iso8601() |> elem(1) end)
       |> Enum.max(DateTime)
 
-    {record, :changed} = @repo_key |> TicketState.new(node["id"], %{}) |> TicketState.observe(Client.normalize_issue_for_test(node), entered_at)
+    record = @repo_key |> TicketState.new(node["id"], %{}) |> TicketState.observe(Client.normalize_issue_for_test(node), entered_at)
     id = node["id"]
 
     record

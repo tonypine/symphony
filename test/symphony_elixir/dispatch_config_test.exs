@@ -21,7 +21,6 @@ defmodule SymphonyElixir.DispatchConfigTest do
 
     assert %{source: "poll", shadow_window: 20} = Config.system!().dispatch
     assert Config.dispatch_source() == "poll"
-    assert Config.dispatch_shadow_window() == 20
 
     assert {:ok, %{dispatch: %{source: "poll", shadow_window: 20}}} =
              SystemSchema.parse(Map.put(@base, "dispatch", %{"source" => nil, "shadow_window" => nil}))
@@ -34,7 +33,7 @@ defmodule SymphonyElixir.DispatchConfigTest do
     append_symphony_yml!("dispatch:\n  source: record\n  shadow_window: 5\n")
 
     assert Config.dispatch_source() == "record"
-    assert Config.dispatch_shadow_window() == 5
+    assert %{source: "record", shadow_window: 5} = Config.system!().dispatch
   end
 
   test "refuses an unknown source and a window that isn't a positive whole number, naming the key" do
@@ -68,7 +67,6 @@ defmodule SymphonyElixir.DispatchConfigTest do
     Cache.clear()
 
     assert Config.dispatch_source() == "poll"
-    assert Config.dispatch_shadow_window() == 20
   end
 
   test "its keys are symphony.yml settings, which the macOS app must edit or a person exempt" do

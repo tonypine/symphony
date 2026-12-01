@@ -224,6 +224,9 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
         review_agent: %{enabled: true, kind: "claude", command: ctx.fake_claude, model: "claude-sonnet-5-5"}
       )
 
+      # The plan run handed its ticket on: Symphony's record leaves the active states, so no
+      # continuation of it takes the next run.
+      put_ticket_phase(Config.repo_key!(), breakdown.id, "Done")
       sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2")
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [sub_ticket])
 

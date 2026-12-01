@@ -734,6 +734,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
   end
 
   defp start_retry(name) do
+    file_tickets!(Application.get_env(:symphony_elixir, :memory_tracker_issues, []), @repo_key)
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, name))
     on_exit(fn -> if Process.alive?(pid), do: Process.exit(pid, :normal) end)
     retry_token = make_ref()

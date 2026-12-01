@@ -5,7 +5,6 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   alias Mix.Tasks.Symphony.Audit
   alias SymphonyElixir.{AuditLog, RetiredStates, StrayProcesses, TicketEvents, TicketMoves, TicketState}
-  alias SymphonyElixir.Dispatch.Shadow
   alias SymphonyElixir.Inbox.ReviewBrief
   alias SymphonyElixir.Linear.{Adapter, Client, Usage}
   alias SymphonyElixir.Pauses.Backfill, as: PauseBackfill
@@ -641,7 +640,6 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   test "phoenix observability api preserves state, issue, and refresh responses" do
     SymphonyElixir.TicketObservation.reset()
-    Shadow.reset()
     PauseBackfill.reset()
     put_build(sha: "D3D301B0123456789ABCDEF0123456789ABCDEF0", repo: "https://github.com/acme/symphony", number: "168")
     snapshot = static_snapshot()
@@ -997,30 +995,14 @@ defmodule SymphonyElixir.ExtensionsTest do
         "last_rejected_reason" => nil,
         "counts" => [],
         "rejected_reasons" => [],
-        "observations" => %{"updated" => 0, "unchanged" => 0, "stale" => 0, "unrouted" => 0, "removed" => 0, "no_record" => 0, "error" => 0},
-        "recent" => [],
-        "compare" => %{"webhook_first" => 0, "poll_first" => 0, "poll_first_recent" => []}
-      },
-      "dispatch_shadow" => %{
-        "source" => "poll",
-        "window" => 20,
-        "cycles_compared" => 0,
-        "cycles_with_differences" => 0,
-        "window_cycles" => 0,
-        "window_differences" => 0,
-        "recent" => [],
-        "record_newer" => %{"count" => 0, "recent" => []}
+        "observations" => %{"updated" => 0, "unchanged" => 0, "unrouted" => 0, "error" => 0},
+        "recent" => []
       },
       "reconcile" => %{
         "last_run_at" => nil,
         "interval_ms" => 300_000,
-        "applied" => 0,
         "reapplied" => 0,
-        "unobserved_filled" => 0,
-        "detected" => 0,
-        "reverted" => 0,
-        "revert_failed" => 0,
-        "recent" => []
+        "unobserved_filled" => 0
       },
       "pause_backfill" => nil,
       "records_merged" => nil,

@@ -95,7 +95,7 @@ defmodule SymphonyElixir.TicketSignals do
   @doc """
   Writes `phase` as the record's phase (`TicketState.put_phase/4`), owned by Symphony
   (`phase_owner: :symphony`), creating the record when none exists, and leaves every other field as it
-  is: `linear_updated_at` stays, so a later read of Linear still wins on the facts it owns. A phase
+  is. Its parent's record takes the new phase among its sub-issues (`sync_parent/1`). A phase
   written is announced as a change of the record's `phase`
   (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), so the PR watcher
   re-decides the ticket at once, and a phase written into `Plan Review` starts the capture of the
@@ -109,6 +109,41 @@ defmodule SymphonyElixir.TicketSignals do
     do: write_phase(repo_key, issue_id, phase)
 
   def record_phase(_repo_key, _issue_id, _phase), do: :ok
+
+  @doc """
+  Brings the ticket `issue_id`'s phase into its parent's record: the parent's sub-issue entry for it
+  (by id, identifier and state) takes the phase the ticket's record holds, and a sub-ticket the
+  parent's record doesn't list yet is added. Linear is never read for it: a filed parent's sub-issues
+  follow its sub-tickets' records, which Symphony writes (`record_phase/3`) or files
+  (`SymphonyElixir.TicketObservation`). A changed parent is announced as a change of its
+  `sub_issues`, so dispatch considers it at once. A ticket with no parent, or whose parent Symphony
+  holds no record of, changes nothing. Best-effort like every recording here.
+  """
+  @spec sync_parent(String.t()) :: :ok
+  def sync_parent(issue_id) when is_binary(issue_id) do
+    with %{} = stored <- RunStore.get_ticket_state(issue_id),
+         %{parent: %{identifier: parent_identifier}} = child <- TicketState.normalize(stored),
+         records when is_list(records) <- RunStore.list_all_ticket_states(),
+         %{} = parent <- Enum.find(records, &(Map.get(&1, :issue_identifier) == parent_identifier)) do
+      parent = TicketState.normalize(parent)
+      entry = %{id: child.issue_id, identifier: child.issue_identifier, state: child.phase}
+      sub_issues = put_sub_issue(parent.sub_issues, entry)
+      if sub_issues != parent.sub_issues, do: write_sub_issues(parent, sub_issues)
+    end
+
+    :ok
+  end
+
+  defp write_sub_issues(parent, sub_issues) do
+    with :ok <- RunStore.update_ticket_state(parent.issue_id, %{sub_issues: sub_issues}),
+         do: ObservabilityPubSub.broadcast_ticket_record_changed(parent.repo_key, parent.issue_id, [:sub_issues])
+  end
+
+  defp put_sub_issue(sub_issues, %{id: id} = entry) do
+    if Enum.any?(sub_issues, &(&1.id == id)),
+      do: Enum.map(sub_issues, &if(&1.id == id, do: entry, else: &1)),
+      else: sub_issues ++ [entry]
+  end
 
   @doc """
   The phase the ticket's record holds, read before a move writes its target (`record_phase/3`) so
@@ -483,6 +518,7 @@ defmodule SymphonyElixir.TicketSignals do
     case moved do
       :ok ->
         :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, [:phase])
+        :ok = sync_parent(issue_id)
         PlanBrief.entered(repo_key, issue_id, phase)
 
       unchanged when unchanged in [:unchanged, :owned] ->

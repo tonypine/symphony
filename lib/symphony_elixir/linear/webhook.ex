@@ -7,11 +7,11 @@ defmodule SymphonyElixir.Linear.Webhook do
   since the epoch) is within sixty seconds of now, which keeps a captured delivery from being
   replayed later. `SymphonyElixirWeb.LinearWebhookController` checks each delivery with it.
 
-  `parse/1` reads a verified delivery into Symphony's terms: an `Issue` delivery becomes the same
-  `Linear.Issue` the poll builds for that ticket (`Linear.IssueNormalizer`).
-  `SymphonyElixir.TicketObservation.observe_delivery/2` writes what it returns into the ticket's
-  record. Any other delivery, a `Comment` one included, is `:ignored`: Linear's comments are never
-  read back into a ticket.
+  `parse/1` reads a verified delivery into Symphony's terms: an `Issue` create or update becomes the
+  same `Linear.Issue` the poll builds for that ticket (`Linear.IssueNormalizer`), which
+  `SymphonyElixir.TicketObservation.observe_delivery/2` files when Symphony has not seen the ticket;
+  a delivery about a filed ticket changes nothing. Any other delivery, an `Issue` removal or a
+  `Comment` one included, is `:ignored`: Linear is only for creating tickets.
   """
 
   alias SymphonyElixir.{Config, Secret}
@@ -27,16 +27,12 @@ defmodule SymphonyElixir.Linear.Webhook do
   @typedoc "Request headers, as Plug's `req_headers` list or a map; names match in any case."
   @type headers :: [{String.t(), String.t()}] | %{optional(String.t()) => String.t()}
 
-  @typedoc "What Linear did to the entity a delivery is about."
-  @type action :: :create | :update | :remove
-
   @typedoc """
-  What a delivery says happened: an issue created or updated (with its `updatedAt`), an issue
-  removed, or something Symphony doesn't read.
+  What a delivery says happened: an issue created or updated (with its `updatedAt`), or something
+  Symphony doesn't read.
   """
   @type parsed ::
           {:issue, :create | :update, Issue.t(), DateTime.t()}
-          | {:issue_removed, String.t(), String.t() | nil}
           | :ignored
           | {:error, :malformed}
 
@@ -99,8 +95,8 @@ defmodule SymphonyElixir.Linear.Webhook do
 
   @doc """
   Reads a verified delivery, as its raw body or already decoded: `Issue` create and update give
-  `{:issue, action, issue, updated_at}`, `Issue` remove `{:issue_removed, id, identifier}`, and
-  any other type (a `Comment` included), or an action Symphony doesn't know, `:ignored`. A body that
+  `{:issue, action, issue, updated_at}`, and any other type (a `Comment` included), or any other
+  action (an `Issue` remove included), `:ignored`. A body that
   isn't JSON, or an `Issue` without the ids and `updatedAt` those need, is `{:error, :malformed}`.
   """
   @spec parse(binary() | map()) :: parsed()
@@ -122,57 +118,9 @@ defmodule SymphonyElixir.Linear.Webhook do
   def parse(%{"type" => type}) when is_binary(type) and type != "Issue", do: :ignored
   def parse(_delivery), do: {:error, :malformed}
 
-  @doc """
-  The ids of the parents whose sub-issue list a verified `Issue` delivery changes, as a raw body or
-  decoded: a child filed (`create`) or removed (`remove`) under a parent names that parent; an
-  `update` that moved the child to another parent (`updatedFrom` holds `parentId`) names the old one
-  and the new one, and one that changed its state (`updatedFrom` holds `stateId`) names its parent,
-  whose list carries each child's state. Any other delivery names none. A parent's own delivery
-  never says its children changed, so this is how its record learns it.
-  """
-  @spec parent_ids(binary() | map()) :: [String.t()]
-  def parent_ids(body) when is_binary(body) do
-    case Jason.decode(body) do
-      {:ok, %{} = delivery} -> parent_ids(delivery)
-      _not_an_object -> []
-    end
-  end
-
-  def parent_ids(%{"type" => "Issue", "action" => action, "data" => %{} = data} = delivery) do
-    from = Map.get(delivery, "updatedFrom")
-    from = if is_map(from), do: from, else: %{}
-
-    ids =
-      case action do
-        action when action in ["create", "remove"] -> [data["parentId"]]
-        "update" -> update_parent_ids(data, from)
-        _other -> []
-      end
-
-    ids |> Enum.map(&string/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
-  end
-
-  def parent_ids(_delivery), do: []
-
-  defp update_parent_ids(data, from) do
-    cond do
-      Map.has_key?(from, "parentId") -> [from["parentId"], data["parentId"]]
-      Map.has_key?(from, "stateId") -> [data["parentId"]]
-      true -> []
-    end
-  end
-
   defp action("create"), do: :create
   defp action("update"), do: :update
-  defp action("remove"), do: :remove
   defp action(_action), do: nil
-
-  defp parse_issue(:remove, data) do
-    case data do
-      %{"id" => id} when is_binary(id) and id != "" -> {:issue_removed, id, string(data["identifier"])}
-      _no_id -> {:error, :malformed}
-    end
-  end
 
   defp parse_issue(action, data) do
     case IssueNormalizer.from_webhook_data(data) do
@@ -184,7 +132,4 @@ defmodule SymphonyElixir.Linear.Webhook do
         {:error, :malformed}
     end
   end
-
-  defp string(value) when is_binary(value) and value != "", do: value
-  defp string(_value), do: nil
 end

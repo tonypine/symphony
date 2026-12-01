@@ -87,7 +87,7 @@ defmodule SymphonyElixir.TicketStateTest do
       assert TicketState.put_sort_key(record, nil).sort_key == nil
 
       issue = %Issue{id: "issue-1", identifier: "ACME-1", title: "Queued", state: "Todo", priority: 1, updated_at: @at}
-      assert {%{sort_key: "a0V", priority: 1}, _changed} = TicketState.observe(record, issue, @at)
+      assert %{sort_key: "a0V", priority: 1} = TicketState.observe(record, issue, @at)
       refute Map.has_key?(TicketState.observation(record), :sort_key)
     end
 
@@ -110,10 +110,10 @@ defmodule SymphonyElixir.TicketStateTest do
       normalized = TicketState.normalize(%{depends_on: [%{issue_id: " dep-1 ", kind: :done}]})
       assert [%{issue_id: "dep-1", identifier: nil}] = normalized.depends_on
 
-      # A read of Linear leaves its dependencies as they are and writes no blocker.
+      # The read that files the ticket leaves its dependencies as they are and writes no blocker.
       issue = %Issue{id: "issue-1", identifier: "ACME-1", title: "Depends", state: "Todo", updated_at: @at}
 
-      assert {%{depends_on: [^done, ^released]} = observed, :changed} = TicketState.observe(record, issue, @at)
+      assert %{depends_on: [^done, ^released]} = observed = TicketState.observe(record, issue, @at)
       refute Map.has_key?(observed, :blockers)
       refute Map.has_key?(TicketState.observation(record), :depends_on)
       refute Map.has_key?(TicketState.observation(record), :blockers)
@@ -1066,7 +1066,7 @@ defmodule SymphonyElixir.TicketStateTest do
     end
   end
 
-  describe "observe/3" do
+  describe "observe/4" do
     @linear_at ~U[2026-10-29 09:00:00Z]
     @observed_at ~U[2026-10-29 09:05:00Z]
     @created_at ~U[2026-10-01 08:00:00Z]
@@ -1097,12 +1097,14 @@ defmodule SymphonyElixir.TicketStateTest do
     end
 
     test "a new record takes every field of the issue, with when it was observed" do
-      assert {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
+      record = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
 
-      assert Map.take(record, @observed_fields ++ [:observed_at, :updated_at]) ==
+      assert Map.take(record, @observed_fields ++ [:observed_at, :updated_at, :phase_at, :phase_owner]) ==
                %{
                  issue_identifier: "ACME-1",
                  phase: "In Progress",
+                 phase_at: @observed_at,
+                 phase_owner: :external,
                  title: "Observe every poll",
                  description: "## Why\n\nThe record learns from every poll.",
                  team: @team,
@@ -1120,170 +1122,53 @@ defmodule SymphonyElixir.TicketStateTest do
                }
     end
 
-    test "the same issue again changes nothing, and keeps the first observation's time" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
+    test "a record that already holds a phase (a move of Symphony's before the ticket was filed) keeps it and who wrote it, and the rest" do
+      owned = TicketState.new("repo-a", "issue-1") |> TicketState.put_ci_fix_origin("QA", @at) |> TicketState.put_phase("Code Review", @at)
 
-      assert {^record, :unchanged} = TicketState.observe(record, linear_issue(), DateTime.add(@observed_at, 60))
+      assert %{phase: "Code Review", phase_owner: :symphony, phase_at: @at, title: "Observe every poll", ci_fix_origin: "QA"} =
+               TicketState.observe(owned, linear_issue(%{state: "Todo"}), @observed_at)
     end
 
-    test "a newer fact overwrites the observed fields and leaves the rest of the record" do
-      {record, :changed} =
-        "repo-a"
-        |> TicketState.new("issue-1")
-        |> TicketState.put_ci_fix_origin("QA", @at)
-        |> TicketState.observe(linear_issue(), @observed_at)
-
-      newer = linear_issue(%{state: "Code Review", labels: [], priority: nil, assignee_id: nil, updated_at: DateTime.add(@linear_at, 600)})
-      later = DateTime.add(@observed_at, 600)
-
-      assert {observed, :changed} = TicketState.observe(record, newer, later)
-      assert {observed.phase, observed.labels, observed.priority, observed.assignee} == {"Code Review", [], nil, nil}
-      assert {observed.linear_updated_at, observed.observed_at, observed.phase_at} == {DateTime.add(@linear_at, 600), later, later}
-      assert observed.phase_owner == :external
-      assert observed.ci_fix_origin == "QA"
-    end
-
-    test "a change that keeps the phase keeps when the phase was written" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
-      assert record.phase_at == @observed_at
-
-      raised = linear_issue(%{priority: 3, updated_at: DateTime.add(@linear_at, 60)})
-      assert {%{priority: 3, phase_at: @observed_at}, :changed} = TicketState.observe(record, raised, DateTime.add(@observed_at, 60))
-    end
-
-    test "a change that keeps the phase keeps who wrote it; a missing state keeps Symphony's phase" do
-      owned = TicketState.new("repo-a", "issue-1") |> TicketState.put_phase("Code Review", @at)
-      renamed = linear_issue(%{title: "Renamed", state: "Code Review"})
-
-      assert {%{phase_owner: :symphony, phase_at: @at}, :changed} = TicketState.observe(owned, renamed, @observed_at)
-      without_state = %{renamed | state: nil}
-      assert {%{phase: "Code Review", phase_owner: :symphony}, :changed} = TicketState.observe(owned, without_state, @observed_at)
-    end
-
-    test "an older fact is dropped and the record returned as it was" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
-      older = linear_issue(%{title: "Old title", state: "Todo", updated_at: DateTime.add(@linear_at, -1)})
-
-      assert {^record, :stale} = TicketState.observe(record, older, DateTime.add(@observed_at, 60))
-    end
-
-    test "an unknown field, a missing state and a missing updatedAt keep the known values" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
-      delivery = linear_issue(%{sub_issues: :unknown, state: nil, identifier: nil, updated_at: nil, priority: 3})
-
-      assert {observed, :changed} = TicketState.observe(record, delivery, DateTime.add(@observed_at, 60))
-      assert {observed.sub_issues, observed.phase, observed.issue_identifier, observed.linear_updated_at} == {record.sub_issues, "In Progress", "ACME-1", @linear_at}
-      assert observed.priority == 3
-    end
-
-    test "a sub-issue's new state is a change; unknown sub-issues, a missing parent and a missing creation time keep the known ones" do
+    test "an unknown field, a missing state, identifier, parent, creation time or updatedAt keep the known values" do
       parent = %{identifier: "ACME-0", title: "Epic", done: 0, total: 1, children: ["started"]}
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(%{parent: parent}), @observed_at)
-      assert record.parent == parent
 
-      moved = linear_issue(%{sub_issues: [%{id: "issue-2", identifier: "ACME-2", state: "In Progress"}], parent: nil, created_at: nil})
-      assert {observed, :changed} = TicketState.observe(record, moved, DateTime.add(@observed_at, 60))
-      assert {observed.sub_issues, observed.parent, observed.created_at} == {[%{id: "issue-2", identifier: "ACME-2", state: "In Progress"}], parent, @created_at}
+      known = %{
+        issue_identifier: "ACME-1",
+        parent: parent,
+        created_at: @created_at,
+        linear_updated_at: @linear_at,
+        sub_issues: [%{id: "issue-2", identifier: "ACME-2"}]
+      }
 
-      delivery = linear_issue(%{sub_issues: :unknown, parent: nil, created_at: nil})
-      assert {^record, :unchanged} = TicketState.observe(record, delivery, DateTime.add(@observed_at, 60))
-    end
+      record = TicketState.new("repo-a", "issue-1", known)
 
-    # TP-1700: once a read observed the ticket, its title and description are Symphony's record.
-    test "a filed ticket's title and description stay as the first read gave them, whatever a later read says" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
+      unknown = %{sub_issues: :unknown, state: nil, identifier: nil, parent: nil, created_at: nil, updated_at: nil}
+      delivery = linear_issue(Map.put(unknown, :priority, 3))
 
-      edited = linear_issue(%{title: "Renamed", description: "## Why\n\nEdited.", updated_at: @linear_at})
-
-      for source <- [:poll, :by_id, :watcher, :webhook, nil] do
-        assert {^record, :unchanged} = TicketState.observe(record, edited, DateTime.add(@observed_at, 60), source)
-        assert {^record, :unchanged} = TicketState.observe(record, %{edited | title: nil, description: nil}, DateTime.add(@observed_at, 60), source)
-        # A real edit comes with Linear's newer updatedAt, which alone is no change of the record.
-        assert {^record, :unchanged} = TicketState.observe(record, %{edited | updated_at: DateTime.add(@linear_at, 60)}, DateTime.add(@observed_at, 60), source)
-      end
-
-      # A record Symphony wrote before any read observed the ticket takes them from the first read.
-      written = TicketState.new("repo-a", "issue-1", %{title: "Filed", issue_identifier: "ACME-1"})
-      assert {%{title: "Renamed", description: "## Why\n\nEdited."}, :changed} = TicketState.observe(written, edited, @observed_at, :poll)
-    end
-
-    test "a read's empty team or project clears the record's" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
-
-      for source <- [:poll, :by_id, :watcher, nil] do
-        cleared = linear_issue(%{team: nil, project: nil})
-        assert {%{team: nil, project: nil}, :changed} = TicketState.observe(record, cleared, DateTime.add(@observed_at, 60), source)
-      end
-    end
-
-    test "a webhook delivery that leaves out the team or project keeps the record's" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
-
-      delivery = linear_issue(%{description: nil, team: nil, project: nil})
-      assert {^record, :unchanged} = TicketState.observe(record, delivery, DateTime.add(@observed_at, 60), :webhook)
-
-      moved = linear_issue(%{description: nil, team: %{key: "OPS", name: "Ops"}, project: nil})
-      assert {observed, :changed} = TicketState.observe(record, moved, DateTime.add(@observed_at, 60), :webhook)
-      assert {observed.description, observed.team, observed.project} == {record.description, %{key: "OPS", name: "Ops"}, @project}
-    end
-
-    test "a delivery's project, which has no slug id, keeps the slug id a read recorded for the same project" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
-
-      same = linear_issue(%{project: %{id: "project-1", name: "Symphony"}})
-      assert {^record, :unchanged} = TicketState.observe(record, same, DateTime.add(@observed_at, 60), :webhook)
-
-      renamed = linear_issue(%{project: %{id: "project-1", name: "Symphony Engine"}})
-      assert {%{project: %{id: "project-1", name: "Symphony Engine", slug_id: "symphony-1a2b"}}, :changed} = TicketState.observe(record, renamed, DateTime.add(@observed_at, 60), :webhook)
-
-      other = linear_issue(%{project: %{id: "project-2", name: "Director"}})
-      assert {%{project: %{id: "project-2", name: "Director", slug_id: nil}}, :changed} = TicketState.observe(record, other, DateTime.add(@observed_at, 60), :webhook)
-
-      {unprojected, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(%{project: nil}), @observed_at, :poll)
-      assert {%{project: %{id: "project-1", name: "Symphony", slug_id: nil}}, :changed} = TicketState.observe(unprojected, same, DateTime.add(@observed_at, 60), :webhook)
+      observed = TicketState.observe(record, delivery, @observed_at)
+      assert {observed.issue_identifier, observed.parent, observed.created_at, observed.linear_updated_at} == {"ACME-1", parent, @created_at, @linear_at}
+      assert {observed.sub_issues, observed.phase, observed.priority} == {[%{id: "issue-2", identifier: "ACME-2", state: nil}], nil, 3}
     end
 
     test "observation/1 is the update that writes the observed fields" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
+      record = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
 
       assert TicketState.observation(record) == Map.take(record, @observed_fields ++ [:phase_at, :phase_owner, :observed_at, :observed_from, :updated_at])
     end
 
-    test "a change keeps which read brought it; an unchanged read keeps the last one" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :webhook)
+    test "the record keeps which read filed it; an unknown source is nil" do
+      record = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :webhook)
       assert record.observed_from == :webhook
       assert TicketState.observation(record).observed_from == :webhook
 
-      assert {^record, :unchanged} = TicketState.observe(record, linear_issue(), DateTime.add(@observed_at, 60), :poll)
-
-      relabeled = linear_issue(%{labels: ["backend"], updated_at: DateTime.add(@linear_at, 60)})
-      assert {%{observed_from: :by_id}, :changed} = TicketState.observe(record, relabeled, DateTime.add(@observed_at, 60), :by_id)
-      assert {%{observed_from: nil}, :changed} = TicketState.observe(record, relabeled, DateTime.add(@observed_at, 60))
-    end
-
-    test "a read whose only news is a newer updatedAt stamps that updatedAt, its time and its source" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :webhook)
-      newer = linear_issue(%{title: "Renamed in Linear", updated_at: DateTime.add(@linear_at, 60)})
-      assert {^record, :unchanged} = TicketState.observe(record, newer, DateTime.add(@observed_at, 60), :by_id)
-
-      assert TicketState.read_stamps(newer, DateTime.add(@observed_at, 60), :by_id) ==
-               %{linear_updated_at: DateTime.add(@linear_at, 60), observed_at: DateTime.add(@observed_at, 60), observed_from: :by_id}
-
-      assert TicketState.read_stamps(newer, @observed_at, :carrier_pigeon).observed_from == nil
+      assert %{observed_from: :by_id} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :by_id)
+      assert %{observed_from: nil} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at)
     end
 
     test "reads an unknown source and a malformed removal time as nil" do
       record = TicketState.normalize(%{observed_from: :carrier_pigeon, removed_at: "yesterday"})
       assert {record.observed_from, record.removed_at} == {nil, nil}
       assert TicketState.normalize(%{observed_from: :watcher}).observed_from == :watcher
-    end
-
-    test "mark_removed/2 sets when the ticket was removed and leaves the rest" do
-      {record, :changed} = TicketState.observe(TicketState.new("repo-a", "issue-1"), linear_issue(), @observed_at, :poll)
-      removed = TicketState.mark_removed(record, DateTime.add(@observed_at, 30))
-
-      assert {removed.removed_at, removed.updated_at} == {DateTime.add(@observed_at, 30), DateTime.add(@observed_at, 30)}
-      assert Map.drop(removed, [:removed_at, :updated_at]) == Map.drop(record, [:removed_at, :updated_at])
     end
   end
 
