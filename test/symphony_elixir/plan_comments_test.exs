@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.PlanCommentsTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{PlanComments, SubIssueWait, Tracker}
   alias SymphonyElixir.Linear.Adapter
+  alias SymphonyElixir.{PlanComments, SubIssueWait, Tracker}
 
   defmodule CommentsClient do
     def graphql(query, variables) do

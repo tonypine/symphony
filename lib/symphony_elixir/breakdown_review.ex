@@ -26,9 +26,9 @@ defmodule SymphonyElixir.BreakdownReview do
   """
 
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.PlanReview
   alias SymphonyElixir.SubIssueWait
+  alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.TransitionGuard
 
   @backlog_state "Backlog"
@@ -101,7 +101,11 @@ defmodule SymphonyElixir.BreakdownReview do
         error
 
       events ->
-        filed = for %Event{type: "ticket.filed", payload: %{identifier: identifier}, at: %DateTime{} = at} <- events, into: %{}, do: {identifier, at}
+        filed =
+          for %Event{type: "ticket.filed", payload: %{identifier: identifier}, at: %DateTime{} = at} <- events,
+              into: %{},
+              do: {identifier, at}
+
         sub_issues = for %{} = sub_issue <- List.wrap(sub_issues), do: history_sub_issue(sub_issue, filed, store)
         {:ok, %{state_changes: state_changes(events), sub_issues: sub_issues}}
     end

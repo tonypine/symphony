@@ -294,7 +294,8 @@ defmodule SymphonyElixir.PullRequestPage do
     named = Map.get(own_review, :issue_identifier) || identifier
 
     attached =
-      for %{issue_id: issue_id} = pull_request <- listed(opts, :ticket_pull_requests, &RunStore.list_ticket_pull_requests/1, repo_key),
+      for %{issue_id: issue_id} = pull_request <-
+            listed(opts, :ticket_pull_requests, &RunStore.list_ticket_pull_requests/1, repo_key),
           pull_request_number(Map.get(pull_request, :pr_url)) == number,
           record = Map.get(by_id, issue_id),
           record != nil,

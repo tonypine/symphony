@@ -171,7 +171,12 @@ defmodule SymphonyElixir.PullRequestPageTest do
         PullRequestPage.fetch(
           "symphony",
           448,
-          opts(ticket_states: unreadable, ticket_pull_requests: unreadable, pr_reviews: reviews, ticket_state: fn "id-TP-892" -> record end)
+          opts(
+            ticket_states: unreadable,
+            ticket_pull_requests: unreadable,
+            pr_reviews: reviews,
+            ticket_state: fn "id-TP-892" -> record end
+          )
         )
 
       assert page.ticket == nil

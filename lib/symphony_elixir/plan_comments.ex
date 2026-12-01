@@ -11,8 +11,8 @@ defmodule SymphonyElixir.PlanComments do
   Linear changes nothing: feedback reaches a ticket through Symphony only.
   """
 
-  alias SymphonyElixir.{PlanReview, SubIssueWait}
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.{PlanReview, SubIssueWait}
 
   @typedoc "`:revise` the plan under review, or `:answer` feedback on an approved plan, which revises nothing."
   @type action :: :revise | :answer

@@ -320,7 +320,11 @@ defmodule SymphonyElixir.BreakdownReviewTest do
     test "a failed read or move is retried on the next poll" do
       parent = parent(@waiting, [sub("c1", "Backlog")])
 
-      log = capture_log(fn -> assert review([parent], orchestrator_state(), run_store: UnreadableHistoryStore).breakdown_reviews == %{} end)
+      log =
+        capture_log(fn ->
+          assert review([parent], orchestrator_state(), run_store: UnreadableHistoryStore).breakdown_reviews == %{}
+        end)
+
       assert log =~ "Failed to read breakdown parent history"
       assert log =~ ":timeout"
 
@@ -395,7 +399,10 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       no_backlog = %{replanned | sub_issues: [sub("c1", "Canceled"), sub("c2", "Todo")]}
       assert Orchestrator.should_dispatch_issue_for_test(no_backlog, orchestrator_state())
 
-      capture_log(fn -> assert review([replanned], orchestrator_state(), run_store: UnreadableHistoryStore).breakdown_reviews == %{} end)
+      capture_log(fn ->
+        assert review([replanned], orchestrator_state(), run_store: UnreadableHistoryStore).breakdown_reviews == %{}
+      end)
+
       refute Orchestrator.should_dispatch_issue_for_test(replanned, orchestrator_state())
     end
 
@@ -495,9 +502,19 @@ defmodule SymphonyElixir.BreakdownReviewTest do
   # as its own record's `phase_at`.
   defp put_history(issue_id, changes, sub_issues) do
     repo_key = Config.repo_key!()
-    moves = for change <- changes, do: event(repo_key, issue_id, "phase.entered", %{from: change.from, to: change.to}, change.at)
-    filed = for %{created_at: %DateTime{} = at} = sub <- sub_issues, do: event(repo_key, issue_id, "ticket.filed", %{identifier: sub.identifier, kind: "split_off", title: "Sub"}, at)
-    if moves ++ filed != [], do: {:ok, _events} = RunStore.append_ticket_events(Enum.sort_by(moves ++ filed, & &1.at, DateTime))
+
+    moves =
+      for change <- changes,
+          do: event(repo_key, issue_id, "phase.entered", %{from: change.from, to: change.to}, change.at)
+
+    filed =
+      for %{created_at: %DateTime{} = at} = sub <- sub_issues do
+        payload = %{identifier: sub.identifier, kind: "split_off", title: "Sub"}
+        event(repo_key, issue_id, "ticket.filed", payload, at)
+      end
+
+    events = Enum.sort_by(moves ++ filed, & &1.at, DateTime)
+    if events != [], do: {:ok, _events} = RunStore.append_ticket_events(events)
 
     for %{id: id, state_changed_at: %DateTime{} = at} <- sub_issues,
         do: :ok = RunStore.put_ticket_state(TicketState.new(repo_key, id, %{phase: "Backlog", phase_at: at}))

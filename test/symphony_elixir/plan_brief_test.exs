@@ -131,9 +131,17 @@ defmodule SymphonyElixir.PlanBriefTest do
     end
 
     test "a sub-issue Symphony keeps no record of comes last, as its link names it" do
-      put_record("Plan Review", %{sub_issues: [%{identifier: "TP-99", state: "Todo"}, %{id: "elsewhere", identifier: "TP-98"}, %{id: "sub-91", identifier: "TP-91"}]})
+      sub_issues = [
+        %{identifier: "TP-99", state: "Todo"},
+        %{id: "elsewhere", identifier: "TP-98"},
+        %{id: "sub-91", identifier: "TP-91"}
+      ]
 
-      assert {:ok, %{sub_tickets: [%{identifier: "TP-91", title: "Card model"}, unknown, unlinked]}} = PlanBrief.capture(@ticket, opts())
+      put_record("Plan Review", %{sub_issues: sub_issues})
+
+      assert {:ok, %{sub_tickets: [%{identifier: "TP-91", title: "Card model"}, unknown, unlinked]}} =
+               PlanBrief.capture(@ticket, opts())
+
       assert Enum.sort([unknown.identifier, unlinked.identifier]) == ["TP-98", "TP-99"]
       assert %{title: nil, url: nil} = unknown
     end
@@ -143,7 +151,8 @@ defmodule SymphonyElixir.PlanBriefTest do
       {:ok, _first} = PlanBrief.capture(@ticket, [now: @read_at] ++ opts())
 
       put_sub_ticket("sub-93", "TP-93", "Card emails", ~U[2026-10-03 10:00:00Z], "Backlog")
-      :ok = RunStore.update_ticket_state(@issue_id, %{sub_issues: [%{id: "sub-93", identifier: "TP-93"}, %{id: "sub-91", identifier: "TP-91"}]})
+      sub_issues = [%{id: "sub-93", identifier: "TP-93"}, %{id: "sub-91", identifier: "TP-91"}]
+      :ok = RunStore.update_ticket_state(@issue_id, %{sub_issues: sub_issues})
       revised = plan_node([%{"id" => "brief", "body" => String.replace(@brief, "The gift card plan.", "The revised plan.")}])
 
       later = DateTime.add(@read_at, 60)
@@ -155,7 +164,8 @@ defmodule SymphonyElixir.PlanBriefTest do
 
     test "a plan without a review brief stores none" do
       put_record("Plan Review")
-      assert {:ok, %{brief: nil, sub_tickets: [_, _]}} = PlanBrief.capture(@ticket, opts(plan_node([%{"id" => "c1", "body" => "A note."}])))
+      node = plan_node([%{"id" => "c1", "body" => "A note."}])
+      assert {:ok, %{brief: nil, sub_tickets: [_, _]}} = PlanBrief.capture(@ticket, opts(node))
     end
 
     test "a failed read stores no brief and the reason, which a later capture clears" do
