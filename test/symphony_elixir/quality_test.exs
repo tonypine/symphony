@@ -163,6 +163,16 @@ defmodule SymphonyElixir.QualityTest do
     assert eval.outcome == "no_changes"
   end
 
+  test "takes the ticket's labels from Symphony's record of it" do
+    :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: "repo-q", issue_id: "i-labelled", issue_identifier: "ACME-13", phase: "In Progress", labels: ["tech debt"]})
+
+    entry = %{run_id: "run-quality-13", repo_key: "repo-q", issue: %Issue{id: "i-labelled", identifier: "ACME-13", labels: ["bug"]}, started_at: DateTime.utc_now()}
+    eval = Quality.build_eval_log_for_test(entry, "success", nil, agent_kind: "codex", transcript_events: nil)
+
+    assert eval.issue_labels == ["tech debt"]
+    assert eval.issue_identifier == "ACME-13"
+  end
+
   test "stopped terminal status is not reported as failure error_kind" do
     eval =
       Quality.build_eval_log_for_test(

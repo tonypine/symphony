@@ -762,7 +762,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
   defp respond_move(conn, _identifier, {:error, {:store, message}}), do: error_response(conn, 502, "store_error", message)
 
   defp respond_move(conn, identifier, {:error, :issue_not_found}),
-    do: error_response(conn, 404, "issue_not_found", "#{identifier} was not found in Linear")
+    do: error_response(conn, 404, "issue_not_found", "#{identifier} has no record in Symphony")
 
   defp respond_move(conn, _identifier, {:error, {:linear, reason}}), do: respond_linear_error(conn, reason)
 
@@ -832,7 +832,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
     do: error_response(conn, 422, "invalid_request", "invalid_issue_id")
 
   defp respond_start(conn, identifier, {:error, :issue_not_found}),
-    do: error_response(conn, 404, "issue_not_found", "#{identifier} was not found in Linear")
+    do: error_response(conn, 404, "issue_not_found", "#{identifier} has no record in Symphony")
 
   defp respond_start(conn, _identifier, {:error, {:linear, reason}}),
     do: respond_linear_error(conn, {:linear, reason})

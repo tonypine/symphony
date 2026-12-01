@@ -532,8 +532,10 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
 
       # 3. Three tickets left in In Review, as the poll's drain report finds them: a warning naming
       # them, opening the drain report.
-      issues = for n <- 1..3, do: %Issue{id: "issue-#{n}", identifier: "TP-#{n}", url: "https://linear.app/t/issue/TP-#{n}", state: "In Review"}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+      for n <- 1..3 do
+        :ok = RunStore.put_ticket_state(%{repo_key: Config.repo_key!(), issue_id: "issue-#{n}", issue_identifier: "TP-#{n}", url: "https://linear.app/t/issue/TP-#{n}", phase: "In Review"})
+      end
+
       capture_log(fn -> RetiredStates.report() end)
       refresh()
       retired = problem(setup_payload(), "status_use:retired:In Review")

@@ -2302,24 +2302,27 @@ defmodule SymphonyElixir.ExtensionsTest do
              }
   end
 
-  defmodule DrainTracker do
-    def fetch_issues_by_states(_states), do: {:ok, Process.get(:drain_issues, [])}
-    def fetch_issue_states_by_ids(_ids), do: {:ok, [%{id: "issue-gone", state: "Plan Review"}]}
+  # The run store the drain report reads the tickets' records from.
+  defmodule DrainStore do
+    def list_all_ticket_states, do: Enum.map(Process.get(:drain_issues, []), &SymphonyElixir.TicketState.new("repo-drain", &1.id, &1))
+
+    def get_ticket_state("issue-gone"), do: SymphonyElixir.TicketState.new("repo-drain", "issue-gone", %{phase: "Plan Review"})
+    def get_ticket_state(_id), do: nil
   end
 
   test "the state api shows the drain report: stragglers with their wait, and where the gone ones landed" do
     on_exit(&RetiredStates.reset_for_test/0)
     RetiredStates.reset_for_test()
 
-    Process.put(:drain_issues, [%{id: "issue-gone", identifier: "MT-GONE", state: "Human Review", labels: ["plan"]}])
-    capture_log(fn -> RetiredStates.report(tracker: DrainTracker, now_ms: 0) end)
+    Process.put(:drain_issues, [%{id: "issue-gone", issue_identifier: "MT-GONE", phase: "Human Review", labels: ["plan"]}])
+    capture_log(fn -> RetiredStates.report(store: DrainStore, now_ms: 0) end)
 
     Process.put(:drain_issues, [
-      %{id: "issue-drain", identifier: "MT-DRAIN", title: "Old", url: "https://linear.app/example/issue/MT-DRAIN", state: "In Review", labels: []},
-      %{id: "issue-nourl", identifier: nil, state: "Human Review", labels: []}
+      %{id: "issue-drain", issue_identifier: "MT-DRAIN", title: "Old", url: "https://linear.app/example/issue/MT-DRAIN", phase: "In Review", labels: []},
+      %{id: "issue-nourl", issue_identifier: nil, phase: "Human Review", labels: []}
     ])
 
-    capture_log(fn -> RetiredStates.report(tracker: DrainTracker, now_ms: 1) end)
+    capture_log(fn -> RetiredStates.report(store: DrainStore, now_ms: 1) end)
 
     orchestrator_name = Module.concat(__MODULE__, :DrainOrchestrator)
     {:ok, _pid} = StaticOrchestrator.start_link(name: orchestrator_name, snapshot: static_snapshot())

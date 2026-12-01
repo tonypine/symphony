@@ -61,7 +61,7 @@ defmodule SymphonyElixir.SelfHeal do
 
   require Logger
 
-  alias SymphonyElixir.{CiPoller, Config, DecisionRequest, Pauses, RuleActions, RunStore, TicketState, Verification}
+  alias SymphonyElixir.{CiPoller, Config, DecisionRequest, Pauses, RuleActions, RunStore, TicketRecord, TicketState, Verification}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.{PlainWords, Request}
   alias SymphonyElixir.Linear.Issue
@@ -428,7 +428,7 @@ defmodule SymphonyElixir.SelfHeal do
   # instead of a new fix ticket for the same gap. A ticket that is terminal, unreadable, or the
   # affected ticket itself covers nothing, and the lane files or reuses its own fix ticket.
   defp covering_ticket(%{outcome: %{covered_by: identifier}} = ctx) when is_binary(identifier) do
-    case tracker(ctx.opts).fetch_issue_by_identifier(identifier) do
+    case TicketRecord.fetch(identifier, store: store(ctx.opts)) do
       {:ok, %Issue{id: id, state: state}} when id != ctx.issue.id ->
         if terminal?(state, ctx.opts), do: nil, else: %{identifier: identifier}
 
@@ -467,7 +467,7 @@ defmodule SymphonyElixir.SelfHeal do
   defp same_break?(_component, signature, new), do: signature == new
 
   defp open_fix_ticket(identifier, ctx) do
-    case tracker(ctx.opts).fetch_issue_by_identifier(identifier) do
+    case TicketRecord.fetch(identifier, store: store(ctx.opts)) do
       {:ok, %Issue{state: state}} ->
         if terminal?(state, ctx.opts), do: nil, else: %{identifier: identifier}
 
@@ -863,8 +863,6 @@ defmodule SymphonyElixir.SelfHeal do
   end
 
   defp store(opts), do: Keyword.get(opts, :store, RunStore)
-
-  defp tracker(opts), do: Keyword.get(opts, :tracker, SymphonyElixir.Tracker)
 
   defp fixer(opts), do: Keyword.get(opts, :fixer, SymphonyElixir.SelfHeal.Fixer)
 end

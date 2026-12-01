@@ -371,32 +371,41 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
   describe "perform/4" do
     test "moves through the given tracker with the resolved target" do
-      assert :ok = TransitionGuard.perform("issue-1", :director_move, %{target: "Todo"}, tracker: FakeTracker)
+      assert :ok = TransitionGuard.perform("issue-1", :director_move, %{target: "Todo", repo_key: "repo-guard"}, tracker: FakeTracker)
       assert_received {:moved, "issue-1", "Todo"}
     end
 
-    test "logs a move with no repo key at error, with the key it tried, and moves Linear as before" do
+    test "refuses a move of a ticket with no repo key and no record, and writes nothing to Linear" do
+      RunStore.delete_ticket_state("issue-9")
       ctx = %{target: "Backlog", issue_identifier: "TP-1"}
-      log = capture_log(fn -> assert :ok = TransitionGuard.perform("issue-9", :director_move, ctx, tracker: FakeTracker) end)
+      log = capture_log(fn -> assert {:error, :no_repo_key} = TransitionGuard.perform("issue-9", :director_move, ctx, tracker: FakeTracker) end)
 
-      assert_received {:moved, "issue-9", "Backlog"}
-      assert log =~ "[error]"
-      assert log =~ "Moving a ticket with no record key; its record takes nothing issue_id=issue-9 issue_identifier=TP-1 to=Backlog repo_key=nil"
+      refute_received {:moved, "issue-9", _state}
+      assert RunStore.get_ticket_state("issue-9") == nil
+      assert log =~ "Refused a move of a ticket with no record issue_id=issue-9 issue_identifier=TP-1 signal=director_move to=Backlog"
+    end
+
+    test "takes the repo from the ticket's record when the caller names none" do
+      RunStore.delete_ticket_state("issue-14")
+      :ok = RunStore.put_ticket_state(TicketState.new("repo-guard", "issue-14", %{phase: "Todo", issue_identifier: "MT-14"}))
+
+      assert :ok = TransitionGuard.perform("issue-14", :claim, %{}, tracker: RecordReadingTracker, on_moved: &__MODULE__.no_read/2)
+      assert_received {:moved, "issue-14", "In Progress", %{phase: "In Progress", repo_key: "repo-guard"}}
     end
 
     test "asks the PR poller to poll once the issue moved into Merging" do
       test_pid = self()
       opts = [tracker: FakeTracker, on_merging: fn -> send(test_pid, :polled) end]
 
-      assert :ok = TransitionGuard.perform("issue-4", :director_move, %{target: "Merging"}, opts)
+      assert :ok = TransitionGuard.perform("issue-4", :director_move, %{target: "Merging", repo_key: "repo-guard"}, opts)
       assert_received {:moved, "issue-4", "Merging"}
       assert_received :polled
 
-      assert :ok = TransitionGuard.perform("issue-5", :director_move, %{target: "Todo"}, opts)
+      assert :ok = TransitionGuard.perform("issue-5", :director_move, %{target: "Todo", repo_key: "repo-guard"}, opts)
       refute_received :polled
 
       Process.put(:transition_guard_tracker_result, {:error, :rate_limited})
-      assert {:error, :rate_limited} = TransitionGuard.perform("issue-6", :director_move, %{target: "Merging"}, opts)
+      assert {:error, :rate_limited} = TransitionGuard.perform("issue-6", :director_move, %{target: "Merging", repo_key: "repo-guard"}, opts)
       refute_received :polled
     end
 
@@ -409,19 +418,19 @@ defmodule SymphonyElixir.TransitionGuardTest do
         on_merging: fn -> :ok end
       ]
 
-      assert :ok = TransitionGuard.perform("issue-11", :director_move, %{target: "QA", repo_key: nil}, opts)
-      assert_received {:read, nil, "issue-11"}
+      assert :ok = TransitionGuard.perform("issue-11", :director_move, %{target: "QA", repo_key: "repo-guard"}, opts)
+      assert_received {:read, "repo-guard", "issue-11"}
 
-      assert :ok = TransitionGuard.perform("issue-12", :director_move, %{target: "Merging"}, opts)
+      assert :ok = TransitionGuard.perform("issue-12", :director_move, %{target: "Merging", repo_key: "repo-guard"}, opts)
       refute_received {:read, _repo_key, "issue-12"}
 
       Process.put(:transition_guard_tracker_result, {:error, :rate_limited})
-      assert {:error, :rate_limited} = TransitionGuard.perform("issue-13", :director_move, %{target: "QA"}, opts)
+      assert {:error, :rate_limited} = TransitionGuard.perform("issue-13", :director_move, %{target: "QA", repo_key: "repo-guard"}, opts)
       refute_received {:read, _repo_key, "issue-13"}
     end
 
     test "polls the running PR poller by default after a move into Merging" do
-      assert :ok = TransitionGuard.perform("issue-7", :director_move, %{target: "Merging"}, tracker: FakeTracker)
+      assert :ok = TransitionGuard.perform("issue-7", :director_move, %{target: "Merging", repo_key: "repo-guard"}, tracker: FakeTracker)
       assert_received {:moved, "issue-7", "Merging"}
     end
 
@@ -429,20 +438,20 @@ defmodule SymphonyElixir.TransitionGuardTest do
       Process.put(:transition_guard_tracker_result, {:error, :rate_limited})
 
       assert {:error, :rate_limited} =
-               TransitionGuard.perform("issue-2", :director_move, %{target: "Todo"}, tracker: FakeTracker)
+               TransitionGuard.perform("issue-2", :director_move, %{target: "Todo", repo_key: "repo-guard"}, tracker: FakeTracker)
 
       assert_received {:moved, "issue-2", "Todo"}
     end
 
     test "refuses a move into a retired state without touching the tracker" do
       assert {:error, {:retired_state, "Auto Review"}} =
-               TransitionGuard.perform("issue-4", :director_move, %{target: "Auto Review"}, tracker: FakeTracker)
+               TransitionGuard.perform("issue-4", :director_move, %{target: "Auto Review", repo_key: "repo-guard"}, tracker: FakeTracker)
 
       refute_received {:moved, "issue-4", _state}
 
       for retired <- ["In Review", "Human Review"] do
         assert {:error, {:retired_state, ^retired}} =
-                 TransitionGuard.perform("issue-4", :director_move, %{target: retired}, tracker: FakeTracker)
+                 TransitionGuard.perform("issue-4", :director_move, %{target: retired, repo_key: "repo-guard"}, tracker: FakeTracker)
       end
 
       refute_received {:moved, "issue-4", _state}
@@ -455,7 +464,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
     test "refuses a move whose target resolves to no state name without touching the tracker" do
       for target <- [nil, "", "  "] do
         assert {:error, {:unresolved_target, :director_move}} =
-                 TransitionGuard.perform("issue-8", :director_move, %{target: target}, tracker: FakeTracker)
+                 TransitionGuard.perform("issue-8", :director_move, %{target: target, repo_key: "repo-guard"}, tracker: FakeTracker)
       end
 
       refute_received {:moved, "issue-8", _state}
@@ -490,18 +499,16 @@ defmodule SymphonyElixir.TransitionGuardTest do
       # The reconciler projects it again (`TicketObservation.reconcile_all/3`).
       assert [%{type: :phase, error: ":unauthorized"}] = RunStore.get_ticket_state("issue-10").pending_projection
 
-      # The caller's identifier is the one logged; a move with no repo key writes no record.
+      # The caller's identifier is the one logged.
+      RunStore.delete_ticket_state("issue-11")
+
       log =
         capture_log(fn ->
-          ctx = %{target: "Rework", issue_identifier: "MT-11"}
+          ctx = %{target: "Rework", issue_identifier: "MT-11", repo_key: "repo-guard"}
           assert {:error, :unauthorized} = TransitionGuard.perform("issue-11", :director_move, ctx, tracker: FakeTracker)
         end)
 
       assert log =~ "issue_id=issue-11 issue_identifier=MT-11 to=Rework"
-      assert RunStore.get_ticket_state("issue-11") == nil
-
-      log = capture_log(fn -> TransitionGuard.perform("issue-11", :director_move, %{target: "Rework"}, tracker: FakeTracker) end)
-      assert log =~ "issue_id=issue-11 issue_identifier= to=Rework"
     end
 
     test "a target the team doesn't have puts the record back where it was and logs no refused move" do
@@ -533,7 +540,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
       on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_recipient) end)
 
-      assert :ok = TransitionGuard.perform("issue-3", :claim)
+      assert :ok = TransitionGuard.perform("issue-3", :claim, %{repo_key: "repo-guard"})
       assert_received {:memory_tracker_state_update, "issue-3", "In Progress"}
     end
   end

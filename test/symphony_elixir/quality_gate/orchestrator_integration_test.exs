@@ -3,14 +3,14 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{Inbox, Questions}
+  alias SymphonyElixir.{Inbox, Messages, Questions}
 
   defmodule HeldFirstScoreProvider do
     @behaviour SymphonyElixir.QualityGate.Provider
 
     @impl true
     def score(issue, _settings) do
-      if issue.comments == [] do
+      if issue.description == "Almost ready" do
         send(Application.fetch_env!(:symphony_elixir, :memory_tracker_recipient), {:scoring, self()})
 
         receive do
@@ -234,18 +234,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert_receive {:memory_tracker_comment, "issue-reply-1", body}, 5_000
     assert body =~ "clarification requested"
 
-    answered_issue = %{
-      issue
-      | comments: [
-          %{
-            author: "Operator",
-            body: "Acceptance criteria are clear and the target module is listed.",
-            created_at: ~U[2026-05-05 04:00:00Z]
-          }
-        ]
-    }
-
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [answered_issue])
+    {:ok, _message} = Messages.send_message(Config.repo_key!(), "issue-reply-1", "Acceptance criteria are clear and the target module is listed.")
 
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
@@ -295,7 +284,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     send(pid, :run_poll_cycle)
 
     assert_receive {:memory_tracker_comment, "issue-inbox-1", body}, 5_000
-    assert body =~ "Answer in the Symphony Inbox, or reply here"
+    assert body =~ "Answer in the Symphony Inbox, or send the ticket a message there"
     wait_for_awaiting_clarification(pid, "issue-inbox-1")
 
     # The Inbox lists the gate's Question, with its questions, for Decide to answer.
@@ -351,8 +340,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     # The ticket changes while the gate scores what it read before: the next cycle reads the change
     # and finds the task in flight.
-    reply = %{author: "Operator", body: "Acceptance criteria are clear.", created_at: ~U[2026-05-05 04:00:00Z]}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | comments: [reply]}])
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | description: "Acceptance criteria are clear.", updated_at: ~U[2026-05-05 04:00:00Z]}])
 
     # The orchestrator's own startup cycle can still be in flight here and wipe or outlive a single
     # forced cycle, so ask again whenever no cycle is running and the change is not yet read.
@@ -369,7 +357,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     refute :sys.get_state(pid).cycle_deferred
   end
 
-  test "a reply in Linear re-scores the ticket and withdraws the gate's open Question" do
+  test "a message to the ticket re-scores it and withdraws the gate's open Question" do
     issue = %Issue{
       id: "issue-linear-reply-1",
       identifier: "MT-LREPLY",
@@ -409,8 +397,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     ticket = {:ticket, item.repo_key, "issue-linear-reply-1"}
     assert [%{id: question_id}] = Questions.open(ticket)
 
-    reply = %{author: "Operator", body: "Acceptance criteria are clear and the module is listed.", created_at: ~U[2026-05-05 04:00:00Z]}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | comments: [reply]}])
+    {:ok, _message} = Messages.send_message(item.repo_key, "issue-linear-reply-1", "Acceptance criteria are clear and the module is listed.")
 
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
@@ -867,7 +854,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     read_the_change? =
       Enum.any?(state.repo_poll_cache, fn {_repo, entry} ->
-        Enum.any?(Map.get(entry, :issues, []), &(&1.id == issue_id and &1.comments != []))
+        Enum.any?(Map.get(entry, :issues, []), &(&1.id == issue_id and &1.description != "Almost ready"))
       end)
 
     cond do

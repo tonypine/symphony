@@ -17,8 +17,21 @@ defmodule SymphonyElixir.SelfHealTest do
 
   # The run store, standing in for the real one so a test can script every read and write.
   defmodule Store do
-    def get_ticket_state(_issue_id), do: Process.get(:ticket_state)
-    def list_all_ticket_states, do: Process.get(:ticket_states, [])
+    # The affected ticket's record (`:ticket_state`), or the record of a ticket a test put by id.
+    def get_ticket_state(issue_id) do
+      case {Map.get(Process.get(:tickets, %{}), issue_id), Process.get(:ticket_state)} do
+        {%{} = record, _state} -> record
+        {nil, %{issue_id: other}} when other != issue_id -> nil
+        {nil, state} -> state
+      end
+    end
+
+    def list_all_ticket_states do
+      case Process.get(:ticket_states, []) do
+        states when is_list(states) -> states ++ Map.values(Process.get(:tickets, %{}))
+        error -> error
+      end
+    end
 
     def record_ticket_self_heal(_repo_key, _issue_id, attrs) do
       Process.put(:recorded_self_heal, attrs)
@@ -49,7 +62,7 @@ defmodule SymphonyElixir.SelfHealTest do
     end
   end
 
-  # The tracker: the machine-label projection the holds go through, and the fix ticket's state.
+  # The tracker: the machine-label projection the holds go through.
   defmodule Tracker do
     def set_machine_label(issue_id, label) do
       Process.put(:machine_label, {issue_id, label})
@@ -57,7 +70,6 @@ defmodule SymphonyElixir.SelfHealTest do
     end
 
     def clear_machine_label(_issue_id, _label), do: :ok
-    def fetch_issue_by_identifier(identifier), do: Process.get({:fix_ticket_state, identifier}, {:error, :not_found})
 
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
@@ -159,6 +171,12 @@ defmodule SymphonyElixir.SelfHealTest do
   end
 
   # A ticket-state record carrying self-heal bookkeeping, as a previous run would have left it.
+  # Symphony's record of the ticket `identifier` (a fix ticket, a covering one), in `phase`.
+  defp put_ticket(identifier, issue_id, phase) do
+    record = TicketState.new(@symphony_repo_key, issue_id, %{issue_identifier: identifier, phase: phase})
+    Process.put(:tickets, Map.put(Process.get(:tickets, %{}), issue_id, record))
+  end
+
   defp recorded(repo_key, issue_id, attrs) do
     repo_key
     |> TicketState.new(issue_id)
@@ -480,7 +498,7 @@ defmodule SymphonyElixir.SelfHealTest do
     test "a failing check gets one open fix ticket per repo, whatever error each ticket hit" do
       other = recorded(@repo_key, "other-issue", %{component: "ci:specs", scope: @repo_key, signature: "specs: ERROR: other", fix_ticket: @fix_ticket})
       Process.put(:ticket_states, [other])
-      Process.put({:fix_ticket_state, @fix_ticket}, {:ok, %Issue{id: "fix-id", identifier: @fix_ticket, state: "Todo"}})
+      put_ticket(@fix_ticket, "fix-id", "Todo")
 
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome({:ci_check_failed, "specs", "ERROR: boom"}), terminal_states: ["Done"]))
       assert Process.get(:fixer_create) == nil
@@ -512,7 +530,7 @@ defmodule SymphonyElixir.SelfHealTest do
 
     test "reuses the open fix ticket another ticket already filed for the same failure, attaching the evidence" do
       Process.put(:ticket_states, [fix_record(":environment_unreachable")])
-      Process.put({:fix_ticket_state, @fix_ticket}, {:ok, %Issue{id: "fix-id", identifier: @fix_ticket, state: "In Progress"}})
+      put_ticket(@fix_ticket, "fix-id", "In Progress")
 
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome(:environment_unreachable), terminal_states: ["Done", "Canceled"]))
 
@@ -531,10 +549,11 @@ defmodule SymphonyElixir.SelfHealTest do
       Process.put(:ticket_states, [fix_record(":environment_unreachable", "TP-919")])
       Process.put(:create_result, {:ok, %{identifier: "TP-1001", url: "https://linear.app/acme/issue/TP-1001"}})
 
-      for fix_state <- [{:ok, %Issue{id: "fix-id", identifier: "TP-919", state: "Done"}}, {:error, :not_found}] do
+      for fix_state <- ["Done", :no_record] do
         Process.delete(:fixer_create)
         Process.delete(:fixer_attach)
-        Process.put({:fix_ticket_state, "TP-919"}, fix_state)
+        Process.delete(:tickets)
+        if fix_state != :no_record, do: put_ticket("TP-919", "fix-id", fix_state)
 
         log =
           capture_log(fn ->
@@ -553,7 +572,7 @@ defmodule SymphonyElixir.SelfHealTest do
     test "an open fix ticket of the same component but for a different failure is not reused" do
       # TP-919 tracked selecting a row in the Tickets table; this block is a missing signing key.
       Process.put(:ticket_states, [fix_record("the Tickets table row cannot be selected", "TP-919")])
-      Process.put({:fix_ticket_state, "TP-919"}, {:ok, %Issue{id: "fix-id", identifier: "TP-919", state: "In Progress"}})
+      put_ticket("TP-919", "fix-id", "In Progress")
 
       assert :filed =
                SelfHeal.heal(issue(), heal_opts(outcome("the QA build has no update signing key"), terminal_states: ["Done", "Canceled"]))
@@ -567,7 +586,7 @@ defmodule SymphonyElixir.SelfHealTest do
     test "a blocked QA outcome naming an open covering ticket holds the ticket on it and files nothing" do
       # TP-716 already tracks the QA tools the run lacks: the acceptance gate filed it, so no
       # self-heal record names it.
-      Process.put({:fix_ticket_state, "TP-716"}, {:ok, %Issue{id: "covering-id", identifier: "TP-716", state: "Merging"}})
+      put_ticket("TP-716", "covering-id", "Merging")
       outcome = outcome("a fake gh and a git checkout are missing on the QA host", %{covered_by: "TP-716"})
 
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome, terminal_states: ["Done", "Canceled"]))
@@ -581,14 +600,14 @@ defmodule SymphonyElixir.SelfHealTest do
       assert %{fix_ticket: "TP-716", component: "qa_environment"} = Process.get(:recorded_self_heal)
 
       # A covering ticket without a known state counts as open, as a blocker does.
-      Process.put({:fix_ticket_state, "TP-716"}, {:ok, %Issue{id: "covering-id", identifier: "TP-716", state: nil}})
+      put_ticket("TP-716", "covering-id", nil)
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome, terminal_states: ["Done", "Canceled"]))
       assert Process.get(:fixer_create) == nil
     end
 
     test "a covering ticket that is terminal, unreadable or the ticket itself covers nothing" do
-      Process.put({:fix_ticket_state, "TP-716"}, {:ok, %Issue{id: "covering-id", identifier: "TP-716", state: "Done"}})
-      Process.put({:fix_ticket_state, "TP-816"}, {:ok, issue(%{state: "QA"})})
+      put_ticket("TP-716", "covering-id", "Done")
+      put_ticket("TP-816", @issue_id, "QA")
 
       for covered_by <- ["TP-716", "TP-404", "TP-816"] do
         Process.delete(:fixer_create)
@@ -774,7 +793,7 @@ defmodule SymphonyElixir.SelfHealTest do
     end
 
     test "an open covering ticket holds the ticket on it even after an earlier failure was recorded" do
-      Process.put({:fix_ticket_state, "TP-1000"}, {:ok, %Issue{id: "covering-id", identifier: "TP-1000", state: "CI Fix"}})
+      put_ticket("TP-1000", "covering-id", "CI Fix")
       outcome = %{verdict: :blocked, reason: "needs TP-1000", steps: [%{name: "Watch the update banner", status: "blocked"}], findings: [], covered_by: "TP-1000"}
 
       for signature <- [SelfHeal.signature(outcome), "an older failure"] do
@@ -789,7 +808,7 @@ defmodule SymphonyElixir.SelfHealTest do
       end
 
       # Once the covering ticket is done, the recorded failure decides again.
-      Process.put({:fix_ticket_state, "TP-1000"}, {:ok, %Issue{id: "covering-id", identifier: "TP-1000", state: "Done"}})
+      put_ticket("TP-1000", "covering-id", "Done")
       Process.put(:ticket_state, recorded(@repo_key, @issue_id, %{component: "qa_environment", scope: @symphony_repo_key, signature: SelfHeal.signature(outcome)}))
 
       assert :escalated = SelfHeal.heal(issue(), heal_opts(outcome, attempts: 3, terminal_states: ["Done", "Canceled"]))
@@ -954,7 +973,7 @@ defmodule SymphonyElixir.SelfHealTest do
       Process.put(:attach_result, {:error, :linear_down})
 
       Process.put(:ticket_states, [fix_record(":environment_unreachable")])
-      Process.put({:fix_ticket_state, @fix_ticket}, {:ok, %Issue{id: "fix-id", identifier: @fix_ticket, state: "Todo"}})
+      put_ticket(@fix_ticket, "fix-id", "Todo")
 
       assert :filed = SelfHeal.heal(issue(), heal_opts(outcome(:environment_unreachable), terminal_states: ["Done", "Canceled"]))
       assert {@fix_ticket, _evidence} = Process.get(:fixer_attach)

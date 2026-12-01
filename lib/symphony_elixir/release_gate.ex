@@ -24,7 +24,8 @@ defmodule SymphonyElixir.ReleaseGate do
   One fix ticket is open at a time. While it is, the next merge's failed gate adds its evidence to
   that ticket as a comment instead of filing another: the gate stays red until the fix lands, and
   every merge in between fails it again. The open ticket is kept in the run store under
-  `{:release_gate_fix, repo_key}` and is forgotten once Linear says it is terminal.
+  `{:release_gate_fix, repo_key}` and is forgotten once its record in Symphony
+  (`SymphonyElixir.TicketRecord`) says it is terminal.
 
   The fix ticket is the one thing a red gate lets run (TP-1528):
 
@@ -56,14 +57,15 @@ defmodule SymphonyElixir.ReleaseGate do
   `main` the `macos` check runs the whole gate on every pull request (`.github/workflows/macos.yml`,
   the `changes` job). The fix ticket's acceptance says so.
 
-  Every effect is injectable: `opts[:fixer]`, `opts[:tracker]`, `opts[:run_store]`,
+  Every effect is injectable: `opts[:fixer]`, `opts[:tracker]` (the move to Todo), `opts[:run_store]`,
+  `opts[:store]` (the store the fix ticket's record is read from, `SymphonyElixir.RunStore`),
   `opts[:github]` with `opts[:gh_runner]`, `opts[:repos]` (`{:ok, repos}`, default
   `SymphonyElixir.Config.repos/0`), `opts[:terminal_states]` and `opts[:refresh]` (`repo_key -> term`).
   """
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, Orchestrator, ReleaseBuild, RunStore}
+  alias SymphonyElixir.{BuildInfo, Config, Orchestrator, ReleaseBuild, RunStore, TicketRecord}
   alias SymphonyElixir.GitHub.{FailedLog, PullRequest, Repo}
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
@@ -193,7 +195,7 @@ defmodule SymphonyElixir.ReleaseGate do
   defp later_attempt?(_attempt, _failed), do: true
 
   defp tell_passed(identifier, build, fix, opts) do
-    with {:ok, %{state: state}} <- tracker(opts).fetch_issue_by_identifier(identifier),
+    with {:ok, %{state: state}} <- read(identifier, opts),
          false <- terminal?(state, opts),
          {:error, reason} <- fixer(opts).attach(identifier, passed_comment(build, fix), opts) do
       Logger.warning("Could not tell #{identifier} that the release gate passed again: #{inspect(reason)}")
@@ -207,7 +209,7 @@ defmodule SymphonyElixir.ReleaseGate do
   `issues` (its active tickets). A build `SymphonyElixir.ReleaseBuild` keeps as published, of the
   commit that failed or of the newest merge to `main`, that is not older than the failure turns the
   gate green as `passed/2` does, in case its delivery was missed. Otherwise a fix ticket among
-  `issues` is open and dispatchable, and one not among them is read by identifier: one in Backlog or
+  `issues` is open and dispatchable, and one not among them is read from its record: one in Backlog or
   Triage is moved to Todo, and a terminal one lifts the hold (its fix merged, or a person closed it;
   a later failure files a new one). A read that fails changes nothing. `opts`: those of `failed/2`.
   """
@@ -242,7 +244,7 @@ defmodule SymphonyElixir.ReleaseGate do
 
   defp reconcile_ticket(issues, repo_key, %{identifier: identifier} = fix, opts) do
     with false <- Enum.any?(issues, &match?(%{identifier: ^identifier}, &1)),
-         {:ok, %{state: state} = issue} <- tracker(opts).fetch_issue_by_identifier(identifier) do
+         {:ok, %{state: state} = issue} <- read(identifier, opts) do
       if terminal?(state, opts) do
         remember(repo_key, %{fix | red: false}, opts)
         Logger.warning("The release gate's fix ticket #{identifier} is #{state}; the gate no longer holds the tickets of #{repo_key}")
@@ -336,12 +338,12 @@ defmodule SymphonyElixir.ReleaseGate do
     end
   end
 
-  # The fix ticket still open in Linear, or nil: a terminal one, one Linear no longer has, and one
-  # that cannot be read now are all forgotten or left out, so a new failure files a new ticket
-  # rather than writing on a closed one.
+  # The fix ticket still open by its record, or nil: a terminal one, one with no record (Linear removed
+  # it, or it was never observed), and one that cannot be read now are all forgotten or left out, so a
+  # new failure files a new ticket rather than writing on a closed one.
   defp open_ticket(repo_key, opts) do
     with %{identifier: identifier} when is_binary(identifier) <- store(opts).get_github_updates(key(repo_key)),
-         {:ok, %{state: state} = issue} <- tracker(opts).fetch_issue_by_identifier(identifier),
+         {:ok, %{state: state} = issue} <- read(identifier, opts),
          false <- terminal?(state, opts) do
       to_todo(issue, opts)
       identifier
@@ -360,9 +362,10 @@ defmodule SymphonyElixir.ReleaseGate do
   defp attempt(_build), do: nil
 
   # The fix ticket is dispatched only from Todo: one Linear (or anyone) left in Backlog or Triage is
-  # moved there. A read or a move that fails is tried again by the next poll (`reconcile/3`).
+  # moved there. One with no record yet, a read or a move that fails is tried again by the next poll
+  # (`reconcile/3`).
   defp ensure_todo(identifier, opts) do
-    case tracker(opts).fetch_issue_by_identifier(identifier) do
+    case read(identifier, opts) do
       {:ok, issue} -> to_todo(issue, opts)
       {:error, _reason} -> :ok
     end
@@ -550,5 +553,6 @@ defmodule SymphonyElixir.ReleaseGate do
   defp github(opts), do: Keyword.get(opts, :github, PullRequest)
   defp fixer(opts), do: Keyword.get(opts, :fixer, SymphonyElixir.SelfHeal.Fixer)
   defp tracker(opts), do: Keyword.get(opts, :tracker, SymphonyElixir.Tracker)
+  defp read(identifier, opts), do: TicketRecord.fetch(identifier, Keyword.take(opts, [:store]))
   defp store(opts), do: Keyword.get(opts, :run_store, RunStore)
 end

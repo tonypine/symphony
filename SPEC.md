@@ -3723,7 +3723,9 @@ re-establishes the hold if checks are still pending.
 
 The orchestrator continues to own active-state dispatch, retry, run-store run records, and
 dashboard-visible agent execution. The PR review poller owns review-comment polling, its rework
-transitions and tracked PR cleanup; the PR and CI watcher owns every CI and merge decision. Pending
+transitions and tracked PR cleanup, and settles a merged PR once: it reads the ticket from its
+record, never moves one whose record is closed, and a later poll of the same merged PR moves nothing.
+The PR and CI watcher owns every CI and merge decision. Pending
 review-comment, merge-conflict, and CI-failure prompt context lookups use the issue's repository
 scope when one is known, and otherwise search the configured repositories.
 
@@ -5840,10 +5842,10 @@ Orchestrator behavior on tracker errors:
   `Issue` remove marks the record removed, within the request and bounded in time; a failure is
   logged and counted and the answer stays `200`. Every other read of Linear counts how often the webhook brought a
   change first (`compare` in `linear_webhooks`). Nothing dispatches from the record yet.
-- Request budget: the CI and PR review pollers each read their watched states once per poll for
-  every repository together, not once per repository; the PR review poller takes an issue it needs
-  from that read before asking Linear for it. With `assignee: me`, the viewer behind the API key is
-  looked up once and reused.
+- Request budget: the CI and PR review pollers read their watched tickets from Symphony's ticket
+  records, once per poll for every repository together, and make no Linear request; the PR review
+  poller takes an issue it needs outside those from its record. With `assignee: me`, the viewer
+  behind the API key is looked up once and reused.
 
 ### 11.5 Tracker Writes (Important Boundary)
 

@@ -311,7 +311,6 @@ defmodule SymphonyElixir.WorkspaceWorktreeBranchesTest do
                 {:ok, %Issue{id: "issue-586", identifier: "TP-586", state: "In Progress"}},
                 {:ok, %Issue{id: "issue-586", identifier: "TP-586", state: "Rework"}},
                 {:ok, %Issue{id: "issue-586", identifier: "TP-586", state: nil}},
-                {:error, {:linear_graphql_errors, [%{"message" => "Rate limited"}, "unexpected"]}},
                 {:error, :timeout}
               ] do
             lookup = fn identifier ->
@@ -358,10 +357,9 @@ defmodule SymphonyElixir.WorkspaceWorktreeBranchesTest do
       for {{sibling, lookup_result}, index} <-
             Enum.with_index([
               {"TP-700", {:ok, %Issue{id: "issue-700", identifier: "TP-700", state: "Done"}}},
-              {"TP-701", {:error, :issue_not_found}},
-              {"TP-702", {:error, {:linear_graphql_errors, [%{"message" => "Entity not found: Issue"}]}}},
+              {"TP-701", {:error, :ticket_record_not_found}},
               # The renamed issue's own old workspace resolves to this very issue.
-              {"TON-703", {:ok, %Issue{id: "issue-taker-3", identifier: "TP-703", state: "In Progress"}}}
+              {"TON-703", {:ok, %Issue{id: "issue-taker-2", identifier: "TP-703", state: "In Progress"}}}
             ]) do
         assert {:ok, sibling_workspace} = Workspace.create_for_issue(sibling)
         git!(sibling_workspace, ["push", "origin", "auto/#{sibling}"])

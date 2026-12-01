@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Workspace do
     PathSafety,
     ProcessTree,
     SSH,
-    Tracker,
+    TicketRecord,
     WorkflowSource,
     WorkspaceRemoval
   }
@@ -247,8 +247,9 @@ defmodule SymphonyElixir.Workspace do
   #     other issues a running or retrying agent owns. Their worktrees are never
   #     detached to release a branch for this issue.
   #   * `:sibling_issue_lookup` - reads the issue a sibling worktree belongs to by
-  #     identifier, as `Tracker.fetch_issue_by_identifier/1` (the default) does. A
-  #     sibling's worktree is detached only when its issue is terminal or unknown.
+  #     identifier from Symphony's record, as `TicketRecord.fetch/1` (the default)
+  #     does. A sibling's worktree is detached only when its issue is terminal or
+  #     has no record.
   #   * `:on_hook` - called with `{:started, hook_name, timeout_ms}` and
   #     `{:finished, hook_name}` around each hook run.
   @spec create_for_issue(map() | String.t() | nil, worker_host(), String.t() | nil, keyword()) ::
@@ -258,7 +259,7 @@ defmodule SymphonyElixir.Workspace do
       issue_or_identifier
       |> issue_context(repo_key)
       |> Map.put(:active_workspaces, normalize_identifier_set(Keyword.get(opts, :active_workspace_identifiers, [])))
-      |> Map.put(:sibling_issue_lookup, Keyword.get(opts, :sibling_issue_lookup, &Tracker.fetch_issue_by_identifier/1))
+      |> Map.put(:sibling_issue_lookup, Keyword.get(opts, :sibling_issue_lookup, &TicketRecord.fetch/1))
       |> Map.put(:on_hook, Keyword.get(opts, :on_hook))
 
     try do
@@ -842,9 +843,8 @@ defmodule SymphonyElixir.Workspace do
 
   # An open issue whose agent is not running right now (held by the usage limit,
   # waiting on sub-tickets or a review) comes back to its worktree, so only a
-  # terminal or unknown issue gives its branch up. One that resolves to this very
-  # issue is its own pre-rename workspace. A failed lookup keeps the branch.
-  # Linear answers an unknown identifier with an "Entity not found" GraphQL error.
+  # terminal issue, or one with no record, gives its branch up. One that resolves to
+  # this very issue is its own pre-rename workspace. A failed lookup keeps the branch.
   defp sibling_issue_closed?(identifier, %{issue_id: issue_id, lookup: lookup}) do
     case lookup.(identifier) do
       {:ok, %{id: ^issue_id}} when is_binary(issue_id) ->
@@ -853,11 +853,8 @@ defmodule SymphonyElixir.Workspace do
       {:ok, %{state: state}} ->
         terminal_issue_state?(state)
 
-      {:error, :issue_not_found} ->
+      {:error, :ticket_record_not_found} ->
         true
-
-      {:error, {:linear_graphql_errors, _errors} = reason} ->
-        Tracker.issue_not_found?(reason)
 
       {:error, reason} ->
         Logger.warning("Kept workspace branch on sibling worktree; issue lookup failed sibling=#{identifier} reason=#{inspect(reason)}")

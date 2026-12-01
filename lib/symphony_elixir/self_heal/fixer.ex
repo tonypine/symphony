@@ -32,7 +32,7 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
   require Logger
 
-  alias SymphonyElixir.{Config, Linear, RepoTeams}
+  alias SymphonyElixir.{Config, Linear, RepoTeams, TicketRecord}
   alias SymphonyElixir.Linear.{Client, Issue}
 
   # Linear's priority scale: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
@@ -83,10 +83,13 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
   def relate(_issue, _ticket, _opts), do: {:error, :invalid_related}
 
-  @doc "Attaches `body` as a comment on the fix ticket named `identifier`."
+  @doc """
+  Attaches `body` as a comment on the fix ticket named `identifier`, found by its record in Symphony
+  (`SymphonyElixir.TicketRecord`, `opts[:store]`).
+  """
   @spec attach(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def attach(identifier, body, opts) when is_binary(identifier) and is_binary(body) do
-    with {:ok, issue} <- tracker(opts).fetch_issue_by_identifier(identifier) do
+    with {:ok, issue} <- TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       tracker(opts).create_comment(issue.id, body)
     end
   end

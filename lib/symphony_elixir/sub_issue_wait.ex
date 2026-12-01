@@ -171,10 +171,14 @@ defmodule SymphonyElixir.SubIssueWait do
   A groomed ticket (`groomed?/1`) waits on every sub-ticket it has: one in `Backlog` holds it too,
   and with all of them ended it still waits there, for the Conductor's final check of the whole
   ticket (`SymphonyElixir.Conductor.Tree`), which closes it.
+
+  `issue` is the ticket as Symphony's record holds it (`SymphonyElixir.TicketRecord`): its state is
+  the record's phase and its sub-issues the record's. A ticket whose record is closed (its phase is
+  one of `terminal_states`, as after the final check) never waits: nothing moves it back.
   """
   @spec wait_on_merge?(Issue.t() | term(), Enumerable.t(String.t()), Schema.t() | term()) :: boolean()
   def wait_on_merge?(%Issue{} = issue, terminal_states, settings) do
-    enabled?(settings) and holding_sub_issues(issue, terminal_states) != []
+    enabled?(settings) and not closed?(issue, terminal_states) and holding_sub_issues(issue, terminal_states) != []
   end
 
   def wait_on_merge?(_issue, _terminal_states, _settings), do: false
@@ -342,6 +346,11 @@ defmodule SymphonyElixir.SubIssueWait do
       true -> started_sub_issues(issue, terminal_states)
     end
   end
+
+  defp closed?(%Issue{state: state}, terminal_states) when is_binary(state),
+    do: Enum.any?(terminal_states, &(normalize(&1) == normalize(state)))
+
+  defp closed?(_issue, _terminal_states), do: false
 
   defp merged?(%Issue{id: issue_id} = issue), do: RunStore.merged_wait?(issue_id) == true or merged_pull_request?(issue)
 

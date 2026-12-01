@@ -12,7 +12,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     SubIssueWait.reset_for_test("Waiting on sub-tickets")
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"]},
       %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}
     ])
@@ -37,7 +37,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       assert move == Atom.to_string(action)
     end
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"]}
     ])
 
@@ -46,11 +46,11 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     assert %{"move" => "approve_plan", "to_state" => "Waiting on sub-tickets"} = Jason.decode!(conn.resp_body)
   end
 
-  test "move puts any ticket Symphony tracks in the phase named, answers a move to where it is, and refuses one it doesn't track", %{moves: moves} do
+  test "move puts any ticket Symphony tracks in the phase named, answers a move to where it is, and finds no ticket it has no record of", %{moves: moves} do
     owned = %Issue{id: "owned", identifier: "MOT-70", title: "Parked work", state: "Backlog", repo_key: "repo-api"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [owned])
     RunStore.delete_ticket_state("owned")
     :ok = SymphonyElixir.TicketSignals.record_phase("repo-api", "owned", "Backlog")
+    put_issues([owned])
 
     conn = post(:move, %{"issue_identifier" => "MOT-70", "to" => "In Progress", "note" => "Its work is committed"}, moves)
 
@@ -58,7 +58,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     assert %{"move" => "move", "from_state" => "Backlog", "to_state" => "In Progress", "moved" => true} = Jason.decode!(conn.resp_body)
     assert_received {:memory_tracker_state_update, "owned", "In Progress"}
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{owned | state: "In Progress"}])
+    put_issues([%{owned | state: "In Progress"}])
     assert %{"moved" => false} = Jason.decode!(post(:move, %{"issue_identifier" => "MOT-70", "to" => "In Progress"}, moves).resp_body)
     assert {409, "move_not_allowed", "Shipping is not a phase of MOT-70's workflow" <> _rest} = error(post(:move, %{"issue_identifier" => "MOT-70", "to" => "Shipping"}, moves))
 
@@ -66,14 +66,12 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     assert %{"to_state" => "Backlog", "moved" => true} = Jason.decode!(post(:move, %{"issue_identifier" => "MOT-70", "to" => "Backlog"}, moves).resp_body)
     assert %{phase: "Backlog", phase_owner: :symphony} = RunStore.get_ticket_state("owned")
 
-    # A ticket read from Linear carries no repo key: its record's repo routes it (TP-1566), so the one
-    # Symphony doesn't track has no record either.
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{owned | repo_key: nil}])
+    # The ticket is read from its record, under the record's repo (TP-1566); one Symphony has no
+    # record of is not found.
     assert %{"to_state" => "Todo", "moved" => true} = Jason.decode!(post(:move, %{"issue_identifier" => "MOT-70", "to" => "Todo"}, moves).resp_body)
     RunStore.delete_ticket_state("owned")
 
-    assert error(post(:move, %{"issue_identifier" => "MOT-70", "to" => "Todo"}, moves)) ==
-             {409, "move_not_allowed", "MOT-70 is in no repository Symphony is configured for, so Symphony doesn't track it"}
+    assert {404, "issue_not_found", _message} = error(post(:move, %{"issue_identifier" => "MOT-70", "to" => "Todo"}, moves))
   end
 
   test "decisions answers each of a plan's questions under the request its pick names", %{moves: moves} do
@@ -88,7 +86,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "unblock releases a pause in place, and refuses a ticket with nothing to release", %{moves: moves} do
     held = %Issue{id: "held", identifier: "MOT-60", title: "Blocked work", state: "In Progress", repo_key: "repo-api"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [held])
+    put_issues([held])
     :ok = SymphonyElixir.Pauses.stop({:ticket, "repo-api", "held"}, DateTime.utc_now())
 
     conn = post(:unblock, %{"issue_identifier" => "MOT-60"}, moves)
@@ -103,7 +101,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "TP-1566: unblock on a ticket read with no repo key releases the pause under its record's repository", %{moves: moves} do
     held = %Issue{id: "held", identifier: "MOT-60", title: "Blocked work", state: "In Progress"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [held])
+    put_issues([held])
     :ok = RunStore.put_ticket_state(%{repo_key: "repo-api", issue_id: "held", issue_identifier: "MOT-60", phase: "In Progress"})
     :ok = SymphonyElixir.Pauses.stop({:ticket, "repo-api", "held"}, DateTime.utc_now())
 
@@ -116,7 +114,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "decide answers a held ticket in place, and a redirecting answer moves it through the guard", %{moves: moves} do
     held = %Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "repo-api"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [held])
+    put_issues([held])
     ask("Add it", "Add it?")
 
     params = %{
@@ -156,7 +154,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       options: [%{label: "Add it", effect: "It is added.", recommended: true}, %{label: "Leave it", effect: "Nothing changes."}]
     }
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"], repo_key: "default"},
       %Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "default"}
     ])
@@ -190,7 +188,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       options: [%{label: "One column", effect: "One column.", recommended: true}, %{label: "Two columns", effect: "Two columns."}]
     }
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"], repo_key: "default"},
       %Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "default"}
     ])
@@ -239,7 +237,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "decide \"Run it again\" with words on a loop-guard question runs the ticket again, and a replay answers already_decided (TP-1417)",
        %{moves: moves} do
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "looped", identifier: "MOT-80", title: "Looping work", state: "In Progress", repo_key: "default"}
     ])
 
@@ -269,7 +267,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "Continue to QA on a Code Review escalation moves the ticket into QA; an unconfigured target is a 422 that keeps the question open", %{moves: moves} do
     held = %Issue{id: "held", identifier: "MOT-60", title: "Escalated", state: "Code Review", repo_key: "repo-api"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [held])
+    put_issues([held])
 
     params = %{
       "issue_identifier" => "MOT-60",
@@ -323,7 +321,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "a pause the store refuses to lift is a 502", %{moves: moves} do
     held = %Issue{id: "held", identifier: "MOT-60", title: "Blocked work", state: "In Progress", repo_key: "repo-api"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [held])
+    put_issues([held])
     :ok = SymphonyElixir.Pauses.stop({:ticket, "repo-api", "held"}, DateTime.utc_now())
     release = fn _ticket, _held -> {:error, :boom} end
 
@@ -334,7 +332,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   test "undo takes the last move back", %{moves: moves} do
     assert post(:backlog, %{"issue_identifier" => "MOT-40"}, moves).status == 200
     parked = %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "Backlog"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
+    put_issues([parked])
 
     conn = post(:undo, %{"issue_identifier" => "MOT-40"}, moves)
 
@@ -351,7 +349,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   test "restart resets the ticket and moves it to In Progress", %{moves: moves} do
     pr_url = "https://github.com/example/repo/pull/40"
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "Rework", repo_key: "default"}
     ])
 
@@ -372,7 +370,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   test "a reset GitHub refuses is a 502 restart_incomplete", %{moves: moves} do
     pr_url = "https://github.com/example/repo/pull/40"
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    put_issues([
       %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "Rework", repo_key: "default"}
     ])
 
@@ -438,7 +436,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   end
 
   test "an unknown ticket is a 404 and a Linear failure a 502", %{moves: moves} do
-    assert error(post(:backlog, %{"issue_identifier" => "MOT-404"}, moves)) == {404, "issue_not_found", "MOT-404 was not found in Linear"}
+    assert error(post(:backlog, %{"issue_identifier" => "MOT-404"}, moves)) == {404, "issue_not_found", "MOT-404 has no record in Symphony"}
 
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
     assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) == {502, "linear_error", "Linear request failed: :boom"}
@@ -544,5 +542,26 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     record = RunStore.get_ticket_state(issue_id) || TicketState.new("default", issue_id)
     comments = %{question_id => %{comment: comment_id, reply: nil}}
     :ok = RunStore.put_ticket_state(%{record | projected: %{labels: [], section: nil, comments: comments}})
+  end
+  # The tickets as Linear holds them (the memory tracker the moves write to) and as Symphony's record
+  # holds them, which the moves read: a ticket that routes to a repository gets its record, or the
+  # record it has takes the ticket's state and fields.
+  defp put_issues(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+
+    for issue <- issues do
+      case SymphonyElixir.Routing.Resolver.with_repo_key(issue, Config.system!().repos) do
+        %Issue{repo_key: repo_key} when is_binary(repo_key) ->
+          fields = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, labels: issue.labels, sub_issues: issue.sub_issues}
+
+          case RunStore.get_ticket_state(issue.id) do
+            nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: issue.id}, fields))
+            _record -> :ok = RunStore.update_ticket_state(issue.id, fields)
+          end
+
+        _unrouted ->
+          :ok
+      end
+    end
   end
 end

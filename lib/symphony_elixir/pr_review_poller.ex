@@ -7,9 +7,8 @@ defmodule SymphonyElixir.PrReviewPoller do
   `Merging`: the watcher reads them here (`review_comments/5`) and its rule R13 sends the ticket
   back to `In Progress`. Only a ticket in another phase is sent back by this poller.
 
-  Its watched tickets come from Linear under `dispatch.source: poll`, and from Symphony's ticket
-  records under `record` (`SymphonyElixir.Dispatch.Candidates.issues_in_phases/2`), with no Linear
-  request.
+  Its watched tickets come from Symphony's ticket records
+  (`SymphonyElixir.Dispatch.Candidates.issues_in_phases/2`), with no Linear request.
   """
 
   use GenServer
@@ -20,7 +19,7 @@ defmodule SymphonyElixir.PrReviewPoller do
   alias SymphonyElixir.GitHub.{CommentMarker, PullRequest}
   alias SymphonyElixir.Learnings.Reflection
   alias SymphonyElixir.Linear.{Issue, Usage}
-  alias SymphonyElixir.{SubIssueWait, TicketPullRequest, TicketSignals, Tracker, TransitionGuard}
+  alias SymphonyElixir.{SubIssueWait, TicketPullRequest, TicketRecord, TicketSignals, Tracker, TransitionGuard}
   alias SymphonyElixir.{Workspace, WorkspaceRemoval}
 
   @merging_state "Merging"
@@ -30,6 +29,7 @@ defmodule SymphonyElixir.PrReviewPoller do
   @approved "APPROVED"
   @closed_pr_states ["CLOSED"]
   @merged_pr_state "MERGED"
+  @merged_action "merged"
   @github_error_backoff_threshold 3
   @max_github_error_backoff_ms 300_000
   # Upper bound on the per-PR reply ledger we carry across cursor advances. The
@@ -474,7 +474,7 @@ defmodule SymphonyElixir.PrReviewPoller do
     end
   end
 
-  # The tracker's state query already spans every repository, so one read of the states any
+  # The records' read already spans every repository, so one read of the states any
   # repository watches serves them all this cycle; each repository keeps only the states its own
   # settings watch.
   defp prefetch_watched_issues(repo_keys, opts) do
@@ -620,14 +620,8 @@ defmodule SymphonyElixir.PrReviewPoller do
     end
   end
 
-  # The tickets of every repository in `states`: from their records under `dispatch.source: record`,
-  # with no Linear request, else read from Linear.
-  defp issues_in_states(states, opts) do
-    case Config.dispatch_source() do
-      "record" -> Candidates.issues_in_phases(states, store: Keyword.get(opts, :run_store, RunStore))
-      _poll -> Keyword.get(opts, :tracker, Tracker).fetch_issues_by_states(states)
-    end
-  end
+  # The tickets of every repository in `states`, from their records.
+  defp issues_in_states(states, opts), do: Candidates.issues_in_phases(states, store: Keyword.get(opts, :run_store, RunStore))
 
   defp issue_in_states?(%Issue{state: state}, states) when is_binary(state),
     do: Enum.any?(states, &(normalize_state_name(&1) == normalize_state_name(state)))
@@ -827,18 +821,40 @@ defmodule SymphonyElixir.PrReviewPoller do
   # GitHub merged the PR. A ticket in a phase the PR and CI watcher decides for is its to close out
   # (rule R2), whoever merged it: it moves the ticket to Done before it marks the PR finished, so
   # here it only gets the merged cleanup. In another phase an issue with sub-issues still open waits
-  # on them instead of closing (see SubIssueWait.wait_on_merge?/3), even when Linear's GitHub
-  # integration moved it to Done already. Then the usual merged cleanup.
+  # on them instead of closing (see SubIssueWait.wait_on_merge?/3), read from its record: one whose
+  # record is closed is never moved. Then the usual merged cleanup.
+  #
+  # The merge is settled once per merged PR: the review record keeps `last_action: "merged"` once it
+  # went through, so a later poll of the same PR (its cleanup deferred while the ticket stays open)
+  # makes no move, also after a restart.
   defp finish_merged(record, settings, opts, now) do
-    if watcher_phase?(record, opts) do
-      {:ok, record}
-    else
-      finish_pull_request(record, "merged", opts)
+    cond do
+      watcher_phase?(record, opts) ->
+        {:ok, record}
 
-      case move_merged_issue(record, settings, opts) do
-        :ok -> {:ok, record}
-        {:error, action, reason} -> record_transition_error(record, %{}, opts, now, action, reason)
-      end
+      merge_settled?(record) ->
+        {:ok, record}
+
+      true ->
+        finish_pull_request(record, "merged", opts)
+
+        with :ok <- move_merged_issue(record, settings, opts),
+             {:ok, record} <- mark_merge_settled(record, opts, now) do
+          {:ok, record}
+        else
+          {:error, action, reason} -> record_transition_error(record, %{}, opts, now, action, reason)
+        end
+    end
+  end
+
+  defp merge_settled?(record), do: Map.get(record, :last_action) == @merged_action
+
+  defp mark_merge_settled(record, opts, now) do
+    attrs = %{last_action: @merged_action, last_action_at: now, updated_at: now}
+
+    case update_review(opts, record, attrs) do
+      :ok -> {:ok, Map.merge(record, attrs)}
+      {:error, reason} -> {:error, "merged", reason}
     end
   end
 
@@ -860,8 +876,8 @@ defmodule SymphonyElixir.PrReviewPoller do
     end
   end
 
-  # The issue when it must wait on its sub-issues, nil when not (or when it is gone). The state off
-  # costs no read.
+  # The issue, read from its record, when it must wait on its sub-issues; nil when not (or when it
+  # has no record). The state off costs no read.
   defp merged_issue_waiting_on_sub_issues(record, settings, opts) do
     if SubIssueWait.enabled?(settings) do
       terminal_states = settings.tracker.terminal_states
@@ -1997,26 +2013,22 @@ defmodule SymphonyElixir.PrReviewPoller do
   end
 
   defp fetch_review_issue(record, opts) do
-    tracker = Keyword.get(opts, :tracker, Tracker)
     issue_id = Map.get(record, :issue_id)
 
     with issue_id when is_binary(issue_id) and issue_id != "" <- issue_id,
-         {:ok, issues} <- watched_or_fetched_issue(issue_id, tracker, opts),
-         %Issue{} = issue <- Enum.find(issues, &(&1.id == issue_id)) do
+         {:ok, %Issue{} = issue} <- watched_or_recorded_issue(issue_id, opts) do
       {:ok, issue}
     else
-      nil -> :missing
-      "" -> :missing
-      {:error, reason} -> {:error, reason}
+      {:error, reason} -> if TicketRecord.not_found?(reason), do: :missing, else: {:error, reason}
       _other -> :missing
     end
   end
 
-  # This cycle's watched issues already hold every watched issue; only others cost a Linear read.
-  defp watched_or_fetched_issue(issue_id, tracker, opts) do
-    case opts |> Keyword.get(:watched_issues, []) |> Enum.filter(&match?(%Issue{id: ^issue_id}, &1)) do
-      [] -> tracker.fetch_issue_states_by_ids([issue_id])
-      issues -> {:ok, issues}
+  # This cycle's watched issues already hold every watched issue; any other is read from its record.
+  defp watched_or_recorded_issue(issue_id, opts) do
+    case opts |> Keyword.get(:watched_issues, []) |> Enum.find(&match?(%Issue{id: ^issue_id}, &1)) do
+      nil -> TicketRecord.fetch(issue_id, store: Keyword.get(opts, :run_store, RunStore))
+      issue -> {:ok, issue}
     end
   end
 

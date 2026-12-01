@@ -85,16 +85,16 @@ defmodule SymphonyElixir.DependencyGateTest do
     RunStore.delete_ticket_state("issue-dependency-gate-terminal")
     on_exit(fn -> RunStore.delete_ticket_state("issue-dependency-gate-terminal") end)
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | state: "Done"}])
-    # The gate's repository is the one the ticket's record belongs to.
+    # The gate's repository is the one the ticket's record belongs to, and its phase the one the gate reads.
     :ok = put_ticket_record(issue.id)
+    :ok = RunStore.update_ticket_state(issue.id, %{issue_identifier: issue.identifier, phase: "Done"})
     gate = DependencyGate.build("/tmp/workspace", issue, nil)
 
     assert :ok = DependencyGate.react_to_hold(gate, [])
     assert :ok = DependencyGate.react_to_audit_error(gate, :boom)
     refute_received {:memory_tracker_state_update, "issue-dependency-gate-terminal", _state}
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    :ok = RunStore.update_ticket_state(issue.id, %{phase: "In Progress"})
 
     assert :ok = DependencyGate.react_to_hold(gate, [])
     # The question is asked under the repository of the ticket's record, as the request's writer is given it.
@@ -143,15 +143,24 @@ defmodule SymphonyElixir.DependencyGateTest do
     assert RunStore.list_ticket_events(issue.id, []) == []
   end
 
-  test "issue_terminal? reads the refreshed state and treats lookup failures as active" do
+  test "issue_terminal? reads the phase of the ticket's record and treats a missing record as active" do
     write_workflow_file!(Workflow.workflow_file_path())
     issue = %Issue{id: "issue-terminal-check", state: "In Progress"}
+    RunStore.delete_ticket_state(issue.id)
+    on_exit(fn -> RunStore.delete_ticket_state(issue.id) end)
 
-    assert DependencyGate.issue_terminal?(issue, fn ["issue-terminal-check"] -> {:ok, [%{issue | state: " done "}]} end)
-    refute DependencyGate.issue_terminal?(issue, fn _ids -> {:ok, [issue]} end)
-    refute DependencyGate.issue_terminal?(issue, fn _ids -> {:ok, []} end)
-    refute DependencyGate.issue_terminal?(issue, fn _ids -> {:error, :rate_limited} end)
-    refute DependencyGate.issue_terminal?(nil, fn _ids -> flunk("no lookup without an issue id") end)
+    refute DependencyGate.issue_terminal?(issue)
+
+    :ok = put_ticket_record(issue.id)
+    refute DependencyGate.issue_terminal?(issue)
+
+    :ok = RunStore.update_ticket_state(issue.id, %{phase: "In Progress"})
+    refute DependencyGate.issue_terminal?(issue)
+
+    :ok = RunStore.update_ticket_state(issue.id, %{phase: " done "})
+    assert DependencyGate.issue_terminal?(issue)
+
+    refute DependencyGate.issue_terminal?(nil)
   end
 
   test "workspace_missing? only reports local workspaces that are gone" do

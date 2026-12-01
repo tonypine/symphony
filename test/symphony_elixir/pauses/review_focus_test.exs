@@ -38,6 +38,7 @@ defmodule SymphonyElixir.Pauses.ReviewFocusTest do
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     Application.put_env(:symphony_elixir, :pause_projector, true)
     :ok = RunStore.clear()
+    :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-817", title: "T", phase: "In Progress", description: "Ship it."})
 
     on_exit(fn ->
       Application.put_env(:symphony_elixir, :pause_projector, false)

@@ -3345,14 +3345,15 @@ project, as under `poll`, with no Linear read. With `assignee: me`, the watcher 
 learn whose tickets are the worker's: until then its tick fails and keeps what it watched. Under
 `poll` it reads Linear each tick, as before.
 
-**The PR review poller and the CI poller under `record`.** Each poll takes its tickets (those in the
-code-review state, the QA state, `Rework` and, where it watches it, `Merging`) from every
-repository's records, by the same filter as dispatch with its states in place of the active ones,
-instead of reading those states from Linear: a poll makes no Linear request, and a record a webhook
-marked removed is never listed. Review comments and CI results still reach their tickets: the
-GitHub reads are unchanged. With `assignee: me` the pollers, like the watcher, wait for a poll to
-learn whose tickets are the worker's, and fail that poll until then. Under `poll` each poll reads
-those states from Linear, as before.
+**The PR review poller and the CI poller.** Whatever `source` says, each poll takes its tickets
+(those in the code-review state, the QA state, `Rework` and, where it watches it, `Merging`) from
+every repository's records, by the same filter as dispatch with its states in place of the active
+ones: a poll makes no Linear request, and a record a webhook marked removed is never listed. A
+ticket a poll needs outside those states (a merged PR's, say) is read from its record too. Review
+comments and CI results still reach their tickets: the GitHub reads are unchanged. With
+`assignee: me` the pollers, like the watcher, wait for a poll to learn whose tickets are the
+worker's, and fail that poll until then. A merged PR moves its ticket at most once: a ticket whose
+record is closed is never moved by it, and a later poll of the same merged PR moves nothing.
 
 **Hand moves under `record`.** The phase Symphony owns is not read back from Linear. A ticket's
 phase is Symphony's once Symphony or the Director moved it (a claim, a handoff, a verdict, a move

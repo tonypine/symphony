@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Quality do
 
   require Logger
 
-  alias SymphonyElixir.{Config, RunStore, TicketPullRequest, Tracker, URLUtils}
+  alias SymphonyElixir.{Config, RunStore, TicketPullRequest, TicketRecord, URLUtils}
   alias SymphonyElixir.Linear.Issue
 
   @default_window_limit 50
@@ -164,12 +164,11 @@ defmodule SymphonyElixir.Quality do
     }
   end
 
+  # The ticket as Symphony's record holds it now (`SymphonyElixir.TicketRecord`), for its labels; the
+  # run's own copy when it has no record.
   defp maybe_refresh_issue(running_entry, opts) do
     if Keyword.get(opts, :refresh_issue?, true) do
-      tracker = Keyword.get(opts, :tracker, Tracker)
-      issue = Map.get(running_entry, :issue)
-
-      case refresh_issue(issue, tracker) do
+      case refresh_issue(Map.get(running_entry, :issue), opts) do
         %Issue{} = refreshed_issue -> Map.put(running_entry, :issue, refreshed_issue)
         nil -> running_entry
       end
@@ -178,28 +177,18 @@ defmodule SymphonyElixir.Quality do
     end
   end
 
-  defp refresh_issue(%Issue{id: issue_id}, tracker) when is_binary(issue_id) do
-    case tracker.fetch_issue_states_by_ids([issue_id]) do
-      {:ok, [%Issue{} = issue | _]} ->
+  defp refresh_issue(%Issue{id: issue_id}, opts) when is_binary(issue_id) do
+    case TicketRecord.fetch(issue_id, Keyword.take(opts, [:store])) do
+      {:ok, issue} ->
         issue
-
-      {:ok, []} ->
-        nil
 
       {:error, reason} ->
         Logger.debug("Unable to refresh issue for quality eval log: #{inspect(reason)}")
         nil
     end
-  rescue
-    exception ->
-      Logger.debug("Unable to refresh issue for quality eval log: #{Exception.message(exception)}")
-      nil
-  catch
-    _kind, _reason ->
-      nil
   end
 
-  defp refresh_issue(_issue, _tracker), do: nil
+  defp refresh_issue(_issue, _opts), do: nil
 
   # The ticket's PR from Symphony's record, when the run did not report one itself.
   defp ticket_pr_url(%Issue{} = issue, repo_key), do: TicketPullRequest.current_url(%{issue | repo_key: issue.repo_key || repo_key})

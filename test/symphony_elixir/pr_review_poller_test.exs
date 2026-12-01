@@ -4,36 +4,11 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Notifications.Event
   alias SymphonyElixir.PrReviewPoller
-  alias SymphonyElixir.{TicketObservation, TicketPullRequest, TicketState}
+  alias SymphonyElixir.{TicketObservation, TicketPlan, TicketPullRequest, TicketState}
 
   @repo_key "default"
 
   defmodule FakeTracker do
-    alias SymphonyElixir.Linear.Issue
-
-    @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]}
-    def fetch_issues_by_states(_states) do
-      {:ok, Application.get_env(:symphony_elixir, :pr_review_test_issues, [])}
-    end
-
-    @spec fetch_issue_states_by_ids([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
-    def fetch_issue_states_by_ids(issue_ids) do
-      wanted = MapSet.new(issue_ids)
-
-      case Application.get_env(:symphony_elixir, :pr_review_test_issue_states_error) do
-        nil ->
-          issues =
-            :symphony_elixir
-            |> Application.get_env(:pr_review_test_issues, [])
-            |> Enum.filter(fn %Issue{id: id} -> MapSet.member?(wanted, id) end)
-
-          {:ok, issues}
-
-        reason ->
-          {:error, reason}
-      end
-    end
-
     @spec update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
     def update_issue_state(issue_id, state_name) do
       if take_failure(:pr_review_test_state_update_failures, issue_id) do
@@ -79,30 +54,8 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     end
   end
 
-  # The tracker of a poll on the record source: any Linear read fails the test.
-  defmodule LinearReadRaisingTracker do
-    def fetch_issues_by_states(states), do: raise("Linear read of #{inspect(states)}")
-    def fetch_issue_states_by_ids(ids), do: raise("Linear read of #{inspect(ids)}")
-    def update_issue_state(issue_id, state_name), do: FakeTracker.update_issue_state(issue_id, state_name)
-    def create_comment(issue_id, body), do: FakeTracker.create_comment(issue_id, body)
-  end
-
   defmodule TicketStatesDownRunStore do
     def list_ticket_states(_repo_key), do: {:error, :store_down}
-  end
-
-  defmodule IssueReadFailingTracker do
-    alias SymphonyElixir.Linear.Issue
-
-    # The issue sits outside the watched states (`Backlog`), so the poller reads it by id.
-    @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]}
-    def fetch_issues_by_states(_states), do: {:ok, []}
-
-    @spec fetch_issue_states_by_ids([String.t()]) :: {:error, term()}
-    def fetch_issue_states_by_ids(_issue_ids), do: {:error, :linear_unavailable}
-
-    @spec update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
-    def update_issue_state(issue_id, state_name), do: FakeTracker.update_issue_state(issue_id, state_name)
   end
 
   defmodule FakeGitHub do
@@ -248,6 +201,10 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   end
 
   defmodule FailingListRunStore do
+    defdelegate list_ticket_states(repo_key), to: SymphonyElixir.RunStore
+    defdelegate get_ticket_state(issue_id), to: SymphonyElixir.RunStore
+    defdelegate list_all_ticket_states(), to: SymphonyElixir.RunStore
+
     @spec list_pr_reviews() :: {:error, term()}
     def list_pr_reviews, do: {:error, :disk_full}
 
@@ -260,11 +217,16 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   end
 
   defmodule RaisingRunStore do
+    defdelegate list_ticket_states(repo_key), to: SymphonyElixir.RunStore
     @spec list_pr_reviews() :: no_return()
     def list_pr_reviews, do: raise("poll exploded")
   end
 
   defmodule StatefulRunStore do
+    defdelegate list_ticket_states(repo_key), to: SymphonyElixir.RunStore
+    defdelegate get_ticket_state(issue_id), to: SymphonyElixir.RunStore
+    defdelegate list_all_ticket_states(), to: SymphonyElixir.RunStore
+
     @spec list_issue_runs(String.t(), String.t()) :: [map()]
     def list_issue_runs(_repo_key, issue_id) do
       :symphony_elixir
@@ -389,8 +351,6 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     Application.put_env(:symphony_elixir, :audit_log_dir, audit_root)
 
     on_exit(fn ->
-      Application.delete_env(:symphony_elixir, :pr_review_test_issues)
-      Application.delete_env(:symphony_elixir, :pr_review_test_issue_states_error)
       Application.delete_env(:symphony_elixir, :pr_review_test_activity)
       Application.delete_env(:symphony_elixir, :pr_review_test_recipient)
       Application.delete_env(:symphony_elixir, :pr_review_test_runs)
@@ -444,7 +404,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "discovers in-review PRs and persists workspace tracking metadata" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now, state: "Code Review")
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now))
 
     assert :ok =
@@ -478,7 +438,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     pr_url = "https://github.com/example/repo/pull/1780"
     issue = in_review_issue(updated_at: now, state: "Code Review", pr_url: nil)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now))
     :ok = TicketPullRequest.record_created(@repo_key, issue.id, pr_url, "auto/ACME-1780")
     :ok = put_finished_run(issue, now)
@@ -493,7 +453,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now, state: "Code Review")
     pr_url = "https://github.com/example/repo/pull/1780"
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now))
     :ok = put_finished_run(issue, now)
 
@@ -511,7 +471,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "a poll's run-store cost doesn't grow with the store" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now, state: "Code Review")
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     activity = open_activity(now, mergeable: "CONFLICTING", head_ref_oid: "head-sha", base_ref_oid: "base-sha")
     Application.put_env(:symphony_elixir, :pr_review_test_activity, activity)
 
@@ -554,7 +514,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       | state: "Merging"
     }
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue], "secondary")
     assert :ok = RunStore.put_run(Map.put(review_run(issue, "/tmp/workspaces/PIN4WOO-85", now), :repo_key, "secondary"))
 
     assert {:ok, %{discovered: 0, processed: 0}} =
@@ -584,7 +544,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         state: "Code Review"
       )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue], "secondary")
 
     Application.put_env(
       :symphony_elixir,
@@ -619,7 +579,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
              PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
 
     # Once the ticket left the phase, the comment sends it back to work on the same PR.
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [%{issue | state: "In Progress"}])
+    put_issues!([%{issue | state: "In Progress"}], "secondary")
 
     assert {:ok, %{processed: 1, actions: [{:state_transitioned, "issue-pin-84", :rework, "In Progress"}]}} =
              PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
@@ -639,12 +599,10 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [%{id: "comment-pin-1"}] = PrReviewPoller.pending_reviewer_comments("issue-pin-84")
   end
 
-  describe "dispatch.source: record" do
-    test "a poll finds the tickets whose records are in its states, reads no Linear, and a review comment still sends its ticket back" do
+  describe "the watched tickets come from their records" do
+    test "a poll finds the tickets whose records are in its states, and a review comment still sends its ticket back" do
       now = ~U[2026-05-01 09:00:00Z]
       comment_at = DateTime.add(now, -45, :minute)
-      record_source!()
-
       issue = in_review_issue(updated_at: now, state: "Code Review")
       removed = in_review_issue(id: "issue-1781", identifier: "ACME-1781", pr_url: "https://github.com/example/repo/pull/1781", updated_at: now, state: "Code Review")
       todo = in_review_issue(id: "issue-1782", identifier: "ACME-1782", pr_url: "https://github.com/example/repo/pull/1782", updated_at: now, state: "Todo")
@@ -663,17 +621,17 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
       # Found in Code Review from its record, whose review comments are the reviewer run's to act on: watched only.
       assert {:ok, %{discovered: 1, processed: 1, actions: [{:watching, "issue-1780"}]}} =
-               PrReviewPoller.poll_once(tracker: LinearReadRaisingTracker, github: FakeGitHub, now: now)
+               PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
 
       assert [%{issue_id: "issue-1780", status: "watching"}] = RunStore.list_pr_reviews(@repo_key)
 
-      # Once its record left the phase, the comment sends it back to work on the same PR, with no Linear read.
+      # Once its record left the phase, the comment sends it back to work on the same PR.
       :ok = SymphonyElixir.TicketSignals.record_phase(@repo_key, issue.id, "In Progress")
 
       assert {:ok, %{processed: 1, actions: [{:state_transitioned, "issue-1780", :rework, "In Progress"}]}} =
                PrReviewPoller.poll_once(
                  repo_key: @repo_key,
-                 tracker: LinearReadRaisingTracker,
+                 tracker: FakeTracker,
                  github: FakeGitHub,
                  now: now
                )
@@ -683,9 +641,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     end
 
     test "records that can't be read fail the poll instead of reading as no tickets" do
-      record_source!()
-
-      opts = [repo_key: @repo_key, tracker: LinearReadRaisingTracker, github: FakeGitHub]
+      opts = [repo_key: @repo_key, tracker: FakeTracker, github: FakeGitHub]
       assert {:error, :store_down} = PrReviewPoller.poll_once([run_store: TicketStatesDownRunStore] ++ opts)
     end
   end
@@ -711,7 +667,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         "updatedAt" => "2026-05-01T09:00:00Z"
       })
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     assert :ok =
              RunStore.put_run(%{
@@ -736,7 +692,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "discovers workspace from newest completed run regardless of store order" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now, state: "Code Review")
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now))
 
     Application.put_env(:symphony_elixir, :pr_review_test_runs, [
@@ -761,7 +717,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_review_at = DateTime.add(now, -10, :minute)
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     :ok = put_review(now)
 
@@ -828,7 +784,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     Application.put_env(:symphony_elixir, :pr_review_test_capture_pending_at_transition, true)
     :ok = put_review(now)
 
@@ -879,7 +835,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -928,7 +884,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -988,7 +944,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     latest_comment_at = DateTime.add(now, -31, :minute)
 
     issue = in_review_issue(updated_at: now, state: "Code Review")
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     :ok =
       now
@@ -1023,7 +979,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [%{issue_title: "Review manager"}] = RunStore.list_pr_reviews()
 
     # Once the ticket left the phase, the comment sends it back to work, titled.
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [%{issue | state: "In Progress"}])
+    put_issues!([%{issue | state: "In Progress"}])
 
     assert {:ok, %{actions: [{:state_transitioned, "issue-1780", :rework, "In Progress"}]}} =
              PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
@@ -1042,7 +998,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -10, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1080,7 +1036,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_ignored_users: ["symphony-bot", "agent-user"]
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1119,7 +1075,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_ignored_users: ["github-actions[bot]"]
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     for comments <- [
@@ -1159,7 +1115,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_stale_days: 7
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1209,7 +1165,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_stale_days: 7
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1249,7 +1205,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_stale_days: 7
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1303,7 +1259,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_stale_days: 7
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1340,7 +1296,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_ignored_users: ["symphony-bot"]
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1382,7 +1338,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -1428,7 +1384,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     addressed_at = DateTime.add(now, -60, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     # Settled record: Symphony already addressed the reviewer comments, the cursor
     # advanced to the latest one (comment-2), and the per-cycle reply ledger was cleared.
@@ -1500,7 +1456,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         %{in_review_issue(updated_at: now, id: id, identifier: identifier) | state: state}
       end
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, issues)
+    put_issues!(issues)
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now))
 
     assert {:ok, %{discovered: 3, processed: 3}} =
@@ -1533,7 +1489,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
              })
 
     issue = %{in_review_issue(updated_at: now, id: "issue-cr", identifier: "ACME-CR") | state: "Code Review"}
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, review_decision: "APPROVED"))
 
     assert {:ok, %{actions: [{:watching, "issue-cr"}]}} =
@@ -1549,7 +1505,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
     for state <- ["Code Review", "QA", "Merging"] do
       :ok = put_review(now)
-      Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: state)])
+      put_issues!([in_review_issue(updated_at: now, state: state)])
       Application.put_env(:symphony_elixir, :pr_review_test_activity, %{rework_activity(DateTime.add(now, -31, :minute)) | head_ref_oid: "head-1"})
 
       assert {:ok, %{actions: [{:watching, "issue-1780"}]}} =
@@ -1572,7 +1528,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "a PR merged in Code Review is the PR and CI watcher's to close out: only the cleanup here (R2)" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Code Review")])
+    put_issues!([in_review_issue(updated_at: now, state: "Code Review")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     :ok = put_review(now)
 
@@ -1588,7 +1544,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
     for state <- ["Code Review", "QA", "Rework"] do
       :ok = put_review(now)
-      Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: state)])
+      put_issues!([in_review_issue(updated_at: now, state: state)])
       activity = open_activity(now, mergeable: "CONFLICTING", head_ref_oid: "head-sha", base_ref_oid: "base-sha")
       Application.put_env(:symphony_elixir, :pr_review_test_activity, activity)
 
@@ -1603,7 +1559,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "defers state transitions while dispatch is paused and processes them on resume" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, rework_activity(DateTime.add(now, -31, :minute)))
 
     Application.put_env(:symphony_elixir, :pr_review_test_review_records, %{
@@ -1655,7 +1611,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_review_at = DateTime.add(now, -31, :minute)
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     Application.put_env(
       :symphony_elixir,
@@ -1768,7 +1724,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "backfills legacy issue title before rework_pushed notification" do
     now = ~U[2026-05-01 09:00:00Z]
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     :ok =
       now
@@ -2277,7 +2233,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     stale_reviewed_head_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     advanced_head_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     :ok =
       put_review(now, %{
@@ -2602,7 +2558,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     comment_at = DateTime.add(now, -45, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     :ok =
       put_review(now, %{
@@ -2636,7 +2592,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     latest_pr_activity_at = DateTime.add(now, -10, :minute)
     last_action_at = DateTime.add(review_activity_at, 30, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     :ok =
       put_review(now, %{
@@ -2681,7 +2637,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     last_action_at = DateTime.add(old_review_at, 30, :minute)
     new_review_at = DateTime.add(now, -45, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     :ok =
       put_review(now, %{
@@ -2736,7 +2692,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     last_action_at = DateTime.add(now, -50, :minute)
     author_comment_at = DateTime.add(now, -35, :minute)
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     :ok =
       put_review(now, %{
@@ -2808,7 +2764,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       pr_review_ignored_users: ["symphony-bot"]
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     :ok = put_review(now)
 
     Application.put_env(
@@ -2858,7 +2814,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "records issue state transition errors without crashing the poll" do
     now = ~U[2026-05-01 09:00:00Z]
     latest_review_at = DateTime.add(now, -31, :minute)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     Application.put_env(
       :symphony_elixir,
@@ -2884,7 +2840,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "a state the team doesn't have is named in the transition error" do
     now = ~U[2026-05-01 09:00:00Z]
     latest_review_at = DateTime.add(now, -31, :minute)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     activity = rework_activity(latest_review_at)
     Application.put_env(:symphony_elixir, :pr_review_test_activity, activity)
     :ok = put_review(now)
@@ -2900,7 +2856,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "cleans up workspace and tracking when PR is merged" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     :ok = put_review(now)
 
@@ -2916,26 +2872,22 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [] = RunStore.list_pr_reviews()
   end
 
-  test "a closed PR whose ticket is still open, or could not be read, keeps the workspace and drops the review record" do
+  test "a closed PR whose ticket is still open keeps the workspace and drops the review record" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "CLOSED"))
+    :ok = put_review(now)
 
-    for states_error <- [nil, :linear_unavailable] do
-      Application.put_env(:symphony_elixir, :pr_review_test_issue_states_error, states_error)
-      :ok = put_review(now)
+    assert {:ok, %{actions: [{:cleanup, "issue-1780", "closed"}]}} =
+             PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, workspace: FakeWorkspace, now: now)
 
-      assert {:ok, %{actions: [{:cleanup, "issue-1780", "closed"}]}} =
-               PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, workspace: FakeWorkspace, now: now)
-
-      refute_received {:remove_workspace, _workspace_path, _worker_host}
-      assert [] = RunStore.list_pr_reviews()
-    end
+    refute_received {:remove_workspace, _workspace_path, _worker_host}
+    assert [] = RunStore.list_pr_reviews()
   end
 
   test "a merged PR whose ticket has not ended keeps its record, and a later poll removes the workspace once the ticket is Done" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Merging")])
+    put_issues!([in_review_issue(updated_at: now, state: "Merging")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     :ok = put_review(now)
 
@@ -2945,7 +2897,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     refute_received {:remove_workspace, _workspace_path, _worker_host}
     assert [%{issue_id: "issue-1780"}] = RunStore.list_pr_reviews()
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
 
     assert {:ok, %{actions: [{:cleanup, "issue-1780", "merged"}]}} =
              PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, workspace: FakeWorkspace, now: now)
@@ -2954,9 +2906,60 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [] = RunStore.list_pr_reviews()
   end
 
+  describe "the merged path reads the ticket from its record" do
+    # TP-1604: a groomed ticket whose final check closed it (record Done, its sub-ticket Done) has a
+    # merged PR the poller kept seeing. It read the ticket from Linear, moved it back to Waiting on
+    # sub-tickets on every poll, and the drift check moved it to Done again.
+    test "a groomed ticket whose final check closed it stays Done across polls, with no move" do
+      now = ~U[2026-05-01 09:00:00Z]
+      groomed!("issue-1780")
+      put_issues!([%{in_review_issue(updated_at: now, state: "Done") | sub_issues: [%{id: "child-1781", identifier: "ACME-1781", state: "Done"}]}])
+      Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
+      :ok = put_review(now)
+      # A run still going keeps the review record, so each poll sees the merged PR again.
+      :ok = RunStore.put_run(Map.merge(review_run(in_review_issue(updated_at: now), "/tmp/workspaces/ACME-1780", now), %{repo_key: @repo_key, status: "running", ended_at: nil}))
+
+      for minute <- 0..2 do
+        assert {:ok, %{actions: [{:cleanup_deferred, "issue-1780", "merged"}]}} =
+                 PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, workspace: FakeWorkspace, now: DateTime.add(now, minute, :minute))
+      end
+
+      refute_received {:issue_state_update, "issue-1780", _state}
+      refute_received {:issue_comment, "issue-1780", _body}
+      assert %{phase: "Done"} = RunStore.get_ticket_state("issue-1780")
+      refute RunStore.merged_wait?("issue-1780")
+    end
+
+    test "settles a merged PR once: a later poll of the same PR makes no move" do
+      now = ~U[2026-05-01 09:00:00Z]
+      open_sub_ticket = [%{id: "child-1781", identifier: "ACME-1781", state: "In Progress"}]
+      put_issues!([%{in_review_issue(updated_at: now, state: "In Progress") | sub_issues: open_sub_ticket}])
+      Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
+      :ok = put_review(now)
+      on_exit(fn -> RunStore.delete_merged_wait("issue-1780") end)
+
+      poll = &PrReviewPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, workspace: FakeWorkspace, now: DateTime.add(now, &1, :minute))
+
+      # The merge with a sub-ticket open moves the ticket to wait on it, once.
+      assert {:ok, %{actions: [{:cleanup_deferred, "issue-1780", "merged"}]}} = poll.(0)
+      assert_received {:issue_state_update, "issue-1780", "Waiting on sub-tickets"}
+      assert %{phase: "Waiting on sub-tickets"} = RunStore.get_ticket_state("issue-1780")
+      assert [%{last_action: "merged"}] = RunStore.list_pr_reviews()
+
+      # Its record moves back meanwhile; the same merged PR moves nothing again.
+      :ok = SymphonyElixir.TicketSignals.record_phase(@repo_key, "issue-1780", "In Progress")
+
+      for minute <- 1..2 do
+        assert {:ok, %{actions: [{:cleanup_deferred, "issue-1780", "merged"}]}} = poll.(minute)
+      end
+
+      refute_received {:issue_state_update, "issue-1780", _state}
+    end
+  end
+
   test "a merged PR whose ticket no longer exists drops the record and leaves the workspace to the age collector" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [])
+    put_issues!([])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     :ok = put_review(now)
 
@@ -2970,7 +2973,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "a merged or closed PR marks its ticket's PR record" do
     now = ~U[2026-05-01 09:00:00Z]
     pr_url = review_record(now, %{}).pr_url
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
 
     for {gh_state, pr_state} <- [{"MERGED", "merged"}, {"CLOSED", "closed"}] do
       :ok = TicketPullRequest.record_created(@repo_key, "issue-1780", pr_url, "auto/ACME-1780")
@@ -2986,7 +2989,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "defers merged-PR workspace cleanup until the issue's agent run ends" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     :ok = put_review(now)
 
@@ -3030,7 +3033,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "does not run learning reflection when learnings are disabled" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     :ok = put_review(now, %{run_id: "run-1780"})
 
@@ -3077,7 +3080,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         comments: [%{author: "Operator", body: "Remember to update docs.", created_at: now}]
       )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     Application.put_env(
       :symphony_elixir,
@@ -3171,7 +3174,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       learnings: %{enabled: true, provider: "anthropic", model: "claude-haiku-4-5-20251001"}
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     Application.put_env(:symphony_elixir, :pr_review_test_delete_failures, ["issue-1780"])
 
@@ -3226,7 +3229,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       learnings: %{enabled: true, provider: "anthropic", model: "claude-haiku-4-5-20251001"}
     )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     Application.put_env(:symphony_elixir, :learning_test_response, "not json")
     :ok = put_review(now, %{run_id: "run-1780"})
@@ -3250,7 +3253,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "does not remove workspace again when review delete fails after cleanup" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     Application.put_env(:symphony_elixir, :pr_review_test_delete_failures, ["issue-1780"])
 
@@ -3288,7 +3291,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "backs off workspace cleanup errors instead of retrying every poll" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now, state: "Done")
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
 
     Application.put_env(:symphony_elixir, :pr_review_test_review_records, %{
@@ -3335,7 +3338,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "does not remove workspace again when cleanup mark update fails before delete failure" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     Application.put_env(:symphony_elixir, :pr_review_test_update_status_failures, ["cleanup_pending"])
     Application.put_env(:symphony_elixir, :pr_review_test_delete_failures, ["issue-1780"])
@@ -3374,7 +3377,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "reports cleanup error when workspace removal update and fallback put both fail" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now, state: "Done")])
+    put_issues!([in_review_issue(updated_at: now, state: "Done")])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now, state: "MERGED"))
     Application.put_env(:symphony_elixir, :pr_review_test_update_status_failures, ["cleanup_pending"])
     Application.put_env(:symphony_elixir, :pr_review_test_put_failures, ["issue-1780"])
@@ -3432,7 +3435,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         state: "Code Review"
       )
 
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [failing_issue, ok_issue])
+    put_issues!([failing_issue, ok_issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, open_activity(now))
     Application.put_env(:symphony_elixir, :pr_review_test_put_failures, ["issue-fail"])
 
@@ -3458,7 +3461,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "backs off GitHub polling after repeated fetch failures" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     Application.put_env(:symphony_elixir, :pr_review_test_review_records, %{
       issue.id => review_record(now, %{consecutive_errors: 2})
@@ -3518,7 +3521,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "poll callback logs exceptions and keeps scheduling" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
 
     {:ok, state} =
       PrReviewPoller.init(
@@ -3601,7 +3604,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
   test "poll callback logs warning-level signals for review action errors" do
     now = ~U[2026-05-01 09:00:00Z]
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [in_review_issue(updated_at: now)])
+    put_issues!([in_review_issue(updated_at: now)])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, rework_activity(DateTime.add(now, -31, :minute)))
     Application.put_env(:symphony_elixir, :pr_review_test_update_status_failures, ["rework_transition_pending"])
 
@@ -3634,7 +3637,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
   test "failed pending action persistence prevents Linear transition" do
     now = ~U[2026-05-01 09:00:00Z]
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :pr_review_test_activity, rework_activity(DateTime.add(now, -31, :minute)))
 
     Application.put_env(:symphony_elixir, :pr_review_test_review_records, %{
@@ -3679,7 +3682,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     Application.put_env(
       :symphony_elixir,
@@ -3751,7 +3754,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
     issue = in_review_issue(updated_at: now)
-    Application.put_env(:symphony_elixir, :pr_review_test_issues, [issue])
+    put_issues!([issue])
 
     Application.put_env(
       :symphony_elixir,
@@ -3817,9 +3820,38 @@ defmodule SymphonyElixir.PrReviewPollerTest do
              StatefulRunStore.list_pr_reviews()
   end
 
-  defp record_source! do
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: record\n")
-    Cache.clear()
+  defp groomed!(issue_id) do
+    checks = [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}]
+    plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["engine"], summary: "s", text: "t"}
+    {:ok, _event} = TicketPlan.write(@repo_key, issue_id, Map.merge(plan, %{checks: checks, size: %{tokens: 1, runs: 1}}))
+    :ok
+  end
+
+  # The watched tickets: each one's record, as Symphony holds it. A ticket put before and left out
+  # now has no record any more.
+  defp put_issues!(issues, repo_key \\ @repo_key) do
+    ids = Enum.map(issues, & &1.id)
+    for id <- Process.get(:pr_review_test_record_ids, []), id not in ids, do: RunStore.delete_ticket_state(id)
+    Process.put(:pr_review_test_record_ids, ids)
+
+    for issue <- issues do
+      attrs = %{
+        issue_identifier: issue.identifier,
+        title: issue.title,
+        phase: issue.state,
+        url: issue.url,
+        labels: issue.labels,
+        sub_issues: issue.sub_issues,
+        linear_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z]
+      }
+
+      case RunStore.get_ticket_state(issue.id) do
+        nil -> :ok = RunStore.put_ticket_state(TicketState.new(repo_key, issue.id, attrs))
+        _record -> :ok = RunStore.update_ticket_state(issue.id, attrs)
+      end
+    end
+
+    :ok
   end
 
   defp put_finished_run(issue, now) do

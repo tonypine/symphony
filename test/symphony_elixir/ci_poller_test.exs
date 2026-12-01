@@ -9,24 +9,6 @@ defmodule SymphonyElixir.CiPollerTest do
   @in_review_pr "https://github.com/example/repo/pull/2401"
 
   defmodule FakeTracker do
-    alias SymphonyElixir.Linear.Issue
-
-    def fetch_issues_by_states(states) do
-      send(Application.fetch_env!(:symphony_elixir, :ci_test_recipient), {:fetch_issues_by_states, states})
-      {:ok, Application.get_env(:symphony_elixir, :ci_test_issues, [])}
-    end
-
-    def fetch_issue_states_by_ids(issue_ids) do
-      wanted = MapSet.new(issue_ids)
-
-      issues =
-        :symphony_elixir
-        |> Application.get_env(:ci_test_issues, [])
-        |> Enum.filter(fn %Issue{id: id} -> MapSet.member?(wanted, id) end)
-
-      {:ok, issues}
-    end
-
     def update_issue_state(issue_id, state_name) do
       recipient = Application.fetch_env!(:symphony_elixir, :ci_test_recipient)
       send(recipient, {:issue_state_update, issue_id, state_name})
@@ -189,6 +171,7 @@ defmodule SymphonyElixir.CiPollerTest do
   end
 
   defmodule RaisingRunStore do
+    def list_ticket_states(_repo_key), do: []
     def list_ci_checks(_repo_key), do: raise("ci poll exploded")
   end
 
@@ -220,60 +203,6 @@ defmodule SymphonyElixir.CiPollerTest do
     end
   end
 
-  defmodule FailingTransitionTracker do
-    def fetch_issues_by_states(_states), do: {:ok, []}
-    def fetch_issue_states_by_ids(_issue_ids), do: {:ok, []}
-
-    def update_issue_state(issue_id, state_name) do
-      recipient = Application.fetch_env!(:symphony_elixir, :ci_test_recipient)
-      send(recipient, {:issue_state_update, issue_id, state_name})
-      {:error, :linear_unavailable}
-    end
-  end
-
-  # Reads only the issues in the states asked for, as Linear does, so an issue outside the watched
-  # states (`Backlog`, an active state) is read by id.
-  defmodule StateFilteringTracker do
-    alias SymphonyElixir.Linear.Issue
-
-    def fetch_issues_by_states(states) do
-      wanted = MapSet.new(states)
-      {:ok, issues} = FakeTracker.fetch_issues_by_states(states)
-      {:ok, Enum.filter(issues, fn %Issue{state: state} -> MapSet.member?(wanted, state) end)}
-    end
-
-    def fetch_issue_states_by_ids(issue_ids) do
-      send(Application.fetch_env!(:symphony_elixir, :ci_test_recipient), {:fetch_issue_states_by_ids, issue_ids})
-
-      case Application.get_env(:symphony_elixir, :ci_test_issue_read_error) do
-        nil -> FakeTracker.fetch_issue_states_by_ids(issue_ids)
-        reason -> {:error, reason}
-      end
-    end
-
-    def update_issue_state(issue_id, state_name), do: FakeTracker.update_issue_state(issue_id, state_name)
-    def create_comment(issue_id, body), do: FakeTracker.create_comment(issue_id, body)
-  end
-
-  defmodule FailingAutoReviewTracker do
-    def fetch_issues_by_states(states), do: FakeTracker.fetch_issues_by_states(states)
-
-    def update_issue_state(issue_id, state_name) do
-      send(Application.fetch_env!(:symphony_elixir, :ci_test_recipient), {:issue_state_update, issue_id, state_name})
-      {:error, :linear_unavailable}
-    end
-  end
-
-  defmodule FailingCommentTracker do
-    def fetch_issues_by_states(states), do: FakeTracker.fetch_issues_by_states(states)
-    def update_issue_state(issue_id, state_name), do: FakeTracker.update_issue_state(issue_id, state_name)
-
-    def create_comment(issue_id, body) do
-      send(Application.fetch_env!(:symphony_elixir, :ci_test_recipient), {:issue_comment, issue_id, body})
-      {:error, :linear_unavailable}
-    end
-  end
-
   setup do
     audit_root =
       Path.join(
@@ -285,7 +214,6 @@ defmodule SymphonyElixir.CiPollerTest do
     Application.put_env(:symphony_elixir, :audit_log_dir, audit_root)
 
     on_exit(fn ->
-      Application.delete_env(:symphony_elixir, :ci_test_issues)
       Application.delete_env(:symphony_elixir, :ci_test_status)
       Application.delete_env(:symphony_elixir, :ci_test_statuses)
       Application.delete_env(:symphony_elixir, :ci_test_rollups)
@@ -297,7 +225,6 @@ defmodule SymphonyElixir.CiPollerTest do
       Application.delete_env(:symphony_elixir, :ci_test_recipient)
       Application.delete_env(:symphony_elixir, :ci_test_review_activity)
       Application.delete_env(:symphony_elixir, :ci_test_ci_record)
-      Application.delete_env(:symphony_elixir, :ci_test_issue_read_error)
 
       if previous_audit_dir do
         Application.put_env(:symphony_elixir, :audit_log_dir, previous_audit_dir)
@@ -333,7 +260,7 @@ defmodule SymphonyElixir.CiPollerTest do
   test "a poll only observes the head: no move, no comment and no rerun" do
     now = ~U[2026-05-06 09:00:00Z]
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :ci_test_status, green_status())
     put_run(issue, now)
 
@@ -351,23 +278,30 @@ defmodule SymphonyElixir.CiPollerTest do
       repos: [[key: "default", workflow: Workflow.workflow_file_path(), team: "Test"]]
     )
 
-    Application.put_env(:symphony_elixir, :ci_test_issues, [])
+    now = ~U[2026-05-06 09:00:00Z]
+    Application.put_env(:symphony_elixir, :ci_test_status, green_status())
 
-    assert {:ok, %{discovered: 0, processed: 0, actions: []}} =
-             CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: ~U[2026-05-06 09:00:00Z])
+    # The QA state's run is green-head gated too, and every phase whose head goes red routes to the
+    # CI Fix lane, Rework included: each of them is watched.
+    issues =
+      for {state, n} <- Enum.with_index(["Code Review", "QA", "Rework"], 1) do
+        %{in_review_issue() | id: "issue-watched-#{n}", identifier: "ACME-#{n}", state: state}
+      end
 
-    assert_receive {:fetch_issues_by_states, states}
-    assert "Code Review" in states
-    # The QA state's run is green-head gated too, so its head must be watched as well.
-    assert "QA" in states
-    # Every phase whose head goes red routes to the CI Fix lane, Rework included.
-    assert "Rework" in states
+    put_issues!(issues)
+
+    for issue <- issues do
+      :ok = TicketPullRequest.record_created(@repo_key, issue.id, "https://github.com/example/repo/pull/#{issue.identifier}", "auto/#{issue.identifier}")
+      put_run(issue, now, "success", "run-#{issue.id}")
+    end
+
+    assert {:ok, %{discovered: 3, processed: 3}} = CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
   end
 
   test "a Merging head is ready to land once every check its base branch requires passed" do
     now = ~U[2026-05-06 09:00:00Z]
     issue = %{in_review_issue() | state: "Merging"}
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     put_run(issue, now)
 
     make_all = %{name: "make all", status: "COMPLETED", conclusion: "SUCCESS", run_id: "987"}
@@ -388,7 +322,7 @@ defmodule SymphonyElixir.CiPollerTest do
     assert CiPoller.landing_ready_head("issue-2401", repo_key: @repo_key) == "abc123"
 
     # Outside Merging, the poller reads no required checks.
-    Application.put_env(:symphony_elixir, :ci_test_issues, [in_review_issue()])
+    put_issues!([in_review_issue()])
 
     assert {:ok, %{actions: [{:observed, "issue-2401", "watching"}]}} =
              CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: DateTime.add(now, 2, :minute))
@@ -423,7 +357,7 @@ defmodule SymphonyElixir.CiPollerTest do
     pr_url = "https://github.com/example/repo/pull/2401"
     issue = in_review_issue()
     verification = %Issue{id: "issue-2402", identifier: "ACME-2402", title: "Final verification", state: "Code Review"}
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue, verification])
+    put_issues!([issue, verification])
     Application.put_env(:symphony_elixir, :ci_test_status, pending_status())
     :ok = TicketPullRequest.record_created(@repo_key, "issue-2401", pr_url, "feature/fix-ci")
     put_run(issue, now)
@@ -451,7 +385,7 @@ defmodule SymphonyElixir.CiPollerTest do
     now = ~U[2026-05-06 09:00:00Z]
     pr_url = "https://github.com/example/repo/pull/2401"
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :ci_test_status, pending_status())
     :ok = TicketPullRequest.record_created(@repo_key, "issue-2401", pr_url, "auto/ACME-2401")
     put_run(issue, now)
@@ -468,7 +402,7 @@ defmodule SymphonyElixir.CiPollerTest do
     now = ~U[2026-05-06 09:00:00Z]
     issue = in_review_issue()
     pr_url = @in_review_pr
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :ci_test_status, pending_status())
     put_run(issue, now)
 
@@ -487,7 +421,7 @@ defmodule SymphonyElixir.CiPollerTest do
     now = ~U[2026-05-06 09:00:00Z]
     pr_url = "https://github.com/example/repo/pull/2401"
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
 
     for {gh_state, pr_state} <- [{"MERGED", "merged"}, {"CLOSED", "closed"}] do
       :ok = TicketPullRequest.record_created(@repo_key, "issue-2401", pr_url, "feature/fix-ci")
@@ -511,7 +445,7 @@ defmodule SymphonyElixir.CiPollerTest do
     rerun_running = %{rerun_starting | checks: [lint, %{name: "specs", status: "QUEUED", conclusion: nil, run_id: "987"}]}
     rerun_green = %{green_status() | checks: [lint | green_status().checks]}
 
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :ci_test_statuses, [failed, rerun_starting, rerun_running, rerun_green])
     put_run(issue, now)
     poll = fn minutes -> CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: DateTime.add(now, minutes, :minute)) end
@@ -562,7 +496,7 @@ defmodule SymphonyElixir.CiPollerTest do
   test "a startup failure reads as a red head, not a pending one" do
     now = ~U[2026-05-06 09:00:00Z]
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :ci_test_status, startup_failure_status("abc123"))
     put_run(issue, now)
 
@@ -578,7 +512,7 @@ defmodule SymphonyElixir.CiPollerTest do
   test "a head whose only failed check is one a person must clear is not red: it reads as its other checks" do
     now = ~U[2026-10-20 19:30:00Z]
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     put_run(issue, now)
     protected = %{name: "protected paths", status: "COMPLETED", conclusion: "FAILURE", run_id: "988"}
     specs = fn status, conclusion -> %{name: "specs", status: status, conclusion: conclusion, run_id: "987"} end
@@ -600,10 +534,9 @@ defmodule SymphonyElixir.CiPollerTest do
     assert [%{status: "red", failed_checks: [%{name: "protected paths"}, %{name: "specs"}]}] = RunStore.list_ci_checks()
   end
 
-  describe "dispatch.source: record" do
-    test "a poll finds the tickets whose records are in its states and reads no Linear" do
+  describe "the watched tickets come from their records" do
+    test "a poll finds the tickets whose records are in its states" do
       now = ~U[2026-05-06 09:00:00Z]
-      record_source!()
       Application.put_env(:symphony_elixir, :ci_test_status, green_status())
 
       merging = %{in_review_issue() | id: "issue-2402", identifier: "ACME-2402", state: "Merging"}
@@ -619,29 +552,20 @@ defmodule SymphonyElixir.CiPollerTest do
       # A webhook said ACME-2404 was removed: its record stays, and it is never listed.
       assert :ok = RunStore.put_ticket_state(TicketState.mark_removed(RunStore.get_ticket_state(removed.id), now))
 
-      # Linear would answer with a ticket the records don't have: the poll must not ask it.
-      Application.put_env(:symphony_elixir, :ci_test_issues, [%{in_review_issue() | id: "issue-linear-only"}])
-
       assert {:ok, %{discovered: 2, processed: 2, actions: actions}} =
                CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
 
       assert Enum.sort(actions) == [{:observed, "issue-2401", "green"}, {:observed, "issue-2402", "green"}]
       assert Enum.sort(Enum.map(RunStore.list_ci_checks(@repo_key), & &1.issue_id)) == ["issue-2401", "issue-2402"]
-      refute_received {:fetch_issues_by_states, _states}
 
       # A poll scoped to one repo reads its tickets from the records too.
       assert {:ok, %{processed: 2}} =
                CiPoller.poll_once(repo_key: @repo_key, tracker: FakeTracker, github: FakeGitHub, now: now)
-
-      refute_received {:fetch_issues_by_states, _states}
     end
 
     test "records that can't be read fail the poll instead of reading as no tickets" do
-      record_source!()
-
       opts = [repo_key: @repo_key, tracker: FakeTracker, github: FakeGitHub, run_store: TicketStatesDownRunStore]
       assert {:error, :store_down} = CiPoller.poll_once(opts)
-      refute_received {:fetch_issues_by_states, _states}
     end
   end
 
@@ -649,7 +573,7 @@ defmodule SymphonyElixir.CiPollerTest do
     setup do
       now = ~U[2026-10-06 14:58:00Z]
       issue = in_review_issue()
-      Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+      put_issues!([issue])
       put_run(issue, now)
 
       check = fn name, run_id, conclusion ->
@@ -686,7 +610,7 @@ defmodule SymphonyElixir.CiPollerTest do
     end
   end
 
-  test "each repository keeps only the states it watches from the shared read" do
+  test "each repository keeps only the states it watches from the shared read of the records" do
     now = ~U[2026-05-06 09:00:00Z]
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -697,7 +621,7 @@ defmodule SymphonyElixir.CiPollerTest do
 
     # Auto Review is off, so no repository watches its state, yet the shared read returns an issue in it.
     issue = %{in_review_issue() | id: "issue-pin-85", identifier: "PIN4WOO-85", state: "Auto Review"}
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue], "secondary")
 
     assert :ok =
              RunStore.put_run(%{
@@ -715,9 +639,6 @@ defmodule SymphonyElixir.CiPollerTest do
     assert {:ok, %{discovered: 0, processed: 0}} =
              CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)
 
-    assert_receive {:fetch_issues_by_states, states}
-    refute "Auto Review" in states
-    refute_receive {:fetch_issues_by_states, _states}
     assert [] = RunStore.list_ci_checks("secondary")
   end
 
@@ -739,7 +660,7 @@ defmodule SymphonyElixir.CiPollerTest do
 
     :ok = TicketPullRequest.record_created("secondary", "issue-pin-84", "https://github.com/woocommerce/pinterest-for-woocommerce/pull/1185", nil)
 
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue], "secondary")
     Application.put_env(:symphony_elixir, :ci_test_statuses, [failed_status("abc123"), failed_status("abc123")])
     Application.put_env(:symphony_elixir, :ci_test_failed_log, "line 1\nERROR: non-default repo failed\nstack")
 
@@ -782,7 +703,7 @@ defmodule SymphonyElixir.CiPollerTest do
   test "a poll's run-store cost doesn't grow with the store" do
     now = ~U[2026-05-06 09:00:00Z]
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     Application.put_env(:symphony_elixir, :ci_test_status, pending_status())
     put_run(issue, now)
 
@@ -801,7 +722,7 @@ defmodule SymphonyElixir.CiPollerTest do
   test "transient GitHub errors are recorded without dispatching" do
     now = ~U[2026-05-06 09:00:00Z]
     issue = in_review_issue()
-    Application.put_env(:symphony_elixir, :ci_test_issues, [issue])
+    put_issues!([issue])
     put_run(issue, now)
 
     assert {:ok, %{actions: [{:poll_error, "issue-2401", :rate_limited}]}} =
@@ -937,10 +858,24 @@ defmodule SymphonyElixir.CiPollerTest do
   defp run_ended_at("running", _now), do: nil
   defp run_ended_at(_status, now), do: DateTime.add(now, -1, :minute)
 
-  defp record_source! do
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: record\n")
-    Cache.clear()
+  # The watched tickets: each one's record, as Symphony holds it, in `repo_key`.
+  defp put_issues!(issues, repo_key \\ @repo_key) do
+    for issue <- issues, do: :ok = RunStore.put_ticket_state(record_of(issue, repo_key))
+    :ok
   end
+
+  defp record_of(%Issue{} = issue, repo_key) do
+    TicketState.new(repo_key, issue.id, %{
+      issue_identifier: issue.identifier,
+      title: issue.title,
+      phase: issue.state,
+      url: issue.url,
+      labels: issue.labels,
+      sub_issues: issue.sub_issues,
+      linear_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z]
+    })
+  end
+
 
   defp multi_repo_config do
     [

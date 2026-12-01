@@ -3,7 +3,8 @@ defmodule SymphonyElixir.DirectorMoves do
   The Linear moves the Director makes from the Mac app's Inbox, through the control API
   (`POST /api/v1/control/<move>`, decision DD4 in `docs/design/director-app-screens.md`).
 
-  Each move reads the ticket, refuses one the workflow doesn't allow from its current state
+  Each move reads the ticket from its record in Symphony (`SymphonyElixir.TicketRecord`; a ticket with
+  no record is `:issue_not_found`), refuses one the workflow doesn't allow from its current state
   (`{:error, {:conflict, message}}`, a 409, with the reason `SymphonyElixir.TicketMoves` gives the
   ticket read's `moves`), posts its comment when it has one, makes the Linear
   move, writes a `director_move` audit record and a `person.action` event on the ticket (a Decide's
@@ -96,12 +97,8 @@ defmodule SymphonyElixir.DirectorMoves do
     with the recorded `answer` and `option`, never a second outcome (a replayed request, a second
     tap).
 
-  - `:move`: the free move. A ticket in a configured repository (one that routes to a repo key)
-    goes to `:to`, whoever set its phase. A ticket Symphony has no record of yet (a Backlog ticket
-    whose webhook delivery was missed: the poll reads active states only) is read from Linear by id
-    first and observed (`SymphonyElixir.TicketObservation.observe/3`, `source: :by_id`), so its
-    record exists before the move; a read that fails or doesn't return it refuses the move and
-    writes nothing (`:tracker`, default `SymphonyElixir.Tracker`, is the module read). It goes to `:to`, any phase the repo's workflow names
+  - `:move`: the free move. A ticket Symphony holds a record of goes to `:to`, whoever set its
+    phase, any phase the repo's workflow names
     (`phases/1`), keeping its workspace, branch and pull request: nothing is reset. The record's
     phase is written first, then Linear (`SymphonyElixir.TransitionGuard`), so the phase is
     Symphony's from then on (`phase_owner: :symphony`) and Linear never moves it back; a move Linear
@@ -175,8 +172,8 @@ defmodule SymphonyElixir.DirectorMoves do
     StateMachine,
     SubIssueWait,
     TicketMoves,
-    TicketObservation,
     TicketPullRequest,
+    TicketRecord,
     TicketSignals,
     TicketState,
     Tracker,
@@ -192,7 +189,6 @@ defmodule SymphonyElixir.DirectorMoves do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PrWatch.Competitors
-  alias SymphonyElixir.Routing.Resolver
 
   @undo_window_ms 10_000
   # The moves that start a plan's revision. They are not taken back: the app holds them for its own
@@ -279,34 +275,10 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec move(move(), String.t(), input(), keyword()) :: result()
   def move(move, identifier, input, opts \\ []) when move in @moves and is_binary(identifier) and is_map(input) do
     with :ok <- validate_input(move, input),
-         {:ok, issue} <- move_issue(move, identifier) do
+         {:ok, issue} <- fetch_issue(identifier, opts) do
       do_move(move, issue, input, opts)
     end
   end
-
-  # A Decide answers the ticket's Question before any Linear request, so it reads the ticket from its
-  # record (`SymphonyElixir.TicketState`); a ticket the record doesn't hold is read from Linear.
-  defp move_issue(:decide, identifier) do
-    case recorded_issue(identifier) do
-      %Issue{} = issue -> {:ok, issue}
-      nil -> fetch_issue(identifier)
-    end
-  end
-
-  defp move_issue(_move, identifier), do: fetch_issue(identifier)
-
-  defp recorded_issue(identifier) do
-    Enum.find_value(Config.system!().repos, fn repo ->
-      with records when is_list(records) <- RunStore.list_ticket_states(repo.name),
-           %{} = record <- records |> Enum.map(&TicketState.normalize/1) |> Enum.find(&recorded?(&1, identifier)) do
-        %Issue{id: record.issue_id, identifier: record.issue_identifier || record.issue_id, repo_key: repo.name, state: record.phase}
-      else
-        _none -> nil
-      end
-    end)
-  end
-
-  defp recorded?(record, identifier), do: is_binary(record.issue_id) and identifier in [record.issue_id, record.issue_identifier]
 
   # Unblock is not a Linear move: it lifts a hold in place, so no state is resolved.
   defp do_move(:unblock, issue, _input, opts), do: unblock(issue, opts, false)
@@ -439,7 +411,7 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec answer_held_question(String.t(), String.t(), String.t(), keyword()) :: result()
   def answer_held_question(identifier, question_id, answer, opts) when is_binary(identifier) and is_binary(question_id) do
-    with {:ok, issue} <- fetch_issue(identifier), do: answer_and_act(issue, question_id, answer, Keyword.get(opts, :option), opts)
+    with {:ok, issue} <- fetch_issue(identifier, opts), do: answer_and_act(issue, question_id, answer, Keyword.get(opts, :option), opts)
   end
 
   @doc """
@@ -450,7 +422,7 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec run_again(String.t(), keyword()) :: result()
   def run_again(identifier, opts) when is_binary(identifier) do
-    with {:ok, issue} <- fetch_issue(identifier), do: unblock(issue, opts, true)
+    with {:ok, issue} <- fetch_issue(identifier, opts), do: unblock(issue, opts, true)
   end
 
   defp answer_and_act(issue, question_id, answer, option, opts) when is_binary(answer) do
@@ -580,7 +552,7 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec undo(String.t(), keyword()) :: result()
   def undo(identifier, opts \\ []) when is_binary(identifier) do
-    with {:ok, issue} <- fetch_issue(identifier),
+    with {:ok, issue} <- fetch_issue(identifier, opts),
          {:ok, last} <- undoable(issue, opts),
          :ok <- undo_state(issue, last),
          :ok <- reopen(issue, last) do
@@ -706,23 +678,15 @@ defmodule SymphonyElixir.DirectorMoves do
   defp valid_pick?(%{question: question, answer: answer}), do: present?(question) and present?(answer)
   defp valid_pick?(_pick), do: false
 
-  defp fetch_issue(identifier) do
-    case Tracker.fetch_issue_by_identifier(identifier) do
-      {:ok, %Issue{} = issue} -> {:ok, with_repo_key(issue)}
-      {:error, :issue_not_found} -> {:error, :issue_not_found}
-      {:error, reason} -> if not_found?(reason), do: {:error, :issue_not_found}, else: {:error, {:linear, reason}}
+  # The ticket as Symphony's record holds it (`SymphonyElixir.TicketRecord`), under its record's repo:
+  # its holds, signals and guard moves live there (TP-1566). A ticket with no record is not found.
+  defp fetch_issue(identifier, opts) do
+    case TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
+      {:ok, %Issue{} = issue} -> {:ok, issue}
+      {:error, :ticket_record_not_found} -> {:error, :issue_not_found}
+      {:error, reason} -> {:error, {:store, "couldn't read #{identifier}'s record: #{inspect(reason)}"}}
     end
   end
-
-  # A fetched issue carries no repo key; its holds, signals and guard moves live under its record's
-  # repo, else the repo it routes to (TP-1566). The tracker fetch has just read the same config, so it
-  # is readable here.
-  defp with_repo_key(%Issue{} = issue),
-    do: Resolver.with_repo_key(%{issue | repo_key: issue.repo_key || RunStore.ticket_repo_key(issue.id)}, Config.system!().repos)
-
-  # Linear answers an unknown identifier with an "Entity not found" GraphQL error.
-  defp not_found?({:linear_graphql_errors, errors}), do: Enum.any?(List.wrap(errors), &(is_map(&1) and is_binary(&1["message"]) and &1["message"] =~ ~r/not found/i))
-  defp not_found?(_reason), do: false
 
   # The state a move takes the ticket to (nil when it stays), or why the workflow doesn't allow it.
   defp target(:approve_plan, issue, settings) do
@@ -1101,17 +1065,14 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec phases(Schema.t()) :: [String.t()]
   def phases(%Schema{} = settings), do: for(%{name: name} <- StateMachine.phases(settings), do: name)
 
-  # The free move: the target is checked, then the record, then the record and Linear move. The
-  # phase the ticket leaves is the record's, not the one Linear shows: the two part when Linear
-  # refused a move, and the record is the truth for a ticket Symphony tracks. A move to where the
-  # record is answers it without writing anything.
+  # The free move: the target is checked, then the record and Linear move. The phase the ticket
+  # leaves is the record's (the ticket was read from it), not the one Linear shows: the two part when
+  # Linear refused a move, and the record is the truth. A move to where the record is answers it
+  # without writing anything.
   defp free_move(issue, to, note, opts) do
     settings = Config.settings!()
 
-    with {:ok, to_state} <- repo_phase(issue, to, settings),
-         {:ok, phase} <- require_tracked(issue, opts) do
-      issue = %{issue | state: phase || issue.state}
-
+    with {:ok, to_state} <- repo_phase(issue, to, settings) do
       if same_state?(issue.state, to_state),
         do: {:ok, unmoved(issue)},
         else: make_free_move(issue, to_state, note, settings, opts)
@@ -1126,42 +1087,6 @@ defmodule SymphonyElixir.DirectorMoves do
       phase -> {:ok, phase}
     end
   end
-
-  # Any ticket of a configured repository moves, whoever set its phase: the move writes the record
-  # first, so the phase it sets is Symphony's (`phase_owner: :symphony`) either way. A ticket in no
-  # configured repository is refused. A record answers with its phase; a ticket with none yet is
-  # read from Linear by id and observed first, so the move acts from a record like any other.
-  defp require_tracked(%Issue{repo_key: nil} = issue, _opts),
-    do: conflict(TicketMoves.no_repository_reason(issue.identifier))
-
-  defp require_tracked(issue, opts) do
-    case Keyword.get(opts, :store, RunStore).get_ticket_state(issue.id) do
-      %{} = record -> {:ok, TicketState.normalize(record).phase}
-      _none -> observe_untracked(issue, Keyword.get(opts, :tracker, Tracker))
-    end
-  end
-
-  # The by-id read carries blockers and sub-issues, as the reconciler's does, so the record it
-  # writes is the one a webhook delivery would have, and its phase is the state Linear read.
-  defp observe_untracked(issue, tracker) do
-    with {:ok, read} <- read_by_id(tracker, issue.id),
-         {:ok, _outcome} <- TicketObservation.observe(issue.repo_key, read, source: :by_id) do
-      Logger.info("Director move recorded an untracked ticket issue_id=#{issue.id} issue_identifier=#{issue.identifier} repo_key=#{issue.repo_key}")
-      {:ok, read.state}
-    else
-      failure -> conflict("Symphony couldn't read #{issue.identifier} from Linear to record it, so it can't move it: #{untracked_reason(failure)}")
-    end
-  end
-
-  defp read_by_id(tracker, id) do
-    case tracker.fetch_issue_states_by_ids([id]) do
-      {:ok, issues} -> Enum.find_value(issues, :not_found, &(match?(%Issue{id: ^id}, &1) and {:ok, &1}))
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp untracked_reason(:not_found), do: "Linear didn't return it"
-  defp untracked_reason({:error, reason}), do: inspect(reason)
 
   defp unmoved(issue) do
     %{
@@ -1442,7 +1367,7 @@ defmodule SymphonyElixir.DirectorMoves do
       picks = Enum.map(input.picks, &%{question: String.trim(&1.question), answer: String.trim(&1.answer), option: blank_to_nil(Map.get(&1, :option))})
 
       with {:ok, question} <- answer_deciding(issue, input, deciding, picks) do
-        project_decision(linear_issue(issue), input, question, recorded_option(picks, question), directed, opts)
+        project_decision(issue, input, question, recorded_option(picks, question), directed, opts)
       end
     end
   end
@@ -1473,14 +1398,6 @@ defmodule SymphonyElixir.DirectorMoves do
         Logger.warning("Answered #{issue.identifier}'s question; Linear refused the reply, posted once Linear answers: #{inspect(reason)}")
         TicketSignals.mark_projection(issue.repo_key, issue.id, {:question_answer, question.id, comment_id}, reason)
         decision_move(issue, directed, nil, %{question_id: question.id}, opts)
-    end
-  end
-
-  # Linear's read of the ticket, for its state, when Linear answers; the record's otherwise.
-  defp linear_issue(issue) do
-    case fetch_issue(issue.identifier) do
-      {:ok, %Issue{id: id} = fetched} when id == issue.id -> %{fetched | repo_key: issue.repo_key}
-      _unread -> issue
     end
   end
 

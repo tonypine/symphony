@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.SelfHeal.FixerTest do
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.{Linear, RepoTeams}
+  alias SymphonyElixir.{Linear, RepoTeams, TicketState}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.SelfHeal.Fixer
 
@@ -9,10 +9,14 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
   # `issues` settings with no team and no project, whatever the test config names.
   @no_issues_scope %{team: nil, project_slug: nil}
 
-  # The tracker the fixer reads the fix ticket from and comments on.
-  defmodule Tracker do
-    def fetch_issue_by_identifier(identifier), do: Process.get({:fix_ticket, identifier}, {:error, :not_found})
+  # The run store the fixer reads the fix ticket's record from.
+  defmodule Store do
+    def get_ticket_state(_issue_id), do: nil
+    def list_all_ticket_states, do: Process.get(:records, [])
+  end
 
+  # The tracker the fixer comments on.
+  defmodule Tracker do
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
       Process.get(:comment_result, :ok)
@@ -259,19 +263,19 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
 
   describe "attach/2" do
     test "comments the body on the fix ticket" do
-      Process.put({:fix_ticket, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900"}})
+      Process.put(:records, [TicketState.new("repo-symphony", "fix-id", %{issue_identifier: "TP-900"})])
 
-      assert :ok = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
+      assert :ok = Fixer.attach("TP-900", "the evidence", tracker: Tracker, store: Store)
       assert Process.get(:comment) == {"fix-id", "the evidence"}
     end
 
     test "reports an unreadable ticket and a failed comment" do
-      assert {:error, :not_found} = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
+      assert {:error, :ticket_record_not_found} = Fixer.attach("TP-900", "the evidence", tracker: Tracker, store: Store)
 
-      Process.put({:fix_ticket, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900"}})
+      Process.put(:records, [TicketState.new("repo-symphony", "fix-id", %{issue_identifier: "TP-900"})])
       Process.put(:comment_result, {:error, :rate_limited})
 
-      assert {:error, :rate_limited} = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
+      assert {:error, :rate_limited} = Fixer.attach("TP-900", "the evidence", tracker: Tracker, store: Store)
     end
   end
 

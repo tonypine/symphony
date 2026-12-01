@@ -37,7 +37,7 @@ defmodule SymphonyElixir.QualityGate.QuestionTest do
     assert attrs.question =~ "scored TP-77 5 out of 10, below the 6 it needs to start"
     assert attrs.question =~ "1) What does done look like? 2) Which file, a file or another? 3) What is out of scope"
     assert attrs.why =~ "found TP-77 unclear: The export step in a file is vague. Your answer"
-    assert attrs.why =~ "A reply under the gate's comment on the ticket works too."
+    assert attrs.why =~ "A message to the ticket in Symphony works too."
     assert [%{label: "Start it as it is", recommended: false}, %{label: "Move it to Backlog", recommended: true, move: %{to: "Backlog"}}] = attrs.options
     assert DecisionRequest.check(attrs) == :ok
 
