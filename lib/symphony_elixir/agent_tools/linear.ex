@@ -25,7 +25,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.DescriptionLock
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.HumanActions
-  alias SymphonyElixir.HumanActions.Collector, as: HumanActionsCollector
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.IssueSummary
   alias SymphonyElixir.Linear.{Client, Issue, TransientRetry}
@@ -195,14 +194,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @comment_body_query """
-  query SymphonyAgentCommentBody($id: String!) {
-    comment(id: $id) {
-      body
-    }
-  }
-  """
-
   @add_reply_mutation """
   mutation SymphonyAgentAddReply($issueId: String!, $parentId: String!, $body: String!) {
     commentCreate(input: { issueId: $issueId, parentId: $parentId, body: $body }) {
@@ -364,24 +355,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @human_action_scope_query """
-  query SymphonyAgentHumanActionScope($id: String!) {
-    issue(id: $id) {
-      id
-      description
-      state { name }
-      team { states { nodes { id name } } }
-      labels { nodes { id name } }
-      comments(last: 50, orderBy: createdAt) {
-        nodes { id body createdAt parent { id } }
-      }
-      history(first: 50) {
-        nodes { createdAt fromState { name } toState { name } }
-      }
-    }
-  }
-  """
-
   @document_scope_query """
   query SymphonyAgentDocumentScope($id: String!, $first: Int!) {
     issue(id: $id) {
@@ -457,15 +430,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   query SymphonyAgentDocuments($ids: [ID!]!, $first: Int!) {
     documents(filter: { id: { in: $ids } }, first: $first) {
       nodes { id title url updatedAt }
-    }
-  }
-  """
-
-  @issue_description_query """
-  query SymphonyAgentIssueDescription($id: String!) {
-    issue(id: $id) {
-      id
-      description
     }
   }
   """
@@ -594,7 +558,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          :ok <- reject_ruling(body),
          {:ok, mutation, variables} <- comment_create(issue_id, body, Keyword.get(opts, :parent_id)),
-         :ok <- reject_unlock_answer(variables, opts),
+         :ok <- reject_unlock_answer(issue_id, variables),
          :ok <- SecretScanner.reject_fields_if_secret_pattern([body: body], context, "linear_add_comment", opts),
          {:ok, response} <- graphql(mutation, variables, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
@@ -618,19 +582,29 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp comment_create(_issue_id, _body, _parent_id), do: {:error, :invalid_comment_parent}
 
   # A reply under a decision request is the person's answer, and the agent posts as that person: a
-  # reply under a request whose options unlock protected paths would grant them (`PathUnlock`).
-  defp reject_unlock_answer(%{parentId: parent_id}, opts) do
-    with {:ok, response} <- graphql(@comment_body_query, %{id: parent_id}, opts) do
-      if unlocking_request?(get_in(response, ["data", "comment", "body"])), do: {:error, :path_unlock_answer}, else: :ok
-    end
+  # reply under a request whose options unlock protected paths would grant them (`PathUnlock`). The
+  # request comments are the ticket record's: each question's request comment, as the pause
+  # projector kept it from Linear's answer to the write.
+  defp reject_unlock_answer(issue_id, %{parentId: parent_id}) do
+    if parent_id in unlocking_request_comments(issue_id), do: {:error, :path_unlock_answer}, else: :ok
   end
 
-  defp reject_unlock_answer(_variables, _opts), do: :ok
+  defp reject_unlock_answer(_issue_id, _variables), do: :ok
 
-  defp unlocking_request?(body) do
-    case Request.parse(body) do
-      %{unlocks: unlocks} -> Enum.any?(unlocks, &(&1 != []))
-      nil -> false
+  defp unlocking_request_comments(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record ->
+        %{questions: questions, projected: projected} = TicketState.normalize(record)
+        comments = get_in(projected || %{}, [:comments]) || %{}
+
+        for %{id: id, options: options} <- questions,
+            Enum.any?(options, &(&1.unlocks != [])),
+            %{comment: comment} <- [comments[id]],
+            is_binary(comment),
+            do: comment
+
+      _none ->
+        []
     end
   end
 
@@ -1093,9 +1067,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   the project's human-action update, and leaves the issue in its phase, paused on the Question it
   asks (`SymphonyElixir.Questions`), whose `Needs Decision` label the pause projector writes. It
   never adds a label itself. The request stays open until a person answers it, or the agent
-  withdraws it. A request with the same title still open on the issue is not posted again. A request whose title
-  or question a person already answered (`SymphonyElixir.Decisions`) is not posted at all: the
-  result carries the recorded answer, which the run applies. Every field is
+  withdraws it. A request with the same title as a Question still open on the ticket's record is
+  not posted again. A request whose title or question a person already answered, as the decisions
+  on the ticket's record say (`SymphonyElixir.Decisions.stored/2`), is not posted at all: the
+  result carries the recorded answer, which the run applies. Nothing is read from Linear. Every field is
   refused when it holds a secret pattern, and when it holds code the Director does not read
   (`SymphonyElixir.HumanActions.PlainWords`): the error names each token and its field. At most
   #{@human_action_cap_per_run} per run, #{@human_action_cap_per_plan_run} on a plan run. A request over
@@ -1291,35 +1266,16 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp issue_identifier(%{issue: %{identifier: identifier}}) when is_binary(identifier), do: identifier
   defp issue_identifier(_context), do: nil
 
-  @doc """
-  The open human-action requests on the current issue (`SymphonyElixir.HumanActions.Request`),
-  as `{comment_id, request}`: requests with no withdrawal reply that the issue hasn't moved on
-  from since.
-  """
-  @spec open_human_action_requests(context(), Schema.t(), keyword()) ::
-          {:ok, [{String.t(), Request.t()}]} | {:error, term()}
-  def open_human_action_requests(context, settings, opts \\ []) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- graphql(@human_action_scope_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, HumanActionsCollector.open_requests(issue, settings)}
-    end
-  end
-
+  # A question a person already answered is not asked again: the decisions on the ticket's record
+  # (`SymphonyElixir.Decisions.stored/2`). An open question with the same title is the request
+  # already asked, so nothing is asked or posted again.
   defp post_human_action(issue_id, repo_key, request, settings, opts) do
-    with {:ok, body} <- graphql(@human_action_scope_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      case decided(issue, request) do
-        nil -> hold_request(repo_key, issue, open_request_titled(issue, request.title, settings), request, settings, opts)
-        decision -> {:ok, already_decided(decision)}
-      end
-    end
-  end
+    ticket = {:ticket, repo_key, issue_id}
 
-  # A question a person already answered is not asked again: the description's Decisions section
-  # (`SymphonyElixir.Decisions`). A reply under a request answers nothing.
-  defp decided(issue, request) do
-    Decisions.find(Decisions.recorded(issue["description"]), request.title, request.question)
+    case Decisions.find(Decisions.stored(%{id: issue_id}), request.title, request.question) do
+      nil -> hold_request(ticket, open_request_titled(ticket, request.title), request, settings, opts)
+      decision -> {:ok, already_decided(decision)}
+    end
   end
 
   defp already_decided(decision) do
@@ -1335,20 +1291,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   # Nothing moves. A new request goes through the one writer (`DecisionRequest.ask/4`), which asks
   # the Question and posts the comment through this tool's Linear client, so the ticket keeps its
-  # phase and the person answers it there. A request the ticket already has on Linear is the one
-  # recorded, so nothing is asked or posted again. A request raised
+  # phase (the one its record holds) and the person answers it there. A request raised
   # from the CI Fix lane is the lane's `cannot_fix` verdict: the repair needs access or a secret,
   # which no run can supply, so the ticket waits for a person in place.
   #
   # An option with `back_to_review` carries its move as data (`DecisionMove.back_to_review/4`): the
   # pull request goes back to Code Review as it is, so picking it starts no rework run. It is refused
   # outside Rework.
-  defp hold_request(repo_key, issue, open, request, settings, opts) do
-    state = get_in(issue, ["state", "name"])
+  defp hold_request({:ticket, repo_key, issue_id} = ticket, open, request, settings, opts) do
+    state = ticket_phase(issue_id)
 
     with {:ok, request} <- back_to_review_moves(request, state, settings),
-         {:ok, result} <- ask_or_project(repo_key, issue, open, request, opts) do
-      record_hold_verdict(repo_key, issue, state, settings)
+         {:ok, result} <- ask_or_project(ticket, state, open, request, opts) do
+      record_hold_verdict(repo_key, issue_id, state, settings)
 
       {:ok,
        result
@@ -1356,6 +1311,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
        |> Map.put("held", true)
        |> Map.put("hold", Projector.question_label())}
     end
+  end
+
+  # The ticket's phase as its record holds it.
+  defp ticket_phase(issue_id) do
+    with %{} = record <- RunStore.get_ticket_state(issue_id), do: TicketState.normalize(record).phase
   end
 
   defp back_to_review_moves(%{options: options} = request, state, settings) do
@@ -1378,26 +1338,25 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp back_to_review_move(option, _state, _settings), do: {:ok, option}
 
   # Best-effort, like every other ledger write: the question pauses the ticket either way.
-  defp record_hold_verdict(repo_key, issue, state, settings) do
+  defp record_hold_verdict(repo_key, issue_id, state, settings) do
     case CiFix.hold_verdict(state, settings) do
       nil -> :ok
-      verdict -> CiFix.record_verdict(repo_key, issue["id"], verdict, %{})
+      verdict -> CiFix.record_verdict(repo_key, issue_id, verdict, %{})
     end
   end
 
-  defp ask_or_project(_repo_key, _issue, {comment_id, _open_request}, _request, _opts),
-    do: {:ok, %{"requested" => false, "reason" => "already_open", "commentId" => comment_id}}
+  defp ask_or_project(_ticket, _state, %{id: question_id}, _request, _opts),
+    do: {:ok, %{"requested" => false, "reason" => "already_open", "questionId" => question_id}}
 
-  defp ask_or_project(repo_key, issue, nil, request, opts) do
-    held = %{id: issue["id"], state: get_in(issue, ["state", "name"]), repo_key: repo_key}
+  defp ask_or_project({:ticket, repo_key, issue_id} = ticket, state, nil, request, opts) do
+    held = %{id: issue_id, state: state, repo_key: repo_key}
 
     # The request already passed `validate_human_action/1`, so the writer's error is the post's or
     # the question's, returned as the tool returned it before.
-    ask_opts = [post: &post_request(issue, &1, opts), asked_by: @asking_run]
+    ask_opts = [post: &post_request(issue_id, &1, opts), asked_by: @asking_run]
 
     # A question open before was asked before, its comment posted or waiting to be. While the pause
     # projector posts the comment, a question not open before is a new request.
-    ticket = {:ticket, repo_key, issue["id"]}
     projected? = Projector.owns?() and not Questions.same_open?(ticket, request)
 
     case DecisionRequest.ask(held, request, ask_opts) do
@@ -1417,14 +1376,15 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp open_request_titled(issue, title, settings) do
+  # The open question on the ticket's record asked with this title, or nil.
+  defp open_request_titled(ticket, title) do
     title = Request.normalize_title(title)
-    Enum.find(HumanActionsCollector.open_requests(issue, settings), fn {_comment_id, open} -> Request.normalize_title(open.title) == title end)
+    Enum.find(Questions.open(ticket), &(Request.normalize_title(&1.title) == title))
   end
 
   # The comment the writer posts, rendered to say the ticket is not going anywhere.
-  defp post_request(issue, body, opts) do
-    with {:ok, response} <- graphql(@add_comment_mutation, %{issueId: issue["id"], body: body}, opts),
+  defp post_request(issue_id, body, opts) do
+    with {:ok, response} <- graphql(@add_comment_mutation, %{issueId: issue_id, body: body}, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
       comment = get_in(response, ["data", "commentCreate", "comment"]) || %{}
       {:ok, %{"requested" => true, "commentId" => comment["id"], "url" => comment["url"]}}
@@ -1437,14 +1397,12 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   @doc """
   Withdraws open human-action requests on the current issue that are no longer needed: the open
-  Questions they were asked as first (`SymphonyElixir.Questions.withdraw/4`, every one or only the
-  one titled `title`), then a reply `## Action withdrawn` with `reason` under each request comment,
-  so the next human-action update drops them. While the pause projector owns the replies
-  (`SymphonyElixir.Pauses.Projector.owns?/0`), the reply under a withdrawn Question's request is its
-  projection, posted when the withdrawal committed, and this tool replies only under the requests no
-  Question carries. A withdrawn Question no longer pauses the ticket, so once no open request is
-  left the ticket continues in place. An issue with no open request is left as it is.
-  The reason is refused when it holds a secret pattern.
+  Questions on the ticket's record (`SymphonyElixir.Questions.withdraw/4`, every one or only the one
+  titled `title`). Each withdrawal makes its projections follow: the `## Action withdrawn` reply
+  with `reason` under its request comment, so the next human-action update drops it. A withdrawn
+  Question no longer pauses the ticket, so once no open request is left the ticket continues in
+  place. An issue with no open request is left as it is. The reason is refused when it holds a
+  secret pattern.
   """
   @spec withdraw_human_action(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def withdraw_human_action(context, attrs, opts \\ []) when is_map(attrs) do
@@ -1452,48 +1410,26 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, reason, title} <- validate_withdrawal(attrs),
          :ok <- SecretScanner.reject_fields_if_secret_pattern([reason: reason], context, "linear_withdraw_human_action", opts),
          {:ok, repo_key} <- TicketRepo.resolve(context),
-         {:ok, settings} <- human_actions_settings(repo_key, opts) do
+         {:ok, _settings} <- human_actions_settings(repo_key, opts) do
       ticket = {:ticket, repo_key, issue_id}
-      withdrawn = withdraw_questions(ticket, reason, title)
 
-      post_withdrawal(issue_id, reason, title, settings, Keyword.put(opts, :projected, projected_titles(ticket, withdrawn)))
-      |> with_questions(ticket, withdrawn)
-      |> settle_withdrawal(opts)
+      case withdraw_questions(ticket, reason, title) do
+        [] ->
+          {:ok, %{"withdrawn" => false, "reason" => "no_open_request"}}
+
+        ids ->
+          Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
+          {:ok, %{"withdrawn" => true, "questionIds" => ids, "remaining" => length(Questions.open(ticket)), "state" => ticket_phase(issue_id)}}
+      end
     end
   end
 
-  # The Questions go first: they are the truth the requests on Linear project.
   defp withdraw_questions(ticket, reason, title) do
     for question <- Questions.open(ticket),
         is_nil(title) or Request.normalize_title(question.title) == Request.normalize_title(title),
         match?({:ok, _question}, Questions.withdraw(ticket, question.id, reason, by: @asking_run, cause: "superseded")),
         do: question.id
   end
-
-  # The titles of the requests whose withdrawn Question the pause projector replies under, while it
-  # owns the replies: the tool posts no reply under them.
-  defp projected_titles(ticket, ids) do
-    if Projector.owns?(),
-      do: for(id <- ids, %{title: title} <- [Questions.find(ticket, id)], do: Request.normalize_title(title)),
-      else: []
-  end
-
-  # A Question withdrawn with no request on Linear (its comment never posted) is a withdrawal too.
-  defp with_questions({:ok, %{"withdrawn" => true} = withdrawal}, _ticket, ids), do: {:ok, Map.put(withdrawal, "questionIds", ids)}
-
-  defp with_questions({:ok, %{"withdrawn" => false}}, ticket, [_ | _] = ids),
-    do: {:ok, %{"withdrawn" => true, "questionIds" => ids, "requestCommentIds" => [], "replyCommentIds" => [], "remaining" => length(Questions.open(ticket))}}
-
-  defp with_questions(result, _ticket, _ids), do: result
-
-  # The withdrawal landed: the human-action list is refreshed. Anything else `post_withdrawal`
-  # returned passes through.
-  defp settle_withdrawal({:ok, %{"withdrawn" => true}} = result, opts) do
-    Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
-    result
-  end
-
-  defp settle_withdrawal(other, _opts), do: other
 
   defp validate_withdrawal(attrs) do
     reason = Map.get(attrs, "reason")
@@ -1504,52 +1440,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       not (is_nil(title) or non_blank?(title)) -> {:error, {:invalid_human_action_withdrawal, "`title` must be a non-blank string when given."}}
       true -> {:ok, reason, title}
     end
-  end
-
-  defp post_withdrawal(issue_id, reason, title, settings, opts) do
-    with {:ok, body} <- graphql(@human_action_scope_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      open = HumanActionsCollector.open_requests(issue, settings)
-      {withdrawing, remaining} = Enum.split_with(open, &withdrawing?(&1, title))
-
-      if withdrawing == [] do
-        {:ok, %{"withdrawn" => false, "reason" => "no_open_request"}}
-      else
-        withdraw_requests(issue, withdrawing, remaining, reason, opts)
-      end
-    end
-  end
-
-  defp withdrawing?(_request, nil), do: true
-  defp withdrawing?({_comment_id, request}, title), do: Request.normalize_title(request.title) == Request.normalize_title(title)
-
-  defp withdraw_requests(issue, withdrawing, remaining, reason, opts) do
-    with {:ok, reply_ids} <- reply_withdrawals(issue["id"], withdrawing, reason, opts) do
-      {:ok,
-       %{
-         "withdrawn" => true,
-         "requestCommentIds" => Enum.map(withdrawing, fn {comment_id, _request} -> comment_id end),
-         "replyCommentIds" => reply_ids,
-         "remaining" => length(remaining),
-         "state" => get_in(issue, ["state", "name"])
-       }}
-    end
-  end
-
-  defp reply_withdrawals(issue_id, withdrawing, reason, opts) do
-    projected = Keyword.get(opts, :projected, [])
-    {_projected, replying} = Enum.split_with(withdrawing, fn {_comment_id, request} -> Request.normalize_title(request.title) in projected end)
-
-    Enum.reduce_while(replying, {:ok, []}, fn {comment_id, _request}, {:ok, ids} ->
-      variables = %{issueId: issue_id, parentId: comment_id, body: Request.render_withdrawal(reason)}
-
-      with {:ok, response} <- graphql(@add_reply_mutation, variables, opts),
-           {:ok, response} <- check_mutation_success(response, "commentCreate") do
-        {:cont, {:ok, ids ++ [get_in(response, ["data", "commentCreate", "comment", "id"])]}}
-      else
-        error -> {:halt, error}
-      end
-    end)
   end
 
   defp validate_project_update_fields(attrs) do
@@ -1827,11 +1717,13 @@ defmodule SymphonyElixir.AgentTools.Linear do
   Records which test proves each walkthrough step the implementer covered: one `evidence` event
   per step on the current ticket's history, with `proof` (the step and the test), through
   `SymphonyElixir.AgentTools.TicketLedger.record/2`, so Symphony fills the run, phase and head. The
-  description is only read here: the proofs are checked against its `## User walkthrough`
-  (`SymphonyElixir.Walkthrough.check_proofs/2`), and the description's `Proved by:` block is then
-  rendered from the events by the projector's description pass. A test naming a check, a step
-  the walkthrough lacks, and a step its author marked `Proved by: QA` are refused before anything is
-  recorded; a test holding a secret pattern before any Linear call.
+  proofs are checked against the `## User walkthrough` of the description the ticket was filed with,
+  as Symphony's record of the ticket holds it (`SymphonyElixir.Walkthrough.check_proofs/2`); nothing
+  is read from Linear, and a ticket whose record holds no walkthrough has its proofs refused. The
+  description's `Proved by:` block is then rendered from the events by the projector's description
+  pass. A test naming a check, a step the walkthrough lacks, and a step its author marked
+  `Proved by: QA` are refused before anything is recorded; a test holding a secret pattern before
+  anything else.
 
   On a groomed ticket (`SymphonyElixir.TicketJourney`) each proof names a check of the plan by its
   id (`check`) instead of a step: it is recorded as a `check.proved` (`by: test`), nothing is read
@@ -1845,20 +1737,24 @@ defmodule SymphonyElixir.AgentTools.Linear do
          :ok <- SecretScanner.reject_fields_if_secret_pattern(proof_secret_fields(proofs), context, "linear_record_walkthrough_proofs", opts) do
       if TicketJourney.groomed?(issue_id),
         do: record_check_proofs(context, issue_id, proofs),
-        else: record_step_proofs(context, issue_id, proofs, opts)
+        else: record_step_proofs(context, issue_id, proofs)
     end
   end
 
-  defp record_step_proofs(context, issue_id, proofs, opts) do
+  defp record_step_proofs(context, issue_id, proofs) do
     with {:ok, repo_key} <- TicketRepo.resolve(context),
-         {:ok, body} <- graphql(@issue_description_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, entries} <- Walkthrough.check_proofs(issue["description"], proofs),
+         {:ok, entries} <- Walkthrough.check_proofs(filed_description(issue_id), proofs),
          :ok <- find_tests(context, entries, "evidence"),
          {:ok, events} <- record_proof_events(context, entries) do
       project_proofs(repo_key, issue_id)
       {:ok, %{"events" => events, "steps" => Enum.map(entries, & &1.step)}}
     end
+  end
+
+  # The description the ticket was filed with, as its record holds it (`SymphonyElixir.TicketState`):
+  # its walkthrough is the one the proofs prove. Nil when the record holds none.
+  defp filed_description(issue_id) do
+    with %{} = record <- RunStore.get_ticket_state(issue_id), do: TicketState.normalize(record).description
   end
 
   # A groomed ticket's proofs name checks of its plan (`SymphonyElixir.TicketJourney.check_proofs/2`):
