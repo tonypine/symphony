@@ -35,16 +35,12 @@ defmodule SymphonyElixirWeb.Plugs.TicketKey do
     end
   end
 
-  # A body not fetched yet (`Plug.Conn.Unfetched`) names none.
-  defp named(%Conn.Unfetched{}), do: []
-  defp named(%{} = params), do: for(key <- @keys, is_binary(Map.get(params, key)), do: key)
-  defp named(_params), do: []
+  # A body not fetched yet (`Plug.Conn.Unfetched`) holds none of the keys, so it names none.
+  defp named(params), do: for(key <- @keys, is_binary(Map.get(params, key)), do: key)
 
   defp resolve(%Conn.Unfetched{} = params, _store_opts), do: params
 
   defp resolve(%{} = params, store_opts) do
     Enum.reduce(named(params), params, fn key, acc -> Map.put(acc, key, TicketRecord.canonical_identifier(Map.fetch!(acc, key), store_opts)) end)
   end
-
-  defp resolve(params, _store_opts), do: params
 end
