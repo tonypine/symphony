@@ -15,7 +15,7 @@ defmodule SymphonyElixir.TicketEvents.VerdictFacts do
   """
 
   @review_finding_keys [:summary, :file, :quoted_snippet, :suggested_fix, :decision]
-  @qa_step_keys [:name, :status, :details, :environment, :gap, :defect]
+  @qa_step_keys [:name, :status, :details, :environment, :check, :gap, :defect]
   @qa_finding_keys [:line, :summary, :step, :viewport, :expected, :actual]
 
   @doc "The typed fields of a code review's verdict, from the reviewer's result."

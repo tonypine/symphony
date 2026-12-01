@@ -59,7 +59,14 @@ Epic parents (breakdown) have a distinct path: **Backlog → Todo → In Progres
 |---|---|---|---|---|
 | **Plan Review** | Person | The plan: designs, screens, user stories, proposed sub-tickets | Breakdown done (In Progress) | Approve → sub-tickets promoted to Todo, parent → Waiting on sub-tickets; changes → Rework (re-plan) → Plan Review |
 | **Waiting on sub-tickets** | Machine | The children to finish | Plan approved | All children terminal → Epic Review |
-| **Epic Review** | Machine + agent | Epic integrity: artifacts, comments and PRs verified against the epic's intent | Children terminal | Pass → Done; gaps → follow-ups filed in Todo (same epic), parent → Waiting on sub-tickets; blocked → self-heal |
+| **Epic Review** | Machine + agent | Epic integrity: the checks of the epic's plan in Symphony's record, its artifacts, comments and PRs verified against what shipped | Children terminal | Pass → Done; gaps → follow-ups filed in Todo (same epic), parent → Waiting on sub-tickets; blocked → self-heal |
+
+An epic's definition of done is the checks of its plan in Symphony's record, as for any ticket, never
+rows of its Linear description, which Symphony does not read once the ticket is filed. The epic
+review resolves each check by its id, records the proof of every check it found met on the epic
+(`check.proved`, by QA, on the commit reviewed), and is blocked when it answers pass without
+resolving most of them. A change to what an epic must deliver arrives as a message and changes its
+plan and checks.
 
 ## Holds
 

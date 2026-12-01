@@ -3733,7 +3733,7 @@ States and owners:
 | `CI Fix` | Agent (mechanical lane) | A red head or a conflict in `Code Review`, `QA`, `Merging` or `Rework` | A green head → the recorded origin, approvals carried (none once a plan version was written after the code: → `Rework`); substantive → `Rework`; access needed → `Needs Decision` hold |
 | `Plan Review` | Person | A plan parent's handoff | Approve → `Waiting on sub-tickets` (sub-tickets promoted); a comment or a rejection → `Rework` |
 | `Waiting on sub-tickets` | Machine | Plan approval; a merge with started sub-tickets open | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
-| `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
+| `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Resolves the checks of the epic's plan on the record; pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
 | `Done` | — | A merge; an epic review pass | — |
 
 Rules:
@@ -4017,6 +4017,17 @@ Rules:
   a design check failed, and that check) name the same defect, and their follow-up lists every one
   of those steps with its evidence and makes each an acceptance criterion. A failing step that names
   no defect is a follow-up of its own. No `Final verification:` ticket or close-out run is created.
+  The epic's definition of done is the checks of its current plan in Symphony's record
+  (`SymphonyElixir.TicketChecks`), as for any ticket: the review MUST NOT read rows of the epic's
+  Linear description for it. The agent is given each check's id and statement, and each step of its
+  answer names the check it resolves. A check the review found met (every step naming it passed) is
+  proved on the epic, a `check.proved` with `by: qa` on the commit reviewed, once per check and
+  commit, so the ticket page shows it as any proved check; a check not met stays open and its gap
+  is a follow-up. A `pass` that resolved none of the checks, or left more than half of them
+  unresolved, is `blocked`. A waived check is not resolved, and an epic that holds no plan has no
+  checks and is judged from its ask, plan documents and journeys. A change to what an epic must
+  deliver arrives as a message (the control API's, or the Conductor's own powers) and changes its
+  plan and checks; nothing tells an agent or a person to edit the epic's Linear description.
 - **Prompt.** The rendered prompt MUST NOT name Auto Review, `In Review`, the Human Review state,
   supervisor checks or `Final verification:` tickets. Prompt assembly still passes `state_machine`,
   always `designed`, so an instruction file that branches on it keeps rendering.

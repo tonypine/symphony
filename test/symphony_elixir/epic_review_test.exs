@@ -12,7 +12,10 @@ defmodule SymphonyElixir.EpicReviewTest do
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SelfHeal
+  alias SymphonyElixir.TicketChecks
+  alias SymphonyElixir.TicketPlan
   alias SymphonyElixir.TicketSignals
+  alias SymphonyElixirWeb.Presenter
 
   @repo_key "repo-epic-review"
   @issue_id "issue-epic-review"
@@ -20,8 +23,23 @@ defmodule SymphonyElixir.EpicReviewTest do
   @symphony_repo_key "repo-symphony"
   @sha "c0ffee00112233445566778899aabbccddeeff00"
   @workspace "/tmp/workspaces/TP-823"
-  # The epic's checklist row, checked by the review.
-  @checked_row %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], checklist: true}
+  # A step resolving the check `c1` of the epic's plan.
+  @checked_row %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], check: "c1"}
+
+  @plan %{shape: "single", layers: ["engine"], summary: "The epic.", text: "Land it.", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+
+  # The orchestrator the ticket page reads its snapshot from, holding nothing running.
+  defmodule SnapshotOrchestrator do
+    use GenServer
+
+    def start_link(snapshot), do: GenServer.start_link(__MODULE__, snapshot)
+
+    @impl true
+    def init(snapshot), do: {:ok, snapshot}
+
+    @impl true
+    def handle_call(:snapshot, _from, snapshot), do: {:reply, snapshot, snapshot}
+  end
 
   defmodule FakeQaAgent do
     def run(job, settings, opts) do
@@ -34,7 +52,7 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     defp checked_row do
-      %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], checklist: true}
+      %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], check: "c1"}
     end
   end
 
@@ -86,6 +104,23 @@ defmodule SymphonyElixir.EpicReviewTest do
 
     :ok
   end
+
+  # Writes a version of the epic's plan in Symphony's record, with these checks.
+  defp plan!(checks, opts \\ []) do
+    {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :checks, checks), opts)
+    :ok
+  end
+
+  # A groomed epic reaches its review only through the `Epic Review` state (`SymphonyElixir.RunKind`).
+  defp review_epic(attrs \\ %{}), do: epic(Map.put(attrs, :state, "Epic Review"))
+
+  defp outcome(id, statement), do: %{id: id, kind: "outcome", statement: statement, proof: "test"}
+
+  defp step(check, status, name \\ nil), do: %{name: name || "Step for #{check}", status: status, details: "Checked #{check}.", evidence: [], check: check}
+
+  defp check_states, do: Map.new(TicketChecks.list(@issue_id), &{&1.id, &1.state})
+
+  defp proofs, do: RunStore.list_ticket_events(@issue_id, types: ["check.proved"])
 
   defp settings!(extra \\ %{}) do
     assert {:ok, settings} =
@@ -351,6 +386,7 @@ defmodule SymphonyElixir.EpicReviewTest do
 
   describe "checks/2" do
     test "lists what the review must account for, with attention where there is something to answer" do
+      :ok = plan!([outcome("c1", "The settings window opens.")])
       :ok = SymphonyElixir.TicketPullRequest.record_created(@repo_key, @issue_id, "https://github.com/acme/app/pull/7", "auto/TP-823")
       issue = epic(%{comments: [%{id: "c1", body: "Please check the settings window.", author: "kim"}]})
 
@@ -360,12 +396,12 @@ defmodule SymphonyElixir.EpicReviewTest do
                %{name: :artifacts, status: :ok, detail: "all 1 sub-issue(s) terminal"},
                %{name: :comments, status: :attention, detail: comments_detail},
                %{name: :pull_requests, status: :attention, detail: pr_detail},
-               %{name: :checklist, status: :ok, detail: checklist_detail}
+               %{name: :plan_checks, status: :ok, detail: checks_detail}
              ] = checks
 
       assert comments_detail =~ "1 comment(s) to account for, the newest from kim"
       assert pr_detail =~ "https://github.com/acme/app/pull/7"
-      assert checklist_detail =~ "1 checklist row(s) for the review to resolve"
+      assert checks_detail == "1 check(s) of the epic's plan for the review to resolve, 1 still open"
     end
 
     test "the pull-request check lists the epic's PR from Symphony's record, and none once it merged" do
@@ -382,14 +418,14 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert %{status: :ok} = Enum.find(checks, &(&1.name == :pull_requests))
     end
 
-    test "an epic with nothing recorded and no checklist rows lists all four as evidence to derive" do
+    test "an epic with nothing recorded and no plan on the record lists all four as evidence to derive" do
       issue = epic(%{description: "Just context.", comments: [%{id: "c1"}]})
 
       assert {:ok, checks} = EpicReview.checks(issue, settings!())
 
       assert Enum.map(checks, & &1.status) == [:ok, :attention, :ok, :attention]
       assert Enum.at(checks, 1).detail =~ "the newest from unknown"
-      assert Enum.at(checks, 3).detail =~ "no checklist row in the epic's description"
+      assert Enum.at(checks, 3).detail =~ "the epic holds no checks in Symphony's record"
     end
 
     test "an open sub-issue makes the epic not reviewable yet" do
@@ -399,14 +435,39 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert reason == "sub-issues still open: TP-824, TP-825"
     end
 
-    test "an epic with no description at all counts no checklist rows" do
-      assert {:ok, checks} = EpicReview.checks(epic(%{description: nil}), settings!())
+    test "the plan's checks are what the review resolves, whatever list rows the description holds" do
+      rows = "## Acceptance criteria\n\n- [ ] One\n- [ ] Two\n- [ ] Three\n* Four\n1. Five\n"
 
-      assert Enum.at(checks, 3) == %{
-               name: :checklist,
+      assert {:ok, without_plan} = EpicReview.checks(epic(%{description: rows}), settings!())
+      assert {:ok, ^without_plan} = EpicReview.checks(epic(%{description: nil}), settings!())
+
+      assert Enum.at(without_plan, 3) == %{
+               name: :plan_checks,
                status: :attention,
-               detail: "no checklist row in the epic's description: the review derives them from it"
+               detail: "the epic holds no checks in Symphony's record: the review judges it from its ask, plan documents and journeys"
              }
+
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+      {:ok, _proof} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c2", by: "test", test: "export_test.exs"})
+
+      assert {:ok, with_plan} = EpicReview.checks(epic(%{description: rows}), settings!())
+      assert {:ok, ^with_plan} = EpicReview.checks(epic(%{description: nil}), settings!())
+      assert Enum.at(with_plan, 3).detail == "2 check(s) of the epic's plan for the review to resolve, 1 still open"
+
+      agent_result(:pass, %{steps: [step("c1", "pass"), step("c2", "pass")]})
+      assert :ok = run(review_epic(%{description: rows}))
+
+      assert_received {:qa_agent_run, job, _settings, _opts}
+      assert job.epic_checks == [%{id: "c1", statement: "The settings window opens."}, %{id: "c2", statement: "The export works."}]
+      assert [%{outcome: "pass"}] = verdicts()
+    end
+
+    test "a waived check is not one the review has to resolve" do
+      :ok = plan!([outcome("c1", "The settings window opens."), %{id: "c2", kind: "evidence", statement: "A file.", proof: "attached"}])
+      {:ok, _waiver} = TicketChecks.waive(@repo_key, @issue_id, "c2", "Not needed.")
+
+      assert {:ok, checks} = EpicReview.checks(epic(), settings!())
+      assert Enum.at(checks, 3).detail == "1 check(s) of the epic's plan for the review to resolve, 1 still open"
     end
 
     test "a tracker config that names no terminal states leaves every child open" do
@@ -554,7 +615,7 @@ defmodule SymphonyElixir.EpicReviewTest do
         summary: "The settings window is missing.",
         steps: [
           %{name: "Open Settings", status: "pass", details: "The window opened.", evidence: []},
-          %{name: "Settings shows the API key field", status: "fail", details: "There is no field.", evidence: ["https://uploads.linear.test/s2.png"], checklist: true}
+          %{name: "Settings shows the API key field", status: "fail", details: "There is no field.", evidence: ["https://uploads.linear.test/s2.png"], check: "c1"}
         ]
       })
 
@@ -631,13 +692,13 @@ defmodule SymphonyElixir.EpicReviewTest do
             evidence: ["https://uploads.linear.test/today-wide.png"],
             defect: "Split view wider than the window on Today"
           },
-          %{name: "Settings shows the API key field", status: "fail", details: "No field.", evidence: ["https://uploads.linear.test/s2.png"], checklist: true},
+          %{name: "Settings shows the API key field", status: "fail", details: "No field.", evidence: ["https://uploads.linear.test/s2.png"], check: "c1"},
           %{
             name: "Plan level: the overall app wrapper",
             status: "fail",
             details: "Fails on Today (see the design check).",
             evidence: ["https://uploads.linear.test/today-inspector.png"],
-            checklist: true,
+            check: "c1",
             defect: " split view wider than the window on today "
           }
         ]
@@ -727,7 +788,7 @@ defmodule SymphonyElixir.EpicReviewTest do
         summary: "The walkthrough needs a QA tool that is not there.",
         steps: [
           @checked_row,
-          %{name: "Record the Add Repo walkthrough", status: "fail", details: "No QA run.", evidence: [], checklist: true, gap: "G2", blocked_by: [" g1 "]},
+          %{name: "Record the Add Repo walkthrough", status: "fail", details: "No QA run.", evidence: [], check: "c1", gap: "G2", blocked_by: [" g1 "]},
           %{name: "QA can serve a prepared checkout", status: "fail", details: "No tool.", evidence: [], gap: "G1"}
         ]
       })
@@ -886,42 +947,52 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert [{@issue_id, "Epic Review"}] = state_updates()
     end
 
-    test "a pass that resolved no checklist row of the epic is blocked, not done" do
+    test "a pass that resolved no check of the epic's plan is blocked, not done" do
+      :ok = plan!([outcome("c1", "The settings window opens.")])
+
       agent_result(:pass, %{summary: "All good.", steps: [%{name: "Look around", status: "pass", details: "Fine.", evidence: []}]})
 
-      assert :ok = run(epic())
+      assert :ok = run(review_epic())
 
-      assert [{@issue_id, "Epic Review"}] = state_updates()
+      assert state_updates() == []
       assert [%{outcome: "blocked"} | _] = verdicts()
 
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "answered pass without a verdict on any row of TP-823's checklist"
+      assert report =~ "answered pass without a verdict on any check of TP-823's plan"
+      assert check_states() == %{"c1" => :open}
+      assert proofs() == []
     end
 
-    test "a pass that skipped most of the epic's checklist rows is blocked with the rows named" do
-      description = """
-      ## Acceptance criteria
-
-      - [ ] One
-      - [ ] Two
-      - [ ] Three
-      """
+    test "a pass that left most of the plan's checks unresolved is blocked with the checks named" do
+      :ok = plan!(for id <- ~w(c1 c2 c3 c4 c5 c6 c7 c8), do: outcome(id, "Check #{id}."))
 
       agent_result(:pass, %{
         summary: "Mostly fine.",
-        steps: [
-          %{name: "One", status: "pass", details: "Fine.", evidence: [], checklist: true},
-          %{name: "Two", status: "skipped", details: "Could not check.", evidence: [], checklist: true},
-          %{name: "Three", status: "blocked", details: "No access.", evidence: [], checklist: true}
-        ]
+        steps: [step("c1", "pass"), step("c2", "fail"), step("c3", "skipped"), step("c4", "blocked"), step("c5", "unprovable")]
       })
 
-      assert :ok = run(epic(%{description: description}))
+      assert :ok = run(review_epic())
 
       assert [%{outcome: "blocked"} | _] = verdicts()
 
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "did not check 2 of the 3 rows of TP-823's checklist: Two; Three"
+      assert report =~ "did not resolve 6 of the 8 checks of TP-823's plan: c3, c4, c5, c6, c7 and 1 more"
+      assert proofs() == []
+    end
+
+    test "a pass that resolved most of the plan's checks proves the ones it found met" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works."), outcome("c3", "The import works.")])
+
+      agent_result(:pass, %{steps: [step("c1", "pass", "Open settings"), step("c1", "pass", "Close settings"), step("c2", "pass"), step("c3", "skipped")]})
+
+      assert :ok = run(review_epic())
+
+      assert [{@issue_id, "Done"}] = state_updates()
+      assert check_states() == %{"c1" => :proved, "c2" => :proved, "c3" => :open}
+
+      assert %{proved_by: proved_by} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c1"))
+      assert %{by: "qa", head: @sha, run_id: "run-1"} = proved_by
+      assert proved_by.details == "Epic review on c0ffee001122: Open settings: Checked c1.; Close settings: Checked c1."
     end
 
     test "a move that fails is reported as an error for the next tick" do
@@ -932,13 +1003,100 @@ defmodule SymphonyElixir.EpicReviewTest do
       Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result)
     end
 
-    test "an epic with no checklist rows of its own passes without the row rule" do
+    test "an epic with no plan checks passes without the rule, and proves nothing" do
       agent_result(:pass, %{summary: "Nothing to check off."})
 
       assert :ok = run(epic(%{description: "Just context."}))
 
       assert [{@issue_id, "Epic Review"}, {@issue_id, "Done"}] = state_updates()
       assert [%{outcome: "pass"} | _] = verdicts()
+      assert proofs() == []
+    end
+
+    test "a fail proves the checks found met and leaves the others open for their follow-ups" do
+      :ok =
+        plan!([
+          outcome("c1", "The settings window opens."),
+          outcome("c2", "The export works."),
+          outcome("c3", "The import works."),
+          outcome("c4", "The sync works.")
+        ])
+
+      agent_result(:fail, %{
+        summary: "The export is missing.",
+        findings: ["The export button is absent"],
+        steps: [
+          %{step("c1", "pass", "Open settings") | details: ""},
+          step("c2", "fail", "Export"),
+          step("c3", "pass", "Import opens"),
+          step("c3", "fail", "Import saves")
+        ]
+      })
+
+      assert :ok = run(review_epic())
+
+      assert [%{outcome: "fail"}] = verdicts()
+      assert [_followup | _] = created_subissues()
+      assert check_states() == %{"c1" => :proved, "c2" => :open, "c3" => :open, "c4" => :open}
+      assert [%{head_sha: @sha, payload: %{check_id: "c1", by: "qa", details: "Epic review on c0ffee001122: Open settings"}}] = proofs()
+    end
+
+    test "a pass carried on the same commit records no proof a second time" do
+      :ok = plan!([outcome("c1", "The settings window opens.")])
+
+      assert :ok = run(review_epic())
+      assert [%{payload: %{check_id: "c1"}}] = proofs()
+
+      assert :ok = run(review_epic())
+      assert [%{payload: %{check_id: "c1"}}] = proofs()
+      assert [%{outcome: "pass"}] = verdicts()
+    end
+
+    test "a newer version of the plan is the one the review resolves" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+      :ok = plan!([outcome("c1", "The settings window opens on launch."), outcome("c3", "The import works.")], change_outcomes: true)
+
+      agent_result(:pass, %{steps: [step("c1", "pass"), step("c2", "pass"), step("c3", "pass")]})
+
+      assert :ok = run(review_epic())
+
+      assert_received {:qa_agent_run, job, _settings, _opts}
+      assert job.epic_checks == [%{id: "c1", statement: "The settings window opens on launch."}, %{id: "c3", statement: "The import works."}]
+      assert check_states() == %{"c1" => :proved, "c3" => :proved}
+      assert proofs() |> Enum.map(& &1.payload.check_id) |> Enum.sort() == ["c1", "c3"]
+    end
+
+    test "a step that resolves only a check a newer plan dropped resolves nothing" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+      :ok = plan!([outcome("c3", "The import works.")], change_outcomes: true)
+
+      agent_result(:pass, %{steps: [step("c1", "pass"), step("c2", "pass")]})
+
+      assert :ok = run(review_epic())
+
+      assert [%{outcome: "blocked"} | _] = verdicts()
+      assert check_states() == %{"c3" => :open}
+      assert proofs() == []
+    end
+
+    test "the ticket page reads the epic's checks with the proofs its review recorded" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+
+      agent_result(:pass, %{steps: [step("c1", "pass", "Open settings"), step("c2", "skipped")]})
+      assert :ok = run(review_epic())
+
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-823", phase: "Done"})
+      snapshot = %{running: [], retrying: [], rate_limits: nil, repositories: [], dispatch_skipped: [], watching: []}
+      orchestrator = start_supervised!({SnapshotOrchestrator, snapshot}, id: make_ref())
+
+      assert {:ok, payload} = Presenter.issue_payload("TP-823", orchestrator, 1_000)
+
+      assert [
+               %{"id" => "c1", "state" => "proved", "proved_by" => %{"by" => "qa", "head" => @sha, "details" => details}},
+               %{"id" => "c2", "state" => "open", "proved_by" => nil}
+             ] = payload |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("checks")
+
+      assert details =~ "Epic review on c0ffee001122: Open settings"
     end
 
     test "an epic with no url files its follow-up without one" do
@@ -956,7 +1114,7 @@ defmodule SymphonyElixir.EpicReviewTest do
         summary: "Missing.",
         reason: "the export button is missing",
         steps: [
-          %{name: "Settings exports the report", status: "fail", details: "There is no button.", evidence: [], checklist: true}
+          %{name: "Settings exports the report", status: "fail", details: "There is no button.", evidence: [], check: "c1"}
         ]
       })
 

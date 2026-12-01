@@ -85,7 +85,7 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
           "verdict" => "fail",
           "summary" => "Clipped.",
           "steps" => [
-            %{"name" => "Epic row", "status" => "fail", "checklist" => true, "gap" => "Clipped", "defect" => "clip", "blocked_by" => ["TP-1"]}
+            %{"name" => "Epic row", "status" => "fail", "check" => "c1", "gap" => "Clipped", "defect" => "clip", "blocked_by" => ["TP-1"]}
           ],
           "findings" => [%{"actual" => "half a row", "viewport" => "1400×900 pt"}]
         })
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
       payload = recorded("qa", "fail", facts: VerdictFacts.qa(outcome))
 
       assert payload.summary == "Clipped."
-      assert payload.steps == [%{name: "Epic row", status: "fail", checklist: true, gap: "Clipped", defect: "clip", blocked_by: ["TP-1"]}]
+      assert payload.steps == [%{name: "Epic row", status: "fail", check: "c1", gap: "Clipped", defect: "clip", blocked_by: ["TP-1"]}]
       assert payload.qa_findings == [%{line: "At 1400×900 pt: Actual: half a row.", viewport: "1400×900 pt", actual: "half a row"}]
       assert VerdictFacts.qa_findings(payload) == payload.qa_findings
     end
@@ -131,6 +131,12 @@ defmodule SymphonyElixir.TicketEvents.VerdictFactsTest do
       assert round_verdict.findings == [%{summary: "Was there before.", file: "lib.ex", line_range: %{start: 2, end: 3}}]
       assert deepened_verdict.findings == [%{summary: "s", file: "f", line_range: %{start: 4, end: 5}}]
       assert %{kind: "qa", details: %{}, findings: [], qa_findings: []} = plain_verdict
+    end
+
+    test "an epic review step stored with the older checklist flag still loads" do
+      payload = recorded("epic_review", "fail", facts: VerdictFacts.qa(%{verdict: :fail, steps: [%{name: "Row", status: "fail", checklist: true}]}))
+
+      assert payload.steps == [%{name: "Row", status: "fail", checklist: true}]
     end
 
     test "reads nothing from a payload that is not a verdict's" do

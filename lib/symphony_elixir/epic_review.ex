@@ -19,15 +19,15 @@ defmodule SymphonyElixir.EpicReview do
   What runs, in order:
 
     1. The **deterministic pre-checks** (`checks/2`) on the issue the dispatch read: every
-       sub-issue terminal, and the epic's own comments, pull requests and checklist rows listed for
-       the review to account for. The dispatch candidate can be stale, so the artifact check is
+       sub-issue terminal, and the epic's own comments, pull requests and the checks of its plan in
+       Symphony's record (`SymphonyElixir.TicketChecks`) listed for the review to account for. The dispatch candidate can be stale, so the artifact check is
        made again here; an open child leaves the parent where it is, held by that child, and the
        tick starts the review again once the child lands (`:not_ready`).
     2. The **entry move** into the configured `Epic Review` state (`:epic_review_enter`), skipped
        when the parent is already there.
     3. The **agent pass**: `SymphonyElixir.QaAgent` in its epic-review mode, journey-driven, in a
        throwaway worktree at the head of the base branch — the epic's intent against what actually
-       shipped on the default branch, with every checklist row reported. It waits for CI: the
+       shipped on the default branch, with every check of the epic's plan resolved by its id. It waits for CI: the
        orchestrator does not dispatch the review while a workflow run on the base branch's head is
        still going (`SymphonyElixir.EpicReview.MainCi`, checked before dispatch and lifted by the
        completion of CI on the commit). Should CI start between that check and the run, the agent
@@ -43,6 +43,9 @@ defmodule SymphonyElixir.EpicReview do
        agent as a failure.
     4. The **verdict**, through the one writer `SymphonyElixir.TransitionGuard`:
          * `pass` -> `Done` (`:epic_review_pass`);
+         * every check of the plan the review found met, on `pass` or `fail`, is proved on the epic
+           (`check.proved`, `by: qa`, on the commit reviewed), so the ticket page shows it as it
+           shows any ticket's proved check. A check not met stays open and its gap is a follow-up;
          * `fail` (gaps) -> each defect the failing steps rest on, or without failing steps each
            finding, is filed as a sub-issue in `Todo` inside the epic — failing steps that name the
            same `defect` are one follow-up listing them all, a step that names none is one of its
@@ -54,7 +57,7 @@ defmodule SymphonyElixir.EpicReview do
            answer, or a sub-ticket of the epic) in `blocked_by`, and is filed after it with a stored
            dependency on it (no Linear blocker link); a blocker that is neither is logged and left
            out.
-         * `blocked` (tooling, environment, an answer that did not resolve the checklist, gaps none
+         * `blocked` (tooling, environment, an answer that did not resolve the plan's checks, gaps none
            of which could be filed, or a run dispatched to a remote worker, where the flow does
            not run the QA agent) -> retried boundedly on the same commit, then handed to the
            self-heal lane (`SymphonyElixir.SelfHeal`), which classifies the block by its cause,
@@ -81,6 +84,7 @@ defmodule SymphonyElixir.EpicReview do
     QaVerification,
     SelfHeal,
     SubIssueWait,
+    TicketChecks,
     TicketPullRequest,
     TicketSignals,
     TransitionGuard,
@@ -101,15 +105,15 @@ defmodule SymphonyElixir.EpicReview do
   # hold its parent, so a person would have to promote it and the epic would sit unnoticed.
   @gap_state "Todo"
   # The pre-checks that report what the review has to account for, after `:artifacts`.
-  @evidence_checks [:artifacts, :comments, :pull_requests, :checklist]
+  @evidence_checks [:artifacts, :comments, :pull_requests, :plan_checks]
   @label_prefix "qa:"
   @max_blocked_attempts 2
   @title_limit 120
   @details_limit 4_000
-  # A list item (`- [ ] …`, `* …`, `1. …`) in the epic's description: a checklist row.
-  @list_row ~r/^\s*(?:[-*+]|\d+[.)])\s+\S/m
-  @unchecked_statuses ["skipped", "blocked", "unprovable"]
-  @named_rows_limit 5
+  # A step resolves the check it names when it says whether the merged result meets it.
+  @resolved_statuses ["pass", "fail"]
+  @named_checks_limit 5
+  @proof_details_limit 2_000
   # Longer than the review a lost verdict would redo, so a rate limit that outlasts the default
   # five-minute wait does not throw the verdict away.
   @verdict_move_max_wait_ms 30 * 60_000
@@ -181,8 +185,8 @@ defmodule SymphonyElixir.EpicReview do
   The deterministic pre-checks the review runs before the agent pass.
 
   `{:ok, checks}` lists what the review must account for: every sub-issue terminal, the epic's own
-  comments, the pull requests recorded on it, and the rows of its acceptance criteria and user
-  walkthrough. A check whose status is `:attention` is not a failure — it is evidence the review
+  comments, the pull requests recorded on it, and the checks of its current plan in Symphony's
+  record (`SymphonyElixir.TicketChecks`). The epic's Linear description is not read for them. A check whose status is `:attention` is not a failure — it is evidence the review
   has to answer, and it is recorded in the report.
 
   `{:not_ready, reason}` says the epic is not reviewable yet: a sub-issue is still open (a stale
@@ -369,8 +373,9 @@ defmodule SymphonyElixir.EpicReview do
     %{
       issue: issue,
       # The QA agent's epic-review mode: the epic itself is the issue under test, at the head of the
-      # base branch, with its checklist rows as required steps.
+      # base branch, with the checks of its current plan as required steps.
       epic_review: true,
+      epic_checks: Enum.map(plan_checks(issue), &Map.take(&1, [:id, :statement])),
       base_ref: base_ref,
       sha: sha,
       workspace_path: workspace,
@@ -428,7 +433,7 @@ defmodule SymphonyElixir.EpicReview do
   defp carried_summary(:fail), do: "carried forward: this commit's gaps were already filed as follow-ups"
 
   defp apply_outcome(issue, outcome, settings, opts) do
-    case check_checklist(outcome, issue) do
+    case check_plan_checks(outcome, issue) do
       %{verdict: :pass} = outcome -> with :ok <- healthy(issue, opts), do: pass(issue, outcome, settings, opts)
       %{verdict: :fail} = outcome -> with :ok <- healthy(issue, opts), do: gaps(issue, outcome, settings, opts)
       %{verdict: :blocked} = outcome -> blocked(issue, outcome, settings, opts)
@@ -442,11 +447,15 @@ defmodule SymphonyElixir.EpicReview do
   defp pass(issue, outcome, settings, opts) do
     # A carried pass is the one already recorded for this commit: recording it again would leave
     # two verdicts for one review.
-    unless carried?(outcome), do: record_verdict(issue, opts, outcome.sha, "pass")
+    unless carried?(outcome) do
+      record_verdict(issue, opts, outcome.sha, "pass")
+      prove_met_checks(issue, outcome, opts)
+    end
+
     publish_report(issue, outcome, "Done", [], opts)
     Logger.info("Epic review passed for #{issue_label(issue)} commit=#{outcome.sha}")
 
-    move(issue, settings, opts, :epic_review_pass, %{reason: verdict_reason(outcome, "every checklist row verified")})
+    move(issue, settings, opts, :epic_review_pass, %{reason: verdict_reason(outcome, "every check of the epic's plan verified")})
   end
 
   # The gaps the review found become sub-issues of the epic in `Todo`, and the parent goes back to
@@ -474,6 +483,7 @@ defmodule SymphonyElixir.EpicReview do
 
       filed ->
         record_verdict(issue, opts, outcome.sha, "fail")
+        prove_met_checks(issue, outcome, opts)
         publish_report(issue, outcome, waiting_state(settings), filed, opts)
         Logger.warning("Epic review found gaps for #{issue_label(issue)} commit=#{outcome.sha}: #{length(filed)} follow-up(s) filed")
 
@@ -897,44 +907,94 @@ defmodule SymphonyElixir.EpicReview do
   # the sha the review read from the base branch.
   defp short_sha(sha) when is_binary(sha), do: String.slice(sha, 0, 12)
 
-  # The checklist is the epic's own definition of done, so a `pass` that reports none of its rows,
-  # or skipped most of them, verified nothing (the rule TP-545 set for epic verification). It
-  # is not a pass but a block: retried boundedly, then handed to the self-heal lane, which takes it
-  # to a person when only a person can clear it.
-  # A carried pass has no steps of its own: the checklist was resolved by the review that earned
-  # it, and re-judging an empty answer would block an epic that is already done.
-  defp check_checklist(%{carried: true} = outcome, _issue), do: outcome
+  # The checks of the epic's plan are its definition of done, so a `pass` that resolved none of
+  # them, or left most of them unresolved, verified nothing (the rule TP-545 set for epic
+  # verification). It is not a pass but a block: retried boundedly, then handed to the self-heal
+  # lane, which takes it to a person when only a person can clear it. The checks are read again
+  # here, so a plan a message changed during the run is the one judged.
+  # A carried pass has no steps of its own: the checks were resolved by the review that earned it,
+  # and re-judging an empty answer would block an epic that is already done.
+  defp check_plan_checks(%{carried: true} = outcome, _issue), do: outcome
 
-  defp check_checklist(%{verdict: :pass} = outcome, issue) do
-    rows = outcome |> Map.get(:steps, []) |> Enum.filter(&Map.get(&1, :checklist, false))
-    unchecked = Enum.filter(rows, &(&1.status in @unchecked_statuses))
+  defp check_plan_checks(%{verdict: :pass} = outcome, issue) do
+    checks = plan_checks(issue)
+    unresolved = Enum.reject(checks, &resolved?(&1, steps(outcome)))
 
     cond do
-      not checklist?(issue) -> outcome
-      rows == [] -> unchecked_checklist(outcome, "The epic review answered pass without a verdict on any row of #{issue.identifier}'s checklist")
-      length(unchecked) * 2 > length(rows) -> unchecked_checklist(outcome, skipped_rows_reason(issue, rows, unchecked))
-      true -> outcome
+      checks == [] ->
+        outcome
+
+      length(unresolved) == length(checks) ->
+        unresolved_checks(outcome, "The epic review answered pass without a verdict on #{plan_of(issue)}")
+
+      length(unresolved) * 2 > length(checks) ->
+        unresolved_checks(outcome, unresolved_reason(issue, checks, unresolved))
+
+      true ->
+        outcome
     end
   end
 
-  defp check_checklist(outcome, _issue), do: outcome
+  defp check_plan_checks(outcome, _issue), do: outcome
 
-  defp unchecked_checklist(outcome, reason) do
-    reason =
-      reason <>
-        ". The epic review passes only once its checklist rows are checked: check them, or run the epic " <>
-        "review again."
+  defp unresolved_checks(outcome, reason) do
+    reason = reason <> ". The epic review passes only once it resolves the checks of the epic's plan: run the epic review again."
 
     Map.merge(outcome, %{verdict: :blocked, reason: reason})
   end
 
-  defp skipped_rows_reason(issue, rows, unchecked) do
-    {named, rest} = Enum.split(unchecked, @named_rows_limit)
+  defp plan_of(issue), do: "any check of #{issue.identifier}'s plan"
+
+  defp unresolved_reason(issue, checks, unresolved) do
+    {named, rest} = Enum.split(unresolved, @named_checks_limit)
     more = if rest == [], do: "", else: " and #{length(rest)} more"
 
-    "The epic review answered pass but did not check #{length(unchecked)} of the #{length(rows)} rows of " <>
-      "#{issue.identifier}'s checklist: #{Enum.map_join(named, "; ", & &1.name)}#{more}"
+    "The epic review answered pass but did not resolve #{length(unresolved)} of the #{length(checks)} checks of " <>
+      "#{issue.identifier}'s plan: #{Enum.map_join(named, ", ", & &1.id)}#{more}"
   end
+
+  defp resolved?(check, steps), do: Enum.any?(steps_for(check, steps), &(&1.status in @resolved_statuses))
+
+  # A check is met when at least one step resolves it and every step that names it passed.
+  defp met?(check, steps) do
+    case steps_for(check, steps) do
+      [] -> false
+      named -> Enum.all?(named, &(&1.status == "pass"))
+    end
+  end
+
+  defp steps_for(check, steps), do: Enum.filter(steps, &(Map.get(&1, :check) == check.id))
+
+  defp steps(outcome), do: Map.get(outcome, :steps, [])
+
+  # Each check of the plan the review found met is proved on the epic, on the commit it judged: once
+  # per check and commit (`SymphonyElixir.TicketChecks.prove/4`), so a review run again on the same
+  # commit records nothing twice.
+  defp prove_met_checks(issue, outcome, opts) do
+    steps = steps(outcome)
+    record_opts = [head_sha: outcome.sha, run_id: epic_run_id(issue, opts, outcome.sha)]
+
+    results =
+      for check <- plan_checks(issue), met?(check, steps) do
+        proof = %{check_id: check.id, by: "qa", details: proof_details(steps_for(check, steps), outcome.sha)}
+        {check.id, TicketChecks.prove(repo_key(issue, opts), issue.id, proof, record_opts)}
+      end
+
+    failed = for {id, {:error, reason}} <- results, do: "#{id} (#{inspect(reason)})"
+
+    if failed != [], do: Logger.warning("Epic review could not record the proof of #{Enum.join(failed, ", ")} for #{issue_label(issue)}")
+
+    :ok
+  end
+
+  defp proof_details(steps, sha) do
+    text = "Epic review on #{short_sha(sha)}: " <> Enum.map_join(steps, "; ", &step_proof/1)
+
+    String.slice(text, 0, @proof_details_limit)
+  end
+
+  defp step_proof(%{details: details} = step) when is_binary(details) and details != "", do: "#{step.name}: #{details}"
+  defp step_proof(step), do: step.name
 
   # Every move goes through the one writer. The entry move's origin is the waiting state, the pass
   # and gaps moves' is `Epic Review`; the table in `SymphonyElixir.TransitionGuard` defines those
@@ -1066,10 +1126,14 @@ defmodule SymphonyElixir.EpicReview do
     end
   end
 
-  defp check(:checklist, %Issue{} = issue) do
-    case checklist_rows(issue) do
-      0 -> %{name: :checklist, status: :attention, detail: "no checklist row in the epic's description: the review derives them from it"}
-      count -> %{name: :checklist, status: :ok, detail: "#{count} checklist row(s) for the review to resolve"}
+  defp check(:plan_checks, %Issue{} = issue) do
+    case plan_checks(issue) do
+      [] ->
+        %{name: :plan_checks, status: :attention, detail: "the epic holds no checks in Symphony's record: the review judges it from its ask, plan documents and journeys"}
+
+      checks ->
+        open = Enum.count(checks, &(&1.state == :open))
+        %{name: :plan_checks, status: :ok, detail: "#{length(checks)} check(s) of the epic's plan for the review to resolve, #{open} still open"}
     end
   end
 
@@ -1078,12 +1142,9 @@ defmodule SymphonyElixir.EpicReview do
 
   defp pull_request_urls(issue), do: issue |> TicketPullRequest.current_urls() |> Enum.uniq()
 
-  defp checklist_rows(%Issue{} = issue), do: count_rows(issue.description)
-
-  defp count_rows(description) when is_binary(description), do: length(Regex.scan(@list_row, description))
-  defp count_rows(_description), do: 0
-
-  defp checklist?(%Issue{} = issue), do: checklist_rows(issue) > 0
+  # The checks of the epic's current plan, the ones nobody waived: what the review resolves. An epic
+  # that was never groomed holds none.
+  defp plan_checks(%Issue{id: id}), do: id |> TicketChecks.list() |> Enum.reject(&(&1.state == :waived))
 
   defp terminal_states(settings) do
     case Map.get(settings, :tracker) do
