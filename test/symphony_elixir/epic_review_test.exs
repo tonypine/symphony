@@ -1014,7 +1014,13 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "a fail proves the checks found met and leaves the others open for their follow-ups" do
-      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works."), outcome("c3", "The import works.")])
+      :ok =
+        plan!([
+          outcome("c1", "The settings window opens."),
+          outcome("c2", "The export works."),
+          outcome("c3", "The import works."),
+          outcome("c4", "The sync works.")
+        ])
 
       agent_result(:fail, %{
         summary: "The export is missing.",
@@ -1031,7 +1037,7 @@ defmodule SymphonyElixir.EpicReviewTest do
 
       assert [%{outcome: "fail"}] = verdicts()
       assert [_followup | _] = created_subissues()
-      assert check_states() == %{"c1" => :proved, "c2" => :open, "c3" => :open}
+      assert check_states() == %{"c1" => :proved, "c2" => :open, "c3" => :open, "c4" => :open}
       assert [%{head_sha: @sha, payload: %{check_id: "c1", by: "qa", details: "Epic review on c0ffee001122: Open settings"}}] = proofs()
     end
 
