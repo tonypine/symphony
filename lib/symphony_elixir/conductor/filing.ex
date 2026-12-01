@@ -260,14 +260,12 @@ defmodule SymphonyElixir.Conductor.Filing do
     issue
     |> blockers(opts)
     |> Enum.reject(&(is_binary(&1[:state]) and terminal?(&1.state, opts)))
-    |> Enum.find_value(fn %{identifier: id} -> covering(open_issue(id, issue, opts), id, route) end)
+    |> Enum.find_value(fn %{identifier: id} ->
+      with %Issue{title: title, url: url} <- open_issue(id, issue, opts),
+           true <- same_title?(title, route.title),
+           do: %{identifier: id, url: url}
+    end)
   end
-
-  defp covering(%Issue{title: title, url: url}, identifier, route) do
-    if same_title?(title, route.title), do: %{identifier: identifier, url: url}
-  end
-
-  defp covering(nil, _identifier, _route), do: nil
 
   # The tickets `issue` depends on, as Symphony stores them (`SymphonyElixir.RunStore.dependencies/1`),
   # each with its identifier and the phase its record holds.
