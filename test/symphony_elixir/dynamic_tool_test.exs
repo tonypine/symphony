@@ -2165,7 +2165,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-current") end)
       :ok = put_ticket_record("issue-current")
       :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "In Progress"})
-      request = %{title: "Re-run CI", question: "Re-run CI?", why: "w", options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}]}
+
+      request = %{
+        title: "Re-run CI",
+        question: "Re-run CI?",
+        why: "w",
+        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}]
+      }
+
       {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
 
       opts = [

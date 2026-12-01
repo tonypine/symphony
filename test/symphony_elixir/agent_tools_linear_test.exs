@@ -3509,7 +3509,14 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     test "an open Question with the same title is the request already asked: nothing is asked or posted again" do
       :ok = SymphonyElixir.RunStore.clear()
       context = designed_context()
-      request = %{title: "Add the release signing secrets", question: "Which signing certificate?", why: "w", options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}]}
+
+      request = %{
+        title: "Add the release signing secrets",
+        question: "Which signing certificate?",
+        why: "w",
+        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}]
+      }
+
       {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "repo-a", "issue-24"}, request, request: true)
 
       assert {:ok, %{"requested" => false, "reason" => "already_open", "questionId" => ^id, "held" => true}} =
