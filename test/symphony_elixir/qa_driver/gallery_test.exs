@@ -212,11 +212,11 @@ defmodule SymphonyElixir.QaDriver.GalleryTest do
       failing =
         config(context, fn
           "/usr/bin/grep", _args -> {:ok, {"", 0}}
-          @gallery, _args -> {:ok, {"Fatal error: Could not draw home-busy", 134}}
+          @gallery, _args -> {:ok, {"Could not write home-busy-laptop-dark.png: the view drew no image", 1}}
         end)
 
       assert {"qa_gallery_failed", message} = failure(Gallery.draw_all(failing, @gallery, %{width: "1440", appearance: "light"}, "change"))
-      assert message =~ "exit 134): Fatal error: Could not draw home-busy"
+      assert message =~ "exit 1): Could not write home-busy-laptop-dark.png: the view drew no image"
     end
   end
 
@@ -357,6 +357,16 @@ defmodule SymphonyElixir.QaDriver.GalleryTest do
       config = config(context, entries_then(fn _out -> {:ok, {"No entry is named ghost. The entries: button, home\n", 2}} end))
       assert {"qa_gallery_failed", message} = failure(Gallery.shoot(config, @gallery, %{entry: "ghost", variation: nil, width: nil}))
       assert message == "The Component Gallery failed (exit 2): No entry is named ghost. The entries: button, home"
+    end
+
+    # The gallery names a picture it cannot write, with why, and exits 1 (TP-1684): the call's result carries it.
+    test "carries the reason a picture could not be written", context do
+      reason = "Could not write home-busy-laptop-dark.png: /qa/out/home-busy-laptop-dark.png: The folder “out” doesn’t exist."
+      printed = "/qa/out/home-busy-laptop-light.png\n" <> reason <> "\n"
+      config = config(context, entries_then(fn _out -> {:ok, {printed, 1}} end))
+      assert {"qa_gallery_failed", message} = failure(Gallery.shoot(config, @gallery, %{entry: "home", variation: "home-busy", width: "laptop"}))
+      assert message == "The Component Gallery failed (exit 1): /qa/out/home-busy-laptop-light.png\n" <> reason
+      refute message =~ "Fatal error"
     end
 
     test "keeps the tail of a long failure", context do
