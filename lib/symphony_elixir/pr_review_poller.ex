@@ -1259,12 +1259,10 @@ defmodule SymphonyElixir.PrReviewPoller do
   defp do_capture_learnings(record, activity, learnings, opts, now) do
     case mark_learning_reflection_started(record, opts, now) do
       {:ok, started_record} ->
-        issue = learning_reflection_issue(started_record, opts)
-
         result =
           capture_learnings_safely(
             started_record,
-            %{record: started_record, activity: activity, issue: issue},
+            %{record: started_record, activity: activity},
             learnings,
             opts_for_reflection(opts, now)
           )
@@ -1363,25 +1361,6 @@ defmodule SymphonyElixir.PrReviewPoller do
         Logger.warning("Failed to persist learning reflection result issue_id=#{Map.get(record, :issue_id)}: #{inspect(reason)}")
         record
     end
-  end
-
-  defp learning_reflection_issue(record, opts) do
-    case fetch_review_issue(record, opts) do
-      {:ok, %Issue{} = issue} -> issue
-      _other -> issue_from_review_record(record)
-    end
-  end
-
-  # The ticket as the review record knows it. Its PR is the ticket's, read from Symphony's record
-  # under the repo key (`SymphonyElixir.TicketPullRequest`), not carried on the issue.
-  defp issue_from_review_record(record) do
-    %Issue{
-      id: Map.get(record, :issue_id),
-      identifier: Map.get(record, :issue_identifier),
-      title: Map.get(record, :issue_title),
-      url: Map.get(record, :issue_url),
-      repo_key: Map.get(record, :repo_key)
-    }
   end
 
   defp finish_workspace_cleanup(record, opts, now, reason) do

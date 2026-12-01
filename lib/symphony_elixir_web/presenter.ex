@@ -49,7 +49,6 @@ defmodule SymphonyElixirWeb.Presenter do
   alias SymphonyElixir.Connected.Read, as: ConnectedRead
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Dispatch.Order, as: DispatchOrder
-  alias SymphonyElixir.Dispatch.Shadow, as: DispatchShadow
   alias SymphonyElixir.GitHub.WebhookSetup.Cache, as: WebhookSetupCache
   alias SymphonyElixir.Linear.Webhook, as: LinearWebhook
   alias SymphonyElixir.Linear.Webhook.Deliveries, as: LinearWebhookDeliveries
@@ -153,7 +152,6 @@ defmodule SymphonyElixirWeb.Presenter do
           rate_limits: snapshot.rate_limits,
           linear_usage: normalize_linear_usage(get_in(snapshot, [:polling, :linear, :usage])),
           linear_webhooks: linear_webhooks_payload(),
-          dispatch_shadow: dispatch_shadow_payload(),
           reconcile: reconcile_payload(),
           pause_backfill: pause_backfill_payload(PauseBackfill.summary()),
           records_merged: records_merged_payload(RunStore.get_report(RunStore.records_merged_marker())),
@@ -1175,8 +1173,6 @@ defmodule SymphonyElixirWeb.Presenter do
 
   defp normalize_linear_usage(_usage), do: %{window_ms: 3_600_000, total: 0, callers: [], queries: []}
 
-  # The Linear webhook's settings, the deliveries counted since Symphony started with what observing
-  # them into the record did, and how often a later read found the webhook first or the poll first.
   # The Setup server's payload; without a running server, the payload of one that hasn't checked yet.
   defp setup_payload(setup) do
     case Setup.payload(setup) do
@@ -1185,10 +1181,11 @@ defmodule SymphonyElixirWeb.Presenter do
     end
   end
 
+  # The Linear webhook's settings and the deliveries counted since Symphony started with what observing
+  # them did.
   defp linear_webhooks_payload do
     settings = LinearWebhook.settings()
     summary = LinearWebhookDeliveries.summary()
-    compare = TicketObservation.summary().compare
 
     %{
       enabled: settings.enabled,
@@ -1203,32 +1200,7 @@ defmodule SymphonyElixirWeb.Presenter do
       counts: summary.counts,
       rejected_reasons: summary.rejected_reasons,
       observations: summary.observations,
-      recent: Enum.map(summary.recent, &%{&1 | received_at: iso8601(&1.received_at)}),
-      compare: %{
-        webhook_first: compare.webhook_first,
-        poll_first: compare.poll_first,
-        poll_first_recent: Enum.map(compare.poll_first_recent, &%{&1 | at: iso8601(&1.at)})
-      }
-    }
-  end
-
-  # Where dispatch reads its candidates from (`dispatch.source`), and how the candidates the ticket
-  # records give compared with the poll cache's (`SymphonyElixir.Dispatch.Shadow`): cycles compared
-  # and with a difference, the differences of the last `window` cycles, the last ten that appeared,
-  # newest first, and the differences the record's newer write explained (`record_newer`: how many,
-  # and the identifier and side of the last five, newest first).
-  defp dispatch_shadow_payload do
-    summary = DispatchShadow.summary()
-
-    %{
-      source: Config.dispatch_source(),
-      window: Config.dispatch_shadow_window(),
-      cycles_compared: summary.cycles_compared,
-      cycles_with_differences: summary.cycles_with_differences,
-      window_cycles: summary.window_cycles,
-      window_differences: summary.window_differences,
-      recent: Enum.map(summary.recent, &%{&1 | at: iso8601(&1.at)}),
-      record_newer: summary.record_newer
+      recent: Enum.map(summary.recent, &%{&1 | received_at: iso8601(&1.received_at)})
     }
   end
 
@@ -1245,24 +1217,16 @@ defmodule SymphonyElixirWeb.Presenter do
   defp records_merged_payload(%{at: at} = report), do: %{report | at: iso8601(at)}
   defp records_merged_payload(_none), do: nil
 
-  # The reconciler under `dispatch.source: record` (`TicketObservation.reconcile_all/3`): when it last
-  # ran, its interval, the changes made in Linear it applied, the failed projections it made again and
-  # the never observed records it filled; and the drift observations found on phases Symphony owns:
-  # how many, how many were moved back in Linear and how many failed to, and the last ten, newest
-  # first, with the ticket, both states and the outcome.
+  # The repo poll's reconcile (`TicketObservation.reconcile_all/3`): when it last ran, its interval,
+  # the failed projections it made again and the never observed records it filed.
   defp reconcile_payload do
-    %{drift: drift, reconcile: reconcile} = TicketObservation.summary()
+    %{reconcile: reconcile} = TicketObservation.summary()
 
     %{
       last_run_at: iso8601(reconcile.last_run_at),
       interval_ms: Config.linear_reconcile_interval_ms(),
-      applied: reconcile.applied,
       reapplied: reconcile.reapplied,
-      unobserved_filled: reconcile.unobserved_filled,
-      detected: drift.detected,
-      reverted: drift.reverted,
-      revert_failed: drift.revert_failed,
-      recent: Enum.map(drift.recent, &%{&1 | at: iso8601(&1.at)})
+      unobserved_filled: reconcile.unobserved_filled
     }
   end
 

@@ -207,8 +207,7 @@ defmodule SymphonyElixir.SubIssueWait do
   (its epic review closes it), every one of its sub-issues is in `terminal_states` or `Backlog` (or
   it has none left: each was re-parented away or deleted), and its pull request merged: its merge put
   it there (`wait_on_merge/3`), or the ticket's pull request record says `merged`. The record covers a
-  ticket whose mark an earlier close deleted without moving the record, which the drift check then
-  moved back (MOT-93, TP-1565). One a person moved there with its pull request open waits for them.
+  ticket whose mark an earlier close deleted without moving the record (MOT-93, TP-1565). One a person moved there with its pull request open waits for them.
   Sub-issues a read did not carry (`:unknown`) never close it.
 
   A groomed ticket (`groomed?/1`) follows its own rule (`SymphonyElixir.Conductor.Tree.due/3`):
@@ -301,7 +300,7 @@ defmodule SymphonyElixir.SubIssueWait do
   sub-issues ended or waits. The merge's mark (`wait_on_merge/3`) is deleted only once the move went
   through and the record holds `Done`. An issue with no repo key has no record to move, so it is not
   moved at all and comes back `{:error, :no_repo_key}` with its mark kept: a move of Linear alone
-  would be drift, which the drift check moves back (MOT-93, TP-1565).
+  would leave the record behind, and nothing reads it back from Linear (MOT-93, TP-1565).
   """
   @spec close(Issue.t(), module()) :: :ok | {:error, term()}
   def close(%Issue{id: issue_id, repo_key: repo_key} = issue, tracker) when is_binary(repo_key) and repo_key != "" do

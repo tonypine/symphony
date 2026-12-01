@@ -415,6 +415,27 @@ defmodule SymphonyElixir.QaAgentTest do
     ]
   end
 
+  # A sub-ticket (`issue/1`'s) whose parent TP-243 Symphony's record holds with an ask, a plan and a check.
+  defp parent_on_record! do
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-qa", issue_identifier: "TP-900", parent: %{identifier: "TP-243"}})
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-parent", issue_identifier: "TP-243", title: "Parent"})
+    {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask("default", "issue-parent", "Ship the check command.")
+
+    {:ok, _plan} =
+      SymphonyElixir.TicketPlan.write("default", "issue-parent", %{
+        reason: "Grooming",
+        by: "grooming",
+        shape: "single",
+        layers: ["logic"],
+        summary: "One command.",
+        text: "Add the command and its help.",
+        checks: [%{id: "c1", kind: "outcome", statement: "The command prints the checks.", proof: "test"}],
+        size: %{tokens: 100_000, runs: 1}
+      })
+
+    QaAgent.parent(issue())
+  end
+
   defp job(attrs \\ %{}) do
     Map.merge(
       %{
@@ -1084,15 +1105,17 @@ defmodule SymphonyElixir.QaAgentTest do
                "When Symphony started no dev server for this pass and a step is blocked because the project's own server or database is not running, set `needs_dev_server` to true"
     end
 
-    test "includes the ticket, the parent's criteria and the playbooks" do
-      prompt = QaAgent.prompt(job(), %{"identifier" => "TP-243", "title" => "Parent", "description" => "- [ ] parent criterion"})
+    test "includes the ticket, the parent's ask, plan and checks from Symphony's record, and the playbooks" do
+      prompt = QaAgent.prompt(job(), parent_on_record!())
 
       assert prompt =~ "TP-900"
       assert prompt =~ "Adds `symphony check`."
-      assert prompt =~ "Parent issue (this is a sub-ticket"
-      assert prompt =~ "- [ ] parent criterion"
+      assert prompt =~ "Parent issue (this is a sub-ticket; its plan and checks apply too), from Symphony's record:"
+      assert prompt =~ "Identifier: TP-243"
       assert prompt =~ ~r/<linear_issue_title>\s*Parent\s*<\/linear_issue_title>/
-      assert prompt =~ ~r/<linear_issue_body>\s*- \[ \] parent criterion\s*<\/linear_issue_body>/
+      assert prompt =~ ~r/What the person asked for:\n<linear_ticket_plan>\s*Ship the check command\.\s*<\/linear_ticket_plan>/
+      assert prompt =~ ~r/Plan:\n<linear_ticket_plan>\s*One command\.\n\nAdd the command and its help\.\s*<\/linear_ticket_plan>/
+      assert prompt =~ "Checks:\n- [c1] outcome, proof: test, open: The command prints the checks."
       assert prompt =~ "### Playbook: cli"
       assert prompt =~ @sha
       assert prompt =~ ~s("verdict": "pass" | "fail" | "blocked")
@@ -1109,8 +1132,16 @@ defmodule SymphonyElixir.QaAgentTest do
       refute QaAgent.prompt(job(%{issue: issue(%{title: nil, description: nil})}), nil) =~ "Parent issue"
     end
 
+    test "a ticket with no parent on Symphony's record has none, and a parent's empty record says so" do
+      assert QaAgent.parent(issue(%{id: "issue-without-parent"})) == nil
+      assert QaAgent.parent(issue(%{id: nil})) == nil
+
+      prompt = QaAgent.prompt(job(), %{identifier: "TP-243", title: nil, asks: [], plan: nil, checks: []})
+      assert prompt =~ "What the person asked for:\n(none recorded)\nPlan:\n(none)\nChecks:\n(none)"
+    end
+
     test "names the downloaded design files and the design docs, or says none are attached" do
-      parent = %{"identifier" => "TP-243", "title" => "Parent", "description" => "plan"}
+      parent = %{identifier: "TP-243", title: "Parent", asks: [], plan: nil, checks: []}
       screens = %{issue: "TP-243", title: "screens.html", path: "/tmp/symphony-qa-x/design/TP-243-screens.html"}
       prompt = QaAgent.prompt(job(%{design_files: [screens]}), parent)
 
@@ -3117,53 +3148,26 @@ defmodule SymphonyElixir.QaAgentTest do
                QaAgent.run(job(%{worker_host: "worker-1"}), Config.settings!())
     end
 
-    test "reads the parent issue from Linear for sub-tickets and survives a failed read" do
-      write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
-      settings = Config.settings!()
-      recipient = self()
+    test "reads the parent of a sub-ticket from Symphony's record" do
+      _parent = parent_on_record!()
 
-      linear_client = fn query, _variables, _opts ->
-        send(recipient, {:linear_query, query})
-        {:ok, %{"data" => %{"issue" => %{"parent" => %{"identifier" => "TP-243", "title" => "Parent", "description" => "parent criterion"}}}}}
-      end
-
-      assert {:ok, _result} = QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, linear_client: linear_client)
+      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
       assert_receive {:qa_turn, _session, prompt, _issue, _opts}
       assert prompt =~ "Identifier: TP-243"
-
-      failing_client = fn _query, _variables, _opts -> {:error, :linear_down} end
-
-      log =
-        capture_log(fn ->
-          assert {:ok, _result} = QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, linear_client: failing_client)
-        end)
-
-      assert log =~ "QA could not read the parent issue for TP-900"
-
-      no_parent = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => %{"parent" => nil}}}} end
-      assert {:ok, _result} = QaAgent.run(job(), settings, git: fake_git(), qa_agent_module: FakeSession, linear_client: no_parent)
+      assert prompt =~ "The command prints the checks."
     end
 
-    test "downloads the parent's screens into the pass's own folder and names them in the prompt" do
-      write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
-      settings = Config.settings!()
-      screens = %{"title" => "screens.html", "url" => "https://uploads.linear.app/org/asset/screens", "createdAt" => "2026-10-03T00:00:00Z"}
+    test "copies the parent's screens from Symphony's record into the pass's own folder and names them in the prompt" do
+      _parent = parent_on_record!()
+      source = Path.join(System.tmp_dir!(), "qa-agent-screens-#{System.unique_integer([:positive])}.html")
+      File.write!(source, "<html>screens</html>")
+      on_exit(fn -> File.rm(source) end)
 
-      linear_client = fn query, _variables, _opts ->
-        if query =~ "SymphonyQaDesignAttachments",
-          do: {:ok, %{"data" => %{"issue" => %{"identifier" => "TP-900", "parent" => %{"identifier" => "TP-243", "attachments" => %{"nodes" => [screens]}}}}}},
-          else: {:ok, %{"data" => %{"issue" => %{"parent" => %{"identifier" => "TP-243", "title" => "Parent", "description" => "plan"}}}}}
-      end
+      {:ok, %{id: artifact}} = Artifacts.ingest(source, %{repo_key: "default", issue_id: "issue-parent", kind: "file", label: "screens.html"}, roots: [System.tmp_dir!()])
+      files = [%{title: "screens.html", extension: ".html", artifact: artifact}]
+      {:ok, _stored} = SymphonyElixir.TicketEvents.record("default", "issue-parent", "design.stored", %{files: files, identifier: "TP-243"}, artifacts: [artifact])
 
-      download_client = fn _url, _opts -> {:ok, %{status: 200, body: "<html>screens</html>"}} end
-
-      assert {:ok, _result} =
-               QaAgent.run(job(), settings,
-                 git: fake_git(),
-                 qa_agent_module: FakeSession,
-                 linear_client: linear_client,
-                 download_client: download_client
-               )
+      assert {:ok, _result} = QaAgent.run(job(), Config.settings!(), git: fake_git(), qa_agent_module: FakeSession)
 
       assert_receive {:qa_session_started, _worktree, session_opts}
       assert_receive {:qa_turn, _session, prompt, _issue, _opts}

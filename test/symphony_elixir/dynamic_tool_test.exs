@@ -4,7 +4,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
   alias SymphonyElixir.TicketEvents
@@ -638,19 +637,12 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       client = fn query, variables, _opts ->
         send(test_pid, {:linear_client_called, query, variables})
-
-        if query =~ "SymphonyAgentCommentBody" do
-          {:ok, %{"data" => %{"comment" => %{"body" => "Can this be split?"}}}}
-        else
-          {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
-        end
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
       end
 
       opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, linear_client: client]
 
       assert DynamicTool.execute("linear_add_comment", %{"body" => "Done", "parent_id" => " c1 "}, opts)["success"] == true
-      assert_received {:linear_client_called, parent_query, %{id: "c1"}}
-      assert parent_query =~ "SymphonyAgentCommentBody"
       assert_received {:linear_client_called, query, %{issueId: "issue-current", parentId: "c1", body: "Done"}}
       assert query =~ "SymphonyAgentAddReply"
       assert CommentRegistry.owned?(registry, "reply")
@@ -1575,8 +1567,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     test "writes the block through AgentTools.Linear, from the record, while no other writer has the description" do
       :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
 
-      client = fn query, variables, _opts ->
-        refute query =~ "SymphonyAgentIssueDescription"
+      client = fn _query, variables, _opts ->
         # While the write is in flight, another writer of the same description waits.
         other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked("issue-current", fn -> :wrote_after end) end)
         send(self(), {:other_writer, other, Task.yield(other, 100)})
@@ -1624,6 +1615,11 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   describe "linear_record_walkthrough_proofs" do
     @walkthrough "## Goal\n\nShip it.\n\n## User walkthrough\n\n1. Write a ticket. Expected: saved.\n2. Look at it. Expected: it looks right.\n"
 
+    # The ticket's record, filed with `description`: its walkthrough is the one the proofs prove.
+    defp filed!(description) do
+      RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", description: description})
+    end
+
     test "is advertised to both runners with its one field, and not to the read-only or QA scopes" do
       specs = Map.new(DynamicTool.tool_specs(), &{&1["name"], &1["inputSchema"]})
 
@@ -1645,17 +1641,13 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => ["description"]}} = Jason.decode!(response["output"])
     end
 
-    test "records each step's proof as an evidence event and leaves the description alone" do
+    test "checks the proofs against the walkthrough the ticket was filed with and records each as an evidence event" do
       :ok = RunStore.clear()
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("the proofs must not edit the description")
-      end
+      client = fn _query, _variables, _opts -> flunk("the proofs must not edit the description") end
 
       args = %{"proofs" => [%{"step" => 1, "test" => " test/symphony_elixir/walkthrough_test.exs "}, %{"step" => 2, "test" => "looks right"}]}
-      :ok = put_ticket_record("issue-current")
+      :ok = filed!(@walkthrough)
       issue = %Issue{id: "issue-current", identifier: "TP-7"}
       opts = [issue: issue, linear_client: client, run_id: "run-1", run_kind: "implementation"]
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
@@ -1671,14 +1663,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     test "a step's test the run's checkout lacks is refused before any step's proof is recorded" do
       :ok = RunStore.clear()
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("the proofs must not edit the description")
-      end
+      client = fn _query, _variables, _opts -> flunk("the proofs must not edit the description") end
 
       args = %{"proofs" => [%{"step" => 1, "test" => "TimelineKeysTests testItWorks"}, %{"step" => 2, "test" => "Tests/Gone.swift"}]}
-      :ok = put_ticket_record("issue-current")
+      :ok = filed!(@walkthrough)
       issue = %Issue{id: "issue-current", identifier: "TP-7"}
       opts = [issue: issue, workspace: proof_checkout!(), linear_client: client, run_id: "run-1"]
       opts = Keyword.put(opts, :run_kind, "implementation")
@@ -1690,13 +1678,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "a refused event is the tool's error, after the proofs passed the walkthrough" do
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("the proofs must not edit the description")
-      end
+      client = fn _query, _variables, _opts -> flunk("the proofs must not edit the description") end
 
-      :ok = put_ticket_record("issue-current")
+      :ok = filed!(@walkthrough)
       # A test name longer than the proof's payload holds: the walkthrough takes it, the ledger refuses it.
       args = %{"proofs" => [%{"step" => 1, "test" => "test/" <> String.duplicate("x", 600) <> "_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
@@ -1706,13 +1690,9 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "refuses a check name before writing, with the reason" do
-      :ok = put_ticket_record("issue-current")
+      :ok = filed!(@walkthrough)
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("a refused proof must not be written")
-      end
+      client = fn _query, _variables, _opts -> flunk("a refused proof must not be written") end
 
       args = %{"proofs" => [%{"step" => 1, "test" => "ci › test/x_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
@@ -2042,24 +2022,12 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       {:ok, registry} = CommentRegistry.start_link()
 
       client = fn query, _variables, _opts ->
-        cond do
-          query =~ "SymphonyAgentHumanActionScope" ->
-            {:ok,
-             %{
-               "data" => %{
-                 "issue" => %{
-                   "id" => "issue-current",
-                   "state" => %{"name" => "In Progress"}
-                 }
-               }
-             }}
-
-          query =~ "SymphonyAgentAddComment" ->
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
-        end
+        assert query =~ "SymphonyAgentAddComment"
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
       end
 
       :ok = put_ticket_record("issue-current")
+      :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "In Progress"})
 
       opts = [
         issue: %Issue{id: "issue-current", identifier: "MOT-24"},
@@ -2102,17 +2070,13 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       test_pid = self()
 
       client = fn query, variables, _opts ->
-        cond do
-          query =~ "SymphonyAgentHumanActionScope" ->
-            {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "state" => %{"name" => "Rework"}}}}}
-
-          query =~ "SymphonyAgentAddComment" ->
-            send(test_pid, {:comment, variables.body})
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
-        end
+        assert query =~ "SymphonyAgentAddComment"
+        send(test_pid, {:comment, variables.body})
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
       end
 
       :ok = put_ticket_record("issue-current")
+      :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "Rework"})
 
       opts = [
         issue: %Issue{id: "issue-current", identifier: "TP-892"},
@@ -2191,39 +2155,30 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "withdraws the request and returns explicit error payloads" do
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-current") end)
-      request = %{"id" => "comment-1", "body" => "## Action needed: Re-run CI", "createdAt" => "2026-10-04T18:57:00.000Z"}
-
-      client = fn query, _variables, _opts ->
-        cond do
-          query =~ "SymphonyAgentHumanActionScope" ->
-            {:ok,
-             %{
-               "data" => %{
-                 "issue" => %{
-                   "id" => "issue-current",
-                   "state" => %{"name" => "In Progress"},
-                   "comments" => %{"nodes" => [request]}
-                 }
-               }
-             }}
-
-          query =~ "SymphonyAgentAddReply" ->
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply-1"}}}}}
-        end
-      end
-
       :ok = put_ticket_record("issue-current")
+      :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "In Progress"})
+
+      request = %{
+        title: "Re-run CI",
+        question: "Re-run CI?",
+        why: "w",
+        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}],
+        if_unanswered: "u",
+        recommendation_reason: "r"
+      }
+
+      {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
 
       opts = [
         issue: %Issue{id: "issue-current", identifier: "MOT-24"},
-        linear_client: client,
+        linear_client: fn _query, _variables, _opts -> flunk("a withdrawal posts nothing itself") end,
         tracker: FakeTracker,
         refresh_human_actions: fn -> :ok end
       ]
 
       response = DynamicTool.execute("linear_withdraw_human_action", %{"reason" => "The run had just started."}, opts)
       assert response["success"] == true
-      assert %{"withdrawn" => true, "replyCommentIds" => ["reply-1"], "remaining" => 0, "state" => "In Progress"} = Jason.decode!(response["output"])
+      assert %{"withdrawn" => true, "questionIds" => [^id], "remaining" => 0, "state" => "In Progress"} = Jason.decode!(response["output"])
 
       response = DynamicTool.execute("linear_withdraw_human_action", %{"reason" => " "}, opts)
 
@@ -2500,14 +2455,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "add_comment refuses a reply under a request whose options unlock a protected path" do
-    options = [%{label: "Allow it", effect: "x", unlocks: ["WORKFLOW.md"]}, %{label: "Keep it", effect: "y"}]
-    request = Request.render_hold(%{title: "Change it", question: "q", why: "w", options: options}, "In Progress")
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-current") end)
+    :ok = put_ticket_record("issue-current")
+    options = [%{label: "Allow it", effect: "x", unlocks: ["WORKFLOW.md"], recommended: true}, %{label: "Keep it", effect: "y"}]
+    request = %{title: "Change it", question: "q", why: "w", options: options, if_unanswered: "u", recommendation_reason: "r"}
+    {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
+    :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{projected: %{comments: %{id => %{comment: "request-1"}}}})
 
-    client = fn query, _variables, _opts ->
-      if query =~ "SymphonyAgentCommentBody",
-        do: {:ok, %{"data" => %{"comment" => %{"body" => request}}}},
-        else: flunk("an agent's answer to an unlocking request should not be posted")
-    end
+    client = fn _query, _variables, _opts -> flunk("an agent's answer to an unlocking request should not be posted") end
 
     response = DynamicTool.execute("linear_add_comment", %{"body" => "1", "parent_id" => "request-1"}, issue: %Issue{id: "issue-current"}, linear_client: client)
 

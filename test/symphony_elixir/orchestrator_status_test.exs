@@ -226,61 +226,36 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert log =~ ~r/Orchestrator snapshot build slow build_ms=\d+ auto_merge_ms=\d+ landing_waits_ms=\d+ run_history_ms=\d+/
   end
 
-  test "a retry's Linear read runs outside the orchestrator, which answers and publishes snapshots while it is in flight" do
+  test "a retry whose read of its record dies is scheduled again with its claim held, while the orchestrator answers" do
     write_workflow_file!(Workflow.workflow_file_path(), observability_snapshot_publish_ms: 25)
-    issue = %Issue{id: "issue-slow-linear-retry", identifier: "MT-SLOW-LINEAR", title: "Slow Linear", state: "In Progress"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    issue = %Issue{id: "issue-retry-read-dies", identifier: "MT-READ-DIES", title: "Read dies", state: "In Progress"}
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
 
-    orchestrator_name = Module.concat(__MODULE__, :SlowLinearRetryOrchestrator)
+    orchestrator_name = Module.concat(__MODULE__, :RetryReadDiesOrchestrator)
     {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
-
-    on_exit(fn ->
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms)
-      if Process.alive?(pid), do: stop_process(pid)
-      terminate_task_supervisor_children()
-    end)
+    on_exit(fn -> if Process.alive?(pid), do: stop_process(pid) end)
 
     wait_for_orchestrator_state(pid, &(is_nil(&1.repo_poll_task_ref) and not &1.poll_check_in_progress), 5_000)
-    # Far longer than the test; the read is stopped below.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
-    token = make_ref()
+    ref = make_ref()
+    metadata = %{identifier: issue.identifier, repo_key: Config.repo_key!()}
 
+    # The retry's read of the ticket's record, in flight in a task that holds its claim.
     :sys.replace_state(pid, fn state ->
       %{
         state
-        | retry_attempts: %{
-            issue.id => %{
-              attempt: 1,
-              due_at_ms: System.monotonic_time(:millisecond) + 60_000,
-              retry_token: token,
-              identifier: issue.identifier,
-              repo_key: Config.repo_key!()
-            }
-          },
+        | tracker_tasks: %{ref => %{kind: :retry_refresh, issue_ids: [issue.id], attempt: 1, metadata: metadata}},
           claimed: MapSet.put(state.claimed, issue.id)
       }
     end)
 
-    tasks_before = Task.Supervisor.children(SymphonyElixir.TaskSupervisor)
-    send(pid, {:retry_issue, issue.id, token})
-
-    assert %{tracker_tasks: tasks, claimed: claimed} = get_orchestrator_state(pid)
-    assert [%{kind: :retry_refresh, issue_ids: ["issue-slow-linear-retry"]}] = Map.values(tasks)
-    assert MapSet.member?(claimed, issue.id)
-
-    # While Linear has not answered, the orchestrator answers snapshot calls and keeps publishing.
     assert %{running: []} = GenServer.call(pid, :snapshot, 1_000)
-    assert is_map(Orchestrator.snapshot(pid, 1_000))
     %{system_ms: published_ms} = wait_for_snapshot_cache(pid, &is_map(&1.snapshot), 1_000)
     wait_for_snapshot_cache(pid, &(&1.system_ms > published_ms), 1_000)
-    assert map_size(get_orchestrator_state(pid).tracker_tasks) == 1
 
     # A read that dies is a failed refresh: the retry is scheduled again with its claim held.
-    [task_pid] = Task.Supervisor.children(SymphonyElixir.TaskSupervisor) -- tasks_before
-
     log =
       capture_log(fn ->
-        Process.exit(task_pid, :kill)
+        send(pid, {:DOWN, ref, :process, self(), :killed})
         wait_for_orchestrator_state(pid, &(&1.tracker_tasks == %{}), 1_000)
       end)
 
@@ -288,48 +263,29 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     state = get_orchestrator_state(pid)
     assert %{attempt: 2, error: "retry issue refresh failed: {:task_exit, :killed}"} = state.retry_attempts[issue.id]
     assert MapSet.member?(state.claimed, issue.id)
+    Process.cancel_timer(state.retry_attempts[issue.id].timer_ref)
 
     # An answer from a task the orchestrator no longer tracks changes nothing.
     send(pid, {make_ref(), {:tracker_task_result, {:ok, [issue]}}})
     assert get_orchestrator_state(pid).retry_attempts == state.retry_attempts
   end
 
-  test "a poll's dispatch revalidation reads Linear in the readiness task, so the orchestrator answers while it is in flight" do
-    write_workflow_file!(Workflow.workflow_file_path(),
-      quality_gate: %{enabled: false},
-      observability_snapshot_publish_ms: 25
-    )
+  test "a poll whose dispatch readiness task dies dispatches nothing and holds no claim" do
+    write_workflow_file!(Workflow.workflow_file_path(), quality_gate: %{enabled: false})
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
 
-    issue = %Issue{id: "issue-slow-dispatch-refresh", identifier: "MT-SLOW-DISPATCH", title: "Slow dispatch refresh", state: "Todo", team: %{key: "Test"}}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
-    # Far longer than the test; the read is stopped below.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
+    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :ReadinessDiesOrchestrator))
+    on_exit(fn -> if Process.alive?(pid), do: stop_process(pid) end)
 
-    tasks_before = Task.Supervisor.children(SymphonyElixir.TaskSupervisor)
-    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :SlowDispatchRefreshOrchestrator))
-
-    on_exit(fn ->
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms)
-      if Process.alive?(pid), do: stop_process(pid)
-      terminate_task_supervisor_children()
-    end)
-
-    state = wait_for_orchestrator_state(pid, &(map_size(&1.dispatch_readiness_tasks) == 1), 5_000)
-    assert [%{kind: :poll, issues: [%Issue{id: "issue-slow-dispatch-refresh"}]}] = Map.values(state.dispatch_readiness_tasks)
-
-    # While Linear has not answered, the orchestrator answers snapshot calls and keeps publishing.
-    assert %{running: []} = GenServer.call(pid, :snapshot, 1_000)
-    %{system_ms: published_ms} = wait_for_snapshot_cache(pid, &is_map(&1.snapshot), 1_000)
-    wait_for_snapshot_cache(pid, &(&1.system_ms > published_ms), 1_000)
-    assert map_size(get_orchestrator_state(pid).dispatch_readiness_tasks) == 1
-
-    [task_pid] =
-      (Task.Supervisor.children(SymphonyElixir.TaskSupervisor) -- tasks_before)
-      |> Enum.filter(&dispatch_prefetch_task?/1)
+    wait_for_orchestrator_state(pid, &(is_nil(&1.repo_poll_task_ref) and not &1.poll_check_in_progress), 5_000)
+    issue = %Issue{id: "issue-readiness-dies", identifier: "MT-READINESS", title: "Readiness dies", state: "Todo"}
+    ref = make_ref()
+    readiness = %{ref => %{kind: :poll, issues: [issue]}}
+    :sys.replace_state(pid, &%{&1 | dispatch_readiness_tasks: readiness, poll_check_in_progress: true})
 
     log =
       capture_log(fn ->
-        Process.exit(task_pid, :kill)
+        send(pid, {:DOWN, ref, :process, self(), :killed})
         wait_for_orchestrator_state(pid, &(&1.dispatch_readiness_tasks == %{}), 1_000)
       end)
 
@@ -339,10 +295,10 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert claimed == MapSet.new()
   end
 
-  test "dispatch after a readiness task uses the issues that task read, and reads Linear only for the ones it did not" do
+  test "dispatch after a readiness task judges each issue from its record, with no read of Linear" do
     write_workflow_file!(Workflow.workflow_file_path(), quality_gate: %{enabled: false})
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
-    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :PrefetchedDispatchOrchestrator))
+    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :RecordDispatchOrchestrator))
 
     on_exit(fn ->
       Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms)
@@ -350,39 +306,30 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     end)
 
     wait_for_orchestrator_state(pid, &(is_nil(&1.repo_poll_task_ref) and not &1.poll_check_in_progress), 5_000)
-    prefetched = %Issue{id: "issue-prefetched", identifier: "MT-PREFETCHED", title: "Prefetched", state: "Todo"}
-    unread = %Issue{id: "issue-unread", identifier: "MT-UNREAD", title: "Unread", state: "Todo"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [prefetched, %{unread | state: "Backlog"}])
+    parked = %Issue{id: "issue-parked", identifier: "MT-PARKED", title: "Parked", state: "Todo", updated_at: ~U[2026-11-30 09:00:00Z]}
+    {:ok, :updated} = SymphonyElixir.TicketObservation.observe(Config.repo_key!(), parked, source: :poll)
+    # Symphony parked it after the cycle chose it; Linear still says Todo.
+    put_ticket_phase(Config.repo_key!(), parked.id, "Backlog")
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
 
-    send_readiness_result = fn issues, dispatch_refresh ->
+    send_readiness_result = fn issues ->
       ref = make_ref()
       :sys.replace_state(pid, &%{&1 | dispatch_readiness_tasks: %{ref => %{kind: :poll, issues: issues}}})
       result = %{now_ms: System.monotonic_time(:millisecond), age_gc_result: :skipped, quota: nil}
-      send(pid, {ref, {:dispatch_readiness_result, Map.put(result, :dispatch_refresh, dispatch_refresh)}})
+      send(pid, {ref, {:dispatch_readiness_result, result}})
       get_orchestrator_state(pid)
     end
 
-    # The task read the issue parked: dispatch skips it without asking Linear, which would hang here.
+    # A read of Linear would hang here.
     Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
 
     log =
       capture_log(fn ->
-        state = send_readiness_result.([prefetched], %{ids: MapSet.new([prefetched.id]), result: {:ok, [%{prefetched | state: "Backlog"}]}})
+        state = send_readiness_result.([parked])
         assert state.running == %{}
-        assert state.dispatch_refresh == nil
       end)
 
-    assert log =~ ~s(Skipping stale dispatch after issue refresh: issue_id=issue-prefetched issue_identifier=MT-PREFETCHED state="Backlog")
-
-    # A failed read skips the dispatch as a failed refresh does.
-    log = capture_log(fn -> send_readiness_result.([prefetched], %{ids: MapSet.new([prefetched.id]), result: {:error, :linear_down}}) end)
-    assert log =~ "Skipping dispatch; issue refresh failed for issue_id=issue-prefetched issue_identifier=MT-PREFETCHED: :linear_down"
-
-    # An issue the task did not read is read from Linear at dispatch.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 0)
-    log = capture_log(fn -> send_readiness_result.([unread], %{ids: MapSet.new([prefetched.id]), result: {:ok, [prefetched]}}) end)
-    assert log =~ ~s(Skipping stale dispatch after issue refresh: issue_id=issue-unread issue_identifier=MT-UNREAD state="Backlog")
-    assert get_orchestrator_state(pid).running == %{}
+    assert log =~ ~s(Skipping stale dispatch after issue refresh: issue_id=issue-parked issue_identifier=MT-PARKED state="Backlog")
   end
 
   test "an agent's stream of events writes its run's metadata to the run store a bounded number of times" do
@@ -764,6 +711,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     watched_issue = %{running_issue | state: "In Review"}
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [watched_issue])
+    file_tickets!([watched_issue], repo_key)
 
     orchestrator_name = Module.concat(__MODULE__, :WatchingTranscriptOrchestrator)
     {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
@@ -885,7 +833,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     # Each poll's issue carries sub-tickets, never the parent, links or blocker links.
     watched_issue = %{running_issue | state: "In Review"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [watched_issue])
+    tracked!([watched_issue])
 
     orchestrator_name = Module.concat(__MODULE__, :WatchingConnectedOrchestrator)
     {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
@@ -3930,7 +3878,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       url: issue_url
     }
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [waiting_issue])
+    tracked!([waiting_issue])
     :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue_id, pull_request_url, nil)
 
     orchestrator_name = Module.concat(__MODULE__, :WatchingOrchestrator)
@@ -4010,9 +3958,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     assert seconds_since_last_run >= 7_190
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
-      %{waiting_issue | state: "Done"}
-    ])
+    put_ticket_phase(Config.repo_key!(), issue_id, "Done")
 
     send(pid, :run_poll_cycle)
 
@@ -4196,7 +4142,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       url: issue_url
     }
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [watching_issue])
+    tracked!([watching_issue])
     assert :ok = SymphonyElixir.Notifications.subscribe()
 
     orchestrator_name = Module.concat(__MODULE__, :WatchRestartOrchestrator)
@@ -4318,7 +4264,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
                pull_request_url: "https://github.com/example/repo/pull/29"
              })
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [
+    tracked!([
       %Issue{
         id: issue_id,
         identifier: issue_identifier,
@@ -4389,7 +4335,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       url: issue_url
     }
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [done_issue])
+    tracked!([done_issue])
     assert :ok = SymphonyElixir.Notifications.subscribe()
 
     # The plan the ticket belongs to: a parent Symphony split, as the Initiatives read it from its record.
@@ -4501,7 +4447,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              })
 
     in_review_issue = %Issue{id: issue_id, identifier: issue_identifier, title: "Shipped after midnight", state: "In Review"}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [in_review_issue])
+    tracked!([in_review_issue])
     assert :ok = SymphonyElixir.Notifications.subscribe()
 
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :ShippedRolloverOrchestrator))
@@ -4526,7 +4472,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert %{shipped_today: [%{issue_id: "today"}]} = GenServer.call(pid, :snapshot)
     assert Map.has_key?(get_orchestrator_state(pid).shipped, "yesterday")
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{in_review_issue | state: "Done"}])
+    put_ticket_phase(Config.repo_key!(), issue_id, "Done")
     send(pid, :run_poll_cycle)
 
     assert_receive {:notification_event,
@@ -4771,8 +4717,9 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              wait_for_snapshot(
                pid,
                fn
+                 # The next cycle is the repo poll's, `linear.reconcile_interval_ms` (five minutes) on.
                  %{polling: %{checking?: false, next_poll_in_ms: due_in_ms}}
-                 when is_integer(due_in_ms) and due_in_ms <= 5_000 ->
+                 when is_integer(due_in_ms) and due_in_ms <= 300_000 ->
                    true
 
                  _ ->
@@ -4813,8 +4760,9 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     snapshot =
       wait_for_snapshot(pid, fn
+        # The next cycle is the repo poll's, `linear.reconcile_interval_ms` (five minutes) on.
         %{polling: %{checking?: false, poll_interval_ms: 50, next_poll_in_ms: next_poll_in_ms}}
-        when is_integer(next_poll_in_ms) and next_poll_in_ms <= 50 ->
+        when is_integer(next_poll_in_ms) and next_poll_in_ms <= 300_000 ->
           true
 
         _ ->
@@ -4831,7 +4779,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     assert is_integer(next_poll_in_ms)
     assert next_poll_in_ms >= 0
-    assert next_poll_in_ms <= 50
+    assert next_poll_in_ms <= 300_000
   end
 
   test "watchdog restarts stuck workers with retry backoff, cleanup, and notification" do
@@ -7224,13 +7172,6 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     :ok
   end
 
-  defp dispatch_prefetch_task?(pid) do
-    case Process.info(pid, :current_stacktrace) do
-      {:current_stacktrace, stacktrace} -> Enum.any?(stacktrace, &match?({Orchestrator, :prefetch_dispatch_issues, 1, _location}, &1))
-      nil -> false
-    end
-  end
-
   defp terminate_task_supervisor_children do
     SymphonyElixir.TaskSupervisor
     |> Task.Supervisor.children()
@@ -7297,5 +7238,11 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       {next_tokens, [{timestamp, next_tokens} | acc]}
     end)
     |> elem(1)
+  end
+
+  # The tickets Linear returns, each filed in Symphony's record, which the poll cycle reads.
+  defp tracked!(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+    file_tickets!(issues)
   end
 end

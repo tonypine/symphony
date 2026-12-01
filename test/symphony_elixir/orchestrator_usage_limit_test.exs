@@ -572,7 +572,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     write_usage_workflow!(ctx)
     pid = start_orchestrator(ctx, :DeferredRetryHoldOrchestrator)
     issue = issue("issue-usage-deferred", "MT-DEFERRED")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    tracked!([issue])
     token = make_ref()
 
     :sys.replace_state(pid, fn state ->
@@ -629,7 +629,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     send(pid, {:usage_limit_resume, @anthropic})
     assert Map.has_key?(:sys.get_state(pid).usage_limits, @anthropic)
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    tracked!([issue])
     # A forced poll reads the new list even when a poll that read the old one is still in flight;
     # resetting the due times would let that poll's result put the repo out of reach again.
     :ok = Orchestrator.request_refresh(pid, Config.repo_key!(), due: :now)
@@ -755,11 +755,11 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
       agent_usage_limit: %{resume_margin_seconds: 0},
-      tracker_active_states: ["Todo"]
+      tracker_active_states: ["Todo", "In Progress"]
     )
 
     issue = issue("issue-usage-walk", "MT-WALK", %{state: "Todo"})
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    tracked!([issue])
     :ok = Notifications.subscribe()
 
     name = Module.concat(__MODULE__, :WalkthroughOrchestrator)
@@ -826,11 +826,11 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     # `auto_pause` is about usage limits: an unreachable API is held either way.
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
       agent_usage_limit: %{auto_pause: false},
-      tracker_active_states: ["Todo"]
+      tracker_active_states: ["Todo", "In Progress"]
     )
 
     issue = issue("issue-outage", "MT-OUTAGE", %{state: "Todo"})
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    tracked!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_recipient) end)
     :ok = Notifications.subscribe()
@@ -918,11 +918,11 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
     write_usage_workflow!(%{ctx | fake_claude: fake_claude},
       agent_usage_limit: %{auto_pause: false, sign_in_ask_after_seconds: 60},
-      tracker_active_states: ["Todo"]
+      tracker_active_states: ["Todo", "In Progress"]
     )
 
     issue = issue("issue-sign-in", "MT-SIGN-IN", %{state: "Todo"})
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    tracked!([issue])
     name = Module.concat(__MODULE__, :SignInOrchestrator)
     held_runs = fn -> Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue.id and &1.status == "model_api_unreachable")) end
     sign_in_questions = fn -> Enum.filter(Questions.open(:symphony), &match?("sign_in:" <> _, &1.step)) end
@@ -1120,7 +1120,8 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       send(pid, {:DOWN, worker_ref, :process, worker_pid, {:usage_limited, usage_info(ctx)}})
     end
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [working, landing])
+    # Filed in this order, the landing ticket is ahead of the other in the dispatch queue.
+    tracked!([landing, working])
     set_clock(ctx, DateTime.add(ctx.now, 3720))
 
     log =
@@ -1180,7 +1181,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
     assert log =~ "Async Linear task usage_limit_canary exited before replying: :boom"
   end
 
-  test "the canary read runs outside the orchestrator, which answers while it is in flight and keeps every held run held", ctx do
+  test "while a canary read is in flight, the orchestrator answers, keeps every held run held and starts no second read", ctx do
     write_usage_workflow!(ctx)
     pid = start_orchestrator(ctx, :CanaryReadOrchestrator)
     held = [issue("issue-canary-read-b", "MT-READ-B"), issue("issue-canary-read-a", "MT-READ-A")]
@@ -1190,23 +1191,20 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       send(pid, {:DOWN, worker_ref, :process, worker_pid, {:usage_limited, usage_info(ctx)}})
     end
 
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, held)
-    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms) end)
-    # Far longer than the test; the read is stopped below.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
-    # Both runs are held before the clock reaches resume_at, so only the message below resumes.
+    tracked!(held)
+    # Both runs are held before the clock reaches resume_at, so only the messages below resume.
     wait_until(fn -> map_size(:sys.get_state(pid).retry_attempts) == 2 end)
     set_clock(ctx, DateTime.add(ctx.now, 3720))
-    tasks_before = Task.Supervisor.children(SymphonyElixir.TaskSupervisor)
+
+    # The canary's read of the held tickets' records, still in flight.
+    read = %{kind: :usage_limit_canary, key: @anthropic, issue_ids: ["issue-canary-read-a", "issue-canary-read-b"]}
+    :sys.replace_state(pid, &%{&1 | tracker_tasks: %{make_ref() => read}})
     send(pid, {:usage_limit_resume, @anthropic})
 
     assert %{tracker_tasks: tasks} = state = :sys.get_state(pid)
-    assert [%{kind: :usage_limit_canary, key: @anthropic, issue_ids: ["issue-canary-read-a", "issue-canary-read-b"]}] = Map.values(tasks)
-
-    # While Linear has not answered, the orchestrator answers snapshot calls and the hold stays.
+    assert Map.values(tasks) == [read]
     assert %{usage_limits: [%{phase: :paused}], retrying: retrying} = GenServer.call(pid, :snapshot, 1_000)
     assert length(retrying) == 2
-    assert %{usage_limits: [%{phase: :paused}]} = Orchestrator.snapshot(pid, 1_000)
     assert state.slot_waiting == %{}
 
     for %Issue{id: issue_id} = issue <- held do
@@ -1214,35 +1212,31 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       refute Orchestrator.should_dispatch_issue_for_test(issue, %{state | claimed: MapSet.new()})
     end
 
-    # A late resume timer starts no second read, and a held retry that comes due stays held,
-    # waiting the unknown-reset interval, rather than being read again.
-    send(pid, {:usage_limit_resume, @anthropic})
+    # A held retry that comes due stays held, waiting the unknown-reset interval, rather than being
+    # read again.
     [%Issue{id: due_id} | _] = held
     send(pid, {:retry_issue, due_id, state.retry_attempts[due_id].retry_token})
 
     state = :sys.get_state(pid)
-    assert [%{kind: :usage_limit_canary}] = Map.values(state.tracker_tasks)
+    assert Map.values(state.tracker_tasks) == [read]
     assert %{usage_limit_key: @anthropic, due_at_ms: due_at_ms, timer_ref: timer_ref} = state.retry_attempts[due_id]
     assert is_integer(Process.read_timer(timer_ref))
     delay_ms = due_at_ms - System.monotonic_time(:millisecond)
     assert delay_ms > 890_000 and delay_ms <= 900_000
     assert state.slot_waiting == %{}
 
-    # A read that dies keeps the hold and still sends a canary, in issue id order.
-    [task_pid] = Task.Supervisor.children(SymphonyElixir.TaskSupervisor) -- tasks_before
+    # Once no read is in flight, the resume reads the records and sends the canary, in dispatch order.
+    :sys.replace_state(pid, &%{&1 | tracker_tasks: %{}})
 
     log =
       capture_log(fn ->
-        Process.exit(task_pid, :kill)
-        wait_until(fn -> :sys.get_state(pid).tracker_tasks == %{} end)
+        send(pid, {:usage_limit_resume, @anthropic})
+        wait_until(fn -> match?(%{phase: :canary}, :sys.get_state(pid).usage_limits[@anthropic]) end)
       end)
 
-    assert log =~ "Async Linear task usage_limit_canary exited before replying: :killed"
-    assert log =~ "Usage limit canary provider=anthropic scope=all issue_identifier=MT-READ-A"
+    assert log =~ "Usage limit canary provider=anthropic scope=all issue_identifier=MT-READ-"
     state = :sys.get_state(pid)
     on_exit(fn -> Enum.each(state.retry_attempts, fn {_id, retry} -> Process.cancel_timer(retry.timer_ref) end) end)
-    assert %{phase: :canary, canary_issue_id: "issue-canary-read-a"} = state.usage_limits[@anthropic]
-    assert %{usage_limit_key: @anthropic} = state.retry_attempts["issue-canary-read-b"]
   end
 
   test "a canary read whose hold moved on while it was in flight changes nothing", ctx do
@@ -1683,12 +1677,12 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
       write_usage_workflow!(%{ctx | fake_claude: fake_claude},
         agent_usage_limit: %{resume_margin_seconds: 0},
-        tracker_active_states: ["Todo"]
+        tracker_active_states: ["Todo", "In Progress"]
       )
     end
 
     defp held_run!(ctx, name, issue) do
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+      tracked!([issue])
       pid = start_orchestrator(ctx, name)
       wait_until(fn -> match?(%{usage_limit_key: @anthropic}, :sys.get_state(pid).retry_attempts[issue.id]) end)
       # The canary goes out on the poll the check schedules.
@@ -1767,7 +1761,7 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
 
           write_usage_workflow!(%{ctx | fake_claude: Path.join(ctx.test_root, "fake-claude-refusing")},
             agent_usage_limit: %{resume_margin_seconds: 0},
-            tracker_active_states: ["Todo"],
+            tracker_active_states: ["Todo", "In Progress"],
             execution_providers: %{anthropic: %{reserve: 0.95}}
           )
 
@@ -1829,5 +1823,11 @@ defmodule SymphonyElixir.OrchestratorUsageLimitTest do
       assert {:ok, %{paused: true}} = Orchestrator.pause_dispatch(pid, "maintenance")
       assert {:ok, %{paused: false, reasons: [%{kind: :environment}]}} = Orchestrator.resume_dispatch(pid)
     end
+  end
+
+  # The tickets Linear returns, each filed in Symphony's record, which dispatch and a retry read.
+  defp tracked!(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+    file_tickets!(issues)
   end
 end

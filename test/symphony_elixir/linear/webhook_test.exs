@@ -118,14 +118,9 @@ defmodule SymphonyElixir.Linear.WebhookTest do
       assert Webhook.parse(Jason.decode!(body)) == Webhook.parse(body)
     end
 
-    test "reads an issue remove as its id and identifier" do
-      assert Webhook.parse(delivery("issue_remove.json")) == {:issue_removed, "5a7c1f9e-3b2d-4c8a-9e6f-1d2b3c4d5e6f", "TP-1213"}
-
-      remove = %{"type" => "Issue", "action" => "remove", "data" => %{"id" => "i1"}}
-      assert Webhook.parse(remove) == {:issue_removed, "i1", nil}
-    end
-
-    test "ignores every other type, and an action it doesn't know" do
+    test "ignores an issue remove, every other type, and an action it doesn't know" do
+      assert Webhook.parse(delivery("issue_remove.json")) == :ignored
+      assert Webhook.parse(%{"type" => "Issue", "action" => "remove", "data" => %{"id" => "i1"}}) == :ignored
       assert Webhook.parse(delivery("project_update.json")) == :ignored
       assert Webhook.parse(delivery("comment_create.json")) == :ignored
       assert Webhook.parse(%{"type" => "Comment", "action" => "update", "data" => %{"id" => "c1", "issueId" => "i1", "body" => "hi"}}) == :ignored
@@ -146,8 +141,7 @@ defmodule SymphonyElixir.Linear.WebhookTest do
         %{"type" => "Issue", "action" => "update", "data" => "TP-1"},
         %{"type" => "Issue", "action" => "update", "data" => %{"identifier" => "TP-1", "updatedAt" => "2026-10-29T09:00:00Z"}},
         %{"type" => "Issue", "action" => "update", "data" => %{"id" => "i1", "updatedAt" => "2026-10-29T09:00:00Z"}},
-        %{"type" => "Issue", "action" => "create", "data" => %{"id" => "i1", "identifier" => "TP-1"}},
-        %{"type" => "Issue", "action" => "remove", "data" => %{"identifier" => "TP-1"}}
+        %{"type" => "Issue", "action" => "create", "data" => %{"id" => "i1", "identifier" => "TP-1"}}
       ]
 
       for body <- malformed do
@@ -183,40 +177,10 @@ defmodule SymphonyElixir.Linear.WebhookTest do
         result = Webhook.parse(odd)
 
         assert match?({:issue, action, %Issue{}, %DateTime{}} when action in [:create, :update], result) or
-                 match?({:issue_removed, id, _identifier} when is_binary(id), result) or
                  match?({:comment, _action, issue_id, %{id: _id}} when is_binary(issue_id), result) or
                  result in [:ignored, {:error, :malformed}],
                "#{inspect(value)} at #{inspect(path)} gave #{inspect(result)}"
       end
-    end
-  end
-
-  describe "parent_ids/1" do
-    defp issue(action, data, extra \\ %{}), do: Map.merge(%{"type" => "Issue", "action" => action, "data" => Map.merge(%{"id" => "child"}, data)}, extra)
-
-    test "names the old and the new parent of a re-parented child, and the parent of a child filed, removed or moved to another state" do
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "new"}, %{"updatedFrom" => %{"parentId" => "old"}})) == ["old", "new"]
-      # Detached from its parent, or given one it had none of.
-      assert Webhook.parent_ids(issue("update", %{"parentId" => nil}, %{"updatedFrom" => %{"parentId" => "old"}})) == ["old"]
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "new"}, %{"updatedFrom" => %{"parentId" => nil}})) == ["new"]
-      # Cancelled, or any other state: its parent's list carries each child's state.
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "p"}, %{"updatedFrom" => %{"stateId" => "s"}})) == ["p"]
-      assert Webhook.parent_ids(issue("create", %{"parentId" => "p"})) == ["p"]
-      assert Webhook.parent_ids(issue("remove", %{"parentId" => "p"})) == ["p"]
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "p"}, %{"updatedFrom" => %{"parentId" => "p"}})) == ["p"]
-      assert Webhook.parent_ids(Jason.encode!(issue("create", %{"parentId" => "p"}))) == ["p"]
-    end
-
-    test "names none for any other change, a child with no parent, or a delivery that is not an Issue" do
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "p"}, %{"updatedFrom" => %{"priority" => 2}})) == []
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "p"})) == []
-      assert Webhook.parent_ids(issue("update", %{"parentId" => "p"}, %{"updatedFrom" => "garbled"})) == []
-      assert Webhook.parent_ids(issue("create", %{})) == []
-      assert Webhook.parent_ids(issue("create", %{"parentId" => ""})) == []
-      assert Webhook.parent_ids(issue("archive", %{"parentId" => "p"})) == []
-      assert Webhook.parent_ids(%{"type" => "Comment", "action" => "create", "data" => %{"parentId" => "p"}}) == []
-      assert Webhook.parent_ids("not json") == []
-      assert Webhook.parent_ids("[]") == []
     end
   end
 end

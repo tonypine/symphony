@@ -361,77 +361,53 @@ A running run's record MAY be written on a bounded cadence rather than on every 
 Elixir implementation writes it when the run's session, PR, workspace, worker host or turn changes,
 and otherwise at most every 5 s; the run's completion writes the final record.
 
-Each ticket also has a state record per `repo_key` and issue ID (`TicketState`), which learns from
-these Linear reads of its issues: the repo poll, the by-id reads each poll tick makes of the running,
-watched and operator-stopped tickets, the dispatch prefetch and the revalidation before a
-start, and each PR watcher's read of the watched states, for every repo that read returns. A by-id
-read carries no repo key, so each issue it returns is written under the repo that already holds the
-ticket's record: the poll filters each repo in Linear (a project by its slug,
-`assignee: me`), which the issue's own fields can't always match. A ticket no repo has a record of yet
-is skipped and counted unrouted, as the poll creates its record (a webhook delivery files a new ticket
-itself, Section 11.4), and so is one held in several repos, as the poll counts it a conflict. Observing adds no request to Linear. For every issue a read returns, the
-observation writes into the record the ticket's
-Linear state as its `phase`, its `issue_identifier`, `title`, `labels`, `priority`, `assignee` (the
-assignee's ID), `url`
-and Linear's `updatedAt` as `linear_updated_at`, with `observed_at`, creating the record when the
-ticket has none. It writes only when one of those fields changed, so an identical poll writes
-nothing, and it writes only those fields, never the record's holds, verdicts or other state:
+Each ticket also has a state record per `repo_key` and issue ID (`TicketState`). Linear is only for
+creating tickets: a read of Linear files a ticket Symphony has not seen (the repo poll, the PR
+watcher's read, a webhook delivery of a new ticket through a by-id read (Section 11), and the
+by-id read that fills a record a move of Symphony's wrote before any read observed the ticket), and
+nothing reads Linear for a ticket once it is filed. The read that files a ticket writes into its
+record the ticket's Linear state as its `phase` (unless the record already holds one, which a move
+of Symphony's wrote), its `issue_identifier`, `title`, description, team, project, `labels`,
+`priority`, `assignee` (the assignee's ID), sub-issues, parent, `url`, creation time and Linear's
+`updatedAt` as `linear_updated_at`, with `observed_at` and `observed_from` (the read that filed
+it). Filing records no ledger event. Observing adds no request to Linear.
 
-- An issue whose `updatedAt` is older than the record's `linear_updated_at` is an older fact: it is
-  dropped, counted as stale, and the record is left as it was.
-- A filed ticket's `title` and description are taken from the read that first observes it; no later
-  read changes them. A newer `updatedAt` alone (an edit of those in Linear) is no change: the
-  observation is unchanged, announces nothing and asks for no poll, and only advances the record's
-  `linear_updated_at`, so an older fact read after it is still dropped.
-- A field the source marks `:unknown` (a webhook delivery that doesn't carry it), a missing state and
-  a missing `updatedAt` never overwrite the record's value.
-- The observation records no ledger event: a ticket's `phase.entered` stays with Symphony's own
-  moves. The one exception is drift, below.
+- Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
+  of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,
+  project or removal, writes nothing, records nothing, announces nothing and asks for no cycle.
+- A parent's sub-issues follow its sub-tickets' records: a sub-ticket filed under it, and each phase
+  Symphony writes on a sub-ticket, update the parent's sub-issue entry (its id, identifier and
+  state), never a read of the parent.
 - Symphony's own moves and the Director's write the record first: the move's target becomes the
-  record's `phase` (and nothing else; `linear_updated_at` is left, so a later read still wins on the
-  facts it owns) before Linear is asked to move the ticket, with the `phase.entered` event the move
-  records. Linear is the record's projection: a Linear write that fails leaves the record moved and
-  is logged with the ticket's identifier and the target. A target the ticket's team doesn't have
-  (Linear knows no state by that name) was never entered, so the record goes back to the phase it
-  held; a move that tries the team's other spelling of the canceled state next leaves the record in
-  the one the team has. Every Director move writes the record before its Linear state move; a move
-  that posts its comment with the move (rework, restart, backlog) writes it before that comment, a
-  restart after its reset, a Decide after its reply, and a plan's answers or changes after their
-  comments. `undo` puts the record back as it puts Linear back. An agent's own move through its
-  Linear tool writes the record first the same way, and puts it back when Linear does not make the
-  move. Such a phase is Symphony's (`phase_owner: symphony`); a phase an observation wrote, and a
-  record from before the owner was kept, is Linear's (`external`).
-- Under `dispatch.source: record`, a phase Symphony owns is not read back from Linear. An observation
-  that finds the ticket in another Linear state keeps the record's phase (its other fields apply),
-  records `drift.detected` with the record's phase and Linear's, moves the ticket back in Linear to the
-  record's phase and records `drift.reverted`, or `drift.revert_failed` with the error. The move back
-  runs in a task of its own, outside the read's bound, one per ticket at a time. No person is
-  asked. A failed move back is tried again by the next observation of the same difference, and each
-  event is written once per Linear `updatedAt`. A Linear state whose `updatedAt` is older than the
-  record's `phase_at` was read before the phase was written: the phase is kept and nothing moves. A
-  phase Linear owns follows Linear, and under `dispatch.source: poll` every phase does. A phase the
-  Director's cancel (`POST /api/v1/control/cancel`) wrote is terminal once Linear took it: a later
-  Linear state is no drift on it and is applied. Until Linear takes it, the cancel is drifted back
-  to like any phase Symphony owns. The Director's free move (`POST /api/v1/control/move`) is how a
-  person moves any ticket Symphony tracks, whoever set its phase: its target becomes the record's
-  phase first and the phase becomes Symphony's, so the reconciler never moves it back. The startup
-  reconciliation keeps a phase Symphony owns as well and observes the ticket's read the same way, so a
-  hand move made while Symphony was down is moved back at startup; a phase it adopts from Linear is
-  Linear's.
-- Under `dispatch.source: record` the repository poll is the reconciler and runs every
-  `linear.reconcile_interval_ms` (default five minutes, at least one minute) instead of
-  `issues.poll_interval_ms`; a record change still asks for its repository's poll at once. Each run
-  observes the repository's tickets as above, then, outside the cycle, writes to Linear again each
-  projection the record marks as failed (`pending_projection`: a move whose Linear write failed, the
-  pause's labels), from the record's phase or pause as they are just before the write, and drops that
-  mark; and reads by id the repository's records no read observed yet, marking one Linear does not
-  return (`not_found_at`) so it is not read again. It never decides a phase.
+  record's `phase` (and nothing else) before Linear is asked to move the ticket, with the
+  `phase.entered` event the move records. Linear is the record's projection: a Linear write that
+  fails leaves the record moved and is logged with the ticket's identifier and the target. A target
+  the ticket's team doesn't have (Linear knows no state by that name) was never entered, so the
+  record goes back to the phase it held; a move that tries the team's other spelling of the canceled
+  state next leaves the record in the one the team has. Every Director move writes the record before
+  its Linear state move; a move that posts its comment with the move (rework, restart, backlog)
+  writes it before that comment, a restart after its reset, a Decide after its reply, and a plan's
+  answers or changes after their comments. `undo` puts the record back as it puts Linear back. An
+  agent's own move through its Linear tool writes the record first the same way, and puts it back
+  when Linear does not make the move. Such a phase is Symphony's (`phase_owner: symphony`); the
+  phase the filing read wrote, and a record from before the owner was kept, is `external`. Nothing
+  reads Linear's state back, at startup or later: a move made in Linear by hand changes nothing in
+  Symphony; the Director's free move (`POST /api/v1/control/move`) and cancel
+  (`POST /api/v1/control/cancel`) are how a person moves a ticket.
+- The repository poll runs every `linear.reconcile_interval_ms` (default five minutes, at least one
+  minute). Each run files the repository's tickets Symphony has not seen, then, outside the cycle,
+  writes to Linear again each projection the record marks as failed (`pending_projection`: a move
+  whose Linear write failed, the pause's labels), from the record's phase or pause as they are just
+  before the write, and drops that mark; and reads by id the repository's records no read observed
+  yet, marking one Linear does not return (`not_found_at`) so it is not read again. It never decides
+  a phase.
 - A record written before these fields existed reads with them at their defaults (`nil`, or an empty
   list for `labels`); it needs no migration. A record an older build stored with `blockers` (the
-  tracker's blocker links it observed then) loads without them, and they hold nothing.
+  tracker's blocker links it observed then) loads without them, and they hold nothing; one an older
+  build marked removed (`removed_at`) stays out of dispatch.
 
-Nothing reads the observed fields yet. The Elixir implementation counts each observation's outcome
-(`updated`, `unchanged`, `stale`, `errors`) since startup (`TicketObservation.summary/0`).
+The Elixir implementation counts each observation's outcome (`updated`, `unchanged`, `errors`) since
+startup (`TicketObservation.summary/0`).
 
 #### 4.1.10 Ticket Pull Request Record
 
@@ -569,8 +545,8 @@ model below), `evidence`, `tests.ran` (a run's test result, which the run that r
 itself as data: how many `passed` and `failed`, both required, and optionally `skipped` and
 `duration_ms`; never read from a command's output or any other text), `finding.recorded` (QA
 runs), `finding.resolved`, `finding.confirmed` (machine only: a QA pass confirmed a resolution),
-`checklist.answered`, `drift.detected`, `drift.reverted`,
-`drift.revert_failed`, `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,
+`checklist.answered`, `drift.detected`, `drift.reverted` and
+`drift.revert_failed` (written by older builds only, still read), `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,
 `question.asked`, `question.answered`, `question.withdrawn`, `question.reopened`, `question.not_asked`
 (machine only: a request refused at the run's limit of requests), `park.backfilled`
 (machine only: an older park brought up to date at start-up, with what it was given),
@@ -645,7 +621,10 @@ and remove one only after a new ask or when the Conductor writes it outside Groo
 of its own, for an outcome nothing inside the ticket's life can prove: on a ticket with sub-tickets
 at any turn, and on one without at the turns that may waive a check),
 `conductor.intervention` (machine only: what the Conductor of another ticket did to this one,
-`stopped`, `replanned`, `canceled`, `replaced` or `added`, and why) and
+`stopped`, `replanned`, `canceled`, `replaced` or `added`, and why),
+`design.stored` (machine only: the design files attached to the ticket in Linear, its HTML screens
+and images, kept in the artifact store when Symphony filed it, each with its title, extension and
+artifact; QA's design step reads them from there) and
 `note` (which may carry a `tag` its writer gives it: `discovery`, something a run found that is not its
 own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events` reads every ticket's events, and
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
@@ -2161,7 +2140,9 @@ are the `code_review` run kind's (`runs.code_review`, Section 5.4.8c).
 An implementation run writes its code, runs its checks and pushes, with no reviewer pass before
 the push.
 
-The reviewer SHOULD receive the issue context plus the pull request's committed diff, SHOULD judge
+The reviewer SHOULD receive the issue context plus the pull request's committed diff, and the
+validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
+`step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
 structured verdict of `approve`, `request_changes`, or `block`. Reviewer
@@ -4093,11 +4074,11 @@ An issue is dispatch-eligible only if all are true:
     started: the turn in flight finishes, the run starts no further turn, and the next dispatch is
     held. One that reaches the ticket's record while the run is still starting (dispatched, no
     agent session yet) stops that start, and the gate holds the ticket.
-  - Linear sends a new ticket's create and its relations (its parent) as separate webhook
-    deliveries. The first dispatch of a ticket Linear created less than a few seconds ago
-    (`Config.dispatch_settle_ms/0`, five seconds) waits: one timer is set for the end of that
-    settle, and the ticket is read by id with its relations when it fires or at the ticket's next
-    record change, whichever comes first, and observed into its record. The candidate is listed
+  - A new ticket's stored dependencies may reach its record a moment after it is filed. The first
+    dispatch of a ticket Linear created less than a few seconds ago (`Config.dispatch_settle_ms/0`,
+    five seconds) waits: one timer is set for the end of that settle, and the ticket is settled when
+    it fires or at the ticket's next record change, whichever comes first, and judged from its
+    record; nothing is read from Linear. The candidate is listed
     under `dispatch_skipped` meanwhile ("waiting for its relations: Linear created it a moment
     ago"). An older ticket, or one with no creation time, dispatches at once.
   - The status snapshot lists each held candidate with its open stored dependencies (`blocked` in
@@ -5833,15 +5814,13 @@ Orchestrator behavior on tracker errors:
 - Webhook deliveries: with `linear.webhooks.enabled`, accept Linear's workspace webhook at
   `POST /api/v1/linear/webhook` (`404` while off, `401` when the `Linear-Signature` check fails,
   `200` otherwise, as Linear requires) and count each delivery by `type` and `action`, in memory,
-  in the status snapshot (`linear_webhooks` in `/api/v1/state`). An `Issue` create or update is
-  written into the record the reads already keep of the ticket, as a poll writes it (older than the
-  record: dropped as stale; several repos have a record of it: unrouted, nothing written). A
-  ticket no repo has a record of yet is filed, from a by-id read of it, under the one repo whose
-  poll scope takes the delivery's fields; one no scope or several take, or whose scope the delivery
-  can't settle, is unrouted and the next poll files it. An
-  `Issue` remove marks the record removed, within the request and bounded in time; a failure is
-  logged and counted and the answer stays `200`. Every other read of Linear counts how often the webhook brought a
-  change first (`compare` in `linear_webhooks`). Nothing dispatches from the record yet.
+  in the status snapshot (`linear_webhooks` in `/api/v1/state`). An `Issue` create or update about
+  a ticket Symphony already holds is `unchanged` and writes nothing, whatever it carries. A ticket
+  no repo has a record of yet is filed, from a by-id read of it, under the one repo whose poll scope
+  takes the delivery's fields; one no scope or several take, or whose scope the delivery can't
+  settle, is unrouted and the next poll files it. An `Issue` remove changes nothing. The work runs
+  within the request and bounded in time; a failure is logged and counted and the answer stays
+  `200`.
 - Request budget: the CI and PR review pollers read their watched tickets from Symphony's ticket
   records, once per poll for every repository together, and make no Linear request; the PR review
   poller takes an issue it needs outside those from its record. With `assignee: me`, the viewer
@@ -6488,9 +6467,8 @@ Minimum endpoints:
         "last_rejected_reason": null,
         "counts": [{"type": "Issue", "action": "update", "count": 3}],
         "rejected_reasons": [],
-        "observations": {"updated": 3, "unchanged": 0, "stale": 0, "unrouted": 0, "removed": 0, "no_record": 0, "error": 0},
-        "recent": [{"type": "Issue", "action": "update", "identifier": "MT-649", "observation": "updated", "received_at": "2026-02-24T20:14:59Z"}],
-        "compare": {"webhook_first": 3, "poll_first": 0, "poll_first_recent": []}
+        "observations": {"updated": 1, "unchanged": 2, "unrouted": 0, "error": 0},
+        "recent": [{"type": "Issue", "action": "update", "identifier": "MT-649", "observation": "unchanged", "received_at": "2026-02-24T20:14:59Z"}]
       },
       "orchestrator": {
         "message_queue_len": 0,
@@ -7211,9 +7189,9 @@ Minimum endpoints:
     the stop asks for a poll at once. The pause is kept in the run store, so it survives a restart;
     beside it, and after it, the stop sets a `Blocked` hold of type `operator_stop`, so the ticket
     carries the `Blocked` label and the Inbox lists it as "Stopped by you".
-  - Each poll reads the stopped tickets by id. One that is gone, terminal or no longer in an active
-    state, or whose state was written after the stop (a move on the board), loses the reason and its
-    hold. One still active stays skipped until a person acts: `unblock` runs it again in place and
+  - Each poll reads the stopped tickets from their records. One that is gone, terminal or no longer
+    in an active state, or whose state was written after the stop (a move through Symphony), loses
+    the reason and its hold. One still active stays skipped until a person acts: `unblock` runs it again in place and
     `restart` starts it over, each clearing the reason and the hold.
 
 - `POST /api/v1/control/message`, and its alias `POST /api/v1/control/note` (OPTIONAL)
@@ -8137,10 +8115,8 @@ infrastructure.
   there with none left moves to `Done` on every poll, whether or not a slot is free or a dispatch
   pass runs, so the first poll after a start also closes one left waiting; its status reads
   "Closing", never "The epic review is next"
-- a child's webhook delivery that moves it to another parent, or files, removes or changes the
-  state of it, reads its old and new parent again by id, so their sub-issue lists are current within
-  seconds; the reconcile reads by id the parents in `Plan Review`, the waiting state and
-  `Epic Review` its poll did not return
+- a parent's sub-issue list follows its sub-tickets' records: a sub-ticket Symphony files under it
+  and each phase Symphony writes on one update the parent's entry for it, with no read of Linear
 - plan parent moved from `Plan Review` to the waiting state has its `Backlog` sub-issues moved
   to `Todo` within one poll; sub-issues in other states, or moved back to `Backlog` after the
   approval, are left alone, and a re-poll moves nothing

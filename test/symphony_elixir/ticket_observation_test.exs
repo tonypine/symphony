@@ -3,17 +3,14 @@ defmodule SymphonyElixir.TicketObservationTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{AgentTools, Questions, TicketEvents, TicketObservation, TicketSignals, TicketState}
-  alias SymphonyElixir.Inbox.FromRecord
   alias SymphonyElixir.Situation.Recorder
-  alias SymphonyElixir.TransitionGuard
+  alias SymphonyElixir.{TicketEvents, TicketObservation, TicketSignals, TicketState, TransitionGuard}
 
   @linear_at ~U[2026-10-29 09:00:00Z]
   @now ~U[2026-10-29 09:05:00Z]
   @created_at ~U[2026-10-01 08:00:00Z]
   @phase_at ~U[2026-10-29 09:01:00Z]
-  @moved_at ~U[2026-10-29 09:02:00Z]
-  # The drift's moves back run under this supervisor, so a test waits for them (`settle/0`).
+  # The reconcile's follow-ups run under this supervisor, so a test waits for them (`settle/0`).
   @moves SymphonyElixir.TicketObservationTest.Moves
 
   # The reconcile's Linear writes and by-id read: each call is sent to the test (`ReconcileProbe`) and
@@ -50,8 +47,8 @@ defmodule SymphonyElixir.TicketObservationTest do
       %Issue{
         id: "issue-observed",
         identifier: "ACME-7",
-        title: "Observe every poll",
-        description: "## Why\n\nThe record learns from every poll.",
+        title: "File it once",
+        description: "## Why\n\nThe record learns from the read that files it.",
         team: %{key: "Test", name: "Test"},
         project: %{id: "project-1", name: "Symphony", slug_id: "symphony-1a2b"},
         state: "Todo",
@@ -67,47 +64,6 @@ defmodule SymphonyElixir.TicketObservationTest do
     )
   end
 
-  # TP-1339: a ticket is one record whatever project it is in. The poll of the repo whose project
-  # it moved to re-routes that record, with its questions, pause and events; no second record opens.
-  test "a ticket moved to another project keeps its one record, questions and events, and the Inbox shows it once under the new repo",
-       %{repo_key: repo_key} do
-    moved_to = "observation-moved-repo"
-    assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now, terminal_states: [])
-
-    request = %{title: "Move it to the hub", question: "Should ACME-7 move to the hub project?", why: "", if_unanswered: "", recommendation_reason: "", options: []}
-    {:ok, question} = Questions.ask({:ticket, repo_key, "issue-observed"}, request, backfilled: true, id: "q-move", at: @now)
-    events = RunStore.list_ticket_events("issue-observed", [])
-    assert [_asked, _paused] = events
-
-    hub = %{id: "project-2", name: "Hub", slug_id: "hub-3c4d"}
-    later = DateTime.add(@now, 60)
-
-    log =
-      capture_log([level: :info], fn ->
-        assert {:ok, :updated} =
-                 TicketObservation.observe(moved_to, linear_issue(%{project: hub, updated_at: DateTime.add(@linear_at, 60)}), now: later, terminal_states: [])
-      end)
-
-    assert log =~ "Ticket record re-routed issue_id=issue-observed from_repo_key=#{repo_key} repo_key=#{moved_to}"
-
-    record = RunStore.get_ticket_state("issue-observed")
-    assert %{repo_key: ^moved_to, project: %{name: "Hub"}, questions: [%{id: "q-move", state: :open}]} = record
-    assert record.pause.subject == {:ticket, moved_to, "issue-observed"}
-    assert RunStore.list_ticket_events("issue-observed", []) == events
-    assert Questions.find({:ticket, moved_to, "issue-observed"}, "q-move") == question
-    assert RunStore.list_ticket_states(repo_key) |> Enum.filter(&(&1.issue_id == "issue-observed")) == []
-
-    settings = fn _repo_key -> Config.settings!() end
-    rows = RunStore.list_all_ticket_states() |> FromRecord.items(%{}, settings_fun: settings) |> Enum.filter(&(&1.issue_id == "issue-observed"))
-    assert [%{repo_key: ^moved_to, review: %{question_id: "q-move"}}] = rows
-
-    # A read that is not the route's poll (a by-id read under the old repo) leaves the record where it is.
-    assert {:ok, _outcome} =
-             TicketObservation.observe(repo_key, linear_issue(%{project: hub, updated_at: DateTime.add(@linear_at, 120)}), now: DateTime.add(later, 60), source: :by_id, terminal_states: [])
-
-    assert %{repo_key: ^moved_to} = RunStore.get_ticket_state("issue-observed")
-  end
-
   test "a record the store can't read is an error, and nothing is written", %{repo_key: repo_key} do
     observe = fn -> TicketObservation.observe(repo_key, linear_issue(), now: @now) end
 
@@ -115,7 +71,7 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert RunStore.get_ticket_state("issue-observed") == nil
   end
 
-  test "a ticket without a record gets one holding what Linear says, with no ledger event", %{repo_key: repo_key} do
+  test "a ticket without a record is filed with what Linear says, from the poll by default, with no ledger event", %{repo_key: repo_key} do
     assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
 
     record = RunStore.get_ticket_state("issue-observed")
@@ -123,8 +79,9 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert %{
              issue_identifier: "ACME-7",
              phase: "Todo",
-             title: "Observe every poll",
-             description: "## Why\n\nThe record learns from every poll.",
+             phase_owner: :external,
+             title: "File it once",
+             description: "## Why\n\nThe record learns from the read that files it.",
              team: %{key: "Test", name: "Test"},
              project: %{id: "project-1", name: "Symphony", slug_id: "symphony-1a2b"},
              labels: ["backend"],
@@ -135,97 +92,65 @@ defmodule SymphonyElixir.TicketObservationTest do
              url: "https://linear.app/acme/issue/ACME-7",
              created_at: @created_at,
              linear_updated_at: @linear_at,
-             observed_at: @now
+             observed_at: @now,
+             observed_from: :poll
            } = record
 
     assert ticket_events(repo_key, "issue-observed") == []
     refute Map.has_key?(record, :blockers)
   end
 
-  test "the same issue again writes nothing", %{repo_key: repo_key} do
+  # TP-1712 c6: once filed, a ticket changes through Symphony only. A later read of Linear, whatever
+  # it says of the ticket's state, labels, priority, assignee, title or project, and from whichever
+  # repo's poll, writes nothing, records nothing and announces nothing.
+  test "a later read of a filed ticket leaves its record as it is, whatever Linear says", %{repo_key: repo_key} do
     {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-    stored = RunStore.get_ticket_state("issue-observed")
-
-    assert {:ok, :unchanged} = TicketObservation.observe(repo_key, linear_issue(), now: DateTime.add(@now, 60))
-    assert RunStore.get_ticket_state("issue-observed") == stored
-  end
-
-  # TP-1700 c2: once a ticket has a record, a poll never changes its title or description, whether
-  # a person edited them in Linear or Linear rewrote Symphony's own text: nothing is written,
-  # nothing recorded, and no Conductor turn has anything to start from.
-  test "a poll that finds a filed ticket's title or description changed leaves the record as it was", %{repo_key: repo_key} do
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
+    :ok = TicketSignals.record_phase(repo_key, "issue-observed", "In Progress")
     stored = RunStore.get_ticket_state("issue-observed")
     :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
 
-    edited = linear_issue(%{title: "Renamed in Linear", description: "## Ask\n\nSee [TP-1](https://linear.app/x/TP-1).", updated_at: @linear_at})
-    assert {:ok, :unchanged} = TicketObservation.observe(repo_key, edited, now: DateTime.add(@now, 60))
-    assert {:ok, :unchanged} = TicketObservation.observe(repo_key, edited, now: DateTime.add(@now, 60), source: :by_id)
+    changed =
+      linear_issue(%{
+        state: "Done",
+        labels: ["frontend"],
+        priority: 1,
+        assignee_id: "user-9",
+        title: "Renamed in Linear",
+        project: %{id: "project-2", name: "Hub", slug_id: "hub-3c4d"},
+        sub_issues: [],
+        updated_at: DateTime.add(@linear_at, 60)
+      })
+
+    sources = [{repo_key, :poll}, {"observation-moved-repo", :poll}, {repo_key, :by_id}, {repo_key, :watcher}, {repo_key, :webhook}]
+
+    for {repo, source} <- sources do
+      assert {:ok, :unchanged} = TicketObservation.observe(repo, changed, now: DateTime.add(@now, 60), source: source)
+    end
+
     assert RunStore.get_ticket_state("issue-observed") == stored
-
-    # A real edit comes with Linear's newer updatedAt: still unchanged, keeping that updatedAt with
-    # the read's time and source, and nothing else.
-    edited_at = DateTime.add(@linear_at, 30)
-    assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{edited | updated_at: edited_at}, now: DateTime.add(@now, 90))
-
-    assert RunStore.get_ticket_state("issue-observed") ==
-             %{stored | linear_updated_at: edited_at, observed_at: DateTime.add(@now, 90), observed_from: :poll}
-
-    # A newer read that changes something else writes that, and still not the title or description.
-    newer = %{edited | priority: 1, updated_at: DateTime.add(@linear_at, 60)}
-    assert {:ok, :updated} = TicketObservation.observe(repo_key, newer, now: DateTime.add(@now, 120))
-    assert %{title: "Observe every poll", description: "## Why\n\nThe record learns from every poll.", priority: 1} = RunStore.get_ticket_state("issue-observed")
-
-    assert RunStore.list_ticket_events("issue-observed", []) == []
     refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
+    assert %{updated: 1, unchanged: 5} = counts()
   end
 
-  test "a sub-ticket that moves is written, at the same updatedAt", %{repo_key: repo_key} do
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
+  # TP-1712 c7: a phase Symphony wrote before any read observed the ticket is the record's: the read
+  # that files the ticket takes Linear's other fields and keeps that phase.
+  test "a record a move of Symphony's wrote before the ticket was filed keeps its phase when the poll files it", %{repo_key: repo_key} do
+    :ok = TicketSignals.record_phase(repo_key, "issue-observed", "Backlog")
 
-    started = linear_issue(%{sub_issues: [%{id: "issue-c", identifier: "ACME-8", state: "In Progress"}]})
-    assert {:ok, :updated} = TicketObservation.observe(repo_key, started, now: DateTime.add(@now, 60))
+    assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{state: "Todo"}), now: @now)
+    assert %{phase: "Backlog", phase_owner: :symphony, issue_identifier: "ACME-7", observed_at: @now} = RunStore.get_ticket_state("issue-observed")
+  end
+
+  # A filed parent's sub-issues follow its sub-tickets' records, not a read of the parent.
+  test "a sub-ticket the poll files reaches its parent's sub-issues, and so does its next phase", %{repo_key: repo_key} do
+    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{state: "Waiting on sub-tickets"}), now: @now)
+
+    child = linear_issue(%{id: "issue-c", identifier: "ACME-8", state: "In Progress", sub_issues: [], parent: %{identifier: "ACME-7"}})
+    assert {:ok, :updated} = TicketObservation.observe(repo_key, child, now: @now)
     assert RunStore.get_ticket_state("issue-observed").sub_issues == [%{id: "issue-c", identifier: "ACME-8", state: "In Progress"}]
-  end
 
-  test "a record an older build stored with blockers loads, and the next observation writes it without the blockers",
-       %{repo_key: repo_key} do
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-    stored = RunStore.get_ticket_state("issue-observed")
-    legacy = Map.put(stored, :blockers, [%{id: "issue-a", identifier: "ACME-5", state: "In Progress"}])
-    {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({:symphony_run_store_ticket_index, "issue-observed", repo_key, legacy}) end)
-
-    assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{priority: 1, updated_at: DateTime.add(@linear_at, 60)}), now: DateTime.add(@now, 60))
-
-    record = RunStore.get_ticket_state("issue-observed")
-    refute Map.has_key?(record, :blockers)
-    assert record.depends_on == []
-    assert TicketState.pause_reasons(record) == []
-  end
-
-  test "a newer priority reaches an existing record and leaves its other fields", %{repo_key: repo_key} do
-    held = repo_key |> TicketState.new("issue-observed") |> TicketState.put_ci_fix_origin("QA", @now)
-    :ok = RunStore.put_ticket_state(held)
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-
-    raised = linear_issue(%{priority: 1, updated_at: DateTime.add(@linear_at, 300)})
-    assert {:ok, :updated} = TicketObservation.observe(repo_key, raised, now: DateTime.add(@now, 300))
-
-    record = RunStore.get_ticket_state("issue-observed")
-    assert record.priority == 1
-    assert record.linear_updated_at == DateTime.add(@linear_at, 300)
-    assert record.ci_fix_origin == "QA"
-  end
-
-  test "an older issue is dropped, counted as stale, and the record untouched", %{repo_key: repo_key} do
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-    stored = RunStore.get_ticket_state("issue-observed")
-
-    older = linear_issue(%{title: "Before the rename", state: "Backlog", updated_at: DateTime.add(@linear_at, -60)})
-    assert {:ok, :stale} = TicketObservation.observe(repo_key, older, now: DateTime.add(@now, 60))
-
-    assert RunStore.get_ticket_state("issue-observed") == stored
-    assert counts() == %{updated: 1, unchanged: 0, stale: 1, unrouted: 0, errors: 0}
+    :ok = TicketSignals.record_phase(repo_key, "issue-c", "Done")
+    assert RunStore.get_ticket_state("issue-observed").sub_issues == [%{id: "issue-c", identifier: "ACME-8", state: "Done"}]
   end
 
   test "a repo Symphony has no settings for still gets the record" do
@@ -241,30 +166,13 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert TicketObservation.summary().errors == 1
   end
 
-  test "observe_all observes each issue and logs the ones it could not", %{repo_key: repo_key} do
-    other = linear_issue(%{id: "issue-observed-2", identifier: "ACME-8"})
-
-    log =
-      capture_log(fn ->
-        issues = [linear_issue(), other, %Issue{id: nil, identifier: "ACME-9"}, :junk]
-
-        assert TicketObservation.observe_all(repo_key, issues, now: @now) ==
-                 %{updated: 2, unchanged: 0, stale: 0, errors: 2}
-      end)
-
-    assert log =~ "Ticket observation failed for issue_id= issue_identifier=ACME-9 repo_key=#{repo_key}: :invalid_issue"
-    assert log =~ "issue_id= issue_identifier= repo_key=#{repo_key}"
-    assert RunStore.get_ticket_state("issue-observed-2").issue_identifier == "ACME-8"
-    assert counts() == %{updated: 2, unchanged: 0, stale: 0, unrouted: 0, errors: 2}
-  end
-
-  test "observe_routed writes each issue under the repo it routes to and skips the ones no repo takes", %{repo_key: _repo_key} do
+  test "observe_routed files each issue under the repo it routes to and skips the ones no repo takes", %{repo_key: _repo_key} do
     routed = linear_issue(%{team: %{key: "Test", name: "Test"}})
     keyed = linear_issue(%{id: "issue-observed-keyed", identifier: "OTHER-1", repo_key: "observation-routed-repo"})
     unrouted = linear_issue(%{id: "issue-observed-unrouted", team: %{key: "NOPE", name: "Nope"}})
 
     assert TicketObservation.observe_routed([routed, keyed, unrouted, :junk], now: @now) ==
-             %{updated: 2, unchanged: 0, stale: 0, errors: 0}
+             %{updated: 2, unchanged: 0, errors: 0}
 
     assert RunStore.get_ticket_state("issue-observed").issue_identifier == "ACME-7"
     assert RunStore.get_ticket_state("issue-observed-keyed").issue_identifier == "OTHER-1"
@@ -272,7 +180,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
     # With no repos, only an issue that carries its repo key is observed.
     assert TicketObservation.observe_routed([routed, keyed], now: @now, repos: []) ==
-             %{updated: 0, unchanged: 1, stale: 0, errors: 0}
+             %{updated: 0, unchanged: 1, errors: 0}
   end
 
   test "observe_routed routes nothing while the repos cannot be read" do
@@ -281,7 +189,7 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert {:error, _reason} = Config.repos()
 
     issue = linear_issue(%{id: "issue-observed-unreadable", team: %{key: "Test", name: "Test"}})
-    assert TicketObservation.observe_routed([issue]) == %{updated: 0, unchanged: 0, stale: 0, errors: 0}
+    assert TicketObservation.observe_routed([issue]) == %{updated: 0, unchanged: 0, errors: 0}
   end
 
   test "without the server, observing still writes and the summary is all zeros", %{repo_key: repo_key} do
@@ -290,66 +198,39 @@ defmodule SymphonyElixir.TicketObservationTest do
 
     assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now, source: :webhook)
     assert {:ok, :unchanged} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-    assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{priority: 4}), now: @now, compare: true)
 
     assert TicketObservation.summary() ==
              %{
                updated: 0,
                unchanged: 0,
-               stale: 0,
                unrouted: 0,
                errors: 0,
-               compare: %{webhook_first: 0, poll_first: 0, poll_first_recent: []},
-               drift: %{detected: 0, reverted: 0, revert_failed: 0, recent: []},
-               reconcile: %{last_run_at: nil, applied: 0, reapplied: 0, unobserved_filled: 0}
+               reconcile: %{last_run_at: nil, reapplied: 0, unobserved_filled: 0}
              }
 
-    owned!(repo_key, "Code Review")
-    assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), @now)
-    assert %{phase: "Code Review"} = RunStore.get_ticket_state("issue-observed")
-    assert TicketObservation.summary().drift == %{detected: 0, reverted: 0, revert_failed: 0, recent: []}
-
-    assert %{updated: 0} = TicketObservation.reconcile_all(repo_key, [], now: @now, task_supervisor: @moves)
+    assert %{unchanged: 0} = TicketObservation.reconcile_all(repo_key, [], now: @now, task_supervisor: @moves)
     settle()
-    assert TicketObservation.summary().reconcile == %{last_run_at: nil, applied: 0, reapplied: 0, unobserved_filled: 0}
+    assert TicketObservation.summary().reconcile == %{last_run_at: nil, reapplied: 0, unobserved_filled: 0}
 
     assert :ok = TicketObservation.reset()
     assert {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, TicketObservation)
   end
 
-  test "a changed record is announced with the fields it changed, except by the poll and a by-id read, whose cycle dispatches from it",
+  test "a new record is announced with every field it observed, except by the poll and a by-id read, whose cycle dispatches from it",
        %{repo_key: repo_key} do
     :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
 
     {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{priority: 1}), now: @now, source: :by_id)
+    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{id: "issue-by-id"}), now: @now, source: :by_id)
     refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
 
-    reassigned = linear_issue(%{assignee_id: "user-9", priority: 1})
-    {:ok, :updated} = TicketObservation.observe(repo_key, reassigned, now: @now, source: :watcher)
-    assert_received {:ticket_record, ^repo_key, "issue-observed", :changed, [:assignee]}
-
-    {:ok, :unchanged} = TicketObservation.observe(repo_key, reassigned, now: @now, source: :watcher)
-    moved = linear_issue(%{assignee_id: "user-9", priority: 2, state: "In Progress", title: "Renamed"})
-    {:ok, :updated} = TicketObservation.observe(repo_key, moved, now: @now, source: :webhook)
-    assert_received {:ticket_record, ^repo_key, "issue-observed", :changed, fields}
-    assert Enum.sort(fields) == [:phase, :priority]
-    refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
-
-    assert TicketObservation.observe_delivery({:issue_removed, "issue-observed", "ACME-7"}, now: @now) == :removed
-    assert_received {:ticket_record, ^repo_key, "issue-observed", :changed, [:removed_at]}
-  end
-
-  test "a new record is announced with every field it observed", %{repo_key: repo_key} do
-    :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
-
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now, source: :watcher)
-    assert_received {:ticket_record, ^repo_key, "issue-observed", :changed, fields}
+    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{id: "issue-watched"}), now: @now, source: :watcher)
+    assert_received {:ticket_record, ^repo_key, "issue-watched", :changed, fields}
     assert :phase in fields and :title in fields and :sub_issues in fields
     refute :blockers in fields
   end
 
-  test "a read of Linear that changes the record, which announces nothing, is a reason to compute the ticket's situation", %{repo_key: repo_key} do
+  test "a ticket the poll files, which announces nothing, is a reason to compute the ticket's situation", %{repo_key: repo_key} do
     waiting = linear_issue(%{state: "Waiting on sub-tickets", labels: ["plan"]})
     {:ok, :updated} = TicketObservation.observe(repo_key, waiting, now: @now)
 
@@ -357,11 +238,6 @@ defmodule SymphonyElixir.TicketObservationTest do
     Recorder.snapshot_published(%{running: [], retrying: [], slot_waiting: [], dispatch_skipped: []})
     settle_recorder(recorder)
     assert situation_kinds() == ["waiting_on_sub_tickets"]
-
-    ended = %{waiting | sub_issues: [%{id: "issue-c", identifier: "ACME-8", state: "Done"}]}
-    {:ok, :updated} = TicketObservation.observe(repo_key, ended, now: @now)
-    settle_recorder(recorder)
-    assert situation_kinds() == ["waiting_on_sub_tickets", "waiting_for_slot"]
   end
 
   # The notice in its mailbox, then the flush it queued behind it.
@@ -374,124 +250,16 @@ defmodule SymphonyElixir.TicketObservationTest do
     for %{payload: payload} <- TicketEvents.query("issue-observed", types: ["situation.changed"], limit: :all), do: payload.to
   end
 
-  describe "the comparison with the webhook" do
-    test "a read keeps its source on the record: the poll by default", %{repo_key: repo_key} do
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-      assert RunStore.get_ticket_state("issue-observed").observed_from == :poll
-
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{priority: 1}), now: @now, source: :by_id)
-      assert RunStore.get_ticket_state("issue-observed").observed_from == :by_id
-    end
-
-    test "a later read that finds nothing to change counts webhook first, once for each webhook change", %{repo_key: repo_key} do
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now, source: :webhook)
-
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, linear_issue(), now: DateTime.add(@now, 30), compare: true)
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, linear_issue(), now: DateTime.add(@now, 60), source: :watcher)
-      assert compare() == %{webhook_first: 1, poll_first: 0, poll_first_recent: []}
-
-      # A second change through the webhook, then a read that only learns the sub-issues it doesn't carry.
-      edited = linear_issue(%{priority: 1, updated_at: DateTime.add(@linear_at, 120)})
-      {:ok, :updated} = TicketObservation.observe(repo_key, %{edited | sub_issues: :unknown}, now: DateTime.add(@now, 120), source: :webhook)
-
-      polled = %{edited | sub_issues: [%{id: "issue-c", identifier: "ACME-8", state: "Done"}]}
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, polled, now: DateTime.add(@now, 150), compare: true)
-      assert compare().webhook_first == 2
-
-      # The record's last change is now the poll's: a read finding nothing counts neither.
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, polled, now: DateTime.add(@now, 180), compare: true)
-      assert compare() == %{webhook_first: 2, poll_first: 0, poll_first_recent: []}
-    end
-
-    test "a read that changes a field the webhook carries counts poll first, with the ticket and the fields", %{repo_key: repo_key} do
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now, source: :webhook)
-
-      changed = linear_issue(%{priority: 4, labels: ["frontend"], updated_at: DateTime.add(@linear_at, 60)})
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, changed, now: DateTime.add(@now, 60), source: :by_id, compare: true)
-
-      assert compare() == %{
-               webhook_first: 0,
-               poll_first: 1,
-               poll_first_recent: [%{identifier: "ACME-7", fields: [:labels, :priority], source: :by_id, at: DateTime.add(@now, 60)}]
-             }
-    end
-
-    test "poll first counts only while Linear webhooks are on, and never for a new record or a webhook", %{repo_key: repo_key} do
-      # A new record: nothing to compare with.
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now, compare: true)
-
-      # Linear webhooks are off in the test config.
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{priority: 4}), now: @now)
-      webhook_opts = [now: @now, source: :webhook, compare: true]
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{priority: 3}), webhook_opts)
-
-      assert compare() == %{webhook_first: 0, poll_first: 0, poll_first_recent: []}
-    end
-
-    test "keeps the last ten poll first, newest first, and counts every one", %{repo_key: repo_key} do
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-
-      for n <- 1..12 do
-        {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{labels: ["label-#{n}"]}), now: DateTime.add(@now, n), compare: true)
-      end
-
-      assert %{poll_first: 12, poll_first_recent: recent} = compare()
-      assert Enum.map(recent, & &1.at) == for(n <- 12..3//-1, do: DateTime.add(@now, n))
-    end
-  end
-
   describe "observe_delivery/2" do
     defp delivery(attrs \\ %{}) do
       issue = linear_issue(Map.merge(%{team: %{key: "Test", name: "Test"}, sub_issues: :unknown}, attrs))
       {:issue, :update, issue, issue.updated_at}
     end
 
-    # The record the regular poll keeps, which a delivery updates.
-    defp poll!(repo_key, attrs \\ %{}) do
+    # The record the regular poll filed.
+    defp poll!(repo_key, attrs) do
       {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(attrs), now: @now, terminal_states: [])
       RunStore.get_ticket_state("issue-observed")
-    end
-
-    test "an Issue delivery updates the record the poll keeps, from the webhook", %{repo_key: repo_key} do
-      poll!(repo_key)
-      edited = delivery(%{priority: 1, updated_at: DateTime.add(@linear_at, 60)})
-
-      assert TicketObservation.observe_delivery(edited, now: DateTime.add(@now, 60), orchestrator: self()) == :updated
-      assert_receive {:"$gen_cast", {:request_refresh, ^repo_key, :now}}
-
-      record = RunStore.get_ticket_state("issue-observed")
-      assert %{issue_identifier: "ACME-7", priority: 1, observed_from: :webhook} = record
-      assert record.observed_at == DateTime.add(@now, 60)
-      assert TicketObservation.observe_delivery(edited, now: DateTime.add(@now, 60), orchestrator: self()) == :unchanged
-      refute_received {:"$gen_cast", _request}
-    end
-
-    test "a delivery keeps the slug id the poll recorded, and the description and team it leaves out", %{repo_key: repo_key} do
-      polled = poll!(repo_key)
-      renamed = delivery(%{description: nil, team: nil, project: %{id: "project-1", name: "Symphony Engine"}, updated_at: DateTime.add(@linear_at, 60)})
-
-      assert TicketObservation.observe_delivery(renamed, now: DateTime.add(@now, 60)) == :updated
-
-      record = RunStore.get_ticket_state("issue-observed")
-      assert record.project == %{id: "project-1", name: "Symphony Engine", slug_id: "symphony-1a2b"}
-      assert {record.description, record.team} == {polled.description, %{key: "Test", name: "Test"}}
-    end
-
-    test "an older delivery is dropped as stale", %{repo_key: repo_key} do
-      stored = poll!(repo_key)
-
-      assert TicketObservation.observe_delivery(delivery(%{priority: 4, updated_at: DateTime.add(@linear_at, -60)}), now: @now) == :stale
-      assert RunStore.get_ticket_state("issue-observed") == stored
-      assert counts().stale == 1
-    end
-
-    test "a ticket no repo has a record of and no repo's poll scope takes is unrouted and writes nothing", %{repo_key: repo_key} do
-      assert TicketObservation.observe_delivery(delivery(), now: @now) == :unrouted
-      assert TicketObservation.observe_delivery(delivery(%{team: %{key: "NOPE", name: "Nope"}}), now: @now) == :unrouted
-      assert RunStore.get_ticket_state("issue-observed") == nil
-
-      poll!(repo_key)
-      assert TicketObservation.observe_delivery(delivery(), now: @now, repos: []) == :unrouted
     end
 
     # The operator's routes: a project named by its slug, which a delivery's project never carries,
@@ -521,21 +289,33 @@ defmodule SymphonyElixir.TicketObservationTest do
       [now: @now, terminal_states: ["Done"], orchestrator: self()] ++ routing
     end
 
-    test "a delivery goes to the repo whose record the poll keeps, not the one its fields would match" do
+    # TP-1712 c4: a delivery about a ticket Symphony holds changes nothing, whatever it carries: no
+    # write, no event, no announcement, no poll, no read of Linear.
+    test "a delivery about a filed ticket is unchanged and changes nothing, whatever it carries" do
       poll!(@project_repo, %{project: @project})
+      :ok = TicketSignals.record_phase(@project_repo, "issue-observed", "In Progress")
+      stored = RunStore.get_ticket_state("issue-observed")
+      events = RunStore.list_ticket_events("issue-observed", [])
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+      later = DateTime.add(@linear_at, 60)
 
-      edited = delivery(%{project: @project, priority: 1, updated_at: DateTime.add(@linear_at, 60)})
-      opts = [now: DateTime.add(@now, 60), repos: @slug_routes, terminal_states: []]
-      assert TicketObservation.observe_delivery(edited, opts) == :updated
+      for attrs <- [%{state: "Done"}, %{labels: ["frontend"]}, %{priority: 1}, %{assignee_id: "user-9"}, %{title: "Renamed", description: "Rewritten"}] do
+        edited = delivery(Map.merge(%{project: @project_with_url, updated_at: later}, attrs))
+        assert TicketObservation.observe_delivery(edited, [repos: @new_ticket_routes, now: DateTime.add(@now, 60)] ++ new_ticket_opts()) == :unchanged
+      end
 
-      assert %{priority: 1, observed_from: :webhook} = RunStore.get_ticket_state("issue-observed")
-      # One record per ticket: the team default reads the project repo's.
-      assert %{repo_key: @project_repo} = RunStore.get_ticket_state("issue-observed")
+      assert RunStore.get_ticket_state("issue-observed") == stored
+      assert RunStore.list_ticket_events("issue-observed", []) == events
+      refute_received {:tracker, _call}
+      refute_received {:"$gen_cast", _request}
+      refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
+      assert %{unchanged: 5} = counts()
+    end
 
-      repolled = linear_issue(%{project: @project, priority: 1, updated_at: DateTime.add(@linear_at, 60)})
-      opts = [now: DateTime.add(@now, 120), terminal_states: [], compare: true]
-      assert {:ok, :unchanged} = TicketObservation.observe(@project_repo, repolled, opts)
-      assert compare() == %{webhook_first: 1, poll_first: 0, poll_first_recent: []}
+    test "a ticket no repo has a record of and no repo's poll scope takes is unrouted and writes nothing" do
+      assert TicketObservation.observe_delivery(delivery(), now: @now) == :unrouted
+      assert TicketObservation.observe_delivery(delivery(%{team: %{key: "NOPE", name: "Nope"}}), now: @now) == :unrouted
+      assert RunStore.get_ticket_state("issue-observed") == nil
     end
 
     test "a new ticket's delivery two repos' poll scopes take is unrouted, writes nothing and reads nothing" do
@@ -546,6 +326,7 @@ defmodule SymphonyElixir.TicketObservationTest do
       refute_received {:"$gen_cast", _request}
     end
 
+    # TP-1712 c5.
     test "a new ticket's create delivery files its record under the one repo whose poll scope takes it, read by id, and asks for a cycle" do
       :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
       read = linear_issue(%{project: Map.put(@project, :slug_id, "f469eb38bbc5"), title: "Read by id"})
@@ -560,16 +341,20 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert :phase in fields and :sub_issues in fields
 
       record = RunStore.get_ticket_state("issue-observed")
-      assert %{issue_identifier: "ACME-7", phase: "Todo", title: "Read by id", observed_from: :webhook} = record
+      assert %{repo_key: @project_repo, issue_identifier: "ACME-7", phase: "Todo", title: "Read by id", observed_from: :webhook} = record
       assert record.project == %{id: "project-harness", name: "Building the harness", slug_id: "f469eb38bbc5"}
       assert [%{identifier: "ACME-8"}] = record.sub_issues
-      # One record per ticket: the team default reads the project repo's.
-      assert %{repo_key: @project_repo} = RunStore.get_ticket_state("issue-observed")
+    end
 
-      edited = delivery(%{project: @project_with_url, priority: 1, updated_at: DateTime.add(@linear_at, 60)})
-      assert TicketObservation.observe_delivery(edited, [repos: @new_ticket_routes, now: DateTime.add(@now, 60)] ++ new_ticket_opts()) == :updated
-      refute_received {:tracker, _call}
-      assert %{priority: 1, title: "Read by id"} = RunStore.get_ticket_state("issue-observed")
+    test "a ticket a move of Symphony's recorded before any read is filed from its delivery, keeping its phase" do
+      :ok = TicketSignals.record_phase(@project_repo, "issue-observed", "Backlog")
+      reply(:fetch_issue_states_by_ids, {:ok, [linear_issue(%{project: Map.put(@project, :slug_id, "f469eb38bbc5")})]})
+
+      created = delivery(%{project: @project_with_url})
+      assert TicketObservation.observe_delivery(created, [repos: @new_ticket_routes] ++ new_ticket_opts()) == :updated
+
+      assert %{phase: "Backlog", phase_owner: :symphony, issue_identifier: "ACME-7", observed_from: :webhook} =
+               RunStore.get_ticket_state("issue-observed")
     end
 
     test "a new ticket the by-id read doesn't return is unrouted; a failed read is an error, and both write nothing" do
@@ -589,16 +374,6 @@ defmodule SymphonyElixir.TicketObservationTest do
       refute_received {:"$gen_cast", _request}
     end
 
-    test "a removal asks for a poll of each repo whose record it marked, and only those" do
-      poll!(@project_repo)
-      removal = {:issue_removed, "issue-observed", "ACME-7"}
-
-      opts = [now: @now, repos: @slug_routes, orchestrator: self()]
-      assert TicketObservation.observe_delivery(removal, opts) == :removed
-      assert_receive {:"$gen_cast", {:request_refresh, @project_repo, :now}}
-      refute_received {:"$gen_cast", {:request_refresh, @default_repo, :now}}
-    end
-
     test "a store refusal is logged and is an error" do
       log =
         capture_log(fn ->
@@ -609,70 +384,6 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       assert log =~ "Ticket observation failed for issue_id=issue-observed issue_identifier=ACME-7 repo_key=#{@default_repo}: {:no_exists"
       assert counts().errors == 1
-    end
-
-    test "a removal marks the ticket's record and leaves the rest", %{repo_key: repo_key} do
-      stored = poll!(repo_key)
-      removed_at = DateTime.add(@now, 60)
-
-      assert TicketObservation.observe_delivery({:issue_removed, "issue-observed", "ACME-7"}, now: removed_at) == :removed
-
-      record = RunStore.get_ticket_state("issue-observed")
-      assert {record.removed_at, record.updated_at} == {removed_at, removed_at}
-      # Removed, the ticket leaves the dispatch queue.
-      assert {stored.sort_key, record.sort_key} == {"a0", nil}
-      assert Map.drop(record, [:removed_at, :updated_at, :sort_key]) == Map.drop(stored, [:removed_at, :updated_at, :sort_key])
-    end
-
-    test "a removal of a ticket without a record writes nothing; a store refusal is an error" do
-      unknown = {:issue_removed, "issue-never-seen", nil}
-      assert TicketObservation.observe_delivery(unknown, now: @now, orchestrator: self()) == :no_record
-      refute_received {:"$gen_cast", _request}
-
-      log =
-        capture_log(fn ->
-          removal = {:issue_removed, "issue-never-seen", nil}
-          repos = [:junk, %{name: @default_repo}]
-          observe = fn -> TicketObservation.observe_delivery(removal, now: @now, repos: repos) end
-          assert ticket_records_unreadable(observe) == :error
-        end)
-
-      assert log =~ "Ticket removal failed for issue_id=issue-never-seen repo_key=#{@default_repo}: {:no_exists"
-    end
-
-    # TP-1700 c1: a delivery that changes only a filed ticket's title or description (a person's
-    # edit, or Linear rewriting the text Symphony wrote there) writes nothing, records nothing,
-    # announces nothing and asks for no poll.
-    test "a delivery that changes only a filed ticket's title or description changes nothing", %{repo_key: repo_key} do
-      stored = poll!(repo_key)
-      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
-      rewritten = "## Ask\n\nSee [TP-1](https://linear.app/acme/issue/TP-1)\n\n* one\n* two"
-
-      edited = delivery(%{title: "Renamed in Linear", description: rewritten})
-      assert TicketObservation.observe_delivery(edited, now: DateTime.add(@now, 60), orchestrator: self()) == :unchanged
-
-      assert RunStore.get_ticket_state("issue-observed") == stored
-      assert RunStore.list_ticket_events("issue-observed", []) == []
-      refute_received {:"$gen_cast", _request}
-      refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
-
-      # A real edit comes with Linear's newer updatedAt: still unchanged, with nothing announced and
-      # no poll asked for. The record keeps the newer updatedAt, with the read's time and source, so
-      # an older delivery read after it is dropped as stale.
-      newer_at = DateTime.add(@linear_at, 60)
-      newer = delivery(%{title: "Renamed in Linear", description: rewritten, updated_at: newer_at})
-      assert TicketObservation.observe_delivery(newer, now: DateTime.add(@now, 120), orchestrator: self()) == :unchanged
-
-      assert RunStore.get_ticket_state("issue-observed") ==
-               %{stored | linear_updated_at: newer_at, observed_at: DateTime.add(@now, 120), observed_from: :webhook}
-
-      assert RunStore.list_ticket_events("issue-observed", []) == []
-      refute_received {:"$gen_cast", _request}
-      refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
-
-      older = delivery(%{state: "Done", updated_at: DateTime.add(@linear_at, 30)})
-      assert TicketObservation.observe_delivery(older, now: DateTime.add(@now, 180), orchestrator: self()) == :stale
-      assert RunStore.get_ticket_state("issue-observed").phase == stored.phase
     end
 
     test "a delivery Symphony doesn't read is not observed" do
@@ -687,386 +398,12 @@ defmodule SymphonyElixir.TicketObservationTest do
           assert TicketObservation.observe_delivery(delivery(), observe_fun: crash) == :error
 
           hang = fn _parsed, _opts -> Process.sleep(:infinity) end
-          removal = {:issue_removed, "issue-observed", nil}
-          assert TicketObservation.observe_delivery(removal, observe_fun: hang, timeout_ms: 10) == :error
+          assert TicketObservation.observe_delivery(delivery(), observe_fun: hang, timeout_ms: 10) == :error
         end)
 
       assert log =~ "Linear webhook observation failed for issue_id=issue-observed: {:exit, {%RuntimeError{message: \"boom\"}"
       assert log =~ "Linear webhook observation failed for issue_id=issue-observed: :timeout"
       assert counts().errors == 2
-    end
-  end
-
-  describe "observe_parents/2" do
-    defp observe_parents(ids), do: TicketObservation.observe_parents(ids, tracker: ReconcileTracker)
-
-    # TP-1364: a child re-parented away or cancelled changes its parent's list, but Linear tells the child.
-    test "reads the parents again by id, writes their current sub-issues from the webhook and asks for a poll", %{repo_key: repo_key} do
-      Process.register(self(), ReconcileProbe)
-      on_exit(fn -> :persistent_term.erase({ReconcileTracker, :fetch_issue_states_by_ids}) end)
-      parent = linear_issue(%{id: "parent-1", identifier: "ACME-30", state: "Waiting on sub-tickets", updated_at: @linear_at})
-      {:ok, :updated} = TicketObservation.observe(repo_key, parent, now: @now, terminal_states: [])
-
-      left = %{parent | sub_issues: [], updated_at: DateTime.add(@linear_at, 60)}
-      reply(:fetch_issue_states_by_ids, {:ok, [left, linear_issue(%{id: "new-parent", identifier: "ACME-31"})]})
-      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
-
-      opts = [now: DateTime.add(@now, 60), tracker: ReconcileTracker, orchestrator: self(), terminal_states: []]
-      assert %{updated: 1, unrouted: 1, errors: 0} = TicketObservation.observe_parents(["parent-1", "new-parent", "parent-1"], opts)
-
-      assert_received {:tracker, {:fetch_issue_states_by_ids, ["parent-1", "new-parent"]}}
-      assert %{sub_issues: [], observed_from: :webhook} = RunStore.get_ticket_state("parent-1")
-      assert_receive {:"$gen_cast", {:request_refresh, ^repo_key, :now}}
-      assert_receive {:ticket_record, ^repo_key, "parent-1", :changed, [:sub_issues]}
-
-      # Nothing changed since: no poll asked for.
-      assert %{unchanged: 1} = TicketObservation.observe_parents(["parent-1"], opts)
-      refute_received {:"$gen_cast", _request}
-    end
-
-    test "names no parent and reads nothing, or logs a failed read" do
-      Process.register(self(), ReconcileProbe)
-      on_exit(fn -> :persistent_term.erase({ReconcileTracker, :fetch_issue_states_by_ids}) end)
-      assert %{updated: 0, errors: 0, unrouted: 0} = TicketObservation.observe_parents([], tracker: ReconcileTracker)
-      refute_received {:tracker, _call}
-
-      reply(:fetch_issue_states_by_ids, {:error, :unavailable})
-      log = capture_log(fn -> assert %{errors: 1} = observe_parents(["parent-1"]) end)
-      assert log =~ ~s(Reading the parents of a delivered sub-issue failed parent_ids=["parent-1"]: :unavailable)
-    end
-  end
-
-  describe "observe_held/2" do
-    defp by_id(attrs) do
-      linear_issue(Map.merge(%{project: @project, team: %{key: "Test", name: "Test"}}, attrs))
-    end
-
-    test "a by-id read updates the record a project slug's poll keeps, as a by-id read, and nothing under the team default" do
-      poll!(@project_repo, %{project: @project})
-
-      edited = by_id(%{priority: 1, updated_at: DateTime.add(@linear_at, 60)})
-      opts = [now: DateTime.add(@now, 60), source: :by_id, repos: @slug_routes, terminal_states: []]
-
-      assert TicketObservation.observe_held([edited], opts) ==
-               %{updated: 1, unchanged: 0, stale: 0, unrouted: 0, errors: 0}
-
-      record = RunStore.get_ticket_state("issue-observed")
-      assert %{priority: 1, observed_from: :by_id, repo_key: @project_repo} = record
-      assert record.observed_at == DateTime.add(@now, 60)
-      # One record per ticket: the team default reads the project repo's.
-      assert %{repo_key: @project_repo} = RunStore.get_ticket_state("issue-observed")
-
-      stale = by_id(%{priority: 4, updated_at: @linear_at})
-
-      assert TicketObservation.observe_held([edited, stale], opts) ==
-               %{updated: 0, unchanged: 1, stale: 1, unrouted: 0, errors: 0}
-    end
-
-    test "the configured repos are the default", %{repo_key: repo_key} do
-      assert TicketObservation.observe_held([]) == %{updated: 0, unchanged: 0, stale: 0, unrouted: 0, errors: 0}
-      poll!(repo_key)
-
-      edited = linear_issue(%{priority: 1, updated_at: DateTime.add(@linear_at, 60)})
-      assert %{updated: 1} = TicketObservation.observe_held([edited], now: DateTime.add(@now, 60), source: :by_id)
-      assert %{priority: 1, observed_from: :by_id} = RunStore.get_ticket_state("issue-observed")
-    end
-
-    test "a ticket no repo has a record of is skipped and counted, whatever its fields match" do
-      assert TicketObservation.observe_held([by_id(%{}), by_id(%{project: nil})], now: @now, repos: @slug_routes) ==
-               %{updated: 0, unchanged: 0, stale: 0, unrouted: 2, errors: 0}
-
-      assert RunStore.get_ticket_state("issue-observed") == nil
-      assert counts().unrouted == 2
-    end
-
-    test "a store refusal is logged and counted under errors, and so is anything but an issue" do
-      log =
-        capture_log(fn ->
-          repos = [:junk, %{name: @default_repo}]
-          observe = fn -> TicketObservation.observe_held([by_id(%{}), :junk], now: @now, repos: repos) end
-
-          assert ticket_records_unreadable(observe) ==
-                   %{updated: 0, unchanged: 0, stale: 0, unrouted: 0, errors: 2}
-        end)
-
-      assert log =~ "Ticket observation failed for issue_id=issue-observed issue_identifier=ACME-7 repo_key=#{@default_repo}: {:no_exists"
-      assert counts().errors == 2
-    end
-  end
-
-  describe "drift on a phase Symphony owns" do
-    setup do
-      write_workflow_file!(Workflow.workflow_file_path())
-      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
-      :ok
-    end
-
-    test "on the record source, a hand move is kept off the record, recorded and moved back in Linear", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-
-      assert {:ok, :updated} = on_record(repo_key, hand_move("Done", %{priority: 1}), @now)
-
-      assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-
-      assert %{phase: "Code Review", phase_owner: :symphony, phase_at: @phase_at, priority: 1, linear_updated_at: @moved_at} =
-               RunStore.get_ticket_state("issue-observed")
-
-      phases = %{record_phase: "Code Review", linear_phase: "Done"}
-      assert ticket_events(repo_key, "issue-observed") == [{"drift.detected", phases}, {"drift.reverted", phases}]
-
-      assert TicketObservation.summary().drift == %{
-               detected: 1,
-               reverted: 1,
-               revert_failed: 0,
-               recent: [%{identifier: "ACME-7", record_phase: "Code Review", linear_phase: "Done", outcome: :reverted, at: @now}]
-             }
-    end
-
-    test "a webhook delivery of a hand move is moved back, on the configured record source, with no question",
-         %{repo_key: repo_key} do
-      File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: record\n")
-      Cache.clear()
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{state: "In Progress"}), now: @now)
-      :ok = TicketSignals.record_phase(repo_key, "issue-observed", "Code Review")
-
-      later = DateTime.add(DateTime.utc_now(), 60)
-      moved = linear_issue(%{state: "Done", sub_issues: :unknown, updated_at: later})
-      delivery = {:issue, :update, moved, later}
-      assert TicketObservation.observe_delivery(delivery, orchestrator: self(), task_supervisor: @moves) == :unchanged
-      settle()
-
-      assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-      # The record keeps its phase and takes Linear's newer updatedAt alone: no change to announce.
-      assert %{phase: "Code Review", phase_owner: :symphony, linear_updated_at: ^later} = RunStore.get_ticket_state("issue-observed")
-      refute_received {:"$gen_cast", _request}
-      assert event_types(repo_key) == ["drift.detected", "drift.reverted"]
-    end
-
-    test "a failed move back is recorded and tried again by the next observation, never sooner", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :linear_down}])
-
-      log =
-        capture_log(fn ->
-          assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), @now)
-        end)
-
-      assert log =~ "Ticket drift: moving back to Code Review failed issue_id=issue-observed issue_identifier=ACME-7: :linear_down"
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert %{phase: "Code Review"} = RunStore.get_ticket_state("issue-observed")
-
-      phases = %{record_phase: "Code Review", linear_phase: "Done"}
-      assert ticket_events(repo_key, "issue-observed") == [{"drift.detected", phases}, {"drift.revert_failed", Map.put(phases, :error, ":linear_down")}]
-
-      # The same Linear fact read again: the record already holds it, the move back is tried again,
-      # and the drift it already recorded is not recorded twice.
-      assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), DateTime.add(@now, 30))
-      assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-
-      assert event_types(repo_key) == ["drift.detected", "drift.revert_failed", "drift.reverted"]
-
-      assert %{detected: 2, reverted: 1, revert_failed: 1, recent: recent} = drift()
-      assert Enum.map(recent, & &1.outcome) == [:reverted, :revert_failed]
-    end
-
-    test "an agent's own move through its Linear tool is not drift: a CI Fix ticket it sends to Rework stays there",
-         %{repo_key: repo_key} do
-      owned!(repo_key, "CI Fix")
-      context = %{issue_id: "issue-observed"}
-
-      assert {:ok, _response} = AgentTools.Linear.update_state(context, "Rework", linear_client: agent_linear("CI Fix", "Rework"))
-
-      # Linear's read of the agent's move, after the record took it.
-      moved_at = DateTime.add(DateTime.utc_now(), 60)
-      assert {:ok, :unchanged} = on_record(repo_key, hand_move("Rework", %{updated_at: moved_at}), moved_at)
-
-      assert %{phase: "Rework", phase_owner: :symphony} = RunStore.get_ticket_state("issue-observed")
-      assert ticket_events(repo_key, "issue-observed", ["drift.detected", "drift.reverted", "drift.revert_failed"]) == []
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert drift().detected == 0
-    end
-
-    test "a ticket the Director cancelled is terminal: a later Linear state is applied, never drift, and an older read keeps it",
-         %{repo_key: repo_key} do
-      owned!(repo_key, "Canceled")
-
-      before_cancel = hand_move("Backlog", %{updated_at: DateTime.add(@phase_at, -1)})
-      assert {:ok, _written} = on_record(repo_key, before_cancel, @now)
-      assert %{phase: "Canceled", phase_owner: :symphony} = RunStore.get_ticket_state("issue-observed")
-
-      assert {:ok, :updated} = on_record(repo_key, hand_move("Todo"), DateTime.add(@now, 1))
-
-      assert %{phase: "Todo", phase_owner: :external} = RunStore.get_ticket_state("issue-observed")
-      assert ticket_events(repo_key, "issue-observed") == []
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert drift().detected == 0
-    end
-
-    test "a cancel Linear has not taken yet stays Canceled: a newer read of the old state is drift, moved back to Canceled",
-         %{repo_key: repo_key} do
-      owned!(repo_key, "Canceled")
-      :ok = TicketSignals.mark_projection(repo_key, "issue-observed", :phase, :linear_down)
-
-      # The cancel's own edits (the stop's label cleared, the PR closed) make Linear's read newer than
-      # the cancel while it still shows the state before it.
-      assert {:ok, _written} = on_record(repo_key, hand_move("In Progress"), @now)
-
-      assert %{phase: "Canceled", phase_owner: :symphony} = RunStore.get_ticket_state("issue-observed")
-      assert_received {:memory_tracker_state_update, "issue-observed", "Canceled"}
-      assert event_types(repo_key) == ["drift.detected", "drift.reverted"]
-    end
-
-    test "a ticket Symphony never moved follows Linear: a new Todo ticket moved to Backlog by hand", %{repo_key: repo_key} do
-      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
-
-      assert {:ok, :updated} = on_record(repo_key, hand_move("Backlog"), @now)
-
-      assert %{phase: "Backlog", phase_owner: :external, phase_at: @now} = RunStore.get_ticket_state("issue-observed")
-      assert ticket_events(repo_key, "issue-observed") == []
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert drift().detected == 0
-    end
-
-    test "on the poll source a hand move applies as before, and the phase is Linear's", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, hand_move("Done"), now: @now, dispatch_source: "poll")
-      assert %{phase: "Done", phase_owner: :external} = RunStore.get_ticket_state("issue-observed")
-
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, hand_move("Done"), now: @now)
-      assert ticket_events(repo_key, "issue-observed") == []
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-    end
-
-    test "Linear's state read before Symphony wrote the phase keeps the phase and moves nothing; an older fact is dropped",
-         %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-
-      before_move = hand_move("In Progress", %{priority: 1, updated_at: DateTime.add(@phase_at, -1)})
-      assert {:ok, :updated} = on_record(repo_key, before_move, @now)
-      assert %{phase: "Code Review", phase_owner: :symphony, priority: 1} = RunStore.get_ticket_state("issue-observed")
-
-      stale = hand_move("Done", %{updated_at: @linear_at})
-      assert {:ok, :stale} = on_record(repo_key, stale, @now)
-
-      assert ticket_events(repo_key, "issue-observed") == []
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert drift().detected == 0
-    end
-
-    test "a read without Linear's updatedAt is drift each time, and the last ten are kept, newest first", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-
-      for n <- 1..11 do
-        at = DateTime.add(@now, n)
-        assert {:ok, _outcome} = on_record(repo_key, hand_move("Done", %{updated_at: nil}), at)
-      end
-
-      assert length(ticket_events(repo_key, "issue-observed", "drift.reverted")) == 11
-      drift = drift()
-      assert {drift.detected, drift.reverted, length(drift.recent)} == {11, 11, 10}
-      assert drift.recent |> hd() |> Map.fetch!(:at) == DateTime.add(@now, 11)
-      assert drift.recent |> List.last() |> Map.fetch!(:at) == DateTime.add(@now, 2)
-    end
-
-    test "the move back outlasts the webhook delivery's bound, and its outcome is still recorded", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_events()
-      # Linear answers the move after the delivery's bound: the delivery is not cut off, and the move
-      # is not either.
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_sleep_ms, 400)
-
-      delivery = {:issue, :update, hand_move("Done", %{sub_issues: :unknown}), @moved_at}
-      opts = [orchestrator: self(), task_supervisor: @moves, timeout_ms: 200, dispatch_source: "record", now: @now]
-      assert TicketObservation.observe_delivery(delivery, opts) == :unchanged
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-
-      assert_receive {:ticket_event, %{issue_id: "issue-observed", type: "drift.reverted"}}, 2_000
-      assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-      assert event_types(repo_key) == ["drift.detected", "drift.reverted"]
-      assert %{detected: 1, reverted: 1} = drift()
-    end
-
-    test "a move back that crashes is recorded as failed, and tried again by the next observation", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [:not_an_answer])
-
-      log =
-        capture_log(fn ->
-          assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), @now)
-        end)
-
-      assert log =~ "Ticket drift: moving back to Code Review failed issue_id=issue-observed"
-      assert [{"drift.detected", _phases}, {"drift.revert_failed", %{error: error}}] = ticket_events(repo_key, "issue-observed")
-      assert error == "{:error, {:case_clause, :not_an_answer}}"
-
-      assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), DateTime.add(@now, 30))
-      assert event_types(repo_key) == ["drift.detected", "drift.revert_failed", "drift.reverted"]
-    end
-
-    test "a move back that can't start is logged and left to the next observation, as the record keeps its phase",
-         %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-
-      opts = [now: @now, dispatch_source: "record", task_supervisor: SymphonyElixir.TicketObservationTest.Missing]
-
-      log =
-        capture_log(fn ->
-          assert {:ok, :unchanged} = TicketObservation.observe(repo_key, hand_move("Done"), opts)
-        end)
-
-      assert log =~ "Ticket drift: the move back did not start issue_id=issue-observed issue_identifier=ACME-7"
-      assert %{phase: "Code Review"} = RunStore.get_ticket_state("issue-observed")
-      assert ticket_events(repo_key, "issue-observed") == []
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-
-      assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), DateTime.add(@now, 30))
-      assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-      assert event_types(repo_key) == ["drift.detected", "drift.reverted"]
-    end
-
-    test "a ticket has one move back under way at a time, and one whose task was killed is taken over", %{repo_key: repo_key} do
-      owned!(repo_key, "Code Review")
-      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_events()
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_sleep_ms, 10_000)
-
-      # Two observations while Linear is slow: one move back waits on Linear, the other adds nothing.
-      assert {:ok, :unchanged} = observe_on_record(repo_key, hand_move("Done"), @now)
-      assert {:ok, :unchanged} = observe_on_record(repo_key, hand_move("Done"), DateTime.add(@now, 10))
-      assert_receive {:ticket_event, %{issue_id: "issue-observed", type: "drift.detected"}}, 2_000
-      mover = eventually(&only_move_back/0)
-
-      # The move back is killed while it waits: the next observation takes the ticket over.
-      ref = Process.monitor(mover)
-      Process.exit(mover, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^mover, :killed}
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_sleep_ms, 0)
-
-      assert {:ok, :unchanged} = on_record(repo_key, hand_move("Done"), DateTime.add(@now, 20))
-      assert_received {:memory_tracker_state_update, "issue-observed", "Code Review"}
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert event_types(repo_key) == ["drift.detected", "drift.reverted"]
-      assert %{detected: 1, reverted: 1, revert_failed: 0} = drift()
-    end
-  end
-
-  # A record Symphony moved into `phase` at `@phase_at`, after the poll observed the ticket at `@linear_at`.
-  defp owned!(repo_key, phase) do
-    {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(%{state: "In Progress"}), now: @now)
-    record = RunStore.get_ticket_state("issue-observed") |> TicketState.put_phase(phase, @phase_at)
-    :ok = RunStore.put_ticket_state(record)
-  end
-
-  # Linear as the agent's Linear tool sees it: the ticket in `from`, its team's `to` state, and the
-  # move made.
-  defp agent_linear(from, to) do
-    fn query, _variables, _opts ->
-      if query =~ "SymphonyAgentIssueTeamStates" do
-        states = [%{"id" => "state-to", "name" => to}]
-        {:ok, %{"data" => %{"issue" => %{"state" => %{"name" => from, "type" => "started"}, "team" => %{"states" => %{"nodes" => states}}}}}}
-      else
-        {:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}}
-      end
     end
   end
 
@@ -1252,10 +589,11 @@ defmodule SymphonyElixir.TicketObservationTest do
       reconcile(repo_key, [])
       assert record(repo_key).pending_projection == []
 
+      # A ticket an older build marked removed.
       removed =
         "issue-observed"
         |> RunStore.get_ticket_state()
-        |> TicketState.mark_removed(@now)
+        |> Map.put(:removed_at, @now)
         |> TicketState.mark_projection(:pause, :down, @now)
 
       :ok = RunStore.put_ticket_state(removed)
@@ -1279,10 +617,34 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert record(repo_key).pending_projection == []
     end
 
-    test "a new ticket in Linear gets its record, counted as applied", %{repo_key: repo_key} do
-      assert %{updated: 1} = reconcile(repo_key, [linear_issue(%{id: "issue-new", identifier: "ACME-9"})])
+    # TP-1712 c5 and c6: the poll files a ticket Symphony has not seen, and takes nothing for one it holds.
+    test "the poll files a new ticket and leaves the record of one Symphony holds as it is", %{repo_key: repo_key} do
+      {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
+      :ok = TicketSignals.record_phase(repo_key, "issue-observed", "In Progress")
+      held = RunStore.get_ticket_state("issue-observed")
+
+      moved_in_linear = linear_issue(%{state: "Done", labels: [], priority: 4, assignee_id: "user-9", updated_at: DateTime.add(@linear_at, 60)})
+      new_ticket = linear_issue(%{id: "issue-new", identifier: "ACME-9"})
+
+      assert %{updated: 1, unchanged: 1, errors: 0} = reconcile(repo_key, [moved_in_linear, new_ticket])
       assert %{issue_identifier: "ACME-9", phase: "Todo"} = RunStore.get_ticket_state("issue-new")
-      assert %{applied: 1, last_run_at: @now} = TicketObservation.summary().reconcile
+      assert RunStore.get_ticket_state("issue-observed") == held
+      assert %{last_run_at: @now} = TicketObservation.summary().reconcile
+    end
+
+    test "each polled issue is observed, and the ones it could not are logged", %{repo_key: repo_key} do
+      other = linear_issue(%{id: "issue-observed-2", identifier: "ACME-8"})
+
+      log =
+        capture_log(fn ->
+          issues = [linear_issue(), other, %Issue{id: nil, identifier: "ACME-9"}, :junk]
+          assert reconcile(repo_key, issues) == %{updated: 2, unchanged: 0, errors: 2}
+        end)
+
+      assert log =~ "Ticket observation failed for issue_id= issue_identifier=ACME-9 repo_key=#{repo_key}: :invalid_issue"
+      assert log =~ "issue_id= issue_identifier= repo_key=#{repo_key}"
+      assert RunStore.get_ticket_state("issue-observed-2").issue_identifier == "ACME-8"
+      assert counts() == %{updated: 2, unchanged: 0, unrouted: 0, errors: 2}
     end
 
     test "records no read observed are read by id and filled; removed and polled ones are not read", %{repo_key: repo_key} do
@@ -1302,44 +664,6 @@ defmodule SymphonyElixir.TicketObservationTest do
       refute_received {:tracker, {:fetch_issue_states_by_ids, _ids}}
     end
 
-    # TP-1364: Plan Review is never polled, and a missed delivery leaves a parent's sub-issue list behind.
-    test "parents in Plan Review, Waiting on sub-tickets or Epic Review the poll did not return are read by id", %{repo_key: repo_key} do
-      children = [%{id: "child-1", identifier: "ACME-20", state: "Todo"}]
-
-      for {id, state} <- [{"parent-plan", "Plan Review"}, {"parent-wait", "Waiting on sub-tickets"}, {"parent-polled", "Epic Review"}, {"not-a-parent", "Todo"}] do
-        issue = linear_issue(%{id: id, state: state, sub_issues: children, updated_at: @read_at})
-        {:ok, :updated} = TicketObservation.observe(repo_key, issue, now: @now)
-      end
-
-      # Its last child was re-parented to another epic: Linear lists no child under it any more.
-      read = linear_issue(%{id: "parent-plan", state: "Plan Review", sub_issues: [], updated_at: DateTime.add(@read_at, 60)})
-      reply(:fetch_issue_states_by_ids, {:ok, [read]})
-
-      polled = linear_issue(%{id: "parent-polled", state: "Epic Review", sub_issues: children, updated_at: @read_at})
-      reconcile(repo_key, [polled])
-
-      assert_received {:tracker, {:fetch_issue_states_by_ids, ids}}
-      assert Enum.sort(ids) == ["parent-plan", "parent-wait"]
-      refute_received {:tracker, {:fetch_issue_states_by_ids, _ids}}
-      assert %{sub_issues: [], observed_from: :by_id} = RunStore.get_ticket_state("parent-plan")
-      assert %{sub_issues: [_child]} = RunStore.get_ticket_state("parent-wait")
-    end
-
-    test "a failed read of the parents is logged, and a repo whose settings can't be read reads none", %{repo_key: repo_key} do
-      parent = linear_issue(%{id: "parent-plan", state: "Plan Review", updated_at: @read_at})
-      {:ok, :updated} = TicketObservation.observe(repo_key, parent, now: @now)
-      reply(:fetch_issue_states_by_ids, {:error, :unavailable})
-
-      log = capture_log(fn -> reconcile(repo_key, []) end)
-      assert log =~ "Ticket reconcile: reading the parents failed repo_key=#{repo_key}: :unavailable"
-      assert_received {:tracker, {:fetch_issue_states_by_ids, ["parent-plan"]}}
-
-      :ok = RunStore.put_ticket_state(%{TicketState.normalize(RunStore.get_ticket_state("parent-plan")) | repo_key: "no-such-repo"})
-      TicketObservation.reconcile_all("no-such-repo", [], now: @now, tracker: ReconcileTracker, task_supervisor: @moves)
-      settle()
-      refute_received {:tracker, {:fetch_issue_states_by_ids, _ids}}
-    end
-
     test "a record Linear does not return by id is marked not found and read no more, so the next run reads the next ones",
          %{repo_key: repo_key} do
       ids = for n <- 1..51, do: "never-#{String.pad_leading(Integer.to_string(n), 2, "0")}"
@@ -1350,7 +674,7 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert_received {:tracker, {:fetch_issue_states_by_ids, first}}
       assert length(first) == 50
 
-      assert %{not_found_at: @now, linear_updated_at: nil, removed_at: nil} =
+      assert %{not_found_at: @now, observed_at: nil, removed_at: nil} =
                RunStore.get_ticket_state(hd(first))
 
       filled = linear_issue(%{id: hd(ids -- first), identifier: "ACME-51"})
@@ -1402,28 +726,7 @@ defmodule SymphonyElixir.TicketObservationTest do
     end
   end
 
-  # Linear's read of the ticket after a person moved it to `state` by hand at `@moved_at`.
-  defp hand_move(state, attrs \\ %{}), do: linear_issue(Map.merge(%{state: state, updated_at: @moved_at}, attrs))
-
-  # Observes on the record source and waits for the move back it started.
-  defp on_record(repo_key, issue, now) do
-    result = observe_on_record(repo_key, issue, now)
-    settle()
-    result
-  end
-
-  defp observe_on_record(repo_key, issue, now),
-    do: TicketObservation.observe(repo_key, issue, now: now, dispatch_source: "record", task_supervisor: @moves)
-
-  # The one move back under way, once the others have finished; nil until then.
-  defp only_move_back do
-    case Task.Supervisor.children(@moves) do
-      [mover] -> mover
-      _none_or_several -> nil
-    end
-  end
-
-  # Waits for every move back under way to finish.
+  # Waits for every reconcile follow-up under way to finish.
   defp settle do
     for pid <- Task.Supervisor.children(@moves) do
       ref = Process.monitor(pid)
@@ -1433,15 +736,11 @@ defmodule SymphonyElixir.TicketObservationTest do
     :ok
   end
 
-  defp event_types(repo_key), do: repo_key |> ticket_events("issue-observed") |> Enum.map(&elem(&1, 0))
+  defp counts, do: Map.drop(TicketObservation.summary(), [:reconcile])
 
-  defp drift, do: TicketObservation.summary().drift
-
-  defp counts, do: Map.drop(TicketObservation.summary(), [:compare, :drift, :reconcile])
-
-  # Reconciles on the record source with the fake tracker, and waits for the follow-up.
+  # Reconciles with the fake tracker, and waits for the follow-up.
   defp reconcile(repo_key, issues) do
-    opts = [now: @now, dispatch_source: "record", tracker: ReconcileTracker, task_supervisor: @moves]
+    opts = [now: @now, tracker: ReconcileTracker, task_supervisor: @moves]
     counts = TicketObservation.reconcile_all(repo_key, issues, opts)
     settle()
     counts
@@ -1470,5 +769,4 @@ defmodule SymphonyElixir.TicketObservationTest do
   end
 
   defp reply(call, result), do: :persistent_term.put({ReconcileTracker, call}, result)
-  defp compare, do: TicketObservation.summary().compare
 end

@@ -17,10 +17,10 @@ defmodule SymphonyElixir.Linear.Webhook.Deliveries do
   @table __MODULE__
   @recent_limit 10
   @max_value_length 64
-  @observations [:updated, :unchanged, :stale, :unrouted, :removed, :no_record, :error]
+  @observations [:updated, :unchanged, :unrouted, :error]
 
   @typedoc "What observing a delivery into the ticket's record did, as `SymphonyElixir.TicketObservation.observe_delivery/2` says."
-  @type observation :: :updated | :unchanged | :stale | :unrouted | :removed | :no_record | :error
+  @type observation :: :updated | :unchanged | :unrouted | :error
 
   @typedoc "One accepted delivery, as the summary lists it."
   @type delivery :: %{

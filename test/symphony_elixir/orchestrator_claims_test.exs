@@ -23,10 +23,10 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
 
   test "a retry whose dispatch finds the issue parked releases the claim, so the next poll can dispatch it" do
     parked = issue("issue-parked", "MT-PARK", "Backlog")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
+    file_tickets!([parked])
     state = %{orchestrator_state() | claimed: MapSet.new([parked.id])}
 
-    # The retry's own refresh still sees the issue active; the dispatch refresh sees it parked.
+    # The retry's own read still sees the issue active; the dispatch's read of its record sees it parked.
     log =
       capture_log(fn ->
         assert {:noreply, state} =
@@ -49,8 +49,10 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
   end
 
   test "a retry whose dispatch finds the issue gone releases the claim" do
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
     gone = issue("issue-gone", "MT-GONE", "In Progress")
+    # Its record, which an earlier build marked removed: the dispatch's read of it finds no ticket.
+    file_tickets!([gone])
+    :ok = RunStore.update_ticket_state(gone.id, %{removed_at: DateTime.utc_now()})
     state = %{orchestrator_state() | claimed: MapSet.new([gone.id])}
 
     log =
@@ -68,7 +70,7 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
 
   test "a poll dispatch that finds the issue stale leaves claims alone" do
     parked = issue("issue-poll-parked", "MT-POLL", "Backlog")
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
+    file_tickets!([parked])
 
     candidates = [%{parked | state: "Todo"}]
     state = orchestrator_state()
@@ -121,14 +123,12 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
     assert Orchestrator.snapshot(Module.concat(__MODULE__, :SweepOrchestrator), 5_000).claimed == Enum.sort(["issue-retrying", "issue-waiting", gated.id, readying.id])
   end
 
-  test "the poll keeps the claims of Linear tasks that hold them until they answer" do
+  test "the poll keeps the claims of the tasks that hold them until they answer" do
     refreshing = issue("issue-refreshing", "MT-REFRESH", "In Progress")
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :TrackerTaskOrchestrator))
 
     on_exit(fn ->
-      Application.delete_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms)
-
       try do
         if Process.alive?(pid), do: GenServer.stop(pid)
       catch
@@ -141,29 +141,18 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
       is_nil(state.repo_poll_task_ref) and not state.poll_check_in_progress
     end)
 
-    # The retry's refresh waits on Linear far longer than the test.
-    Application.put_env(:symphony_elixir, :memory_tracker_fetch_states_sleep_ms, 60_000)
-    token = make_ref()
-
+    # The retry's read of the ticket's record is in flight in a task, which holds its claim.
     :sys.replace_state(pid, fn state ->
       %{
         state
-        | retry_attempts: %{refreshing.id => %{attempt: 1, retry_token: token, identifier: refreshing.identifier, repo_key: Config.repo_key!()}},
-          claimed: MapSet.new([refreshing.id, "issue-blocking", "issue-commenting", "issue-orphan"]),
+        | claimed: MapSet.new([refreshing.id, "issue-blocking", "issue-commenting", "issue-orphan"]),
           tracker_tasks: %{
+            make_ref() => %{kind: :retry_refresh, issue_ids: [refreshing.id]},
             make_ref() => %{kind: :blocked_hold, issue_ids: ["issue-blocking"]},
             make_ref() => %{kind: :comment, issue_ids: ["issue-commenting"]}
           }
       }
     end)
-
-    tasks_before = Task.Supervisor.children(SymphonyElixir.TaskSupervisor)
-    send(pid, {:retry_issue, refreshing.id, token})
-    :sys.get_state(pid)
-    [refresh_task] = Task.Supervisor.children(SymphonyElixir.TaskSupervisor) -- tasks_before
-    on_exit(fn -> Task.Supervisor.terminate_child(SymphonyElixir.TaskSupervisor, refresh_task) end)
-    assert Enum.any?(Map.values(:sys.get_state(pid).tracker_tasks), &match?(%{kind: :retry_refresh, issue_ids: ["issue-refreshing"]}, &1))
-    assert :sys.get_state(pid).retry_attempts == %{}
 
     log =
       capture_log(fn ->
@@ -178,11 +167,13 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
     assert :sys.get_state(pid).claimed == MapSet.new([refreshing.id, "issue-blocking"])
   end
 
-  test "a running ticket moved by hand has its record updated by the next tick's by-id read, before the repo poll" do
-    moved = %{issue("issue-moved", "MT-MOVED", "Rework") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    {:ok, :updated} = TicketObservation.observe("default", %{moved | state: "In Progress", updated_at: ~U[2026-10-29 09:00:00Z]})
+  test "a running ticket whose record Symphony moved to a terminal phase is stopped by the next tick, whatever Linear says" do
+    running_issue = %{issue("issue-moved", "MT-MOVED", "In Progress") | updated_at: ~U[2026-10-29 09:00:00Z]}
+    {:ok, :updated} = TicketObservation.observe("default", running_issue)
     pid = start_orchestrator!(:MovedOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [moved])
+    # Linear still says In Progress; a by-id read of it would keep the run going.
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, [running_issue])
+    Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     agent_pid = spawn(fn -> receive do: (:stop -> :ok) end)
     on_exit(fn -> Process.exit(agent_pid, :kill) end)
     not_due = System.monotonic_time(:millisecond) + 3_600_000
@@ -191,8 +182,8 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
       running = %{
         pid: agent_pid,
         ref: nil,
-        identifier: moved.identifier,
-        issue: %{moved | state: "In Progress"},
+        identifier: running_issue.identifier,
+        issue: running_issue,
         repo_key: "default",
         started_at: DateTime.utc_now(),
         last_codex_timestamp: nil,
@@ -200,73 +191,19 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
         last_codex_event: nil
       }
 
-      %{state | running: %{moved.id => running}, claimed: MapSet.new([moved.id]), repo_poll_due_at_ms: %{"default" => not_due}}
+      %{state | running: %{running_issue.id => running}, claimed: MapSet.new([running_issue.id]), repo_poll_due_at_ms: %{"default" => not_due}}
     end)
 
-    # The orchestrator publishes its snapshot on a timer, whenever it lands; one now shows the
-    # running entry has what the snapshot reads.
-    send(pid, :publish_snapshot)
-    TicketObservation.reset()
-    send(pid, :run_poll_cycle)
-    wait_until(fn -> RunStore.get_ticket_state(moved.id).phase == "Rework" end)
-    wait_until_idle(pid)
-    assert :sys.get_state(pid).repo_poll_due_at_ms["default"] == not_due
-
-    # An older by-id answer than the record holds is dropped: the record keeps the newer fact.
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{moved | state: "Todo", updated_at: ~U[2026-10-29 09:30:00Z]}])
-    send(pid, :run_poll_cycle)
-    wait_until(fn -> TicketObservation.summary().stale >= 1 end)
-    wait_until_idle(pid)
-
-    record = RunStore.get_ticket_state(moved.id)
-    assert {record.phase, record.linear_updated_at} == {"Rework", ~U[2026-10-29 10:00:00Z]}
-    :sys.replace_state(pid, &%{&1 | running: %{}, claimed: MapSet.new()})
-  end
-
-  test "the dispatch prefetch writes what it read into the candidates' records" do
-    parked = %{issue("issue-prefetch-parked", "MT-PREFETCH", "Backlog") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    # The record an earlier poll made; a by-id read only updates a record the reads already keep.
-    {:ok, :updated} = TicketObservation.observe("default", %{parked | state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]})
-    pid = start_orchestrator!(:PrefetchOrchestrator)
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
-
-    # The repo poll is not due; its cache still holds the ticket in Todo, so dispatch reads it again.
-    :sys.replace_state(pid, fn state ->
-      cached = %{issues: [%{parked | state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]}], fetched_at_ms: System.monotonic_time(:millisecond)}
-      not_due = System.monotonic_time(:millisecond) + 3_600_000
-      %{state | repo_poll_due_at_ms: %{"default" => not_due}, repo_poll_cache: %{"default" => cached}}
-    end)
+    put_ticket_phase("default", running_issue.id, "Done")
 
     capture_log(fn ->
       send(pid, :run_poll_cycle)
-      wait_until(fn -> match?(%{phase: "Backlog"}, RunStore.get_ticket_state(parked.id)) end)
+      wait_until(fn -> :sys.get_state(pid).running == %{} end)
+      wait_until_idle(pid)
     end)
 
-    assert :sys.get_state(pid).running == %{}
-  end
-
-  test "the revalidation before a start writes what it read into the ticket's record" do
-    parked = %{issue("issue-revalidated", "MT-REVALIDATED", "Backlog") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    {:ok, :updated} = TicketObservation.observe("default", %{parked | state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]})
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])
-
-    candidates = [%{parked | state: "Todo"}]
-    state = orchestrator_state()
-    capture_log(fn -> send(self(), {:state, Orchestrator.dispatch_chosen_issues_for_test(candidates, state)}) end)
-
-    assert_received {:state, %{running: running}}
-    assert running == %{}
-    assert %{phase: "Backlog", issue_identifier: "MT-REVALIDATED", observed_from: :by_id} = RunStore.get_ticket_state(parked.id)
-  end
-
-  test "a by-id read of a ticket no repo has a record of writes no record; the poll files it" do
-    unseen = %{issue("issue-by-id-unseen", "MT-UNSEEN", "Backlog") | updated_at: ~U[2026-10-29 10:00:00Z]}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [unseen])
-
-    capture_log(fn -> Orchestrator.dispatch_chosen_issues_for_test([%{unseen | state: "Todo"}], orchestrator_state()) end)
-
-    assert RunStore.get_ticket_state(unseen.id) == nil
-    assert TicketObservation.summary().unrouted >= 1
+    refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
+    assert %{phase: "Done"} = RunStore.get_ticket_state(running_issue.id)
   end
 
   # Started with no issues in Linear, so its first poll dispatches nothing.

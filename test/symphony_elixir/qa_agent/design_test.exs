@@ -3,124 +3,68 @@ defmodule SymphonyElixir.QaAgent.DesignTest do
 
   import ExUnit.CaptureLog
 
+  alias SymphonyElixir.{Artifacts, TicketEvents}
+  alias SymphonyElixir.Artifacts.Store
   alias SymphonyElixir.QaAgent.Design
 
-  @upload "https://uploads.linear.app/org/asset"
-
   setup do
-    write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear", tracker_api_token: "lin_api_test")
+    :ok = RunStore.clear()
     dir = Path.join(System.tmp_dir!(), "qa-design-test-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(dir) end)
-    %{dir: dir, settings: Config.settings!()}
+    %{dir: dir}
   end
 
-  test "downloads the ticket's and the parent's HTML screens and images, newest per title", %{dir: dir, settings: settings} do
-    issue = %{
-      "identifier" => "TP-900",
-      "attachments" => %{
-        "nodes" => [
-          %{"title" => "Before and after.png", "url" => "#{@upload}/shot", "createdAt" => "2026-10-02T00:00:00Z"},
-          %{"title" => "PR #12", "url" => "https://github.com/acme/app/pull/12", "createdAt" => "2026-10-02T00:00:00Z"}
-        ]
-      },
-      "parent" => %{
-        "identifier" => "TP-899",
-        "attachments" => %{
-          "nodes" => [
-            %{"title" => "screens.html", "url" => "#{@upload}/old", "createdAt" => "2026-10-01T00:00:00Z"},
-            %{"title" => "screens.html", "url" => "#{@upload}/new", "createdAt" => "2026-10-03T00:00:00Z"},
-            %{"title" => "Flow diagram", "url" => "#{@upload}/flow.svg", "createdAt" => "2026-10-01T00:00:00Z"},
-            %{"title" => "notes.txt", "url" => "#{@upload}/notes", "createdAt" => "2026-10-01T00:00:00Z"},
-            %{"title" => "mock.png", "url" => "https://evil.example/mock.png", "createdAt" => "2026-10-01T00:00:00Z"},
-            %{"title" => nil, "url" => "#{@upload}/untitled.png"}
-          ]
-        }
-      }
-    }
+  test "copies the design files on the ticket's and the parent's records, the ticket's first", %{dir: dir} do
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-qa", issue_identifier: "TP-900", parent: %{identifier: "TP-899"}})
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-parent", issue_identifier: "TP-899"})
 
-    recipient = self()
-
-    linear_client = fn query, variables, _opts ->
-      send(recipient, {:linear_query, query, variables})
-      {:ok, %{"data" => %{"issue" => issue}}}
-    end
-
-    download_client = fn url, opts ->
-      send(recipient, {:download, url, opts[:headers]})
-      {:ok, %{status: 200, body: "body of #{url}"}}
-    end
-
-    files = Design.fetch(issue(), dir, settings, linear_client: linear_client, download_client: download_client)
-
-    assert_received {:linear_query, "query SymphonyQaDesignAttachments" <> _rest, %{id: "issue-qa", first: 50}}
+    stored!("issue-qa", "TP-900", [{"Before and after.png", ".png", "shot"}])
+    stored!("issue-parent", "TP-899", [{"screens.html", ".html", "<html>screens</html>"}, {"Flow diagram", ".svg", "<svg/>"}])
 
     assert [
              %{issue: "TP-900", title: "Before and after.png", path: shot},
              %{issue: "TP-899", title: "screens.html", path: screens},
              %{issue: "TP-899", title: "Flow diagram", path: flow}
-           ] = files
+           ] = Design.fetch(issue(), dir)
 
     assert shot == Path.join([dir, "design", "TP-900-Before_and_after.png"])
     assert screens == Path.join([dir, "design", "TP-899-screens.html"])
     assert flow == Path.join([dir, "design", "TP-899-Flow_diagram.svg"])
-    assert File.read!(screens) == "body of #{@upload}/new"
-    assert_received {:download, "https://uploads.linear.app/org/asset/new", [{"authorization", "lin_api_test"}]}
-    refute_received {:download, "https://uploads.linear.app/org/asset/old", _headers}
-    refute_received {:download, "https://evil.example/mock.png", _headers}
+    assert File.read!(screens) == "<html>screens</html>"
   end
 
-  test "skips files it cannot download and survives a failed read", %{dir: dir, settings: settings} do
-    nodes = for title <- ["a.png", "b.png", "c.png", "d.png"], do: %{"title" => title, "url" => "#{@upload}/#{title}"}
+  test "names a file without a usable title, falls back to the ticket's identifier and skips a file gone from the store", %{dir: dir} do
+    [gone] = stored!("issue-qa", nil, [{"???", ".webp", "img"}, {"gone.png", ".png", "gone"}]) |> Enum.drop(1)
+    File.rm!(Store.path(gone))
 
-    answer = %{"identifier" => "TP-900", "attachments" => %{"nodes" => nodes}, "parent" => nil}
-    linear_client = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => answer}}} end
+    log = capture_log(fn -> send(self(), {:fetched, Design.fetch(issue(), dir)}) end)
 
-    download_client = fn url, _opts ->
-      cond do
-        String.ends_with?(url, "a.png") -> {:ok, %{status: 200, body: "ok"}}
-        String.ends_with?(url, "b.png") -> {:ok, %{status: 403, body: "denied"}}
-        String.ends_with?(url, "c.png") -> {:error, :timeout}
-        String.ends_with?(url, "d.png") -> {:ok, %{status: 200, body: :binary.copy("x", 20 * 1024 * 1024 + 1)}}
-      end
-    end
-
-    log =
-      capture_log(fn ->
-        assert [%{title: "a.png"}] = Design.fetch(issue(), dir, settings, linear_client: linear_client, download_client: download_client)
-      end)
-
-    assert log =~ ~s(QA could not download the design file "b.png" of TP-900: {:http_status, 403})
-    assert log =~ ":timeout"
-    assert log =~ "{:too_large, 20971521}"
-
-    for answer <- [{:error, :linear_down}, {:ok, %{"data" => %{"issue" => nil}}}] do
-      log = capture_log(fn -> assert [] = Design.fetch(issue(), dir, settings, linear_client: fn _q, _v, _o -> answer end) end)
-      assert log =~ "QA could not read the design attachments for TP-900"
-    end
-  end
-
-  test "names a file without a usable title and sends no key when none is set", %{dir: dir, settings: settings} do
-    nodes = [%{"title" => "???", "url" => "#{@upload}/x.webp"}]
-    linear_client = fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => %{"identifier" => "TP-900", "attachments" => %{"nodes" => nodes}}}}} end
-    recipient = self()
-
-    download_client = fn _url, opts ->
-      send(recipient, {:headers, opts[:headers]})
-      {:ok, %{status: 200, body: "img"}}
-    end
-
-    settings = put_in(settings.tracker.api_key, nil)
-
-    assert [%{path: path}] = Design.fetch(issue(), dir, settings, linear_client: linear_client, download_client: download_client)
+    assert_received {:fetched, [%{path: path, issue: "TP-900"}]}
     assert Path.basename(path) == "TP-900-file.webp"
-    assert_received {:headers, []}
+    assert log =~ ~s(QA could not place the design file "gone.png" of TP-900: :expired)
   end
 
-  test "fetches nothing on other trackers or without an issue id", %{dir: dir, settings: settings} do
-    no_call = fn _query, _variables, _opts -> flunk("Linear must not be called") end
+  test "a ticket filed before its design files were kept, or without an id, gets none", %{dir: dir} do
+    assert Design.fetch(issue(), dir) == []
+    assert Design.fetch(%{issue() | id: nil}, dir) == []
+    refute File.exists?(Path.join(dir, "design"))
+  end
 
-    assert [] = Design.fetch(issue(), dir, put_in(settings.tracker.kind, "memory"), linear_client: no_call)
-    assert [] = Design.fetch(%{issue() | id: nil}, dir, settings, linear_client: no_call)
+  # Keeps `files` ({title, extension, bytes}) in the artifact store and names them on the ticket's
+  # record, as `SymphonyElixir.DesignAttachments.store/3` does at filing. Returns their artifact ids.
+  defp stored!(issue_id, identifier, files) do
+    stored =
+      for {title, extension, bytes} <- files do
+        source = Path.join(System.tmp_dir!(), "qa-design-source-#{System.unique_integer([:positive])}#{extension}")
+        File.write!(source, bytes)
+        on_exit(fn -> File.rm(source) end)
+        {:ok, %{id: id}} = Artifacts.ingest(source, %{repo_key: "default", issue_id: issue_id, kind: "file", label: title}, roots: [System.tmp_dir!()])
+        %{title: title, extension: extension, artifact: id}
+      end
+
+    payload = if identifier, do: %{files: stored, identifier: identifier}, else: %{files: stored}
+    {:ok, _event} = TicketEvents.record("default", issue_id, "design.stored", payload, artifacts: Enum.map(stored, & &1.artifact))
+    Enum.map(stored, & &1.artifact)
   end
 
   defp issue, do: %Issue{id: "issue-qa", identifier: "TP-900", title: "Add a check command"}

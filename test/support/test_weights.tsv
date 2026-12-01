@@ -488,7 +488,6 @@ test/symphony_elixir/ticket_pull_request_test.exs	0.1
 test/symphony_elixir/ticket_pull_request/backfill_test.exs	0.0
 test/symphony_elixir/ticket_pull_request/lookup_test.exs	0.1
 test/symphony_elixir/ticket_signals_test.exs	0.4
-test/symphony_elixir/ticket_state_reconciler_test.exs	0.2
 test/symphony_elixir/ticket_state_test.exs	0.0
 test/symphony_elixir/ticket_state_test.exs	0.4
 test/symphony_elixir/token_budget_test.exs	0.1

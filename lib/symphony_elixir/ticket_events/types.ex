@@ -150,9 +150,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   Conductor's turn (an agent of run kind `conductor`) and its note the turn's reason; Symphony
   records it for the turn, and no run records it through `ticket_record` (`tool: false`).
 
-  Drift is machinery-only too: `drift.detected` when Linear shows a state other than the phase
-  Symphony owns, then `drift.reverted` or `drift.revert_failed` for the move back, each with the
-  record's phase and Linear's (`SymphonyElixir.TicketObservation`).
+  Drift is machinery-only too, and kept so ledgers written by older builds still read: those builds
+  recorded `drift.detected` when Linear showed a state other than the phase Symphony owned, then
+  `drift.reverted` or `drift.revert_failed` for the move back, each with the record's phase and
+  Linear's. No build writes them any more: nothing reads a filed ticket's state back from Linear.
 
   A pause is machinery-only as well (`SymphonyElixir.Pauses`): `pause.set` for its first reason,
   `pause.reason_added` for each further one, `pause.reason_cleared` for a reason cleared while
@@ -876,6 +877,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [from: :string, by: {:enum, ~w(conductor)}],
       optional: [kind: {:enum, ~w(split_off follow_up)}] ++ @signal,
       idempotency: {:fields, [:from]}
+    },
+    # The design files attached to the ticket in Linear, kept on its record when Symphony filed it
+    # (`SymphonyElixir.DesignAttachments`): each file's title, extension and artifact, the files on the event.
+    "design.stored" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [files: {:list, {:map, [title: {:string, 300}, extension: {:string, 10}, artifact: :string]}}],
+      optional: [identifier: :string] ++ @signal,
+      idempotency: :writer
     },
     "conductor.update" => %{
       writers: [:machine],

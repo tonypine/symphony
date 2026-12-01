@@ -221,21 +221,21 @@ defmodule SymphonyElixir.Dispatch.QueueTest do
       assert places() == %{"a" => ["a2"]}
     end
 
-    test "a change of priority moves no ticket, and a read's new tickets join oldest first" do
+    test "a read's new tickets join oldest first, and a later priority in Linear moves no ticket" do
       repo_key = Config.repo_key!()
       now = DateTime.utc_now()
 
       newer = issue("newer", "MT-1", repo_key: repo_key, created_at: ~U[2026-02-01 00:00:00Z], priority: 1, updated_at: now)
       older = issue("older", "MT-2", repo_key: repo_key, created_at: ~U[2026-01-01 00:00:00Z], priority: 4, updated_at: now)
-      assert %{errors: 0} = TicketObservation.observe_all(repo_key, [newer, older], [])
+      assert %{errors: 0} = TicketObservation.observe_routed([newer, older], [])
       assert places() == %{"older" => ["a0"], "newer" => ["a1"]}
 
       later = DateTime.add(now, 60, :second)
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, %{older | priority: 1, updated_at: later})
-      assert {:ok, :updated} = TicketObservation.observe(repo_key, %{newer | priority: 4, updated_at: later})
+      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{older | priority: 1, updated_at: later})
+      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{newer | priority: 4, updated_at: later})
 
-      assert %{priority: 1, sort_key: "a0"} = RunStore.get_ticket_state("older")
-      assert %{priority: 4, sort_key: "a1"} = RunStore.get_ticket_state("newer")
+      assert %{priority: 4, sort_key: "a0"} = RunStore.get_ticket_state("older")
+      assert %{priority: 1, sort_key: "a1"} = RunStore.get_ticket_state("newer")
     end
 
     test "an epic's sub-tickets are ordered among themselves inside its place, and a done one keeps its parent" do

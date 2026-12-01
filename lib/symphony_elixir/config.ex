@@ -592,29 +592,21 @@ defmodule SymphonyElixir.Config do
   def prompt_brief_max_tokens, do: ledger_setting(:prompt_brief_max_tokens)
 
   @doc """
-  Where the dispatcher reads its candidates from: symphony.yml's `dispatch.source`, read on each
-  call, else `poll` (the poll cache). `record` dispatches from the ticket records
-  (`SymphonyElixir.Dispatch.Candidates`).
+  Where the PR and CI pollers read the tickets they watch from: symphony.yml's `dispatch.source`,
+  read on each call, else `poll` (a Linear read). `record` reads the ticket records
+  (`SymphonyElixir.Dispatch.Candidates`). The orchestrator dispatches from the records either way.
   """
   @spec dispatch_source() :: String.t()
   def dispatch_source, do: dispatch_setting(:source)
 
   @doc """
   How long after a ticket's creation in Linear its first dispatch waits for its relations
-  (`SymphonyElixir.Dispatch.Settle`): five seconds. Linear sends a new ticket's create and its
-  relations (its parent) as separate deliveries, so a new ticket is read once more by id when this
-  settle ends (or at the ticket's next record change, whichever comes first) before it dispatches. A constant, not a symphony.yml setting; tests set
-  `:dispatch_settle_ms` in the application env.
+  (`SymphonyElixir.Dispatch.Settle`): five seconds. The settle ends then, or at the ticket's next
+  record change, whichever comes first, and the ticket is judged from its record. A constant, not a
+  symphony.yml setting; tests set `:dispatch_settle_ms` in the application env.
   """
   @spec dispatch_settle_ms() :: non_neg_integer()
   def dispatch_settle_ms, do: Application.get_env(:symphony_elixir, :dispatch_settle_ms, @dispatch_settle_ms)
-
-  @doc """
-  How many poll cycles the dispatch shadow report's window covers (`SymphonyElixir.Dispatch.Shadow`):
-  symphony.yml's `dispatch.shadow_window`, read on each call, else 20.
-  """
-  @spec dispatch_shadow_window() :: pos_integer()
-  def dispatch_shadow_window, do: dispatch_setting(:shadow_window)
 
   @doc """
   symphony.yml's `linear.webhooks`: whether Linear's workspace webhook is on, and its signing secret
@@ -632,8 +624,8 @@ defmodule SymphonyElixir.Config do
   def linear_webhook_settings(%Schema{linear: %Schema.Linear{webhooks: webhooks}}), do: webhooks
 
   @doc """
-  How often the repo poll runs under `dispatch.source: record`, where it only reconciles the ticket
-  records with Linear (`SymphonyElixir.TicketObservation.reconcile_all/3`): symphony.yml's
+  How often the repo poll runs, where it only files the tickets Symphony has not seen and projects
+  again Symphony's failed writes (`SymphonyElixir.TicketObservation.reconcile_all/3`): symphony.yml's
   `linear.reconcile_interval_ms`, read on each call, else five minutes.
   """
   @spec linear_reconcile_interval_ms() :: pos_integer()

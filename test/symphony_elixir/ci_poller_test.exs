@@ -550,7 +550,7 @@ defmodule SymphonyElixir.CiPollerTest do
       end
 
       # A webhook said ACME-2404 was removed: its record stays, and it is never listed.
-      assert :ok = RunStore.put_ticket_state(TicketState.mark_removed(RunStore.get_ticket_state(removed.id), now))
+      assert :ok = RunStore.put_ticket_state(Map.put(RunStore.get_ticket_state(removed.id), :removed_at, now))
 
       assert {:ok, %{discovered: 2, processed: 2, actions: actions}} =
                CiPoller.poll_once(tracker: FakeTracker, github: FakeGitHub, now: now)

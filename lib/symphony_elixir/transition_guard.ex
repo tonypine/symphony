@@ -274,8 +274,8 @@ defmodule SymphonyElixir.TransitionGuard do
 
   @doc """
   Performs the move `signal` names for `issue_id`, resolving its target from `ctx`. This is the one
-  caller of `Tracker.update_issue_state/2` for a move (the drift move back and the
-  reconciler's projection in `SymphonyElixir.TicketObservation` change no phase); `opts[:tracker]` overrides the tracker
+  caller of `Tracker.update_issue_state/2` for a move (the reconciler's projection in
+  `SymphonyElixir.TicketObservation` changes no phase); `opts[:tracker]` overrides the tracker
   (tests, a fake).
   A move into a retired state is refused with `{:error, {:retired_state, target}}`, and one whose
   target resolves to no state name (a requested or configured state that is nil or blank) with

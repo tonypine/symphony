@@ -2,7 +2,25 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{Orchestrator, RunStore}
+  alias SymphonyElixir.{Orchestrator, RunStore, TicketObservation}
+
+  # The tickets of this module, apart from the records other tests leave in the shared store: dispatch
+  # reads every record of the repos it is given.
+  # A repo is polled again `linear.reconcile_interval_ms` after its last poll: five minutes by default.
+  @interval 300_000
+
+  @prefix "poller-#{System.unique_integer([:positive])}"
+
+  defp own(dispatchable) do
+    for %{id: @prefix <> _rest} = issue <- dispatchable, do: {issue.identifier, issue.repo_key}
+  end
+
+  setup do
+    Enum.each(~w(1 web api), &RunStore.delete_ticket_state("#{@prefix}-#{&1}"))
+  end
+
+  # The records an earlier poll filed for `issues`, each under its repo.
+  defp filed!(issues), do: Enum.each(issues, fn {repo_key, issue} -> {:ok, _outcome} = TicketObservation.observe(repo_key, issue) end)
 
   test "a poll result writes each polled ticket's record, and an identical poll writes nothing" do
     repo_key = "observed-#{System.unique_integer([:positive])}"
@@ -44,13 +62,13 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
     assert RunStore.get_ticket_state(issue.id) == record
   end
 
-  test "every repo is due at boot, polled in config order; cross-repo duplicates go to conflicts before dispatch" do
+  test "every repo is due at boot, polled in config order; a ticket both repos return belongs to the one that filed it" do
     repos = [
       %{name: "web", team: "ACME", labels: ["web"]},
       %{name: "api", team: "ACME", labels: ["api"]}
     ]
 
-    issue = %Issue{id: "issue-1", identifier: "ACME-1", title: "Shared", state: "Todo"}
+    issue = %Issue{id: "#{@prefix}-1", identifier: "ACME-1", title: "Shared", state: "Todo"}
 
     fetcher = fn
       %{name: "web"} ->
@@ -69,20 +87,20 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
 
     assert_receive {:polled, "web"}
     refute_receive {:polled, "api"}, 10
-    assert state.repo_poll_due_at_ms == %{"web" => 100, "api" => 0}
+    assert state.repo_poll_due_at_ms == %{"web" => @interval, "api" => 0}
     assert Map.has_key?(state.repo_poll_cache, "web")
     refute Map.has_key?(state.repo_poll_cache, "api")
 
-    assert {:ok, %{dispatchable: [], conflicts: [conflict]}, state} =
+    assert {:ok, %{dispatchable: dispatchable, conflicts: []}, state} =
              Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher, 0)
 
     assert_receive {:polled, "api"}
     # api's next poll is on its stagger slot, half an interval after web's.
-    assert state.repo_poll_due_at_ms == %{"web" => 100, "api" => 150}
-    assert conflict.id == "issue-1"
-    assert conflict.repo_key == nil
-    assert conflict.conflict_repo_keys == ["api", "web"]
-    assert state.conflicts["issue-1"].conflict_repo_keys == ["api", "web"]
+    assert state.repo_poll_due_at_ms == %{"web" => @interval, "api" => @interval + 50}
+    # web's poll filed the ticket, so it dispatches under web; api's poll takes nothing for it.
+    assert own(dispatchable) == [{"ACME-1", "web"}]
+    assert %{repo_key: "web"} = RunStore.get_ticket_state(issue.id)
+    assert state.conflicts == %{}
   end
 
   test "the boot polls warm every repo cache back to back and dispatch unique issues with repo metadata" do
@@ -91,8 +109,8 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
       %{name: "api", team: "ACME", labels: ["api"]}
     ]
 
-    web_issue = %Issue{id: "issue-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
-    api_issue = %Issue{id: "issue-api", identifier: "ACME-API", title: "API", state: "Todo"}
+    web_issue = %Issue{id: "#{@prefix}-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
+    api_issue = %Issue{id: "#{@prefix}-api", identifier: "ACME-API", title: "API", state: "Todo"}
 
     fetcher = fn
       %{name: "web"} -> {:ok, [web_issue]}
@@ -107,20 +125,21 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
     assert {:ok, %{dispatchable: dispatchable, conflicts: []}, _state} =
              Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher, 0)
 
-    assert Enum.map(dispatchable, &{&1.identifier, &1.repo_key}) == [
+    assert own(dispatchable) == [
              {"ACME-API", "api"},
              {"ACME-WEB", "web"}
            ]
   end
 
-  test "poll failure for a warmed repo falls back to cached buckets" do
+  test "a failed poll of a warmed repo still dispatches from the records" do
     repos = [
       %{name: "web", team: "ACME", labels: ["web"]},
       %{name: "api", team: "ACME", labels: ["api"]}
     ]
 
-    web_issue = %Issue{id: "issue-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
-    api_issue = %Issue{id: "issue-api", identifier: "ACME-API", title: "API", state: "Todo"}
+    web_issue = %Issue{id: "#{@prefix}-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
+    api_issue = %Issue{id: "#{@prefix}-api", identifier: "ACME-API", title: "API", state: "Todo"}
+    filed!([{"web", web_issue}, {"api", api_issue}])
 
     fetcher = fn
       %{name: "api"} ->
@@ -142,7 +161,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
 
     assert_receive {:polled, "api"}
 
-    assert Enum.map(dispatchable, &{&1.identifier, &1.repo_key}) == [
+    assert own(dispatchable) == [
              {"ACME-API", "api"},
              {"ACME-WEB", "web"}
            ]
@@ -156,7 +175,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
       %{name: "api", team: "ACME", labels: ["api"]}
     ]
 
-    web_issue = %Issue{id: "issue-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
+    web_issue = %Issue{id: "#{@prefix}-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
 
     fetcher = fn
       %{name: "web"} ->
@@ -186,19 +205,20 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
     assert {:ok, %{dispatchable: dispatchable, conflicts: []}, state} =
              Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher, 250)
 
-    assert Enum.map(dispatchable, &{&1.identifier, &1.repo_key}) == [{"ACME-WEB", "web"}]
+    assert own(dispatchable) == [{"ACME-WEB", "web"}]
     assert state.repo_poll_cache["api"].issues == []
     assert state.repo_poll_due_at_ms["api"] == 350
   end
 
-  test "poll cycle with no due repo rebuilds buckets from cache without fetching" do
+  test "a poll cycle with no due repo dispatches from the records without fetching" do
     repos = [
       %{name: "web", team: "ACME", labels: ["web"]},
       %{name: "api", team: "ACME", labels: ["api"]}
     ]
 
-    web_issue = %Issue{id: "issue-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
-    api_issue = %Issue{id: "issue-api", identifier: "ACME-API", title: "API", state: "Todo"}
+    web_issue = %Issue{id: "#{@prefix}-web", identifier: "ACME-WEB", title: "Web", state: "Todo"}
+    api_issue = %Issue{id: "#{@prefix}-api", identifier: "ACME-API", title: "API", state: "Todo"}
+    filed!([{"web", web_issue}, {"api", api_issue}])
 
     fetcher = fn repo ->
       send(self(), {:unexpected_poll, repo.name})
@@ -221,7 +241,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
 
     assert returned_state.repo_poll_due_at_ms == state.repo_poll_due_at_ms
 
-    assert Enum.map(dispatchable, &{&1.identifier, &1.repo_key}) == [
+    assert own(dispatchable) == [
              {"ACME-API", "api"},
              {"ACME-WEB", "web"}
            ]
@@ -249,7 +269,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
       {:ok, _buckets, state} = poll(state, 0)
       assert_received {:polled, "web"}
       assert_received {:polled, "api"}
-      assert state.repo_poll_due_at_ms == %{"web" => 10_000, "api" => 15_000}
+      assert state.repo_poll_due_at_ms == %{"web" => @interval, "api" => @interval + 5_000}
       state
     end
 
@@ -262,15 +282,15 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
       assert {:ok, _buckets, state} = poll(state, 6_010)
       assert_received {:polled, "api"}
       refute_received {:polled, "web"}
-      assert state.repo_poll_due_at_ms == %{"web" => 10_000, "api" => 16_010}
+      assert state.repo_poll_due_at_ms == %{"web" => @interval, "api" => @interval + 6_010}
 
       # web is due at its own time and api forced again at once: the forced repo goes first.
-      assert {{:poll_at, 10_500}, state} = force(state, "api", 10_500)
-      assert {:ok, _buckets, state} = poll(state, 10_500)
+      assert {{:poll_at, 300_500}, state} = force(state, "api", 300_500)
+      assert {:ok, _buckets, state} = poll(state, 300_500)
       assert_received {:polled, "api"}
       refute_received {:polled, "web"}
 
-      assert {:ok, _buckets, _state} = poll(state, 10_510)
+      assert {:ok, _buckets, _state} = poll(state, 300_510)
       assert_received {:polled, "web"}
     end
 
@@ -311,7 +331,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
 
       assert {:ok, _buckets, state} = poll(state, 8_000)
       assert_received {:polled, "web"}
-      assert state.repo_poll_due_at_ms["web"] == 18_000
+      assert state.repo_poll_due_at_ms["web"] == @interval + 8_000
 
       assert {:ok, _buckets, _state} = poll(state, 8_010)
       refute_received {:polled, _repo}
@@ -320,17 +340,17 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
     test "a forcing that lands while the repo's poll is in flight keeps it due after that poll" do
       state = warmed_state()
 
-      # The poll task took web at 10_000; the move lands before its answer.
-      assert {:ok, _buckets, state} = poll(state, 10_000)
+      # The poll task took web when it was due; the move lands before its answer.
+      assert {:ok, _buckets, state} = poll(state, @interval)
       assert_received {:polled, "web"}
-      assert {{:poll_at, 10_005}, state} = force(state, "web", 10_005)
+      assert {{:poll_at, 300_005}, state} = force(state, "web", 300_005)
 
-      assert {:ok, _buckets, state} = answer(state, {"web", {:ok, []}}, 10_000)
-      assert state.repo_poll_due_at_ms["web"] == 10_005
+      assert {:ok, _buckets, state} = answer(state, {"web", {:ok, []}}, @interval)
+      assert state.repo_poll_due_at_ms["web"] == 300_005
 
-      assert {:ok, _buckets, state} = poll(state, 10_010)
+      assert {:ok, _buckets, state} = poll(state, 300_010)
       assert_received {:polled, "web"}
-      assert state.repo_poll_due_at_ms["web"] == 20_010
+      assert state.repo_poll_due_at_ms["web"] == @interval + 300_010
     end
 
     test "the timed cadence is unchanged without a forcing, and a forcing of a repo no longer configured is dropped" do
@@ -339,13 +359,13 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
       assert {{:poll_at, 6_000}, state} = force(state, "gone", 6_000)
       assert {{:poll_at, 6_000}, ^state} = force(state, nil, 6_000)
 
-      assert {:ok, _buckets, state} = poll(state, 9_999)
+      assert {:ok, _buckets, state} = poll(state, @interval - 1)
       refute_received {:polled, _repo}
-      assert state.repo_poll_due_at_ms == %{"web" => 10_000, "api" => 15_000}
+      assert state.repo_poll_due_at_ms == %{"web" => @interval, "api" => @interval + 5_000}
       assert state.repo_poll_forced == MapSet.new()
       assert state.repo_poll_forced_at_ms == %{}
 
-      assert {:ok, _buckets, _state} = poll(state, 10_000)
+      assert {:ok, _buckets, _state} = poll(state, @interval)
       assert_received {:polled, "web"}
       refute_received {:polled, "api"}
     end
@@ -407,8 +427,8 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     :ok
   end
 
-  defp dispatch_from!(source, extra \\ "") do
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: #{source}\n" <> extra)
+  defp append_symphony_yml!(yaml) do
+    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> yaml)
     Cache.clear()
   end
 
@@ -452,9 +472,7 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     :ok
   end
 
-  test "on the record source each repo is polled every linear.reconcile_interval_ms, after the usual stagger: three reads per repo in fifteen minutes" do
-    dispatch_from!("record")
-
+  test "each repo is polled every linear.reconcile_interval_ms, after the usual stagger: three reads per repo in fifteen minutes" do
     {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 15 * @minute)
     settle()
 
@@ -462,12 +480,12 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     assert polled == ["web", "api", "web", "api", "web", "api"]
     assert state.repo_poll_due_at_ms == %{"web" => 15 * @minute, "api" => 15 * @minute + 30_000}
 
-    # The poll is the reconciler: it ran, and the new tickets it read were applied.
-    assert %{last_run_at: %DateTime{}, applied: 2} = TicketObservation.summary().reconcile
+    # The poll ran, and filed the new tickets it read.
+    assert %{last_run_at: %DateTime{}} = TicketObservation.summary().reconcile
   end
 
   test "the interval follows linear.reconcile_interval_ms" do
-    dispatch_from!("record", "linear:\n  reconcile_interval_ms: 60000\n")
+    append_symphony_yml!("linear:\n  reconcile_interval_ms: 60000\n")
 
     {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 3 * @minute)
     settle()
@@ -476,20 +494,7 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
     assert state.repo_poll_due_at_ms == %{"web" => 3 * @minute, "api" => 3 * @minute + 30_000}
   end
 
-  test "on the poll source the repo poll keeps issues.poll_interval_ms and only observes" do
-    dispatch_from!("poll")
-
-    {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 15 * @minute)
-
-    # Both repos at boot, then one repo a cycle, each every other cycle: fifteen reads per repo in
-    # fifteen minutes, and web's at the start of the next one.
-    assert Enum.frequencies(polled) == %{"web" => 16, "api" => 15}
-    assert state.repo_poll_due_at_ms == %{"web" => 15 * @minute, "api" => 15 * @minute - 30_000}
-    assert TicketObservation.summary().reconcile == %{last_run_at: nil, applied: 0, reapplied: 0, unobserved_filled: 0}
-  end
-
-  test "on the record source a failed poll is tried again after issues.poll_interval_ms" do
-    dispatch_from!("record")
+  test "a failed poll is tried again after issues.poll_interval_ms" do
     state = %Orchestrator.State{poll_interval_ms: 30_000}
 
     failing = fn _repo -> {:error, :linear_unavailable} end

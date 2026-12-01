@@ -113,9 +113,9 @@ defmodule SymphonyElixir.Conductor.Tree do
   require Logger
 
   alias SymphonyElixir.Conductor.{Facts, Message}
-  alias SymphonyElixir.{Config, DirectorMoves, DirectorQueue, Orchestrator, RepoTeams, RunStore, SubIssueWait}
+  alias SymphonyElixir.{Config, DesignAttachments, DirectorMoves, DirectorQueue, Orchestrator, RepoTeams, RunStore}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{TicketChecks, TicketEvents, TicketObservation, TicketPlan, TicketRecord, TicketState}
+  alias SymphonyElixir.{SubIssueWait, TicketChecks, TicketEvents, TicketObservation, TicketPlan, TicketRecord, TicketState}
   alias SymphonyElixir.{Tracker, TransitionGuard}
 
   @urgent 1
@@ -459,6 +459,8 @@ defmodule SymphonyElixir.Conductor.Tree do
       child = %{id: id, identifier: identifier, repo: repo}
       if family != %{}, do: filed(repo_key, issue, child, entry)
       asked(repo, child, entry.ask, issue, opts)
+      # What Linear holds on the new ticket is on its record from the start (`SymphonyElixir.DesignAttachments`).
+      _stored = DesignAttachments.store(repo, child)
       {:ok, child}
     else
       {:error, why} when is_binary(why) -> {:error, why}

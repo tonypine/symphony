@@ -758,8 +758,9 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert_receive {:memory_tracker_comment, "issue-skip-leaves", _}, 5_000
     wait_for_skipped(pid, "issue-skip-leaves")
 
-    # Issue moves out of scope (Done, reassigned, or label change → candidate fetch no longer returns it).
+    # Issue moves out of scope: Symphony moves its record to Done, so the candidates no longer have it.
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
+    put_ticket_phase(Config.repo_key!(), "issue-skip-leaves", "Done")
 
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
