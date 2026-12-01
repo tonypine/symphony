@@ -608,8 +608,9 @@ Which plan run this is:
 When the parent is in `Rework` because a person rejected the plan (Symphony's
 `Cancelled for re-plan:` comment is on it):
 
-- Read why the plan was rejected (the ticket's Decisions and Messages, and its history
-  with `ticket_events`) and write in the workpad what the new plan changes.
+- Read why the plan was rejected: the `reason` of the Director's `rework` move, a
+  `person.action` event in the ticket's history (`ticket_events`). Write in the
+  workpad what the new plan changes.
 - Symphony has cancelled the rejected plan's sub-tickets that were still in
   `Backlog`, and listed them in a comment on the parent. A `Backlog` sub-ticket a
   person added outside the plan run (a follow-up idea) stays; leave it alone and
@@ -633,10 +634,11 @@ What triggers it:
 - State: only `Plan Review`. To have a plan in any other state revised, a person
   moves the parent to `Rework` with Move to… in the Director.
 
-1. Read what was asked since the plan was handed over for review: the ticket's
-   Decisions and Messages, and its history with `ticket_events`. List in the workpad
-   what each one asks. The answers to the plan's questions are the ticket's
-   Decisions. Apply each answer
+1. Read what was asked since the plan was handed over for review: an Ask for
+   Changes is the `reason` of the Director's `changes` move, a `person.action` event
+   in the ticket's history (`ticket_events`); the answers Send Decisions gave to the
+   plan's questions are the ticket's Decisions; a message is in its Messages. List in
+   the workpad what each one asks. Apply each answer
    to the plan, and ask any choice the revision leaves open with
    `linear_request_human_action`, as the plan run's step 4 says.
 2. Edit the existing artifacts in place instead of posting new copies: documents

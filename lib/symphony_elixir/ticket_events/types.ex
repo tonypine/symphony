@@ -643,7 +643,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
           blocker: :string,
           kind: {:enum, ~w(done released)},
           label: :string,
-          run_stopped: :boolean
+          run_stopped: :boolean,
+          reason: :string
         ] ++
           @signal,
       idempotency: :writer

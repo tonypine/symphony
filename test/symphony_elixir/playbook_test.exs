@@ -193,7 +193,11 @@ defmodule SymphonyElixir.PlaybookTest do
     assert flat =~ "### Plan revision run (a person asked for changes to the plan under review)"
     assert flat =~ "(Ask for Changes or Send Decisions in the Director, or a message)"
     assert flat =~ "State: only `Plan Review`. To have a plan in any other state revised, a person moves the parent to `Rework`"
-    assert flat =~ "the ticket's Decisions and Messages, and its history with `ticket_events`"
+    # Each source the revision and the re-plan read holds what they need: the Director's move
+    # carries its reason on the ticket's history (DirectorMovesTest proves it).
+    assert flat =~ "an Ask for Changes is the `reason` of the Director's `changes` move, a `person.action` event in the ticket's history (`ticket_events`)"
+    assert flat =~ "the answers Send Decisions gave to the plan's questions are the ticket's Decisions; a message is in its Messages."
+    assert flat =~ "Read why the plan was rejected: the `reason` of the Director's `rework` move, a `person.action` event in the ticket's history (`ticket_events`)."
     assert flat =~ "documents with `linear_update_document`, the HTML screens as the `Plan pipeline` says, and artifact comments (use cases, features, journeys and so on) with `linear_update_comment`"
     assert flat =~ "Leave every sub-ticket outside `Backlog` as it is."
     assert flat =~ "Never move it to `Waiting on sub-tickets` and never promote a sub-ticket"

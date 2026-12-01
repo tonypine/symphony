@@ -562,7 +562,7 @@ findings, each with its file and line range, its comments and unread files, and 
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
+`restart`; `force` is legacy; an Ask for Changes or a Rework carries the person's `reason`), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result, which the run that ran the tests records
@@ -5370,7 +5370,7 @@ Scoped Linear tool extension contract:
   hold (the documents a ticket's runs created), using Symphony's configured tracker auth for the
   current session. What the record holds (the ticket's state, phase, ask, plan, checks, comments,
   sub-tickets, dependencies, decisions and pull request) an agent reads through Symphony's own
-  tools (`ticket_plan`, `ticket_events`, `ticket_repo`), never through a Linear tool.
+  tools (`ticket_plan`, `ticket_events`, `ticket_repo`).
 - Availability: only meaningful when `issues.provider == "linear"` and valid Linear auth is configured.
 - Tool names MUST be safe for the targeted protocol's tool-name schema; dotted names such as
   `linear.update_state` MUST NOT be advertised to Codex Responses API sessions.

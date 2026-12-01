@@ -641,6 +641,11 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert_received {:memory_tracker_state_update, "plan", "Rework"}
       assert [%{"move" => "changes", "to_state" => "Rework"}] = audit_records()
       assert [{"phase.entered", %{via: "changes", to: "Rework"}}] = ticket_events("repo-director", "plan", "phase.entered")
+
+      # The revision run reads what the person asked from the ticket's history.
+      assert ticket_events("repo-director", "plan", "person.action") == [
+               {"person.action", %{action: "move", move: "changes", from: "Plan Review", to: "Rework", reason: "Ask the questions in plain words"}}
+             ]
     end
 
     test "a revision Linear refuses to start says the changes are posted but not applied", %{opts: opts} do
@@ -685,6 +690,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert {:ok, %{to_state: "Rework", commented: true}} = DirectorMoves.move(:rework, "MOT-30", %{reason: "No"}, opts)
       refute_received {:memory_tracker_comment, _id, _body}
       assert_received {:memory_tracker_state_update, "plan", "Rework"}
+
+      # The move that went through carries the person's reason on the ticket's history, for the re-plan run.
+      assert [_refused, {"person.action", %{move: "rework", to: "Rework", reason: "No"}}] = ticket_events("repo-director", "plan", "person.action")
 
       # Once the move went through, the same reason later is a new comment.
       assert {:ok, _result} = DirectorMoves.move(:rework, "MOT-30", %{reason: "No"}, opts)
