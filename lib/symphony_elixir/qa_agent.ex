@@ -730,8 +730,7 @@ defmodule SymphonyElixir.QaAgent do
     You are verifying the epic itself, not running a script: the user stories and journeys its
     sub-tickets were meant to deliver, end to end on the merged result, judged with critical
     thinking — what a careful engineer does before closing an epic. Read the epic's plan documents
-    and its comments with your Linear tools (`linear_get_document`, `linear_get_comments`) and
-    verify against what they define.
+    with `linear_get_document` and its plan with `ticket_plan`, and verify against what they define.
     #{epic_journey_text(journey)}
     #{proof_routing(job, journey)}
     #{operator_only_steps()}
@@ -746,8 +745,8 @@ defmodule SymphonyElixir.QaAgent do
     before shipping. Automated end-to-end suites (Playwright and friends) belong to CI: use their
     results as evidence, and walk yourself every step that no named test proves. Where the
     journeys come from the epic plan — this ticket is a sub-ticket —
-    read the parent issue and its plan documents with your Linear tools and verify against the
-    journeys they define.
+    read the parent's plan documents with `linear_get_document` and verify against the journeys
+    they define.
     #{journey_text(source, text)}#{plan_scope(journey)}
     #{proof_routing(job, journey)}
     #{operator_only_steps()}
@@ -960,8 +959,8 @@ defmodule SymphonyElixir.QaAgent do
 
     Agents cannot change these paths: the sandbox denies the writes and CI fails a PR whose own
     commits touch them: #{paths}. The executor hands a criterion that only a change to one of them
-    can meet to a person: it files a sub-issue (read them with `linear_get_subissues`) or names the
-    follow-up ticket in its `## Symphony Workpad` comment (read it with `linear_get_comments`). When
+    can meet to a person: it files a sub-issue or names the follow-up ticket in its
+    `## Symphony Workpad` comment. When
     such a hand-off exists, the criterion is out of this PR's scope: mark its step `skipped`, name the
     follow-up ticket's identifier in `details`, and do not fail the verdict on it. Without a hand-off,
     mark it `fail` and ask for the follow-up ticket in `findings`. Never skip a criterion that a
@@ -982,9 +981,8 @@ defmodule SymphonyElixir.QaAgent do
     merged result on `#{Map.get(job, :base_ref)}` does not meet is a gap: mark it `fail` and put the
     gap in `findings`, so Symphony can file it as a follow-up sub-ticket. Expand a row that groups
     several IDs (such as "UC1 to UC8", or a range of sub-tickets) into one step per ID, named after
-    the ID, with its own verdict. Reuse the evidence that already exists: the merged sub-tickets
-    (`linear_get_subissues`) and their commits in `git log`, the tests that cover the row, the plan
-    documents and the comments, and the code. Mark a row `skipped` only for a reason you state in
+    the ID, with its own verdict. Reuse the evidence that already exists: the merged sub-tickets'
+    commits in `git log`, the tests that cover the row, the plan documents, and the code. Mark a row `skipped` only for a reason you state in
     `details` that this QA host cannot get past, such as a check only a person or a device this host
     lacks can do, and set `needs_person` when that is why. The number of rows, or not having walked
     them one by one, is not a reason. Symphony does not accept `pass` when no checklist row is

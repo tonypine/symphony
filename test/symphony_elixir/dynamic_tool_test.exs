@@ -149,7 +149,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   test "tool_specs advertises scoped Linear tools and not raw GraphQL" do
     tool_names = Enum.map(DynamicTool.tool_specs(), & &1["name"])
 
-    assert "linear_get_current_issue" in tool_names
     assert "linear_update_state" in tool_names
     assert "linear_attach_file" in tool_names
     assert "github_get_pull_request" in tool_names
@@ -633,7 +632,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   describe "replies and linear_update_subissue" do
-    test "linear_add_comment replies under a comment, and linear_get_comments shows the thread" do
+    test "linear_add_comment replies under a comment" do
       {:ok, registry} = CommentRegistry.start_link()
       test_pid = self()
 
@@ -641,10 +640,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         send(test_pid, {:linear_client_called, query, variables})
 
         cond do
-          query =~ "SymphonyAgentIssueComments" ->
-            reply = %{"id" => "reply", "body" => "Done", "parent" => %{"id" => "c1"}}
-            {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [reply]}}}}}
-
           query =~ "SymphonyAgentCommentBody" ->
             {:ok, %{"data" => %{"comment" => %{"body" => "Can this be split?"}}}}
 
@@ -666,11 +661,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         response = DynamicTool.execute("linear_add_comment", %{"body" => "Done", "parent_id" => parent_id}, opts)
         assert %{"error" => %{"code" => "invalid_comment_parent"}} = Jason.decode!(response["output"])
       end
-
-      response = DynamicTool.execute("linear_get_comments", %{}, opts)
-      assert [%{"id" => "reply", "parent" => %{"id" => "c1"}}] = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, query, _variables}
-      assert query =~ "parent { id }"
     end
 
     test "is advertised outside the read-only scope" do
@@ -900,7 +890,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       qa_tools = Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
 
       assert "linear_attach_file" in qa_tools
-      assert "linear_get_parent_issue" in qa_tools
+      assert "linear_get_document" in qa_tools
       assert "github_get_pr_checks" in qa_tools
       refute Enum.any?(~w(linear_update_state linear_add_comment linear_update_comment linear_create_subissue github_push_branch github_create_pull_request), &(&1 in qa_tools))
 
@@ -1446,65 +1436,21 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   describe "a filed ticket's title and description (TP-1701)" do
-    # Linear answers every read with a title and description on each issue, at every depth: the
-    # current issue, its parent, its siblings, its sub-issues and its comments' issue.
-    defp ticket_text_client do
-      issue = fn id, identifier -> %{"id" => id, "identifier" => identifier, "title" => "Title of #{identifier}", "description" => "Ask of #{identifier}"} end
+    test "no scope is given a Linear read of a ticket: the documents read is the one Linear read" do
+      removed = ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_comments linear_get_related_issues)
 
-      answer =
-        "issue-fv"
-        |> issue.("TP-10")
-        |> Map.merge(%{
-          "state" => %{"name" => "In Progress"},
-          "labels" => %{"nodes" => [%{"name" => "plan"}]},
-          "parent" => Map.put(issue.("issue-1", "TP-1"), "children", %{"nodes" => [issue.("issue-2", "TP-2"), issue.("issue-fv", "TP-10")]}),
-          "children" => %{"nodes" => [issue.("issue-4", "TP-4")]},
-          "comments" => %{"nodes" => [%{"id" => "c-1", "body" => "QA report", "parent" => nil}]}
-        })
-
-      fn _query, _variables, _opts -> {:ok, %{"data" => %{"issue" => answer}}} end
-    end
-
-    defp ticket_text_keys(%{} = map) do
-      here = for key <- ["title", "description"], Map.has_key?(map, key), do: key
-      here ++ Enum.flat_map(Map.values(map), &ticket_text_keys/1)
-    end
-
-    defp ticket_text_keys(list) when is_list(list), do: Enum.flat_map(list, &ticket_text_keys/1)
-    defp ticket_text_keys(_value), do: []
-
-    test "no Linear read returns the title or description of the current issue, its parent, siblings, sub-issues or blockers" do
-      # TP-10 depends on TP-3, as Symphony stores it, and Symphony's record of TP-3 holds a title.
-      for {id, identifier} <- [{"issue-fv", "TP-10"}, {"issue-3", "TP-3"}] do
-        :ok =
-          RunStore.put_ticket_state(%{
-            repo_key: "default",
-            issue_id: id,
-            issue_identifier: identifier,
-            title: "Record title",
-            phase: "Todo"
-          })
+      for scope <- [:default, :read_only, :qa] do
+        reads = for %{"name" => "linear_get_" <> _rest = name} <- DynamicTool.tool_specs(scope), do: name
+        assert reads == ["linear_get_document"], "#{scope} lists #{inspect(reads)}"
       end
 
-      :ok = RunStore.add_dependency("issue-fv", "issue-3", :done)
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
 
-      # Documents are not tickets: `linear_get_document` reads the run's own documents and their titles.
-      reads = for %{"name" => "linear_get_" <> _rest = name} <- DynamicTool.tool_specs(), name != "linear_get_document", do: name
-      assert Enum.sort(reads) == ["linear_get_comments", "linear_get_current_issue", "linear_get_parent_issue", "linear_get_related_issues", "linear_get_subissues"]
-
-      opts = [issue: %Issue{id: "issue-fv"}, linear_client: ticket_text_client()]
-      calls = Enum.map(reads, &{&1, %{}}) ++ [{"linear_get_related_issues", %{"identifier" => "TP-1"}}, {"linear_get_related_issues", %{"identifier" => "TP-3"}}]
-
-      for {tool, args} <- calls do
-        response = DynamicTool.execute(tool, args, opts)
-        assert response["success"] == true, "#{tool} #{inspect(args)} failed: #{response["output"]}"
-        output = Jason.decode!(response["output"])
-        assert output not in [nil, [], %{}], "#{tool} #{inspect(args)} returned nothing to check"
-        assert ticket_text_keys(output) == [], "#{tool} #{inspect(args)} returned a ticket's title or description: #{response["output"]}"
+      for tool <- removed ++ ["linear.get_current_issue", "linear.get_comments"], scope <- [:default, :read_only, :qa] do
+        response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: scope, linear_client: no_linear)
+        assert %{"error" => %{"code" => "tool_not_found", "supportedTools" => supported}} = Jason.decode!(response["output"])
+        refute Enum.any?(removed, &(&1 in supported))
       end
-
-      response = DynamicTool.execute("linear_get_related_issues", %{}, opts)
-      assert Enum.map(Jason.decode!(response["output"]), &{&1["relation"], &1["identifier"]}) == [{"inverse_relation", "TP-3"}, {"parent", "TP-1"}, {"sibling", "TP-2"}, {"sub_issue", "TP-4"}]
     end
 
     test "linear_create_subissue is the only Linear tool taking a ticket's title and description" do
@@ -1533,64 +1479,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", field => "New"}, no_linear)
         assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => [^field]}} = Jason.decode!(response["output"])
       end
-    end
-  end
-
-  describe "linear_get_related_issues" do
-    setup do
-      # TP-10 depends on its sibling TP-2, as Symphony stores it; the parent and siblings are read from Linear.
-      for {id, identifier} <- [{"issue-fv", "TP-10"}, {"issue-2", "TP-2"}] do
-        :ok =
-          RunStore.put_ticket_state(%{repo_key: "default", issue_id: id, issue_identifier: identifier, title: "Slice", phase: "Todo"})
-      end
-
-      :ok = RunStore.add_dependency("issue-fv", "issue-2", :done)
-
-      family = %{
-        "id" => "issue-fv",
-        "parent" => %{"id" => "issue-1", "identifier" => "TP-1", "title" => "Parent", "children" => %{"nodes" => [%{"id" => "issue-2", "identifier" => "TP-2", "title" => "Slice"}]}}
-      }
-
-      client = fn query, variables, _opts ->
-        if query =~ "SymphonyAgentRelatedIssues",
-          do: {:ok, %{"data" => %{"issue" => family}}},
-          else: {:ok, %{"data" => %{"issue" => %{"id" => variables.id, "identifier" => "TP-2", "comments" => %{"nodes" => [%{"id" => "qa", "body" => "QA report"}]}}}}}
-      end
-
-      [opts: [issue: %Issue{id: "issue-fv"}, tool_scope: :read_only, linear_client: client]]
-    end
-
-    test "lists the family, and reads a sibling's comments in the read-only scope", %{opts: opts} do
-      assert %{"inputSchema" => %{"properties" => properties}} = Enum.find(DynamicTool.tool_specs(:read_only), &(&1["name"] == "linear_get_related_issues"))
-      assert properties |> Map.keys() |> Enum.sort() == ["comment_limit", "identifier"]
-      assert "linear_get_related_issues" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
-
-      response = DynamicTool.execute("linear_get_related_issues", %{}, opts)
-      assert Enum.map(Jason.decode!(response["output"]), &{&1["relation"], &1["identifier"]}) == [{"inverse_relation", "TP-2"}, {"parent", "TP-1"}, {"sibling", "TP-2"}]
-
-      response = DynamicTool.execute("linear_get_related_issues", %{"identifier" => "TP-2", "comment_limit" => 10}, opts)
-      assert response["success"] == true
-      assert %{"relations" => ["blocked_by", "sibling"], "comments" => [%{"id" => "qa", "body" => body}]} = Jason.decode!(response["output"])
-      assert body == PromptSafety.linear_issue_comment_body("QA report")
-    end
-
-    test "returns explicit error payloads", %{opts: opts} do
-      for {args, code} <- [
-            {%{"identifier" => "TP-99"}, "issue_outside_family"},
-            {%{"comment_limit" => 5}, "invalid_related_issue_identifier"},
-            {%{"identifier" => "TP-2", "comment_limit" => 0}, "invalid_limit"}
-          ] do
-        response = DynamicTool.execute("linear_get_related_issues", args, opts)
-        refute response["success"]
-        assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
-      end
-
-      response = DynamicTool.execute("linear_get_related_issues", %{"identifier" => "TP-99"}, opts)
-      assert %{"error" => %{"message" => message, "related_issues" => ["TP-2", "TP-1"]}} = Jason.decode!(response["output"])
-      assert message =~ "TP-99 is not the parent, a sibling, a sub-issue or a blocker"
-
-      response = DynamicTool.execute("linear_get_related_issues", %{"issue_id" => "issue-other"}, opts)
-      assert %{"error" => %{"code" => "scope_argument_rejected"}} = Jason.decode!(response["output"])
     end
   end
 
@@ -2582,7 +2470,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert %{"error" => %{"code" => "truncated_comment_body", "message" => message}} =
              Jason.decode!(response["output"])
 
-    assert message =~ "linear_get_comments"
+    assert message =~ "Send the comment's full text."
   end
 
   test "add_comment refuses a body that reads as a person's ruling" do

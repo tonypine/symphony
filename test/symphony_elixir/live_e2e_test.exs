@@ -337,25 +337,13 @@ defmodule SymphonyElixir.LiveE2ETest do
     project_slug=#{project_slug}
 
     Step 2:
-    You must use the scoped Linear tools to inspect the current issue and read:
-    - existing comments
-    - team workflow states
-
     A turn that only creates the file is incomplete. Do not stop after Step 1.
 
-    If the exact comment body below is not already present, post exactly one comment on the current issue with this exact body:
+    Post exactly one comment on the current issue, with `linear_add_comment`, with this exact body:
     #{expected_comment("{{ issue.identifier }}", project_slug)}
-
-    Use `linear_get_comments` to check for the comment, and `linear_add_comment`
-    to create it only if needed.
 
     Step 3:
     Move the current issue to `Done` with `linear_update_state`.
-
-    Step 4:
-    Verify all outcomes with one final scoped Linear read:
-    - the exact comment body is present
-    - the issue state is completed
 
     Do not ask for approval.
     Stop only after all three conditions are true:

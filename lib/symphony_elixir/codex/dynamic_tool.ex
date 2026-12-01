@@ -25,53 +25,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   @tool_schemas [
     %{
-      "name" => "linear_get_current_issue",
-      "description" => "Read the current Linear issue: its identifier, state, team, project, branch, url, assignee and priority. Its ask and plan are Symphony's record: read them with ticket_plan.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
-    },
-    %{
-      "name" => "linear_get_subissues",
-      "description" => "Read direct child issues of the current Linear issue: identifier, state and url of each.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
-    },
-    %{
-      "name" => "linear_get_parent_issue",
-      "description" => "Read the parent issue of the current Linear issue, if any: its identifier, state and url.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
-    },
-    %{
-      "name" => "linear_get_comments",
-      "description" => "Read comments on the current Linear issue, newest first. A reply carries its thread's first comment id in `parent.id`.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 100}
-        }
-      }
-    },
-    %{
-      "name" => "linear_get_related_issues",
-      "description" =>
-        "Without arguments, list the current Linear issue's family as summaries: the issues it blocks and is blocked by, its parent, its siblings (the parent's other sub-issues) and its sub-issues. Each summary gives the identifier, the relation and the state. Pass `identifier` to read one of them in full, with its state, labels, relations and comments (newest first), such as a sibling's QA report or the parent's workpad. Any other issue is refused.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "identifier" => %{
-            "type" => "string",
-            "description" => "Identifier (e.g. TP-12) of the parent, a sibling, a sub-issue or a blocker (either direction) to read in full."
-          },
-          "comment_limit" => %{
-            "type" => "integer",
-            "minimum" => 1,
-            "maximum" => 100,
-            "description" => "How many of its latest comments to read with `identifier` (default 50)."
-          }
-        }
-      }
-    },
-    %{
       "name" => "linear_update_state",
       "description" =>
         "Move the current Linear issue to a state in its team's workflow. Moving it to Merging is refused: only a human can approve a merge. A retired state (Auto Review, In Review, Human Review) is refused, and so are Code Review, QA and Epic Review, which only the machine enters. Plan Review is a plan parent's handoff. Asking for Backlog while the issue is In Progress or Rework sets a Blocked hold instead of moving it.",
@@ -1403,11 +1356,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   @allowed_arguments %{
-    "linear_get_current_issue" => [],
-    "linear_get_subissues" => [],
-    "linear_get_parent_issue" => [],
-    "linear_get_comments" => ["limit"],
-    "linear_get_related_issues" => ["identifier", "comment_limit"],
     "linear_update_state" => ["state_name_or_id"],
     "linear_add_comment" => ["body", "parent_id"],
     "linear_update_comment" => ["comment_id", "body"],
@@ -1504,11 +1452,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
   @allowed_arguments Map.merge(@allowed_arguments, TicketLedger.tool_arguments())
   @legacy_tool_aliases %{
-    "linear.get_current_issue" => "linear_get_current_issue",
-    "linear.get_subissues" => "linear_get_subissues",
-    "linear.get_parent_issue" => "linear_get_parent_issue",
-    "linear.get_comments" => "linear_get_comments",
-    "linear.get_related_issues" => "linear_get_related_issues",
     "linear.update_state" => "linear_update_state",
     "linear.add_comment" => "linear_add_comment",
     "linear.update_comment" => "linear_update_comment",
@@ -1533,11 +1476,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github.get_failed_run_log" => "github_get_failed_run_log"
   }
   @read_only_tools MapSet.new([
-                     "linear_get_current_issue",
-                     "linear_get_subissues",
-                     "linear_get_parent_issue",
-                     "linear_get_comments",
-                     "linear_get_related_issues",
                      "linear_get_document",
                      "github_get_pull_request",
                      "github_get_pr_checks",
@@ -1692,19 +1630,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       _scope ->
         :ok
     end
-  end
-
-  defp execute_linear_tool("linear_get_current_issue", context, _args, opts), do: Linear.get_current_issue(context, opts)
-  defp execute_linear_tool("linear_get_subissues", context, _args, opts), do: Linear.get_subissues(context, opts)
-  defp execute_linear_tool("linear_get_parent_issue", context, _args, opts), do: Linear.get_parent_issue(context, opts)
-  defp execute_linear_tool("linear_get_related_issues", context, args, opts) when map_size(args) == 0, do: Linear.get_related_issues(context, opts)
-
-  defp execute_linear_tool("linear_get_related_issues", context, args, opts) do
-    Linear.get_related_issue(context, Map.get(args, "identifier"), Map.get(args, "comment_limit"), opts)
-  end
-
-  defp execute_linear_tool("linear_get_comments", context, args, opts) do
-    Linear.get_comments(context, Map.get(args, "limit"), opts)
   end
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
@@ -2587,30 +2512,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload(:invalid_related_issue_identifier) do
-    %{
-      "error" => %{
-        "code" => "invalid_related_issue_identifier",
-        "message" => "linear_get_related_issues `identifier` must be an issue identifier such as TP-12. Call it without arguments to list the issues it can read."
-      }
-    }
-  end
-
-  defp tool_error_payload(:invalid_limit) do
-    %{"error" => %{"code" => "invalid_limit", "message" => "The comment limit must be a positive integer."}}
-  end
-
-  defp tool_error_payload({:issue_outside_family, identifier, related_issues}) do
-    %{
-      "error" => %{
-        "code" => "issue_outside_family",
-        "message" =>
-          "#{identifier} is not the parent, a sibling, a sub-issue or a blocker of the current issue, so linear_get_related_issues does not read it. It reads only the issues listed in `related_issues`.",
-        "related_issues" => related_issues
-      }
-    }
-  end
-
   defp tool_error_payload(:subissue_not_returned) do
     %{"error" => %{"code" => "subissue_not_returned", "message" => "Linear did not return the created sub-issue."}}
   end
@@ -3030,7 +2931,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "truncated_comment_body",
         "message" =>
-          "The comment body contains Symphony's `[... truncated by Symphony: ... exceeded N characters ...]` marker, so it was copied from a cut read and would delete the text past the cut. Read the comment again with `linear_get_comments` and send its full text."
+          "The comment body contains Symphony's `[... truncated by Symphony: ... exceeded N characters ...]` marker, so it was copied from a cut read and would delete the text past the cut. Send the comment's full text."
       }
     }
   end
