@@ -187,6 +187,8 @@ defmodule SymphonyElixir.PlanBriefTest do
       ExUnit.CaptureLog.capture_log(fn ->
         assert {:error, :issue_not_found} = PlanBrief.capture(@ticket, no_issue)
         assert {:error, {:unexpected_response, %{"errors" => _}}} = PlanBrief.capture(@ticket, unreadable)
+        assert_received {:linear_read, _query, %{id: @issue_id}}
+        assert_received {:linear_read, _query, %{id: @issue_id}}
 
         :ok = RunStore.update_ticket_state(@issue_id, %{labels: []})
         assert {:error, :not_a_plan} = PlanBrief.capture(@ticket, opts())
