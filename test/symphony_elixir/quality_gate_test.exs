@@ -253,7 +253,8 @@ defmodule SymphonyElixir.QualityGateTest do
     end
 
     test "a ticket whose messages can't be read is scored with no comments" do
-      evaluate([issue("ID-UNREAD", comments: [%{author: "Tony", body: "A message"}])], config_enabled(), %{}, provider_module: SeeingProvider, store: UnreadableStore)
+      unread = issue("ID-UNREAD", comments: [%{author: "Tony", body: "A message"}])
+      evaluate([unread], config_enabled(), %{}, provider_module: SeeingProvider, store: UnreadableStore)
       assert_received {:scored_comments, []}
     end
 
