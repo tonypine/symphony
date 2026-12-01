@@ -75,10 +75,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
   machine's or a person's (a question is asked through the question tool), and a legacy type is
   never an agent's.
 
-  `tests.ran` is a run's test result, which the run that ran the tests records itself as data: how
-  many tests `passed` and how many `failed` (both required), and, when it knows them, how many were
-  `skipped` and how long they took (`duration_ms`). Nothing reads it out of a command's output or any
-  other text.
+  `tests.ran` is a run's test result, recorded as data: how many tests `passed` and how many
+  `failed` (both required), and, when it knows them, how many were `skipped`, how long they took
+  (`duration_ms`) and the test `files` that ran. The `run_tests` tool records it for the run
+  (`SymphonyElixir.AgentTools.RunTests`), with the counts its test framework's results state and the
+  files it ran, which is how it runs each file once per round of the `code` step; a run that ran
+  tests another way records the counts itself, never pasted output.
 
   An `evidence` may carry a `proof`: the walkthrough step it proves and the test. Its files are the
   event's artifacts (the tool's top-level `artifacts`), never a payload field: an evidence payload
@@ -731,12 +733,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
         ] ++ @signal,
       idempotency: :writer
     },
-    # A run's test result, as the run that ran the tests states it: counts, never read from output.
+    # A run's test result: its counts, and the test files `run_tests` ran.
     "tests.ran" => %{
       writers: [:agent],
       run_kinds: :any,
       required: [passed: :non_neg_integer, failed: :non_neg_integer],
-      optional: [skipped: :non_neg_integer, duration_ms: :non_neg_integer],
+      optional: [skipped: :non_neg_integer, duration_ms: :non_neg_integer, files: {:list, {:string, 500}, 100}],
       idempotency: :writer
     },
     "finding.recorded" => %{

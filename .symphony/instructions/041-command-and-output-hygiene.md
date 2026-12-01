@@ -6,22 +6,21 @@
   seconds before polling again unless there is a specific reason to expect
   immediate failure output.
 {% if run.step_runner %}- Checks are the step list's, not yours. This run follows a step list: after
-  your turn Symphony runs the build, the checks and the tests itself, with your
-  session closed, and a step that fails brings the run back to the step it
-  names with its output. Run none of them: write the code, record what you
-  changed, and end the turn. CI is the gate for the full suite, the 100%
-  coverage report and Dialyzer, and they never run locally either.
-{% else %}- CI is the gate: it runs the full test suite, the 100% coverage report and
-  Dialyzer on every push. Locally, a run with no step list runs the test it is
-  fixing and the push check, nothing heavier: the slow checks are several times
-  slower in the sandbox than in CI, CI runs them again anyway, and several
-  agents running them at once overload the shared host.
+  your turn Symphony runs the build and the checks itself, with your session
+  closed, and a step that fails brings the run back to the step it names with
+  its output. Run none of them: write the code, record what you changed, and
+  end the turn. CI is the gate for Dialyzer, which never runs locally either.
+  How tests run is under `Tests`.
+{% else %}- CI is the gate: it runs the slow checks and Dialyzer on every push. Locally,
+  a run with no step list runs the push check, nothing heavier: the slow checks
+  are several times slower in the sandbox than in CI, CI runs them again
+  anyway, and several agents running them at once overload the shared host.
+  How tests run is under `Tests`.
 {% endif %}- In sandboxed Elixir runs, `mix` commands need no Hex
   install or env overrides. Symphony passes the host's `MIX_HOME` and
   `MIX_ARCHIVES` to the agent so Hex and Rebar resolve, and points `HEX_HOME`,
   `ELIXIR_MAKE_CACHE_DIR` and Dialyzer's core PLTs at a cache folder your
-  sandbox may write (`SYMPHONY_AGENT_CACHE_DIR`). Don't set them yourself. The
-  test suite keeps MCP socket dirs under a writable `TMPDIR`.
+  sandbox may write (`SYMPHONY_AGENT_CACHE_DIR`). Don't set them yourself.
 - Your `$TMPDIR` is private to this run (`/tmp/symphony-run-<hash>`), so other
   concurrent runs never write to it: use it directly for scratch files, without
   ad-hoc subfolders to avoid collisions. Symphony removes it when the run
@@ -33,8 +32,7 @@
   lower CPU priority anyway. To reproduce a timing flake, make the race
   deterministic instead: inject the delay or the message order, use the
   injectable clock, and add explicit synchronisation (wait on a message or a
-  monitor, not a sleep). Then prove it stable with a repeated run
-  (`--repeat-until-failure N`) of the targeted test only.
+  monitor, not a sleep).
 - Don't leave background processes running: stop any server or watcher before
   ending the turn. When the run ends, Symphony kills only the agent's own
   process group. A detached process escapes it: it is reparented to launchd in
