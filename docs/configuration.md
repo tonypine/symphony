@@ -3268,7 +3268,7 @@ Neither key has a control in the macOS app yet.
 Linear runs, in place of `issues.poll_interval_ms` (a failed poll is still tried again after
 `issues.poll_interval_ms`). The poll only files the tickets Symphony has not seen and projects again
 Symphony's own writes that failed. A whole number of at least `60000` (one minute); a lower value is
-refused, naming `linear.reconcile_interval_ms`. See [`dispatch`](#dispatch). It has no control in the macOS app yet (TP-1228).
+refused, naming `linear.reconcile_interval_ms`. See [`dispatch`](#dispatch). In the macOS app, Settings' Dispatch group holds its control.
 
 ### `dispatch`
 
@@ -3401,8 +3401,7 @@ slot over `issues.poll_interval_ms`, and a poll that fails is tried again after
   makes no request beyond the poll's.
 
 The second and third steps run on their own after the poll, so the cycle never waits on them. The
-reconciler never decides a phase: it only projects the record's own. Under `poll` the repository
-poll runs every `issues.poll_interval_ms` and only observes, as before.
+reconciler never decides a phase: it only projects the record's own.
 
 `/api/v1/state`'s `reconcile` also carries `last_run_at`, `interval_ms`, `applied` (changes made in
 Linear its observations applied), `reapplied` (failed writes it made again) and

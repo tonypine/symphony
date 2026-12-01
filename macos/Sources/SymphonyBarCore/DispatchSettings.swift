@@ -25,9 +25,8 @@ public enum DispatchSettingsError: LocalizedError, Equatable {
     }
 }
 
-/// The dispatch settings in the text of a `symphony.yml`: `dispatch.shadow_window`, how many poll cycles the shadow
-/// report (`DispatchShadowReport`) counts its differences over; and `linear.reconcile_interval_ms`, how often the Linear
-/// poll reconciles the record with Linear while dispatch reads the record (`ReconcileReport`), shown in whole minutes.
+/// The dispatch settings in the text of a `symphony.yml`: `dispatch.shadow_window`, still accepted and with no effect;
+/// and `linear.reconcile_interval_ms`, how often the Linear poll runs (`ReconcileReport`), shown in whole minutes.
 /// Only the lines of the settings that change are rewritten, or inserted with `dispatch:` when missing, so the rest of
 /// the file stays as it is.
 public struct DispatchSettings: Equatable {
