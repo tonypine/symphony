@@ -124,17 +124,16 @@ Do not copy these links into comments or the workpad: they stop working.
   seconds before polling again unless there is a specific reason to expect
   immediate failure output.
 - Checks are the step list's, not yours. This run follows a step list: after
-  your turn Symphony runs the build, the checks and the tests itself, with your
-  session closed, and a step that fails brings the run back to the step it
-  names with its output. Run none of them: write the code, record what you
-  changed, and end the turn. CI is the gate for the full suite, the 100%
-  coverage report and Dialyzer, and they never run locally either.
+  your turn Symphony runs the build and the checks itself, with your session
+  closed, and a step that fails brings the run back to the step it names with
+  its output. Run none of them: write the code, record what you changed, and
+  end the turn. CI is the gate for Dialyzer, which never runs locally either.
+  How tests run is under `Tests`.
 - In sandboxed Elixir runs, `mix` commands need no Hex
   install or env overrides. Symphony passes the host's `MIX_HOME` and
   `MIX_ARCHIVES` to the agent so Hex and Rebar resolve, and points `HEX_HOME`,
   `ELIXIR_MAKE_CACHE_DIR` and Dialyzer's core PLTs at a cache folder your
-  sandbox may write (`SYMPHONY_AGENT_CACHE_DIR`). Don't set them yourself. The
-  test suite keeps MCP socket dirs under a writable `TMPDIR`.
+  sandbox may write (`SYMPHONY_AGENT_CACHE_DIR`). Don't set them yourself.
 - Your `$TMPDIR` is private to this run (`/tmp/symphony-run-<hash>`), so other
   concurrent runs never write to it: use it directly for scratch files, without
   ad-hoc subfolders to avoid collisions. Symphony removes it when the run
@@ -146,8 +145,7 @@ Do not copy these links into comments or the workpad: they stop working.
   lower CPU priority anyway. To reproduce a timing flake, make the race
   deterministic instead: inject the delay or the message order, use the
   injectable clock, and add explicit synchronisation (wait on a message or a
-  monitor, not a sleep). Then prove it stable with a repeated run
-  (`--repeat-until-failure N`) of the targeted test only.
+  monitor, not a sleep).
 - Don't leave background processes running: stop any server or watcher before
   ending the turn. When the run ends, Symphony kills only the agent's own
   process group. A detached process escapes it: it is reparented to launchd in
@@ -184,6 +182,19 @@ Do not copy these links into comments or the workpad: they stop working.
 - `push`: keep remote branch current and publish updates.
 - `pull`: keep branch updated with latest `origin/main` before handoff.
 - `land`: only when Symphony dispatches you for a ticket in `Merging` (GitHub auto-merge could not be used), explicitly open and follow `.agents/skills/land/SKILL.md`, which includes the `land` loop.
+
+## Tests
+
+- This run follows a step list. When a step comes back with failures, fix every
+  one it returned in one pass.
+- After fixing, you may run each test file you changed or that failed once,
+  with `run_tests`, to catch obvious mistakes. Then end the step: the step
+  list runs the build, the checks and the full test and coverage pass.
+- Never run tests or coverage through the shell, whatever command the repo's
+  own notes (such as `AGENTS.md`) give for them. The one exception is the
+  repeated run that proves a flaky test fixed (`CI failure triage protocol`).
+- `run_tests` returns the counts and the failures only, and records them on
+  the ticket as `tests.ran`: never record that event yourself.
 
 ## Status map
 
@@ -318,16 +329,17 @@ again on the default branch and on other PRs.
 
 1. Read the check summary via `github_get_pr_checks()` to identify which check
    failed, then read the failed-step log excerpt via `github_get_failed_run_log()`.
-2. Diagnose the root cause, fix it, rerun the failing tests and the targeted checks
-   locally (not the full suite: CI reruns it on push), then loop back through the
-   validation, diff-review, commit, and push gates.
+2. Diagnose the root cause, fix it, rerun the targeted checks locally and the
+   failing test files once with `run_tests` (not the full suite: CI reruns it on
+   push), then loop back through the validation, diff-review, commit, and push
+   gates.
 3. A test that fails only some of the time is a defect like any other. Find why it
    fails only some of the time (a race, an order or timing dependence, state shared
    between tests) and fix it at that cause: make the race deterministic by injecting
    the delay or the message order, and wait on a message or a monitor, not a sleep.
-   Prove the fix with a repeated run of that test alone (its file and line, with
-   `--repeat-until-failure 500`), and record the command and its result in the
-   workpad.
+   Prove the fix with a repeated run of that test alone in the shell (its file and
+   line, with its runner's repeat option, 500 times), and record the command and
+   its result in the workpad.
 4. Fix a failure in code the ticket didn't touch the same way, on the same branch: it
    blocks this PR and every other one until someone fixes it. Say in the workpad and
    the PR description which failure the fix is for and that it is outside the
@@ -720,10 +732,10 @@ In this repository, a QA pass of the Director has two environments: the committe
     - Update the workpad immediately after each meaningful milestone (for example: reproduction complete, code change landed, validation run, review feedback addressed).
     - For tickets that started as `Todo` with an attached PR, run the full PR feedback sweep protocol immediately after kickoff and before new feature work.
     - Write the ticket's brief before anything else you record: the first `ticket_record` of your first delegated step is a `brief.written`, with `text` (what the ticket does and why, in a person's words, under 1,200 characters: no module names, no endpoint paths, no backticks) and `walkthrough` (the steps a person takes to see it work, as prose). The newest brief is the one the Director shows first and every later run's prompt carries in the ticket's history; the Linear description stays as it is.
-    - Record your work on the ticket's history as you go, with `ticket_record`: `step.completed` for each delegated step of the step list when you end it (its `outcome`: `passed`, `failed` with the step it `returns_to`, or `skipped` with a `reason`), `evidence` for every screenshot or output you attach (a `caption` saying what it shows, and the files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`, which refuses a field its type lacks; a measured value goes in the payload's `measures`, one object each with what was measured as `name`, the number as `value`, its `unit`, and `expected` when there is an expected number), `tests.ran` each time you ran tests (how many `passed` and how many `failed` as numbers, with `skipped` and `duration_ms` when you know them; never paste the output in their place), and a `note` for a choice a later run should know. The tool's description lists every type's payload shape, and a refused call writes nothing and returns the valid shape. The Director's timeline shows these events as the run works.
+    - Record your work on the ticket's history as you go, with `ticket_record`: `step.completed` for each delegated step of the step list when you end it (its `outcome`: `passed`, `failed` with the step it `returns_to`, or `skipped` with a `reason`), `evidence` for every screenshot or output you attach (a `caption` saying what it shows, and the files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`, which refuses a field its type lacks; a measured value goes in the payload's `measures`, one object each with what was measured as `name`, the number as `value`, its `unit`, and `expected` when there is an expected number), and a `note` for a choice a later run should know. The tool's description lists every type's payload shape, and a refused call writes nothing and returns the valid shape. The Director's timeline shows these events as the run works.
 5.  Leave the checks to the step list.
-    - This run follows a step list: once you end the `code` step, Symphony runs the build, the checks and the tests itself, with your session closed. A step that fails brings the run back to `code` with its output: fix what it names and end the step again.
-    - Do not run the build, the format, specs or lint checks, the tests, the coverage check or the Swift build and tests yourself, and never the full suite or Dialyzer: write the code, commit it, record what you changed, and end the turn. CI is the gate for the full suite, the 100% coverage report and Dialyzer.
+    - This run follows a step list: once you end the `code` step, Symphony runs the build and the checks itself, with your session closed. A step that fails brings the run back to `code` with its output: fix what it names and end the step again.
+    - Do not run the build, the format, specs or lint checks or the Swift build yourself, and never Dialyzer: write the code, commit it, record what you changed, and end the turn. How tests run is under `Tests`.
     - A run never pushes a test it has not seen pass: a test that drives an app's window runs in the QA VM in the `window_tests` step (declare a new one in `macos/Tests/window-tests.json`), and when no step can run a test you wrote, stop and say so with the question tool instead of pushing it.
     - Execute every ticket-provided `Validation`/`Test Plan`/`Testing` requirement that is not a check the step list runs (a preview to read, a fixture to render); treat unmet items as incomplete work.
     - You may make temporary local proof edits to validate assumptions; revert every one before you commit, and document them in the workpad `Notes`.

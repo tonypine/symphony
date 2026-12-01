@@ -4749,6 +4749,34 @@ Every run kind, the reviewer and QA included, gets three tools on the current ti
 | `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
 | `ticket_repo` | Reads the repository the ticket belongs to, from its record, with no argument: `key`, `github_repository` (`owner/repo`, `null` when it has none), `base_branch` and `workflow` (the `WORKFLOW.md` Symphony reads: `file`, `source` `ref` or `local`, and `read_from`, the remote base branch or the file's path). A ticket whose record names no configured repository is the `no_repo` refusal, logged. An implementation or rework run's prompt carries the same attributes in its runtime context. |
 
+### The `run_tests` tool
+
+A coding run (not the reviewer, not QA) runs test files with `run_tests`, which takes `files`, the
+paths of test files relative to the workspace, and runs them on Symphony's host in the run's workspace
+(a workspace on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
+`excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why,
+plus `more_failures`) and, for a project whose tests reached no result (a build error, a timeout), its
+last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
+files that ran.
+
+Each file runs once per round of the run's `code` step: a round starts at the latest `step.started` of
+the step `code` the run recorded, else at its `run.started`, and a file a `tests.ran` of the run named
+since then is refused. A file must be a file in the workspace, with no `..`.
+
+Symphony finds the test framework itself, per file: the file's project is the nearest directory at or
+above it that holds a marker one adapter knows, and the files of each project run in one command from
+that project's directory, all within 10 minutes. A file under no known project, or that is not a test
+file of its project, is refused.
+
+| Adapter | Project marker | Test files | Command |
+| --- | --- | --- | --- |
+| ExUnit | `mix.exs` | `test/**/*_test.exs` | `mix test <files>`, its text output read |
+| Gradle | `settings.gradle(.kts)` and `gradlew` | `<module>/src/test/(kotlin\|java)/…` | `./gradlew --continue <task> --rerun --tests <class>…`: `testDebugUnitTest` for a module applying an Android plugin, else `test`; the JUnit XML of `<module>/build/test-results/<task>/` the run wrote |
+| Swift package | `Package.swift` | `Tests/<Target>/…/*.swift` | `swift test --disable-sandbox --build-system native --parallel --xunit-output <report> --filter <Target>.<File>` |
+| Go | `go.mod` | `*_test.go` | `go test -json <package dirs> -run '^(<the file's test functions>)$'` |
+| Vitest | `package.json` listing `vitest` | `*.test.*`, `*.spec.*`, `__tests__/…` | `vitest run <files> --reporter=junit --outputFile=<report>`, through the lockfile's package manager (`pnpm exec`, `yarn`, `bunx`, else `npx`) |
+| Jest | `package.json` listing `jest` | as Vitest | `jest <files> --json --outputFile=<report>`, through the lockfile's package manager |
+
 ### Push check
 
 `github_push_branch` pushes through Symphony, outside the agent sandbox, with repo git hooks turned

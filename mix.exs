@@ -171,7 +171,8 @@ defmodule SymphonyElixir.MixProject do
   def application do
     [
       mod: {SymphonyElixir.Application, []},
-      extra_applications: [:logger],
+      # `:xmerl` reads the JUnit XML reports of `run_tests` (`SymphonyElixir.TestRunner.JUnitReport`).
+      extra_applications: [:logger, :xmerl],
       included_applications: [:mnesia],
       env: [build: build_env()]
     ]

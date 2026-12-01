@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{GitHub, Linear, QaPictures, TicketLedger}
+  alias SymphonyElixir.AgentTools.{GitHub, Linear, QaPictures, RunTests, TicketLedger}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
@@ -538,6 +538,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @ticket_tool_schemas TicketLedger.tool_specs()
   @ticket_tools MapSet.new(@ticket_tool_schemas, & &1["name"])
   @tool_schemas @tool_schemas ++ @ticket_tool_schemas
+
+  # Runs the repository's tests (`SymphonyElixir.AgentTools.RunTests`): a coding run's tool, never the
+  # reviewer's or QA's.
+  @tool_schemas @tool_schemas ++ [RunTests.tool_spec()]
 
   # Host-side macOS app tools (`SymphonyElixir.QaDriver`), listed and allowed only in
   # the `:qa` scope.
@@ -1389,6 +1393,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_list_pr_reviews" => [],
     "github_get_failed_run_log" => [],
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
+    "run_tests" => ["files"],
     "qa_build" => [],
     "qa_launch_app" => [
       "api_fixtures",
@@ -1596,6 +1601,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("ticket_record", context, args, opts), do: TicketLedger.record(context, args, opts)
   defp execute_tool("ticket_plan", context, _args, _opts), do: TicketLedger.plan(context)
   defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
+  defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
   defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
 
   defp execute_authorized_tool(tool, context, args, opts) do
@@ -1918,6 +1924,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp encode_payload(payload), do: inspect(payload)
 
   defp tool_error_payload({:ticket_ledger, error}), do: %{"error" => error}
+  defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
     %{

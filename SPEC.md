@@ -541,9 +541,10 @@ which a verdict stored before them still reads from), `decision.requested`,
 `restart`; `force` is legacy; an Ask for Changes or a Rework carries the person's `reason`), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
-model below), `evidence`, `tests.ran` (a run's test result, which the run that ran the tests records
-itself as data: how many `passed` and `failed`, both required, and optionally `skipped` and
-`duration_ms`; never read from a command's output or any other text), `finding.recorded` (QA
+model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
+`failed`, both required, and optionally `skipped`, `duration_ms` and the test `files` that ran;
+the `run_tests` tool records it from its test framework's results, and a run that ran tests
+another way states the counts itself, never pasting output), `finding.recorded` (QA
 runs), `finding.resolved`, `finding.confirmed` (machine only: a QA pass confirmed a resolution),
 `checklist.answered`, `drift.detected`, `drift.reverted` and
 `drift.revert_failed` (written by older builds only, still read), `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,
@@ -5592,6 +5593,13 @@ Scoped GitHub tool extension contract:
   (`gh run view --job <id> --log-failed`), bounded: at most 400 lines per job, each line clipped,
   and at most 10 jobs, counting the rest. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
+- `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST take
+  only test files relative to the workspace (a path with `..`, a folder or a path that is not a file
+  is refused), MUST find each file's test framework from the workspace (the nearest project marker
+  at or above it), MUST run each file at most once per round of the run's `code` step (from the
+  latest `step.started` of `code`, else the run's `run.started`), reading only the ticket's record,
+  and MUST return the counts and the failures only, bounded, never the full output. It records the
+  result on the ticket as `tests.ran` with the files that ran.
 - `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
   and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
   through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
