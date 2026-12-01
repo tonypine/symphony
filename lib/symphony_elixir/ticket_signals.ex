@@ -134,6 +134,87 @@ defmodule SymphonyElixir.TicketSignals do
     :ok
   end
 
+  @parents_marker "ticket_signals.parents_backfilled"
+
+  @doc """
+  Puts the sub-ticket `child` (its `id` and `identifier`) under `parent` (its `identifier`, and its
+  `title` when known) on the sub-ticket's own record, the moment Symphony files it, then brings it
+  into the parent's record (`sync_parent/1`). The record is created when the ticket has none yet: the
+  read that files it keeps the parent already there. Linear is never read for it, so a sub-ticket
+  Symphony files runs through its parent's slot and counts among its sub-tickets at once.
+  Best-effort like every recording here. No-ops without a repo key, an id or a parent's identifier.
+  """
+  @spec record_parent(String.t() | nil, map(), map()) :: :ok
+  def record_parent(repo_key, %{id: child_id} = child, %{identifier: parent_identifier} = parent)
+      when is_binary(repo_key) and is_binary(child_id) and is_binary(parent_identifier) do
+    link = %{identifier: parent_identifier, title: Map.get(parent, :title)}
+
+    case write_parent(repo_key, child_id, Map.get(child, :identifier), link) do
+      :ok -> sync_parent(child_id)
+      :unchanged -> :ok
+      error -> log_error(error, "write the parent #{parent_identifier} on the record of issue_id=#{child_id}")
+    end
+  end
+
+  def record_parent(_repo_key, _child, _parent), do: :ok
+
+  defp write_parent(repo_key, child_id, child_identifier, link) do
+    case RunStore.get_ticket_state(child_id) do
+      {:error, _reason} = error ->
+        error
+
+      nil ->
+        repo_key
+        |> TicketState.new(child_id, %{issue_identifier: child_identifier, parent: link})
+        |> RunStore.put_ticket_state()
+
+      record ->
+        if same_parent?(record, link.identifier),
+          do: :unchanged,
+          else: RunStore.update_ticket_state(child_id, %{parent: link})
+    end
+  end
+
+  defp same_parent?(record, parent_identifier), do: match?(%{parent: %{identifier: ^parent_identifier}}, TicketState.normalize(record))
+
+  @doc """
+  Once: every sub-ticket Symphony filed before it wrote the parent on the sub-ticket's record
+  (`record_parent/3`) gets it now, from the `ticket.filed` events of kind `split_off` its parent's
+  history holds. A sub-ticket with no record yet, or one that already names a parent, is left as it
+  is. Returns how many records took a parent.
+  """
+  @spec backfill_parents() :: non_neg_integer()
+  def backfill_parents do
+    case RunStore.get_marker(@parents_marker) do
+      nil ->
+        linked = link_filed_sub_tickets()
+        _ = RunStore.put_marker(@parents_marker, DateTime.utc_now())
+        Logger.info("Put #{linked} sub-ticket(s) Symphony filed under their parent on their records")
+        linked
+
+      _done_or_unreadable ->
+        0
+    end
+  end
+
+  defp link_filed_sub_tickets do
+    records = for record <- List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])), do: TicketState.normalize(record)
+    by_id = Map.new(records, &{&1.issue_id, &1})
+    by_identifier = Map.new(records, &{&1.issue_identifier, &1})
+    filed = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_events(types: ["ticket.filed"]), do: []))
+
+    Enum.count(filed, fn event ->
+      with %{kind: "split_off", identifier: identifier} <- event.payload,
+           %{issue_identifier: parent_identifier} = parent when is_binary(parent_identifier) <- Map.get(by_id, event.issue_id),
+           %{parent: nil, issue_id: child_id, repo_key: repo_key} <- Map.get(by_identifier, identifier) do
+        :ok = record_parent(repo_key, %{id: child_id, identifier: identifier}, %{identifier: parent_identifier, title: parent.title})
+        true
+      else
+        _not_a_sub_ticket_to_link -> false
+      end
+    end)
+  end
+
   defp write_sub_issues(parent, sub_issues) do
     with :ok <- RunStore.update_ticket_state(parent.issue_id, %{sub_issues: sub_issues}),
          do: ObservabilityPubSub.broadcast_ticket_record_changed(parent.repo_key, parent.issue_id, [:sub_issues])
