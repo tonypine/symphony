@@ -31,7 +31,6 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     def set_machine_label(_issue_id, _name), do: raise("Linear is down")
     def clear_machine_label(_issue_id, _name), do: raise("Linear is down")
     def update_issue_description(_issue_id, _description), do: raise("Linear is down")
-    def fetch_plan_comments(_issue_id), do: raise("Linear is down")
   end
 
   # A tracker whose write of the description shows whether another writer can have it meanwhile.
@@ -75,8 +74,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
             :memory_tracker_add_issue_label_result,
             :memory_tracker_remove_issue_label_result,
             :memory_tracker_update_issue_description_result,
-            :memory_tracker_create_comment_result,
-            :memory_tracker_plan_comments
+            :memory_tracker_create_comment_result
           ],
           do: Application.delete_env(:symphony_elixir, key)
     end)
@@ -531,27 +529,25 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
   end
 
   describe "the request comment and its reply" do
-    test "a request is posted once, byte for byte as the request it was asked with, and a second projection writes nothing" do
+    test "a request is posted once, byte for byte as the request it was asked with, keeping the id Linear gave it" do
       {:ok, question} = Questions.ask(@ticket, request_with_tradeoffs(), request: true, asked_in: "Rework", at: @at)
 
       expected = Request.render_hold(request_with_tradeoffs(), "Rework") <> "\n\n<!-- symphony:question #{question.id} -->"
       assert_received {:memory_tracker_comment, @issue_id, ^expected}
-      assert_received {:memory_tracker_plan_comments, @issue_id}
-      assert stored().projected.comments == %{question.id => %{comment: nil, reply: nil}}
+      assert [question.id] == Map.keys(stored().projected.comments)
+      assert %{comment: "memory-comment-" <> _suffix, reply: nil} = stored().projected.comments[question.id]
       assert [%{question_id: id, comment: ^expected, stamp: nil, reply: nil}] = Projector.desired(stored()).comments
       assert id == question.id
 
       assert Projector.apply(stored()) == :ok
       assert Projector.project_now(@ticket) == :ok
       refute_received {:memory_tracker_comment, _issue_id, _body}
-      refute_received {:memory_tracker_plan_comments, _issue_id}
     end
 
     test "a question no request comment shows posts nothing" do
       {:ok, _question} = Questions.ask(@ticket, @request, at: @at)
 
       refute_received {:memory_tracker_comment, _issue_id, _body}
-      refute_received {:memory_tracker_plan_comments, _issue_id}
       assert Projector.desired(stored()).comments == []
     end
 
@@ -577,45 +573,23 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert expected == "## Action withdrawn\n\nNot needed any more."
     end
 
-    test "a person's reply in Linear is the answer, and an answer no person gave posts no reply" do
+    test "an answer no person gave posts no reply" do
       {:ok, question} = ask_posted()
-      comments!([request_comment("c-1", question), %{id: "r-1", body: "Ship today", parent_id: "c-1", created_at: @at}])
-
-      {:ok, _answered} = Questions.answer(@ticket, question.id, "Ship today")
+      {:ok, _answered} = Questions.answer(@ticket, question.id, "Ship today", by: %{kind: :symphony, name: "Symphony"})
       refute_received {:memory_tracker_reply, _issue_id, _parent, _body}
       assert %{comment: "c-1", reply: "answered:" <> _at} = stored().projected.comments[question.id]
-
-      {:ok, other} = Questions.ask(@ticket, %{@request | title: "Another call"}, request: true, at: @at)
-      comments!([request_comment("c-2", other)])
-      {:ok, _answered} = Questions.answer(@ticket, other.id, "Ship today", by: %{kind: :symphony, name: "Symphony"})
-      refute_received {:memory_tracker_reply, _issue_id, _parent, _body}
-      assert %{comment: "c-2", reply: "answered:" <> _at} = stored().projected.comments[other.id]
     end
 
-    test "an answer taken back and given again is replied again; a reply before the reopen does not count" do
+    test "an answer taken back and given again is replied again" do
       {:ok, question} = ask_posted()
       {:ok, _answered} = Questions.answer(@ticket, question.id, "Ship today", at: @at)
       assert_received {:memory_tracker_reply, @issue_id, "c-1", _body}
 
       {:ok, _reopened} = Questions.reopen(@ticket, question.id, at: DateTime.add(@at, 60))
-      comments!([request_comment("c-1", question), %{id: "r-1", body: "Decision", parent_id: "c-1", created_at: DateTime.add(@at, 1)}])
       {:ok, _answered} = Questions.answer(@ticket, question.id, "Wait for the release", at: DateTime.add(@at, 120))
 
       expected = DirectorMoves.decide_comment([%{question: question.question, answer: "Wait for the release"}])
       assert_received {:memory_tracker_reply, @issue_id, "c-1", ^expected}
-    end
-
-    test "a request already on Linear is found by its hidden line, or by its title when it carries none, and not posted again" do
-      {:ok, question} = ask_unprojected(@request)
-
-      comments!([
-        %{id: "other", body: "A note", parent_id: nil, created_at: @at},
-        %{id: "c-old", body: Request.render_hold(@request, "In Progress"), parent_id: nil, created_at: @at}
-      ])
-
-      assert Projector.project_now(@ticket) == :ok
-      refute_received {:memory_tracker_comment, _issue_id, _body}
-      assert stored().projected.comments == %{question.id => %{comment: "c-old", reply: nil}}
     end
 
     test "a question asked before it said whether a request shows it is one an old record's Needs Decision hold carried, or one projected" do
@@ -636,12 +610,11 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       :ok = RunStore.update_ticket_state(@issue_id, %{projected: %{labels: [], section: nil}})
 
       assert Projector.project_now(@ticket) == :ok
-      refute_received {:memory_tracker_plan_comments, _issue_id}
       refute_received {:memory_tracker_reply, _issue_id, _parent, _body}
       assert %{reply: "answered:" <> _at, comment: nil} = stored().projected.comments[question.id]
     end
 
-    test "a question that ended with its request never on Linear posts no reply" do
+    test "a question that ended with its request never posted posts no reply" do
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [{:error, :linear_down}])
       {:ok, question} = capture_log_result(fn -> Questions.ask(@ticket, @request, request: true, at: @at) end)
       assert stored().projected.comments == %{}
@@ -652,16 +625,16 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert %{comment: nil, reply: "answered:" <> _at} = stored().projected.comments[question.id]
     end
 
-    test "a request it posted that Linear no longer lists takes the reply under the id it read, else as a comment" do
-      {:ok, question} = ask_unprojected(@request)
-      comments!([%{id: "c-old", body: Request.render_question(question), parent_id: nil, created_at: nil}])
-      assert Projector.project_now(@ticket) == :ok
-      comments!([])
+    test "a reply goes under the request by the id Linear gave it, and as a comment when the record lacks that id" do
+      {:ok, question} = Questions.ask(@ticket, @request, request: true, at: @at)
+      assert_received {:memory_tracker_comment, @issue_id, _request}
+      assert %{comment: "memory-comment-" <> _suffix = request_id} = stored().projected.comments[question.id]
       {:ok, _answered} = Questions.answer(@ticket, question.id, "Ship today")
-      assert_received {:memory_tracker_reply, @issue_id, "c-old", _body}
+      assert_received {:memory_tracker_reply, @issue_id, ^request_id, "Decision from the Director:" <> _rest}
 
       {:ok, other} = Questions.ask(@ticket, %{@request | title: "Another call"}, request: true, at: @at)
       assert_received {:memory_tracker_comment, @issue_id, _request}
+      put_comment_id(other, nil)
       {:ok, _answered} = Questions.answer(@ticket, other.id, "Ship today")
       assert_received {:memory_tracker_comment, @issue_id, "Decision from the Director:" <> _rest}
       assert %{comment: nil, reply: "answered:" <> _at} = stored().projected.comments[other.id]
@@ -681,20 +654,16 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert Projector.commented?(@ticket, question.id)
     end
 
-    test "a reply Linear refuses is pending and posted by the next apply; a comment read Linear refuses is pending" do
+    test "a reply Linear refuses is pending and posted by the next apply" do
       {:ok, question} = ask_posted()
       Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [{:error, :linear_down}])
 
       capture_log(fn -> {:ok, _answered} = Questions.answer(@ticket, question.id, "Ship today") end)
       refute_received {:memory_tracker_reply, _issue_id, _parent, _body}
       assert %{state: :answered} = Questions.find(@ticket, question.id)
-      assert %{comment: nil, reply: nil} = stored().projected.comments[question.id]
+      assert %{comment: "c-1", reply: nil} = stored().projected.comments[question.id]
       assert [%{type: :pause}] = stored().pending_projection
 
-      Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, {:error, :linear_down})
-      capture_log(fn -> assert Projector.project_now(@ticket) == {:error, :linear_down} end)
-
-      comments!([request_comment("c-1", question)])
       assert Projector.project_now(@ticket) == :ok
       assert_received {:memory_tracker_reply, @issue_id, "c-1", _body}
       assert Projector.apply(stored(), tracker: RaisingTracker) == :ok
@@ -733,12 +702,18 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     |> Map.put(:unblocks, "the release notes")
   end
 
-  # A request asked and posted, with Linear listing it as comment c-1.
+  # A request asked and posted, Linear giving its comment the id c-1.
   defp ask_posted do
     {:ok, question} = Questions.ask(@ticket, @request, request: true, at: @at)
     assert_received {:memory_tracker_comment, @issue_id, _body}
-    comments!([request_comment("c-1", question)])
+    put_comment_id(question, "c-1")
     {:ok, question}
+  end
+
+  # The request comment's id the record keeps for the question.
+  defp put_comment_id(question, id) do
+    projected = put_in(stored().projected, [:comments, question.id], %{comment: id, reply: nil})
+    :ok = RunStore.update_ticket_state(@issue_id, %{projected: projected})
   end
 
   # A request question asked while the projector did not own the comments.
@@ -747,13 +722,6 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     asked = Questions.ask(@ticket, request, request: true, at: @at)
     Application.put_env(:symphony_elixir, :pause_projector, true)
     asked
-  end
-
-  defp request_comment(id, question), do: %{id: id, body: Request.render_question(question), parent_id: nil, created_at: question.asked_at}
-
-  defp comments!(comments) do
-    linear = %{state_changes: [], comments: comments}
-    Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{@issue_id => linear})
   end
 
   defp capture_log_result(fun) do

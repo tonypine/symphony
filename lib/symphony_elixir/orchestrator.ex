@@ -29,7 +29,6 @@ defmodule SymphonyElixir.Orchestrator do
     InstructionsHold,
     Notifications,
     Pauses,
-    PlanComments,
     PlanReview,
     Providers,
     ProviderUsage,
@@ -202,8 +201,6 @@ defmodule SymphonyElixir.Orchestrator do
       budget_exhausted: MapSet.new(),
       parked_parents: MapSet.new(),
       breakdown_reviews: %{},
-      plan_comment_checks: %{},
-      plan_comments_since: nil,
       merging_ci_waits: %{},
       # The tickets that hold a dispatch slot, by issue id (`SymphonyElixir.Dispatch.Slots`), with a
       # live run or without one: each one's identifier, state, repository and since when it holds it.
@@ -315,7 +312,6 @@ defmodule SymphonyElixir.Orchestrator do
       retry_attempts: retry_attempts,
       completed_run_metadata: completed_run_metadata,
       shipped: ShippedToday.hydrate(recent_runs, DateTime.utc_now()),
-      plan_comments_since: DateTime.utc_now(),
       codex_totals: codex_totals,
       rate_limits: nil,
       tracker_health: empty_tracker_health(config.tracker.kind),
@@ -742,7 +738,6 @@ defmodule SymphonyElixir.Orchestrator do
           |> maybe_put_runtime_value(:workspace_path, runtime_info[:workspace_path])
           |> maybe_put_runtime_value(:agent_module, runtime_info[:agent_module])
           |> maybe_put_runtime_value(:agent_session, runtime_info[:agent_session])
-          |> maybe_put_runtime_value(:comment_ids, runtime_info[:comment_ids])
           |> maybe_put_runtime_value(:linked, runtime_info[:linked])
           |> maybe_put_runtime_value(:start_head, runtime_info[:start_head])
           |> Map.put(:last_event_at, last_event_at)
@@ -2292,8 +2287,7 @@ defmodule SymphonyElixir.Orchestrator do
     :parent,
     :url,
     :repo_key,
-    :created_at,
-    :last_comment_at
+    :created_at
   ]
 
   defp dispatch_side(side, :poll), do: side.cache
@@ -2308,7 +2302,7 @@ defmodule SymphonyElixir.Orchestrator do
   # project and branch) comes from the issue Symphony already holds for the ticket when it has one
   # (the poll cache's for a candidate, a run's or the started candidate's for the tick and the
   # revalidation), with the `updatedAt` it was read at, so the quality gate keys its verdict on the
-  # text it scored and the plan-comment reader sees the comments. A ticket only the records have has
+  # text it scored. A ticket only the records have has
   # none of it until its repo's poll reads it.
   defp with_held_text(%Issue{} = issue, nil), do: issue
   defp with_held_text(%Issue{} = issue, %Issue{} = held), do: struct(held, Map.take(issue, @record_issue_fields))
@@ -2694,10 +2688,6 @@ defmodule SymphonyElixir.Orchestrator do
     do: issues |> review_breakdown_parents(state, opts) |> await_tracker_tasks()
 
   @doc false
-  @spec act_on_plan_comments_for_test(term(), [Issue.t()]) :: term()
-  def act_on_plan_comments_for_test(%State{} = state, issues) when is_list(issues), do: state |> act_on_plan_comments(issues) |> await_tracker_tasks()
-
-  @doc false
   @spec tend_owed_turns_for_test(term()) :: term()
   def tend_owed_turns_for_test(%State{} = state), do: state |> tend_owed_turns() |> await_tracker_tasks()
 
@@ -2919,7 +2909,6 @@ defmodule SymphonyElixir.Orchestrator do
       terminal_state_set()
     )
     |> reconcile_missing_watching_issue_ids(issue_ids, issues)
-    |> act_on_plan_comments(issues)
   end
 
   defp apply_watching_issue_states_result(%State{} = state, _issue_ids, {:error, reason}) do
@@ -3994,7 +3983,6 @@ defmodule SymphonyElixir.Orchestrator do
       issues
       |> park_breakdown_parents(release_pause_held_retries(state))
       |> then(&review_breakdown_parents(issues, &1))
-      |> act_on_plan_comments(issues)
       |> check_update_window()
 
     state =
@@ -4214,7 +4202,7 @@ defmodule SymphonyElixir.Orchestrator do
   # A human's review of a `breakdown` parent's plan: approving it (Plan Review to the waiting state)
   # promotes its Backlog sub-issues to Todo, rejecting it (Rework) cancels them before the re-plan.
   # `breakdown_reviews` maps each parent to the Backlog sub-issues last acted on, so a re-poll
-  # showing the same ones does not ask Linear again; a parent that needs nothing is dropped.
+  # showing the same ones does not read its history again; a parent that needs nothing is dropped.
   defp review_breakdown_parents(issues, %State{} = state, opts \\ []) do
     settings = Config.settings!()
 
@@ -4251,8 +4239,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp finish_breakdown_review(%State{} = state, _context, _failed), do: state
 
-  defp review_breakdown_parent(%Issue{id: issue_id} = issue, action, settings, run_store) do
-    case Tracker.fetch_breakdown_history(issue_id) do
+  # The parent's history comes from Symphony's record (`BreakdownReview.history/2`), never Linear.
+  defp review_breakdown_parent(%Issue{} = issue, action, settings, run_store) do
+    case BreakdownReview.history(issue, run_store) do
       {:ok, history} ->
         review_breakdown_history(issue, action, history, settings, run_store)
 
@@ -4327,133 +4316,6 @@ defmodule SymphonyElixir.Orchestrator do
     case Tracker.create_comment(issue_id, BreakdownReview.comment(action, moved)) do
       :ok -> :ok
       {:error, reason} -> Logger.warning("Failed to comment on breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-    end
-  end
-
-  # A person's new comment on a `breakdown` parent's plan (see `PlanComments`): a plan under review
-  # goes to `Rework`, where the plan is revised in place, and an approved plan gets a reply. Parents
-  # waiting for review come from the watching refresh (which watches `Plan Review` like any
-  # non-active state), approved ones from the candidates. Under `dispatch.source: record` a parent in
-  # `Plan Review` is rebuilt from its record, which keeps no comments but the newest one's time a
-  # read that carried them brought: no by-id read is made to see it.
-  # `plan_comment_checks` keeps the newest comment each parent's poll showed once it was acted on,
-  # so Linear is read again only when a newer comment shows up. `plan_comments_since` is when this
-  # orchestrator started: comments on an approved plan from before it get no reply.
-  defp act_on_plan_comments(%State{} = state, issues) do
-    settings = Config.settings!()
-    terminal_states = terminal_state_set()
-
-    Enum.reduce(issues, state, fn issue, state ->
-      with action when not is_nil(action) <- PlanComments.action(issue, terminal_states, settings),
-           false <- parent_busy?(state, :plan_comments, issue.id),
-           %DateTime{} = newest <- newest_comment_at(issue),
-           true <- newer_comment?(newest, Map.get(state.plan_comment_checks, issue.id)) do
-        start_plan_comments_read(state, issue, action, newest)
-      else
-        _skip -> state
-      end
-    end)
-  end
-
-  defp start_plan_comments_read(%State{} = state, %Issue{id: issue_id} = issue, action, newest) do
-    last_run = last_run(state, issue_id)
-    started_at = state.plan_comments_since
-    read = fn -> {:ok, read_plan_comments(issue, action, last_run, started_at)} end
-    start_tracker_task(state, %{kind: :plan_comments, issue_ids: [issue_id], newest: newest}, read)
-  end
-
-  defp finish_plan_comments(%State{} = state, %{issue_ids: [issue_id], newest: newest}, {:ok, true}),
-    do: %{state | plan_comment_checks: Map.put(state.plan_comment_checks, issue_id, newest)}
-
-  defp finish_plan_comments(%State{} = state, _context, _failed), do: state
-
-  defp read_plan_comments(%Issue{id: issue_id} = issue, action, last_run, started_at) do
-    case Tracker.fetch_plan_comments(issue_id) do
-      {:ok, feedback} ->
-        pending = PlanComments.pending(action, feedback, issue.state, last_run, started_at)
-        log_plan_comments_read(issue, action, feedback, pending, last_run, started_at)
-        act_on_pending_plan_comments(issue, action, pending)
-
-      {:error, reason} ->
-        Logger.warning("Failed to read comments on breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-    end
-  end
-
-  # Each read says what it saw, so a person's comment the poll passed over can be traced: an empty
-  # read caches the newest comment, and the parent is not read again until a newer one shows up.
-  defp log_plan_comments_read(issue, action, feedback, pending, last_run, started_at) do
-    since = PlanComments.since(action, feedback, issue.state, last_run, started_at)
-    owned = last_run |> Kernel.||(%{}) |> Map.get(:comment_ids) |> List.wrap() |> length()
-
-    Logger.debug(
-      "Read breakdown parent's plan comments: #{issue_context(issue)} action=#{action} comments=#{length(feedback.comments)} " <>
-        "pending=#{length(pending)} owned=#{owned} since=#{inspect(since)}"
-    )
-  end
-
-  defp act_on_pending_plan_comments(_issue, _action, []), do: true
-
-  defp act_on_pending_plan_comments(%Issue{id: issue_id} = issue, :revise, comments) do
-    # The move is recorded before it is made, so a review reading the parent's history never sees it
-    # without the record that marks it as Symphony's own. The parent goes to `Rework` to be revised
-    # in place, and that record is what keeps `BreakdownReview` from reading
-    # the move as the person's rejection of the plan — which is what cancels its sub-issues.
-    _ = issue_id |> RunStore.put_own_state_move(DateTime.utc_now()) |> log_run_store_error("record breakdown parent move")
-
-    ctx = %{repo_key: issue_repo_key(issue)}
-    to_state = TransitionGuard.target(:plan_revise, ctx)
-
-    case TransitionGuard.perform(issue_id, :plan_revise, ctx) do
-      :ok ->
-        record_signal(issue, "plan verdict", %{outcome: "changes", to: to_state})
-        Logger.info("Moved breakdown parent to #{to_state} to revise its plan from #{length(comments)} new comment(s): #{issue_context(issue)}")
-        true
-
-      {:error, reason} ->
-        Logger.warning("Failed to move breakdown parent to #{to_state} for its plan's comments: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-    end
-  end
-
-  defp act_on_pending_plan_comments(%Issue{id: issue_id} = issue, :answer, comments) do
-    comments
-    |> Enum.map(&PlanComments.thread_id/1)
-    |> Enum.uniq()
-    |> Enum.map(fn thread_id ->
-      case Tracker.create_reply(issue_id, thread_id, PlanComments.reply(issue.identifier)) do
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          Logger.warning("Failed to reply to a comment on an approved breakdown plan: #{issue_context(issue)} comment_id=#{thread_id} reason=#{inspect(reason)}")
-          :error
-      end
-    end)
-    |> Enum.all?(&(&1 == :ok))
-  end
-
-  # The newest comment the issue shows: from its comments when Linear's read carries them, and from
-  # the time its record keeps (`last_comment_at`, from a read's comments) when it was rebuilt from the
-  # record, as a plan parent in `Plan Review` is under `dispatch.source: record`.
-  defp newest_comment_at(%Issue{comments: comments, last_comment_at: recorded}) do
-    comments
-    |> List.wrap()
-    |> Enum.flat_map(fn
-      %{created_at: %DateTime{} = at} -> [at]
-      _comment -> []
-    end)
-    |> Enum.concat(List.wrap(recorded))
-    |> Enum.max(DateTime, fn -> nil end)
-  end
-
-  defp newer_comment?(_newest, nil), do: true
-  defp newer_comment?(newest, checked), do: DateTime.compare(newest, checked) == :gt
-
-  defp last_run(%State{completed_run_metadata: metadata}, issue_id) do
-    case Map.get(metadata, issue_id) do
-      %{} = run -> %{started_at: Map.get(run, :started_at), ended_at: Map.get(run, :last_ran_at), comment_ids: Map.get(run, :comment_ids)}
-      _unknown -> nil
     end
   end
 
@@ -9133,7 +8995,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_tracker_task_result(%State{} = state, %{kind: :blocked_hold} = context, result), do: finish_blocked_hold(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :setup_block} = context, result), do: finish_setup_block(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :breakdown_review} = context, result), do: finish_breakdown_review(state, context, result)
-  defp handle_tracker_task_result(%State{} = state, %{kind: :plan_comments} = context, result), do: finish_plan_comments(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :usage_limit_canary} = context, result), do: finish_usage_limit_canary_read(state, context, result)
 
   defp handle_tracker_task_result(%State{} = state, %{kind: :tree_turn, issue_ids: [issue_id]}, result), do: finish_tree_turn(state, issue_id, result)
@@ -11085,7 +10946,6 @@ defmodule SymphonyElixir.Orchestrator do
       url: issue_url(issue),
       pull_request_url: running_entry_pr_url(running_entry),
       last_ran_at: DateTime.utc_now(),
-      comment_ids: Map.get(running_entry, :comment_ids),
       session_id: Map.get(running_entry, :session_id),
       started_at: Map.get(running_entry, :started_at),
       last_event_at: Map.get(running_entry, :last_event_at) || Map.get(running_entry, :last_codex_timestamp),

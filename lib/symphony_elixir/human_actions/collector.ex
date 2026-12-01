@@ -11,16 +11,17 @@ defmodule SymphonyElixir.HumanActions.Collector do
 
   A ticket outside a project is skipped: there is no project to post the update to.
 
-  The issue node helpers (`open_requests/2` and `read_more_pages/2`) read a ticket's Linear
-  comments for the callers that still parse them.
+  The issue node helpers parse a Linear issue node a caller read: `open_requests/2` its open
+  `## Action needed:` comments, for the callers that still parse them, and `read_more_pages/2` the
+  rest of its comments, for the plan's review brief (`SymphonyElixir.PlanBrief`), the one thing of a
+  plan only Linear holds.
   """
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.{Action, Request}
   alias SymphonyElixir.{RunStore, SubIssueWait, TicketState}
 
-  # An issue's comments and history past the first read come in pages of this size, up to this
-  # many pages each.
+  # An issue's comments past the first read come in pages of this size, up to this many pages.
   @more_page_size 100
   @more_pages_max 10
 
@@ -28,19 +29,8 @@ defmodule SymphonyElixir.HumanActions.Collector do
   query SymphonyHumanActionsComments($id: String!, $size: Int!, $cursor: String!) {
     issue(id: $id) {
       comments(last: $size, before: $cursor, orderBy: createdAt) {
-        nodes { id body createdAt parent { id } }
+        nodes { id body createdAt }
         pageInfo { hasPreviousPage startCursor }
-      }
-    }
-  }
-  """
-
-  @history_query """
-  query SymphonyHumanActionsHistory($id: String!, $size: Int!, $cursor: String!) {
-    issue(id: $id) {
-      history(first: $size, after: $cursor) {
-        nodes { createdAt fromState { name } toState { name } }
-        pageInfo { hasNextPage endCursor }
       }
     }
   }
@@ -113,23 +103,20 @@ defmodule SymphonyElixir.HumanActions.Collector do
   end
 
   @doc """
-  Reads the rest of each issue node's comments and history past the first page, for a caller
-  (`SymphonyElixir.PlanBrief`) whose own query reads them with `id`, `body`, `createdAt` and
-  `parent` for a comment, and `createdAt`, `fromState` and `toState` for a history entry.
+  Reads the rest of each issue node's comments past the first page, for a caller
+  (`SymphonyElixir.PlanBrief`) whose own query reads them with `id`, `body` and `createdAt`.
   """
   @spec read_more_pages([map()], (String.t(), map(), keyword() -> {:ok, map()} | {:error, term()})) ::
           {:ok, [map()]} | {:error, term()}
   def read_more_pages(nodes, linear_client), do: read_more(nodes, linear_client)
 
-  # A long-lived issue's review brief, requests and move into its state can sit past the comments
-  # and history its first read returns: read the rest of them.
+  # A long-lived issue's review brief can sit past the comments its first read returns: read the
+  # rest of them.
   defp read_more(nodes, linear_client) do
     nodes
     |> Enum.reduce_while({:ok, []}, fn node, {:ok, acc} ->
-      with {:ok, node} <- read_more(node, "comments", linear_client),
-           {:ok, node} <- read_more(node, "history", linear_client) do
-        {:cont, {:ok, [node | acc]}}
-      else
+      case read_more(node, "comments", linear_client) do
+        {:ok, node} -> {:cont, {:ok, [node | acc]}}
         error -> {:halt, error}
       end
     end)
@@ -158,7 +145,7 @@ defmodule SymphonyElixir.HumanActions.Collector do
       {:next, cursor} ->
         variables = %{id: issue_id, size: @more_page_size, cursor: cursor}
 
-        with {:ok, body} <- linear_client.(more_query(field), variables, []),
+        with {:ok, body} <- linear_client.(@comments_query, variables, []),
              {:ok, nodes, page_info} <- connection_page(body, field),
              {:ok, pages} <- more_pages(issue_id, field, page_info, pages_left - 1, linear_client) do
           {:ok, [nodes | pages]}
@@ -169,12 +156,8 @@ defmodule SymphonyElixir.HumanActions.Collector do
     end
   end
 
-  defp more_query("comments"), do: @comments_query
-  defp more_query("history"), do: @history_query
-
-  # Comments are read newest last, so their further pages are older; history reads on forward.
+  # Comments are read newest last, so their further pages are older.
   defp more_cursor("comments", %{"hasPreviousPage" => true} = page_info), do: cursor(page_info["startCursor"])
-  defp more_cursor("history", %{"hasNextPage" => true} = page_info), do: cursor(page_info["endCursor"])
   defp more_cursor(_field, _page_info), do: :done
 
   defp cursor(cursor) when is_binary(cursor) and cursor != "", do: {:next, cursor}
@@ -190,7 +173,6 @@ defmodule SymphonyElixir.HumanActions.Collector do
   defp connection_page(body, _field), do: {:error, {:human_actions_query_failed, body}}
 
   defp merge_pages("comments", nodes, pages), do: pages |> Enum.reverse() |> Enum.concat() |> Enum.concat(nodes)
-  defp merge_pages("history", nodes, pages), do: Enum.concat([nodes | pages])
 
   @doc """
   The open `## Action needed:` comments of an issue as read from Linear (its `comments` with

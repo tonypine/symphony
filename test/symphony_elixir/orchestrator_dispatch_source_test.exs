@@ -3,7 +3,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Dispatch.Shadow
-  alias SymphonyElixir.{QualityGate, SubIssueWait, TicketObservation}
+  alias SymphonyElixir.{QualityGate, TicketObservation}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   defmodule PassProvider do
@@ -183,40 +183,6 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert rebuilt.updated_at == @linear_at
     end
 
-    test "a person's new comment on an approved plan is read, from the comments the poll read", ctx do
-      waiting = "Waiting on sub-tickets"
-      set_source("record")
-      SubIssueWait.reset_for_test(waiting)
-      on_exit(fn -> SubIssueWait.reset_for_test(waiting) end)
-      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
-      commented_at = ~U[2026-10-29 09:10:00Z]
-
-      parent =
-        issue(ctx.repo_key, 1,
-          state: waiting,
-          labels: ["breakdown"],
-          sub_issues: [%{id: "child-1", identifier: "ACME-2", state: "In Progress"}],
-          comments: [%{author: "Tony", body: "Can we drop the history screen?", created_at: commented_at}]
-        )
-
-      Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{
-        parent.id => %{
-          state_changes: [%{at: @linear_at, from: "Plan Review", to: waiting}],
-          comments: [%{id: "c1", body: "Can we drop the history screen?", created_at: commented_at, parent_id: nil, bot?: false}]
-        }
-      })
-
-      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [parent], 0)
-      {%{dispatchable: [rebuilt]}, state} = capture_cycle(state, ctx.repos, 50)
-      assert rebuilt.comments == parent.comments
-
-      {state, _log} = with_log(fn -> Orchestrator.act_on_plan_comments_for_test(state, [rebuilt]) end)
-      parent_id = parent.id
-      assert_received {:memory_tracker_plan_comments, ^parent_id}
-      assert_received {:memory_tracker_reply, ^parent_id, "c1", _reply}
-      assert state.plan_comment_checks == %{parent_id => commented_at}
-    end
-
     test "with the quality gate on, a verdict on a ticket with comments stays current", ctx do
       set_source("record")
       # The stub providers never call out; the gate only needs a key to be configured.
@@ -361,45 +327,6 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {result, _state} = Orchestrator.run_repo_poll_task_for_test(state, [], 0, fn -> {:error, :store_down} end)
       assert {[_running_id], {:error, :store_down}} = {result.running_ids, result.running_result}
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
-    end
-
-    test "a plan parent under review takes its newest comment from its record, and a newer comment sends it to Rework", ctx do
-      commented_at = ~U[2026-10-29 09:10:00Z]
-      parent = issue(ctx.repo_key, 1, state: "Plan Review", labels: ["plan"])
-      other = issue(ctx.repo_key, 2, state: "Plan Review")
-      observe!(ctx.repo_key, [parent, other], :poll)
-      parent_id = parent.id
-
-      Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{
-        parent_id => %{
-          state_changes: [%{at: @linear_at, from: "In Progress", to: "Plan Review"}],
-          comments: [%{id: "c1", body: "Split the history screen out", created_at: commented_at, parent_id: nil, bot?: false}]
-        }
-      })
-
-      state = %{orchestrator_state() | watching: %{parent_id => %{}, other.id => %{}}}
-
-      # No comment yet: the cycle reads nothing by id and has no comments to read.
-      {result, state} = Orchestrator.run_repo_poll_task_for_test(state, [], 0)
-      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
-      assert {:ok, watched} = result.watching_result
-      assert Orchestrator.act_on_plan_comments_for_test(state, watched) == state
-      refute_received {:memory_tracker_plan_comments, _issue_id}
-
-      # A person comments on the plan: a read that carries the comment writes its time into the record.
-      comment = %{id: "c1", author: "Tony", body: "Split the history screen out", created_at: commented_at}
-      assert {:ok, :updated} = TicketObservation.observe(ctx.repo_key, %{parent | comments: [comment]}, source: :poll)
-
-      {result, state} = Orchestrator.run_repo_poll_task_for_test(state, [], 50)
-      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
-      assert {:ok, watched} = result.watching_result
-      assert %Issue{last_comment_at: ^commented_at, comments: []} = Enum.find(watched, &(&1.id == parent_id))
-
-      # The newer comment starts the plan-comment read, and the plan goes to Rework as under poll.
-      {state, _log} = with_log(fn -> Orchestrator.act_on_plan_comments_for_test(state, watched) end)
-      assert_received {:memory_tracker_plan_comments, ^parent_id}
-      assert_received {:memory_tracker_state_update, ^parent_id, "Rework"}
-      assert state.plan_comment_checks == %{parent_id => commented_at}
     end
 
     test "a stopped or watched plan parent under review is taken from its record, with no by-id read", ctx do

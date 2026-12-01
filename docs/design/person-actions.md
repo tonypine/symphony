@@ -21,8 +21,8 @@ re-projected. *Linear* means Symphony follows what Linear says.
 | Promote a split-off ticket from Backlog to Todo, and link it as a blocker | `linear_create_subissue` (`AgentTools.Linear.create_subissue/3`) | Symphony | none needed since [TP-1353](https://linear.app/tonypine/issue/TP-1353): a run of a ticket that is not a plan files its sub-ticket in Todo and marks the ticket blocked by it, so the sub-ticket lands first and the ticket continues on its own; a plan run's sub-tickets stay in Backlog until the plan's approval promotes them | — |
 | Approve a plan (Plan Review → Waiting on sub-tickets) | `SymphonyElixir.BreakdownReview` | Symphony | Approve Plan (`/approve_plan`) | — |
 | Reject a plan (→ Rework) | `BreakdownReview` | Symphony | Reject Plan (`/rework`) | — |
-| Comment on a plan under review | `SymphonyElixir.PlanComments` | Linear (a person's comment) | Ask for Changes (`/changes`) | — |
-| Reply under a `## Decision needed:` request | `Pauses.Projector` (the reply is the answer) | Symphony (the Question) | Decide (`/decide`); a plan's answers with Send Decisions (`/decisions`) | — |
+| Comment on a plan under review | none since [TP-1704](https://linear.app/tonypine/issue/TP-1704): a comment in Linear starts nothing | Symphony | Ask for Changes (`/changes`) | — |
+| Reply under a `## Decision needed:` request | none since [TP-1704](https://linear.app/tonypine/issue/TP-1704): a reply in Linear is not read | Symphony (the Question) | Decide (`/decide`); a plan's answers with Send Decisions (`/decisions`) | — |
 | Comment a ruling (`Decision:` / `Ruling:`) | `Linear.IssueNormalizer` rulings; `SymphonyElixir.Decisions` | Symphony (the record's decisions); a comment in Linear is left as it was | Record a decision (`/decision`) on the ticket page, since [TP-1357](https://linear.app/tonypine/issue/TP-1357) | — |
 | Answer the quality gate's clarification questions | `SymphonyElixir.QualityGate` (an answer, or a reply's comment activity, re-scores the ticket); `QualityGate.Question` | Symphony (the Question); a reply in Linear still re-scores | Decide (`/decide`) on the gate's Question, in an option (Start it as it is, Move it to Backlog) or in the person's own words, since [TP-1360](https://linear.app/tonypine/issue/TP-1360) | — |
 | Comment for the next run | the prompt's recent comments (`SymphonyElixir.PromptBuilder`) | Linear | Note (`/note`): it reaches the ticket history the prompt carries | — |
@@ -128,7 +128,7 @@ rg -n -i -e 'in linear|by hand' \
     Director; a person who wants a plan outside `Plan Review` revised moves the parent to `Rework` with
     Move to….
   - "A person comments on the plan under review to ask for a change": fixed, Ask for Changes in the
-    Director (or a comment on the plan, which still works).
+    Director; a comment on the plan in Linear starts nothing since TP-1704.
   - "a person already promoted it" (twice): fixed, "the plan's approval or a person's Move to…
     already promoted it".
   - The reply to a comment on an approved plan, "moving the parent to `Rework`": fixed, names Move to….

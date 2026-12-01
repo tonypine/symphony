@@ -231,6 +231,9 @@ defmodule SymphonyElixir.TicketSignalsTest do
         Application.delete_env(:symphony_elixir, :plan_brief_opts)
       end)
 
+      # The record says it is a plan; only its review brief is read from Linear.
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "plan-1", %{labels: ["plan"]}))
+
       ExUnit.CaptureLog.capture_log(fn ->
         assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "In Progress")
         refute_received {:plan_read, _id}
