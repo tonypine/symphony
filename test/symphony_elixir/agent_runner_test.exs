@@ -69,6 +69,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
     test_root = Path.join(System.tmp_dir!(), "symphony-agent-runner-walk-#{System.unique_integer([:positive])}")
     workspace = Path.join(test_root, "TP-900")
     File.mkdir_p!(workspace)
+    # An Elixir project, so the default list's static checks have something to run.
+    File.write!(Path.join(workspace, "mix.exs"), "")
     write_workflow_file!(Workflow.workflow_file_path(), workspace_root: test_root, max_turns: 6)
     Application.put_env(:symphony_elixir, :walk_agent_recipient, self())
 
@@ -318,6 +320,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert :ok = Task.await(task, 10_000)
 
     assert_received {:step_command, "mix compile --warnings-as-errors", %{"SYMPHONY_CHANGED_ELIXIR_FILES" => "lib/a.ex"}}
+    assert_received {:step_command, "mix format --check-formatted", _env}
 
     completed = for %{type: "step.completed", payload: payload} <- step_events(), do: {payload.step_id, payload.outcome}
 

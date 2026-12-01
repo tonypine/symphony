@@ -47,7 +47,10 @@ defmodule SymphonyElixir.PhaseSteps do
   command of a CI Fix run (`Phases.failed_check_command/0`, `SymphonyElixir.PhaseSteps.FailedCheck`)
   runs again what failed on GitHub, read from the check's own result, running its shell lines
   through the step's runner and its window tests in the QA VM; a run sent for no failed check skips
-  it. A walk may bring
+  it. The static-checks command (`Phases.static_checks_command/0`, `SymphonyElixir.StaticChecks`)
+  runs, through the step's runner and changing no file, each formatter's check and each fast
+  static check the changed files' projects declare, the ones the `run_checks` tool runs for an
+  agent: it fails with their findings, and is skipped when no changed file has one. A walk may bring
   commands of its own the same way (`builtins` in the context): the QA pass's
   (`Phases.qa_commands/0`, `SymphonyElixir.QaAgent.Steps`) run with the QA host the pass holds, one
   step at a time (`run_machine_step/3`).
@@ -85,7 +88,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
-  alias SymphonyElixir.{TransitionGuard, Workspace}
+  alias SymphonyElixir.{ProjectFiles, StaticChecks, TransitionGuard, Workspace}
   alias SymphonyElixir.Workpad.Projection
 
   @output_max_bytes 512 * 1024
@@ -108,6 +111,7 @@ defmodule SymphonyElixir.PhaseSteps do
     "elixir_changed" => "no Elixir changed",
     "elixir_source_changed" => "no Elixir source or test file changed"
   }
+  @no_static_checks "no changed file has a formatter or a static check"
   @back_to_code "Send it back to the code"
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
   # then `T\t<path>` for each test file the workspace tracks, and `W\t<manifest>` with the window
@@ -132,7 +136,9 @@ defmodule SymphonyElixir.PhaseSteps do
   The files a workspace changed against its base branch, and its tracked test files; with the window
   tests its manifest declares (`window_tests`, `SymphonyElixir.PhaseSteps.WindowTests`) when it has one,
   its GitHub workflow files as YAML reads them (`workflows`) when it has any, its head commit
-  (`head`) when git reads one, and `clean: true` when nothing is uncommitted.
+  (`head`) when git reads one, `clean: true` when nothing is uncommitted, and `static_checks: true`
+  when a project of the workspace has a formatter or a static check for a changed file
+  (`SymphonyElixir.StaticChecks`).
   """
   @type changes :: %{
           required(:changed) => [String.t()],
@@ -140,6 +146,7 @@ defmodule SymphonyElixir.PhaseSteps do
           required(:tests) => [String.t()],
           optional(:head) => String.t(),
           optional(:clean) => boolean(),
+          optional(:static_checks) => boolean(),
           optional(:window_tests) => WindowTests.manifest(),
           optional(:workflows) => [map()]
         }
@@ -240,7 +247,9 @@ defmodule SymphonyElixir.PhaseSteps do
   `origin/<base_branch>` (else `HEAD`), committed or not, and the files nobody tracks yet, with the
   test files the workspace tracks, the window tests its manifest declares
   (`WindowTests.manifest_path/0`) and its GitHub workflow files (`.github/workflows`), each as YAML
-  reads it; one YAML can't read is left out. A workspace git can't read changed nothing.
+  reads it; one YAML can't read is left out. A workspace git can't read changed nothing. It says
+  too whether a formatter or a static check applies to them (`static_checks`), read from the
+  projects' own files: never for a workspace on a worker host, whose files are not here.
   """
   @spec changes(context()) :: changes()
   def changes(context) do
@@ -248,7 +257,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case runner(context).(@changes_script, env, 60_000) do
       {:ok, {output, 0}} ->
-        parse_changes(output)
+        output |> parse_changes() |> put_static_checks(context)
 
       other ->
         Logger.warning("Step runner could not read the changed files of #{context.workspace}: #{inspect(other)}")
@@ -263,6 +272,14 @@ defmodule SymphonyElixir.PhaseSteps do
     changes = %{changed: changed, existing: existing, tests: for({"T", path} <- lines, do: path)}
 
     changes |> put_window_tests(lines) |> put_workflows(lines) |> put_head(lines)
+  end
+
+  defp put_static_checks(changes, context) do
+    local? = Map.get(context, :worker_host) in [nil, ""]
+
+    if local? and StaticChecks.group_by_project(Map.get(context, :repo_key), context.workspace, changes.existing) != [],
+      do: Map.put(changes, :static_checks, true),
+      else: changes
   end
 
   defp put_head(changes, lines) do
@@ -479,6 +496,7 @@ defmodule SymphonyElixir.PhaseSteps do
       not holds?(condition, changes) -> Map.fetch!(@skip_reasons, condition)
       commands(step, changes) == [] -> step.command |> Enum.map(&Map.get(@skip_reasons, &1.when)) |> Enum.uniq() |> Enum.join(" and ")
       commands(step, changes) == [Phases.window_tests_command()] -> WindowTests.skip_reason(changes)
+      commands(step, changes) == [Phases.static_checks_command()] and not Map.get(changes, :static_checks, false) -> @no_static_checks
       true -> nil
     end
   end
@@ -534,10 +552,32 @@ defmodule SymphonyElixir.PhaseSteps do
       command == Phases.checks_command() -> read_checks(context)
       command == Phases.window_tests_command() -> Map.get(context, :window_tests, &WindowTests.run/2).(context, timeout_ms)
       command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2))
+      command == Phases.static_checks_command() -> run_static_checks(context, env, timeout_ms)
       builtin = Map.get(Map.get(context, :builtins, %{}), command) -> builtin.(context)
       true -> runner(context).(command, env, timeout_ms)
     end
   end
+
+  # The formatters' checks and the static checks of the changed files' projects, each run from its
+  # project's directory through the step's runner, which runs in the workspace.
+  defp run_static_checks(context, env, timeout_ms) do
+    workspace = Path.expand(context.workspace)
+    run = runner(context)
+    command_runner = fn command, dir, _env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), env, ms) end
+
+    groups = StaticChecks.group_by_project(context.repo_key, workspace, context.changes.existing)
+    outcome = StaticChecks.check(workspace, groups, command_runner: command_runner, timeout_ms: timeout_ms)
+    report = StaticChecks.report(outcome)
+
+    cond do
+      StaticChecks.timed_out?(outcome) -> {:timeout, report}
+      StaticChecks.findings_count(outcome) > 0 -> {:ok, {report, 1}}
+      true -> {:ok, {report, 0}}
+    end
+  end
+
+  defp in_dir(".", command), do: command
+  defp in_dir(dir, command), do: "cd #{ProjectFiles.command_line([dir])} && #{command}"
 
   # A refusal is recorded, and the second run in a row that meets one asks the person
   # (`SymphonyElixir.ChecksHold`): a check nobody can prove must not send the ticket around for good.

@@ -83,6 +83,11 @@ defmodule SymphonyElixir.TicketEvents.Types do
   files it ran, which is how it runs each file once per round of the `code` step; a run that ran
   tests another way records the counts itself, never pasted output.
 
+  `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
+  records it for the run and never through `ticket_record` (`tool: false`): how many `findings` its
+  static checks returned and how many files it `formatted`. The tool counts them to run at most
+  three times per round of the `code` step.
+
   An `evidence` may carry a `proof`: the walkthrough step it proves and the test. Its files are the
   event's artifacts (the tool's top-level `artifacts`), never a payload field: an evidence payload
   that names `artifacts` is refused, so no file is accepted and then dropped. An evidence written
@@ -743,6 +748,16 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: :any,
       required: [passed: :non_neg_integer, failed: :non_neg_integer],
       optional: [skipped: :non_neg_integer, duration_ms: :non_neg_integer, files: {:list, {:string, 500}, 100}],
+      idempotency: :writer
+    },
+    # A `run_checks` call: how many findings it returned and how many files it formatted. The tool
+    # records it for the run; `ticket_record` never takes it.
+    "checks.ran" => %{
+      writers: [:agent],
+      run_kinds: :any,
+      tool: false,
+      required: [findings: :non_neg_integer, formatted: :non_neg_integer],
+      optional: [],
       idempotency: :writer
     },
     "finding.recorded" => %{

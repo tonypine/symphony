@@ -274,6 +274,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
   end
 
+  # One `run_checks` call, from the counts it recorded.
+  defp summary("checks.ran", payload, _event) do
+    title =
+      case count(payload, :findings) || 0 do
+        0 -> "Checks ran: no findings"
+        findings -> "Checks ran: " <> plural(findings, "finding")
+      end
+
+    {title, [formatted_count(count(payload, :formatted))]}
+  end
+
   defp summary("finding.recorded", payload, event) do
     class = finding_class(words(text(payload, :class)))
     found = if is_binary(Map.get(event, :supersedes)), do: "QA reopened #{class}", else: "QA found #{class}"
@@ -660,6 +671,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp skipped_count(skipped) when is_integer(skipped) and skipped > 0, do: "#{skipped} skipped"
   defp skipped_count(_skipped), do: nil
+
+  defp formatted_count(formatted) when is_integer(formatted) and formatted > 0, do: plural(formatted, "file") <> " formatted"
+  defp formatted_count(_formatted), do: nil
 
   defp plural(0, _noun), do: nil
   defp plural(1, noun), do: "1 #{noun}"

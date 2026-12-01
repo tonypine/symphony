@@ -466,6 +466,10 @@ public enum PhaseDefaults {
     /// again on the run's commit (`Config.Schema.Phases.failed_check_command/0`).
     public static let failedCheckCommand = "symphony:failed_check"
 
+    /// The machine step command Symphony runs itself for the step that checks the changed files: each formatter's check
+    /// and each fast static check their projects declare (`Config.Schema.Phases.static_checks_command/0`).
+    public static let staticChecksCommand = "symphony:static_checks"
+
     /// The checks only CI can prove, which the failed-check step leaves to CI (`Config.Schema.Phases.ci_only_checks/0`):
     /// a check, or one step of it, and why.
     public static let ciOnlyChecks: [CIOnlyCheck] = [
@@ -576,16 +580,11 @@ public enum PhaseDefaults {
             ),
             PhaseStep(
                 stepID: "checks",
-                title: "Format, specs and credo",
+                title: "Format and static checks",
                 mode: .machine,
-                commands: [
-                    StepCommand(
-                        run: "mix format --check-formatted && mix specs.check && (test -z \"$SYMPHONY_CHANGED_ELIXIR_FILES\" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)"
-                    ),
-                ],
+                commands: [StepCommand(run: staticChecksCommand)],
                 timeoutMs: 600_000,
-                onFail: agentStep,
-                when: .elixirSourceChanged
+                onFail: agentStep
             ),
             PhaseStep(
                 stepID: "tests",
