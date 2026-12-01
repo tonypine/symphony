@@ -27,8 +27,6 @@ defmodule SymphonyElixir.Conductor.FilingTest do
   end
 
   defmodule Tracker do
-    def fetch_issue_by_identifier(identifier), do: Process.get({:ticket, identifier}, {:error, :not_found})
-
     def update_issue_state(issue_id, state) do
       Process.put(:moved, {issue_id, state})
       Process.get(:move_result, :ok)
@@ -74,6 +72,12 @@ defmodule SymphonyElixir.Conductor.FilingTest do
   defp file(ctx, route, settings \\ @settings, opts \\ []) do
     context = %{issue: ctx.issue, repo_key: "default", run_id: "conductor-#{System.unique_integer([:positive])}", events: Facts.events(ctx.issue_id)}
     Filing.file(route, context, settings, [fixer: Fixer, tracker: Tracker, terminal_states: ["Done", "Canceled"]] ++ opts)
+  end
+
+  # A ticket Symphony holds a record of: the Conductor reads an existing ticket from it.
+  defp seed(issue_id, identifier, attrs) do
+    :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: "default", issue_id: issue_id, issue_identifier: identifier}, attrs))
+    on_exit(fn -> RunStore.delete_ticket_state(issue_id) end)
   end
 
   defp events(issue_id, type), do: issue_id |> Facts.events() |> Enum.filter(&(&1.type == type))
@@ -171,7 +175,8 @@ defmodule SymphonyElixir.Conductor.FilingTest do
   end
 
   test "an open ticket the route names, or one already filed under the same title, is linked instead of a duplicate", ctx do
-    Process.put({:ticket, "TP-1553"}, {:ok, %Issue{id: "tp-1553", identifier: "TP-1553", state: "In Progress", url: "https://linear.app/t/TP-1553"}})
+    tp1553 = "#{ctx.issue_id}-1553"
+    seed(tp1553, "TP-1553", %{phase: "In Progress", url: "https://linear.app/t/TP-1553"})
 
     assert {:ok, %{identifier: "TP-1553", existing: true, url: "https://linear.app/t/TP-1553"}} = file(ctx, route(%{existing: "TP-1553"}))
     assert Process.get(:created) == nil
@@ -188,11 +193,11 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert {:ok, %{identifier: "TP-1553", existing: true}} = file(ctx, route(%{title: "  the QA build runs the Mac app build on a repo with NO Mac app "}))
     assert Process.get(:created) == nil
 
-    # A named ticket that is terminal, unreadable or this one covers nothing: a new one is filed.
-    Process.put({:ticket, "TP-1553"}, {:ok, %Issue{id: "tp-1553", identifier: "TP-1553", state: "Done"}})
-    Process.put({:ticket, "SELF"}, {:ok, %Issue{id: ctx.issue_id, identifier: "SELF", state: "QA"}})
+    # A named ticket whose record is closed, one with no record, or this one covers nothing: a new one
+    # is filed.
+    :ok = RunStore.update_ticket_state(tp1553, %{phase: "Done"})
 
-    for existing <- ["TP-1553", "SELF", "TP-404"] do
+    for existing <- ["TP-1553", ctx.identifier, "TP-404"] do
       Process.delete(:created)
       settings = %{@settings | max_filed_tickets: 5}
 
@@ -234,7 +239,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
     # The limit counts it, and the same problem again links it instead of filing a duplicate.
     assert %{left: 1, filed: [%{identifier: "TP-2000"}]} = Filing.facts(Facts.events(ctx.issue_id), @settings, repos: [])
-    Process.put({:ticket, "TP-2000"}, {:ok, %Issue{id: "new-id", identifier: "TP-2000", state: "Todo"}})
+    seed("new-id", "TP-2000", %{phase: "Todo"})
     Process.delete(:created)
     assert {:ok, %{identifier: "TP-2000", existing: true}} = file(ctx, route())
     assert Process.get(:created) == nil
@@ -242,16 +247,20 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   test "an open ticket this one already depends on under the same title is linked, not filed again", ctx do
     title = route().title
-    Process.put({:ticket, "TP-1553"}, {:ok, %Issue{id: "tp-1553", identifier: "TP-1553", title: title, state: "In Progress", url: "https://linear.app/t/TP-1553"}})
-    Process.put({:ticket, "TP-1554"}, {:ok, %Issue{id: "tp-1554", identifier: "TP-1554", title: "Something else", state: "Todo"}})
+    # The dependencies Symphony stores, each read from its record: a done one, one with no record (no
+    # identifier to read), one with no title, one under another title and the one that covers the
+    # problem.
+    dependencies = [
+      {"done", "TP-1500", %{phase: "Done", title: title}},
+      {"gone", nil, nil},
+      {"untitled", "TP-1555", %{phase: "Todo"}},
+      {"1554", "TP-1554", %{phase: "Todo", title: "Something else"}},
+      {"1553", "TP-1553", %{phase: "In Progress", title: title, url: "https://linear.app/t/TP-1553"}}
+    ]
 
-    # The dependencies Symphony stores: a done one, one with no record (no identifier to read), one
-    # Linear can't read, one under another title and the one that covers the problem.
-    dependencies = [{"done", "TP-1500", "Done"}, {"gone", nil, nil}, {"unread", "TP-1555", "Todo"}, {"1554", "TP-1554", "Todo"}, {"1553", "TP-1553", "In Progress"}]
-
-    for {suffix, identifier, phase} <- dependencies do
+    for {suffix, identifier, attrs} <- dependencies do
       on = "#{ctx.issue_id}-#{suffix}"
-      if identifier, do: :ok = RunStore.put_ticket_state(TicketState.new("default", on, %{issue_identifier: identifier, phase: phase}))
+      if identifier, do: :ok = RunStore.put_ticket_state(TicketState.new("default", on, Map.put(attrs, :issue_identifier, identifier)))
       :ok = RunStore.add_dependency(ctx.issue_id, on, :done)
       on_exit(fn -> RunStore.delete_ticket_state(on) end)
     end
@@ -295,7 +304,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   test "a ticket filed without a title is never taken for the same problem", ctx do
     {:ok, _event} = TicketEvents.record("default", ctx.issue_id, "ticket.filed", %{identifier: "TP-1999", kind: "follow_up", repo: "default", existing: false, by: "conductor"})
-    Process.put({:ticket, "TP-1999"}, {:ok, %Issue{id: "tp-1999", identifier: "TP-1999", state: "Todo"}})
+    seed("#{ctx.issue_id}-1999", "TP-1999", %{phase: "Todo"})
 
     assert {:ok, %{identifier: "TP-2000", existing: false}} = file(ctx, route(%{relation: "follow_up"}))
   end
@@ -427,14 +436,14 @@ defmodule SymphonyElixir.Conductor.FilingTest do
       assert [%{payload: %{status: true, text: text}}] = events(ctx.issue_id, "note")
       assert text == "Symphony did not create the sub-ticket #{inspect(route().title)}: this ticket already got 20 sub-tickets, the most one ticket may get."
 
-      Process.put({:ticket, "TP-77"}, {:ok, %Issue{id: "other", identifier: "TP-77", state: "Todo", url: "https://linear.app/t/TP-77"}})
-      assert {:ok, %{identifier: "TP-77", existing: true}} = file(ctx, route(%{relation: "before", existing: "TP-77"}))
+      seed("#{ctx.issue_id}-77", "FIL-77", %{phase: "Todo", url: "https://linear.app/t/FIL-77"})
+      assert {:ok, %{identifier: "FIL-77", existing: true}} = file(ctx, route(%{relation: "before", existing: "FIL-77"}))
     end
 
     test "an open ticket that already covers the problem is linked as it is, not made a sub-ticket", ctx do
-      Process.put({:ticket, "TP-77"}, {:ok, %Issue{id: "other", identifier: "TP-77", state: "Todo", url: "https://linear.app/t/TP-77"}})
+      seed("#{ctx.issue_id}-77", "FIL-77", %{phase: "Todo", url: "https://linear.app/t/FIL-77"})
 
-      assert {:ok, %{identifier: "TP-77", existing: true, relation: "before"}} = file(ctx, route(%{relation: "before", existing: "TP-77"}))
+      assert {:ok, %{identifier: "FIL-77", existing: true, relation: "before"}} = file(ctx, route(%{relation: "before", existing: "FIL-77"}))
       refute Process.get(:created)
       refute Process.get(:read)
     end

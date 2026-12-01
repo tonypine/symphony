@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Conductor.Filing do
   require Logger
 
   alias SymphonyElixir.Conductor.{Facts, Tree}
-  alias SymphonyElixir.{Config, DesignAttachments, RunStore, SelfHeal, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Config, DesignAttachments, RunStore, SelfHeal, TicketEvents, TicketPlan, TicketRecord}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.{Event, Summary}
@@ -132,7 +132,8 @@ defmodule SymphonyElixir.Conductor.Filing do
   of `settings` (the `conductor` section). `{:ok, filed}` once the ticket exists and is linked (and,
   for `blocks`, the current ticket is held on it); `{:error, why}`, in plain words, when the route is
   refused or no ticket was filed. A ticket created whose hold could not be set is still recorded and
-  returned with `unheld`, which says why, so the update names it and the current ticket goes on. `opts`: the injectable `:tracker`, `:fixer`, `:hold` (`SymphonyElixir.SelfHeal.file_ticket/3`'s),
+  returned with `unheld`, which says why, so the update names it and the current ticket goes on. `opts`: the injectable `:tracker`, `:store` (the records an existing ticket is read from,
+  default `SymphonyElixir.RunStore`), `:fixer`, `:hold` (`SymphonyElixir.SelfHeal.file_ticket/3`'s),
   `:repo` (`(key -> {:ok, repo} | {:error, term})`, default `Config.repo/1`) and `:terminal_states`.
   """
   @spec file(map(), map(), Schema.Conductor.t(), keyword()) :: {:ok, filed()} | {:error, String.t()}
@@ -248,8 +249,8 @@ defmodule SymphonyElixir.Conductor.Filing do
   # The open ticket that already covers the problem: the one the turn named, else one it already
   # filed from this ticket in the same repo under the same title, else an open ticket this one
   # already depends on (stored by Symphony: a split, the Director or the self-heal lane) under the
-  # same title. A named ticket that is terminal, unreadable or the current one covers nothing, and a
-  # new ticket is filed.
+  # same title. Each is read from its record. A named ticket that is terminal, has no record or is the
+  # current one covers nothing, and a new ticket is filed.
   defp existing(route, issue, events, opts) do
     named = route.existing && open_ticket(route.existing, issue, opts)
     named || already_filed(route, issue, events, opts) || linked_blocker(route, issue, opts)
@@ -304,9 +305,10 @@ defmodule SymphonyElixir.Conductor.Filing do
     end
   end
 
-  # The ticket `identifier` names when it is open and not `issue` itself, else nil.
+  # The ticket `identifier` names when its record holds it open and it is not `issue` itself, else
+  # nil: a ticket Symphony holds no record of is not found.
   defp open_issue(identifier, issue, opts) do
-    case tracker(opts).fetch_issue_by_identifier(identifier) do
+    case TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       {:ok, %Issue{id: id, state: state} = found} when id != issue.id -> if terminal?(state, opts), do: nil, else: found
       _other -> nil
     end
@@ -441,6 +443,4 @@ defmodule SymphonyElixir.Conductor.Filing do
   defp fit(text, max), do: Facts.fit(text, max)
 
   defp field(%Event{payload: payload}, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
-
-  defp tracker(opts), do: Keyword.get(opts, :tracker, SymphonyElixir.Tracker)
 end
