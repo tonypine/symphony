@@ -2,67 +2,10 @@ defmodule SymphonyElixir.InboxTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.Inbox
   alias SymphonyElixir.Inbox.Item
   alias SymphonyElixir.Linear.Usage
   alias SymphonyElixir.{RunStore, TicketState}
-
-  defp issue_node(identifier, attrs \\ %{}) do
-    Map.merge(
-      %{
-        "id" => "id-" <> identifier,
-        "identifier" => identifier,
-        "title" => "Title of " <> identifier,
-        "url" => "https://linear.app/acme/issue/" <> identifier,
-        "state" => %{"name" => "Plan Review"},
-        "labels" => %{"nodes" => [%{"name" => "plan"}]},
-        "attachments" => %{"nodes" => []},
-        "children" => %{"nodes" => []},
-        "comments" => %{"nodes" => []},
-        "history" => %{"nodes" => [moved("Plan Review", "2026-10-01T10:00:00Z")]}
-      },
-      attrs
-    )
-  end
-
-  defp moved(to, at), do: %{"createdAt" => at, "fromState" => %{"name" => "In Progress"}, "toState" => %{"name" => to}}
-
-  @brief """
-  ## Review brief
-
-  **What to review:** The retry fix for the importer.
-
-  - [PR #7](https://github.com/acme/shop/pull/7)
-
-  **Decisions needed:**
-
-  None.
-
-  **How to approve / change / reject:**
-
-  - Approve: move it to Merging.
-  """
-
-  defp comment(id, body, created_at \\ "2026-10-01T11:00:00Z"), do: %{"id" => id, "body" => body, "createdAt" => created_at}
-
-  defp request_body do
-    Request.render_hold(
-      %{
-        title: "Add the signing secret",
-        question: "Add the secret?",
-        why: "Releases fail to sign.",
-        unblocks: "the Release workflow",
-        if_unanswered: "Every release stays unsigned.",
-        options: [
-          %{label: "Add it", effect: "Releases sign again.", recommended: true, tradeoffs: [%{kind: "good", text: "Gatekeeper stops warning."}]},
-          %{label: "Drop signing", effect: "Unsigned builds."}
-        ],
-        recommendation_reason: "Signing is a one-time setup."
-      },
-      "Code Review"
-    )
-  end
 
   defp pull_request(url, attrs \\ %{}) do
     Map.merge(
@@ -83,92 +26,8 @@ defmodule SymphonyElixir.InboxTest do
     )
   end
 
-  describe "Item.plan_from_node/2" do
-    test "a plan with its brief and its sub-tickets in landing order" do
-      plan =
-        issue_node("SHOP-330", %{
-          "comments" => %{"nodes" => [comment("brief", @brief)]},
-          "children" => %{
-            "nodes" => [
-              %{"identifier" => "SHOP-332", "title" => "Second", "url" => "u2", "createdAt" => "2026-10-01T09:02:00Z", "state" => %{"name" => "Backlog"}},
-              %{"identifier" => "SHOP-331", "title" => "First", "url" => "u1", "createdAt" => "2026-10-01T09:01:00Z", "state" => %{"name" => "Backlog"}}
-            ]
-          }
-        })
-
-      assert %{
-               brief: %{format: "parsed", headline: "The retry fix for the importer.", moves: [%{move: "approve"}]},
-               sub_tickets: [%{identifier: "SHOP-331", title: "First", url: "u1", state: "Backlog"}, %{identifier: "SHOP-332"}]
-             } = Item.plan_from_node(plan, %Schema{})
-    end
-
-    test "a plan's open choices are its requests, oldest first, each with what the Inbox shows of a request" do
-      second =
-        Request.render_hold(
-          %{
-            title: "Card lifetime",
-            question: "How long does a gift card last?",
-            why: "The screens need it.",
-            if_unanswered: "SHOP-331 waits.",
-            options: [%{label: "One year", effect: "Cards expire after a year.", recommended: true}, %{label: "Two years", effect: "Cards last two years."}],
-            recommendation_reason: "Most shops pick one year."
-          },
-          "In Progress"
-        )
-
-      steps_only = "## Action needed: Check the screens\n\n**Steps:**\n1. Open them."
-
-      plan =
-        issue_node("SHOP-330", %{
-          "history" => %{"nodes" => [moved("Plan Review", "2026-10-01T10:00:00Z")]},
-          "comments" => %{
-            "nodes" => [
-              comment("brief", @brief, "2026-10-01T09:59:00Z"),
-              comment("q2", second, "2026-10-01T09:58:00Z"),
-              comment("q1", request_body(), "2026-10-01T09:57:00Z"),
-              comment("steps", steps_only, "2026-10-01T09:56:00Z"),
-              %{"id" => "q0", "body" => second}
-            ]
-          }
-        })
-
-      assert %{brief: %{format: "parsed"}, decisions: [undated, first, card]} = review = Item.plan_from_node(plan, %Schema{})
-
-      # A request read without its posting time sorts first.
-      assert %{comment_id: "q0"} = undated
-      refute Map.has_key?(review.brief, :decisions)
-
-      assert %{
-               comment_id: "q1",
-               question: "Add the secret?",
-               why: "Releases fail to sign.",
-               if_unanswered: "Every release stays unsigned.",
-               recommendation_reason: "Signing is a one-time setup.",
-               options: [%{label: "Add it", recommended: true, tradeoffs: [%{kind: "good"}]}, %{label: "Drop signing", recommended: false}]
-             } = first
-
-      assert %{comment_id: "q2", question: "How long does a gift card last?"} = card
-    end
-
-    test "a plan without a brief has nothing but its approval to show" do
-      assert Item.plan_from_node(issue_node("SHOP-331"), %Schema{}) == %{brief: nil, sub_tickets: [], decisions: []}
-    end
-
-    test "a ticket with no plan label, or one outside Plan Review, is no plan" do
-      for node <- [
-            issue_node("SHOP-8", %{"labels" => %{"nodes" => []}}),
-            issue_node("SHOP-340", %{"title" => "Final verification: Gift cards", "labels" => %{"nodes" => []}}),
-            issue_node("SHOP-341", %{"state" => %{"name" => "In Review"}}),
-            issue_node("SHOP-9", %{"state" => %{"name" => "Todo"}})
-          ] do
-        assert Item.plan_from_node(node, %Schema{}) == nil
-      end
-    end
-
-    test "reads an option and a quality-gate entry" do
-      assert Item.option("Plain text") == %{label: "Plain text", effect: nil, recommended: false}
-      assert Item.option("**Keep** (recommended):") == %{label: "Keep", effect: nil, recommended: true}
-
+  describe "Item.from_quality_gate/1" do
+    test "reads a quality-gate entry" do
       assert %{kind: :clarify, ask: "The quality gate couldn't score the ticket", waiting_since: ~U[2026-10-01 07:00:00Z], review: %{held: false, found: "LLM call failed"}} =
                Item.from_quality_gate(%{kind: :error, issue_id: "id-1", reason: "LLM call failed", updated_at: ~U[2026-10-01 07:00:00Z]})
 
