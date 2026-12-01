@@ -2254,8 +2254,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
         )
 
       ruling = SymphonyElixir.Decisions.entry("ruling-c1", ~D[2026-10-16], nil, nil, "Unlock WORKFLOW.md for TP-1")
-      {:ok, projected} = SymphonyElixir.Decisions.put(nil, [ruling])
-      :ok = SymphonyElixir.Decisions.record(issue_id, [ruling], repo_key: @repo_key, description: projected)
+      :ok = SymphonyElixir.Decisions.record(issue_id, [ruling], repo_key: @repo_key)
 
       # The ticket's newest run with a workspace is where the changed paths are read.
       workspace = Path.join(System.tmp_dir!(), "switch-ws-#{System.unique_integer([:positive])}")

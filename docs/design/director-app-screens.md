@@ -81,7 +81,7 @@ later journeys point back to it. The mock draws every screen under its ID.
   request the ask, What to review, What changed, the decisions and the moves mention is a chip (N1) with its popover,
   as on D2c; a line that is only a link stays a link. An item without `references` shows its text as plain text.
 - **Actions:** with open questions **Send Decisions** (prominent, enabled once every question has an answer; each
-  answer goes under its question and into the Decisions section, and the move itself starts Symphony's plan revision,
+  answer goes under its question and among the ticket's decisions in Symphony's record, and the move itself starts Symphony's plan revision,
   on every round: the plan goes to Rework, the revision keeps the sub-tickets and brings the plan back for approval),
   then **Approve Plan…**, **Ask for Changes…** (a required
   reason, posted as a comment: the same revision, sub-tickets kept), **Open in Linear**, ⋯ **Reject Plan…** (a

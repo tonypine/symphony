@@ -158,8 +158,8 @@ instructions").
   as the merge gate reads them. It is recommended when the ticket's description or a person's
   ruling names one of those paths; otherwise dropping it is.
 
-Picking an option that carries `unlocks` records the paths with the decision, in a hidden line of
-the ticket's Decisions section, and grants each of them for that ticket only. A person can also
+Picking an option that carries `unlocks` records the paths with the decision on the ticket's
+record in Symphony, and grants each of them for that ticket only. A person can also
 type the grant as their own words in the Director's answer to the ticket's decision request,
 saying `Unlock <path> for <ticket>`:
 
@@ -172,8 +172,9 @@ plain comment opening with `Decision:` or `Ruling:`, answers nothing and grants 
 
 #### Unlocking a protected path for the ticket
 
-Symphony reads a grant from the ticket's state: the answered Question in its record, whose answer
-names the option the Director picked, and the ticket's Decisions section. A Question answered by
+Symphony reads a grant from the ticket's record only: its answered Question, whose answer names
+the option the Director picked, and its recorded decisions. Nothing in the ticket's Linear
+description grants a path, a Decisions section an older description still carries included. A Question answered by
 its id, by its request comment or in the Inbox grants the same paths. Each implementation run of
 the ticket (In Progress, Rework, CI Fix) claims its grants before its session starts:
 

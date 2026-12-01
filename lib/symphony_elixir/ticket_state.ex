@@ -7,7 +7,7 @@ defmodule SymphonyElixir.TicketState do
   (`phase_at`, by a move of Symphony's or an observation that changed it) and by whom (`phase_owner`:
   `:symphony` for a move of Symphony's or the Director's, `:external` for an observation of Linear),
   and the decisions a person recorded
-  on it (`SymphonyElixir.Decisions`), which the description's Decisions section projects, and
+  on it (`SymphonyElixir.Decisions`), which live only here, never in the description, and
   the PR and CI watcher's fact record (`pr_watch`, written by `SymphonyElixir.PrWatch.Repo`) and what
   it last read of the PR for the ticket read (`pull_request`, kept once the watch ends), and
   the sequence number of the last event in its event stream (`event_seq`, `SymphonyElixir.TicketEvents`),
@@ -26,7 +26,7 @@ defmodule SymphonyElixir.TicketState do
   converted the record into its pause and questions (`pause_backfilled_at`,
   `SymphonyElixir.Pauses.Backfill`), so it never converts it again; and what the pause projector
   last applied to Linear from the pause and the questions (`projected`,
-  `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of the Decisions section and the
+  `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of its description pass and the
   questions' request comments and replies; and the description Symphony last wrote to the ticket in
   Linear (`shown_description`, `SymphonyElixir.TicketDescription`), which its next write starts from,
   so no write reads the description back; and the plan's brief as it entered `Plan Review`
@@ -256,9 +256,9 @@ defmodule SymphonyElixir.TicketState do
   @typedoc """
   A projection of the record to Linear whose write failed, so Linear may not show what the record
   holds: the phase a move of Symphony's wrote (`type: :phase`), a question's request comment
-  (`type: :question_comment`, with the `question` id), the reply and Decisions entry of a
+  (`type: :question_comment`, with the `question` id), the reply of a
   question the Director answered (`type: :question_answer`, with the `question` id and the request
-  `comment` the reply goes under, nil when unknown), or the labels and Decisions section the pause
+  `comment` the reply goes under, nil when unknown), or the labels, comments and description the pause
   projector renders from the pause and the questions (`type: :pause`,
   `SymphonyElixir.Pauses.Projector`). The reconciler projects the record's truth
   again and drops the mark (`SymphonyElixir.TicketObservation.reconcile_all/3`). A mark a record
@@ -283,7 +283,7 @@ defmodule SymphonyElixir.TicketState do
 
   @typedoc """
   What the pause projector last applied to Linear (`SymphonyElixir.Pauses.Projector`): the machine
-  labels the ticket carries, the hash of its Decisions section's entries, nil before it wrote one,
+  labels the ticket carries, the hash of what its description pass wrote, nil before it wrote one,
   each question's comments by its id (`projected_comment/0`), nil before it wrote any, and
   `described`, there once it wrote a groomed ticket's description
   (`SymphonyElixir.TicketProjection`).

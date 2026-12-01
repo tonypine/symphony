@@ -32,12 +32,13 @@ steps.
   ticket continues from where it stopped. An answer that directs a move (for
   instance back to `Rework`) makes that move through the machine's guard. A
   withdrawal clears the hold the same way; the ticket never moved.
-- Symphony writes each answer into the `Decisions` section of the issue
-  description (`D1`, `D2`…: the question, the answer and what it means for scope).
-  A ruling a person records on the ticket page in the Director (Record a decision), or
-  their plain comment that opens with `Decision:` or `Ruling:`, is recorded there too; never open a comment of your own that way.
-  A recorded decision is part of the ticket's scope: follow it, never re-open it, and
-  never edit the section. The tool does not raise a question a person already
+- Symphony records each answer among the ticket's decisions in its own record
+  (`D1`, `D2`…: the question, the answer and what it means for scope), and your
+  prompt lists them. A ruling a person records on the ticket page in the Director
+  (Record a decision) is recorded there too; never open a comment of your own with
+  `Decision:` or `Ruling:`.
+  A recorded decision is part of the ticket's scope: follow it and never re-open it.
+  The tool does not raise a question a person already
   answered; it returns the recorded answer, which you apply. A review finding that
   contradicts a recorded decision is not a finding: answer it by naming the decision.
 

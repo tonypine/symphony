@@ -2288,7 +2288,7 @@ The QA agent:
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
   state), above Symphony's own blocks, written again when an ask, a plan version, a proof or a
-  waiver is recorded, in the same pass as the Decisions section; the walkthrough's `Proved by:`
+  waiver is recorded, in the pause projector's description pass; the walkthrough's `Proved by:`
   block below is not written there. A ticket with no plan keeps the behaviour below. No write of
   Symphony's to a filed ticket's description reads it back from Linear: each starts from the text
   Symphony last wrote, kept on the ticket's record, else the description the record took at filing.
@@ -3890,19 +3890,15 @@ Rules:
   Inbox's Decide, or a withdrawal; a Linear comment answers nothing); the ticket continues where it stopped unless the decision
   directs a move.
 - **Decisions are scope.** A person's answer to a decision request (the Director's Decide in the
-  Inbox; no Linear comment is read as an answer) MUST be recorded in the ticket's store record first, then projected into the
-  machine-owned Decisions section of the issue description, between `<!-- symphony:decisions:start -->` and `<!-- symphony:decisions:end -->`
-  and before the summary block, on the read that sees it: one entry per answered request, keyed by
-  the request comment so a repeat writes nothing, numbered `D1`, `D2`… with the date, the question,
-  the answer and what it means for scope (deferred to a named ticket, out of scope, in scope, or as
-  answered). The key MUST be read from the entry's `<!-- symphony:decision:<id> -->` marker
-  wherever it stands, since Linear rewrites the markdown it stores (`*` bullets, escapes, blank
-  lines). Every byte outside the section, and the entries already in it, MUST stay unchanged, but
-  for an empty heading left right before the section or the summary block (Linear's reading of a
-  marker written above `---`). A section that holds a request more than once MUST be rewritten once,
-  each entry kept at its first place and numbered again. The store record is the source of truth: a
-  section missing an entry the record holds, or missing altogether, is drift and MUST be rewritten
-  from the record on the next read that sees it. Decisions MUST NOT be read back from the description.
+  Inbox; no Linear comment is read as an answer) MUST be recorded in the ticket's store record, and
+  there only: one entry per answered request, keyed by the request so a repeat records nothing,
+  numbered `D1`, `D2`… with the date, the question, the answer and what it means for scope
+  (deferred to a named ticket, out of scope, in scope, or as answered). Symphony MUST NOT write a
+  decision into the ticket's Linear description, and MUST NOT read one from it. A Decisions section
+  an older description still carries, between `<!-- symphony:decisions:start -->` and
+  `<!-- symphony:decisions:end -->`, MUST be left byte for byte as it is by every description write,
+  and MUST be kept out of every prompt and of the recorded ask; it is never a decision and grants
+  nothing.
   The implementation, reviewer and QA prompts MUST render the decisions from the store record, with
   no Linear read, the reviewer and QA prompts with the rule that a finding contradicting a
   recorded decision is not a finding; a reviewer finding that names a recorded decision
@@ -3914,11 +3910,11 @@ Rules:
   agent-protected paths picking it grants; `linear_request_human_action` MUST refuse a path outside
   the protected list, naming the list, and MUST keep refusing file names in labels, the question
   and the Why, which names each file by its plain description. The request comment carries the
-  paths in a hidden line per option, never in the option's text. A pick of that option in the Inbox MUST record the paths with the decision (a hidden line of its
-  Decisions entry) and grant each one for that ticket; an answer that picks no option, or more than
-  one, grants nothing. The grant MUST be read from the ticket's answered Question (the option its
-  answer picked) as well as from the Decisions section, so a Question answered by its id, by its
-  request comment or in the Inbox grants the same paths. A recorded decision that says
+  paths in a hidden line per option, never in the option's text. A pick of that option in the Inbox MUST record the paths with the decision (its
+  `unlocks` on the ticket's store record) and grant each one for that ticket; an answer that picks no option, or more than
+  one, grants nothing. The grant MUST be read from the ticket's store record only: its answered
+  Question (the option its answer picked) and its recorded decisions, so a Question answered by its
+  id, by its request comment or in the Inbox grants the same paths, and a description grants none. A recorded decision that says
   `Unlock <path> for <ticket>` MUST unlock that path only when the path is one of the workspace's
   agent-protected paths and the ticket is the one the decision is on. Each
   implementation run of the ticket MUST claim its grants in the ticket's store record before its
@@ -5446,8 +5442,7 @@ Scoped Linear tool extension contract:
   In the QA scope alone (a QA pass and an epic review), `linear_get_document` MUST also list and
   read the documents the parent issue's runs created (marked by the parent's attachments, listed
   apart from the issue's own); `linear_update_document` still MUST refuse them.
-- `linear_update_issue_summary` is the only tool that writes the current issue's description (the
-  Decisions section is Symphony's own write, outside any tool).
+- `linear_update_issue_summary` is the only tool that writes the current issue's description.
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
   proof; it MUST refuse a check the plan lacks or proves by QA (`proof: qa`, `proof: design`).
@@ -5462,7 +5457,7 @@ Scoped Linear tool extension contract:
   event of a step winning, and never from the description.
   The description's `Proved by:` lines MUST be a projection of those events, rendered between
   `<!-- symphony:proofs:start -->` and `<!-- symphony:proofs:end -->` at the end of the walkthrough in
-  the same pass as the Decisions section, the walkthrough ending at the next heading or at a line
+  the pause projector's description pass, the walkthrough ending at the next heading or at a line
   opening with a Symphony marker, and never inside another Symphony block. The workpad's `### Plan` and `### Validation` MUST be
   rendered from the run's `step.*` events between their own markers, leaving every other byte of the
   workpad as it is, again after each such event whether the step runner or the agent's
@@ -7353,7 +7348,7 @@ Minimum endpoints:
   - `decide` reads the ticket from its record, so it answers with Linear down: the Question is
     answered (`question.answered`), the hold clears, and the Inbox drops the request's row at once.
     A reply Linear refuses is marked pending on the record (`question_answer`), and the reconciler
-    posts it and records the answer in the Decisions section once Linear answers. A `decide` is
+    posts it once Linear answers; the answer is on the ticket's record from the start. A `decide` is
     undoable whether or not it moved the ticket: `undo` reopens the Question (`question.reopened`),
     which pauses the ticket on it again, and the replies before the reopen no longer count; the
     Decisions entry of the answer taken back stays, but the PR watcher no longer reads it as an

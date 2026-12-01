@@ -5,7 +5,7 @@ defmodule SymphonyElixir.TicketDescription do
 
   Each write starts from `base/1`: the description Symphony last wrote (`shown_description` on the
   ticket's record), else the one the record took when it first observed the ticket. The writer
-  sets its own block in it (the pause projector's Decisions section, ask, plan, checks and proofs,
+  sets its own block in it (the pause projector's ask, plan, checks and proofs,
   `SymphonyElixir.Pauses.Projector`; a run's summary block, `SymphonyElixir.IssueSummary`), writes
   the whole text to Linear, and keeps it with `remember/3`, so the next write, by either writer,
   keeps the other's block. A person's edit of the description in Linear is overwritten by the next

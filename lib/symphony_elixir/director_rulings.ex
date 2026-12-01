@@ -5,8 +5,8 @@ defmodule SymphonyElixir.DirectorRulings do
   ticket's Decisions card shows them.
 
   A ruling is the same decision a Decide answer records (`SymphonyElixir.Decisions.record/3`): it
-  goes into the ticket's store record first, then into the Decisions section of its description in
-  Linear, and every later run, review and QA pass reads it among the ticket's decisions
+  goes into the ticket's store record, and nowhere else (never the ticket's Linear description), and
+  every later run, review and QA pass reads it among the ticket's decisions
   (`Decisions.stored/2`, `Decisions.prompt_section/1`). Its key is `ruling-director-<id>`, so the
   record keeps it as a ruling: a later ruling with the same text is skipped. A ruling a person writes
   in a Linear comment is left as it was.

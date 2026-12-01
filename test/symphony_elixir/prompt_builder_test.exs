@@ -926,7 +926,25 @@ defmodule SymphonyElixir.PromptBuilderTest do
     setup do
       write_workflow_file!(Workflow.workflow_file_path(), prompt: "Issue {{ issue.identifier }}: {{ issue.description }}")
       decision = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the old flag", "Drop the old flag here?", "Defer to TP-891")
-      {:ok, description} = Decisions.put("Adds a check.", [decision])
+      # A Decisions section an older description still carries, as Symphony once wrote it.
+      description =
+        Enum.join(
+          [
+            "Adds a check.",
+            "",
+            Decisions.start_marker(),
+            "### Decisions",
+            "",
+            "- **D1** · 2026-10-13 · Keep the old flag <!-- symphony:decision:comment-1 -->",
+            "  - **Question:** Drop the old flag here?",
+            "  - **Answer:** Defer to TP-891",
+            "  - **Scope:** Deferred to TP-891",
+            "",
+            Decisions.end_marker()
+          ],
+          "\n"
+        )
+
       %{issue: %Issue{identifier: "MT-D", title: "Decisions", state: "In Progress", description: description}, decision: decision}
     end
 
@@ -938,11 +956,13 @@ defmodule SymphonyElixir.PromptBuilderTest do
       assert PromptBuilder.build_compact_prompt(issue, decisions: [Map.put(decision, :id, "D1")]) =~ "D1: Drop the old flag here?"
     end
 
-    test "leaves the description as it is without the store's decisions", %{issue: issue} do
-      assert PromptBuilder.build_prompt(issue) =~ Decisions.start_marker()
-      prompt = PromptBuilder.build_prompt(issue, decisions: [])
-      refute prompt =~ Decisions.start_marker()
-      refute prompt =~ "Recorded decisions"
+    test "shows no decision that only a description's section holds, when the record holds none or none is given", %{issue: issue} do
+      for prompt <- [PromptBuilder.build_prompt(issue, decisions: []), PromptBuilder.build_prompt(issue)] do
+        assert prompt =~ "Adds a check."
+        refute prompt =~ Decisions.start_marker()
+        refute prompt =~ "Defer to TP-891"
+        refute prompt =~ "Recorded decisions"
+      end
     end
   end
 

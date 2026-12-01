@@ -442,7 +442,7 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert TicketObservation.summary().reconcile.reapplied == 1
     end
 
-    test "the labels and section the pause projector could not write are written once Linear answers (TP-1243)", %{repo_key: repo_key} do
+    test "the labels the pause projector could not write are written once Linear answers, and no decision reaches the description (TP-1243)", %{repo_key: repo_key} do
       ticket = {:ticket, repo_key, "issue-observed"}
       on_exit(fn -> for call <- [:update_issue_description], do: :persistent_term.erase({ReconcileTracker, call}) end)
 
@@ -463,8 +463,9 @@ defmodule SymphonyElixir.TicketObservationTest do
       reply(:set_machine_label, :ok)
       reconcile(repo_key, [linear_issue(%{state: "In Progress", updated_at: @read_at})])
       assert_received {:tracker, {:set_machine_label, "issue-observed", "Blocked"}}
-      assert_received {:tracker, {:update_issue_description, "issue-observed", description}}
-      assert [%{key: "comment-1", answer: "Drop signing"}] = SymphonyElixir.Decisions.recorded(description)
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:tracker, {:update_issue_description, _issue_id, _description}}
+      assert [%{key: "comment-1", answer: "Drop signing"}] = SymphonyElixir.Decisions.stored(%{id: "issue-observed"})
       assert Enum.filter(record(repo_key).pending_projection, &(&1.type == :pause)) == []
 
       # Nothing left to project: the next reconcile writes nothing.
@@ -473,7 +474,7 @@ defmodule SymphonyElixir.TicketObservationTest do
       refute_received {:tracker, {:update_issue_description, _issue_id, _description}}
     end
 
-    test "a Director's answer Linear refused is replied under its request and recorded in the section once Linear answers (TP-1240)",
+    test "a Director's answer Linear refused is replied under its request and recorded on the record once Linear answers (TP-1240)",
          %{repo_key: repo_key} do
       ticket = {:ticket, repo_key, "issue-observed"}
 
@@ -499,8 +500,8 @@ defmodule SymphonyElixir.TicketObservationTest do
       reply(:create_reply, :ok)
       reconcile(repo_key, [linear_issue(%{state: "In Progress", updated_at: @read_at})])
       assert_received {:tracker, {:create_reply, "issue-observed", "comment-1", "Decision from the Director:\n\n1. Add the secret?\n   **Decision:** Drop signing"}}
-      assert_received {:tracker, {:update_issue_description, "issue-observed", description}}
-      assert [%{key: "comment-1", answer: "Drop signing"}] = SymphonyElixir.Decisions.recorded(description)
+      refute_received {:tracker, {:update_issue_description, _issue_id, _description}}
+      assert [%{answer: "Drop signing"}] = SymphonyElixir.Decisions.stored(%{id: "issue-observed"})
       assert record(repo_key).pending_projection == []
 
       # A question the Director reopened meanwhile has no answer to project: its mark goes with no write.

@@ -2908,7 +2908,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "ruling_comment_body",
         "message" =>
-          "A comment opening with `Decision:` or `Ruling:` is a person's ruling, which Symphony writes into the ticket's Decisions section, so an agent may not post one. Reword the opening, or ask the person with `linear_request_human_action`."
+          "A comment opening with `Decision:` or `Ruling:` is a person's ruling, which Symphony records among the ticket's decisions, so an agent may not post one. Reword the opening, or ask the person with `linear_request_human_action`."
       }
     }
   end

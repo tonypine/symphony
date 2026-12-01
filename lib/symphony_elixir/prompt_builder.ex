@@ -127,7 +127,7 @@ defmodule SymphonyElixir.PromptBuilder do
       |> default_prompt(workflow_source, prompt_mode)
       |> parse_template!()
 
-    issue_map = issue |> strip_decisions(opts) |> prompt_issue_map(repo_key) |> put_plan_body(plan_text)
+    issue_map = issue |> strip_decisions() |> prompt_issue_map(repo_key) |> put_plan_body(plan_text)
 
     # The playbook's line between its two parts renders as a value no ticket's text can hold.
     marker = "symphony-ticket-" <> Base.url_encode64(:crypto.strong_rand_bytes(18))
@@ -884,13 +884,10 @@ defmodule SymphonyElixir.PromptBuilder do
     end
   end
 
-  # The ticket's recorded decisions, read from its store record (`Decisions.stored/2`), replace the
-  # Decisions section of the description the template renders, so the prompt holds them once.
-  defp strip_decisions(issue, opts) do
-    if Keyword.has_key?(opts, :decisions) and is_map_key(issue, :description),
-      do: Map.update!(issue, :description, &Decisions.strip/1),
-      else: issue
-  end
+  # The ticket's recorded decisions are read from its store record (`Decisions.stored/2`) alone: a
+  # Decisions section an older description still carries is left out of the description the
+  # template renders, whether or not decisions are given, so no prompt reads a decision from it.
+  defp strip_decisions(issue), do: Map.replace_lazy(issue, :description, &Decisions.strip/1)
 
   defp append_decisions(prompt, decisions) when is_list(decisions) do
     case Decisions.prompt_section(decisions) do

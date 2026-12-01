@@ -7,7 +7,8 @@ defmodule SymphonyElixir.TicketProjection do
   (the current plan's `summary`, written for a person) and `## Checks` (one line per check of the
   plan: where it stands, its id and its statement). `put/2` sets it in a description in place of
   everything but Symphony's own blocks (the summary block, `SymphonyElixir.IssueSummary`, and the
-  Decisions section, `SymphonyElixir.Decisions`), which stay as they are, below it. A ticket that
+  Decisions section an older description may still carry, `SymphonyElixir.Decisions`), which stay
+  as they are, below it. A ticket that
   holds no ask has no projection: the text is never written in place of words Symphony does not
   hold.
 
