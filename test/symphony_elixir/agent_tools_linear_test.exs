@@ -377,7 +377,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       # Each question's request comment, as the ticket's record keeps it.
       asked = fn title, unlocks, comment ->
         options = [%{label: "Allow it", effect: "x", unlocks: unlocks, recommended: true}, %{label: "Keep it", effect: "y"}]
-        request = %{title: title, question: title <> "?", why: "w", options: options, if_unanswered: "u", recommendation_reason: "r"}
+        request = %{title: title, question: title <> "?", why: "w", options: options}
+        request = Map.merge(request, %{if_unanswered: "u", recommendation_reason: "r"})
         {:ok, question} = SymphonyElixir.Questions.ask({:ticket, "repo-a", "issue-current"}, request, request: true)
         {question.id, %{comment: comment}}
       end
