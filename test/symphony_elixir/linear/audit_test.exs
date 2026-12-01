@@ -116,7 +116,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
       # A plan's review brief, read by $id outside any run, is the filed ticket's.
       brief_client = linear_client(issue_node(filed_id, false))
-      assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, linear_client: brief_client, settings: %{tracker: %{kind: "linear"}})
+      brief_opts = [linear_client: brief_client, settings: %{tracker: %{kind: "linear"}}]
+      assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, brief_opts)
 
       assert [%{"operation" => "SymphonyPlanBrief", "issue_id" => ^filed_id, "filed" => true}] =
                entries(issue: filed_id, operation: "SymphonyPlanBrief")
