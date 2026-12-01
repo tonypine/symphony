@@ -928,14 +928,17 @@ defmodule SymphonyElixir.AuditLog do
   defp repo_matches?(_event, value) when value in [nil, ""], do: true
   defp repo_matches?(event, value), do: Map.get(event, "repo_key") == value
 
+  # A Linear request about several tickets names them all in `issue_ids` (`SymphonyElixir.Linear.Audit`).
   defp issue_matches?(event, %{issue: issue}) when is_binary(issue) and issue != "" do
-    Map.get(event, "issue_id") == issue or Map.get(event, "issue_identifier") == issue
+    Map.get(event, "issue_id") == issue or Map.get(event, "issue_identifier") == issue or in_issue_ids?(event, issue)
   end
 
   defp issue_matches?(event, filters) do
-    field_matches?(event, "issue_id", filters.issue_id) and
+    (field_matches?(event, "issue_id", filters.issue_id) or in_issue_ids?(event, filters.issue_id)) and
       field_matches?(event, "issue_identifier", filters.issue_identifier)
   end
+
+  defp in_issue_ids?(event, issue_id), do: is_list(Map.get(event, "issue_ids")) and issue_id in Map.get(event, "issue_ids")
 
   defp field_matches?(_event, _field, value) when value in [nil, ""], do: true
   defp field_matches?(event, field, value), do: Map.get(event, field) == value

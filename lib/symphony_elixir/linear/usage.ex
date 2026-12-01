@@ -26,7 +26,9 @@ defmodule SymphonyElixir.Linear.Usage do
   @table __MODULE__
   @caller_key {__MODULE__, :caller}
   @context_key {__MODULE__, :context}
-  @context_keys [:run_id, :run_kind, :tool, :issue_id, :issue_identifier, :repo_key]
+  @context_keys [:run_id, :run_kind, :tool, :issue_id, :issue_identifier, :issue_ids, :repo_key]
+  # The keys that name the ticket(s) a request concerns: a context that names a ticket replaces them.
+  @ticket_keys [:issue_id, :issue_identifier, :issue_ids, :repo_key]
   @bucket_ms 60_000
   @window_ms 3_600_000
   @window_buckets div(@window_ms, @bucket_ms)
@@ -39,6 +41,7 @@ defmodule SymphonyElixir.Linear.Usage do
           optional(:tool) => String.t() | nil,
           optional(:issue_id) => String.t() | nil,
           optional(:issue_identifier) => String.t() | nil,
+          optional(:issue_ids) => [String.t()] | nil,
           optional(:repo_key) => String.t() | nil
         }
   @type snapshot :: %{
@@ -91,10 +94,18 @@ defmodule SymphonyElixir.Linear.Usage do
     :ok
   end
 
-  @doc "Runs `fun` with `context` merged over the current request context, then restores the previous one."
+  @doc """
+  Runs `fun` with `context` merged over the current request context, then restores the previous one.
+  A `context` that names a ticket (`:issue_id`, which may hold an id or an identifier,
+  `:issue_identifier`, or `:issue_ids` for a request about several) replaces the current one's
+  ticket and repo, so a read of another ticket is never logged as the outer one's.
+  """
   @spec with_context(context(), (-> result)) :: result when result: term()
   def with_context(context, fun) when is_map(context) and is_function(fun, 0) do
-    previous = Process.put(@context_key, Map.merge(current_context(), clean_context(context)))
+    context = clean_context(context)
+    current = current_context()
+    base = if Enum.any?([:issue_id, :issue_identifier, :issue_ids], &Map.has_key?(context, &1)), do: Map.drop(current, @ticket_keys), else: current
+    previous = Process.put(@context_key, Map.merge(base, context))
 
     try do
       fun.()
@@ -163,7 +174,7 @@ defmodule SymphonyElixir.Linear.Usage do
   end
 
   defp clean_context(context) do
-    for {key, value} <- Map.take(context, @context_keys), not is_nil(value), value != "", into: %{}, do: {key, value}
+    for {key, value} <- Map.take(context, @context_keys), value not in [nil, "", []], into: %{}, do: {key, value}
   end
 
   defp restore(key, nil), do: Process.delete(key)

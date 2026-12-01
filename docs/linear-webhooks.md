@@ -101,7 +101,8 @@ delivery is still answered `200`.
 
 Every delivery, rejected ones included, is also written to the audit log as a
 `linear_webhook_delivery` record: its `webhook_type`, `action`, ticket (`issue_id`,
-`issue_identifier`, `filed`), and what Symphony did with it as `outcome`: `acted_on` (`updated`),
+`issue_identifier`, `filed`: an `Issue` delivery's own, another type's such as a `Comment`'s the
+issue it belongs to, `data.issueId` or `data.issue`), and what Symphony did with it as `outcome`: `acted_on` (`updated`),
 `unchanged` (`error`), `dropped` (`unchanged`, `unrouted`, or a delivery not observed) or `rejected`
 (a `401` or `404`, with the reason as `detail` and nothing of the unverified payload). Unlike the
 counts below, these survive a restart; `GET /api/v1/audit?type=linear_webhook_delivery` lists them

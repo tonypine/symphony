@@ -251,7 +251,7 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
 
     assert json_response(post_signed(issue_delivery("update", %{"title" => "Secret title"})), 200)
     assert json_response(post_signed(issue_delivery("create", %{"id" => "issue-nope", "team" => %{"id" => "team-x", "key" => "NOPE", "name" => "Nope"}})), 200)
-    assert json_response(post_signed(delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "comment-1", "body" => "Secret body"}})), 200)
+    assert json_response(post_signed(delivery_body(%{"type" => "Comment", "action" => "create", "data" => %{"id" => "comment-1", "issueId" => "issue-hook", "body" => "Secret body"}})), 200)
 
     bad = delivery_body(%{"type" => "Issue", "action" => "update", "data" => %{"id" => "issue-hook"}})
     capture_log(fn -> assert json_response(post_webhook(bad, [{"content-type", "application/json"}, {"linear-signature", "00"}]), 401) end)
@@ -263,7 +263,8 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
 
     assert %{"webhook_type" => "Issue", "action" => "update", "issue_id" => "issue-hook", "issue_identifier" => "ACME-9", "outcome" => "dropped", "detail" => "unchanged", "filed" => true} = held
     assert %{"issue_id" => "issue-nope", "outcome" => "dropped", "detail" => "unrouted", "filed" => false} = unrouted
-    assert %{"webhook_type" => "Comment", "action" => "create", "outcome" => "dropped"} = comment
+    # A Comment delivery's ticket is the issue the comment belongs to, never the comment's own id.
+    assert %{"webhook_type" => "Comment", "action" => "create", "outcome" => "dropped", "issue_id" => "issue-hook"} = comment
     refute Map.has_key?(comment, "detail")
     assert %{"webhook_type" => "unknown", "outcome" => "rejected", "detail" => "bad_signature"} = rejected
     refute Map.has_key?(rejected, "issue_id")

@@ -196,7 +196,8 @@ defmodule SymphonyElixir.PlanBrief do
 
     variables = %{id: issue_id, commentLast: @comment_last}
 
-    case client.(@query, variables, []) do
+    # Its audit entry names the ticket whose brief it reads (`SymphonyElixir.Linear.Audit`).
+    case Usage.with_context(%{issue_id: issue_id}, fn -> client.(@query, variables, []) end) do
       {:ok, %{"data" => %{"issue" => %{} = node}}} -> read_more(node, client)
       {:ok, %{"data" => %{"issue" => nil}}} -> {:error, :issue_not_found}
       {:ok, body} -> {:error, {:unexpected_response, body}}

@@ -1248,4 +1248,9 @@ report missing a field or with one out of range is `400` `invalid_report`.
 `GET /api/v1/audit?type=linear_request` reads the records back, with the `caller`, `operation`,
 `access`, `issue`, `since` and `until` filters, and `GET /api/v1/audit/linear/summary` counts them by
 ticket, by caller and by operation, reads apart from writes and touches of a filed ticket apart from
-ingest (SPEC §13.8).
+ingest (SPEC §13.8). A record names the ticket its request concerns, resolved against Symphony's
+record by id or identifier; a request about several tickets (Symphony's read by ids) is one record
+naming them all in `issue_ids`, with the filed ones in `filed_issue_ids`. The `issue` filter finds
+it under each of them, and the summary counts it once in `requests`, `by_caller` and
+`by_operation` (filed when one of its tickets is) and once under each ticket in `by_ticket`, filed
+or ingest as that ticket was.

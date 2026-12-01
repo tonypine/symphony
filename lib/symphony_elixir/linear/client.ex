@@ -869,12 +869,10 @@ defmodule SymphonyElixir.Linear.Client do
   defp do_fetch_issue_states_page(ids, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
     {batch_ids, rest_ids} = Enum.split(ids, @issue_page_size)
 
-    with {:ok, body} <-
-           graphql_fun.(@query_by_ids, %{
-             ids: batch_ids,
-             first: length(batch_ids),
-             commentLast: @enrichment_comment_last
-           }),
+    variables = %{ids: batch_ids, first: length(batch_ids), commentLast: @enrichment_comment_last}
+
+    # The read concerns every ticket of the batch: its audit entry names them (`Linear.Audit`).
+    with {:ok, body} <- Usage.with_context(%{issue_ids: batch_ids}, fn -> graphql_fun.(@query_by_ids, variables) end),
          {:ok, issues} <- decode_linear_response(body, assignee_filter) do
       updated_acc = prepend_page_issues(issues, acc_issues)
       do_fetch_issue_states_page(rest_ids, assignee_filter, graphql_fun, updated_acc, issue_order_index)
@@ -888,14 +886,16 @@ defmodule SymphonyElixir.Linear.Client do
         {:error, :missing_issue_identifier}
 
       id ->
-        with {:ok, body} <-
-               graphql_fun.(@query_by_identifier, %{
-                 id: id,
-                 commentLast: @enrichment_comment_last
-               }) do
+        with {:ok, body} <- read_by_identifier(id, graphql_fun) do
           decode_linear_issue_response(body, nil)
         end
     end
+  end
+
+  # Its audit entry names the ticket, whose identifier Symphony's record resolves.
+  defp read_by_identifier(id, graphql_fun) do
+    variables = %{id: id, commentLast: @enrichment_comment_last}
+    Usage.with_context(%{issue_id: id}, fn -> graphql_fun.(@query_by_identifier, variables) end)
   end
 
   defp normalize_issue_id(issue_id) when is_binary(issue_id) do

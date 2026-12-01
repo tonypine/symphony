@@ -6,8 +6,9 @@ defmodule SymphonyElixir.Linear.AuditTest do
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.AuditLog.Writer
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.HumanActions.Collector
   alias SymphonyElixir.Linear.{Audit, RateLimit, Usage}
-  alias SymphonyElixir.TicketState
+  alias SymphonyElixir.{PlanBrief, TicketState}
   alias SymphonyElixirWeb.AuditController
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -83,6 +84,48 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
       Usage.with_context(%{issue_id: issue_id}, fn -> Client.graphql("not a document", %{}, request_fun: answer(200)) end)
       assert [_read, %{"operation" => "unnamed"}] = entries(issue: issue_id)
+    end
+
+    test "a read that names its ticket as $id or $ids, with no run context, writes one entry naming its ticket, filed when held", ctx do
+      n = System.unique_integer([:positive])
+      {filed_id, new_id, identifier} = {"issue-held-#{n}", "issue-new-#{n}", "AUD-#{n}"}
+      :ok = RunStore.put_ticket_state(TicketState.new(Config.repo_key!(), filed_id, %{issue_identifier: identifier, labels: ["plan"], observed_at: DateTime.utc_now()}))
+
+      Usage.with_caller(:orchestrator, fn ->
+        # The read by ids is one request about both tickets: one entry naming them all.
+        Client.fetch_issue_states_by_ids_for_test([filed_id, new_id], read_with(%{"issues" => %{"nodes" => []}}))
+        Client.fetch_issue_by_identifier_for_test(identifier, read_with(%{"issue" => nil}))
+        Client.fetch_issue_by_identifier_for_test("NEW-#{n}", read_with(%{"issue" => nil}))
+        Collector.read_more_pages([issue_node(filed_id, true)], linear_client(issue_node(filed_id, false)))
+      end)
+
+      assert [by_ids] = entries(operation: "SymphonyLinearIssuesById", issue: new_id)
+      assert %{"caller" => "orchestrator", "access" => "read", "issue_ids" => [^filed_id, ^new_id], "filed_issue_ids" => [^filed_id], "filed" => true} = by_ids
+      refute Map.has_key?(by_ids, "issue_id")
+
+      assert [%{"operation" => "SymphonyLinearIssueByIdentifier", "issue_id" => ^filed_id, "issue_identifier" => ^identifier, "filed" => true} = by_identifier] =
+               entries(issue: identifier)
+
+      assert by_identifier["repo_key"] == Config.repo_key!()
+      new_identifier = "NEW-#{n}"
+      assert [%{"issue_identifier" => ^new_identifier, "filed" => false} = unheld] = entries(issue: new_identifier)
+      refute Map.has_key?(unheld, "issue_id")
+
+      assert [%{"operation" => "SymphonyHumanActionsComments", "issue_id" => ^filed_id, "filed" => true}] =
+               entries(issue: filed_id, operation: "SymphonyHumanActionsComments")
+
+      # A plan's review brief, read by $id outside any run, is the filed ticket's.
+      brief_client = linear_client(issue_node(filed_id, false))
+      assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, linear_client: brief_client)
+
+      assert [%{"operation" => "SymphonyPlanBrief", "issue_id" => ^filed_id, "filed" => true}] =
+               entries(issue: filed_id, operation: "SymphonyPlanBrief")
+
+      # Inside a run, a read of another ticket names that ticket, not the run's.
+      in_run(ctx, fn -> Client.fetch_issue_states_by_ids_for_test([new_id], read_with(%{"issues" => %{"nodes" => []}})) end)
+      assert [%{"issue_id" => ^new_id, "run_id" => run_id, "filed" => false} = other] = entries(issue: new_id, run_id: ctx.run_id)
+      assert run_id == ctx.run_id
+      refute Map.has_key?(other, "issue_identifier")
     end
 
     test "an error, a rate-limited answer and a call the local gate refuses are each one entry with their outcome", ctx do
@@ -295,6 +338,11 @@ defmodule SymphonyElixir.Linear.AuditTest do
              entries(issue: issue_id)
 
     refute Jason.encode!(entry) =~ @description
+
+    # Another type's ticket is the issue it belongs to, never its own id.
+    attachment = %{"type" => "Attachment", "action" => "create", "data" => %{"id" => "attachment-1", "issue" => %{"id" => issue_id, "identifier" => "ACME-5"}}}
+    :ok = Audit.record_webhook_delivery(attachment, :dropped, nil)
+    assert [_issue, %{"webhook_type" => "Attachment", "issue_id" => ^issue_id, "issue_identifier" => "ACME-5"}] = entries(issue: issue_id)
   end
 
   describe "the audit API" do
@@ -371,6 +419,26 @@ defmodule SymphonyElixir.Linear.AuditTest do
       assert %{"error" => %{"code" => "invalid_audit_filter"}} = json_response(conn, 400)
     end
 
+    test "the summary counts a read about several tickets once, under each ticket as filed or ingest, and a plan's brief as filed", ctx do
+      filed_id = ctx.issue_id <> "-held"
+      new_id = ctx.issue_id <> "-new"
+      :ok = RunStore.put_ticket_state(TicketState.new(Config.repo_key!(), filed_id, %{issue_identifier: "ACME-89", labels: ["plan"], observed_at: DateTime.utc_now()}))
+
+      Usage.with_context(%{run_id: ctx.run_id}, fn ->
+        Client.fetch_issue_states_by_ids_for_test([filed_id, new_id], read_with(%{"issues" => %{"nodes" => []}}))
+        PlanBrief.capture({Config.repo_key!(), filed_id}, linear_client: linear_client(issue_node(filed_id, false)))
+      end)
+
+      summary = json_response(get(build_conn(), "/api/v1/audit/linear/summary?run_id=#{ctx.run_id}&since=#{URI.encode_www_form(ctx.since)}"), 200)
+
+      assert %{"total" => 2, "reads" => 2, "filed" => %{"total" => 2}, "ingest" => %{"total" => 0}} = summary["requests"]
+
+      assert summary["by_ticket"] |> Enum.map(&{&1["key"], &1["issue_identifier"], &1["filed"]["total"], &1["ingest"]["total"]}) |> Enum.sort() ==
+               Enum.sort([{filed_id, "ACME-89", 2, 0}, {new_id, nil, 0, 1}])
+
+      assert [%{"issue_ids" => [^filed_id, ^new_id]}] = api("/api/v1/audit?type=linear_request&issue_id=#{new_id}&run_id=#{ctx.run_id}")
+    end
+
     test "takes the macOS app's report of a Linear request, and refuses an unauthenticated one" do
       operation = "SymphonyBarLabels#{System.unique_integer([:positive])}"
       report = %{"operation" => operation, "access" => "read", "outcome" => "error", "duration_ms" => 40}
@@ -428,6 +496,16 @@ defmodule SymphonyElixir.Linear.AuditTest do
     |> Map.fetch!(:resp_body)
     |> String.split("\n", trim: true)
     |> Enum.map(&Jason.decode!/1)
+  end
+
+  # A client read, as the Tracker sends it (`graphql_fun`), answered with `data`.
+  defp read_with(data), do: fn query, variables -> Client.graphql(query, variables, request_fun: answer(200, data)) end
+
+  # A client as PlanBrief and the comment pages take it, answering every read with `node`.
+  defp linear_client(node), do: fn query, variables, _opts -> Client.graphql(query, variables, request_fun: answer(200, %{"issue" => node})) end
+
+  defp issue_node(issue_id, more?) do
+    %{"id" => issue_id, "comments" => %{"nodes" => [], "pageInfo" => %{"hasPreviousPage" => more?, "startCursor" => "cursor-1"}}}
   end
 
   defp answer(status, data \\ %{}) do
