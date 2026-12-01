@@ -177,7 +177,9 @@ defmodule SymphonyElixir.DesignAttachments do
 
   # The download goes through `Client.storage/2`, which writes its Linear audit entry.
   defp download(download_client, url, headers) do
-    case Client.storage(:download, fn -> download_client.(url, headers: headers, decode_body: false, retry: false, receive_timeout: 30_000) end) do
+    get = fn -> download_client.(url, headers: headers, decode_body: false, retry: false, receive_timeout: 30_000) end
+
+    case Client.storage(:download, get) do
       {:ok, %{status: 200, body: body}} when is_binary(body) and byte_size(body) <= @max_file_bytes -> {:ok, body}
       {:ok, %{status: 200, body: body}} when is_binary(body) -> {:error, {:too_large, byte_size(body)}}
       {:ok, %{status: status}} -> {:error, {:http_status, status}}

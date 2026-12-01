@@ -3,6 +3,8 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
 
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
 
+  alias SymphonyElixir.AuditLog
+  alias SymphonyElixir.AuditLog.Writer, as: AuditLogWriter
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Webhook, as: LinearWebhook
   alias SymphonyElixir.Linear.Webhook.Deliveries
@@ -277,8 +279,9 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
   end
 
   defp webhook_entries(since) do
-    :ok = SymphonyElixir.AuditLog.Writer.flush()
-    {:ok, stream} = SymphonyElixir.AuditLog.query(from: Date.add(Date.utc_today(), -1), to: Date.utc_today(), type: "linear_webhook_delivery", since: since)
+    :ok = AuditLogWriter.flush()
+    today = Date.utc_today()
+    {:ok, stream} = AuditLog.query(from: Date.add(today, -1), to: today, type: "linear_webhook_delivery", since: since)
     Enum.to_list(stream)
   end
 

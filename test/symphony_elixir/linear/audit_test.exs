@@ -39,8 +39,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
     test "writes exactly one entry with the time, operation, access, caller, ticket, repo, run, outcome and duration", ctx do
       repo_key = Config.repo_key!()
 
-      assert {:ok, _body} =
-               in_run(ctx, fn -> Client.graphql(@update_comment, %{issueId: ctx.issue_id, body: @comment}, request_fun: answer(200)) end)
+      variables = %{issueId: ctx.issue_id, body: @comment}
+      assert {:ok, _body} = in_run(ctx, fn -> Client.graphql(@update_comment, variables, request_fun: answer(200)) end)
 
       assert [entry] = entries(run_id: ctx.run_id)
 
@@ -73,7 +73,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
     test "names the ticket from the request's issueId when no run context does, and reads as a read" do
       issue_id = "issue-bare-#{System.unique_integer([:positive])}"
 
-      assert {:ok, _body} = Usage.with_caller(:orchestrator, fn -> Client.graphql(@read_issue, %{"issueId" => issue_id}, request_fun: answer(200)) end)
+      read = fn -> Client.graphql(@read_issue, %{"issueId" => issue_id}, request_fun: answer(200)) end
+      assert {:ok, _body} = Usage.with_caller(:orchestrator, read)
 
       assert [%{"caller" => "orchestrator", "access" => "read", "operation" => "SymphonyIssueById", "issue_id" => ^issue_id} = entry] =
                entries(issue: issue_id)
@@ -87,10 +88,13 @@ defmodule SymphonyElixir.Linear.AuditTest do
     test "an error, a rate-limited answer and a call the local gate refuses are each one entry with their outcome", ctx do
       in_run(ctx, fn ->
         capture_log(fn ->
-          assert {:error, _reason} = Client.graphql(@read_issue, %{issueId: ctx.issue_id}, request_fun: fn _payload, _headers -> {:error, :econnrefused} end)
+          vars = %{issueId: ctx.issue_id}
+          refused = fn _payload, _headers -> {:error, :econnrefused} end
+          assert {:error, _reason} = Client.graphql(@read_issue, vars, request_fun: refused)
           assert {:error, {:linear_api_status, 500, _body}} = Client.graphql("{ viewer { id } }", %{}, request_fun: answer(500))
-          assert {:error, {:linear_rate_limited, _retry}} = Client.graphql(@read_issue, %{issueId: ctx.issue_id}, request_fun: rate_limited())
-          assert {:error, {:linear_rate_limited, _retry}} = Client.graphql(@read_issue, %{issueId: ctx.issue_id}, request_fun: answer(200))
+          limited = rate_limited()
+          assert {:error, {:linear_rate_limited, _retry}} = Client.graphql(@read_issue, vars, request_fun: limited)
+          assert {:error, {:linear_rate_limited, _retry}} = Client.graphql(@read_issue, vars, request_fun: answer(200))
         end)
       end)
 
@@ -109,7 +113,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
       write_workflow_file!(Workflow.workflow_file_path(), tracker_api_token: nil)
 
       in_run(ctx, fn ->
-        capture_log(fn -> assert {:error, _reason} = Client.graphql(@read_issue, %{issueId: ctx.issue_id}, request_fun: answer(200)) end)
+        vars = %{issueId: ctx.issue_id}
+        capture_log(fn -> assert {:error, _reason} = Client.graphql(@read_issue, vars, request_fun: answer(200)) end)
       end)
 
       assert [%{"outcome" => "error", "sent" => false}] = entries(run_id: ctx.run_id)
@@ -182,8 +187,9 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
   test "no entry holds the text of a description or a comment, or a token", ctx do
     in_run(ctx, fn ->
-      Client.graphql(@update_comment, %{issueId: ctx.issue_id, body: @comment}, request_fun: answer(200, %{"issue" => %{"description" => @description}}))
-      Client.graphql(@read_issue, %{issueId: ctx.issue_id}, request_fun: answer(200, %{"issue" => %{"description" => @description}}))
+      described = answer(200, %{"issue" => %{"description" => @description}})
+      Client.graphql(@update_comment, %{issueId: ctx.issue_id, body: @comment}, request_fun: described)
+      Client.graphql(@read_issue, %{issueId: ctx.issue_id}, request_fun: described)
     end)
 
     entries = entries(run_id: ctx.run_id)
@@ -235,14 +241,13 @@ defmodule SymphonyElixir.Linear.AuditTest do
     test "writes one entry under the caller mac_app with what the report names, and refuses a malformed one", ctx do
       operation = "SymphonyBarProjects#{System.unique_integer([:positive])}"
 
-      assert :ok =
-               Usage.with_context(%{run_id: ctx.run_id}, fn ->
-                 Audit.record_reported_request(%{"operation" => operation, "access" => "read", "outcome" => "ok", "duration_ms" => 12, "status" => 200, "body" => @comment})
-               end)
+      report = %{"operation" => operation, "access" => "read", "outcome" => "ok", "duration_ms" => 12, "status" => 200, "body" => @comment}
+      assert :ok = Usage.with_context(%{run_id: ctx.run_id}, fn -> Audit.record_reported_request(report) end)
 
-      assert {:error, :invalid_report} = Audit.record_reported_request(%{"operation" => operation, "access" => "delete", "outcome" => "ok", "duration_ms" => 1})
-      assert {:error, :invalid_report} = Audit.record_reported_request(%{"operation" => operation, "access" => "read", "outcome" => "ok", "duration_ms" => -1})
-      assert {:error, :invalid_report} = Audit.record_reported_request(%{"operation" => operation, "access" => "read", "outcome" => "ok", "duration_ms" => 1, "status" => 9})
+      base = %{"operation" => operation, "access" => "read", "outcome" => "ok", "duration_ms" => 1}
+      assert {:error, :invalid_report} = Audit.record_reported_request(%{base | "access" => "delete"})
+      assert {:error, :invalid_report} = Audit.record_reported_request(%{base | "duration_ms" => -1})
+      assert {:error, :invalid_report} = Audit.record_reported_request(Map.put(base, "status", 9))
       assert {:error, :invalid_report} = Audit.record_reported_request(%{"access" => "read", "outcome" => "ok", "duration_ms" => 1})
       assert {:error, :invalid_report} = Audit.record_reported_request(%{"operation" => "  ", "access" => "read", "outcome" => "ok", "duration_ms" => 1})
 
@@ -392,7 +397,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
   end
 
   defp in_run(ctx, fun) do
-    context = %{run_id: ctx.run_id, run_kind: "implementation", tool: "linear_graphql", issue_id: ctx.issue_id, issue_identifier: "ACME-1", repo_key: Config.repo_key!()}
+    ticket = %{issue_id: ctx.issue_id, issue_identifier: "ACME-1", repo_key: Config.repo_key!()}
+    context = Map.merge(ticket, %{run_id: ctx.run_id, run_kind: "implementation", tool: "linear_graphql"})
     Usage.with_caller({:agent, "ACME-1"}, fn -> Usage.with_context(context, fun) end)
   end
 
