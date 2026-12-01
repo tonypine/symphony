@@ -236,6 +236,23 @@ defmodule SymphonyElixir.PlanBriefTest do
 
       assert log =~ "Plan brief: the record could not be written issue_id=#{@issue_id}"
     end
+
+    test "a plan whose record is gone once its brief is read can't take the brief" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{phase: "Plan Review", labels: ["plan"]}))
+
+      removing =
+        failing(fn ->
+          RunStore.delete_ticket_state(@issue_id)
+          {:ok, %{"data" => %{"issue" => plan_node()}}}
+        end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:store, :ticket_state_not_found}} = PlanBrief.capture(@ticket, removing)
+        end)
+
+      assert log =~ "Plan brief: the record could not be written issue_id=#{@issue_id}"
+    end
   end
 
   describe "capture_async/2" do
