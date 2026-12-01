@@ -3,9 +3,8 @@ defmodule SymphonyElixir.TicketObservationTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{TicketEvents, TicketObservation, TicketSignals, TicketState}
   alias SymphonyElixir.Situation.Recorder
-  alias SymphonyElixir.TransitionGuard
+  alias SymphonyElixir.{TicketEvents, TicketObservation, TicketSignals, TicketState, TransitionGuard}
 
   @linear_at ~U[2026-10-29 09:00:00Z]
   @now ~U[2026-10-29 09:05:00Z]
@@ -122,7 +121,9 @@ defmodule SymphonyElixir.TicketObservationTest do
         updated_at: DateTime.add(@linear_at, 60)
       })
 
-    for {repo, source} <- [{repo_key, :poll}, {"observation-moved-repo", :poll}, {repo_key, :by_id}, {repo_key, :watcher}, {repo_key, :webhook}] do
+    sources = [{repo_key, :poll}, {"observation-moved-repo", :poll}, {repo_key, :by_id}, {repo_key, :watcher}, {repo_key, :webhook}]
+
+    for {repo, source} <- sources do
       assert {:ok, :unchanged} = TicketObservation.observe(repo, changed, now: DateTime.add(@now, 60), source: source)
     end
 
@@ -170,14 +171,16 @@ defmodule SymphonyElixir.TicketObservationTest do
     keyed = linear_issue(%{id: "issue-observed-keyed", identifier: "OTHER-1", repo_key: "observation-routed-repo"})
     unrouted = linear_issue(%{id: "issue-observed-unrouted", team: %{key: "NOPE", name: "Nope"}})
 
-    assert TicketObservation.observe_routed([routed, keyed, unrouted, :junk], now: @now) == %{updated: 2, unchanged: 0, errors: 0}
+    assert TicketObservation.observe_routed([routed, keyed, unrouted, :junk], now: @now) ==
+             %{updated: 2, unchanged: 0, errors: 0}
 
     assert RunStore.get_ticket_state("issue-observed").issue_identifier == "ACME-7"
     assert RunStore.get_ticket_state("issue-observed-keyed").issue_identifier == "OTHER-1"
     assert RunStore.get_ticket_state("issue-observed-unrouted") == nil
 
     # With no repos, only an issue that carries its repo key is observed.
-    assert TicketObservation.observe_routed([routed, keyed], now: @now, repos: []) == %{updated: 0, unchanged: 1, errors: 0}
+    assert TicketObservation.observe_routed([routed, keyed], now: @now, repos: []) ==
+             %{updated: 0, unchanged: 1, errors: 0}
   end
 
   test "observe_routed routes nothing while the repos cannot be read" do
@@ -197,7 +200,13 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert {:ok, :unchanged} = TicketObservation.observe(repo_key, linear_issue(), now: @now)
 
     assert TicketObservation.summary() ==
-             %{updated: 0, unchanged: 0, unrouted: 0, errors: 0, reconcile: %{last_run_at: nil, reapplied: 0, unobserved_filled: 0}}
+             %{
+               updated: 0,
+               unchanged: 0,
+               unrouted: 0,
+               errors: 0,
+               reconcile: %{last_run_at: nil, reapplied: 0, unobserved_filled: 0}
+             }
 
     assert %{unchanged: 0} = TicketObservation.reconcile_all(repo_key, [], now: @now, task_supervisor: @moves)
     settle()

@@ -1131,9 +1131,19 @@ defmodule SymphonyElixir.TicketStateTest do
 
     test "an unknown field, a missing state, identifier, parent, creation time or updatedAt keep the known values" do
       parent = %{identifier: "ACME-0", title: "Epic", done: 0, total: 1, children: ["started"]}
-      known = %{issue_identifier: "ACME-1", parent: parent, created_at: @created_at, linear_updated_at: @linear_at, sub_issues: [%{id: "issue-2", identifier: "ACME-2"}]}
+
+      known = %{
+        issue_identifier: "ACME-1",
+        parent: parent,
+        created_at: @created_at,
+        linear_updated_at: @linear_at,
+        sub_issues: [%{id: "issue-2", identifier: "ACME-2"}]
+      }
+
       record = TicketState.new("repo-a", "issue-1", known)
-      delivery = linear_issue(%{sub_issues: :unknown, state: nil, identifier: nil, parent: nil, created_at: nil, updated_at: nil, priority: 3})
+
+      unknown = %{sub_issues: :unknown, state: nil, identifier: nil, parent: nil, created_at: nil, updated_at: nil}
+      delivery = linear_issue(Map.put(unknown, :priority, 3))
 
       observed = TicketState.observe(record, delivery, @observed_at)
       assert {observed.issue_identifier, observed.parent, observed.created_at, observed.linear_updated_at} == {"ACME-1", parent, @created_at, @linear_at}

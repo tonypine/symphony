@@ -128,14 +128,15 @@ defmodule SymphonyElixir.TicketSignals do
       parent = TicketState.normalize(parent)
       entry = %{id: child.issue_id, identifier: child.issue_identifier, state: child.phase}
       sub_issues = put_sub_issue(parent.sub_issues, entry)
-
-      if sub_issues != parent.sub_issues do
-        with :ok <- RunStore.update_ticket_state(parent.issue_id, %{sub_issues: sub_issues}),
-             do: ObservabilityPubSub.broadcast_ticket_record_changed(parent.repo_key, parent.issue_id, [:sub_issues])
-      end
+      if sub_issues != parent.sub_issues, do: write_sub_issues(parent, sub_issues)
     end
 
     :ok
+  end
+
+  defp write_sub_issues(parent, sub_issues) do
+    with :ok <- RunStore.update_ticket_state(parent.issue_id, %{sub_issues: sub_issues}),
+         do: ObservabilityPubSub.broadcast_ticket_record_changed(parent.repo_key, parent.issue_id, [:sub_issues])
   end
 
   defp put_sub_issue(sub_issues, %{id: id} = entry) do

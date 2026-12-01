@@ -110,14 +110,19 @@ defmodule SymphonyElixir.Dispatch.Candidates do
 
   defp children_index(records) do
     %{
-      phases: for(%{issue_id: id, phase: phase} <- records, is_binary(id) and is_binary(phase), into: %{}, do: {id, phase}),
+      phases: Map.new(for(%{issue_id: id, phase: phase} <- records, is_binary(id) and is_binary(phase), do: {id, phase})),
       by_parent:
         records
-        |> Enum.filter(&(match?(%{identifier: identifier} when is_binary(identifier), &1.parent) and is_binary(&1.issue_id)))
-        |> Enum.sort_by(&{&1.created_at == nil, &1.created_at && DateTime.to_unix(&1.created_at, :microsecond), &1.issue_identifier})
+        |> Enum.filter(&(child_record?(&1) and is_binary(&1.issue_id)))
+        |> Enum.sort_by(&{&1.created_at == nil, created_at_us(&1.created_at), &1.issue_identifier})
         |> Enum.group_by(& &1.parent.identifier, &%{id: &1.issue_id, identifier: &1.issue_identifier, state: &1.phase})
     }
   end
+
+  defp child_record?(%{parent: %{identifier: identifier}}) when is_binary(identifier), do: true
+  defp child_record?(_record), do: false
+
+  defp created_at_us(created_at), do: created_at && DateTime.to_unix(created_at, :microsecond)
 
   defp with_children(%Issue{sub_issues: filed} = issue, %{phases: phases, by_parent: by_parent}) do
     filed = List.wrap(filed)

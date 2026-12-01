@@ -73,7 +73,11 @@ defmodule SymphonyElixir.TicketObservation do
   What the reconciler did since Symphony started: when it last ran, how many failed projections it
   made again, and how many records no read had observed it filed.
   """
-  @type reconcile :: %{last_run_at: DateTime.t() | nil, reapplied: non_neg_integer(), unobserved_filled: non_neg_integer()}
+  @type reconcile :: %{
+          last_run_at: DateTime.t() | nil,
+          reapplied: non_neg_integer(),
+          unobserved_filled: non_neg_integer()
+        }
 
   @type summary :: %{
           updated: non_neg_integer(),

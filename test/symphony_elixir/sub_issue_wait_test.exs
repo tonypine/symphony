@@ -695,7 +695,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute log =~ "Moving a ticket with no record key"
       assert %{phase: "Done"} = RunStore.get_ticket_state("by-id")
       refute RunStore.merged_wait?("by-id")
-
     end
 
     test "TP-1565: a close whose record cannot move keeps the merge's mark, and the next pass closes it" do

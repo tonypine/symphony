@@ -102,7 +102,9 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
       assert RunStore.get_ticket_state("issue-hook") == stored
       assert RunStore.list_ticket_events("issue-hook", []) == events
 
-      assert %{total: 6, observations: %{unchanged: 5, updated: 0}, recent: [%{action: "remove", observation: nil} | _]} = Deliveries.summary()
+      assert %{total: 6, observations: %{unchanged: 5, updated: 0}, recent: [%{action: "remove", observation: nil} | _]} =
+               Deliveries.summary()
+
       refute_received {:"$gen_cast", _request}
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
     end

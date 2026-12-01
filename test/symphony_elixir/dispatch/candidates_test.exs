@@ -375,8 +375,14 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       later = issue("child-2", "MT-42", "In Progress", parent: %{identifier: "MT-40"}, created_at: ~U[2026-10-03 09:00:00Z])
       records = [observed(parent), %{observed(done_child) | phase: "Done"}, observed(later)]
 
-      expected = [%{id: "child-1", identifier: "MT-41", state: "Done"}, unfiled, %{id: "child-2", identifier: "MT-42", state: "In Progress"}]
-      assert %Issue{sub_issues: ^expected} = Candidates.with_sub_issues(Candidates.issue_from_record(observed(parent)), records)
+      expected = [
+        %{id: "child-1", identifier: "MT-41", state: "Done"},
+        unfiled,
+        %{id: "child-2", identifier: "MT-42", state: "In Progress"}
+      ]
+
+      parent_issue = Candidates.issue_from_record(observed(parent))
+      assert %Issue{sub_issues: ^expected} = Candidates.with_sub_issues(parent_issue, records)
       assert [%Issue{sub_issues: ^expected} | _children] = Candidates.issues_from_records(records)
 
       assert %{candidates: candidates} = from_records(records)

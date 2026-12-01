@@ -2189,7 +2189,8 @@ defmodule SymphonyElixir.Orchestrator do
   # start the first poll of each repo has filed the tickets Symphony had not seen.
   defp candidate_buckets_from_cache(%State{} = state, repos) when is_list(repos) do
     settings = Config.settings!()
-    buckets = Client.aggregate_repo_results(for repo <- repos, do: {repo_name(repo), record_dispatch_candidates(state, repo, settings)})
+    results = for repo <- repos, do: {repo_name(repo), record_dispatch_candidates(state, repo, settings)}
+    buckets = Client.aggregate_repo_results(results)
 
     if repo_poll_cache_warmed?(state, repos) do
       buckets
@@ -2529,15 +2530,20 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp file_candidate_for_test(%Issue{id: issue_id} = issue, %State{} = state) when is_binary(issue_id) do
     case RunStore.get_ticket_state(issue_id) do
-      %{} = record -> if TicketState.normalize(record).linear_updated_at, do: :ok, else: put_filed_for_test(record, issue)
-      _none -> put_filed_for_test(TicketState.new(issue_repo_key(issue) || state.repo_key || Config.repo_key!(), issue_id), issue)
+      %{} = record ->
+        if TicketState.normalize(record).linear_updated_at, do: :ok, else: put_filed_for_test(record, issue)
+
+      _none ->
+        repo_key = issue_repo_key(issue) || state.repo_key || Config.repo_key!()
+        put_filed_for_test(TicketState.new(repo_key, issue_id), issue)
     end
   end
 
   defp file_candidate_for_test(_issue, _state), do: :ok
 
   defp put_filed_for_test(record, %Issue{} = issue) do
-    filed = TicketState.observe(record, %{issue | updated_at: issue.updated_at || @filed_for_test_at}, DateTime.utc_now(), :poll)
+    issue = %{issue | updated_at: issue.updated_at || @filed_for_test_at}
+    filed = TicketState.observe(record, issue, DateTime.utc_now(), :poll)
     :ok = RunStore.put_ticket_state(filed)
   end
 

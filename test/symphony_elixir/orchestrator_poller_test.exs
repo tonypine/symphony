@@ -453,7 +453,6 @@ defmodule SymphonyElixir.OrchestratorReconcilePollTest do
   end
 
   test "each repo is polled every linear.reconcile_interval_ms, after the usual stagger: three reads per repo in fifteen minutes" do
-
     {polled, state} = cycles(%Orchestrator.State{poll_interval_ms: 30_000}, 15 * @minute)
     settle()
 
