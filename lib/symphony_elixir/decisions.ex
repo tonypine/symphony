@@ -1,34 +1,15 @@
 defmodule SymphonyElixir.Decisions do
   @moduledoc """
-  The Symphony-owned Decisions section of an issue description: the answers a person gave to the
-  ticket's decision requests, written into the ticket's scope so the reviewer, QA and later runs
-  honour them instead of raising the same question again.
+  A ticket's decisions: the answers a person gave to its decision requests and the rulings they
+  recorded, kept on the ticket's store record (`SymphonyElixir.TicketState`'s `decisions`, kept by
+  `SymphonyElixir.RunStore`) so the reviewer, QA and later runs honour them instead of raising the
+  same question again. The record is the only place a decision lives: nothing writes a decision into
+  the ticket's Linear description, and nothing reads one from it.
 
-  The section sits between `<!-- symphony:decisions:start -->` and `<!-- symphony:decisions:end -->`,
-  before the summary block (`SymphonyElixir.IssueSummary`) when there is one. Each entry is one
-  answered `## Decision needed:` request, numbered `D1`, `D2`… in the order they were recorded, with
-  the date, the question, the answer and what it means for scope:
-
-      - **D1** · 2026-10-13 · Keep the legacy prompt partials <!-- symphony:decision:comment-1 -->
-        - **Question:** Remove the legacy partials here, or leave them for TP-891?
-        - **Answer:** Defer to TP-891: don't make that change here.
-        - **Scope:** Deferred to TP-891
-
-  An answer that picks an option unlocking agent-protected paths (`SymphonyElixir.PathUnlock`)
-  records them with the decision in the store record, which `PathUnlock.grants/1` reads, and the
-  section shows them in a hidden line under its entry, `<!-- symphony:unlocks WORKFLOW.md -->`.
-
-  An entry carries the id of the request comment it answers, so writing the same answer again
-  changes nothing. The id is read from its marker wherever it stands in the section, since Linear
-  rewrites the markdown it stores (`*` bullets, escapes, blank lines). New entries go at the end of
-  the section; every byte outside it, and the entries already in it, stay as they are, so a person's
-  text is never rewritten. A section that holds an id more than once is rewritten once, each
-  decision kept at its first place and numbered again.
-
-  The ticket's store record (`SymphonyElixir.TicketState`'s `decisions`, kept by
-  `SymphonyElixir.RunStore`) is the source of truth, and the section is its projection: every write
-  goes to the store first, then the section is projected into the description.
-  Neither `stored/2` nor `record/3` reads the description.
+  Each decision carries the id of the request it answers (`key`), the date, the request's title and
+  question, the answer and what it means for scope (`scope/1`), and, when the answer picked an option
+  that unlocks agent-protected paths (`SymphonyElixir.PathUnlock`), those paths (`unlocks`), which
+  `PathUnlock.grants/1` reads from the record. Recording the same answer again changes nothing.
 
   A decision is recorded when the Director answers it: the Director's Decide writes its picks
   (`SymphonyElixir.DirectorMoves`) through `record/3`, and Record a decision on a ticket's page
@@ -45,36 +26,19 @@ defmodule SymphonyElixir.Decisions do
   (`SymphonyElixir.Questions`). The `decision.*` events a ticket recorded before stay in its history
   (`SymphonyElixir.TicketEvents.Types`).
 
-  While the pause projector owns the section (`SymphonyElixir.Pauses.Projector.owns?/0`), `record/3`
-  only writes the store, and the projector renders the section from the record
-  (`render_from_questions/1`), as it renders the labels from the pause and the questions.
+  Older tickets may still carry a Decisions section Symphony once wrote into their Linear
+  description, between `<!-- symphony:decisions:start -->` and `<!-- symphony:decisions:end -->`.
+  It is left as it is: a description write carries it through untouched (`start_marker/0`,
+  `end_marker/0`), and `strip/1` keeps it out of prompts and out of the ask. It is never read for a
+  decision.
   """
 
   require Logger
 
-  alias SymphonyElixir.{
-    Config,
-    DescriptionLock,
-    IssueSummary,
-    PathUnlock,
-    PromptSafety,
-    RunStore,
-    TicketDescription,
-    TicketState,
-    Tracker
-  }
-
-  alias SymphonyElixir.Pauses.Projector
+  alias SymphonyElixir.{Config, PathUnlock, PromptSafety, RunStore, TicketState}
 
   @start_marker "<!-- symphony:decisions:start -->"
   @end_marker "<!-- symphony:decisions:end -->"
-  @heading "### Decisions"
-  @intro "_Symphony records a person's answer to each decision request here. Reviews, QA and later runs follow them._"
-  # Linear stores a list item written `- ` as `* `.
-  @entry_pattern ~r/^[-*+] \*\*(D\d+)\*\* · (\S+) · (.*?) <!-- symphony:decision:(\S+) -->\s*$/
-  @field_pattern ~r/^\s+[-*+] \*\*(Question|Answer|Scope):\*\* (.*)$/
-  @key_pattern ~r/<!-- symphony:decision:(\S+) -->/
-  @unlocks_pattern ~r/^\s*<!--\s*symphony:unlocks\s+(.*?)\s*-->\s*$/
   @identifier_pattern ~r/\b[A-Z][A-Z0-9]*-\d+\b/
   @defer_pattern ~r/\bdefer\w*\b/i
   @out_of_scope_pattern ~r/\b(defer\w*|out of scope|not in scope|leave (it|them|that) (out|for))\b/i
@@ -101,7 +65,7 @@ defmodule SymphonyElixir.Decisions do
           scope: String.t()
         }
 
-  @typedoc "A recorded decision read back from the section or the store, with its `D<n>` label."
+  @typedoc "A decision read back from the store, with its `D<n>` label."
   @type recorded :: %{
           optional(:unlocks) => [String.t()],
           id: String.t(),
@@ -113,11 +77,11 @@ defmodule SymphonyElixir.Decisions do
           scope: String.t()
         }
 
-  @doc "The marker that opens the section."
+  @doc "The marker that opens the Decisions section an older description may still carry."
   @spec start_marker() :: String.t()
   def start_marker, do: @start_marker
 
-  @doc "The marker that closes the section."
+  @doc "The marker that closes the Decisions section an older description may still carry."
   @spec end_marker() :: String.t()
   def end_marker, do: @end_marker
 
@@ -181,61 +145,9 @@ defmodule SymphonyElixir.Decisions do
     |> Enum.reject(fn {start, _length} -> Regex.match?(@negation_pattern, binary_part(answer, 0, start)) end)
   end
 
-  @doc """
-  Writes `entries` into `description`: the ones whose request is not recorded yet go at the end of
-  the section, numbered after the ones already there. A description with no section gets one,
-  before the summary block or at the end. Returns the description unchanged when every entry is
-  already recorded and the section holds each once. A start marker without an end marker is
-  refused, since the section's end can't be told from a person's text.
-  """
-  @spec put(String.t() | nil, [entry()]) :: {:ok, String.t()} | {:error, :decisions_block_unterminated}
-  def put(description, entries) when is_list(entries) do
-    description = description || ""
-
-    case split(description) do
-      :none -> {:ok, insert(description, entries)}
-      {:unterminated, _before} -> {:error, :decisions_block_unterminated}
-      {:block, before, block, rest} -> {:ok, replace(description, before, block, extend(block, entries), rest)}
-    end
-  end
-
-  defp insert(description, entries) do
-    case missing(entries, []) do
-      [] -> description
-      new -> place(description, section(new))
-    end
-  end
-
-  defp replace(description, _before, block, block, _rest), do: description
-  defp replace(_description, before, _block, extended, rest), do: IssueSummary.drop_empty_heading(before) <> extended <> rest
-
-  defp extend(block, entries) do
-    keys = keys(block)
-    new = missing(entries, keys, parse_entries(block))
-
-    cond do
-      repeated?(keys) ->
-        section(Enum.uniq_by(parse_entries(block), & &1.key) ++ new)
-
-      new == [] ->
-        block
-
-      true ->
-        inner = String.trim_trailing(String.replace_suffix(block, @end_marker, ""))
-        inner <> "\n" <> render_entries(new, length(keys) + 1) <> "\n\n" <> @end_marker
-    end
-  end
-
-  defp section(entries), do: Enum.join([@start_marker, @heading, "", @intro, "", render_entries(entries, 1), "", @end_marker], "\n")
-
-  # The ids of the requests the section records, as often as it holds them.
-  defp keys(block), do: @key_pattern |> Regex.scan(block, capture: :all_but_first) |> List.flatten()
-
-  defp repeated?(keys), do: length(keys) != length(Enum.uniq(keys))
-
   # The entries whose request has no entry yet, each once. A ruling is also left out when the
-  # section, or a ruling before it, already records its answer.
-  defp missing(entries, keys, recorded \\ []) do
+  # record, or a ruling before it, already records its answer.
+  defp missing(entries, keys, recorded) do
     keys = MapSet.new(keys)
     answers = MapSet.new(recorded, &normalize(&1.answer))
 
@@ -247,104 +159,6 @@ defmodule SymphonyElixir.Decisions do
   end
 
   defp ruling_key?(key), do: String.starts_with?(key, @ruling_prefix)
-
-  # Before the summary block, which stays the description's last part, or at the end. The empty
-  # heading Linear may have made of the summary's marker line goes.
-  defp place(description, section) do
-    case :binary.split(description, IssueSummary.start_marker()) do
-      [before, after_start] ->
-        place(IssueSummary.drop_empty_heading(before), section) <> "\n\n" <> IssueSummary.start_marker() <> after_start
-
-      [_none] ->
-        String.trim_trailing(description) <> separator(description) <> section
-    end
-  end
-
-  defp separator(text), do: if(String.trim(text) == "", do: "", else: "\n\n")
-
-  defp render_entries(entries, first) do
-    entries
-    |> Enum.with_index(first)
-    |> Enum.map_join("\n", fn {entry, index} ->
-      Enum.join(
-        [
-          "- **D#{index}** · #{date_text(entry.date)} · #{entry.title} <!-- symphony:decision:#{entry.key} -->",
-          "  - **Question:** #{entry.question}",
-          "  - **Answer:** #{entry.answer}",
-          "  - **Scope:** #{entry.scope}"
-          | unlocks_line(Map.get(entry, :unlocks, []))
-        ],
-        "\n"
-      )
-    end)
-  end
-
-  # Hidden from the Director: the paths the picked option unlocks.
-  defp unlocks_line([]), do: []
-  defp unlocks_line(unlocks), do: ["  <!-- symphony:unlocks #{Enum.join(unlocks, " ")} -->"]
-
-  defp date_text(%Date{} = date), do: Date.to_iso8601(date)
-  defp date_text(date), do: date
-
-  @doc """
-  The entries the Decisions section of `record` (a ticket's store record) shows, as `put/2` writes
-  them: a person's answer to each of its questions, keyed by the request comment it answers, then
-  the rulings, in the order they were recorded. Each answer is the decision its question's answer
-  recorded, with the request's id that keys the entry: a question carries no request id, so an
-  answer is rendered once its decision is recorded, never under a second key. A question answered
-  with no decision recorded (an answer a rule or an Unblock gave) shows no entry, as before the
-  projector, and a decision whose answer the Director took back keeps its entry, which the section
-  never drops. So the section rendered from the record is byte for byte the one `record/3` writes.
-  """
-  @spec render_from_questions(map()) :: [entry()]
-  def render_from_questions(record) do
-    record
-    |> TicketState.decisions()
-    |> Enum.uniq_by(& &1.key)
-  end
-
-  @doc "The decisions recorded in `description`, in order and each once, with its `D<n>` label."
-  @spec recorded(String.t() | nil) :: [recorded()]
-  def recorded(description) when is_binary(description) do
-    case split(description) do
-      {:block, _before, block, _rest} -> block |> parse_entries() |> Enum.uniq_by(& &1.key)
-      _none -> []
-    end
-  end
-
-  def recorded(_description), do: []
-
-  defp parse_entries(block) do
-    block
-    |> String.split("\n")
-    |> Enum.reduce([], fn line, acc ->
-      case {Regex.run(@entry_pattern, line), Regex.run(@field_pattern, line), acc} do
-        {[_line, id, date, title, key], _field, acc} ->
-          [%{id: id, key: key, date: date, title: title, question: "", answer: "", scope: ""} | acc]
-
-        {nil, [_line, field, value], [entry | rest]} ->
-          [Map.put(entry, field_key(field), value) | rest]
-
-        {nil, nil, [entry | rest]} ->
-          [parse_unlocks(entry, line) | rest]
-
-        _other ->
-          acc
-      end
-    end)
-    |> Enum.reverse()
-  end
-
-  defp parse_unlocks(entry, line) do
-    case Regex.run(@unlocks_pattern, line) do
-      [_line, paths] -> put_unlocks(entry, paths |> String.split() |> PathUnlock.protected())
-      nil -> entry
-    end
-  end
-
-  defp field_key("Question"), do: :question
-  defp field_key("Answer"), do: :answer
-  defp field_key("Scope"), do: :scope
 
   @doc """
   The recorded decision a new request with this title or question would ask again, if any: a title
@@ -359,7 +173,10 @@ defmodule SymphonyElixir.Decisions do
   # Linear escapes markdown in the text it stores, so a backslash counts for nothing.
   defp normalize(text), do: text |> String.replace("\\", "") |> one_line() |> String.downcase()
 
-  @doc "The description without the Decisions section, nil staying nil."
+  @doc """
+  The description without the Decisions section an older description may still carry, nil staying
+  nil: an old section is never read for a decision, and never reaches a prompt or the ask.
+  """
   @spec strip(String.t() | nil) :: String.t() | nil
   def strip(description) when is_binary(description) do
     case split(description) do
@@ -419,19 +236,18 @@ defmodule SymphonyElixir.Decisions do
   defp label(decisions), do: decisions |> Enum.with_index(1) |> Enum.map(fn {decision, index} -> Map.put(decision, :id, "D#{index}") end)
 
   @doc """
-  Records `entries` on the issue: the ones its store record lacks go into it, then the record is
-  projected into the description's section, built from the record and never read from Linear
-  (`SymphonyElixir.TicketDescription`): by the pause projector while it owns the section
-  (`Projector.project_now/2`), else here. Nothing is written when the section already shows every
-  recorded decision, each once. `opts[:repo_key]` names the ticket's repo (else the configured one),
-  and `opts[:tracker]` and `opts[:store]` override the tracker and the store.
+  Records `entries` on the issue's store record: the ones it lacks go into it, and nothing else is
+  written; the ticket's Linear description is left as it is. `opts[:repo_key]` names the ticket's
+  repo (else the configured one), and `opts[:store]` overrides the store.
   """
   @spec record(String.t(), [entry()], keyword()) :: :ok | {:error, term()}
   def record(issue_id, entries, opts) when is_binary(issue_id) and is_list(entries) do
-    write = if Projector.owns?(), do: &store_and_project/3, else: &store_and_write/3
+    result =
+      with {:ok, repo_key} <- repo_key(opts),
+           do: store_decisions(repo_key, issue_id, entries, opts)
 
-    case logged(issue_id, write.(issue_id, entries, opts)) do
-      {:ok, _written} -> :ok
+    case logged(issue_id, result) do
+      {:ok, _decisions} -> :ok
       error -> error
     end
   end
@@ -442,50 +258,6 @@ defmodule SymphonyElixir.Decisions do
   end
 
   defp logged(_issue_id, result), do: result
-
-  # The store first; the projector writes the section from the record. A projection Linear refuses
-  # is pending on the record, which the reconciler applies again, so the decision is recorded.
-  defp store_and_project(issue_id, entries, opts) do
-    with {:ok, repo_key} <- repo_key(opts),
-         {:ok, _decisions} <- store_decisions(repo_key, issue_id, entries, opts) do
-      _ = Projector.project_now({:ticket, repo_key, issue_id}, Keyword.take(opts, [:tracker, :store]))
-      {:ok, :stored}
-    end
-  end
-
-  # The store first, then the section into the description Symphony last wrote, under the
-  # description's lock (`DescriptionLock`): a run's summary tool writes it too.
-  defp store_and_write(issue_id, entries, opts) do
-    tracker = Keyword.get(opts, :tracker, Tracker)
-    store = Keyword.get(opts, :store, RunStore)
-
-    with {:ok, repo_key} <- repo_key(opts),
-         {:ok, decisions} <- store_decisions(repo_key, issue_id, entries, opts) do
-      DescriptionLock.locked(issue_id, fn -> write_section(tracker, store, issue_id, decisions) end)
-    end
-  end
-
-  # A record gone or unreadable writes nothing: the decisions are stored, and the section is
-  # written at the next write.
-  defp write_section(tracker, store, issue_id, decisions) do
-    with {:ok, base} <- TicketDescription.read(issue_id, store), do: write_section(tracker, store, issue_id, base, decisions)
-  end
-
-  defp write_section(tracker, store, issue_id, base, decisions) do
-    case put(base, decisions) do
-      {:ok, ^base} ->
-        {:ok, :unchanged}
-
-      {:ok, updated} ->
-        with :ok <- tracker.update_issue_description(issue_id, updated) do
-          _ = TicketDescription.remember(issue_id, updated, store)
-          {:ok, :written}
-        end
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
 
   defp repo_key(opts) do
     case Keyword.get(opts, :repo_key) || Config.repo_key_or_nil() do

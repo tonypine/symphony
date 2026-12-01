@@ -1413,8 +1413,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
       # ...unless a ruling the store recorded on the ticket names it.
       ruling = SymphonyElixir.Decisions.entry("ruling-c1", ~D[2026-10-16], "Change workflow.md too.", nil, "Change workflow.md too.")
-      {:ok, projected} = SymphonyElixir.Decisions.put("Add the hook.", [ruling])
-      :ok = SymphonyElixir.Decisions.record("1", [ruling], repo_key: repo_key, description: projected)
+      :ok = SymphonyElixir.Decisions.record("1", [ruling], repo_key: repo_key)
       assert ask_again.() == polled
 
       # Asked, the ticket waits on its hold: the next tick reads no Linear and asks nothing.
@@ -1438,8 +1437,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       # The person picks Allow: the answer goes into the ticket's store record with its paths, and the
       # hold clears. The record's description, not observed again, never shows it.
       picked = SymphonyElixir.Decisions.entry("request-1", ~D[2026-10-16], decision.title, decision.question, "Allow the change", unlocks)
-      {:ok, projected} = SymphonyElixir.Decisions.put("Ship it.", [picked])
-      :ok = SymphonyElixir.Decisions.record("1", [picked], repo_key: repo_key, description: projected)
+      :ok = SymphonyElixir.Decisions.record("1", [picked], repo_key: repo_key)
       {:ok, _answered} = Questions.answer({:ticket, repo_key, "1"}, decision.id, "Allow the change")
       assert %{description: "Ship it."} = RunStore.get_ticket_state("1")
 

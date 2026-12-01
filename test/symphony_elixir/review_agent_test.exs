@@ -802,8 +802,9 @@ defmodule SymphonyElixir.ReviewAgentTest do
         ruling = SymphonyElixir.Decisions.entry("ruling-comment-0548", ~D[2026-10-13], "don't make that change.", "Ruling given in a comment.", text)
 
         assert :ok = SymphonyElixir.Decisions.record(issue().id, [ruling], tracker: RulingTracker)
-        assert_received {:description_written, _issue_id, description}
-        assert [%{id: "D1"}] = SymphonyElixir.Decisions.recorded(description)
+        # The ruling lives on the record alone: no description is written for it.
+        refute_received {:description_written, _issue_id, _description}
+        assert [%{id: "D1"}] = SymphonyElixir.Decisions.stored(issue())
 
         repo = git_repo_with_change!(test_root)
         put_sequence_responses!([~s({"verdict":"approve","comments":[]})])

@@ -1,8 +1,10 @@
 defmodule SymphonyElixir.Pauses.Projector do
   @moduledoc """
   Renders a ticket's pause (`SymphonyElixir.Pauses`) and questions (`SymphonyElixir.Questions`)
-  into Linear: its two machine labels and the Decisions section of its description
-  (`SymphonyElixir.Decisions`). The record is the truth and Linear only shows it.
+  into Linear: its two machine labels, its request comments and the parts of its description
+  Symphony writes. The record is the truth and Linear only shows it. A ticket's decisions live only
+  on its record (`SymphonyElixir.Decisions`): the projector writes none into the description, and a
+  Decisions section an older description carries is kept as it is.
 
   `desired/1` says what Linear should show, from the record alone:
 
@@ -10,9 +12,9 @@ defmodule SymphonyElixir.Pauses.Projector do
     * `Blocked` while the pause has a reason that is not a question: a ticket, a person or the
       environment. A `:build` reason, the wait for a Symphony update (`SymphonyElixir.UpdateHold`),
       shows no label, as it showed none before the projector;
-    * the Decisions section's entries (`Decisions.render_from_questions/1`) and the walkthrough's
-      proofs recorded as `evidence` events (`SymphonyElixir.Walkthrough.proofs_of/1`), with their
-      hash: the description pass writes both, the proofs as the walkthrough's `Proved by:` block
+    * the walkthrough's proofs recorded as `evidence` events
+      (`SymphonyElixir.Walkthrough.proofs_of/1`), with their hash: the description pass writes them
+      as the walkthrough's `Proved by:` block
       (`Walkthrough.put_proofs/2`), and merges the summary block's push and verdict lines
       (`SymphonyElixir.IssueSummary.put_changelog/2`) while it holds the description;
     * per question a request comment shows in Linear (asked with `request: true`, as
@@ -30,9 +32,9 @@ defmodule SymphonyElixir.Pauses.Projector do
   there: the checks say what is proved.
 
   `apply/2` writes only what differs from what it last applied, which the record keeps
-  (`projected`: the labels and the section's hash). A record it never projected compares its labels
+  (`projected`: the labels and the description pass's hash). A record it never projected compares its labels
   with the ones the last observation of the ticket in Linear saw. The description is never read
-  from Linear: the section is written into the description Symphony last wrote, else the one the
+  from Linear: the pass writes into the description Symphony last wrote, else the one the
   record took at filing (`SymphonyElixir.TicketDescription`), and the whole text is written and kept
   on the record. That build and write hold the description's lock
   (`SymphonyElixir.DescriptionLock`), which a run's summary tool holds for its own, so neither
@@ -53,13 +55,12 @@ defmodule SymphonyElixir.Pauses.Projector do
   back as the record says.
 
   `project_now/2` is called by `Pauses` and `Questions` after each write that changed the record,
-  by `Decisions.record/3` once a decision is stored, and by `linear_record_walkthrough_proofs` once
-  its proofs are recorded.
+  and by `linear_record_walkthrough_proofs` once its proofs are recorded.
 
   The projector is the only writer of its two labels (`labels/0`), which
-  `SymphonyElixir.MachineLabels` keeps machine-only. It owns the Decisions section and the request
-  comments and replies while the internal flag `:pause_projector` is on (`owns?/0`, default on):
-  the decision store's section write, and the request comments and replies `DecisionRequest`,
+  `SymphonyElixir.MachineLabels` keeps machine-only. It owns the request comments and replies while
+  the internal flag `:pause_projector` is on (`owns?/0`, default on): the request comments and
+  replies `DecisionRequest`,
   `SymphonyElixir.DirectorMoves`, `linear_withdraw_human_action` and
   `SymphonyElixir.Questions.withdraw_lapsed/3` post are skipped then.
   """
@@ -68,7 +69,7 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   require Logger
 
-  alias SymphonyElixir.{Decisions, DescriptionLock, IssueSummary, RunStore}
+  alias SymphonyElixir.{DescriptionLock, IssueSummary, RunStore}
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.{TicketDescription, TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
 
@@ -93,13 +94,12 @@ defmodule SymphonyElixir.Pauses.Projector do
         }
 
   @typedoc """
-  What Linear should show for a record: its machine labels, the section's entries, a groomed
+  What Linear should show for a record: its machine labels, the walkthrough's proofs, a groomed
   ticket's description text (`projection`), the hash of what the description pass writes, and the
   questions' comments.
   """
   @type desired :: %{
           labels: [String.t()],
-          entries: [Decisions.entry()],
           proofs: [Walkthrough.recorded()],
           changelog: [String.t()],
           projection: String.t() | nil,
@@ -115,7 +115,7 @@ defmodule SymphonyElixir.Pauses.Projector do
   """
   @type opt :: {:tracker, module()} | {:store, module()} | {:force, boolean()} | {:labels, [String.t()]}
 
-  @doc "Whether the projector owns the labels and the Decisions section: the internal flag `:pause_projector`, default on."
+  @doc "Whether the projector owns the labels and the request comments: the internal flag `:pause_projector`, default on."
   @spec owns?() :: boolean()
   def owns?, do: Application.get_env(:symphony_elixir, :pause_projector, true) == true
 
@@ -130,8 +130,8 @@ defmodule SymphonyElixir.Pauses.Projector do
   @doc """
   What Linear should show for `record`: its labels, sorted (`Needs Decision` while a question is
   open, `Blocked` while a reason other than a question or an update's wait pauses it), the
-  Decisions section's entries and the walkthrough proofs among the ticket's `events`, with their
-  hash (nil when there are neither). Pure.
+  walkthrough proofs, the changelog lines and a groomed ticket's text among the ticket's `events`,
+  with the hash of what the description pass writes (nil when there is none). Pure.
   """
   @spec desired(map(), [map()]) :: desired()
   def desired(record, events \\ []) do
@@ -147,13 +147,12 @@ defmodule SymphonyElixir.Pauses.Projector do
       |> Enum.map(&elem(&1, 0))
       |> Enum.sort()
 
-    entries = Decisions.render_from_questions(record)
     proofs = Walkthrough.proofs_of(events)
     changelog = IssueSummary.event_entries(events)
     projection = TicketProjection.render(events)
 
-    %{labels: labels, entries: entries, proofs: proofs, changelog: changelog, comments: comments(record)}
-    |> Map.merge(%{projection: projection, section: hash(entries, proofs, changelog, projection)})
+    %{labels: labels, proofs: proofs, changelog: changelog, comments: comments(record)}
+    |> Map.merge(%{projection: projection, section: hash(proofs, changelog, projection)})
   end
 
   # A question a request comment shows in Linear: one asked with `request: true`; one asked before
@@ -206,7 +205,7 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   @doc """
   Writes what `desired/1` gives for `record` and differs from what was last applied: each label to
-  set or clear, and the section when its hash changed. Records what landed in `projected`; a write
+  set or clear, and the description when its hash changed. Records what landed in `projected`; a write
   that fails marks the projection pending and is returned.
   """
   @spec apply(map(), [opt()]) :: :ok | {:error, term()}
@@ -308,8 +307,7 @@ defmodule SymphonyElixir.Pauses.Projector do
     current = store.get_ticket_state(issue_id)
 
     with {:ok, base} <- TicketDescription.base(current),
-         {:ok, updated} <- Decisions.put(projected(base, desired), desired.entries),
-         updated = updated |> put_proofs(desired) |> IssueSummary.put_changelog(events),
+         updated = base |> projected(desired) |> put_proofs(desired) |> IssueSummary.put_changelog(events),
          :ok <- write_description({tracker, store}, issue_id, current, updated) do
       {desired.section, described?(record) or is_binary(desired.projection), []}
     else
@@ -407,16 +405,17 @@ defmodule SymphonyElixir.Pauses.Projector do
     Enum.filter(@labels, &MapSet.member?(observed, String.downcase(&1)))
   end
 
-  # The Decisions entries alone hash as they did before proofs were projected, so a ticket with no
-  # proof is not written again.
+  # The empty list stands where the Decisions entries once hashed, so a ticket that recorded no
+  # decision keeps the hash it had, and its description is not written again. A ticket whose
+  # decisions hashed before gets a new hash; its pass builds the same text from the description
+  # Symphony last wrote, old section included, which `TicketDescription.written?/2` skips.
   # A description with no push or verdict line keeps the hash it had before the changelog was
   # projected, so no ticket's description is written again for it.
   # A groomed ticket hashes its projection in place of the proofs, which it does not write.
-  defp hash([], [], [], nil), do: nil
-  defp hash(entries, [], [], nil), do: digest(entries)
-  defp hash(entries, proofs, [], nil), do: digest({entries, proofs})
-  defp hash(entries, proofs, changelog, nil), do: digest({entries, proofs, changelog})
-  defp hash(entries, _proofs, changelog, projection), do: digest({entries, changelog, {:projection, projection}})
+  defp hash([], [], nil), do: nil
+  defp hash(proofs, [], nil), do: digest({[], proofs})
+  defp hash(proofs, changelog, nil), do: digest({[], proofs, changelog})
+  defp hash(_proofs, changelog, projection), do: digest({[], changelog, {:projection, projection}})
 
   defp digest(term) do
     :sha256

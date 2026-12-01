@@ -84,7 +84,7 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
 
   describe "desired/1" do
     test "Needs Decision while a question is open, Blocked while any other reason but an update's wait pauses it" do
-      assert %{labels: [], entries: [], section: nil} = Projector.desired(%{})
+      assert %{labels: [], section: nil} = Projector.desired(%{})
 
       assert Projector.desired(record(pause([reason(:ticket, %{identifier: "TP-12"})]))).labels == ["Blocked"]
       assert Projector.desired(record(pause([reason(:person, %{action: "unblock"})]))).labels == ["Blocked"]
@@ -108,14 +108,12 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert Projector.desired(Map.put(record(pause([reason(:question, %{question_id: question.id})]), [question]), :holds, [beside])).labels == ["Needs Decision"]
     end
 
-    test "the section's entries are the record's decisions, hashed; the same decisions hash the same" do
+    test "the record's decisions are nothing the description pass writes: they add no entry and no hash" do
       decision = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
       desired = Projector.desired(%{decisions: [decision]})
 
-      assert [%{key: "comment-1", scope: "Deferred to TP-891"}] = desired.entries
-      assert desired.section =~ ~r/\A[0-9a-f]{16}\z/
-      assert Projector.desired(%{decisions: [decision]}).section == desired.section
-      refute Projector.desired(%{decisions: [%{decision | answer: "Do it here."}]}).section == desired.section
+      refute Map.has_key?(desired, :entries)
+      assert desired.section == nil
     end
   end
 
@@ -202,28 +200,58 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     end
   end
 
-  describe "the Decisions section" do
-    test "a recorded decision is written once into the description the record took at filing, with no Linear read" do
+  describe "the record's decisions" do
+    @old_section Enum.join(
+                   [
+                     "<!-- symphony:decisions:start -->",
+                     "### Decisions",
+                     "",
+                     "* **D1** · 2026-10-13 · Keep the legacy partials <!-- symphony:decision:comment-0 -->",
+                     "  * **Question:** Remove them here?",
+                     "  * **Answer:** Defer to TP-891.",
+                     "  * **Scope:** Deferred to TP-891",
+                     "  <!-- symphony:unlocks WORKFLOW.md -->",
+                     "",
+                     "<!-- symphony:decisions:end -->"
+                   ],
+                   "\n"
+                 )
+
+    test "a recorded decision is stored on the record and adds nothing to the description Symphony sends to Linear" do
       entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
-      {:ok, expected} = Decisions.put(@description, [entry])
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @description}))
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue() | description: "Edited in Linear."}])
 
       assert Decisions.record(@issue_id, [entry], repo_key: @repo_key) == :ok
-      assert_received {:memory_tracker_description_update, @issue_id, ^expected}
-      assert stored().shown_description == expected
-      assert %{section: section} = stored().projected
-      assert section == Projector.desired(stored()).section
-
-      assert Decisions.record(@issue_id, [entry], repo_key: @repo_key) == :ok
-      assert Projector.apply(stored()) == :ok
+      assert [%{key: "comment-1", answer: "Defer to TP-891."}] = stored().decisions
       refute_received {:memory_tracker_description_update, _issue_id, _description}
+
+      # Nor does any later pass of the projector write one.
+      assert Projector.project_now(@ticket) == :ok
+      assert Projector.apply(stored(), force: true) == :ok
+      refute_received {:memory_tracker_description_update, _issue_id, _description}
+      assert stored().shown_description == nil
+    end
+
+    test "a Decisions section the description already holds is kept byte for byte when Symphony next writes the description" do
+      description = "1. Run it.\n\n" <> @old_section <> "\n\n## Acceptance criteria\n\n* Notes ship."
+      walkthrough = "## User walkthrough\n\n" <> description
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{shown_description: walkthrough}))
+      entry = Decisions.entry("comment-1", ~D[2026-11-30], "Ship it", "Ship now?", "Ship it now.")
+      assert Decisions.record(@issue_id, [entry], repo_key: @repo_key) == :ok
+      record_proof!(1, "test/a_test.exs")
+
+      assert Projector.project_now(@ticket) == :ok
+
+      assert_received {:memory_tracker_description_update, @issue_id, written}
+      assert written =~ "Proved by: `test/a_test.exs`"
+      assert written =~ @old_section
+      assert Decisions.strip(written) =~ "## Acceptance criteria"
+      refute written =~ "Ship it now."
     end
 
     test "a record gone or unreadable when the description is built writes nothing to Linear, keeps nothing and stays pending" do
-      entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{description: @description}))
-      {:ok, _decisions} = RunStore.record_ticket_decisions(@repo_key, @issue_id, [entry])
+      record_proof!(1, "test/a_test.exs")
 
       for {answer, reason} <- [{nil, :no_ticket_record}, {{:error, :down}, :down}] do
         Process.put({GoneRecordStore, :answer}, answer)
@@ -233,16 +261,6 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
         assert_received {:kept, @issue_id, %{projected: %{section: nil}}}
         refute_received {:kept, _issue_id, %{shown_description: _text}}
       end
-    end
-
-    test "a section already in the description Symphony last wrote is not written again" do
-      entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
-      {:ok, written} = Decisions.put(@description, [entry])
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{shown_description: written}))
-
-      assert Decisions.record(@issue_id, [entry], repo_key: @repo_key) == :ok
-      refute_received {:memory_tracker_description_update, _issue_id, _description}
-      assert stored().projected.section == Projector.desired(stored()).section
     end
   end
 
@@ -482,18 +500,13 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
       assert [%{type: :pause}] = stored().pending_projection
     end
 
-    test "a description Linear can't write, or a section Symphony's text can't hold, is pending" do
-      entry = Decisions.entry("comment-1", ~D[2026-10-13], "Keep the legacy partials", "Remove them here?", "Defer to TP-891.")
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{decisions: [entry]}))
+    test "a description Linear can't write is pending" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, %{}))
+      record_proof!(1, "test/a_test.exs")
 
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_description_result, [{:error, :linear_down}])
       capture_log(fn -> assert Projector.apply(stored()) == {:error, :linear_down} end)
       assert stored().projected.section == nil
-
-      :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: "<!-- symphony:decisions:start -->\nunterminated"})
-      capture_log(fn -> assert Projector.apply(stored()) == {:error, :decisions_block_unterminated} end)
-
-      :ok = RunStore.update_ticket_state(@issue_id, %{shown_description: nil})
 
       Application.put_env(
         :symphony_elixir,
@@ -508,7 +521,8 @@ defmodule SymphonyElixir.Pauses.ProjectorTest do
     test "a tracker that raises is a write that failed" do
       {:ok, _pause} = Pauses.set(@ticket, %{kind: :build, waits_on: %{pull_request: 448}})
       {:ok, _pause} = Pauses.add_reason(@ticket, Pauses.ticket_reason(:dependency, "TP-12"))
-      :ok = RunStore.update_ticket_state(@issue_id, %{projected: nil, decisions: [Decisions.entry("c-1", ~D[2026-10-13], "T", "Q?", "A.")]})
+      :ok = RunStore.update_ticket_state(@issue_id, %{projected: nil})
+      record_proof!(1, "test/a_test.exs")
 
       capture_log(fn -> assert {:error, {:error, %RuntimeError{}}} = Projector.apply(stored(), tracker: RaisingTracker) end)
       assert stored().projected == %{labels: [], section: nil, comments: %{}}

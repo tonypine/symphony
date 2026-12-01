@@ -37,7 +37,7 @@ defmodule SymphonyElixir.DirectorRulingsTest do
 
   defp stored(ticket), do: Decisions.stored(%{id: ticket.issue_id, repo_key: ticket.repo_key, description: nil})
 
-  test "records a ruling: the record, the Decisions section in Linear, the event, the audit and a refresh", ctx do
+  test "records a ruling: the record, no Linear description write, the event, the audit and a refresh", ctx do
     %{ticket: ticket, repo: repo} = ctx
     text = "Keep the old endpoint until TP-1400 lands"
 
@@ -46,10 +46,9 @@ defmodule SymphonyElixir.DirectorRulingsTest do
     assert payload.issue_identifier == ticket.issue_identifier
     assert [%{id: "D1", date: "2026-11-03", title: "Ruling by the Director", answer: ^text, scope: "As answered"}] = payload.decisions
 
-    issue_id = ticket.issue_id
-    assert_received {:tracker, :update, ^issue_id, description}
-    assert description =~ "Ship the export."
-    assert [%{id: "D1", answer: ^text, key: "ruling-director-" <> _id}] = Decisions.recorded(description)
+    # The ruling lives on the record alone: the ticket's Linear description is not written.
+    refute_received {:tracker, :update, _issue_id, _description}
+    assert [%{id: "D1", answer: ^text, key: "ruling-director-" <> _id}] = stored(ticket)
     assert_received {:"$gen_cast", {:request_refresh, ^repo, :now}}
 
     # The record holds it as a decision, so the ticket's next run reads it among its decisions.

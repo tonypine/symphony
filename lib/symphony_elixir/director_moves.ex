@@ -32,8 +32,8 @@ defmodule SymphonyElixir.DirectorMoves do
   - `:decisions`: a plan in `Plan Review` gets the Director's answers to its questions, in place:
     each pick naming its Question (`question_id`, or the `request_comment_id` whose Inbox row names
     it) answers that Question first (`SymphonyElixir.Questions.answer/4`); each pick naming its
-    `request_comment_id` is replied under that request and written into the
-    Decisions section (`SymphonyElixir.Decisions`); a pick without one goes into one comment with the picked options. The move itself then
+    `request_comment_id` is replied under that request and recorded on the ticket's record
+    (`SymphonyElixir.Decisions`); a pick without one goes into one comment with the picked options. The move itself then
     starts Symphony's plan revision, on every round: a plan under review moves to `Rework` through the
     `:plan_revise` transition, recorded as Symphony's own move, so the revision run keeps the plan's
     sub-tickets (`SymphonyElixir.PlanComments` says when a plan is revised).
@@ -76,8 +76,8 @@ defmodule SymphonyElixir.DirectorMoves do
     of `request_comment_id` names, else the one it waits on), before any Linear request: the ticket
     is read from its record, so a Decide answers with Linear down. The answer ends the Question's
     pause reason, so the ticket continues in its phase. Then come its projections: a reply under the
-    request comment and the answer in the Decisions section of the description
-    (`SymphonyElixir.Decisions`). A reply
+    request comment; the answer is recorded among the ticket's decisions on its record
+    (`SymphonyElixir.Decisions`), never in the description. A reply
     Linear refuses is marked pending on the record, and the reconciler posts it and records the
     section once Linear answers (`project_answer/5`). The optional `:move` names a state the
     decision directs — `rework` or `done` — and the move goes through
@@ -749,7 +749,7 @@ defmodule SymphonyElixir.DirectorMoves do
 
   # Each answer to one of the plan's requests goes under it, as a Decide's does, and the rest in one
   # comment. The replies and the comment are the Director's, so the plan's revision run starts from
-  # them; the answers are in the Decisions section before it reads the ticket.
+  # them; the answers are on the ticket's record before it reads the ticket.
   defp apply_move(:decisions, issue, nil, %{picks: picks}, opts) do
     picks = Enum.map(picks, &decision_pick(issue, &1, opts))
 
@@ -862,7 +862,7 @@ defmodule SymphonyElixir.DirectorMoves do
     }
   end
 
-  # Each pick's Question is answered before any reply: the replies and the Decisions section are its
+  # Each pick's Question is answered before any reply: the replies and the recorded decisions are its
   # projections. A Question already answered (a second send) is left as it is;
   # a pick whose Question the record doesn't hold names none.
   defp answer_questions(issue, picks) do
@@ -1353,8 +1353,8 @@ defmodule SymphonyElixir.DirectorMoves do
   # the move left to fail with the ticket in place.
   #
   # The answer is the Question's first (`SymphonyElixir.Questions.answer/4`), before any Linear
-  # request; the reply, the Decisions section and the move are its projections. A reply Linear
-  # refuses is marked pending on the record, and the reconciler posts it and records the section
+  # request; the reply, the recorded decision and the move follow from it. A reply Linear
+  # refuses is marked pending on the record, and the reconciler posts it and records the decision
   # once Linear answers (`project_answer/5`).
   defp answer(issue, input, deciding, directed, opts) do
     if match?(%{to: to} when is_binary(to), directed) and String.trim(directed.to) == "" do
@@ -1455,7 +1455,7 @@ defmodule SymphonyElixir.DirectorMoves do
   Projects the answer to the question `question_id` on the ticket `issue_id` that Linear refused when
   the Director gave it (`move/4`'s `:decide`, marked pending as `{:question_answer, id, comment_id}`):
   the reply under the request comment `comment_id` (a comment on the ticket when nil), then the
-  answer in the Decisions section. Called by the reconciler
+  answer among the ticket's recorded decisions. Called by the reconciler
   (`SymphonyElixir.TicketObservation`) once Linear answers. `opts[:tracker]` overrides the tracker.
   Returns `{:error, reason}` when Linear refuses the reply again. While the pause projector owns the
   replies (`SymphonyElixir.Pauses.Projector.owns?/0`), the ticket's projection is applied instead,

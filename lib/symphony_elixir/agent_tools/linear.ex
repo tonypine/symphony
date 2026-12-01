@@ -1768,8 +1768,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end)
   end
 
-  # The description's `Proved by:` block is rendered from the proof events, in the same pass as the
-  # Decisions section (`SymphonyElixir.Pauses.Projector`). The proofs are recorded already, so a
+  # The description's `Proved by:` block is rendered from the proof events, in the pause
+  # projector's description pass (`SymphonyElixir.Pauses.Projector`). The proofs are recorded already, so a
   # projection that fails is retried by the reconciler and never fails the call.
   defp project_proofs(repo_key, issue_id) do
     Projector.project_now({:ticket, repo_key, issue_id})
@@ -2220,7 +2220,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  # A sub-issue's description is where its Decisions section lives, so it may not hold a grant.
+  # A sub-issue's description may not hold text that reads as a grant: no description grants one,
+  # and an agent posts as the operator.
   defp reject_unlock_grant(text) do
     if PathUnlock.grant_text?(text), do: {:error, :path_unlock_grant_text}, else: :ok
   end

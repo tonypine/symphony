@@ -155,7 +155,7 @@ defmodule SymphonyElixir.TicketObservation do
 
   - each projection the record marks as failed (`TicketState.pending_projection`) is made again from
     the record as it is right before the write: a phase Symphony owns is written to Linear
-    (`Tracker.update_issue_state/2`), the labels and Decisions section the pause projector renders
+    (`Tracker.update_issue_state/2`), the labels, comments and description the pause projector renders
     applied again (`SymphonyElixir.Pauses.Projector.apply/2`), and that mark dropped (counted under
     `reapplied`); a newer mark written meanwhile stays. A projection the poll's issue already shows
     is dropped with no write; one whose phase is no longer Symphony's, or whose ticket an older

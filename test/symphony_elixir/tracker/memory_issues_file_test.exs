@@ -50,6 +50,37 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
     assert %{"id" => "issue-2", "updatedAt" => nil, "comments" => %{"nodes" => []}, "history" => %{"nodes" => []}} = other
   end
 
+  test "a comment with its id and a reply write the file, and a scripted failure writes nothing" do
+    assert {:ok, id} = Memory.create_comment_with_id("issue-1", "Request")
+    assert :ok = Memory.create_reply("issue-1", id, "Answer")
+
+    failures = [{:error, :linear_down}, {:error, :linear_down}]
+    Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, failures)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result) end)
+    assert {:error, :linear_down} = Memory.create_comment_with_id("issue-1", "Lost")
+    assert {:error, :linear_down} = Memory.create_reply("issue-1", id, "Lost")
+
+    assert [%{"comments" => %{"nodes" => [_request, _reply]}}, _other] = Memory.issue_nodes(%{name: "all"})
+  end
+
+  test "a parent in the issues file reads its children's states by Linear's state type", %{issues_file: issues_file} do
+    File.write!(
+      issues_file,
+      Jason.encode!([
+        %{"id" => "p", "identifier" => "QA-1", "state" => "Todo"},
+        %{"id" => "c1", "identifier" => "QA-2", "state" => "Done", "parentId" => "p"},
+        %{"id" => "c2", "identifier" => "QA-3", "state" => "Canceled", "parentId" => "p"},
+        %{"id" => "c3", "identifier" => "QA-4", "state" => "Todo", "parentId" => "p"},
+        %{"id" => "c4", "identifier" => "QA-5", "state" => "Todo", "parentId" => "gone"}
+      ])
+    )
+
+    assert {:ok, %Issue{id: "p"}} = Memory.fetch_issue_by_identifier("QA-1")
+    assert {:ok, %Issue{id: "c1"}} = Memory.fetch_issue_by_identifier("QA-2")
+    assert {:ok, %Issue{id: "c3"}} = Memory.fetch_issue_by_identifier("QA-4")
+    assert {:ok, %Issue{id: "c4", parent: nil}} = Memory.fetch_issue_by_identifier("QA-5")
+  end
+
   test "with issues set in the environment, a move and a comment only report their event", %{issues_file: issues_file} do
     issue = %Issue{id: "issue-1", identifier: "QA-1", state: "Todo", labels: nil}
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
@@ -185,6 +216,16 @@ defmodule SymphonyElixir.Tracker.MemoryIssuesFileTest do
 
       assert {:ok, %{identifier: "MEM-9004"}} = Memory.create_issue(%{title: "Alone"})
       assert {:ok, %Issue{parent: nil}} = Memory.fetch_issue_by_identifier("MEM-9004")
+    end
+
+    test "a description write changes only its own issue among `:memory_tracker_issues`" do
+      one = %Issue{id: "one", identifier: "MT-1", state: "Todo", description: "first"}
+      two = %Issue{id: "two", identifier: "MT-2", state: "Todo", description: "second"}
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [one, two])
+
+      assert :ok = Memory.update_issue_description("two", "changed")
+      issues = Application.fetch_env!(:symphony_elixir, :memory_tracker_issues)
+      assert [%Issue{description: "first"}, %Issue{description: "changed"}] = issues
     end
 
     test "a scripted failure creates nothing, and an issue needs a title" do

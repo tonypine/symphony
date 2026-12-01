@@ -586,8 +586,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert_received {:memory_tracker_state_update, "plan", "Rework"}
 
       # The answers are the ticket's decisions before the revision run reads it.
-      assert_received {:memory_tracker_description_update, "plan", description}
-      assert [%{key: "q1", answer: "In the checkout"}, %{key: "q2", answer: "The buyer's, converted at checkout"}] = SymphonyElixir.Decisions.recorded(description)
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "plan", _description}
+      assert [%{key: "q1", answer: "In the checkout"}, %{key: "q2", answer: "The buyer's, converted at checkout"}] = SymphonyElixir.Decisions.stored(%{id: "plan"})
 
       assert [%{"move" => "decisions", "comment" => comment}] = audit_records()
       assert comment =~ "Where are gift cards bought?"
@@ -1087,7 +1088,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
       :ok
     end
 
-    test "Decide answers the Question in the Director's own words, then replies and records the section", %{opts: opts} do
+    test "Decide answers the Question in the Director's own words, then replies and records the decision", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Add checkout."}])
       id = ask_signing()
       ticket = {:ticket, "repo-director", "pr"}
@@ -1107,8 +1108,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert_received {:memory_tracker_reply, "pr", "comment-1", reply}
       assert reply =~ "**Decision:** Sign them with the old key for now"
-      assert_received {:memory_tracker_description_update, "pr", description}
-      assert [%{key: "comment-1", answer: "Sign them with the old key for now"}] = SymphonyElixir.Decisions.recorded(description)
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "pr", _description}
+      assert [%{key: "comment-1", answer: "Sign them with the old key for now"}] = SymphonyElixir.Decisions.stored(%{id: "pr"})
 
       # The answer is the Question's own event: the decision records no `decision.recorded`.
       types = RunStore.list_ticket_events("pr", []) |> Enum.map(& &1.type)
@@ -1128,9 +1130,10 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert %{state: :answered, answer: %{text: ^words, option: 1}} = Questions.find({:ticket, "repo-director", "pr"}, id)
       assert_received {:memory_tracker_reply, "pr", "comment-1", reply}
       assert reply =~ "**Decision:** Add the secrets: We have the keys now; sign everything."
-      # The Decisions section keeps the words as the answer.
-      assert_received {:memory_tracker_description_update, "pr", description}
-      assert [%{key: "comment-1", answer: ^words}] = SymphonyElixir.Decisions.recorded(description)
+      # The recorded decision keeps the words as the answer.
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "pr", _description}
+      assert [%{key: "comment-1", answer: ^words}] = SymphonyElixir.Decisions.stored(%{id: "pr"})
     end
 
     test "several picks answering one Question keep what each named", %{opts: opts} do
@@ -1165,15 +1168,16 @@ defmodule SymphonyElixir.DirectorMovesTest do
       record = TicketState.normalize(RunStore.get_ticket_state("pr"))
       assert [{:question_answer, ^id, "comment-1"}] = for(mark <- record.pending_projection, mark.type == :question_answer, do: TicketState.projection_of(mark))
 
-      # Linear answers again: the reply goes under the request and the answer into the section.
+      # Linear answers again: the reply goes under the request; the answer is on the record alone.
       Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result)
       put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Add checkout."}])
 
       assert :ok = DirectorMoves.project_answer("repo-director", "pr", id, "comment-1")
       assert_received {:memory_tracker_reply, "pr", "comment-1", reply}
       assert reply == "Decision from the Director:\n\n1. Add the signing secrets, or ship unsigned builds?\n   **Decision:** Add the secrets"
-      assert_received {:memory_tracker_description_update, "pr", description}
-      assert [%{key: "comment-1", title: "Add the release signing secrets", answer: "Add the secrets"}] = SymphonyElixir.Decisions.recorded(description)
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "pr", _description}
+      assert [%{key: "comment-1", title: "Add the release signing secrets", answer: "Add the secrets"}] = SymphonyElixir.Decisions.stored(%{id: "pr"})
 
       # With no request comment known, the reply is a comment on the ticket; a reply Linear refuses again stays pending.
       assert :ok = DirectorMoves.project_answer("repo-director", "pr", id, nil)
@@ -1563,16 +1567,15 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert [%{payload: %{signal: "decision returned"}}] = RunStore.list_ticket_events("pr", types: ["note"])
     end
 
-    test "writes the answer into the description's Decisions section, so the next run reads it", %{opts: opts} do
+    test "records the answer on the ticket's record, never in its description, so the next run reads it", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director", description: "Edited in Linear."}])
       set_decision_hold()
-      # The section is written into the description the record took at filing, never read from Linear.
       :ok = RunStore.update_ticket_state("pr", %{description: "Add checkout."})
 
       assert {:ok, %{move: "decide"}} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), request_comment_id: "comment-1"}, opts)
 
-      assert_received {:memory_tracker_description_update, "pr", description}
-      assert String.starts_with?(description, "Add checkout.\n\n")
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "pr", _description}
 
       assert [
                %{
@@ -1582,7 +1585,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
                  question: "Add the signing secrets, or ship unsigned builds?",
                  answer: "Add the secrets"
                }
-             ] = SymphonyElixir.Decisions.recorded(description)
+             ] = SymphonyElixir.Decisions.stored(%{id: "pr"})
     end
 
     test "a pick of an option that unlocks a protected path records the path, which grants it for the ticket", %{opts: opts} do
@@ -1603,9 +1606,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:ok, %{move: "decide", moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: pick, request_comment_id: "comment-1"}, opts)
 
-      assert_received {:memory_tracker_description_update, "pr", description}
-      refute description =~ "**Unlocks"
-      assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = SymphonyElixir.Decisions.recorded(description)
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "pr", _description}
+      assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = SymphonyElixir.Decisions.stored(%{id: "pr"})
       assert [%{key: "comment-1", unlocks: ["WORKFLOW.md"]}] = RunStore.get_ticket_state("pr").decisions
       assert [%{path: "WORKFLOW.md", decision: "D1"}] = SymphonyElixir.PathUnlock.grants(pr("In Progress"))
     end
@@ -1670,12 +1673,13 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
       assert {:ok, %{move: "decide"}} = DirectorMoves.move(:decide, "MOT-40", %{picks: pick, request_comment_id: "comment-1"}, opts)
 
-      assert_received {:memory_tracker_description_update, "pr", description}
-      assert [decision] = SymphonyElixir.Decisions.recorded(description)
+      # The decision lives on the record alone: the description is not written for it.
+      refute_received {:memory_tracker_description_update, "pr", _description}
+      assert [decision] = SymphonyElixir.Decisions.stored(%{id: "pr"})
       refute Map.has_key?(decision, :unlocks)
     end
 
-    test "a description Linear refuses to write still records the decision under the request", %{opts: opts} do
+    test "a Linear that refuses description writes changes nothing: the decision is recorded on the record", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       set_decision_hold()
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_description_result, [{:error, :rate_limited}])
@@ -1686,7 +1690,9 @@ defmodule SymphonyElixir.DirectorMovesTest do
           assert {:ok, %{move: "decide"}} = DirectorMoves.move(:decide, "MOT-40", %{picks: picks(), request_comment_id: "comment-1"}, opts)
         end)
 
-      assert log =~ "Failed to record decisions on issue_id=pr"
+      refute log =~ "Failed to record decisions"
+      refute_received {:memory_tracker_description_update, "pr", _description}
+      assert [%{key: "comment-1", answer: "Add the secrets"}] = SymphonyElixir.Decisions.stored(%{id: "pr"})
       assert_received {:memory_tracker_reply, "pr", "comment-1", _comment}
       refute deciding("pr")
     end

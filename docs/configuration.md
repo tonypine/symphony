@@ -1682,8 +1682,8 @@ is refused naming the file it narrowed to (or the checkout) and the forms tried.
 Symphony shows the proofs in the description as a block it renders from the events, one
 `- Step 1 · Proved by: …` line per proved step between
 `<!-- symphony:proofs:start -->` and `<!-- symphony:proofs:end -->` at the end of the walkthrough,
-in the same pass as the Decisions section. The walkthrough ends at the next heading or at the
-summary block's or the Decisions section's marker, so a write of those blocks keeps the proofs; the rest of the description stays as the person wrote
+in the pause projector's description pass. The walkthrough ends at the next heading or at the
+summary block's marker (or the marker of a Decisions section an older description still carries), so a write of those blocks keeps the proofs; the rest of the description stays as the person wrote
 it. A `Proved by: QA` the author wrote stays in their step's text and keeps an implementer's proof
 off that step. `SymphonyElixir.Walkthrough` reads the walkthrough into steps, and the QA prompt
 lists the proved steps and the steps to walk when an event proves at least one. The `macos_app`
@@ -3608,7 +3608,7 @@ has a run or a plan is never groomed, so a ticket in flight when the junction is
 exactly as before.
 
 - Before the turn, Symphony records the ask: the ticket's description, word for word, without
-  Symphony's own blocks (the Decisions section, the summary), as an `ask.recorded` event
+  Symphony's own blocks (the summary, and a Decisions section an older description still carries), as an `ask.recorded` event
   (`source: linear`), once. A ticket with no description asks its title. The words are never cut:
   an ask longer than 100,000 characters is not recorded, and the ticket starts without a plan,
   with one status note that says so. An ask the store refuses stops the turn: the try failed.
@@ -3652,9 +3652,10 @@ exactly as before.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`
   (one line per check: `[open]`, `[proved]` or `[waived]`, its id and its statement), above
-  Symphony's own blocks (the summary block and the Decisions section), which stay. It is written
-  again each time an ask, a plan version, a proof or a waiver is recorded, by the same pass that
-  writes the Decisions section. Symphony never reads the description back from Linear: every write
+  Symphony's own blocks (the summary block, and a Decisions section an older description still
+  carries), which stay. It is written again each time an ask, a plan version, a proof or a waiver
+  is recorded, by the pause projector's description pass. Decisions live only on the ticket's
+  record: no write puts one into the description, and none is read from it. Symphony never reads the description back from Linear: every write
   (this pass, and a run's summary block) starts from the description Symphony last wrote, kept on
   the ticket's record, else the one the record took when the ticket was filed. Text a person types
   into the description is overwritten at the next write: the ask changes through a message. The
