@@ -120,8 +120,11 @@ defmodule SymphonyElixir.TicketRecord do
 
   defp by_linear_reference(store, linear_id) do
     case store.list_all_ticket_states() do
-      records when is_list(records) -> Enum.find_value(records, &if(TicketState.linear_id(&1) == linear_id, do: TicketState.normalize(&1).issue_id))
-      _error -> nil
+      records when is_list(records) ->
+        Enum.find_value(records, &if(TicketState.linear_id(&1) == linear_id, do: TicketState.normalize(&1).issue_id))
+
+      _error ->
+        nil
     end
   end
 

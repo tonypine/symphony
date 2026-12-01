@@ -67,7 +67,9 @@ defmodule SymphonyElixir.TicketRecordTest do
     test "a record stored before this change reads back with its linear reference, id and identifier" do
       record!("lin-old", "TP-1722", %{url: "https://linear.app/t/issue/TP-1722"})
 
-      assert %{issue_id: "lin-old", issue_identifier: "TP-1722", references: [reference]} = TicketState.normalize(RunStore.get_ticket_state("lin-old"))
+      assert %{issue_id: "lin-old", issue_identifier: "TP-1722", references: [reference]} =
+               TicketState.normalize(RunStore.get_ticket_state("lin-old"))
+
       assert reference == %{system: "linear", id: "lin-old", key: "TP-1722", url: "https://linear.app/t/issue/TP-1722"}
     end
 

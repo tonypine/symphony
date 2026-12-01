@@ -339,7 +339,8 @@ defmodule SymphonyElixir.TicketObservationTest do
       :ok = RunStore.put_ticket_state(TicketState.new(@project_repo, "sym-7", %{issue_identifier: "QA-7", observed_at: @now, references: [reference]}))
       stored = RunStore.get_ticket_state("sym-7")
 
-      assert TicketObservation.observe_delivery(delivery(), [repos: @new_ticket_routes] ++ new_ticket_opts()) == :unchanged
+      opts = [repos: @new_ticket_routes] ++ new_ticket_opts()
+      assert TicketObservation.observe_delivery(delivery(), opts) == :unchanged
       assert RunStore.get_ticket_state("sym-7") == stored
       assert RunStore.get_ticket_state("issue-observed") == nil
       refute_received {:tracker, _call}

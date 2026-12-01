@@ -268,7 +268,9 @@ defmodule SymphonyElixir.Tracker do
   @doc "Records that the issue `related` (an id or an identifier) and the issue `issue_id` are related: a link that holds neither."
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
   def add_related(related, issue_id) when is_binary(related) and is_binary(issue_id) do
-    on_linear(related, :ok, fn linear_related -> on_linear(issue_id, :ok, &adapter().add_related(linear_related, &1)) end)
+    on_linear(related, :ok, fn linear_related ->
+      on_linear(issue_id, :ok, &adapter().add_related(linear_related, &1))
+    end)
   end
 
   # Calls `write` with the Linear id of the ticket `issue_id`, or answers `none` without calling

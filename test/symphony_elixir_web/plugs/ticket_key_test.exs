@@ -21,7 +21,16 @@ defmodule SymphonyElixirWeb.Plugs.TicketKeyTest do
   setup do
     n = System.unique_integer([:positive])
     repo = "ticket-key-#{n}"
-    ticket = %{issue_identifier: "QA-#{n}", phase: "Todo", title: "Export", priority: 4, labels: ["backend"], references: [%{system: "linear", id: "lin-#{n}", key: "LIN-#{n}"}]}
+
+    ticket = %{
+      issue_identifier: "QA-#{n}",
+      phase: "Todo",
+      title: "Export",
+      priority: 4,
+      labels: ["backend"],
+      references: [%{system: "linear", id: "lin-#{n}", key: "LIN-#{n}"}]
+    }
+
     :ok = RunStore.put_ticket_state(TicketState.new(repo, "sym-#{n}", ticket))
     %{repo: repo, identifier: ticket.issue_identifier, key: "LIN-#{n}"}
   end

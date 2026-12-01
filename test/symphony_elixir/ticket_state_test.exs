@@ -1103,7 +1103,8 @@ defmodule SymphonyElixir.TicketStateTest do
 
       assert record.source_updated_at == @at
       refute Map.has_key?(record, :linear_updated_at)
-      assert TicketState.normalize(%{issue_id: "t-1", linear_updated_at: ~U[2020-01-01 00:00:00Z], source_updated_at: @at}).source_updated_at == @at
+      both = %{issue_id: "t-1", linear_updated_at: ~U[2020-01-01 00:00:00Z], source_updated_at: @at}
+      assert TicketState.normalize(both).source_updated_at == @at
       assert [] == record |> Map.keys() |> Enum.filter(&(&1 |> Atom.to_string() |> String.contains?("linear")))
     end
 

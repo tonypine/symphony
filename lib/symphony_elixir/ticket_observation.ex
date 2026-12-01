@@ -41,7 +41,17 @@ defmodule SymphonyElixir.TicketObservation do
 
   require Logger
 
-  alias SymphonyElixir.{Config, DirectorMoves, Orchestrator, RunStore, TicketRecord, TicketSignals, TicketState, Tracker}
+  alias SymphonyElixir.{
+    Config,
+    DirectorMoves,
+    Orchestrator,
+    RunStore,
+    TicketRecord,
+    TicketSignals,
+    TicketState,
+    Tracker
+  }
+
   alias SymphonyElixir.Linear.{Issue, Webhook}
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PlanBrief

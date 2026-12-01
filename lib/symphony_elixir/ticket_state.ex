@@ -736,8 +736,18 @@ defmodule SymphonyElixir.TicketState do
 
   defp normalize_reference(%{} = reference) do
     case map_string(reference, :system) do
-      nil -> []
-      system -> [%{system: system, id: map_string(reference, :id), key: map_string(reference, :key), url: map_string(reference, :url)}]
+      nil ->
+        []
+
+      system ->
+        [
+          %{
+            system: system,
+            id: map_string(reference, :id),
+            key: map_string(reference, :key),
+            url: map_string(reference, :url)
+          }
+        ]
     end
   end
 
