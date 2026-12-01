@@ -22,7 +22,9 @@
 //                                         A screen: each variation, or the named one, as
 //                                         `<dir>/<variation>-<laptop|desktop|points>-<light|dark>.png`, at both
 //                                         widths or at the named one; a variation of one size (a sheet) as
-//                                         `<dir>/<variation>-<light|dark>.png`
+//                                         `<dir>/<variation>-<light|dark>.png`. A picture it cannot draw or write
+//                                         is named on standard error with why (`Could not write <file>: <why>`),
+//                                         the others still drawn, and the run exits 1
 //   SymphonyGallery --shot-all [--width laptop|desktop|<points>] [--appearance light|dark] --out <dir>
 //                                         every entry, in one run, into one folder, as `--shot` draws each (same
 //                                         file names): QA draws the change's gallery and its base's this way and
@@ -171,17 +173,27 @@ func runGallery() {
             exit(2)
         }
     }
+    func needOut(_ flag: String) -> String {
+        guard let out = value(after: "--out") else {
+            FileHandle.standardError.write("\(flag) needs --out <dir>\n".data(using: .utf8)!)
+            exit(2)
+        }
+        return out
+    }
     if arguments.contains("--shot-all") {
-        guard let out = value(after: "--out") else { fatalError("--shot-all needs --out <dir>") }
-        for entry in galleryEntries { shoot(entry, width: width, appearance: appearance, into: URL(fileURLWithPath: out)) }
+        let out = needOut("--shot-all")
+        var written = true
+        for entry in galleryEntries { written = shoot(entry, width: width, appearance: appearance, into: URL(fileURLWithPath: out)) && written }
+        if !written { exit(1) }
         return
     }
     if let id = value(after: "--shot") {
-        guard let out = value(after: "--out") else { fatalError("--shot needs --out <dir>") }
-        shoot(
+        let out = needOut("--shot")
+        let written = shoot(
             entry(id), only: value(after: "--variation").map { variation($0, of: entry(id)).id }, width: width,
             appearance: appearance, into: URL(fileURLWithPath: out)
         )
+        if !written { exit(1) }
         return
     }
     let first = value(after: "--open").map { entry($0).id }
@@ -311,28 +323,62 @@ func shortName(_ variation: GalleryVariation, in entry: GalleryEntry) -> String 
 }
 
 /// The most pixels a picture may have on a side. A story whose picture grows past it (a screen laid out at its whole
-/// content's height, say) stops the run by name, before ImageIO fails to write it.
+/// content's height, say) is reported by name, before ImageIO fails to write it.
 let galleryPictureLimit = 16_384
 
-/// Each picture is drawn and written in its own autorelease pool, so a run that draws every entry (`--shot-all`)
-/// frees each picture's buffers before it draws the next.
+/// Why a picture could not be drawn or written.
+struct GalleryPictureFailure: Error, CustomStringConvertible {
+    let name: String
+    let reason: String
+    var description: String { "Could not write \(name): \(reason)" }
+}
+
+/// Draws `view` and encodes it as a PNG, or says why it cannot: nothing drawn, a side past `galleryPictureLimit`, or
+/// ImageIO refusing to encode it.
 @MainActor
-private func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to url: URL) {
+func png(_ view: some View, scheme: ColorScheme, scale: CGFloat, name: String) -> Result<Data, GalleryPictureFailure> {
     autoreleasepool {
         let renderer = ImageRenderer(content: view.background(DesignTokens.Surface.window.color).environment(\.colorScheme, scheme).environment(\.offscreenSnapshot, true))
         renderer.scale = scale
-        guard let image = renderer.cgImage,
-            let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
-        else { fatalError("Could not draw \(url.lastPathComponent)") }
+        guard let image = renderer.cgImage else { return .failure(GalleryPictureFailure(name: name, reason: "the view drew no image")) }
+        let size = "\(image.width)×\(image.height) pixels"
         guard image.width <= galleryPictureLimit, image.height <= galleryPictureLimit else {
-            fatalError("\(url.lastPathComponent) is \(image.width)×\(image.height) pixels, past the \(galleryPictureLimit) a picture may have on a side: its story must bound its size")
+            return .failure(GalleryPictureFailure(
+                name: name, reason: "it is \(size), past the \(galleryPictureLimit) a picture may have on a side: its story must bound its size"
+            ))
+        }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
+            return .failure(GalleryPictureFailure(name: name, reason: "ImageIO could not start a PNG (\(size))"))
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else {
-            fatalError("Could not write \(url.path) (\(image.width)×\(image.height) pixels)")
+            return .failure(GalleryPictureFailure(name: name, reason: "ImageIO could not encode it as a PNG (\(size))"))
+        }
+        return .success(data as Data)
+    }
+}
+
+/// Each picture is drawn and written in its own autorelease pool, so a run that draws every entry (`--shot-all`)
+/// frees each picture's buffers before it draws the next. A picture that cannot be drawn or written is named, with
+/// why, on standard error, and the run goes on to the next: the result is false, and the caller exits 1. It never
+/// traps, so a caller (QA's `qa_gallery`) reads the reason instead of a crash.
+@MainActor
+@discardableResult
+func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to url: URL) -> Bool {
+    let written = png(view, scheme: scheme, scale: scale, name: url.lastPathComponent).flatMap { data in
+        Result { try data.write(to: url) }.mapError { error in
+            GalleryPictureFailure(name: url.lastPathComponent, reason: "\(url.path): \(error.localizedDescription)")
         }
     }
-    print(url.path)
+    switch written {
+    case .success:
+        print(url.path)
+        return true
+    case let .failure(failure):
+        FileHandle.standardError.write("\(failure)\n".data(using: .utf8)!)
+        return false
+    }
 }
 
 /// Draws the entry to files: still, in light and in dark, or only in `appearance` when it is given. A component's
@@ -341,8 +387,10 @@ private func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to ur
 /// follows its window's width at `width`, or at the laptop's and at the desktop's, as a window of that size shows it,
 /// cut at the window's height from the top.
 @MainActor
-func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat? = nil, appearance: ColorScheme? = nil, into folder: URL) {
+@discardableResult
+func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat? = nil, appearance: ColorScheme? = nil, into folder: URL) -> Bool {
     try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var written = true
     let schemes = [(ColorScheme.light, "light"), (ColorScheme.dark, "dark")].filter { appearance == nil || $0.0 == appearance }
     let own = variations(of: entry).filter { only == nil || $0.id == only }
     if entry.kind == .screen {
@@ -356,11 +404,11 @@ func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat? = nil, ap
                 // A wide screen is already a large picture: twice the size only when it is narrow.
                 let scale: CGFloat = autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
                 for (scheme, suffix) in schemes {
-                    write(bounded(view, height: height), scheme: scheme, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png"))
+                    written = write(bounded(view, height: height), scheme: scheme, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png")) && written
                 }
             }
         }
-        return
+        return written
     }
     let limit = CGSize(width: 1600, height: 2000)
     let spacing = DesignTokens.Space.s5
@@ -381,10 +429,11 @@ func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat? = nil, ap
     }
     for (index, page) in pages.enumerated() {
         for (scheme, suffix) in schemes {
-            write(GalleryBoard(entry: entry, variations: page.map { own[$0] }, width: limit.width), scheme: scheme, scale: 2,
-                  to: folder.appendingPathComponent("\(entry.id)-\(index + 1)-\(suffix).png"))
+            written = write(GalleryBoard(entry: entry, variations: page.map { own[$0] }, width: limit.width), scheme: scheme, scale: 2,
+                            to: folder.appendingPathComponent("\(entry.id)-\(index + 1)-\(suffix).png")) && written
         }
     }
+    return written
 }
 
 /// One variation of a screen, alone, at its true size: as a window `window` wide draws it when it follows its
