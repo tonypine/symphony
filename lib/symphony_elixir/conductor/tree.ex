@@ -435,8 +435,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     end
   end
 
-  # Sub-tickets a read did not carry (`:unknown`) are none to take.
-  defp sub_issue_ids(%Issue{sub_issues: sub_issues}), do: for(%{id: id} <- List.wrap(is_list(sub_issues) && sub_issues), is_binary(id), do: id)
+  defp sub_issue_ids(%Issue{sub_issues: sub_issues}), do: for(%{id: id} when is_binary(id) <- sub_issues, do: id)
 
   # The title each sub-ticket Symphony filed from the ticket was filed under, by its identifier.
   defp filed_titles(issue_id) do
@@ -531,7 +530,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   # The plan's sub-tickets as their records hold them now: each one's state.
   defp read_children(entries, %Issue{sub_issues: sub_issues}, opts) do
-    listed = for %{id: id, identifier: identifier} <- List.wrap(if(is_list(sub_issues), do: sub_issues)), into: %{}, do: {identifier, id}
+    listed = for %{id: id, identifier: identifier} <- sub_issues, into: %{}, do: {identifier, id}
     missing = for %{identifier: identifier} <- entries, not is_map_key(listed, identifier), do: identifier
 
     with [] <- missing,
