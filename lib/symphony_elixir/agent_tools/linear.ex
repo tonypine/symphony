@@ -803,10 +803,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
     identifier = get_in(response, ["data", "issueCreate", "issue", "identifier"])
     kind = if placement == :by_current_issue, do: "split_off", else: "follow_up"
     _ = TicketEvents.record(repo_key, issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
+    if kind == "split_off", do: record_parent(repo_key, context, get_in(response, ["data", "issueCreate", "issue"]))
     created
   end
 
   defp record_filed(error, _context, _issue_id, _title, _placement), do: error
+
+  # The sub-ticket's parent goes on its own record as it is filed, with no read of Linear for it.
+  defp record_parent(repo_key, %{issue: %{identifier: parent_identifier} = parent}, %{"id" => child_id, "identifier" => identifier}) do
+    TicketSignals.record_parent(repo_key, %{id: child_id, identifier: identifier}, %{identifier: parent_identifier, title: Map.get(parent, :title)})
+  end
+
+  defp record_parent(_repo_key, _context, _child), do: :ok
 
   @doc """
   Changes a `Backlog` child of the current issue, so a breakdown run can bring its plan in line

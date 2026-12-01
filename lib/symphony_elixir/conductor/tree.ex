@@ -123,6 +123,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     TicketObservation,
     TicketPlan,
     TicketRecord,
+    TicketSignals,
     TicketState
   }
 
@@ -493,6 +494,10 @@ defmodule SymphonyElixir.Conductor.Tree do
         {:error, reason} <- [TicketEvents.record(key, issue_id, type, payload)] do
       Logger.warning("Could not record #{type} for the sub-ticket #{child.identifier} of issue_id=#{parent_id}: #{inspect(reason)}")
     end
+
+    # Its parent is on its own record too, so it runs through the parent's slot and counts among the
+    # parent's sub-tickets with no read of Linear.
+    TicketSignals.record_parent(child.repo, child, %{identifier: parent.identifier, title: parent.title})
   end
 
   defp first_state(entry), do: if(Map.get(entry, :after, []) == [], do: @todo, else: @backlog)
