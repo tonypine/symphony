@@ -653,7 +653,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
           landing_wait: nil,
           restart_conflicts: false,
           slot: holds_slot?(state, record),
-          slot_wait: slot_wait(live, issue.id),
+          wait: named_wait(live, issue.id, record),
           ticket: %{
             phase: phase,
             origin: origin(record, settings),
@@ -1223,7 +1223,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
       SilentWait.check(watch, %{
         run: entry.ticket.run,
         hold: entry.ticket.hold,
-        slot: entry.slot_wait,
+        wait: entry.wait,
         now: now,
         interval_ms: tick_interval_ms(state, settings),
         ci_wait_ms: settings.ci.merging_wait_timeout_ms,
@@ -1835,9 +1835,13 @@ defmodule SymphonyElixir.PrWatch.Repo do
     end
   end
 
-  # Whether the ticket waits for a slot, the fact its situation reads as Waiting for a slot.
-  defp slot_wait(nil, _issue_id), do: :none
-  defp slot_wait(live, issue_id), do: if(Situation.waits_for_slot?(live, issue_id), do: :waiting, else: :none)
+  # Whether the ticket's situation names a wait (a slot, a provider's reserve, a build...), the fact
+  # the silent-wait detector reads as a recorded wait.
+  defp named_wait(nil, _issue_id, _record), do: :none
+
+  defp named_wait(live, issue_id, record) do
+    if Situation.names_wait?(Map.put(record || %{}, :issue_id, issue_id), live), do: :named, else: :none
+  end
 
   # Whether the ticket holds a slot, from its record (`Slots.held?/1`); `opts[:holds_slot]` in tests.
   defp holds_slot?(state, record), do: Keyword.get(state.opts, :holds_slot, &Slots.held?/1).(record)

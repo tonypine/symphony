@@ -230,12 +230,13 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
       live = Situation.live_facts(snapshot)
       assert Situation.waits_for_slot?(live, "r")
 
-      slot = if Situation.waits_for_slot?(live, "r"), do: :waiting, else: :none
+      record = "r" |> RunStore.get_ticket_state() |> TicketState.normalize()
+      assert Situation.names_wait?(Map.put(record, :issue_id, "r"), live)
 
       ctx = %{
         run: :none,
         hold: :none,
-        slot: slot,
+        wait: :named,
         now: now,
         interval_ms: 30_000,
         ci_wait_ms: 1_800_000,
@@ -244,7 +245,6 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
 
       assert SilentWait.check(watch, ctx) == nil
 
-      record = "r" |> RunStore.get_ticket_state() |> TicketState.normalize()
       assert %{kind: "waiting_for_slot", word: "Waiting for a slot"} = Situation.read(record, live)
     end
   end

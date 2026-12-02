@@ -17,7 +17,8 @@ defmodule SymphonyElixir.Situation do
   doesn't decide on, its phase's run), named with the decision's reason. Symphony's pause reads
   `paused_by_rule` naming that run; every slot in use reads `waiting_for_slot` naming it; a slot free
   reads "Starting" until the watcher finds the run never started (`SymphonyElixir.PrWatch.SilentWait`),
-  then "Not started", which Symphony tries again. "Starting" is said only of a ticket the dispatch
+  then "Not started", which Symphony tries again. The watcher never finds silent a ticket whose
+  situation names a wait, whatever the wait (`names_wait?/3`). "Starting" is said only of a ticket the dispatch
   order would start (`live_facts/2`'s `order`, `SymphonyElixir.Dispatch.Order.place/1`): one the
   order leaves waiting reads `waiting_for_slot` with its place in line and the ticket just ahead of
   it, as the order read says, whatever the count of runs (a slot held with no run is not free). Once the dispatch pass paused it for that
@@ -231,8 +232,8 @@ defmodule SymphonyElixir.Situation do
   Whether `issue_id` waits for a slot in `live`, as its situation reads it (Waiting for a slot): the
   orchestrator holds it for one (`slot_waiting`, not a wait for CI), the dispatch order leaves it in
   line behind a ticket that takes the free slot, or every slot is in use. The PR and CI watcher's
-  silent-wait detector (`SymphonyElixir.PrWatch.SilentWait`) reads the same fact, so a ticket whose
-  decided run waits for a slot is never a silent wait.
+  silent-wait detector (`SymphonyElixir.PrWatch.SilentWait`) reads it within `names_wait?/3`, so a
+  ticket whose decided run waits for a slot is never a silent wait.
   """
   @spec waits_for_slot?(live_facts(), String.t()) :: boolean()
   def waits_for_slot?(live, issue_id) do
@@ -241,6 +242,30 @@ defmodule SymphonyElixir.Situation do
 
   defp slot_held?(%{ci_wait: true}), do: false
   defp slot_held?(slot), do: slot != nil
+
+  # The kinds that name a wait: a person, a retry, a ticket, sub-tickets, a provider, a rule or
+  # pause, CI, a build or a slot. "Working", "Shipped", "Cancelled" and "Not known" name none, and
+  # neither do "Starting" and "Not started", which a ticket nothing holds reads from its record.
+  @wait_kinds @kinds -- ~w(working done cancelled unknown)
+
+  @doc """
+  Whether the situation of `record` (a ticket record, normalized here) with `live` names a wait: one
+  of the wait kinds holds (`waiting_on_you`, `retrying`, `blocked_by_ticket`,
+  `waiting_on_sub_tickets`, `waiting_for_provider`, `paused_by_rule`, `waiting_for_ci`,
+  `waiting_for_build`, `waiting_for_slot`), or it waits for a slot (`waits_for_slot?/2`). The PR and
+  CI watcher's silent-wait detector (`SymphonyElixir.PrWatch.SilentWait`) reads this fact, so a
+  ticket whose decided run waits on something its situation names (a provider at its reserve, say)
+  is never a silent wait. It reads the kinds' conditions only, never the record's silence
+  (`pr_watch.silent`), which the "Not started" reading follows: the detector and the situation
+  never read each other in a circle. `records` are the ticket records the caller already read, as
+  for `read/3`.
+  """
+  @spec names_wait?(map() | nil, live_facts(), [map()] | nil) :: boolean()
+  def names_wait?(record, live, records \\ nil) do
+    record = TicketState.normalize(record)
+    ctx = context(record, [], live, tickets(records))
+    waits_for_slot?(live, record.issue_id) or Enum.any?(@wait_kinds, &holds?(&1, ctx))
+  end
 
   @doc """
   What decides each ticket's kind in `live_facts`: a change of it is a reason to compute the ticket's
