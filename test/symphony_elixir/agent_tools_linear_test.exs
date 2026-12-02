@@ -5,9 +5,18 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.PromptSafety
+  alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketIssuer
+  alias SymphonyElixir.TicketPlan
   alias SymphonyElixir.TicketState
+
+  # A sub-issue is created in Symphony's record and its Linear issue left for later: no Linear call.
+  @no_linear [creation: [linear: :later], linear_client: &__MODULE__.no_linear/3]
+
+  def no_linear(_query, _variables, _opts), do: raise("Linear should not be called")
 
   # A spy for the writer `TransitionGuard.perform/4` moves through: it records every move it is
   # asked to make and answers with the result a test sets (`:ok` by default).
@@ -26,6 +35,11 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       send(self(), {:machine_label_cleared, issue_id, name})
       :ok
     end
+  end
+
+  # A store that refuses to create a ticket.
+  defmodule RefusingStore do
+    def create_ticket(_repo_key, _identity, _build, _opts), do: {:error, :disk_full}
   end
 
   # A run store that can't be read; it reports any write.
@@ -73,35 +87,6 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       # request, the withdrawal, the sub-issue cancel — goes through TransitionGuard.perform/4.
       assert length(Regex.scan(~r/@update_issue_state_mutation/, source)) == 2
       assert source =~ "TransitionGuard.resolve_request"
-    end
-
-    test "sub-issue creation's initial state is the only stateId outside the guard" do
-      source = File.read!("lib/symphony_elixir/agent_tools/linear.ex")
-
-      state_id_lines =
-        source
-        |> String.split("\n")
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&String.starts_with?(&1, "#"))
-        |> Enum.filter(&(&1 =~ "stateId"))
-
-      # An existing issue's move: the mutation's variables, its issueUpdate input, and its one call
-      # site, whose `state_id` is what TransitionGuard.resolve_request/2 resolved.
-      assert Enum.any?(state_id_lines, &(&1 =~ "$stateId: String!"))
-      assert Enum.any?(state_id_lines, &(&1 =~ "input: { stateId: $stateId }"))
-      assert Enum.any?(state_id_lines, &(&1 =~ "graphql(@update_issue_state_mutation, %{id: linear_id, stateId: state_id}"))
-
-      # The only other stateId this module hands Linear is a new sub-issue's initial state, built by
-      # subissue_input/5 for @create_subissue_mutation and explicitly documented there as outside the
-      # guard's scope.
-      assert Enum.any?(state_id_lines, &(&1 =~ ~s("stateId" => state_id)))
-      assert source =~ "subissue_input(parent, state_id, title, description, priority)"
-      assert source =~ ~r/graphql\(@create_subissue_mutation, %\{input: input\}/
-      assert source =~ "sub-issue creation's initial state is outside TransitionGuard's scope"
-
-      # A new stateId may not appear unnoticed: it must either resolve through the guard or be
-      # documented here as another explicit exception.
-      assert length(state_id_lines) == 4
     end
   end
 
@@ -1028,312 +1013,242 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
   end
 
-  describe "create_subissue_in_state/4" do
-    test "files the child in the named state, not Backlog, and records it like any sub-issue" do
-      :ok = SymphonyElixir.RunStore.clear()
-      {:ok, registry} = Linear.CommentRegistry.start_link()
+  describe "create_follow_up/3" do
+    test "files the child in Symphony's record in Todo, its Linear copy behind, and records it like any sub-issue" do
+      %{comment_registry: registry} = context = parent!()
 
-      states = [
-        %{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"},
-        %{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}
-      ]
-
-      assert {:ok, response} =
-               Linear.create_subissue_in_state(
-                 on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
-                 "Todo",
+      assert {:ok, %{"issue" => issue}} =
+               Linear.create_follow_up(
+                 context,
                  %{"title" => "Epic review fails: the export button is missing", "description" => "What the review found."},
-                 linear_client: subissue_client(self(), subissue_scope(states))
+                 @no_linear
                )
 
-      assert get_in(response, ["data", "issueCreate", "issue", "identifier"]) == "TP-999"
-      assert_received {:linear_called, mutation, %{input: input}}
-      assert mutation =~ "SymphonyAgentCreateSubissue"
-      assert input["stateId"] == "state-todo"
-      assert input["parentId"] == "issue-parent-uuid"
-      assert input["title"] == "Epic review fails: the export button is missing"
-      refute Map.has_key?(input, "priority")
+      child = record!(issue["id"])
+      {:ok, prefix} = TicketIssuer.prefix("repo-a")
+      assert String.starts_with?(child.issue_identifier, prefix <> "-")
+      assert issue == %{"id" => child.issue_id, "identifier" => child.issue_identifier, "url" => nil, "state" => %{"name" => "Todo"}, "blockedBy" => []}
+      assert {child.repo_key, child.phase, child.parent.identifier, child.observed_from} == {"repo-a", "Todo", "TP-500", :created}
+      assert child.title == "Epic review fails: the export button is missing"
+      assert child.description == "What the review found."
+      assert TicketState.linear_behind?(child)
+      assert [%{text: "What the review found.", source: "parent", from: "TP-500"}] = TicketPlan.ask(child.issue_id)
 
-      assert Linear.CommentRegistry.created_subissues(registry) == %{"TP-999" => "issue-new"}
+      # The parent lists it, and waits on nothing: a follow-up holds no ticket back.
+      assert Enum.any?(subs_of("TP-500"), &(&1.id == child.issue_id))
+      assert depends_on("issue-parent") == []
 
-      assert [filed] = SymphonyElixir.TicketEvents.query("issue-parent", types: ["ticket.filed"])
-      assert filed.payload == %{identifier: "TP-999", kind: "follow_up", title: "Epic review fails: the export button is missing"}
+      assert Linear.CommentRegistry.created_subissues(registry) == %{child.issue_identifier => child.issue_id}
+
+      assert [filed] = TicketEvents.query("issue-parent", types: ["ticket.filed"])
+      assert filed.payload == %{identifier: child.issue_identifier, kind: "follow_up", title: "Epic review fails: the export button is missing"}
       assert filed.repo_key == "repo-a"
     end
 
     test "a child filed without a priority inherits the parent's, and an explicit one wins" do
-      :ok = put_ticket_record("issue-parent")
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      states = [%{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}]
-      scope = Map.put(subissue_scope(states), "priority", 1)
-      context = %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}
-      opts = [linear_client: subissue_client(self(), scope)]
+      context = parent!(%{priority: 1})
 
-      assert {:ok, _response} =
-               Linear.create_subissue_in_state(context, "Todo", %{"title" => "No export", "description" => "body"}, opts)
+      assert {:ok, %{"issue" => %{"id" => inherited}}} =
+               Linear.create_follow_up(context, %{"title" => "No export", "description" => "body"}, @no_linear)
 
-      assert_received {:linear_called, _scope_query, %{id: "issue-parent"}}
-      assert_received {:linear_called, _mutation, %{input: %{"priority" => 1, "stateId" => "state-todo"}}}
+      assert {:ok, %{"issue" => %{"id" => explicit}}} =
+               Linear.create_follow_up(context, %{"title" => "A low one", "description" => "body", "priority" => 4}, @no_linear)
 
-      assert {:ok, _response} =
-               Linear.create_subissue_in_state(context, "Todo", %{"title" => "A low one", "description" => "body", "priority" => 4}, opts)
-
-      assert_received {:linear_called, _scope_query, %{id: "issue-parent"}}
-      assert_received {:linear_called, _mutation, %{input: %{"priority" => 4}}}
+      assert {record!(inherited).priority, record!(explicit).priority} == {1, 4}
     end
 
-    test "a state the team does not have names the state it asked for, and does not fall back to Backlog" do
-      :ok = put_ticket_record("issue-parent")
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      states = [%{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}]
+    test "while Linear refuses the create, the child is still filed and dispatchable; its issue is created once Linear answers" do
+      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+      Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
 
-      assert {:error, {:child_state_not_found, "Todo", ["Backlog"]}} =
-               Linear.create_subissue_in_state(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 "Todo",
-                 %{"title" => "Epic review finding: no export button", "description" => "body"},
-                 linear_client: subissue_client(self(), subissue_scope(states))
-               )
+      on_exit(fn ->
+        Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
+        Application.delete_env(:symphony_elixir, :memory_tracker_create_issue_result)
+      end)
+
+      context = parent!()
+      sync = [creation: [linear: :sync]] ++ Keyword.take(@no_linear, [:linear_client])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, %{"issue" => %{"id" => id, "identifier" => identifier, "url" => nil}}} =
+                   Linear.create_follow_up(context, %{"title" => "Export", "description" => "body"}, sync)
+
+          send(self(), {:filed, id, identifier})
+        end)
+
+      assert_received {:filed, id, identifier}
+      assert log =~ "Linear copy not created yet"
+      child = record!(id)
+      assert {child.issue_identifier, child.phase} == {identifier, "Todo"}
+      assert [%{type: :linear_issue, error: error}] = child.pending_projection
+      assert error =~ "linear_down"
+      refute_received {:memory_tracker_issue_created, _id, _attrs}
+
+      # Linear answers again: the issue is created from the record, scoped as the parent is.
+      Application.delete_env(:symphony_elixir, :memory_tracker_create_issue_result)
+      assert :ok = SymphonyElixir.LinearCopy.create(id)
+      refute TicketState.linear_behind?(record!(id))
+      assert_received {:memory_tracker_issue_created, _linear_id, attrs}
+      assert %{team: "RepoA", project: "project-1", assignee_id: "user-1", priority: 3, state: "Todo"} = attrs
+      assert attrs.title == "#{identifier} Export"
+    end
+
+    test "a ticket the record refuses is not filed, and its title may be filed again" do
+      %{comment_registry: registry} = context = parent!()
+      refusing = [creation: [linear: :later, store: RefusingStore]] ++ Keyword.take(@no_linear, [:linear_client])
+
+      assert {:error, {:subissue_not_created, message}} =
+               Linear.create_follow_up(context, %{"title" => "Export", "description" => "body"}, refusing)
+
+      assert message =~ "disk_full"
+      assert Linear.CommentRegistry.created_subissues(registry) == %{}
+      assert subs_of("TP-500") == []
+    end
+
+    test "a repo whose identifier prefix can't be found answers a plain error, and nothing is filed" do
+      %{comment_registry: registry} = context = parent!()
+      unnumbered = [creation: [linear: :later, prefix: fn _repo, _opts -> {:error, :unavailable} end]] ++ Keyword.take(@no_linear, [:linear_client])
+
+      assert {:error, {:subissue_not_created, "Symphony can't number a ticket of repo-a: :unavailable"}} =
+               Linear.create_subissue(context, %{"title" => "Export", "description" => "body"}, unnumbered)
 
       assert Linear.CommentRegistry.created_subissues(registry) == %{}
+      assert subs_of("TP-500") == []
     end
   end
 
   describe "create_subissue/3" do
-    # The ticket's record names the repository its tools act under, as in production.
-    setup do
-      :ok = put_ticket_record("issue-parent")
-    end
-
     test "a ticket that is not a plan files its sub-issue in Todo and waits for it" do
-      # Earlier tests file the same new issue under other repos; this one files it afresh.
-      :ok = RunStore.clear()
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      scope = Map.put(split_scope(), "children", %{"nodes" => [%{"id" => "issue-old", "identifier" => "TP-50"}]})
-      tracked!(%{"issue-old" => "TP-50", "issue-parent-uuid" => "TP-500"})
+      tracked!(%{"issue-old" => "TP-50"})
+      %{comment_registry: registry} = context = parent!(%{sub_issues: [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]})
 
-      assert {:ok, response} =
-               Linear.create_subissue(
-                 on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
-                 %{"title" => "Split: the server side first", "description" => "body", "blocked_by" => ["TP-50"]},
-                 linear_client: subissue_client(self(), scope)
-               )
+      assert {:ok, %{"issue" => issue}} =
+               Linear.create_subissue(context, %{"title" => "Split: the server side first", "description" => "body", "blocked_by" => ["TP-50"]}, @no_linear)
 
-      assert_received {:linear_called, scope_query, %{id: "issue-parent"}}
-      assert scope_query =~ "labels { nodes { name } }"
-      assert_received {:linear_called, _mutation, %{input: %{"stateId" => "state-todo", "parentId" => "issue-parent-uuid"}}}
+      # The new ticket is in Symphony's record from the start, under the issue that split it off,
+      # which lists it. It depends on its sibling; the issue that split it off depends on it.
+      child = record!(issue["id"])
+      assert {child.repo_key, child.phase, child.parent.identifier, child.observed_from} == {"repo-a", "Todo", "TP-500", :created}
+      assert TicketState.linear_behind?(child)
+      assert Enum.any?(subs_of("TP-500"), &(&1.id == child.issue_id))
+      assert depends_on(child.issue_id) == [{"issue-old", "TP-50"}]
+      assert depends_on("issue-parent") == [{child.issue_id, child.issue_identifier}]
 
-      # The new issue goes on Symphony's records from the create's answer, under the issue that split
-      # it off, which its record names as parent; nothing reads it back. It depends on its sibling; the issue that split
-      # it off depends on it. No Linear relation is written.
-      filed = "issue-new" |> RunStore.get_ticket_state() |> TicketState.normalize()
-      assert {filed.repo_key, filed.issue_identifier, filed.observed_from} == {"repo-a", "TP-999", :filed}
-      assert filed.parent.identifier == "TP-500"
-      assert [%{id: "issue-new", identifier: "TP-999"}] = TicketState.sub_tickets(RunStore.list_all_ticket_states(), "TP-500")
-      refute_received {:linear_called, "query SymphonyLinearIssuesById" <> _rest, _variables}
-      assert depends_on("issue-new") == [{"issue-old", "TP-50"}]
-      assert depends_on("issue-parent-uuid") == [{"issue-new", "TP-999"}]
-
-      assert %{"identifier" => "TP-999", "blockedBy" => ["TP-50"], "blocks" => ["TP-500"]} = get_in(response, ["data", "issueCreate", "issue"])
-      assert Linear.CommentRegistry.created_subissues(registry) == %{"TP-999" => "issue-new"}
+      assert %{"identifier" => identifier, "blockedBy" => ["TP-50"], "blocks" => ["TP-500"], "state" => %{"name" => "Todo"}} = issue
+      assert identifier == child.issue_identifier
+      assert Linear.CommentRegistry.created_subissues(registry) == %{identifier => child.issue_id}
     end
 
-    test "a plan run's sub-issue lands in Backlog and holds nothing back" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-
-      states = [%{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}, %{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}]
-
+    test "a plan ticket's sub-issue lands in Todo, never Backlog, and the plan does not depend on it" do
       for label <- ["plan", "Breakdown"] do
-        scope = Map.put(split_scope(states), "labels", %{"nodes" => [%{"name" => "type:feature"}, %{"name" => label}, %{}]})
+        context = parent!(%{labels: ["type:feature", label]})
 
-        assert {:ok, response} =
-                 Linear.create_subissue(
-                   %{issue_id: "issue-parent", comment_registry: registry},
-                   %{"title" => "Slice for #{label}", "description" => "body"},
-                   linear_client: subissue_client(self(), scope)
-                 )
+        assert {:ok, %{"issue" => issue}} = Linear.create_subissue(context, %{"title" => "Slice for #{label}", "description" => "body"}, @no_linear)
 
-        assert_received {:linear_called, _mutation, %{input: %{"stateId" => "state-backlog"}}}
-        refute Map.has_key?(get_in(response, ["data", "issueCreate", "issue"]), "blocks")
+        assert record!(issue["id"]).phase == "Todo"
+        assert issue["state"] == %{"name" => "Todo"}
+        refute Map.has_key?(issue, "blocks")
+        assert depends_on("issue-parent") == []
       end
+    end
 
-      refute_received {:linear_called, "mutation SymphonyAgentCreateIssueRelation" <> _rest, _variables}
+    test "a plan ticket's sub-issue is created in Todo with its blocked_by siblings stored, and the dependency gate holds it until they are done" do
+      first = TicketState.new("repo-a", "issue-first", %{issue_identifier: "TP-51", parent: %{identifier: "TP-500"}})
+      :ok = first |> TicketState.put_phase("Todo") |> RunStore.put_ticket_state()
+      context = parent!(%{labels: ["plan"]})
+
+      assert {:ok, %{"issue" => issue}} =
+               Linear.create_subissue(context, %{"title" => "Second slice", "description" => "After the first.", "blocked_by" => ["TP-51"]}, @no_linear)
+
+      # Created in Todo with the dependency already stored: never in Backlog, never moved later.
+      child = record!(issue["id"])
+      assert child.phase == "Todo"
+      assert child.observed_from == :created
+      assert depends_on(child.issue_id) == [{"issue-first", "TP-51"}]
+      assert [{%{issue_id: "issue-first", kind: :done}, _record}] = DependsOn.open_for(child.issue_id)
+
+      # Once the sibling is done, the gate lets it through.
+      :ok = first |> TicketState.put_phase("Done") |> RunStore.put_ticket_state()
+      assert DependsOn.open_for(child.issue_id) == []
     end
 
     test "names the created issue when the issue that split it off cannot be made to depend on it" do
-      :ok = put_ticket_record("issue-parent")
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      scope = Map.delete(split_scope(), "identifier")
+      tracked!(%{"issue-old" => "TP-50"})
+      %{comment_registry: registry} = context = parent!(%{sub_issues: [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]})
+      # TP-50 waits on the parent, so the parent can't wait on a child that waits on TP-50.
+      :ok = RunStore.add_dependency("issue-old", "issue-parent", :done)
 
-      # The issue that split it off has no record, so its dependency can't be stored.
-      assert {:error, {:split_link_failed, "TP-999", "issue-parent-uuid", :ticket_state_not_found}} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "Split", "description" => "body"},
-                 linear_client: subissue_client(self(), scope)
-               )
+      assert {:error, {:split_link_failed, identifier, "TP-500", :dependency_cycle}} =
+               Linear.create_subissue(context, %{"title" => "Split", "description" => "body", "blocked_by" => ["TP-50"]}, @no_linear)
 
-      assert Linear.CommentRegistry.created_subissues(registry) == %{"TP-999" => "issue-new"}
+      assert %{^identifier => _id} = Linear.CommentRegistry.created_subissues(registry)
     end
 
-    test "a ticket that is not a plan refuses to file when its team has no Todo state" do
-      :ok = put_ticket_record("issue-parent")
-      {:ok, registry} = Linear.CommentRegistry.start_link()
+    test "creates the child in the current issue's team, project and assignee, with the title trimmed" do
+      context = parent!(%{labels: ["plan"]})
 
-      assert {:error, {:child_state_not_found, "Todo", ["Backlog"]}} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "Split", "description" => "body"},
-                 linear_client: subissue_client(self(), split_scope([%{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}]))
-               )
+      assert {:ok, %{"issue" => %{"id" => id}}} =
+               Linear.create_subissue(context, %{"title" => "  Add the wrapper  ", "description" => "Do the first slice.", "priority" => 2}, @no_linear)
 
-      assert Linear.CommentRegistry.created_subissues(registry) == %{}
+      child = record!(id)
+      assert {child.team.key, child.project.id, child.assignee, child.priority} == {"RepoA", "project-1", "user-1", 2}
+      assert {child.title, child.description, child.labels} == {"Add the wrapper", "Do the first slice.", []}
     end
 
-    test "creates a Backlog child of the current issue in its team, project and assignee" do
-      :ok = put_ticket_record("issue-parent")
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      test_pid = self()
+    test "a current issue with no team, project, assignee or priority files a child with none" do
+      context = parent!(%{team: nil, project: nil, assignee: nil, priority: nil, labels: ["breakdown"]})
 
-      states = [
-        %{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"},
-        %{"id" => "state-icebox", "name" => "Icebox", "type" => "backlog"},
-        %{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}
-      ]
+      assert {:ok, %{"issue" => %{"id" => id}}} = Linear.create_subissue(context, %{"title" => "Follow-up", "description" => ""}, @no_linear)
 
-      assert {:ok, response} =
-               Linear.create_subissue(
-                 %{issue: %Issue{id: "issue-parent"}, comment_registry: registry},
-                 %{"title" => "  Add the wrapper  ", "description" => "Do the first slice.", "priority" => 2},
-                 linear_client: subissue_client(test_pid, subissue_scope(states))
-               )
-
-      assert get_in(response, ["data", "issueCreate", "issue", "identifier"]) == "TP-999"
-      assert_received {:linear_called, scope_query, %{id: "issue-parent"}}
-      assert scope_query =~ "SymphonyAgentSubissueScope"
-      assert_received {:linear_called, mutation, %{input: input}}
-      assert mutation =~ "SymphonyAgentCreateSubissue"
-
-      assert input == %{
-               "teamId" => "team-1",
-               "parentId" => "issue-parent-uuid",
-               "projectId" => "project-1",
-               "assigneeId" => "user-1",
-               "stateId" => "state-backlog",
-               "title" => "Add the wrapper",
-               "description" => "Do the first slice.",
-               "priority" => 2
-             }
+      child = record!(id)
+      assert {child.team, child.project, child.assignee, child.priority, child.phase} == {nil, nil, nil, nil, "Todo"}
     end
 
-    test "falls back to a backlog-type state and omits a missing project, assignee and priority" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      test_pid = self()
-
-      scope =
-        %{
-          "id" => "issue-parent-uuid",
-          "labels" => %{"nodes" => [%{"name" => "breakdown"}]},
-          "team" => %{"id" => "team-1", "states" => %{"nodes" => [%{"id" => "state-ideas", "name" => "Ideas", "type" => "backlog"}]}}
-        }
-
-      assert {:ok, _response} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "Follow-up", "description" => ""},
-                 linear_client: subissue_client(test_pid, scope)
-               )
-
-      assert_received {:linear_called, _scope_query, _variables}
-      assert_received {:linear_called, _mutation, %{input: input}}
-
-      assert input == %{
-               "teamId" => "team-1",
-               "parentId" => "issue-parent-uuid",
-               "stateId" => "state-ideas",
-               "title" => "Follow-up",
-               "description" => ""
-             }
-    end
-
-    test "refuses to create without a Backlog state and lets the title be filed again" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      states = [%{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}, %{"id" => "state-nameless"}]
-
-      assert {:error, {:backlog_state_not_found, ["Todo"]}} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "Follow-up", "description" => "body"},
-                 linear_client: subissue_client(self(), subissue_scope(states))
-               )
-
-      assert Linear.CommentRegistry.created_subissues(registry) == %{}
-    end
-
-    test "lets the title be filed again when Linear reports the create failed" do
+    test "a run whose ticket has no record files nothing" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentSubissueScope",
-          do: {:ok, %{"data" => %{"issue" => subissue_scope()}}},
-          else: {:ok, %{"data" => %{"issueCreate" => %{"success" => false}}}}
-      end
-
-      assert {:error, {:linear_mutation_failed, "issueCreate", _body}} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "Follow-up", "description" => "body"},
-                 linear_client: client
-               )
+      assert {:error, :issue_not_found} =
+               Linear.create_subissue(%{issue_id: "pr:repo-a:7", comment_registry: registry}, %{"title" => "Slice", "description" => "body"}, @no_linear)
 
       assert Linear.CommentRegistry.created_subissues(registry) == %{}
     end
 
     test "files as many sub-issues as the plan needs" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      {:ok, linear} = Agent.start_link(fn -> %{children: [], relations: []} end)
-      context = %{issue_id: "issue-parent", comment_registry: registry}
+      %{comment_registry: registry} = context = parent!(%{labels: ["plan"]})
 
       for n <- 1..12 do
-        attrs = %{"title" => "Slice #{n}", "description" => "body"}
-        assert {:ok, _response} = Linear.create_subissue(context, attrs, linear_client: in_memory_linear(linear))
+        assert {:ok, _response} = Linear.create_subissue(context, %{"title" => "Slice #{n}", "description" => "body"}, @no_linear)
       end
 
-      assert linear |> Agent.get(& &1.children) |> length() == 12
+      assert subs_of("TP-500") |> length() == 12
       assert registry |> Linear.CommentRegistry.created_subissues() |> map_size() == 12
     end
 
     test "refuses a title this run already filed under the same parent, naming the first one" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      context = %{issue_id: "issue-parent", comment_registry: registry}
-      client = subissue_client(self(), subissue_scope())
+      %{comment_registry: registry} = context = parent!(%{labels: ["plan"]})
 
-      assert {:ok, _response} = Linear.create_subissue(context, %{"title" => "Slice", "description" => "body"}, linear_client: client)
+      assert {:ok, %{"issue" => %{"identifier" => first}}} = Linear.create_subissue(context, %{"title" => "Slice", "description" => "body"}, @no_linear)
 
-      assert {:error, {:duplicate_subissue, "TP-999"}} =
-               Linear.create_subissue(context, %{"title" => "  slice ", "description" => "again"},
-                 linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called for a duplicate") end
-               )
+      assert {:error, {:duplicate_subissue, ^first}} =
+               Linear.create_subissue(context, %{"title" => "  slice ", "description" => "again"}, @no_linear)
 
-      :ok = put_ticket_record("issue-other")
+      :ok = put_ticket_record("issue-other", "repo-a")
 
       assert {:ok, _response} =
-               Linear.create_subissue(%{context | issue_id: "issue-other"}, %{"title" => "Slice", "description" => "body"}, linear_client: client)
+               Linear.create_subissue(%{issue_id: "issue-other", comment_registry: registry}, %{"title" => "Slice", "description" => "body"}, @no_linear)
     end
 
     test "refuses to create without a per-run registry" do
       assert {:error, :subissue_registry_unavailable} =
-               Linear.create_subissue(%{issue_id: "issue-parent"}, %{"title" => "Slice", "description" => "body"},
-                 linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end
-               )
+               Linear.create_subissue(%{issue_id: "issue-parent"}, %{"title" => "Slice", "description" => "body"}, @no_linear)
     end
 
-    test "rejects secret-bearing titles and descriptions before calling Linear" do
+    test "rejects secret-bearing titles and descriptions before filing anything" do
       workspace = tmp_workspace!("linear-agent-subissue-secret")
       audit_dir = Path.join(workspace, "audit")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       context = workspace |> secret_context() |> Map.put(:comment_registry, registry)
-      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called for secret-bearing sub-issues") end
 
       try do
         for attrs <- [
@@ -1341,7 +1256,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
               %{"title" => "Slice", "description" => "leaked: " <> private_key_fixture()}
             ] do
           assert {:error, :secret_pattern_detected} =
-                   Linear.create_subissue(context, attrs, dir: audit_dir, linear_client: no_linear)
+                   Linear.create_subissue(context, attrs, [dir: audit_dir] ++ @no_linear)
         end
 
         assert Linear.CommentRegistry.created_subissues(registry) == %{}
@@ -1352,117 +1267,71 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       end
     end
 
-    test "a breakdown run makes each sub-issue depend on the earlier ones it follows" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      {:ok, linear} = Agent.start_link(fn -> %{children: [%{"id" => "issue-old", "identifier" => "TP-50"}], relations: []} end)
-      context = on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry})
+    test "a breakdown run makes each sub-issue depend on the earlier ones it follows, stored with it" do
       tracked!(%{"issue-old" => "TP-50"})
-      opts = [linear_client: in_memory_linear(linear)]
+      subs = [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]
+      %{comment_registry: registry} = context = parent!(%{labels: ["plan"], sub_issues: subs})
 
       create = fn title, blocked_by ->
         attrs = %{"title" => title, "description" => "Depends on: #{Enum.join(blocked_by, ", ")}", "blocked_by" => blocked_by}
-        assert {:ok, response} = Linear.create_subissue(context, attrs, opts)
-        get_in(response, ["data", "issueCreate", "issue"])
+        assert {:ok, %{"issue" => issue}} = Linear.create_subissue(context, attrs, @no_linear)
+        issue
       end
 
       a = create.("A", [])
       b = create.("B", [String.downcase(a["identifier"]) <> " ", "TP-50"])
       final = create.("Final verification: Parent", [a["identifier"], b["identifier"], a["identifier"]])
 
-      assert {a["blockedBy"], b["blockedBy"], final["blockedBy"]} == {[], ["TP-101", "TP-50"], ["TP-101", "TP-102"]}
+      assert {a["blockedBy"], b["blockedBy"], final["blockedBy"]} == {[], [a["identifier"], "TP-50"], [a["identifier"], b["identifier"]]}
 
-      assert depends_on("issue-101") == []
-      assert depends_on("issue-102") == [{"issue-101", "TP-101"}, {"issue-old", "TP-50"}]
-      assert depends_on("issue-103") == [{"issue-101", "TP-101"}, {"issue-102", "TP-102"}]
-      assert Agent.get(linear, & &1.relations) == []
+      assert depends_on(a["id"]) == []
+      assert depends_on(b["id"]) == [{a["id"], a["identifier"]}, {"issue-old", "TP-50"}]
+      assert depends_on(final["id"]) == [{a["id"], a["identifier"]}, {b["id"], b["identifier"]}]
 
-      assert Linear.CommentRegistry.created_subissues(registry) == %{"TP-101" => "issue-101", "TP-102" => "issue-102", "TP-103" => "issue-103"}
+      created = %{a["identifier"] => a["id"], b["identifier"] => b["id"], final["identifier"] => final["id"]}
+      assert Linear.CommentRegistry.created_subissues(registry) == created
     end
 
-    test "accepts a sub-issue this run created before Linear lists it as a child" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
+    test "accepts a sub-issue this run created before the parent's record lists it" do
+      %{comment_registry: registry} = context = parent!(%{labels: ["plan"]})
       Linear.CommentRegistry.record_subissue(registry, "issue-parent", "Earlier", "TP-7", "issue-7")
-      test_pid = self()
       # The earlier one is on Symphony's records since this run filed it.
       tracked!(%{"issue-7" => "TP-7"})
 
-      assert {:ok, _response} =
-               Linear.create_subissue(
-                 on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
-                 %{"title" => "Next", "description" => "body", "blocked_by" => ["TP-7"]},
-                 linear_client: subissue_client(test_pid, subissue_scope())
-               )
+      assert {:ok, %{"issue" => %{"id" => id}}} =
+               Linear.create_subissue(context, %{"title" => "Next", "description" => "body", "blocked_by" => ["TP-7"]}, @no_linear)
 
-      assert depends_on("issue-new") == [{"issue-7", "TP-7"}]
+      assert depends_on(id) == [{"issue-7", "TP-7"}]
     end
 
     test "refuses a blocked_by outside the parent's sub-issues before creating anything" do
-      :ok = put_ticket_record("issue-parent")
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      {:ok, linear} = Agent.start_link(fn -> %{children: [%{"id" => "issue-old", "identifier" => "TP-50"}], relations: []} end)
+      tracked!(%{"issue-old" => "TP-50"})
+      %{comment_registry: registry} = context = parent!(%{sub_issues: [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]})
+      before = length(RunStore.list_all_ticket_states())
 
       assert {:error, {:blocked_by_not_sibling, ["TP-1", "OPS-2"], ["TP-50"]}} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "B", "description" => "body", "blocked_by" => ["TP-1", "TP-50", "ops-2"]},
-                 linear_client: in_memory_linear(linear)
-               )
+               Linear.create_subissue(context, %{"title" => "B", "description" => "body", "blocked_by" => ["TP-1", "TP-50", "ops-2"]}, @no_linear)
 
-      assert Agent.get(linear, & &1) == %{children: [%{"id" => "issue-old", "identifier" => "TP-50"}], relations: []}
-      assert Linear.CommentRegistry.created_subissues(registry) == %{}
-    end
-
-    test "records the title and names the created issue when its dependency can't be stored" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      scope = Map.put(subissue_scope(), "children", %{"nodes" => [%{"id" => "issue-old", "identifier" => "TP-50"}]})
-      # TP-50 already depends on the new issue, so the new issue can't depend on it.
-      tracked!(%{"issue-old" => "TP-50", "issue-new" => "TP-999"})
-      :ok = RunStore.add_dependency("issue-old", "issue-new", :done)
-
-      assert {:error, {:blocked_by_relation_failed, "TP-999", "TP-50", :dependency_cycle}} =
-               Linear.create_subissue(
-                 %{issue_id: "issue-parent", comment_registry: registry},
-                 %{"title" => "B", "description" => "body", "blocked_by" => ["TP-50"]},
-                 linear_client: subissue_client(self(), scope)
-               )
-
-      assert {:error, {:duplicate_subissue, "TP-999"}} = Linear.CommentRegistry.check_subissue_title(registry, "issue-parent", "B")
-      assert Linear.CommentRegistry.created_subissues(registry) == %{"TP-999" => "issue-new"}
-    end
-
-    test "lets the title be filed again when Linear does not return the created issue" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentSubissueScope",
-          do: {:ok, %{"data" => %{"issue" => subissue_scope()}}},
-          else: {:ok, %{"data" => %{"issueCreate" => %{"success" => true}}}}
-      end
-
-      context = %{issue_id: "issue-parent", comment_registry: registry}
-      attrs = %{"title" => "B", "description" => "body"}
-      assert {:error, :subissue_not_returned} = Linear.create_subissue(context, attrs, linear_client: client)
-
+      assert length(RunStore.list_all_ticket_states()) == before
       assert Linear.CommentRegistry.created_subissues(registry) == %{}
     end
 
     test "validates title, description and priority" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       context = %{issue_id: "issue-parent", comment_registry: registry}
-      no_linear = [linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
 
-      assert {:error, :invalid_subissue_title} = Linear.create_subissue(context, %{"description" => "body"}, no_linear)
-      assert {:error, :invalid_subissue_title} = Linear.create_subissue(context, %{"title" => "  ", "description" => "body"}, no_linear)
-      assert {:error, :invalid_subissue_description} = Linear.create_subissue(context, %{"title" => "Slice"}, no_linear)
+      assert {:error, :invalid_subissue_title} = Linear.create_subissue(context, %{"description" => "body"}, @no_linear)
+      assert {:error, :invalid_subissue_title} = Linear.create_subissue(context, %{"title" => "  ", "description" => "body"}, @no_linear)
+      assert {:error, :invalid_subissue_description} = Linear.create_subissue(context, %{"title" => "Slice"}, @no_linear)
 
       for priority <- [5, -1, "2", 1.0] do
         assert {:error, :invalid_subissue_priority} =
-                 Linear.create_subissue(context, %{"title" => "Slice", "description" => "body", "priority" => priority}, no_linear)
+                 Linear.create_subissue(context, %{"title" => "Slice", "description" => "body", "priority" => priority}, @no_linear)
       end
 
       for blocked_by <- ["TP-1", [" "], [1]] do
         assert {:error, :invalid_subissue_blocked_by} =
-                 Linear.create_subissue(context, %{"title" => "Slice", "description" => "body", "blocked_by" => blocked_by}, no_linear)
+                 Linear.create_subissue(context, %{"title" => "Slice", "description" => "body", "blocked_by" => blocked_by}, @no_linear)
       end
 
       assert {:error, :missing_current_issue} = Linear.create_subissue(%{}, %{"title" => "Slice", "description" => "body"})
@@ -1510,47 +1379,38 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
   describe "blocker tools" do
     test "the blocker tools store dependencies instead of Linear blocked-by links" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      tracked!(%{"issue-parent-uuid" => "TP-500", "issue-old" => "TP-50", "issue-other" => "TP-60", "issue-x" => "OPS-1"})
-      context = on_record("repo-a", %{issue: %Issue{id: "issue-parent-uuid"}, comment_registry: registry})
-
-      # A Linear stand-in that refuses every relation write: only issue reads and creates answer.
-      client = fn query, variables, _opts ->
-        refute query =~ "IssueRelation"
-
-        cond do
-          query =~ "SymphonyAgentSubissueScope" ->
-            {:ok, %{"data" => %{"issue" => Map.put(split_scope(), "children", %{"nodes" => [%{"id" => "issue-old", "identifier" => "TP-50"}]})}}}
-
-          query =~ "SymphonyAgentCreateSubissue" ->
-            {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "issue-new", "identifier" => "TP-999"}}}}}
-
-          query =~ "SymphonyAgentSubissueUpdateScope" ->
-            children = [
-              %{"id" => "issue-old", "identifier" => "TP-50", "state" => %{"name" => "Backlog"}},
-              %{"id" => "issue-other", "identifier" => "TP-60", "state" => %{"name" => "Backlog"}},
-              %{"id" => "issue-new", "identifier" => "TP-999", "state" => %{"name" => "Backlog"}}
-            ]
-
-            {:ok, %{"data" => %{"issue" => %{"id" => variables.id, "team" => %{"states" => %{"nodes" => []}}, "children" => %{"nodes" => children}}}}}
-        end
-      end
-
-      opts = [linear_client: client]
+      tracked!(%{"issue-old" => "TP-50", "issue-other" => "TP-60", "issue-x" => "OPS-1"})
+      context = parent!(%{sub_issues: [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}, %{id: "issue-other", identifier: "TP-60", state: "Backlog"}]})
 
       # linear_add_blocked_by: the current issue depends on a ticket Symphony tracks.
-      assert {:ok, %{"blockedBy" => ["OPS-1"]}} = Linear.add_blocked_by(context, %{"blocked_by" => ["OPS-1"]}, opts)
+      assert {:ok, %{"blockedBy" => ["OPS-1"]}} = Linear.add_blocked_by(context, %{"blocked_by" => ["OPS-1"]}, @no_linear)
 
       # linear_create_subissue: the new issue depends on its sibling, and the issue that split it off on it.
-      assert {:ok, _response} = Linear.create_subissue(context, %{"title" => "Server first", "description" => "body", "blocked_by" => ["TP-50"]}, opts)
-      assert depends_on("issue-new") == [{"issue-old", "TP-50"}]
-      assert depends_on("issue-parent-uuid") == [{"issue-x", "OPS-1"}, {"issue-new", "TP-999"}]
+      assert {:ok, %{"issue" => %{"id" => new_id, "identifier" => new}}} =
+               Linear.create_subissue(context, %{"title" => "Server first", "description" => "body", "blocked_by" => ["TP-50"]}, @no_linear)
+
+      assert depends_on(new_id) == [{"issue-old", "TP-50"}]
+      assert depends_on("issue-parent") == [{"issue-x", "OPS-1"}, {new_id, new}]
+
+      # A Linear stand-in that refuses every relation write: only the sub-issues' read answers.
+      client = fn query, variables, _opts ->
+        refute query =~ "IssueRelation"
+        assert query =~ "SymphonyAgentSubissueUpdateScope"
+
+        children = [
+          %{"id" => "issue-old", "identifier" => "TP-50", "state" => %{"name" => "Backlog"}},
+          %{"id" => "issue-other", "identifier" => "TP-60", "state" => %{"name" => "Backlog"}},
+          %{"id" => new_id, "identifier" => new, "state" => %{"name" => "Backlog"}}
+        ]
+
+        {:ok, %{"data" => %{"issue" => %{"id" => variables.id, "team" => %{"states" => %{"nodes" => []}}, "children" => %{"nodes" => children}}}}}
+      end
 
       # linear_update_subissue: the complete list of siblings; a dependency on another ticket stays.
-      :ok = RunStore.add_dependency("issue-new", "issue-x", :done)
+      :ok = RunStore.add_dependency(new_id, "issue-x", :done)
 
-      assert {:ok, %{"blockedBy" => ["TP-60"]}} = Linear.update_subissue(context, %{"identifier" => "TP-999", "blocked_by" => ["TP-60"]}, opts)
-      assert depends_on("issue-new") == [{"issue-x", "OPS-1"}, {"issue-other", "TP-60"}]
+      assert {:ok, %{"blockedBy" => ["TP-60"]}} = Linear.update_subissue(context, %{"identifier" => new, "blocked_by" => ["TP-60"]}, linear_client: client)
+      assert depends_on(new_id) == [{"issue-x", "OPS-1"}, {"issue-other", "TP-60"}]
     end
 
     test "update_subissue names the sibling whose dependency the store refuses" do
@@ -2715,63 +2575,27 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
   end
 
-  # A plan parent's scope: `create_subissue/3` files its sub-issues in Backlog.
-  defp subissue_scope(states \\ [%{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}]) do
-    states |> split_scope() |> Map.put("labels", %{"nodes" => [%{"name" => "Plan"}]})
-  end
+  # The current issue's record, which a sub-issue is scoped from: its repository, identifier, title,
+  # team, project, assignee, priority, labels and the sub-tickets it lists. Returns a session for it,
+  # with a fresh per-run registry.
+  defp parent!(attrs \\ %{}) do
+    {subs, attrs} = Map.pop(attrs, :sub_issues, [])
+    attrs = Map.merge(%{issue_identifier: "TP-500", title: "The parent", team: %{key: "RepoA"}, project: %{id: "project-1"}, assignee: "user-1", priority: 3}, attrs)
+    :ok = "repo-a" |> TicketState.new("issue-parent", attrs) |> TicketState.put_phase("In Progress") |> RunStore.put_ticket_state()
 
-  # Any other issue's scope: `create_subissue/3` files its sub-issue in Todo, in front of it.
-  defp split_scope(states \\ [%{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}, %{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}]) do
-    %{
-      "id" => "issue-parent-uuid",
-      "identifier" => "TP-500",
-      "team" => %{"id" => "team-1", "states" => %{"nodes" => states}},
-      "project" => %{"id" => "project-1"},
-      "assignee" => %{"id" => "user-1"}
-    }
-  end
-
-  defp subissue_client(test_pid, scope) do
-    fn query, variables, _opts ->
-      send(test_pid, {:linear_called, query, variables})
-
-      if query =~ "SymphonyAgentSubissueScope" do
-        {:ok, %{"data" => %{"issue" => scope}}}
-      else
-        {:ok,
-         %{
-           "data" => %{
-             "issueCreate" => %{
-               "success" => true,
-               "issue" => %{"id" => "issue-new", "identifier" => "TP-999", "url" => "https://linear.app/x/TP-999", "state" => %{"name" => "Backlog"}}
-             }
-           }
-         }}
-      end
+    # A sub-ticket is one whose record names the parent.
+    for sub <- subs do
+      child = %{issue_identifier: sub.identifier, parent: %{identifier: attrs.issue_identifier}}
+      :ok = "repo-a" |> TicketState.new(sub.id, child) |> TicketState.put_phase(sub.state) |> RunStore.put_ticket_state()
     end
+
+    {:ok, registry} = Linear.CommentRegistry.start_link()
+    %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}
   end
 
-  # A stateful stand-in for Linear: children of the parent (it answers no relation write).
-  defp in_memory_linear(linear) do
-    fn query, variables, _opts ->
-      cond do
-        query =~ "SymphonyAgentSubissueScope" ->
-          children = Agent.get(linear, & &1.children)
-          {:ok, %{"data" => %{"issue" => Map.put(subissue_scope(), "children", %{"nodes" => children})}}}
+  defp record!(issue_id), do: issue_id |> RunStore.get_ticket_state() |> TicketState.normalize()
 
-        query =~ "SymphonyAgentCreateSubissue" ->
-          issue = Agent.get_and_update(linear, &add_in_memory_child(&1, variables.input))
-          {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => issue}}}}
-      end
-    end
-  end
-
-  # Numbers new issues from TP-101; the parent starts with one existing child.
-  defp add_in_memory_child(state, input) do
-    number = 100 + length(state.children)
-    issue = %{"id" => "issue-#{number}", "identifier" => "TP-#{number}", "parentId" => input["parentId"]}
-    {issue, %{state | children: state.children ++ [issue]}}
-  end
+  defp subs_of(identifier), do: TicketState.sub_tickets(RunStore.list_all_ticket_states(), identifier)
 
   defp successful_file_upload_linear_client(test_pid, upload_headers \\ []) do
     fn query, variables, _opts ->

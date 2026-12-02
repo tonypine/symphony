@@ -10,8 +10,35 @@ permissions:
   contents: read
 
 jobs:
+  # `make-all` is a required check, so the workflow runs on every pull request. A change to the
+  # architecture map alone (.symphony/architecture.md) touches nothing these jobs check: they are
+  # skipped, and the `make-all` job below passes on its own.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.code.outputs.code }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Tell a change to the architecture map alone from any other
+        id: code
+        run: |
+          # HEAD is the pull request merged into its base, or the push's commit: HEAD^1 is what it changed.
+          git diff --name-only HEAD^1 HEAD > changed.txt
+          cat changed.txt
+          sh scripts/ci/map-only.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
+
   format:
     name: format
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -29,6 +56,8 @@ jobs:
 
   release-launcher:
     name: release launcher
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -55,6 +84,8 @@ jobs:
 
   audit:
     name: audit
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -89,6 +120,8 @@ jobs:
 
   lint:
     name: lint
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -120,6 +153,8 @@ jobs:
 
   build:
     name: build
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -163,6 +198,8 @@ jobs:
 
   coverage:
     name: coverage (${{ matrix.partition }}/4)
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -305,6 +342,8 @@ jobs:
 
   dialyzer:
     name: dialyzer
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ubuntu-latest
 
     steps:
@@ -402,6 +441,7 @@ jobs:
     name: make-all
     runs-on: ubuntu-latest
     needs:
+      - changes
       - format
       - audit
       - lint
@@ -419,6 +459,7 @@ jobs:
       - name: Summarize gate results
         env:
           GH_TOKEN: ${{ github.token }}
+          CODE: ${{ needs.changes.outputs.code }}
           FORMAT_RESULT: ${{ needs.format.result }}
           AUDIT_RESULT: ${{ needs.audit.result }}
           LINT_RESULT: ${{ needs.lint.result }}
@@ -426,6 +467,11 @@ jobs:
           COVERAGE_RESULT: ${{ needs.coverage-report.result }}
           DIALYZER_RESULT: ${{ needs.dialyzer.result }}
         run: |
+          if [ "$CODE" = "false" ]; then
+            echo "Only the architecture map changed: nothing to check."
+            exit 0
+          fi
+
           echo "format: $FORMAT_RESULT"
           echo "audit: $AUDIT_RESULT"
           echo "lint: $LINT_RESULT"

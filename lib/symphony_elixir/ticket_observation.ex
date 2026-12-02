@@ -123,8 +123,8 @@ defmodule SymphonyElixir.TicketObservation do
     (`SymphonyElixir.TicketIssuer`), Linear's id, key and URL kept in its `linear` reference only,
     in one step with the find (`SymphonyElixir.RunStore.file_ticket/4`), so the same issue read
     twice at once files one ticket; `:linear` files it under Linear's id and key, as a ticket that
-    existed before Symphony numbered its own (the default for `source: :filed`, the tickets Symphony
-    creates in Linear itself, and the QA seed's existing tickets)
+    existed before Symphony numbered its own (the default for `source: :filed`, the QA seed's
+    existing tickets)
   - `:team_keys` — passed to `SymphonyElixir.TicketIssuer.prefix/2`
 
   A record that already exists keeps its id and its identifier, whatever `:identity` says: nothing
@@ -153,49 +153,6 @@ defmodule SymphonyElixir.TicketObservation do
     count(result)
     result
   end
-
-  @doc """
-  Files the ticket Symphony itself just created in Linear under `repo_key`, with no read of Linear:
-  its record is built from `created` (`t:SymphonyElixir.Tracker.created_issue/0`: the id, identifier
-  and URL, and the issue as the create's answer describes it) and from `sent`, what Symphony asked
-  for (`title`, `description`, `priority`, `state`, `assignee_id`, and `labels` it set once the
-  ticket existed), the answer winning where it holds a value. `parent` (its `identifier` and
-  `title`, nil for a ticket of its own) goes on the record, which is what makes the new ticket a
-  sub-ticket of its parent (`SymphonyElixir.TicketSignals.announce_parent/1` tells the parent's
-  readers). The record is filed
-  (`source: :filed`), so the ticket's own webhook delivery finds it held and reads nothing.
-  Returns what `observe/3` returns, or `{:error, :no_record_key}` without a repo key or an id.
-  """
-  @spec file_created(String.t(), map(), map(), map() | nil) :: {:ok, outcome()} | {:error, term()}
-  def file_created(repo_key, %{id: id, identifier: identifier} = created, sent, parent)
-      when is_binary(repo_key) and is_binary(id) and is_map(sent) do
-    answer = Map.get(created, :issue) || %Issue{}
-
-    known = %{
-      url: Map.get(created, :url),
-      title: Map.get(sent, :title),
-      description: Map.get(sent, :description),
-      priority: Map.get(sent, :priority),
-      state: Map.get(sent, :state),
-      assignee_id: Map.get(sent, :assignee_id),
-      created_at: DateTime.utc_now()
-    }
-
-    # What the answer holds wins; what Symphony sent fills what it leaves out.
-    issue =
-      Enum.reduce(known, answer, fn {field, value}, issue ->
-        if is_nil(Map.fetch!(issue, field)), do: Map.put(issue, field, value), else: issue
-      end)
-
-    labels = Enum.uniq(answer.labels ++ Enum.map(Map.get(sent, :labels, []), &String.downcase/1))
-    issue = %{issue | id: id, identifier: identifier, labels: labels, parent: parent, repo_key: repo_key}
-    issue = %{issue | sub_issues: [], comments: []}
-
-    observe(repo_key, issue, source: :filed)
-  end
-
-  # With no repo key, or no id, there is no record to file it under.
-  def file_created(_repo_key, _created, _sent, _parent), do: {:error, :no_record_key}
 
   @doc """
   Observes what a verified Linear webhook delivery says (`SymphonyElixir.Linear.Webhook.parse/1`).

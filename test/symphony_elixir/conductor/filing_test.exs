@@ -8,35 +8,20 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   @settings %Schema.Conductor{enabled: true}
 
-  # The filer the self-heal lane files through: every effect is recorded, and each can fail. A ticket
-  # it files goes on Symphony's records under its parent, as `SymphonyElixir.SelfHeal.Fixer` puts it.
+  # The self-heal lane's filer, `SymphonyElixir.SelfHeal.Fixer`, which files the ticket in Symphony's
+  # record; what it was asked is kept, the ticket it filed too, and the create can fail.
   defmodule Fixer do
+    alias SymphonyElixir.SelfHeal.Fixer, as: Real
+
     def create(attrs, opts) do
       Process.put(:created, {attrs, Keyword.take(opts, [:priority, :repo_key])})
+      routed = [routed_teams: fn _repo -> ["MT"] end, scope_filter: fn _repo -> {:ok, %{}} end]
 
-      with {:ok, created} <- Process.get(:create_result, {:ok, %{id: "new-id", identifier: "TP-2000", url: "https://linear.app/t/TP-2000"}}) do
-        parent = if attrs.parent_id, do: %{identifier: attrs.issue.identifier, title: attrs.issue.title}
-        {:ok, _outcome} = SymphonyElixir.TicketObservation.file_created(attrs.scope, created, Map.put(attrs, :state, attrs.state || "Todo"), parent)
+      with :ok <- Process.get(:create_result, :ok),
+           {:ok, created} <- Real.create(attrs, routed ++ opts) do
+        Process.put(:filed, created)
         {:ok, created}
       end
-    end
-
-    def block(issue, ticket, _opts) do
-      Process.put(:blocked, {issue.id, ticket.identifier})
-      Process.get(:block_result, :ok)
-    end
-
-    def relate(issue, ticket, _opts) do
-      Process.put(:related, {issue.id, ticket.identifier})
-      Process.get(:relate_result, :ok)
-    end
-  end
-
-  # The tracker the filing moves a sub-ticket with; it has nothing to read a ticket back with.
-  defmodule Tracker do
-    def update_issue_state(issue_id, state) do
-      Process.put(:moved, {issue_id, state})
-      Process.get(:move_result, :ok)
     end
   end
 
@@ -46,9 +31,6 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     identifier = "MOT-#{n}"
     state = %{repo_key: "default", issue_id: issue_id, issue_identifier: identifier, phase: "QA", title: "Translate Cycle"}
     :ok = RunStore.put_ticket_state(state)
-    # Every test's sub-ticket is `new-id`: none starts on another test's record of it.
-    RunStore.delete_ticket_state("new-id")
-    on_exit(fn -> RunStore.delete_ticket_state("new-id") end)
     issue = %Issue{id: issue_id, identifier: identifier, title: "Translate Cycle", state: "QA", repo_key: "default"}
     %{issue: issue, issue_id: issue_id, identifier: identifier}
   end
@@ -73,8 +55,16 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   defp file(ctx, route, settings \\ @settings, opts \\ []) do
     context = %{issue: ctx.issue, repo_key: "default", run_id: "conductor-#{System.unique_integer([:positive])}", events: Facts.events(ctx.issue_id)}
-    Filing.file(route, context, settings, [fixer: Fixer, tracker: Tracker, terminal_states: ["Done", "Canceled"]] ++ opts)
+    Filing.file(route, context, settings, [fixer: Fixer, creation: [linear: :later], terminal_states: ["Done", "Canceled"]] ++ opts)
   end
+
+  # The ticket the last filing created: its id and identifier in Symphony's record.
+  defp new_ticket do
+    %{id: id, identifier: identifier} = Process.get(:filed)
+    {id, identifier}
+  end
+
+  defp record(issue_id), do: issue_id |> RunStore.get_ticket_state() |> TicketState.normalize()
 
   # A ticket Symphony holds a record of: the Conductor reads an existing ticket from it.
   defp seed(issue_id, identifier, attrs) do
@@ -86,9 +76,10 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   defp pause_reasons(issue_id), do: issue_id |> RunStore.get_ticket_state() |> TicketState.pause_reasons()
 
-  test "a blocking ticket is filed through the self-heal filer, Urgent and labelled, and holds the ticket on it", ctx do
+  test "a blocking ticket is filed in the record through the self-heal filer, Urgent and labelled, and holds the ticket on it", ctx do
     assert {:ok, filed} = file(ctx, route())
-    assert filed == %{identifier: "TP-2000", url: "https://linear.app/t/TP-2000", relation: "blocks", title: route().title, existing: false, repo: "default"}
+    {id, identifier} = new_ticket()
+    assert filed == %{identifier: identifier, url: nil, relation: "blocks", title: route().title, existing: false, repo: "default"}
 
     {attrs, opts} = Process.get(:created)
     assert Enum.sort(opts) == [priority: 1, repo_key: "default"]
@@ -100,28 +91,31 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert attrs.description =~ "## User walkthrough\n\n1. In the Director, open a Cycle ticket in QA"
     refute attrs.description =~ "## Evidence"
 
-    # The hold is the pause: no Linear blocker link is written.
-    refute Process.get(:blocked)
-    assert [%{text: "Waiting for TP-2000 to finish: it fixes what stopped this ticket"}] = pause_reasons(ctx.issue_id)
+    # It is on the record at once, in Todo, Urgent, under this ticket, labelled, with its Linear copy
+    # still to make.
+    parent_identifier = ctx.identifier
+    stored = record(id)
+    assert %{phase: "Todo", priority: 1, labels: ["tech debt"], parent: %{identifier: ^parent_identifier}} = stored
+    assert TicketState.linear_behind?(stored)
 
-    assert [%{payload: %{identifier: "TP-2000", kind: "split_off", by: "conductor", repo: "default", existing: false, reason: "QA builds" <> _}}] =
+    # The hold is the pause: no Linear blocker link is written.
+    assert [%{text: text}] = pause_reasons(ctx.issue_id)
+    assert text == "Waiting for #{identifier} to finish: it fixes what stopped this ticket"
+
+    assert [%{payload: %{identifier: ^identifier, kind: "split_off", by: "conductor", repo: "default", existing: false, reason: "QA builds" <> _}}] =
              events(ctx.issue_id, "ticket.filed")
 
-    assert [%{payload: %{from: from, by: "conductor", kind: "split_off"}}] = events("new-id", "ticket.filed_from")
-    assert from == ctx.identifier
+    assert [%{payload: %{from: ^parent_identifier, by: "conductor", kind: "split_off"}}] = events(id, "ticket.filed_from")
   end
 
-  test "a follow-up is linked as related and leaves the ticket unpaused", ctx do
+  test "a follow-up names the ticket it came from, for its Linear copy to link as related, and leaves the ticket unpaused", ctx do
     assert {:ok, %{relation: "follow_up"}} = file(ctx, route(%{relation: "follow_up"}))
-    assert Process.get(:related) == {ctx.issue_id, "TP-2000"}
-    assert Process.get(:blocked) == nil
+    {id, _identifier} = new_ticket()
+    from = ctx.identifier
+    assert [%{payload: %{from: ^from, by: "conductor", kind: "follow_up"}}] = events(id, "ticket.filed_from")
+    assert %{phase: "Todo", parent: nil} = record(id)
     assert pause_reasons(ctx.issue_id) == []
     assert elem(Process.get(:created), 0).description =~ "as a follow-up; #{ctx.identifier} goes on without it."
-
-    # A related link that fails is logged; the ticket is filed all the same.
-    Process.put(:relate_result, {:error, :rate_limited})
-    log = capture_log(fn -> assert {:ok, _filed} = file(ctx, route(%{relation: "follow_up", title: "Another one"})) end)
-    assert log =~ "Could not link #{ctx.identifier} to TP-2000 as related: :rate_limited"
   end
 
   test "the evidence the route names is written from the ticket's events", ctx do
@@ -148,13 +142,14 @@ defmodule SymphonyElixir.Conductor.FilingTest do
   end
 
   test "another repo Symphony manages is allowed", ctx do
-    repo = fn
-      "symphony" -> {:ok, %{name: "symphony"}}
-      _other -> {:error, :unknown}
-    end
+    path = Workflow.workflow_file_path()
+    repos = [[key: "default", workflow: path, team: "MT"], [key: "symphony", workflow: path, team: "SY", prefix: "SYX"]]
+    write_workflow_file!(path, repos: repos)
 
-    assert {:ok, %{repo: "symphony"}} = file(ctx, route(%{repo: "symphony"}), @settings, repo: repo)
+    assert {:ok, %{repo: "symphony"}} = file(ctx, route(%{repo: "symphony"}))
     assert %{scope: "symphony"} = elem(Process.get(:created), 0)
+    {id, "SYX-" <> _number} = new_ticket()
+    assert %{repo_key: "symphony", phase: "Todo"} = record(id)
   end
 
   test "the third filing is refused, and the switch turns the route off", ctx do
@@ -162,7 +157,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert {:ok, _second} = file(ctx, route(%{title: "Second", relation: "follow_up"}))
     assert {:error, "this ticket already filed 2, its limit (conductor.max_filed_tickets)"} = file(ctx, route(%{title: "Third"}))
 
-    assert %{open: false, left: 0, filed: [%{identifier: "TP-2000", relation: "blocks", title: "First"}, %{relation: "follow_up", title: "Second"}]} =
+    assert %{open: false, left: 0, filed: [%{relation: "blocks", title: "First"}, %{relation: "follow_up", title: "Second"}]} =
              Filing.facts(Facts.events(ctx.issue_id), @settings, repos: ["default"])
 
     assert {:ok, _third} = file(ctx, route(%{title: "Third"}), %{@settings | max_filed_tickets: 3})
@@ -183,7 +178,6 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert {:ok, %{identifier: "TP-1553", existing: true, url: "https://linear.app/t/TP-1553"}} = file(ctx, route(%{existing: "TP-1553"}))
     assert Process.get(:created) == nil
     # The hold is the pause: no Linear blocker link is written.
-    refute Process.get(:blocked)
     assert [%{payload: %{identifier: "TP-1553", existing: true}}] = events(ctx.issue_id, "ticket.filed")
     assert [%{text: "Waiting for TP-1553 to finish" <> _}] = pause_reasons(ctx.issue_id)
 
@@ -191,7 +185,6 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert %{open: true, left: 2} = Filing.facts(Facts.events(ctx.issue_id), @settings, repos: [])
 
     # The same title again finds the ticket it already linked, still open.
-    Process.delete(:blocked)
     assert {:ok, %{identifier: "TP-1553", existing: true}} = file(ctx, route(%{title: "  the QA build runs the Mac app build on a repo with NO Mac app "}))
     assert Process.get(:created) == nil
 
@@ -206,7 +199,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
       log =
         capture_log(fn ->
           route = route(%{existing: existing, title: "New #{existing}"})
-          assert {:ok, %{identifier: "TP-2000", existing: false}} = file(ctx, route, settings)
+          assert {:ok, %{existing: false}} = file(ctx, route, settings)
         end)
 
       assert Process.get(:created) != nil
@@ -214,9 +207,9 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     end
   end
 
-  test "a filing the tracker refuses is the error, and nothing is recorded", ctx do
-    Process.put(:create_result, {:error, :rate_limited})
-    assert {:error, "the ticket could not be filed: {:file_ticket_failed, :rate_limited}"} = file(ctx, route())
+  test "a filing the record refuses is the error, and nothing is recorded", ctx do
+    Process.put(:create_result, {:error, :disk_full})
+    assert {:error, "the ticket could not be filed: {:file_ticket_failed, :disk_full}"} = file(ctx, route())
     assert events(ctx.issue_id, "ticket.filed") == []
   end
 
@@ -225,25 +218,23 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{identifier: "TP-2000", relation: "blocks", existing: false, unheld: ":store_down"} = filed} =
-                 file(ctx, route(), @settings, hold: hold)
+        assert {:ok, %{relation: "blocks", existing: false, unheld: ":store_down"} = filed} = file(ctx, route(), @settings, hold: hold)
 
         assert Filing.message(filed, "Cycle has no Mac app.") =~ "This ticket could not be held on it (:store_down), so it goes on for now."
       end)
 
     assert log =~ "could not hold it"
-    # The hold is the pause: no Linear blocker link is written.
-    refute Process.get(:blocked)
-    assert [%{payload: %{identifier: "TP-2000", existing: false}}] = events(ctx.issue_id, "ticket.filed")
-    assert [%{payload: %{from: from}}] = events("new-id", "ticket.filed_from")
-    assert from == ctx.identifier
+    {id, identifier} = new_ticket()
+    assert [%{payload: %{identifier: ^identifier, existing: false}}] = events(ctx.issue_id, "ticket.filed")
+    from = ctx.identifier
+    assert [%{payload: %{from: ^from}}] = events(id, "ticket.filed_from")
     assert pause_reasons(ctx.issue_id) == []
 
-    # The limit counts it, and the same problem again links it instead of filing a duplicate.
-    assert %{left: 1, filed: [%{identifier: "TP-2000"}]} = Filing.facts(Facts.events(ctx.issue_id), @settings, repos: [])
-    seed("new-id", "TP-2000", %{phase: "Todo"})
+    # The limit counts it, and the same problem again links it, open on the record, instead of
+    # filing a duplicate.
+    assert %{left: 1, filed: [%{identifier: ^identifier}]} = Filing.facts(Facts.events(ctx.issue_id), @settings, repos: [])
     Process.delete(:created)
-    assert {:ok, %{identifier: "TP-2000", existing: true}} = file(ctx, route())
+    assert {:ok, %{identifier: ^identifier, existing: true}} = file(ctx, route())
     assert Process.get(:created) == nil
   end
 
@@ -270,22 +261,20 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert {:ok, %{identifier: "TP-1553", existing: true, url: "https://linear.app/t/TP-1553"}} = file(ctx, route())
     assert Process.get(:created) == nil
     # The hold is the pause: no Linear blocker link is written.
-    refute Process.get(:blocked)
     assert [%{text: "Waiting for TP-1553 to finish" <> _rest}] = pause_reasons(ctx.issue_id)
     assert [%{payload: %{identifier: "TP-1553", existing: true}}] = events(ctx.issue_id, "ticket.filed")
 
-    # A follow-up is related to it instead.
+    # A follow-up names it too, and files nothing.
     assert {:ok, %{identifier: "TP-1553", existing: true}} = file(ctx, route(%{relation: "follow_up"}))
-    assert Process.get(:related) == {ctx.issue_id, "TP-1553"}
     assert Process.get(:created) == nil
 
     # A dependency under another title covers nothing.
-    assert {:ok, %{identifier: "TP-2000", existing: false}} = file(ctx, route(%{relation: "follow_up", title: "Another problem"}))
+    assert {:ok, %{existing: false}} = file(ctx, route(%{relation: "follow_up", title: "Another problem"}))
     Process.delete(:created)
     issue = %{ctx.issue | identifier: nil}
     settings = %{@settings | max_filed_tickets: 5}
     route = route(%{relation: "follow_up", title: "Yet another"})
-    assert {:ok, %{identifier: "TP-2000", existing: false}} = file(%{ctx | issue: issue}, route, settings)
+    assert {:ok, %{existing: false}} = file(%{ctx | issue: issue}, route, settings)
     assert Process.get(:created) != nil
   end
 
@@ -308,7 +297,8 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     {:ok, _event} = TicketEvents.record("default", ctx.issue_id, "ticket.filed", %{identifier: "TP-1999", kind: "follow_up", repo: "default", existing: false, by: "conductor"})
     seed("#{ctx.issue_id}-1999", "TP-1999", %{phase: "Todo"})
 
-    assert {:ok, %{identifier: "TP-2000", existing: false}} = file(ctx, route(%{relation: "follow_up"}))
+    assert {:ok, %{identifier: identifier, existing: false}} = file(ctx, route(%{relation: "follow_up"}))
+    assert identifier != "TP-1999"
   end
 
   test "with no options, the filing reads Symphony's own config and tracker", ctx do
@@ -326,34 +316,32 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
     test "a ticket to do first is filed as a sub-ticket, with its ask, on the records at once, and holds the ticket", ctx do
       assert {:ok, filed} = file(ctx, route(%{relation: "before"}))
-      assert %{identifier: "TP-2000", relation: "before", existing: false} = filed
+      {id, identifier} = new_ticket()
+      assert %{identifier: ^identifier, relation: "before", existing: false} = filed
 
       {attrs, _opts} = Process.get(:created)
       assert attrs.parent_id == ctx.issue_id
       assert attrs.description =~ "The Conductor filed this sub-ticket of #{ctx.identifier}, which waits for it to be Done and then continues."
-      assert attrs.state == nil
-      refute Process.get(:moved)
-      # The hold is the pause: no Linear blocker link is written.
-      refute Process.get(:blocked)
-      assert [%{kind: :ticket, waits_on: %{identifier: "TP-2000"}}] = pause_reasons(ctx.issue_id)
-
+      # It is on the record in Todo under this ticket, waiting on nothing; the hold is the pause.
       from = ctx.identifier
-      assert [%{source: "parent", from: ^from, text: "## Problem" <> _rest}] = TicketPlan.ask("new-id")
-      # Its record names the parent, which is what makes it the parent's sub-ticket; nothing read either back.
-      sub_tickets = SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), ctx.identifier)
-      assert [%{id: "new-id", identifier: "TP-2000"}] = sub_tickets
-      assert RunStore.get_ticket_state(ctx.issue_id).sub_issues == []
-      assert [%{payload: %{kind: "split_off", identifier: "TP-2000"}}] = events(ctx.issue_id, "ticket.filed")
-      assert [%{payload: %{from: ^from}}] = events("new-id", "ticket.filed_from")
+      assert %{phase: "Todo", parent: %{identifier: ^from}, depends_on: []} = record(id)
+      assert [%{kind: :ticket, waits_on: %{identifier: ^identifier}}] = pause_reasons(ctx.issue_id)
+
+      assert [%{source: "parent", from: ^from, text: "## Problem" <> _rest}] = TicketPlan.ask(id)
+      # The parent lists it on its record; nothing read either back.
+      records = RunStore.list_all_ticket_states()
+      assert [%{id: ^id, identifier: ^identifier}] = SymphonyElixir.TicketState.sub_tickets(records, from)
+      assert [%{payload: %{kind: "split_off", identifier: ^identifier}}] = events(ctx.issue_id, "ticket.filed")
+      assert [%{payload: %{from: ^from}}] = events(id, "ticket.filed_from")
 
       assert Filing.message(filed, nil) ==
-               "I filed `TP-2000` as a sub-ticket to do first: #{route().title}. This ticket waits for it to be Done, then continues where it stopped."
+               "I filed `#{identifier}` as a sub-ticket to do first: #{route().title}. This ticket waits for it to be Done, then continues where it stopped."
 
       assert Filing.message(Map.put(filed, :unheld, ":boom"), nil) =~ "This ticket could not be held on it (:boom), so it goes on for now."
 
       facts = Filing.facts(Facts.events(ctx.issue_id), @settings, repos: ["default"])
       assert facts.relations == ["before", "after"]
-      assert [%{identifier: "TP-2000", relation: "before"}] = facts.filed
+      assert [%{identifier: ^identifier, relation: "before"}] = facts.filed
     end
 
     test "a sub-ticket filed to do after its ticket depends on it", ctx do
@@ -362,19 +350,17 @@ defmodule SymphonyElixir.Conductor.FilingTest do
       {attrs, _opts} = Process.get(:created)
       assert attrs.parent_id == ctx.issue_id
       assert attrs.description =~ "to do after it: it starts once #{ctx.identifier}'s pull request has merged."
-      # Created where no dispatch finds it, on the records, given its dependency on this ticket, and
-      # only then started; no Linear blocker link is written.
-      assert attrs.state == "Backlog"
-      refute Process.get(:blocked)
+      # Created in Todo with its dependency on this ticket stored with it; no Linear blocker link is
+      # written.
+      {id, identifier} = new_ticket()
       parent_id = ctx.issue_id
-      stored = "new-id" |> RunStore.get_ticket_state() |> TicketState.normalize()
-      assert [%{issue_id: ^parent_id, identifier: identifier, kind: :done}] = stored.depends_on
-      assert identifier == ctx.identifier
-      assert Process.get(:moved) == {"new-id", "Todo"}
+      from = ctx.identifier
+      assert %{phase: "Todo", depends_on: [%{issue_id: ^parent_id, identifier: ^from, kind: :done}]} = record(id)
+      assert [%{source: "parent", from: ^from}] = TicketPlan.ask(id)
 
       # It waits on this ticket until this ticket is done.
       unmet = fn ->
-        dependencies = RunStore.dependencies("new-id")
+        dependencies = RunStore.dependencies(id)
         records = for {entry, %{} = record} <- dependencies, into: %{}, do: {entry.issue_id, record}
         DependsOn.unmet(Enum.map(dependencies, &elem(&1, 0)), records, %{sha: nil, repo: nil}, %{blockers: %{}, included: %{}})
       end
@@ -387,7 +373,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
       assert [%{payload: %{kind: "follow_up"}}] = events(ctx.issue_id, "ticket.filed")
 
       assert Filing.message(filed, "It builds on this change.") ==
-               "I filed `TP-2000` as a sub-ticket to do after: #{route().title}. It builds on this change. " <>
+               "I filed `#{identifier}` as a sub-ticket to do after: #{route().title}. It builds on this change. " <>
                  "This ticket goes on, and the sub-ticket starts once this ticket's pull request has merged."
     end
 
@@ -397,25 +383,14 @@ defmodule SymphonyElixir.Conductor.FilingTest do
       assert {:ok, %{relation: "before"}} = file(ctx, route(%{relation: "blocks", title: "Another problem"}))
     end
 
-    test "what can't be done around the sub-ticket is logged, and the sub-ticket stays filed", ctx do
-      # The ticket already depends on the sub-ticket, so the sub-ticket's dependency on it would loop
-      # and the store refuses it.
-      assert :ok = RunStore.add_dependency(ctx.issue_id, "new-id", :done)
-
-      log = capture_log(fn -> assert {:ok, %{identifier: "TP-2000"}} = file(ctx, route(%{relation: "after"})) end)
-
-      assert log =~ "could not start it: its dependency on #{ctx.identifier}"
-      # It never starts without its dependency: it stays in Backlog, and that is said on this ticket.
-      refute Process.get(:moved)
-      assert [%{idempotency: "tree.start_failed:new-id", payload: %{status: true, text: text}}] = events(ctx.issue_id, "note")
-      assert text =~ "Symphony created TP-2000 but could not make its dependency on #{ctx.identifier} (:dependency_cycle)"
-      assert text =~ "It stays in Backlog"
-
-      # One whose hold could not be set is still a sub-ticket with its ask.
+    test "a sub-ticket whose hold can't be set is logged, and stays filed with its ask", ctx do
       hold = fn _repo_key, _issue, _identifier -> {:error, :store_down} end
       first = route(%{relation: "before", title: "Held badly"})
       log = capture_log(fn -> assert {:ok, %{unheld: ":store_down"}} = file(ctx, first, @settings, hold: hold) end)
       assert log =~ "could not hold"
+      {id, _identifier} = new_ticket()
+      assert %{phase: "Todo"} = record(id)
+      assert [%{source: "parent"}] = TicketPlan.ask(id)
     end
 
     test "a sub-ticket the ticket may not get is refused and said on it, and a link to an open ticket is not", ctx do
@@ -449,18 +424,18 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     assert {:ok, %{relation: "blocks"}} = file(ctx, route())
     {attrs, _opts} = Process.get(:created)
     assert attrs.parent_id == ctx.issue_id
-    assert attrs.state == nil
-    assert %{parent: %{identifier: parent_identifier}} = "new-id" |> RunStore.get_ticket_state() |> TicketState.normalize()
-    assert parent_identifier == ctx.identifier
-    assert [%{source: "parent"}] = TicketPlan.ask("new-id")
-    assert [%{kind: :ticket, waits_on: %{identifier: "TP-2000"}}] = pause_reasons(ctx.issue_id)
+    {id, identifier} = new_ticket()
+    parent_identifier = ctx.identifier
+    assert %{phase: "Todo", parent: %{identifier: ^parent_identifier}} = record(id)
+    assert [%{source: "parent"}] = TicketPlan.ask(id)
+    assert [%{kind: :ticket, waits_on: %{identifier: ^identifier}}] = pause_reasons(ctx.issue_id)
 
-    # A follow-up holds nothing and is filed on its own.
-    Process.put(:create_result, {:ok, %{id: "follow-id", identifier: "TP-2001", url: "https://linear.app/t/TP-2001"}})
-    on_exit(fn -> RunStore.delete_ticket_state("follow-id") end)
+    # A follow-up holds nothing and is filed on its own, with no ask from a parent.
     assert {:ok, %{relation: "follow_up"}} = file(ctx, route(%{relation: "follow_up", title: "A follow-up"}))
     {attrs, _opts} = Process.get(:created)
     assert attrs.parent_id == nil
-    assert TicketPlan.ask("follow-id") == []
+    {follow_id, _identifier} = new_ticket()
+    assert %{parent: nil} = record(follow_id)
+    assert TicketPlan.ask(follow_id) == []
   end
 end

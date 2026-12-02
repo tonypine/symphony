@@ -173,8 +173,8 @@ defmodule SymphonyElixir.TicketSignals do
   Puts the sub-ticket `child` (its `id` and `identifier`) under `parent` (its `identifier`, and its
   `title` when known) on the sub-ticket's own record, the one place that says so, and announces the
   parent as changed (`announce_parent/1`): what `backfill_parents/0` and `backfill_listed_parents/1` do for a sub-ticket Symphony filed before its record
-  named its parent. (A sub-ticket filed now has its parent on the record it is filed with,
-  `SymphonyElixir.TicketObservation.file_created/4`.) The record is created when the ticket has none
+  named its parent. (A sub-ticket filed now has its parent on the record it is created with,
+  `SymphonyElixir.TicketCreation.file/2`.) The record is created when the ticket has none
   yet: the read that files it keeps the parent already there. Linear is never read for it.
   Best-effort like every recording here. No-ops without a repo key, an id or a parent's identifier.
   """

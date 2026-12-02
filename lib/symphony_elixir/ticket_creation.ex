@@ -2,7 +2,9 @@ defmodule SymphonyElixir.TicketCreation do
   @moduledoc """
   Creates a ticket in Symphony's record (`POST /api/v1/control/tickets`): Symphony is where the
   ticket starts, and its Linear issue is created from the record afterwards
-  (`SymphonyElixir.LinearCopy`).
+  (`SymphonyElixir.LinearCopy`). It is the one way Symphony creates a ticket: its own filing (a
+  Conductor's sub-ticket, a run's sub-ticket, an epic review's follow-up, a self-heal fix ticket)
+  comes through `file/2`, the same creation with the fields the filing already checked.
 
   `create/2` takes the request's fields: `repo` (a configured repository's key), `title`, `ask`
   (what is asked, word for word, at most `SymphonyElixir.TicketPlan.ask_max/0` characters) and
@@ -41,7 +43,9 @@ defmodule SymphonyElixir.TicketCreation do
   true}}`.
 
   `opts`: `:orchestrator` (default `SymphonyElixir.Orchestrator`), `:team_keys` (passed to
-  `SymphonyElixir.TicketIssuer.prefix/2`), `:store` (the module whose `create_ticket/4` writes the
+  `SymphonyElixir.TicketIssuer.prefix/2`), `:prefix` (the function that finds the repo's identifier
+  prefix, default `SymphonyElixir.TicketIssuer.prefix/2`; any failure of it but a refused prefix
+  comes back as a `:store` error), `:store` (the module whose `create_ticket/4` writes the
   record, default `SymphonyElixir.RunStore`), `:linear_id` (the id the Linear issue is created under;
   a new UUID by default) and `:linear` (`:async`, the default, runs the Linear create in a task;
   `:sync` runs it in the call; `:later` leaves it to the reconcile), `:task_supervisor` (the async
@@ -58,6 +62,7 @@ defmodule SymphonyElixir.TicketCreation do
     LinearCopy,
     Orchestrator,
     RunStore,
+    TicketEvents,
     TicketIssuer,
     TicketPlan,
     TicketRecord,
@@ -70,6 +75,17 @@ defmodule SymphonyElixir.TicketCreation do
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @todo "Todo"
+  @filing_defaults %{
+    parent: nil,
+    depends_on: [],
+    dependency_names: %{},
+    place: :end,
+    labels: [],
+    team: nil,
+    project: nil,
+    ask_opts: [source: "control"],
+    filed_from: nil
+  }
 
   @type error :: {:invalid, String.t()} | {:conflict, String.t()} | {:store, String.t()}
 
@@ -77,18 +93,65 @@ defmodule SymphonyElixir.TicketCreation do
   @spec create(map(), keyword()) :: {:ok, map()} | {:error, error()}
   def create(params, opts \\ []) when is_map(params) do
     with {:ok, request} <- request(params),
-         {:ok, prefix} <- prefix(request.repo, opts),
+         {:ok, record} <- file(fields(request), opts) do
+      {:ok, %{action: "create_ticket", issue_id: record.issue_id, issue_identifier: record.issue_identifier, repo_key: request.repo, linear_behind: true}}
+    end
+  end
+
+  @doc """
+  Files a ticket Symphony creates itself, the one way it creates a ticket: the control route
+  (`create/2`) and Symphony's own filing (the Conductor's sub-tickets, `SymphonyElixir.Conductor.Tree`
+  and `SymphonyElixir.Conductor.Filing`; a run's sub-tickets, `SymphonyElixir.AgentTools.Linear`; the
+  self-heal lane's fix tickets, `SymphonyElixir.SelfHeal.Fixer`) all come through here. The record
+  is written first, as the moduledoc says, and the Linear issue is created from it afterwards
+  (`SymphonyElixir.LinearCopy`), so the filing never waits on Linear and a Linear that fails or is
+  slow never fails it.
+
+  `fields`, already checked by the caller: `repo`, `title`, `ask` (the description), `priority`
+  (Linear's 0 to 4, or nil), and optionally `parent` (its `identifier` and `title`, nil for a ticket
+  of its own), `depends_on` (`{issue_id, kind}` pairs stored with the record), `place` (as `create/2`
+  takes it, `:end` by default), `labels` (set on the Linear issue once it exists),
+  `assignee` (a Linear user id; the user the repo's route polls with by default), `team` and
+  `project` (the Linear team, `%{key: key}`, and project, `%{id | slug_id | name: value}`, the issue
+  goes to; the repo's first routed ones by default), `ask_opts` (how the ask is recorded,
+  `SymphonyElixir.TicketPlan.record_ask/4`'s options, `[source: "control"]` by default; nil records
+  none) and `filed_from` (`{payload, opts}`: the new ticket's `ticket.filed_from`, recorded on it
+  before its Linear issue is created, so the copy can link a follow-up to the ticket it came from).
+  Every ticket filed starts in `Todo`, whatever ticket files it: none starts in `Backlog`, and a
+  ticket that waits on others is held by its stored dependencies (the `:depends_on` gate).
+  `{:ok, record}` (the new ticket's normalized record) or `{:error, reason}` with nothing written.
+  """
+  @spec file(map(), keyword()) :: {:ok, TicketState.t()} | {:error, error()}
+  def file(%{repo: repo} = fields, opts) when is_binary(repo) do
+    request = Map.merge(@filing_defaults, fields)
+
+    with {:ok, prefix} <- prefix(repo, opts),
          {:ok, record} <- write(request, prefix, opts) do
       issue_id = record.issue_id
-      recorded_ask(request.repo, issue_id, request.ask, opts)
+      recorded_ask(request, issue_id, opts)
+      recorded_filed_from(request, issue_id)
       :ok = TicketSignals.announce_parent(issue_id)
-      :ok = ObservabilityPubSub.broadcast_ticket_record_changed(request.repo, issue_id, [:phase, :title, :description, :priority, :parent])
+      changed = [:phase, :title, :description, :priority, :parent]
+      :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo, issue_id, changed)
       Orchestrator.queue_changed(Keyword.get(opts, :orchestrator, Orchestrator))
-      Logger.info("Ticket created issue_id=#{issue_id} issue_identifier=#{record.issue_identifier} repo_key=#{request.repo}")
+      Logger.info("Ticket created issue_id=#{issue_id} issue_identifier=#{record.issue_identifier} repo_key=#{repo}")
       project(issue_id, opts)
-
-      {:ok, %{action: "create_ticket", issue_id: issue_id, issue_identifier: record.issue_identifier, repo_key: request.repo, linear_behind: true}}
+      {:ok, record}
     end
+  end
+
+  # The control route's request as `file/2` takes it.
+  defp fields(request) do
+    %{
+      repo: request.repo,
+      title: request.title,
+      ask: request.ask,
+      priority: request.priority,
+      parent: parent_link(request.parent),
+      depends_on: Enum.map(request.depends_on, &{&1.issue_id, :done}),
+      dependency_names: Map.new(request.depends_on, &{&1.issue_id, label(&1)}),
+      place: request.place
+    }
   end
 
   # -- The request --------------------------------------------------------------------------------
@@ -219,9 +282,12 @@ defmodule SymphonyElixir.TicketCreation do
   defp find(_records, _name), do: :error
 
   defp prefix(repo, opts) do
-    case TicketIssuer.prefix(repo, Keyword.take(opts, [:team_keys])) do
+    case Keyword.get(opts, :prefix, &TicketIssuer.prefix/2).(repo, Keyword.take(opts, [:team_keys])) do
+      {:ok, prefix} -> {:ok, prefix}
       {:error, {:prefix_refused, reason}} -> invalid("Symphony can't number a ticket of #{repo}: #{reason}")
-      prefix_or_error -> prefix_or_error
+      # Any other failure (settings that can't be read, a repo they don't name) is a plain error, so
+      # every caller gets one of `t:error/0`'s shapes.
+      {:error, reason} -> {:error, {:store, "Symphony can't number a ticket of #{repo}: #{inspect(reason)}"}}
     end
   end
 
@@ -230,6 +296,7 @@ defmodule SymphonyElixir.TicketCreation do
   defp write(request, prefix, opts) do
     now = DateTime.utc_now()
     linear_id = Keyword.get_lazy(opts, :linear_id, &LinearCopy.new_issue_id/0)
+    assignee = if Map.has_key?(request, :assignee), do: request.assignee, else: worker(request.repo)
 
     build = fn issued ->
       request.repo
@@ -239,8 +306,11 @@ defmodule SymphonyElixir.TicketCreation do
         title: request.title,
         description: request.ask,
         priority: request.priority,
-        assignee: worker(request.repo),
-        parent: parent_link(request.parent),
+        assignee: assignee,
+        parent: request.parent,
+        labels: Enum.uniq(Enum.map(request.labels, &String.downcase/1)),
+        team: request.team,
+        project: request.project,
         created_at: now,
         observed_at: now,
         observed_from: :created,
@@ -250,7 +320,7 @@ defmodule SymphonyElixir.TicketCreation do
       |> TicketState.mark_projection(:linear_issue, nil, now)
     end
 
-    store_opts = [dependencies: Enum.map(request.depends_on, &{&1.issue_id, :done}), place: request.place]
+    store_opts = [dependencies: request.depends_on, place: request.place]
 
     case Keyword.get(opts, :store, RunStore).create_ticket(request.repo, {TicketIssuer.new_ticket_id(), prefix}, build, store_opts) do
       {:ok, record} -> {:ok, TicketState.normalize(record)}
@@ -277,19 +347,28 @@ defmodule SymphonyElixir.TicketCreation do
   defp parent_link(parent), do: %{identifier: parent.issue_identifier, title: parent.title}
 
   defp refused({:dependency_order, _ticket, on}, request),
-    do: conflict("the new ticket depends on #{name_of(request.depends_on, on)} and must stay below it")
+    do: conflict("the new ticket depends on #{Map.get(request.dependency_names, on, on)} and must stay below it")
 
   defp refused(reason, _request), do: {:error, {:store, "Symphony couldn't store the ticket: #{inspect(reason)}"}}
 
-  defp name_of(records, id), do: records |> Enum.find(&(&1.issue_id == id)) |> then(&if(&1, do: label(&1), else: id))
-
   # The ask is on the record as its description too, which Grooming records when this fails.
-  defp recorded_ask(repo, issue_id, ask, opts) do
-    case Keyword.get(opts, :record_ask, &TicketPlan.record_ask/4).(repo, issue_id, ask, source: "control") do
+  defp recorded_ask(%{ask_opts: nil}, _issue_id, _opts), do: :ok
+
+  defp recorded_ask(request, issue_id, opts) do
+    case Keyword.get(opts, :record_ask, &TicketPlan.record_ask/4).(request.repo, issue_id, request.ask, request.ask_opts) do
       {:ok, _event} -> :ok
       {:error, reason} -> Logger.warning("Ticket created without its ask recorded issue_id=#{issue_id}: #{inspect(reason)}")
     end
   end
+
+  # Where the ticket came from is on it before its Linear issue is created, which reads it to link a
+  # follow-up to the ticket it came from (`SymphonyElixir.LinearCopy`).
+  defp recorded_filed_from(%{filed_from: {payload, record_opts}} = request, issue_id) do
+    with {:error, reason} <- TicketEvents.record(request.repo, issue_id, "ticket.filed_from", payload, record_opts),
+         do: Logger.warning("Could not record ticket.filed_from issue_id=#{issue_id}: #{inspect(reason)}")
+  end
+
+  defp recorded_filed_from(_request, _issue_id), do: :ok
 
   defp project(issue_id, opts) do
     linear_opts = Keyword.get(opts, :linear_opts, [])

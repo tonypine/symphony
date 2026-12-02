@@ -56,7 +56,7 @@ defmodule SymphonyElixir.Tracker do
 
   @typedoc """
   An issue `create_issue/1` made: its id, its identifier, its URL and the issue as the create's
-  answer describes it, which its record is built from (`SymphonyElixir.TicketObservation.file_created/4`).
+  answer describes it. The ticket's record existed before it (`SymphonyElixir.LinearCopy`).
   """
   @type created_issue :: %{id: String.t(), identifier: String.t(), url: String.t() | nil, issue: Issue.t()}
 
@@ -263,9 +263,9 @@ defmodule SymphonyElixir.Tracker do
   Creates an issue from `attrs`: `title`, `description`, `priority` (Linear's number), `team` (a key
   or an id), `state` (a state name, `Todo` by default), and optionally `project` (a name, slug id or
   id), `assignee_id`, `parent_id` (the id of the issue it is a sub-issue of) and `id` (the issue's
-  id, chosen by the caller: `SymphonyElixir.LinearCopy`). Returns its id,
-  identifier, URL and the new issue (`t:created_issue/0`). The split of a groomed ticket files its sub-tickets with it
-  (`SymphonyElixir.Conductor.Grooming.split/4`).
+  id, chosen by the caller). Returns its id, identifier, URL and the new issue
+  (`t:created_issue/0`). Its one caller is `SymphonyElixir.LinearCopy`, which creates a ticket's
+  Linear issue from the ticket's record: no other code creates a Linear issue.
   """
   @spec create_issue(map()) :: {:ok, created_issue()} | {:error, term()}
   def create_issue(attrs) when is_map(attrs), do: adapter().create_issue(attrs)

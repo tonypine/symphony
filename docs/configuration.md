@@ -3692,9 +3692,11 @@ exactly as before.
 - **Split.** For each entry of a split plan's `sub_tickets` Symphony creates a sub-ticket under the
   ticket: Urgent, in the ticket's team and project, assigned as the ticket is (an entry with a
   `repo` of its own goes to that repo's first routed team and project). The entry's `ask` is its
-  description and its first `ask.recorded` (`source: parent`), so its own Grooming plans from it. A
-  sub-ticket that waits `after` siblings is created in `Backlog`, linked as blocked by them, then
-  moved to `Todo`; any other is created in `Todo`. An entry that names the `identifier` of a
+  description and its first `ask.recorded` (`source: parent`), so its own Grooming plans from it.
+  Every sub-ticket is created in Symphony's record first, in `Todo`, with a Symphony identifier, its
+  parent and its dependencies (one that waits `after` siblings depends on each from the start, and
+  the dispatch gate holds it until they are done); its Linear issue is created from the record
+  afterwards, so a Linear that is down or slow never stops a split. An entry that names the `identifier` of a
   sub-ticket the ticket already has (the Grooming facts list them under `sub_tickets`) adopts it
   instead. The identifiers are written back as a new version of the plan as they are made, so a
   split that stopped half way creates only what is missing when it runs again. Symphony's records
@@ -3757,10 +3759,12 @@ exactly as before.
   "… are paused or at their usage limits" when a pause keeps one off). Symphony does not read the ticket from the tracker
   while it waits. A final check that has waited more than 30 minutes asks the person, once per
   wait: "Keep waiting" or "Close it on its sub-tickets".
-- **A sub-ticket left in Backlog.** A sub-ticket Symphony created in `Backlog` whose link or move
-  to `Todo` failed is said on its parent in a status note. While the parent waits, each poll tries
-  the link and the move again; after 3 failed tries in a row the person is asked ("Try again" or
-  cancel). One a person keeps in `Backlog`, or moved out of it, is left alone.
+- **A sub-ticket an older build left in Backlog.** Symphony now creates every sub-ticket in `Todo`
+  with its dependencies. An older build created one in `Backlog` and moved it once its dependencies
+  were stored; one whose link or move failed then is said on its parent in a status note. While the
+  parent waits, each poll tries the link and the move again; after 3 failed tries in a row the
+  person is asked ("Try again" or cancel). One a person keeps in `Backlog`, or moved out of it, is
+  left alone.
 - **The bounds.** They are fixed, not settings. A ticket gets at most 20 sub-tickets over its whole
   life, counted from every source (a split, a tree operation, a ticket a run's turn files), and a
   ticket 3 levels below its root gets none: its Grooming plan of shape `split` is recorded as
@@ -3834,10 +3838,10 @@ it to Rework then, and to ask the person last.
   continues from the stage it was held in. `follow_up` links the two as related, and this ticket
   goes on at once. On a groomed ticket the new ticket is filed as a sub-ticket of this one, and the
   relation is `before` (this ticket is held on it, as `blocks` holds it) or `after` (this ticket
-  goes on, and the sub-ticket is linked as blocked by it, so it starts once this ticket's pull
-  request has merged; it is created in `Backlog`, linked, and only then moved to `Todo`, and when
-  the link fails it stays in `Backlog`, which a status note on this ticket says); its description
-  is recorded on it as its ask. A sub-ticket counts against what the ticket may get (**The
+  goes on, and the sub-ticket depends on this ticket, so it starts once this ticket is done; it is
+  created in `Todo` with that dependency stored with its record); its description is recorded on it
+  as its ask. Every ticket the Conductor files is created in Symphony's record first, with a Symphony
+  identifier, and its Linear issue is created from the record afterwards. A sub-ticket counts against what the ticket may get (**The
   bounds**, above). The facts name the relations
   a ticket takes (`filings.relations`).
 - `repo`: any repo Symphony manages; a ticket of one repo may file against Symphony.

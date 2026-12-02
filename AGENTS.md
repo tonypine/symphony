@@ -128,5 +128,9 @@ If behavior/config changes, update docs in the same PR:
 - `README.md` for project concept, goals, and run instructions.
 - `WORKFLOW.md` for workflow/config contract changes (front matter: hooks, push check, `playbook`
   settings). It is agent-protected.
+- `.symphony/architecture.md` for changes to what the software is made of: a piece added, removed
+  or no longer used, or a main flow that goes another way. One line per piece (yes, no or unused,
+  what it is here, where to start reading). The Conductor reads it at every turn, since it cannot
+  read the code.
 - `.symphony/instructions/NNN-name.md` for changes to the agent instructions themselves. Agents
   may edit these; `symphony workflow preview` shows them assembled into the prompt.
