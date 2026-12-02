@@ -143,6 +143,34 @@ defmodule SymphonyElixir.TicketIssuedIdentityTest do
       assert {:ok, :updated} = observe(linear_issue())
       assert record_for("lin-7").issue_identifier == "SY-1"
     end
+
+    test "a read with no options and a routed read with none number a new issue by default",
+         %{repo_key: repo_key, prefix: prefix} do
+      assert {:ok, :updated} = TicketObservation.observe(repo_key, linear_issue())
+      assert record_for("lin-7").issue_identifier == "#{prefix}-1"
+
+      assert %{updated: 1} = TicketObservation.observe_routed([issue("lin-9", "ACME-9", %{repo_key: repo_key})])
+      assert record_for("lin-9").issue_identifier == "#{prefix}-2"
+    end
+
+    test "a sub-issue the read names with no id is kept as the read gives it" do
+      sub_issues = [%{identifier: "ACME-11", state: "Todo"}]
+      assert {:ok, :updated} = observe(linear_issue(%{sub_issues: sub_issues}))
+      assert [%{id: nil, identifier: "ACME-11", state: "Todo"}] = record_for("lin-7").sub_issues
+    end
+
+    test "a store that refuses the filing files nothing and is an error" do
+      {:atomic, :ok} = :mnesia.delete_table(:symphony_run_store_ticket_sequences)
+
+      try do
+        assert {:error, {:no_exists, _table}} = observe(linear_issue())
+      after
+        definition = [attributes: [:repo_key, :last_number], disc_copies: [node()]]
+        {:atomic, :ok} = :mnesia.create_table(:symphony_run_store_ticket_sequences, definition)
+      end
+
+      assert RunStore.list_all_ticket_states() == []
+    end
   end
 
   describe "c2: the same issue seen again is the same ticket" do
