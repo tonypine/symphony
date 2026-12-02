@@ -486,7 +486,7 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
 
   # Checks the record of the agent profiles' mach services against the profile an SRT install
   # generates (`SRT_PACKAGE_DIR`, the `@anthropic-ai/sandbox-runtime` package folder). Claude Code
-  # runs SRT's profile too. The `agent-profile` workflow runs it with the latest SRT.
+  # runs SRT's profile too. The `sandbox-profile-check` workflow runs it with the latest SRT.
   describe "against SRT's profile" do
     @describetag :srt_profile
 

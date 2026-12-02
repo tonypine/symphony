@@ -283,7 +283,7 @@ defmodule SymphonyElixir.PrDecision do
       %{
         id: "R18",
         phases: @pr_phases,
-        when: "Only a check a person must clear is red (`protected paths`)",
+        when: "Only a check a person must clear is red (`protected-paths-check`)",
         then: "`decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework",
         guard: &human_only_red?/1,
         build: &ask_about_human_only/1

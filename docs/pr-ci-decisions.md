@@ -134,7 +134,7 @@ The flow decision: the first rule that matches decides what happens to the ticke
 | R15a | Code Review, QA, Rework, CI Fix, Merging | The conflict is back after 3 fix runs and no open PR competes | `to_rework` (Rework: `dispatch`) |
 | R16 | Code Review, QA, Rework, CI Fix, Merging | GitHub has not computed whether the PR can merge (`unknown` is never conflict-free), whatever CI says | `wait` on `github`; the watcher reads the PR again |
 | R17 | Code Review, QA, Rework, CI Fix, Merging | A required check never reported within `landing_wait_timeout_ms` | `decision`: proceed without it for this PR (this head only), rerun, or fix the workflow in Rework |
-| R18 | Code Review, QA, Rework, CI Fix, Merging | Only a check a person must clear is red (`protected paths`) | `decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework |
+| R18 | Code Review, QA, Rework, CI Fix, Merging | Only a check a person must clear is red (`protected-paths-check`) | `decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework |
 | R19 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, and that run was rerun fewer than 2 times on the head | `wait` on `ci`: the upkeep (U2) reruns each new cancellation, no attempt spent |
 | R19a | Code Review, QA, Rework, CI Fix, Merging | Red only because a workflow run was cancelled again after 2 reruns on the head | `decision`: keep retrying it, or wait |
 | R19b | Code Review, QA, Rework, CI Fix, Merging | Red, and a workflow run with a failed check still has a check queued or running | `wait` on `ci` until the run finishes: GitHub refuses a rerun before that |
@@ -275,7 +275,7 @@ ticket's record): the CI Fix runs counted, the heads whose failed checks it rera
 checks have reported yet (a head whose rerun hasn't reported reads as running), since when a
 `Merging` head has been blocked by branch protection on green checks (the merge wait), and the last
 head Symphony put on a `Merging` PR (any other one is a person's push). A failed check only a person
-clears (`protected paths`) doesn't make a head red before `Merging`: when it is the only failure,
+clears (`protected-paths-check`) doesn't make a head red before `Merging`: when it is the only failure,
 the head reads as its other checks (green once they passed, running while one runs), so the
 reviewer, QA and the rework run go on and a CI Fix head returns to its origin. In `Merging`, that
 check holds the head back unless the ticket's unlock decisions cover it. A check the base branch
@@ -304,14 +304,14 @@ Rework** moves the ticket to Rework, where nothing is asked again on that head. 
 the answer from the ticket's recorded decisions once the hold clears; an answer that picks no option
 starts the wait over, and the question comes again.
 
-A head whose only failure is `protected paths`, which only a person clears, is not red: the CI
+A head whose only failure is `protected-paths-check`, which only a person clears, is not red: the CI
 poller records it `green` with the check under `failed_checks`, the ticket's label is `CI green`, and
 the reviewer and QA run on it. Only the landing asks (R18, reached in `Merging`): **Allow the
 change**, whose option unlocks the protected paths the PR changes for the ticket (the watcher reads
 them with git in the ticket's workspace, and asks only once it has), or **Drop the change in
 Rework**. Once the ticket's decisions cover every protected path the PR changes, the head reads as
 green in `Merging` too and lands. A head with another failed check beside it is red as usual, and
-its CI Fix prompt names `protected paths` as not the agent's to fix. A check that is red on the base
+its CI Fix prompt names `protected-paths-check` as not the agent's to fix. A check that is red on the base
 branch too (R23) is a wait on CI, with no CI Fix spent:
 logged once per base and check, listed under `red_bases` in `/api/v1/state`, and cleared once the
 base is green. A failing check counts as red on the base only when the job of the same name failed
@@ -495,7 +495,7 @@ ticket is seen waiting on something its situation names.
 (`source`), the decision (`rule`, `action`, `reason`, who acts next (`owner`) and what clears it
 (`clears_when`), since when it stands, its `outcome`), the facts in one line (`summary`) and in full (`facts`), the last five actions
 applied (`actions`, each with its `source`) and the ticket's `silent` wait. `facts.protected_files`
-lists the protected paths the PR's own commits change when only the `protected paths` check is red
+lists the protected paths the PR's own commits change when only the `protected-paths-check` check is red
 on the head (R18), in any phase: the watcher reads them in the ticket's workspace once per head, as
 `mix protected_paths.check` does, and a read that fails lists none and logs why. It is empty for any
 other head. A wait names its own owner and

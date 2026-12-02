@@ -1639,7 +1639,7 @@ Fields:
 
 Review-comment options are ignored when `enabled` is not `true`. CI failure dispatch is driven only
 by failed status checks and ignores comment authorship; the ignored reviewer set above does not
-affect CI escalation. A head whose only failed check is `protected paths` is not red: it gets no
+affect CI escalation. A head whose only failed check is `protected-paths-check` is not red: it gets no
 flaky re-run, no CI-fix run and no escalation, and uses no fix attempt, and it reads as its other
 checks, so QA runs once they passed. Only a person clears that check, by a decision
 that allows the change (an option whose `unlocks` grants the protected paths the PR changes; a
@@ -1647,7 +1647,7 @@ grant on a folder reached under several names, such as the shared skills in `.ag
 their `.claude/skills` and `.codex/skills` links, covers it under every name), and
 the issue is asked about it once it reaches `Merging`, where it waits until such a decision covers
 it. When another check fails beside it, the head is red and the CI-fix run's prompt names
-`protected paths` as not the agent's to fix. A red head on an issue parked for a person, outside `tracker.active_states`
+`protected-paths-check` as not the agent's to fix. A red head on an issue parked for a person, outside `tracker.active_states`
 with `needs-human` or another `escalate.labels` label, gets the
 same: no re-run, CI-fix run, escalation or state move, and no fix attempt used. So does a red head on
 an issue in none of `tracker.active_states`, the review states and `Merging`
@@ -3740,7 +3740,7 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   the ticket to `Done`, or to the waiting state with started sub-issues open. Auto-merge goes off
   before a `CI Fix` run, a fix-ticket hold, a conflict wait or a person's question, and whenever the
   ticket is outside `Merging`. A head a person pushed in `Merging` sends the ticket back to the
-  Code Review state. A `protected paths` check that only a person clears asks a person once per
+  Code Review state. A `protected-paths-check` check that only a person clears asks a person once per
   stay in `Merging`, unless the ticket's `PathUnlock` grants cover every protected path the PR
   changes, in which case the head reads as green. The question offers "Allow the
   change", whose `unlocks` carry the protected paths the PR changes (recommended when the ticket's
@@ -3928,7 +3928,7 @@ Rules:
   the question, whose option does the same (the third leaves it paused), and the count starts
   again.
 - **Green-head gating.** CI state (`running` / `green` / `red`) is an attribute per PR head, not a
-  state. A failed check only a person clears (`protected paths`) does not make a head red: with no
+  state. A failed check only a person clears (`protected-paths-check`) does not make a head red: with no
   other failure, the head is green once its other checks passed. A green CI gates the merge, not the
   review: the reviewer run MUST dispatch on a conflict-free PR whatever CI says, and a CI failure
   during it MUST NOT interrupt it. Its verdict applies CI's state: an approve on a head the PR
@@ -5663,7 +5663,7 @@ Scoped GitHub tool extension contract:
   skips them, and what it pushed then counts as the branch's `origin` copy.
   CI SHOULD therefore fail a pull request from a Symphony branch whose own
   commits since the merge-base with the base branch change a write-protected
-  path (Symphony's `protected-paths` workflow runs
+  path (Symphony's `protected-paths-check` workflow runs
   `mix protected_paths.check`), unless a person with write access other than
   the pull request's author waives it.
 - `github_merge_pull_request`, if exposed, MUST merge only the current

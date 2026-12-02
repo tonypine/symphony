@@ -66,8 +66,8 @@ defmodule Mix.Tasks.ProtectedPaths.CheckTest do
     assert stderr =~ "Changed: config/settings_ui_exempt.yml"
   end
 
-  test "fails a branch whose own commits change a CI workflow, the protected-paths check included", %{repo: repo} do
-    commit_files!(repo, %{".github/workflows/backend-ci.yml" => "agent repair\n", ".github/workflows/protected-paths.yml" => "agent turns it off\n"}, "ci")
+  test "fails a branch whose own commits change a CI workflow, the protected-paths-check included", %{repo: repo} do
+    commit_files!(repo, %{".github/workflows/backend-ci.yml" => "agent repair\n", ".github/workflows/protected-paths-check.yml" => "agent turns it off\n"}, "ci")
 
     stderr =
       capture_io(:stderr, fn ->
@@ -75,7 +75,7 @@ defmodule Mix.Tasks.ProtectedPaths.CheckTest do
       end)
 
     assert stderr =~ "Changed: .github/workflows/backend-ci.yml"
-    assert stderr =~ "Changed: .github/workflows/protected-paths.yml"
+    assert stderr =~ "Changed: .github/workflows/protected-paths-check.yml"
   end
 
   test "fails a branch that changes the files behind a symlinked skill", %{repo: repo} do

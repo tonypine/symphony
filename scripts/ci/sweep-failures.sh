@@ -1,5 +1,5 @@
 #!/bin/sh
-# The flaky-test sweep's two halves (the "flaky sweep" workflow, started by hand).
+# The flaky-test sweep's two halves (the "flaky-test-sweep" workflow, started by hand).
 #
 #   sweep-failures.sh rows <partition> <seed> <test log>
 #     One markdown table row per ExUnit failure in the log of one suite run:

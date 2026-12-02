@@ -45,10 +45,18 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   @why_chars 600
 
-  # A check renamed on `main`, by its old name: a run from before the rename, on a pull request still
-  # open, reports it under the old name, which is read as the new one when the workspace's workflow
-  # files no longer have it. `make-all` became `backend-ci`; drop the entry one release after that.
-  @renamed_checks %{"make-all" => "backend-ci"}
+  # The checks renamed on `main`, by their old names (as `normalize/1` reads them): a run from before
+  # the rename, on a pull request still open, reports a check under its old name, which is read as
+  # the new one. Drop the entries one release after the rename.
+  @renamed_checks %{
+    "make-all" => "backend-ci",
+    "macos" => "macos-ci",
+    "mac checks" => "macos checks",
+    "validate-pr-description" => "pr-description-check",
+    "protected paths" => "protected-paths-check",
+    "seatbelt tests" => "sandbox-ci tests",
+    "appkit dialog" => "macos-dialog-check"
+  }
   @test_file ~r{(?<![\w/.-])test/[\w./-]*_test\.exs}
   @coverage_annotation ~r{\Afailure (lib/[^\s:]+\.ex):\d+ Coverage }
 
@@ -63,19 +71,19 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     {"audit", "Audit dependencies"} => "mix hex.audit",
     {"release launcher", "Test the release launcher's argument contract"} => "scripts/release/launcher_test.sh",
     {"coverage", "Test the apt install retry"} => "sh scripts/ci/apt-install-test.sh",
-    {"mac checks", "Test the Xcode selection script"} => "sh scripts/ci/xcode-developer-dir-test.sh",
-    {"mac checks", "Test the shared test helpers"} => "make support-test",
-    {"mac checks", "Test the build store"} => "bash scripts/ci/build-store-test.sh",
-    {"mac checks", "Build app"} => "cd macos && make app",
-    {"mac checks", "Run tests"} => "cd macos && swift test",
-    {"mac checks", "Build the gallery"} => "cd macos && make build-gallery && build/SymphonyGallery --check"
+    {"macos checks", "Test the Xcode selection script"} => "sh scripts/ci/xcode-developer-dir-test.sh",
+    {"macos checks", "Test the shared test helpers"} => "make support-test",
+    {"macos checks", "Test the build store"} => "bash scripts/ci/build-store-test.sh",
+    {"macos checks", "Build app"} => "cd macos && make app",
+    {"macos checks", "Run tests"} => "cd macos && swift test",
+    {"macos checks", "Build the gallery"} => "cd macos && make build-gallery && build/SymphonyGallery --check"
   }
 
   # The failed steps that drive an app's window: the script of the window tests manifest each runs.
   @window_steps %{
-    {"mac checks", "Test the QA appearance library"} => "macos/Tests/qa-appearance-test.sh",
-    {"mac checks", "Test the QA driver's scrolling"} => "macos/Tests/qa-scroll-test.py",
-    {"mac checks", "Test the QA driver's key shortcuts"} => "macos/Tests/qa-key-test.py"
+    {"macos checks", "Test the QA appearance library"} => "macos/Tests/qa-appearance-test.sh",
+    {"macos checks", "Test the QA driver's scrolling"} => "macos/Tests/qa-scroll-test.py",
+    {"macos checks", "Test the QA driver's key shortcuts"} => "macos/Tests/qa-key-test.py"
   }
 
   @typedoc "One thing the step does for a failed check."
@@ -139,10 +147,17 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     name |> String.split(" / ") |> List.last() |> String.replace(~r/\s*\([^)]*\)\z/, "") |> String.trim() |> String.downcase()
   end
 
+  @doc """
+  A check's name as it is now: its name since a rename when `name` (as `normalize/1` reads it) is
+  the old one of a check renamed on `main`, else `name`.
+  """
+  @spec current(String.t()) :: String.t()
+  def current(name), do: Map.get(@renamed_checks, name, name)
+
   @doc "The declared only-CI entry for `check` (its name) and `step` (nil for the whole check), if any."
   @spec ci_only(String.t(), String.t() | nil) :: %{check: String.t(), step: String.t() | nil, why: String.t()} | nil
   def ci_only(check, step \\ nil) do
-    name = normalize(check)
+    name = current(normalize(check))
     Enum.find(Phases.ci_only_checks(), &(String.downcase(&1.check) == name and &1.step == step))
   end
 
@@ -154,7 +169,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   steps, each a `run` line and none a `uses` (so nothing checks the repository out or runs an
   action). The jobs it reports on are its `needs`, each by its name in the same file (its id when it
   has none). The rule reads the job's shape, never its script. A check renamed on `main` is found
-  under its new name too (`make-all`, now `backend-ci`).
+  under its new name too (`make-all`, now `backend-ci`; `current/1`).
   """
   @spec summary(String.t(), [map()]) :: [String.t()] | nil
   def summary(check, workflows) do
@@ -238,7 +253,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   defp plan_steps(name, [], _changes), do: [{:unknown, "GitHub names no failed step of #{name}"}]
 
   defp plan_steps(name, steps, changes) do
-    key = normalize(name)
+    key = current(normalize(name))
     declared = manifest_scripts(changes)
 
     Enum.map(steps, fn step ->

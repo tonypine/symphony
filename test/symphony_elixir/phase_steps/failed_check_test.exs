@@ -137,15 +137,34 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
   describe "the plan" do
     test "a check's name is the job's own, without a matrix's part, and the declared checks are CI's" do
       assert FailedCheck.normalize("coverage (2/4)") == "coverage"
-      assert FailedCheck.normalize("checks / Mac Checks") == "mac checks"
+      assert FailedCheck.normalize("checks / macOS Checks") == "macos checks"
       # The Mac checks' jobs, one per runner and one on Linux (TP-1591), keep the check's commands.
-      for job <- ["checks / mac checks (app)", "checks / mac checks (tests)", "checks / mac checks (scripts)"],
-          do: assert(FailedCheck.normalize(job) == "mac checks")
+      for job <- ["checks / macos checks (app)", "checks / macos checks (tests)", "checks / macos checks (scripts)"],
+          do: assert(FailedCheck.normalize(job) == "macos checks")
 
       assert %{why: why} = FailedCheck.ci_only("dialyzer")
       assert why =~ "takes longer than a run's step allows"
-      assert FailedCheck.ci_only("checks / mac checks", "Test update, restart and rollback")
-      refute FailedCheck.ci_only("mac checks")
+      assert FailedCheck.ci_only("checks / macos checks", "Test update, restart and rollback")
+      refute FailedCheck.ci_only("macos checks")
+
+      # A check under its name before the CI workflows were renamed, from an older run on a pull
+      # request still open, is read as it is now.
+      for {old, now} <- [
+            {"make-all", "backend-ci"},
+            {"macos", "macos-ci"},
+            {"mac checks", "macos checks"},
+            {"validate-pr-description", "pr-description-check"},
+            {"protected paths", "protected-paths-check"},
+            {"seatbelt tests", "sandbox-ci tests"},
+            {"appkit dialog", "macos-dialog-check"}
+          ],
+          do: assert(FailedCheck.current(old) == now)
+
+      assert FailedCheck.current("lint") == "lint"
+      assert FailedCheck.ci_only("macos") == FailedCheck.ci_only("macos-ci")
+      assert FailedCheck.ci_only("validate-pr-description").why =~ "description"
+      assert FailedCheck.ci_only("release gate / mac checks (app)", "Test update, restart and rollback")
+      assert [{:shell, "cd macos && swift test"}] = FailedCheck.plan(%{name: "checks / mac checks (tests)"}, {:ok, job(%{failed_steps: ["Run tests"]})}, changes())
       refute FailedCheck.ci_only("lint")
 
       assert [{:ci_only, "dialyzer", ^why}] = FailedCheck.plan(%{name: "dialyzer"}, {:error, :ci_only}, changes())
@@ -185,14 +204,14 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
 
       assert [
                {:shell, "cd macos && swift test"},
-               {:ci_only, "checks / mac checks › Test update, restart and rollback", _why},
+               {:ci_only, "checks / macos checks › Test update, restart and rollback", _why},
                {:window, "macos/Tests/qa-scroll-test.py"},
-               {:unknown, "the window tests manifest declares no macos/Tests/qa-appearance-test.sh, which the step Test the QA appearance library of checks / mac checks runs"},
-               {:unknown, "Symphony has no way to run the step Set up mise tools of checks / mac checks outside GitHub"}
-             ] = FailedCheck.plan(%{name: "checks / mac checks"}, {:ok, job(%{failed_steps: steps})}, changes())
+               {:unknown, "the window tests manifest declares no macos/Tests/qa-appearance-test.sh, which the step Test the QA appearance library of checks / macos checks runs"},
+               {:unknown, "Symphony has no way to run the step Set up mise tools of checks / macos checks outside GitHub"}
+             ] = FailedCheck.plan(%{name: "checks / macos checks"}, {:ok, job(%{failed_steps: steps})}, changes())
 
       assert [{:unknown, "the window tests manifest declares no " <> _rest}] =
-               FailedCheck.plan(%{name: "mac checks"}, {:ok, job(%{failed_steps: ["Test the QA driver's scrolling"]})}, Map.delete(changes(), :window_tests))
+               FailedCheck.plan(%{name: "macos checks"}, {:ok, job(%{failed_steps: ["Test the QA driver's scrolling"]})}, Map.delete(changes(), :window_tests))
 
       assert [{:unknown, "GitHub names no failed step of lint"}] = FailedCheck.plan(%{name: "lint"}, {:ok, job(%{})}, changes())
       assert [{:unknown, "Symphony could not read the result of lint on GitHub (:boom)"}] = FailedCheck.plan(%{name: "lint"}, {:error, :boom}, changes())
@@ -387,19 +406,19 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
     end
 
     test "a check it has no way to run stops the run on a question before the push; the person may let CI prove it" do
-      checks = [%{name: "seatbelt tests", job_id: "9"}, %{name: "lint"}, %{name: "audit", job_id: "8"}]
-      jobs = %{"9" => job(%{failed_steps: ["Run the seatbelt tests"]}), "8" => {:error, :gh_down}}
+      checks = [%{name: "sandbox-ci tests", job_id: "9"}, %{name: "lint"}, %{name: "audit", job_id: "8"}]
+      jobs = %{"9" => job(%{failed_steps: ["Run the Seatbelt tests"]}), "8" => {:error, :gh_down}}
 
       assert {:paused, %{id: "failed_check"}, question_id} = walk(context(checks, jobs))
       assert [%{outcome: "paused", question_id: ^question_id} = paused] = completed()
-      assert output(paused) =~ "(could not run: Symphony has no way to run the step Run the seatbelt tests of seatbelt tests outside GitHub; "
+      assert output(paused) =~ "(could not run: Symphony has no way to run the step Run the Seatbelt tests of sandbox-ci tests outside GitHub; "
       assert output(paused) =~ "Symphony could not read the result of lint on GitHub (:no_job); "
       assert output(paused) =~ "Symphony could not read the result of audit on GitHub (:gh_down))"
       refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
 
       question = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
       assert question.title == "TP-88: a failed check cannot be run again before the push"
-      assert question.question =~ "(seatbelt tests, lint, audit)"
+      assert question.question =~ "(sandbox-ci tests, lint, audit)"
       assert question.why =~ "Only the checks Settings › Phases lists as proved by CI alone are pushed without that."
       assert [%{label: "Go on past it", recommended?: true}, %{label: "Run it again"}, %{label: "Send it back to the code"}] = question.options
       assert PhaseSteps.machine_resume(%{question | answer: %{option: 1, text: "Go on past it"}}) == :go_on
@@ -421,7 +440,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
     end
 
     test "a failed window test runs in the QA VM, never on the host, and the VM's result is the step's" do
-      checks = [%{name: "checks / mac checks", job_id: "7"}]
+      checks = [%{name: "checks / macos checks", job_id: "7"}]
       jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling", "Test the QA driver's key shortcuts"]})}
       test = self()
 

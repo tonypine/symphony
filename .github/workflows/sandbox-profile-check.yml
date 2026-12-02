@@ -1,4 +1,4 @@
-name: agent-profile
+name: sandbox-profile-check
 
 # Runs the `:srt_profile` test, which checks the verification dev server's record of the mach
 # services the agent profiles allow (`DevServerSandbox.mach_services/0`) against the profile the
@@ -17,13 +17,13 @@ on:
       - "lib/symphony_elixir/verification/dev_server_sandbox.ex"
       - "test/symphony_elixir/verification/dev_server_sandbox_test.exs"
       - "test/test_helper.exs"
-      - ".github/workflows/agent-profile.yml"
+      - ".github/workflows/sandbox-profile-check.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: agent-profile-${{ github.ref }}
+  group: sandbox-profile-check-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.ProtectedPathsGate do
   @moduledoc """
-  Holds back the landing of a `Merging` pull request whose `protected paths` check failed.
+  Holds back the landing of a `Merging` pull request whose `protected-paths-check` check failed.
 
-  The `protected paths` CI job (`mix protected_paths.check`) fails a pull request whose own commits
+  The `protected-paths-check` CI job (`mix protected_paths.check`) fails a pull request whose own commits
   change an agent-protected path, but the base branch doesn't require it, so GitHub auto-merge
   would merge past it. The PR and CI watcher asks `check/4` when that check is the only red one on a
   `Merging` head (`SymphonyElixir.PrWatch.Repo`): the head lands only when the ticket's

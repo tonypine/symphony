@@ -291,7 +291,7 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       gate = fn job -> %{failure: %{job: job, step: "Run tests"}} end
       assert ReleaseBuild.gate_failure?(gate.("release gate"))
       # The gate's jobs (TP-1591): the scripts on Linux and the two Mac jobs, one per runner.
-      for job <- ["release gate / mac checks (scripts)", "release gate / mac checks (app)", "release gate / mac checks (tests)"],
+      for job <- ["release gate / macos checks (scripts)", "release gate / macos checks (app)", "release gate / macos checks (tests)"],
           do: assert(ReleaseBuild.gate_failure?(gate.(job)))
 
       refute ReleaseBuild.gate_failure?(gate.("release"))
@@ -307,16 +307,16 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
 
       set(github, :started, [
-        %{"name" => "release gate / mac checks (scripts)", "conclusion" => "success", "steps" => [%{"name" => "Test the shared test helpers", "conclusion" => "success"}]},
-        %{"name" => "release gate / mac checks (app)", "conclusion" => "success", "steps" => [%{"name" => "Build app", "conclusion" => "success"}]},
-        %{"name" => "release gate / mac checks (tests)", "conclusion" => "failure", "steps" => [%{"name" => "Run tests", "conclusion" => "failure"}]},
+        %{"name" => "release gate / macos checks (scripts)", "conclusion" => "success", "steps" => [%{"name" => "Test the shared test helpers", "conclusion" => "success"}]},
+        %{"name" => "release gate / macos checks (app)", "conclusion" => "success", "steps" => [%{"name" => "Build app", "conclusion" => "success"}]},
+        %{"name" => "release gate / macos checks (tests)", "conclusion" => "failure", "steps" => [%{"name" => "Run tests", "conclusion" => "failure"}]},
         %{"name" => "release", "conclusion" => "skipped", "steps" => []}
       ])
 
       runs(github, [run(1, "completed", "failure")])
 
       assert {:ok, %{state: :failed, question: nil, fix: %{identifier: "TP-1520"}}} = check(opts)
-      assert_received {:gate_failed, %{failure: %{job: "release gate / mac checks (tests)", step: "Run tests"}}}
+      assert_received {:gate_failed, %{failure: %{job: "release gate / macos checks (tests)", step: "Run tests"}}}
       refute_received {:asked, _ticket, _request}
       assert symphony_conditions() == []
     end

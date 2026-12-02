@@ -949,7 +949,7 @@ defmodule SymphonyElixir.QaAgent do
     "\nJourneys to verify: derive them from this ticket's walkthrough and acceptance criteria below.\n"
   end
 
-  # An agent cannot write these paths (the sandbox denies it and CI's `protected-paths` job fails
+  # An agent cannot write these paths (the sandbox denies it and CI's `protected-paths-check` job fails
   # an `auto/*` PR that changes them), so the executor hands such a criterion to a person in a
   # follow-up ticket. Failing the PR on it only burns fix runs before an escalation (TP-522). The
   # epic review of a plan parent tests the merged result, where a missing change is
@@ -970,7 +970,7 @@ defmodule SymphonyElixir.QaAgent do
     follow-up ticket's identifier in `details`, and do not fail the verdict on it. Without a hand-off,
     mark it `fail` and ask for the follow-up ticket in `findings`. Never skip a criterion that a
     change outside these paths could meet, such as one under `docs/` or to `README.md`: a missing
-    change there is `fail`. A failed `protected paths` check on the PR is not a defect and not a
+    change there is `fail`. A failed `protected-paths-check` check on the PR is not a defect and not a
     block: only a person clears it, and Symphony asks them before the merge.\
     """
   end

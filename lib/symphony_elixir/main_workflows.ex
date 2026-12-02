@@ -52,8 +52,8 @@ defmodule SymphonyElixir.MainWorkflows do
   For the `release` workflow, a pass is also read from the builds `SymphonyElixir.ReleaseBuild`
   keeps (the failed commit's and the newest merge's) by `reconcile/3`, in case the delivery was
   missed. A pull request cannot prove a fix for a check its own workflow skips, so while the
-  release gate's last run on `main` failed, the `macos` check runs the whole gate on every pull
-  request (`.github/workflows/macos.yml`, the `changes` job).
+  release gate's last run on `main` failed, the `macos-ci` check runs the whole gate on every pull
+  request (`.github/workflows/macos-ci.yml`, the `changes` job).
 
   Every effect is injectable: `opts[:fixer]`, `opts[:to_top]`
   (`identifier -> {:ok, map} | {:error, term}`), `opts[:run_store]`, `opts[:store]` (the store the
@@ -567,7 +567,7 @@ defmodule SymphonyElixir.MainWorkflows do
   defp acceptance(run) do
     if release?(run) do
       "* #{step_words(run)} passes on this ticket's pull request. While the gate is red on `main`, every pull request's " <>
-        "`macos` check runs the whole gate, so the pull request proves the fix before the merge.\n" <>
+        "`macos-ci` check runs the whole gate, so the pull request proves the fix before the merge.\n" <>
         "* After the merge, the `release` run on `main` is green through the job `#{ReleaseBuild.gate_job()}` and publishes a build.\n" <>
         @never_loosened
     else
@@ -581,7 +581,7 @@ defmodule SymphonyElixir.MainWorkflows do
   defp where_to_look(run) do
     if release?(run) do
       "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
-        "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing, and read that step's result on the pull request's `macos` check.\n" <>
+        "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing, and read that step's result on the pull request's `macos-ci` check.\n" <>
         not_this_commit()
     else
       "* The workflow is #{workflow_file(run)}. The failed step's `run:` line is the command that reproduces it.\n" <> not_this_commit()

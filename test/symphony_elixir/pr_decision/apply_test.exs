@@ -960,7 +960,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       action = action("R18", :decision, args: %{question: "q", options: []}, owner: :person)
       read = read(protected_paths: ["WORKFLOW.md", ".agents/skills"])
 
-      assert %{outcome: :applied} = Apply.apply(action, ctx(:code_review, facts: %{failing_check: "protected paths"}, read: read))
+      assert %{outcome: :applied} = Apply.apply(action, ctx(:code_review, facts: %{failing_check: "protected-paths-check"}, read: read))
 
       assert_received {:comment, @issue_id, "## Decision needed: Protected files changed on TP-7" <> body}
       files = "the workflow settings file, which runs commands on your Mac and the agents' shared guides, also linked from the Claude and Codex agents' folders"
@@ -1109,7 +1109,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
   end
 
   test "a Merging PR whose only red check is one a person clears asks a person, auto-merge off first (R18)" do
-    action = action("R18", :decision, args: %{question: "Only the `protected paths` check is red", options: []}, owner: :person)
+    action = action("R18", :decision, args: %{question: "Only the `protected-paths-check` check is red", options: []}, owner: :person)
     :ok = RunStore.clear()
     :ok = TicketPullRequest.record_created(@repo_key, @issue_id, @pr_url, "auto/TP-7")
     read = read(protected_paths: ["config/settings_ui_exempt.yml"])

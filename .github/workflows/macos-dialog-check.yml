@@ -1,4 +1,4 @@
-name: appkit-dialog
+name: macos-dialog-check
 
 # Runs the `:appkit_dialog` test, which starts a minimal `NSApplication` + `NSWindow` program under
 # the agent profile (the one the latest `@anthropic-ai/sandbox-runtime` generates from Symphony's
@@ -27,18 +27,18 @@ on:
       - "test/support/appkit_probe/**"
       - "test/symphony_elixir/agent_sandbox_appkit_test.exs"
       - "test/test_helper.exs"
-      - ".github/workflows/appkit-dialog.yml"
+      - ".github/workflows/macos-dialog-check.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: appkit-dialog-${{ github.ref }}
+  group: macos-dialog-check-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  appkit-dialog:
-    name: appkit dialog
+  macos-dialog-check:
+    name: macos-dialog-check
     runs-on: [self-hosted, macOS, tahoe]
     timeout-minutes: 45
 

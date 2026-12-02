@@ -64,7 +64,7 @@ Every harness also denies writes to the workspace's workflow and guardrail files
 `.agents/skills`, `.claude/skills` and `.codex/skills`, `mise.toml`, `.tool-versions`, `.github`
 (the CI workflows and actions, `CODEOWNERS`, dependabot) and `config/settings_ui_exempt.yml`. CI is
 one of the rules an agent runs by: it decides what merges, what the app is built from and whether
-the `protected-paths` check runs at all, so a workflow change asks a person like any other
+the `protected-paths-check` check runs at all, so a workflow change asks a person like any other
 protected change. The agent instruction files in `.symphony/instructions/` are left
 writable on purpose; see [Workflow and instruction files](#workflow-and-instruction-files). In a local workspace the deny
 also covers the files a symlink in one of those points at: Symphony's own `.agents/skills/pull` links
@@ -86,7 +86,7 @@ Each layer covers a different way to write one of those paths:
 | Codex's `apply_patch` | Codex's filesystem permissions, if `apply_patch` runs under them; not yet checked with a real session ([TP-530](https://linear.app/tonypine/issue/TP-530)) |
 | A branch pushed with `github_push_branch`, or merged with `github_sync_base` | The tools, which refuse a branch that changes one of the paths |
 | A `git push` from the agent's shell | Claude's `Bash(git push:*)` deny rule, then CI |
-| A pull request that changes one of the paths | The `protected-paths` CI job, until a person waives it, and Symphony's landing, which won't merge past it (see below) |
+| A pull request that changes one of the paths | The `protected-paths-check` CI job, until a person waives it, and Symphony's landing, which won't merge past it (see below) |
 
 The first three stop the write in the workspace, so a later session there can't load it. The others
 only stop the change from reaching the base branch.
@@ -98,7 +98,7 @@ those paths, or a symlink's target, itself. The refusal binds only those tools: 
 the agent's shell skips it (Claude's settings deny `git push`, but only as a command pattern), and
 the tools then trust what that push put on the branch.
 
-The `protected-paths` CI workflow covers that gap. On a pull request from an `auto/*` branch it
+The `protected-paths-check` CI workflow covers that gap. On a pull request from an `auto/*` branch it
 runs `mix protected_paths.check`, which fails when the pull request's own commits since the
 merge-base with the base branch change one of those paths or a symlink's target. Changes merged
 from the base branch pass. It runs only on `pull_request_target`, so the workflow and the check
@@ -121,16 +121,16 @@ branch is attached to the issue, and Symphony keeps working on that branch.
 
 #### What blocks the merge
 
-The base branch doesn't require the `protected paths` check, so GitHub on its own would merge past
+The base branch doesn't require the `protected-paths-check` check, so GitHub on its own would merge past
 it: auto-merge waits only for required checks. What blocks the merge is Symphony's landing of a
-`Merging` ticket. While the PR and CI watcher reads `protected paths` as failed on the pull request's head,
+`Merging` ticket. While the PR and CI watcher reads `protected-paths-check` as failed on the pull request's head,
 Symphony doesn't turn GitHub auto-merge on, squash-merge the pull request or update its branch, and
 turns auto-merge off if it is already on. The ticket stays where it is on a Needs Decision hold
 that asks a person to allow the change or drop it in `Rework` (see below), and the Inbox shows it
 waiting for a person. Symphony checks again on every poll and lands the pull request as usual
 once the check passes on the head, or once the ticket's unlock decisions (see below) cover every
 protected path the pull request changes. Before `Merging` a head whose only red check is
-`protected paths` reads as its other checks, so the reviewer and QA run on it. Symphony reads those
+`protected-paths-check` reads as its other checks, so the reviewer and QA run on it. Symphony reads those
 paths with git in the ticket's workspace, as the CI job does; a read that fails keeps the merge
 blocked. The landing agent's
 `github_merge_pull_request` refuses a pull request with any failed check, so it can't merge past it
@@ -152,7 +152,7 @@ instructions").
   its handoff push, with an option whose `unlocks` names the paths ("Allow this ticket to change
   the workflow settings file"). The tool refuses a path outside the protected list and names the
   list.
-- **Symphony asks.** When a pull request's only red check is `protected paths` and no decision
+- **Symphony asks.** When a pull request's only red check is `protected-paths-check` and no decision
   covers it, Symphony asks once the ticket reaches `Merging`: "Allow the change" or "Drop the
   change in Rework". "Allow the change" carries the protected paths the pull request changes, read with git
   as the merge gate reads them. It is recommended when the ticket's description or a person's
@@ -200,7 +200,7 @@ protected whatever a decision says. A decision copied onto another ticket unlock
 since the ticket it names must be the one it is recorded on. Agents post as the operator's Linear
 user, so their comment and sub-issue tools refuse text that reads as such a grant or carries an
 option's hidden paths, and refuse a reply under a request whose options unlock a path: only a
-person grants one. The pull request still fails the `protected-paths` CI job, but Symphony lands
+person grants one. The pull request still fails the `protected-paths-check` CI job, but Symphony lands
 it: the merge gate above lets a pull request through when the ticket's decisions unlock every
 protected path it changes. A decision that leaves one of them out keeps it waiting for a person.
 
@@ -324,7 +324,7 @@ windows, and its "quit unexpectedly" dialog when it crashes, on the operator's s
   sandbox gets no window server connection and can't draw. Offscreen `ImageRenderer` snapshots
   still work.
 - The profiles still allow LaunchServices (`com.apple.coreservices.launchservicesd`), which the
-  harnesses don't let Symphony turn off. The `appkit-dialog` workflow showed what that leaves open,
+  harnesses don't let Symphony turn off. The `macos-dialog-check` workflow showed what that leaves open,
   on a disposable macOS runner (run 38452505961): a minimal `NSApplication` + `NSWindow` program
   started under the agent profile draws no window, but it checks in with LaunchServices, so
   ReportCrash treats it as an app, and when it crashes the "quit unexpectedly" dialog appears.
@@ -526,7 +526,7 @@ agent's sandbox:
   can't read the operator's clipboard. The keychain daemon (`com.apple.SecurityServer`) stays on
   the list, as it does for agents: `mix` reads the system's root certificates through it.
   The list is derived from a record of the agent profiles' list
-  (`DevServerSandbox.mach_services/0`), and the `agent-profile` workflow checks that record
+  (`DevServerSandbox.mach_services/0`), and the `sandbox-profile-check` workflow checks that record
   against the latest SRT release every week, so the two don't drift apart.
 - **Environment.** The server gets the agent's environment, not the operator's: no
   `LINEAR_API_KEY`, provider keys, GitHub tokens or `SSH_AUTH_SOCK`. Hex and `elixir_make` use

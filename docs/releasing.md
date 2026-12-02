@@ -124,7 +124,7 @@ built or started (`rel/`, `mix.exs`, `mix.lock`, `mise.toml`, the `Makefile`, `c
 `config.exs` and `runtime.exs`, `ReleaseNode`, `ReleaseCookie`, the `CLI` entry point and
 `Paths`, `scripts/release/`, the pinned Xcode, the sample `symphony.yml`, or the `release`
 workflow) also runs the Mac checks' `smoke` group (`scripts/ci/mac-check-groups.sh`,
-[`mac-checks.yml`](../.github/workflows/mac-checks.yml)): on the self-hosted runner it builds the
+[`macos-checks.yml`](../.github/workflows/macos-checks.yml)): on the self-hosted runner it builds the
 release and the app as `release` does and runs the whole script on the app's launcher, service
 step included. Every merge to `main` runs it again in the release gate.
 
@@ -137,13 +137,13 @@ repo that doesn't exist.
 A merge to `main` starts one `release` run. Its gate is the Mac checks with every group on, from a
 clean build, in three jobs that start together (TP-1591):
 
-- `release gate / mac checks (app)`, on one self-hosted runner: the script tests that need a Mac,
+- `release gate / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the update test and the install script.
   The smoke test builds the Symphony release for this run's build number from nothing and files it
   in the build store; the update test's two releases compile on top of it in the same job.
-- `release gate / mac checks (tests)`, on the other runner: the Swift tests from a clean debug
+- `release gate / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
   build, the gallery on that build, the agent-sandbox build and the QA driver's tests.
-- `release gate / mac checks (scripts)`, on Linux: the Xcode selection script and the shared test
+- `release gate / macos checks (scripts)`, on Linux: the Xcode selection script and the shared test
   helpers.
 
 The `release` job needs all three, so a red gate publishes nothing. It takes the app's executable
@@ -153,8 +153,8 @@ none), signs, smoke-tests the signed app, packages and publishes.
 ## When a workflow fails on main
 
 Symphony reads every workflow's runs on `main` from GitHub's `workflow_run` delivery
-(`SymphonyElixir.MainWorkflows`): the release gate, `backend-ci` on every merge, `seatbelt` on the
-merges that touch its paths, and the scheduled ones such as `agent-profile` and `appkit-dialog`.
+(`SymphonyElixir.MainWorkflows`): the release gate, `backend-ci` on every merge, `sandbox-ci` on the
+merges that touch its paths, and the scheduled ones such as `sandbox-profile-check` and `macos-dialog-check`.
 A run that fails there, whatever started it, files one Urgent fix ticket for that workflow, in
 Todo, through Symphony's record, with the commit, the workflow, job and step that failed, the first
 error line and the end of the step's log, and what done means. A later failure of the same

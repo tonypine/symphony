@@ -194,7 +194,7 @@ check "so does its counterpart table" "any unit" "$(groups success docs/design/c
 check "and the gallery's list of component variations" "any build unit" "$(groups success macos/Gallery/component-variations.txt)"
 check "the install script" "any installer" "$(groups success scripts/install-macos.sh)"
 check "a red gate on main turns every group on" "any build unit sandbox helpers driver update smoke installer" "$(groups failure README.md)"
-check "so does a change to the checks themselves" "any build unit sandbox helpers driver update smoke installer" "$(groups success .github/workflows/mac-checks.yml)"
+check "so does a change to the checks themselves" "any build unit sandbox helpers driver update smoke installer" "$(groups success .github/workflows/macos-checks.yml)"
 check "and to the desktop lock" "any build unit sandbox helpers driver update smoke installer" "$(groups success scripts/ci/desktop-lock.sh)"
 check "but not to its test alone" "any helpers" "$(groups success scripts/ci/desktop-lock-test.sh)"
 

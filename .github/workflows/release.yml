@@ -47,7 +47,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The release gate: every Mac check, from a clean build of this commit (mac-checks.yml), in three
+  # The release gate: every Mac check, from a clean build of this commit (macos-checks.yml), in three
   # jobs that run at once: one on each self-hosted runner and the script tests on Linux. Pull
   # requests run only the groups their paths feed, so this is where the rest run. Nothing is
   # published from a commit that fails it: `release` needs every job of it, so the app stays on its
@@ -57,7 +57,7 @@ jobs:
   # this job publishes (docs/releasing.md, The release run).
   gate:
     name: release gate
-    uses: ./.github/workflows/mac-checks.yml
+    uses: ./.github/workflows/macos-checks.yml
     permissions:
       contents: read
     with:

@@ -16,7 +16,7 @@ defmodule SymphonyElixir.AgentSandboxAppKitTest do
   # both sandboxed commands before they start.
   #
   # It puts windows and dialogs on screen, so it runs only with `--only appkit_dialog`, on the
-  # `appkit-dialog` workflow's disposable macOS runner. Never on the host: they would land on the
+  # `macos-dialog-check` workflow's disposable macOS runner. Never on the host: they would land on the
   # operator's desktop.
   use ExUnit.Case, async: false
 

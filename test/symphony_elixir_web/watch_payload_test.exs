@@ -60,7 +60,7 @@ defmodule SymphonyElixirWeb.WatchPayloadTest do
   end
 
   test "a head red only on protected paths lists the protected files its PR changes" do
-    facts = Facts.new(phase: :code_review, pr: :open, pr_number: 42, ci: :green, red_kind: :human_only, failing_check: "protected paths")
+    facts = Facts.new(phase: :code_review, pr: :open, pr_number: 42, ci: :green, red_kind: :human_only, failing_check: "protected-paths-check")
     files = %{head_sha: "abc123", paths: ["WORKFLOW.md"]}
 
     assert %{"facts" => %{"protected_files" => ["WORKFLOW.md"]}} = json(WatchPayload.watch(record(%{facts: facts, protected_files: files})))

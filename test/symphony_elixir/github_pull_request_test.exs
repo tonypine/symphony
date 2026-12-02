@@ -529,8 +529,8 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
 
     # An edited PR body re-ran the workflow on the same head: the old FAILURE (38158828206) sits
     # beside the new SUCCESS (38159202288), and only the newest run counts.
-    failed = check.("pr-description-lint", "validate-pr-description", 38_158_828_206, "FAILURE")
-    passed = check.("pr-description-lint", "validate-pr-description", 38_159_202_288, "SUCCESS")
+    failed = check.("pr-description-check", "pr-description-check", 38_158_828_206, "FAILURE")
+    passed = check.("pr-description-check", "pr-description-check", 38_159_202_288, "SUCCESS")
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
@@ -542,7 +542,7 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
     assert log =~ "Ignoring the checks of superseded run(s) 38158828206: only the newest run of their workflow counts pr_url=#{pr_url} commit_sha=b21d68d"
 
     # The newest run is authoritative even when it is the one that failed.
-    new_failed = check.("pr-description-lint", "validate-pr-description", 38_159_202_288, "FAILURE")
+    new_failed = check.("pr-description-check", "pr-description-check", 38_159_202_288, "FAILURE")
     assert {:ok, status} = PullRequest.fetch_ci_status(pr_url, gh_runner: runner.([failed, new_failed]))
     assert {:failure, [%{run_id: "38159202288"}]} = CiPoller.ci_action(status)
 

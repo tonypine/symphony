@@ -515,7 +515,7 @@ defmodule SymphonyElixir.CiPollerTest do
     issue = in_review_issue()
     put_issues!([issue])
     put_run(issue, now)
-    protected = %{name: "protected paths", status: "COMPLETED", conclusion: "FAILURE", run_id: "988"}
+    protected = %{name: "protected-paths-check", status: "COMPLETED", conclusion: "FAILURE", run_id: "988"}
     specs = fn status, conclusion -> %{name: "specs", status: status, conclusion: conclusion, run_id: "987"} end
 
     poll = fn checks ->
@@ -525,14 +525,18 @@ defmodule SymphonyElixir.CiPollerTest do
 
     # The other checks passed: green, with the check a person clears still listed.
     assert {:ok, %{actions: [{:observed, "issue-2401", "green"}]}} = poll.([protected, specs.("COMPLETED", "SUCCESS")])
-    assert [%{status: "green", failed_checks: [%{name: "protected paths"}]}] = RunStore.list_ci_checks()
+    assert [%{status: "green", failed_checks: [%{name: "protected-paths-check"}]}] = RunStore.list_ci_checks()
 
     # Another check still runs: watching.
     assert {:ok, %{actions: [{:observed, "issue-2401", "watching"}]}} = poll.([protected, specs.("IN_PROGRESS", nil)])
 
     # Another check failed beside it: red.
     assert {:ok, %{actions: [{:observed, "issue-2401", "red"}]}} = poll.([protected, specs.("COMPLETED", "FAILURE")])
-    assert [%{status: "red", failed_checks: [%{name: "protected paths"}, %{name: "specs"}]}] = RunStore.list_ci_checks()
+    assert [%{status: "red", failed_checks: [%{name: "protected-paths-check"}, %{name: "specs"}]}] = RunStore.list_ci_checks()
+
+    # The check under its name before the rename, from an older run on the pull request, is one too.
+    old = %{protected | name: "protected paths"}
+    assert {:ok, %{actions: [{:observed, "issue-2401", "green"}]}} = poll.([old, specs.("COMPLETED", "SUCCESS")])
   end
 
   describe "the watched tickets come from their records" do

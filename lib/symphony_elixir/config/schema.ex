@@ -2190,11 +2190,11 @@ defmodule SymphonyElixir.Config.Schema do
     # (`PhaseDefaults.ciOnlyChecks`).
     @ci_only_checks [
       %{check: "dialyzer", step: nil, why: "its full run of the whole code base takes longer than a run's step allows"},
-      %{check: "protected paths", step: nil, why: "it reads the pull request's author and reviews on GitHub"},
-      %{check: "validate-pr-description", step: nil, why: "it reads the pull request's description on GitHub"},
-      %{check: "macos", step: nil, why: "it only sums up the Mac checks, which the step runs itself"},
-      %{check: "mac checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
-      %{check: "mac checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
+      %{check: "protected-paths-check", step: nil, why: "it reads the pull request's author and reviews on GitHub"},
+      %{check: "pr-description-check", step: nil, why: "it reads the pull request's description on GitHub"},
+      %{check: "macos-ci", step: nil, why: "it only sums up the Mac checks, which the step runs itself"},
+      %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
+      %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]
     @qa_commands ~w(symphony:qa_pre_checks symphony:qa_build symphony:qa_launch symphony:qa_gallery symphony:qa_quit symphony:qa_attach)
 

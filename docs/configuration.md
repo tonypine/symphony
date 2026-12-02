@@ -128,7 +128,7 @@ in neither of these:
   no setting or covers a key the manifest now lists, so a person can remove it.
 
 Only a person can exempt a setting. The exemption file is an agent-protected path: the agent
-sandbox denies writing it, and the `protected paths` check fails a Symphony PR whose own commits
+sandbox denies writing it, and the `protected-paths-check` check fails a Symphony PR whose own commits
 change it. A person's decision that allows the change clears it for Symphony.
 
 To add a setting: add its control to the app, list its key in the manifest, and extend the line
@@ -1393,7 +1393,7 @@ pull_requests:
     back through review, and the ticket's return to `Merging` turns auto-merge back on. Auto-merge
     is never turned on while the PR conflicts. The audit log (`auto_merge_disabled`) and a ticket
     comment record it.
-  - A failed `protected paths` check holds the PR back even though the base branch doesn't require
+  - A failed `protected-paths-check` check holds the PR back even though the base branch doesn't require
     it: auto-merge goes off and the ticket waits in `Merging` on a Needs Decision hold, unless a
     decision on the ticket unlocks every protected path the PR changes. See
     [Security](security.md#what-blocks-the-merge).
@@ -1728,7 +1728,7 @@ model, outside QA.
 An agent cannot change the agent-protected paths (`WORKFLOW.md`, `symphony.yml`, `.agents/skills`, the
 project `.claude` settings, hooks and skills, `mise.toml`, `.tool-versions`, `.github` (CI
 workflows and actions, `CODEOWNERS`, dependabot), `config/settings_ui_exempt.yml`): its sandbox denies the
-writes and the `protected-paths` CI job fails a PR whose own commits touch them. The executor hands
+writes and the `protected-paths-check` CI job fails a PR whose own commits touch them. The executor hands
 a criterion that only such a change can meet to a person, in a sub-issue or a follow-up ticket
 named in a `note` on the ticket's record. The PR QA prompt lists these paths, and the agent marks such a handed-off
 criterion `skipped` with the follow-up ticket's identifier instead of failing the PR on it. Without
@@ -2556,7 +2556,7 @@ every update (`UpdateInstaller.checkSigner`), and QA could never see what the ap
 update installed, or once a failed one was rolled back. For those steps QA builds the signed
 release pair of the [shared test helpers](../test/support/README.md#the-release-pair): release N of
 the app and its update N+1, signed with one code-signing identity. That the install works is the
-`macos` check's to prove, in its step
+`macos-ci` check's to prove, in its step
 Test update, restart and rollback (QA does not re-walk the install);
 QA only judges by sight what the app shows afterwards.
 
@@ -4352,8 +4352,8 @@ command that fails sends the run back to `fix` with the output; the run reaches 
 the step passes. A check, or one step of one, that only CI can prove is not run: the step says "can
 only be proved by CI" with the check's name and why, and the push goes ahead. That list is declared
 in Symphony (`Phases.ci_only_checks/0`), short, and shown in the Director's Settings › Phases with the
-CI fix list: `dialyzer` (its full run), `protected paths` and `validate-pr-description` (they read the
-pull request on GitHub), the `macos` gate (it sums up the Mac checks), and the Mac checks' QA signing
+CI fix list: `dialyzer` (its full run), `protected-paths-check` and `pr-description-check` (they read the
+pull request on GitHub), the `macos-ci` gate (it sums up the Mac checks), and the Mac checks' QA signing
 identity and update tests (they change the machine they run on). A check that only adds up the
 results of other jobs, as backend-ci's "Summarize gate results" does, is not run either: Symphony reads
 the workspace's workflow files (`.github/workflows`), and a job that `needs` other jobs and whose

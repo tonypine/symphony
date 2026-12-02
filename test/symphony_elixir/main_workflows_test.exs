@@ -443,20 +443,20 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert_received {:to_top, "TP-1520"}
       refute_received {:create, _attrs, _opts}
 
-      # A scheduled agent-profile run fails: its own ticket, the backend-ci one untouched.
+      # A scheduled sandbox-profile-check run fails: its own ticket, the backend-ci one untouched.
       Process.put({:main_workflows_reply, :create}, {:ok, %{identifier: "TP-1521"}})
       jobs = {Jason.encode!(%{jobs: [%{name: "profile", conclusion: "failure", steps: [%{name: "Profile the agent", conclusion: "failure"}]}]}), 0}
-      scheduled = event(%{workflow: "agent-profile", workflow_path: nil, trigger: "schedule", run_id: "41086215000", run_number: 12})
+      scheduled = event(%{workflow: "sandbox-profile-check", workflow_path: nil, trigger: "schedule", run_id: "41086215000", run_number: 12})
       capture_log(fn -> assert deliver(scheduled, Keyword.put(opts, :gh_runner, gh_jobs(jobs))) == :started end)
       assert_received {:create, attrs, _opts}
-      assert attrs.title == "agent-profile failed on main: Profile the agent"
+      assert attrs.title == "sandbox-profile-check failed on main: Profile the agent"
       assert attrs.description =~ "in a scheduled run (the commit is `main`'s head when it ran, not necessarily the cause)"
-      assert attrs.description =~ "the file under `.github/workflows/` whose `name:` is `agent-profile`"
+      assert attrs.description =~ "the file under `.github/workflows/` whose `name:` is `sandbox-profile-check`"
       refute_received {:attach, _identifier, _body}
 
       assert [
-               %{repo_key: "symphony", workflow: "agent-profile", fix_ticket: "TP-1521", job: "profile", step: "Profile the agent"},
-               %{repo_key: "symphony", workflow: "backend-ci", fix_ticket: "TP-1520", sha: "1111111122222222333333334444444455555555"}
+               %{repo_key: "symphony", workflow: "backend-ci", fix_ticket: "TP-1520", sha: "1111111122222222333333334444444455555555"},
+               %{repo_key: "symphony", workflow: "sandbox-profile-check", fix_ticket: "TP-1521", job: "profile", step: "Profile the agent"}
              ] = MainWorkflows.red_workflows(opts)
 
       assert MainWorkflows.fix_ticket?("symphony", "TP-1521")
@@ -466,7 +466,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
       # A run with no commit or workflow is no run; a kept entry with no ticket is no fix ticket.
       assert MainWorkflows.failed(%{}, opts) == {:error, :invalid_build}
-      put_fix("seatbelt", %{red: true})
+      put_fix("sandbox-ci", %{red: true})
       assert MainWorkflows.red_workflows(opts) == []
     end
 
@@ -504,15 +504,15 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     end
 
     test "a failed job with no failed step, and a run started otherwise, are named as GitHub says", %{opts: opts} do
-      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(%{failure: %{job: "seatbelt", step: nil}, trigger: "workflow_dispatch"}), opts) end)
+      capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(run(%{failure: %{job: "sandbox-ci", step: nil}, trigger: "workflow_dispatch"}), opts) end)
       assert_received {:create, attrs, _opts}
-      assert attrs.title == "backend-ci failed on main: the job “seatbelt”"
+      assert attrs.title == "backend-ci failed on main: the job “sandbox-ci”"
       assert attrs.description =~ "in a run started by `workflow_dispatch`"
-      assert attrs.description =~ "* Job “seatbelt”, GitHub does not say which step"
-      assert attrs.description =~ "* The job `seatbelt` passes"
+      assert attrs.description =~ "* Job “sandbox-ci”, GitHub does not say which step"
+      assert attrs.description =~ "* The job `sandbox-ci` passes"
 
       Process.put({:main_workflows_reply, :create}, {:ok, %{identifier: "TP-1521"}})
-      capture_log(fn -> assert {:filed, "TP-1521"} = MainWorkflows.failed(run(%{workflow: "seatbelt", trigger: nil}), opts) end)
+      capture_log(fn -> assert {:filed, "TP-1521"} = MainWorkflows.failed(run(%{workflow: "sandbox-ci", trigger: nil}), opts) end)
       assert_received {:create, %{description: description}, _opts}
       assert description =~ "failed on `main`. This ticket"
 
@@ -527,7 +527,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
       # An older run, and another workflow's pass, say nothing.
       assert MainWorkflows.passed(run(%{sha: "0000000011111111222222223333333344444444", number: 3011}), opts) == :ok
-      assert MainWorkflows.passed(run(%{workflow: "seatbelt"}), opts) == :ok
+      assert MainWorkflows.passed(run(%{workflow: "sandbox-ci"}), opts) == :ok
 
       passing = event(%{conclusion: "success", head_sha: "6f280e7e11111111222222223333333344444444", run_number: 3014})
       log = capture_log(fn -> assert deliver(passing, opts) == :started end)

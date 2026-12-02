@@ -48,7 +48,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   Before deciding, the read is completed with what Symphony knows: the attempts
   (`SymphonyElixir.PrWatch.Attempts`), a rerun whose checks haven't reported yet (the head reads as
-  running), a failed `protected paths` check (before `Merging` the head reads as its other checks; in
+  running), a failed `protected-paths-check` check (before `Merging` the head reads as its other checks; in
   `Merging` as green when the ticket's unlock decisions cover it, `SymphonyElixir.ProtectedPathsGate`),
   a red head's failure
   (`SymphonyElixir.PrWatch.Fetch.failure/3`, read once per head, for the same-failure streak), the
@@ -71,7 +71,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   watched ticket and keeps its result on the record (`silent`); a ticket that turns silent logs one
   `pr_watch.silent_wait` line, naming the rule, its action and the decision's own reason. The record keeps since when the decision stands (`decision.since`)
   and the last five actions applied (`actions`). A head red only on a check a person clears
-  (`protected paths`, R18), in any phase, has the protected paths its PR changes read once
+  (`protected-paths-check`, R18), in any phase, has the protected paths its PR changes read once
   (`SymphonyElixir.ProtectedPathsGate.changed_paths/2`) and kept on the record (`protected_files`).
   When R18 asks, the protected-list entries the PR changes are read for its Allow option to unlock
   (`SymphonyElixir.ProtectedPathsGate.changed_entries/2`).
@@ -1529,7 +1529,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   # What the read alone can't tell: a rerun whose checks haven't reported yet keeps the head
-  # running; a failed check only a person clears (`protected paths`) doesn't make the head red
+  # running; a failed check only a person clears (`protected-paths-check`) doesn't make the head red
   # before `Merging`, where the head reads as its other checks so the reviewer, QA and the rework
   # run go on; and in `Merging` that check holds the head back (R18) unless the ticket's unlock
   # decisions cover it. A check the base branch doesn't require, cancelled again after R19's reruns,

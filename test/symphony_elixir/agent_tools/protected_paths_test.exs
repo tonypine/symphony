@@ -19,10 +19,10 @@ defmodule SymphonyElixir.AgentTools.ProtectedPathsTest do
   end
 
   test "a grant of one workflow lets exactly that file through" do
-    changed = [".github/workflows/backend-ci.yml", ".github/workflows/protected-paths.yml"]
+    changed = [".github/workflows/backend-ci.yml", ".github/workflows/protected-paths-check.yml"]
 
     assert ProtectedPaths.verify("base", "head", nil, git(changed, []), [".github/workflows/backend-ci.yml"]) ==
-             {:error, {:protected_paths_changed, [".github/workflows/protected-paths.yml"]}}
+             {:error, {:protected_paths_changed, [".github/workflows/protected-paths-check.yml"]}}
   end
 
   test "files the branch's remote copy already has don't count" do

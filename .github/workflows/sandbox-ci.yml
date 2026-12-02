@@ -1,4 +1,4 @@
-name: seatbelt
+name: sandbox-ci
 
 # Runs the `:seatbelt` tests, which start commands under the verification dev server's real
 # `sandbox-exec` profile: a read of a credential path fails, a connection off loopback fails, the
@@ -36,7 +36,7 @@ on:
       - "test/symphony_elixir/verification/dev_server_sandbox_test.exs"
       - "test/symphony_elixir/verification_test.exs"
       - "test/test_helper.exs"
-      - ".github/workflows/seatbelt.yml"
+      - ".github/workflows/sandbox-ci.yml"
   push:
     branches:
       - main
@@ -57,18 +57,18 @@ on:
       - "test/symphony_elixir/verification/dev_server_sandbox_test.exs"
       - "test/symphony_elixir/verification_test.exs"
       - "test/test_helper.exs"
-      - ".github/workflows/seatbelt.yml"
+      - ".github/workflows/sandbox-ci.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: seatbelt-${{ github.ref }}
+  group: sandbox-ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  seatbelt:
-    name: seatbelt tests
+  sandbox-ci:
+    name: sandbox-ci tests
     runs-on: [self-hosted, macOS, tahoe]
     # One test builds this checkout's escript (`mix build`, outside the sandbox) before the
     # dashboard dev server serves it: the sandbox allows no TCP listener, so Mix can't run there.

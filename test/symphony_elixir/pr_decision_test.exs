@@ -477,7 +477,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
 
     test "G10: only protected paths red asks a person instead of waiting silently (R18)" do
-      action = decide(phase: :code_review, review: :approved, ci: :red, red_kind: :human_only, failing_check: "protected paths")
+      action = decide(phase: :code_review, review: :approved, ci: :red, red_kind: :human_only, failing_check: "protected-paths-check")
       assert %Action{rule: "R18", kind: :decision, owner: :person} = action
       assert action.args.options == ["Allow the change", "Drop the change in Rework"]
     end
@@ -486,7 +486,7 @@ defmodule SymphonyElixir.PrDecisionTest do
       # Fetch reads the head `red_kind: :human_only, past_human_only: :green`; before Merging the
       # watcher reads it as its other checks, so the reviewer runs whatever was rerun or spent.
       for rerun_done <- [false, true], red_attempts <- [0, 1] do
-        facts = [phase: :code_review, red_kind: :human_only, failing_check: "protected paths", rerun_done: rerun_done]
+        facts = [phase: :code_review, red_kind: :human_only, failing_check: "protected-paths-check", rerun_done: rerun_done]
         facts = [red_attempts: red_attempts] ++ facts
         reason = "The head is green, so the reviewer runs"
 
@@ -782,7 +782,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
 
     test "a Merging PR behind main whose only red check a person clears (R18) is updated; the question stands" do
-      attrs = [phase: :merging, mergeable: :behind, ci: :red, red_kind: :human_only, failing_check: "protected paths"]
+      attrs = [phase: :merging, mergeable: :behind, ci: :red, red_kind: :human_only, failing_check: "protected-paths-check"]
       assert [%Action{rule: "U1"}] = upkeep(attrs)
       assert %Action{rule: "R18", kind: :decision} = decide(attrs)
     end

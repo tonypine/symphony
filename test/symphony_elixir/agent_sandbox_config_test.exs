@@ -199,7 +199,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
     workspace = Path.join(System.tmp_dir!(), "agent-sandbox-github-grant-#{System.unique_integer([:positive])}")
 
     try do
-      for file <- [".github/workflows/backend-ci.yml", ".github/workflows/release.yml", ".github/workflows/protected-paths.yml", ".github/CODEOWNERS", ".github/actions/setup/action.yml"] do
+      for file <- [".github/workflows/backend-ci.yml", ".github/workflows/release.yml", ".github/workflows/protected-paths-check.yml", ".github/CODEOWNERS", ".github/actions/setup/action.yml"] do
         path = Path.join(workspace, file)
         File.mkdir_p!(Path.dirname(path))
         File.write!(path, "x\n")
@@ -211,7 +211,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
       assert AgentSandboxConfig.workspace_deny_write_paths(workspace, [".github/workflows/backend-ci.yml"]) == [
                ".github/CODEOWNERS",
                ".github/actions",
-               ".github/workflows/protected-paths.yml",
+               ".github/workflows/protected-paths-check.yml",
                ".github/workflows/release.yml"
              ]
 

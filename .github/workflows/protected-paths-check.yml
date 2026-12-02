@@ -1,4 +1,4 @@
-name: protected-paths
+name: protected-paths-check
 
 # `github_sync_base` and `github_push_branch` refuse a Symphony branch whose own commits change a
 # path the agent sandbox write-protects, but a `git push` from the agent's shell skips them. This
@@ -17,12 +17,12 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: protected-paths-${{ github.event.pull_request.number }}
+  group: protected-paths-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  protected-paths:
-    name: protected paths
+  protected-paths-check:
+    name: protected-paths-check
     if: ${{ startsWith(github.event.pull_request.head.ref, 'auto/') }}
     runs-on: ubuntu-latest
     env:

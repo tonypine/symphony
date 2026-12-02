@@ -6,7 +6,7 @@ defmodule SymphonyElixir.ClaudeCode.AppLaunchHook do
   The agent sandbox denies the window server, so an AppKit program can't draw, but it allows
   LaunchServices, and Claude Code has no setting to deny it. A program that checks in there is an
   app to ReportCrash, so when it crashes the operator's desktop gets a "quit unexpectedly" dialog:
-  the `appkit-dialog` workflow showed it (TP-479). The hook keeps agents from starting one.
+  the `macos-dialog-check` workflow showed it (TP-479). The hook keeps agents from starting one.
 
   Symphony writes the script next to the session's `settings.json` (on an SSH worker too) and runs
   it with `/usr/bin/perl`, which macOS ships. The script is embedded at compile time, like the

@@ -22,7 +22,7 @@ belong to the Elixir suite.
 make support-test   # python3 -m unittest discover -s test/support/tests
 ```
 
-No build, no sudo, no signing: the release pair is tested on made-up inputs. The required `macos`
+No build, no sudo, no signing: the release pair is tested on made-up inputs. The required `macos-ci`
 workflow runs them whenever a Python file under `test/support/` or a file under `test/support/stubs/answers/` changes.
 
 ## The release pair

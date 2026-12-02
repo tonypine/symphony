@@ -39,7 +39,7 @@ gone_within() { # pid seconds
 }
 
 export DESKTOP_LOCK_DIR="$tmp/locks" DESKTOP_LOCK_CLEANUP_ROOT="$root" DESKTOP_LOCK_NOTICE_SECONDS=1
-export RUNNER_NAME=test-runner GITHUB_WORKFLOW=mac-checks GITHUB_JOB=mac GITHUB_REF=refs/pull/42/merge
+export RUNNER_NAME=test-runner GITHUB_WORKFLOW=macos-checks GITHUB_JOB=mac GITHUB_REF=refs/pull/42/merge
 export GITHUB_SERVER_URL=https://github.example GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=7
 
 # Fake apps: one sleeper, copied under the names the cleanup must and must not stop.
@@ -68,7 +68,7 @@ check "the holder itself has the lock's descriptor (so lsof sees it)" 1 "$(lsof 
 t=$(now); out=$(bash "$lock" -- true 2>&1); status=$?
 check "the second runs once the first is done" 0 "$status"
 check "after waiting for it" yes "$(within 1.2 "$(seconds_since "$t")")"
-contains "the waiter names the holder" "Waiting for the desktop: held by test-runner (mac-checks, mac, PR #42) running sleep 2 since " "$out"
+contains "the waiter names the holder" "Waiting for the desktop: held by test-runner (macos-checks, mac, PR #42) running sleep 2 since " "$out"
 contains "and its run" "https://github.example/owner/repo/actions/runs/7" "$out"
 wait "$first"
 printf '  sleep 2\necho done\n' > "$tmp/step.sh"
@@ -110,7 +110,7 @@ bash "$lock" -- sleep 6 & first=$!; started+=("$first"); held
 t=$(now); out=$(bash "$lock" --wait 0.03 -- true 2>&1); status=$?
 check "a waiter past its wait limit fails" 75 "$status"
 check "at the wait limit" yes "$(within "$(seconds_since "$t")" 4)"
-contains "naming the holder" "Desktop busy for 0.03 min, held by test-runner (mac-checks, mac, PR #42) running sleep 6" "$out"
+contains "naming the holder" "Desktop busy for 0.03 min, held by test-runner (macos-checks, mac, PR #42) running sleep 6" "$out"
 kill "$first"; wait "$first" 2>/dev/null
 
 # 7. TERM stops the command and frees the lock.

@@ -1,4 +1,4 @@
-name: flaky sweep
+name: flaky-test-sweep
 
 # Runs the whole test suite many times in CI's four coverage partitions, each run with its own
 # seed, and lists every test that failed in any run (its partition, seed and failure) in the run's

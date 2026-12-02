@@ -30,10 +30,12 @@ defmodule SymphonyElixir.CiPoller do
   @max_github_error_backoff_ms 300_000
   @status_table :ci_poller_status
   @settled_conclusions ["SUCCESS", "FAILURE"]
-  # Checks only a person can clear: the `protected-paths` workflow's job fails a PR whose own
+  # Checks only a person can clear: the `protected-paths-check` workflow's job fails a PR whose own
   # commits change an agent-protected path; a person's decision that allows the change clears it
   # (`SymphonyElixir.ProtectedPathsGate`).
-  @human_only_checks ["protected paths"]
+  # `protected paths` is the check's name before it was renamed `protected-paths-check`, which an
+  # older run on a pull request still open reports; drop it one release after the rename.
+  @human_only_checks ["protected-paths-check", "protected paths"]
 
   defmodule State do
     @moduledoc false

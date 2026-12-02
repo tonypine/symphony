@@ -371,17 +371,17 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
       # Red only on a check a person clears: what the other checks say is kept for the phases before
       # Merging, running while no other check reported.
-      protected = rollup([check("protected paths", "FAILURE", workflow: "protected-paths")])
+      protected = rollup([check("protected-paths-check", "FAILURE", workflow: "protected-paths")])
 
-      assert {:ok, %{ci: :red, red_kind: :human_only, failing_check: "protected paths", past_human_only: :pending}} =
+      assert {:ok, %{ci: :red, red_kind: :human_only, failing_check: "protected-paths-check", past_human_only: :pending}} =
                read({response(pull(protected)), 0})
 
       refute_received {:gh, ["run", "list" | _rest]}
 
-      passed = rollup([check("protected paths", "FAILURE", workflow: "protected-paths"), check("test", "SUCCESS")])
+      passed = rollup([check("protected-paths-check", "FAILURE", workflow: "protected-paths"), check("test", "SUCCESS")])
       assert {:ok, %{ci: :red, red_kind: :human_only, past_human_only: :green}} = read({response(pull(passed)), 0})
 
-      running = rollup([check("protected paths", "FAILURE", workflow: "protected-paths"), check("test", nil)])
+      running = rollup([check("protected-paths-check", "FAILURE", workflow: "protected-paths"), check("test", nil)])
       assert {:ok, %{ci: :red, red_kind: :human_only, past_human_only: :pending}} = read({response(pull(running)), 0})
 
       assert {:ok, %{red_kind: :cancelled, past_human_only: nil}} = read({response(pull(cancelled)), 0})
@@ -393,13 +393,13 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
         @branch => {Jason.encode!(%{"name" => "main"}), 0}
       }
 
-      protected = check("protected paths", "FAILURE", workflow: "protected-paths", run: 100)
-      seatbelt = check("seatbelt tests", "CANCELLED", workflow: "macos", run: 300, job: 7)
+      protected = check("protected-paths-check", "FAILURE", workflow: "protected-paths", run: 100)
+      seatbelt = check("sandbox-ci tests", "CANCELLED", workflow: "macos", run: 300, job: 7)
 
       # The base doesn't require the cancelled check: set aside, the head reads as its other checks.
       head = rollup([check("make all", "SUCCESS", run: 200), protected, seatbelt])
       assert {:ok, read} = read({response(pull(head)), 0}, rest, required_checks: %{})
-      assert %{ci: :red, red_kind: :human_only, past_human_only: :green, failing_check: "protected paths", required: {"main", ["make all"]}} = read
+      assert %{ci: :red, red_kind: :human_only, past_human_only: :green, failing_check: "protected-paths-check", required: {"main", ["make all"]}} = read
       assert_received {:gh, ["api", @rules]}
       refute_received {:gh, ["run", "list" | _rest]}
 
@@ -409,15 +409,15 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
       # A cancelled check the base requires, or required checks that can't be read: a cancelled
       # head, named by the cancellation R19 reruns.
-      required = [required_checks: %{"main" => ["make all", "seatbelt tests"]}]
+      required = [required_checks: %{"main" => ["make all", "sandbox-ci tests"]}]
 
-      assert {:ok, %{red_kind: :cancelled, failing_check: "seatbelt tests", past_human_only: nil}} =
+      assert {:ok, %{red_kind: :cancelled, failing_check: "sandbox-ci tests", past_human_only: nil}} =
                read({response(pull(head)), 0}, %{}, required)
 
       ExUnit.CaptureLog.capture_log(fn ->
         unreadable = %{@rules => {"boom", 1}}
 
-        assert {:ok, %{red_kind: :cancelled, failing_check: "seatbelt tests"}} =
+        assert {:ok, %{red_kind: :cancelled, failing_check: "sandbox-ci tests"}} =
                  read({response(pull(head)), 0}, unreadable, required_checks: %{})
       end)
 
@@ -449,7 +449,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
     end
 
     test "TP-1473: a check only a person clears beside a real failure never names the head's failure, and a required check comes first" do
-      protected = check("protected paths", "FAILURE", workflow: "protected-paths", run: 400, job: 9)
+      protected = check("protected-paths-check", "FAILURE", workflow: "protected-paths", run: 400, job: 9)
       build = check("macos build", "FAILURE", workflow: "macos", run: 100, job: 8)
       rest = %{:runs => base_runs([]), {:log, "100"} => failed_log([{"macos build", "error: shortcut test failed"}])}
 
@@ -791,7 +791,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
       assert {:ok, %{red_kind: :run_in_progress}} = read({response(pull(both_failed)), 0})
 
       # A check only a person clears stays the person's, and a required check that passed doesn't turn it green.
-      protected = check("protected paths", "FAILURE", job: 5)
+      protected = check("protected-paths-check", "FAILURE", job: 5)
       assert {:ok, %{red_kind: :human_only}} = read({response(pull(rollup([protected, check("specs", nil, job: 6)]))), 0})
 
       passed = check("ci", "SUCCESS", job: 7)

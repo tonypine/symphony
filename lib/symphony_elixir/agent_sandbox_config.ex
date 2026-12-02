@@ -38,7 +38,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
     * `WORKFLOW.md`, `symphony.yml`, `symphony.local.yml`
     * `.git`, `mise.toml`, `.tool-versions`
     * `.github` (CI workflows and actions, `CODEOWNERS`, dependabot): CI decides what merges, what
-      the app is built from and whether the protected-paths check runs at all
+      the app is built from and whether the protected-paths-check runs at all
     * project-local `.claude/{settings.json,settings.local.json,CLAUDE.md,agents,commands,hooks}`
       and user-scope `~/.claude/{CLAUDE.md,settings.json,settings.local.json,agents,commands,`
       `hooks,plugins,skills}` plus `~/.mcp.json` (auto-loaded on next Claude Code session;
@@ -140,7 +140,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
     "./.git",
     "./mise.toml",
     "./.tool-versions",
-    # CI decides what merges and how the app is built, and runs the protected-paths check itself.
+    # CI decides what merges and how the app is built, and runs the protected-paths-check itself.
     "./.github",
     # Only a person exempts a symphony.yml setting from having a control in the macOS app.
     "./config/settings_ui_exempt.yml",
