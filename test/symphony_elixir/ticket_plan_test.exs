@@ -242,6 +242,12 @@ defmodule SymphonyElixir.TicketPlanTest do
       strings = %{"id" => "c2", "kind" => "qa", "statement" => "The list is filtered.", "proof" => "qa", "action" => "Reload", "expect" => "Filtered", "setting" => light}
       assert {:ok, _third} = TicketPlan.write(@repo_key, @issue_id, Map.put(stringify(@plan), "checks", [stringify(@check), strings]), at: at(2), qa_setting: true)
       assert [_c1, %{id: "c2", setting: ^light, walked_on: @walked_on}] = TicketPlan.current(@issue_id).checks
+
+      # A stored page that names nowhere is carried as written, and the rewrite is not refused (TP-1695).
+      nowhere = %{@setting | page: "Ticket page"}
+      assert {:ok, _fourth} = TicketPlan.write(@repo_key, @issue_id, with_qa(Map.merge(@qa, %{id: "c2", setting: nowhere})), at: at(3))
+      assert {:ok, _fifth} = TicketPlan.write(@repo_key, @issue_id, rewritten, at: at(4), qa_setting: true)
+      assert [_c1, %{id: "c2", setting: ^nowhere}] = TicketPlan.current(@issue_id).checks
     end
 
     test "with qa_setting a QA check new to the plan must give both, and one kept from a plan without them need not" do

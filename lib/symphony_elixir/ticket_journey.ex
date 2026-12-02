@@ -569,14 +569,16 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   # A check's setting with atom keys, as the plan validated it; a stored record may have kept strings.
-  # Its page is where the walk starts, as data; a plan's free text from before it is read into it.
+  # Its page is where the walk starts, as data; a plan's free text from before it is read into it,
+  # and text that names nowhere Symphony can open stays as written, so the walk's brief still tells
+  # the session where to go.
   defp setting(%{} = setting) do
     window = field(setting, :window)
 
     %{
       source: field(setting, :source),
       fixture: field(setting, :fixture),
-      page: Pages.start(field(setting, :page)),
+      page: start_page(field(setting, :page)),
       window: if(is_map(window), do: %{width: field(window, :width), height: field(window, :height)}),
       appearance: field(setting, :appearance)
     }
@@ -585,6 +587,13 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   defp setting(_none), do: nil
+
+  defp start_page(page) do
+    case Pages.start(page) do
+      nil when is_binary(page) -> page
+      start -> start
+    end
+  end
 
   defp step_text(check) do
     parts = for {label, key} <- [{"State", :needs}, {"Action", :action}, {"Expect", :expect}, {"Size", :size}], value = Map.get(check, key), do: "#{label}: #{one_line(value)}"

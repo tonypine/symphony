@@ -1651,6 +1651,27 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert turns["walk_2"] =~ "on its first page: the setting names no page to open at launch, so navigate there yourself"
     end
 
+    test "a stored plan's page that names nowhere opens the first page, and the plan and the walk are told its text (TP-1695)", ctx do
+      setting = %{source: "fixture", fixture: "running", page: "Ticket page", window: %{width: 1440, height: 900}, appearance: "dark"}
+      check = %{id: "c1", kind: "qa", statement: "The ticket's steps read as a conversation.", proof: "qa", action: "Open it", expect: "It reads", setting: setting}
+      plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["screen"], summary: "s", text: "t"}
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", @issue_id, Map.merge(plan, %{checks: [check], size: %{tokens: 1, runs: 1}}))
+      File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
+
+      # The steps as QA reads them from the stored plan, not built by hand.
+      assert [%{check_id: "c1", setting: %{page: "Ticket page"}}] = steps = SymphonyElixir.TicketJourney.steps(@issue_id)
+      answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
+
+      # Neither a page nor a ticket is opened at launch.
+      assert session_launches(tool_calls()) == [%{}, %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark"}, %{}]
+
+      turns = Map.new(turns(), &{&1.id, &1.prompt})
+      assert turns["plan"] =~ "page: Ticket page; window"
+      assert turns["walk_1"] =~ ~s[on its first page: the setting's page ("Ticket page") is not one Symphony can open at launch, so navigate there yourself]
+    end
+
     test "c2: a session is handed only a PID that is running; after an app quit, the next gets a new one or none", ctx do
       tools = Application.get_env(:symphony_elixir, @tools)
 

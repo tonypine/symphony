@@ -227,10 +227,15 @@ defmodule SymphonyElixir.TicketJourneyTest do
       plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.("SHOP-410's page")), @attached, Map.put(@design, :setting, at.("the Home page"))]})
       assert [%{check_id: "c2", setting: %{page: %{ticket: "SHOP-410"}}}, %{check_id: "c4", setting: %{page: %{view: "overview"}}}] = TicketJourney.steps(issue())
 
-      # Text that names neither a page nor a ticket gives no start place: the walk opens as before.
+      # Text that names neither a page nor a ticket gives no start place, and is kept as written so the
+      # walk's brief still names it: the walk opens as before.
       plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.("Ticket page")), @attached, @design]})
       assert [%{check_id: "c2", setting: walked}, %{check_id: "c4"}] = TicketJourney.steps(issue())
-      assert walked == setting
+      assert walked == at.("Ticket page")
+
+      # A setting with no page has no start place.
+      plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, setting), @attached, @design]})
+      assert [%{check_id: "c2", setting: ^setting}, %{check_id: "c4"}] = TicketJourney.steps(issue())
     end
 
     test "the checks QA still walks carry the state they are walked on, as the plan holds them" do
