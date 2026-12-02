@@ -7136,8 +7136,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp maybe_emit_lifecycle_event(state, _event, _issue, _source, _opts), do: state
-
   # Today's shipped tickets for `/api/v1/state`; entries from an earlier local day are dropped.
   defp maybe_record_shipped(%State{} = state, :issue_completed, %Issue{id: issue_id} = issue, metadata) do
     now = DateTime.utc_now()
@@ -7152,8 +7150,6 @@ defmodule SymphonyElixir.Orchestrator do
 
     %{state | shipped: ShippedToday.record(state.shipped, entry, now)}
   end
-
-  defp maybe_record_shipped(state, _event, _issue, _metadata), do: state
 
   defp lifecycle_notification_marker(:issue_completed), do: :issue_completed_notified_at
 
