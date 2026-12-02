@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Playbook.Assembly do
   @default_instructions_dir ".symphony/instructions"
   @settings_keys ~w(instructions lockfile partials)
   @instruction_file ~r/\A(\d+)-[^\/]+\.md\z/
-  @left_trimmed ~w(ticket_types plan_pipeline)
+  @left_trimmed ~w(ticket_types)
   @ticket_marker "<!-- symphony:ticket -->"
   @ticket_vars ~w(issue attempt pr reviewer_comments ci_failure pr_conflict)
   @ticket_tag Regex.compile!("\\{[{%][^}]*\\b(" <> Enum.join(@ticket_vars, "|") <> ")\\b")
@@ -202,9 +202,9 @@ defmodule SymphonyElixir.Playbook.Assembly do
     end
   end
 
-  # `ticket_types` and `plan_pipeline` render nothing for a ticket they don't apply to and
-  # start each branch with its own blank line, so their tags trim the blank line before them
-  # and that ticket's prompt is unchanged.
+  # `ticket_types` renders nothing for a ticket it doesn't apply to and starts each branch with
+  # its own blank line, so its tag trims the blank line before it and that ticket's prompt is
+  # unchanged.
   defp open_tag(name) when name in @left_trimmed, do: "%-"
   defp open_tag(_name), do: "%"
 

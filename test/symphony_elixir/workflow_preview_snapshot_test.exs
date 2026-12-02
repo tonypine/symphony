@@ -10,7 +10,7 @@ defmodule SymphonyElixir.WorkflowPreviewSnapshotTest do
   @repo_workflow Path.expand("../../WORKFLOW.md", __DIR__)
 
   # The words of the retired legacy machine: none of them may reach a prompt.
-  @retired ["Auto Review", "In Review", "Human Review", "Supervisor check", "supervisor check", "Final verification"]
+  @retired ["Auto Review", "In Review", "Human Review", "Plan Review", "Approve Plan", "Supervisor check", "supervisor check", "Final verification"]
 
   setup do
     path = Workflow.workflow_file_path()
@@ -79,7 +79,7 @@ defmodule SymphonyElixir.WorkflowPreviewSnapshotTest do
 
     for word <- @retired, do: refute(prompt =~ word, "the prompt still says #{inspect(word)}")
 
-    for part <- ["`Code Review`", "`QA`", "`CI Fix`", "`Plan Review`", "`Epic Review`", "`Needs Decision`", "`Blocked`", "That push is the handoff signal"] do
+    for part <- ["`Code Review`", "`QA`", "`CI Fix`", "`Epic Review`", "`Needs Decision`", "`Blocked`", "That push is the handoff signal"] do
       assert prompt =~ part
     end
   end

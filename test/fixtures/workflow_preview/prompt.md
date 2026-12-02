@@ -215,11 +215,10 @@ Do not copy these links into comments or notes: they stop working.
   - Handing off is explicit: push the branch and open the pull request, and that push is the handoff signal that moves the ticket to `Code Review`. Do not ask for the state by hand — a `linear_update_state` call naming `Code Review` is refused. A run that ends without pushing and opening its PR never advances; the ticket stays here and is retried.
 - `Code Review` -> an agent reviews the PR: correctness, scope, acceptance criteria and intent. Approve moves the ticket to `QA` (or to `Merging` when QA is skipped by policy); a rework verdict returns it to `Rework`, whatever CI says; a red head after an approve, or a conflict, routes to `CI Fix`, and a PR closed without merging to `Rework` (the PR and CI decision table). Do not change the issue or PR while it is here. The reviewer runs on its own as soon as the PR is open, without waiting on CI, so there is nothing to start here — just wait.
 - `QA` -> an agent validates the change end to end as a user would, driven by the user journeys it delivers. Pass moves the ticket to `Merging`; fail returns it to `Rework`; a red head or a conflict routes to `CI Fix`, and a PR closed without merging to `Rework` (the PR and CI decision table).
-- `Plan Review` -> an epic parent's plan waits on a person: designs, screens, user stories and proposed sub-tickets. Approval promotes the sub-tickets to `Todo` and moves the parent to `Waiting on sub-tickets`; changes go back through `Rework` to re-plan.
-- `Waiting on sub-tickets` -> a plan parent whose plan a person approved, waiting on its sub-tickets; do nothing. Symphony starts the parent's epic review from here once every sub-ticket is terminal.
+- `Waiting on sub-tickets` -> a parent waiting on its sub-tickets; do nothing. Symphony starts the parent's epic review from here once every sub-ticket is terminal.
 - `Epic Review` -> an automatic integrity check of an epic parent once its children are terminal: artifacts, comments and PRs verified against the epic's intent. Pass moves it to `Done`; gaps are filed as follow-ups in `Todo` within the same epic and the parent returns to `Waiting on sub-tickets`.
 - `Merging` -> the machine lands the merge; follow the repo's landing flow (do not call `gh pr merge` directly). A red head or a conflict routes to `CI Fix`, and a PR closed without merging to `Rework` (the PR and CI decision table).
-- `Rework` -> a reviewer or QA returned the work for changes; continue on the existing PR (never from scratch). Changes done hand off to `Code Review` (for an epic parent, to `Plan Review`).
+- `Rework` -> a reviewer or QA returned the work for changes; continue on the existing PR (never from scratch). Changes done hand off to `Code Review`.
 - `CI Fix` -> a mechanical repair lane for red checks or a merge conflict: every red check is fixed, never rerun — formatting, a dependency bump, a failing or flaky test fixed at its cause (in code the ticket touched or not), resolving the conflict. A fixed head returns to where it came from (approvals carried forward); a repair that needs a substantive change goes to `Rework`; a repair you cannot make without access or a secret raises a Needs Decision hold instead of guessing. The run ends in one of those three ways, never with nothing pushed, unless the checks on its head are still running: then Symphony waits on them and starts no other run.
 - `Done` -> terminal state; no further action required.
 
@@ -240,11 +239,10 @@ What a red head, a conflict or a closed PR does in each state is decided by one 
    - `Code Review` -> the reviewer agent judges the PR on its head, whatever CI says; do not change the issue or PR, stop and wait for the verdict.
    - `QA` -> a QA agent walks the change's user journeys end to end; do not change the issue or PR, stop and wait for the verdict.
    - `CI Fix` -> run the mechanical lane in the `CI failure triage protocol`: fix the red check at its cause on the same branch (never a rerun), `Rework` when the repair is substantive, or a request for a person when no change can fix it.
-   - `Plan Review` -> a person reviews the plan; do nothing and stop.
-   - `Waiting on sub-tickets` -> a plan ticket waiting on its sub-tickets; do nothing and stop. Symphony moves it to `Epic Review` itself once every sub-ticket is terminal.
+   - `Waiting on sub-tickets` -> a parent waiting on its sub-tickets; do nothing and stop. Symphony moves it to `Epic Review` itself once every sub-ticket is terminal.
    - `Epic Review` -> Symphony's epic review checks the epic against what shipped; do nothing and stop.
    - `Merging` -> Symphony lands the PR with GitHub auto-merge and does not start an agent. If you are running in `Merging`, auto-merge could not be used: open and follow `.agents/skills/land/SKILL.md`; do not call `gh pr merge` directly.
-   - `Rework` -> continue the existing PR with the rework flow (Step 4; for a plan ticket, the plan revision or re-plan run in `Parent tickets` below).
+   - `Rework` -> continue the existing PR with the rework flow (Step 4).
    - `Done` -> do nothing and shut down.
    - A `Blocked` or `Needs Decision` label on the ticket -> a hold pauses it in its phase; do not change the issue or PR, stop and wait for it to clear.
 4. Check whether a PR already exists for the current branch and whether it is closed.
@@ -254,15 +252,14 @@ What a red head, a conflict or a closed PR does in each state is decided by one 
    - `linear_update_state("In Progress")`
    - only then begin analysis/planning/implementation work.
 6. Add a short comment if state and issue content are inconsistent, then proceed with the safest flow.
-7. If the ticket has the `plan` label (or `breakdown`, its older name, still accepted), follow `Parent tickets` below in place of the implementation steps (Step 1 items 4-7 and Step 2). The `Todo` -> `In Progress` transition still applies.
 
 ## Step 1: Start/continue execution (Todo or In Progress)
 
 1.  If arriving from `Todo`, do not delay on additional status transitions: the issue should already be `In Progress` before this step begins.
 2.  Read the ticket's plan and events (`ticket_plan`, `ticket_events`) before new edits.
 3.  Plan the work before the first edit:
-    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) They land as children of this issue in Symphony's record at once, each with the Symphony identifier the tool answers with (their Linear issues follow), in `Todo` with the siblings they name in `blocked_by` stored as their dependencies; on any ticket but a plan ticket, this issue is blocked by them.
-    - If the work is clearly too large for one PR and the ticket has no `plan` label, say so in a `note` with `ticket_record` so a person can set the label from the ticket page in the Director; do not split it unasked.
+    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) They land as children of this issue in Symphony's record at once, each with the Symphony identifier the tool answers with (their Linear issues follow), in `Todo` with the siblings they name in `blocked_by` stored as their dependencies; this issue is blocked by them.
+    - If the work is clearly too large for one PR, say so in a `note` with `ticket_record`; do not split it unasked.
     - If the issue above has a `## Plan` and a `## Checks` section, the ticket has a plan: work from its checks. Plan a test in this PR for every `proof: test` check, leave the `proof: qa` and `proof: design` checks to QA, and the `proof: ci` checks to the pull request's own CI run, which Symphony reads in `Merging`. Otherwise the walkthrough bullet below applies.
     - Each walkthrough step is proved in one place, and you name it: plan an automated test in this PR for every step code can drive. Once the test exists, record it on the step (Step 2 says how). A step ending in `Proved by: <test>` (or the older `Proved by: <check> › <test>`) is proved by that named test once its proof is recorded: CI runs the test on the pull request and gates the merge. A step ending in `Proved by: QA`, or one no test covers, is walked by QA. When this run writes a walkthrough (a sub-ticket, a follow-up), write plain steps that name no test and no check, as `Splitting work and out-of-scope improvements` says.
     - If the ticket adds a `symphony.yml` setting, the plan includes its control in the macOS app: in the same PR (add the control, list the key in `SettingsUIManifest.keyPaths`, extend the line editor and its tests), or in a sub-ticket filed with `linear_create_subissue` that the parent's epic review checks and has a `## User walkthrough` for the new control. `mix settings.ui_coverage` fails CI for a setting with neither a control nor an exemption. Never add an exemption yourself: `config/settings_ui_exempt.yml` is agent-protected. If the setting should have no control, say so in a `note` with `ticket_record` and leave the exemption to a person. See `docs/configuration.md#settings-in-the-macos-app`.
@@ -495,204 +492,7 @@ acceptance criteria.
    the run continues from here.
 
 
-## Parent tickets (tickets with sub-tickets)
-
-The `plan` label is a person's signal that a ticket is a plan ticket (they set it from
-the ticket page in the Director): too large for
-one PR, it does plan work and must be groomed into sub-tickets before any work
-starts. `breakdown` is the label's older name and is still accepted; read it as
-`plan` everywhere below. The label stays on the parent while its sub-tickets are
-worked. Follow this section instead of the normal implementation steps when the
-ticket has the `plan` label.
-
-Rules for every plan ticket run:
-
-- Never create commits, push a branch, open a PR, or attach any other artifact for
-  the parent. Its deliverables are its sub-tickets, and the Linear documents and
-  the one HTML screens file the `Plan pipeline` asks for when the ticket has an
-  `Artifacts wanted` section.
-- The plan is reviewed before any sub-ticket is worked, and on this repo it is
-  reviewed in `Plan Review`. The plan run leaves its sub-tickets in `Backlog` and
-  hands the parent over with `linear_update_state` naming `Plan Review`: that
-  request is the plan handoff, Symphony validates it and moves the parent, and
-  `Plan Review` is where the reviewer finds it. Only a plan parent may name it. The
-  review brief is what the person reads.
-- A person approves the plan with Approve Plan in the Director, which moves the parent
-  from `Plan Review` to `Waiting on sub-tickets`.
-  Symphony then moves every sub-ticket still in `Backlog` to `Todo` in one batch;
-  their stored dependencies keep the order. Never move the parent to
-  `Waiting on sub-tickets` yourself: `linear_update_state` refuses it because that
-  move is the approval.
-- A person rejects the plan with Reject Plan in the Director, which moves the parent to
-  `Rework`. Symphony cancels the
-  rejected plan's sub-tickets still in `Backlog`, lists them in one comment starting
-  `Cancelled for re-plan:`, and starts a re-plan run. Each batch Symphony promotes
-  or cancels is listed in one comment on the parent.
-- A person asks for a change to the plan under review with Ask for Changes or Send
-  Decisions in the Director, or a message: Symphony moves the
-  parent to `Rework` itself, and the run revises the plan in place and hands it back
-  to `Plan Review`. That is a revision, not a rejection: the plan's sub-tickets stay,
-  and Symphony posts no `Cancelled for re-plan:` comment.
-- A plan is approved once a sub-ticket left `Backlog`. Symphony does not dispatch or
-  continue a plan ticket outside `Rework` whose approved plan has a sub-issue
-  outside a terminal state, and it closes the epic itself once every sub-issue is
-  terminal: the parent moves to `Epic Review` and the epic review runs (see
-  `The epic close` below). A parent whose open sub-tickets are all still in
-  `Backlog` was never approved: in `Todo` or `In Progress` it gets a plan run, never
-  the waiting state.
-- The epic needs no verification sub-ticket and no close-out run: never file one.
-  `The epic close` says how the epic closes itself.
-- Never promote a sub-ticket, and never edit or cancel one outside `Backlog`:
-  `linear_update_subissue` refuses it, because the plan's approval or a person's
-  Move to… already promoted it.
-
-Which plan run this is:
-
-- **New plan:** the parent has no sub-tickets yet. Follow the plan run below.
-- **Resume:** the parent is in `Todo` or `In Progress`, has sub-tickets in `Backlog`
-  only, and no person asked for changes since the plan was last handed over for review. A
-  previous run stopped midway (a usage limit, a crash, a person moving it back).
-  Read the ticket's history (`ticket_events`), keep every artifact document, comment
-  and sub-ticket already made, do only what is left of the plan run below (never
-  file a sub-ticket a second time), leave the review brief (see `Review brief`), and
-  hand the parent over as the plan run's last step says.
-- **Revise:** the parent is in `Rework` because Symphony moved it there when a person
-  asked for changes to the plan under review, and its plan's sub-tickets are all still there
-  (no `Cancelled for re-plan:` comment). Follow the plan revision run below: the plan
-  is revised in place, not rebuilt.
-- **Re-plan:** the parent is in `Rework` because a person rejected the plan.
-  Symphony's comment starting `Cancelled for re-plan:` lists the sub-tickets it took
-  out of `Backlog`. Follow the re-plan run below.
-
-### Plan run (a new plan: no `Sub-issues` in the issue context, or the parent is in `Rework` after a rejection)
-
-1. Read the ticket's ask (the `ticket_plan` tool) and its history (`ticket_events`).
-2. Create each sub-ticket with `linear_create_subissue`, in the order they should
-   land. Each one must be deliverable as a single PR, with its own acceptance
-   criteria and a line naming any earlier sub-ticket it depends on. For every
-   sub-ticket it depends on, pass that identifier in `blocked_by` too, so Symphony
-   stores the dependency and its dependency gate holds it back. Each
-   step of a sub-ticket's `## User walkthrough` is a plain step a user takes with
-   the result they should see, naming no test and no check, as `Splitting work and
-   out-of-scope improvements` says: the implementer names each step's test. One
-   journey never sits both in a sub-ticket's walkthrough and in an end-to-end
-   sub-ticket: the end-to-end sub-ticket owns it, and the other leaves it out.
-3. The epic's definition of done is the checks of its plan in Symphony's record,
-   which the `ticket_plan` tool reads: the epic review resolves each of them, never
-   rows of the parent's Linear description. A check no sub-ticket delivers is a plan
-   gap: fix the plan. File no verification sub-ticket: the epic closes itself
-   (`The epic close`).
-4. Ask each choice the plan leaves open with `linear_request_human_action`, one
-   request per choice, before the handoff: the person answers them in the Inbox, by
-   an option or in their own words, and the answers come back as the ticket's
-   Decisions. Write each one as the standard says, starting the question from what
-   the person is doing when the choice matters. Never write a question only into a
-   comment or the brief: a question the Inbox does not list is never answered.
-   Raise them all in the same turn: a plan run's limit of requests is higher than other
-   runs', so that it can. When the tool still refuses one for the limit, Symphony
-   records it and the Inbox shows the plan with that choice not asked; name each one
-   under `Decisions needed` in the brief, with why it was not asked.
-5. Leave the review brief (see `Review brief`): one brief for the whole plan, linking every
-   artifact, listing every sub-ticket and linking each request step 4 raised, with the
-   moves that approve, change or reject it. Then hand the parent over to `Plan Review` with
-   `linear_update_state` and end the turn. The person reviewing the plan reads the brief.
-
-When the parent is in `Rework` because a person rejected the plan (Symphony's
-`Cancelled for re-plan:` comment is on it):
-
-- Read why the plan was rejected: the `reason` of the Director's `rework` move, a
-  `person.action` event in the ticket's history (`ticket_events`).
-- Symphony has cancelled the rejected plan's sub-tickets that were still in
-  `Backlog`, and listed them in a comment on the parent. A `Backlog` sub-ticket a
-  person added outside the plan run (a follow-up idea) stays; leave it alone and
-  fold it into the new plan. Do not create a replacement for a sub-ticket outside
-  `Backlog` and `Canceled` (the plan's approval or a person's Move to… already promoted it), and do not create one
-  twice: a sub-ticket in `Backlog` that was created after the parent moved to
-  `Rework` belongs to this re-plan.
-- Then follow steps 2-5 for the new plan. Edit the existing review brief in place
-  with `linear_update_comment`, with what the new plan changes under
-  `What changed since the last brief`, and hand the parent over again as step 5
-  says.
-
-### Plan revision run (a person asked for changes to the plan under review)
-
-When a person asks for changes (Ask for Changes or Send Decisions in the Director, or a
-message) on a plan ticket in `Plan Review` whose plan is not approved yet, Symphony moves it to `Rework` and starts this run. It changes the
-plan in place; it is not a re-plan, and the plan's sub-tickets stay as they are.
-
-What triggers it:
-
-- State: only `Plan Review`. To have a plan in any other state revised, a person
-  moves the parent to `Rework` with Move to… in the Director.
-
-1. Read what was asked since the plan was handed over for review: an Ask for
-   Changes is the `reason` of the Director's `changes` move, a `person.action` event
-   in the ticket's history (`ticket_events`); the answers Send Decisions gave to the
-   plan's questions are the ticket's Decisions; a message is in its Messages. Apply each answer to the plan, and ask any choice the revision leaves open with
-   `linear_request_human_action`, as the plan run's step 4 says.
-2. Edit the existing artifacts in place instead of posting new copies: documents
-   with `linear_update_document`, the HTML screens as the `Plan pipeline` says, and
-   artifact comments (use cases, features, journeys and so on) with
-   `linear_update_comment`. Start each edited artifact with a short note of what
-   changed.
-3. Bring the sub-tickets in line with `linear_update_subissue` and
-   `linear_create_subissue`: set the `blocked_by` of `Backlog` sub-tickets, file new
-   ones, and cancel the ones the change drops with a `cancel_reason` saying why. A
-   `Backlog` sub-ticket whose scope the change reshapes is cancelled with its reason
-   and filed again as a new one. Leave every sub-ticket outside `Backlog` as it is.
-4. The checks of the parent's plan in Symphony's record are the definition of done the
-   epic review resolves. A change that adds, drops or rewords a requirement arrives as
-   a message (the control API's message, or the Conductor's own powers), and the
-   Conductor writes it into the plan and its checks on the record. Never ask an agent or
-   a person to change the parent's Linear description: Symphony does not read it once
-   the ticket is filed. Name each check the change adds, drops or rewords in the review
-   brief's `What changed since the last brief`.
-5. Edit the existing review brief in place with `linear_update_comment` (never post a second one): bring every part up to date
-   and list under `What changed since the last brief` one line per change and the
-   ask it answers. Then hand the parent back to `Plan Review` with
-   `linear_update_state` and end the turn. Never
-   move it to `Waiting on sub-tickets` and never promote a sub-ticket: approval stays
-   a person's move.
-
-An approved plan (the parent in `Waiting on sub-tickets`, or back in `Plan Review`
-with sub-tickets promoted) is not revised in place: moving the parent to `Rework`
-(Move to… in the Director) re-plans it while keeping the sub-tickets already promoted.
-
-### The epic close (`Epic Review`; no run of yours)
-
-No run of yours and no verification sub-ticket closes the epic. It closes itself:
-
-- The moment every sub-ticket is terminal (or deliberately cancelled), Symphony moves
-  the parent from `Waiting on sub-tickets` to `Epic Review` by itself and starts the
-  epic review there — no event, no person's move, no sign-off.
-- The review is machine-owned: Symphony runs the deterministic pre-checks and then a
-  QA agent against the **default branch**, at its head commit, and the agent never
-  moves the ticket. It resolves each check of the epic's plan in Symphony's record
-  against what actually shipped, and records the proof of every check it finds met.
-- A clean epic passes and lands in `Done`: on the board the path reads Plan Review ->
-  Waiting on sub-tickets -> Epic Review -> Done.
-- An epic with a gap comes back: the review files what it found as a sub-ticket in
-  `Todo` under this epic — never `Backlog`, which would not hold the parent — and the
-  parent returns to `Waiting on sub-tickets`, where those follow-ups hold it. The
-  review runs again when they land, and the epic closes itself at the first pass.
-- A review that cannot run (tooling, environment, a usage limit) is retried boundedly
-  and then goes to the self-heal lane, which files or reuses the fix ticket and holds
-  the epic on it. A person is asked only for what only a person can clear.
-
-What that asks of a plan run:
-
-- The plan's checks on the record are the definition of done: the review resolves
-  them, so a requirement no sub-ticket delivers belongs in the plan, and a change to
-  what the epic must deliver arrives as a message that changes the plan and its
-  checks, never as an edit of the parent's Linear description.
-- Never file a verification sub-ticket, and never move a parent into
-  `Epic Review` or out of it: `linear_update_state` refuses both, because those moves
-  are Symphony's.
-- Never plan a ticket for the close either: the epic needs no agent to close it, and a
-  follow-up the review files is the only sub-ticket that appears after the plan.
-
-
-In this repository, a plan run's sub-ticket that adds a `symphony.yml` setting either builds its control in the macOS app or names a sibling sub-ticket that does; that sibling has a `## User walkthrough` and is in the parent's plan, which the epic review checks. A sub-ticket that renames or removes a `symphony.yml` key ships its migration and the previous-release load test in the same PR.
+In this repository, a sub-ticket that adds a `symphony.yml` setting either builds its control in the macOS app or names a sibling sub-ticket that does; that sibling has a `## User walkthrough` and is in the parent's plan, which the epic review checks. A sub-ticket that renames or removes a `symphony.yml` key ships its migration and the previous-release load test in the same PR.
 
 In this repository, a walkthrough step that judges the macOS app by sight in dark mode, or judges the look of the status-bar menu, is a `Proved by: QA` step: no test can judge it. QA walks it with TP-1045's tools: `qa_launch_app` draws the app in the QA target's appearance (dark by default) and its `appearance` argument in the other one, and `qa_open_status_menu` with a `qa_screenshot` of the menu shows how it looks, as the `macos_app` playbook requires. QA judges the QA target alone (one appearance, one window size), so a walkthrough asks for light mode or another window size only when the ticket is about it, and for a screenshot of the status-bar menu; the accessibility tree alone does not prove how it looks. A step that installs one signed build over another needs a signing key the QA build lacks: the install is proved by the `macos` check's update test (`macos/Tests/e2e/update_restart_e2e.py`), which runs on a pull request that changes the update's paths and on every merge before a release, never by QA. What the app shows once an update installed, or once a failed one was rolled back, is a `Proved by: QA` step: QA judges it by sight with the signed release pair (`qa_build_release_pair`, `qa_launch_app`'s `release_pair`, `qa_relaunched_app`), which needs the QA host's test signing identity (`scripts/qa/install-test-signing-identity.sh`).
 
@@ -793,7 +593,7 @@ Apply this whenever a ticket adds or changes a screen or pane.
 At every handoff, leave one comment written for whoever judges the work next, headed
 `## Review brief`. The handoffs are: a PR handed off to `Code Review` (the reviewer
 agent reads it, and with manual review on so does the person confirming the merge),
-a plan handed off to `Plan Review`, and a `linear_request_human_action` decision.
+and a `linear_request_human_action` decision.
 
 - One brief per ticket. Only the first handoff creates it, with `linear_add_comment`;
   each later one edits it in place with `linear_update_comment`, never posting a
@@ -803,16 +603,8 @@ a plan handed off to `Plan Review`, and a `linear_request_human_action` decision
   words, and links instead of pasted content. Never paste a secret, a log or an
   `uploads.linear.app` link.
 - Rewrite the whole brief at each handoff so it describes the ticket as it is now. On
-  a revision (a plan revised from comments, review comments addressed, a re-plan),
+  a revision (review comments addressed),
   fill in `What changed since the last brief`; leave that part out of the first brief.
-- A plan's brief covers the whole plan in one review: link every artifact (each
-  document or artifact comment, the HTML screens), list every sub-ticket with its
-  identifier and one line on what it delivers, and
-  link each request the plan run raised for a choice it leaves open under
-  `Decisions needed`, so the person reviews everything at once. The brief links the
-  requests and never restates them: the person answers each one in the Inbox, by an
-  option or in their own words. A choice the run could not ask because it reached its
-  limit of requests is named there too, as not asked, with why.
 - A PR's brief links the PR and says what to check: the behaviour to try, the user
   journeys QA should walk, and the parts that carry the risk.
 - Next to the brief, update the summary block at the end of the issue description
@@ -850,15 +642,6 @@ Use this exact format:
 Write `None.` under `Decisions needed` when nothing is open. Fill in
 `How to approve / change / reject` with the moves for the ticket's kind:
 
-- **Plan review** (a plan parent in `Plan Review`):
-  - Approve: Approve Plan in the Director, which moves the parent to
-    `Waiting on sub-tickets`; Symphony promotes its `Backlog` sub-tickets to `Todo`.
-  - Change: answer the plan's questions (Send Decisions in the Inbox), or ask for
-    changes (Ask for Changes in the Inbox, or a message); Symphony moves the parent to `Rework` and a revision run
-    edits the plan in place, keeps its sub-tickets and updates this brief. Nothing is
-    approved until you approve it.
-  - Reject: Reject Plan in the Director, which moves the parent to `Rework`; Symphony cancels
-    its `Backlog` sub-tickets and plans again.
 - **PR review** (a PR in `Code Review`): no person's move is needed. The reviewer
   agent's verdict moves it on: approve to `QA` (or `Merging` when QA is skipped),
   rework to `Rework` on the same PR. With manual review on, the step into `Merging`
@@ -894,7 +677,7 @@ before it, because the push is what moves the ticket on.
 - If comment editing is unavailable in-session, use the update script. Only report blocked if both MCP editing and script-based editing are unavailable.
 - Temporary proof edits are allowed only for local verification and must be reverted before commit.
 - Do not push the handoff unless the `Completion bar before the handoff` is satisfied.
-- In `Code Review`, `QA`, `Plan Review`, `Waiting on sub-tickets`, `Epic Review` and `Merging`, and while a `Blocked` or `Needs Decision` hold is set, do not make changes; the machine moves the ticket on.
+- In `Code Review`, `QA`, `Waiting on sub-tickets`, `Epic Review` and `Merging`, and while a `Blocked` or `Needs Decision` hold is set, do not make changes; the machine moves the ticket on.
 - If state is terminal (`Done`), do nothing and shut down.
 - Keep issue text concise, specific, and reviewer-oriented.
 - If blocked, add one blocker comment describing blocker, impact, and next unblock action, and stop; do not move the issue (see the blocked-access escape hatch).
@@ -910,10 +693,10 @@ answers with; its Linear issue is created afterwards, in the same team and
 project, assigned to the same assignee. Where it lands, and what it
 holds:
 
-- Every sub-issue lands in `Todo`, a plan ticket's included; the siblings it
+- Every sub-issue lands in `Todo`; the siblings it
   names in `blocked_by` are stored as its dependencies, and Symphony holds it
   until they are done.
-- On any ticket but a plan ticket, the current issue is marked blocked by it:
+- The current issue is marked blocked by it:
   the new ticket lands first, and the current issue waits for it and then
   continues in its phase on its own. The turn in flight finishes; the next run
   waits. If Symphony can't store that dependency, the tool says so after the new
@@ -967,7 +750,7 @@ remaining issues in a `note` with `ticket_record` for a human to file.
 
 - A ticket's priority means how important it is, not its place in the queue. Symphony uses it only to order tickets waiting for a slot.
 - Never raise a ticket's priority (this ticket, a sub-ticket or a blocker) to get it picked sooner. Set a new sub-ticket's `priority` by importance only.
-- `Backlog` -> `Todo`, approving a plan, deciding a `Needs Decision` hold and `Restart` stay a person's moves in the Director (Move to…, Approve Plan, Decide, Restart), and the `Code Review` and `QA` verdicts apply: follow the status map as usual.
+- `Backlog` -> `Todo`, deciding a `Needs Decision` hold and `Restart` stay a person's moves in the Director (Move to…, Decide, Restart), and the `Code Review` and `QA` verdicts apply: follow the status map as usual.
 
 ## Dependency-change guardrail
 

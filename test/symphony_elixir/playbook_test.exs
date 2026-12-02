@@ -9,21 +9,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
   @workflow_path Path.expand(Path.join([__DIR__, "..", "..", "WORKFLOW.md"]))
   @ticket_types_tag ~s({%- render "ticket_types", issue: issue %})
-  @ticket_types_anchor "The `Todo` -> `In Progress` transition still applies."
-  @plan_pipeline_tag ~s({%- render "plan_pipeline", issue: issue %})
-  @plan_description """
-  ## Vision
-
-  A plant care app.
-
-  ## Artifacts wanted
-
-  - [x] Domain brief
-  - [ ] User journeys
-  - [x] Kano feature map
-  - [x] Screens
-  - [ ] Decisions
-  """
+  @ticket_types_anchor "6. Add a short comment if state and issue content are inconsistent, then proceed with the safest flow."
   @render_opts [strict_variables: true, file_system: {FileSystem, nil}]
 
   @expected_names ~w(
@@ -36,8 +22,6 @@ defmodule SymphonyElixir.PlaybookTest do
     guardrails
     issue_context
     out_of_scope_backlog
-    parent_tickets
-    plan_pipeline
     pr_feedback_sweep
     reproduce_and_blast_radius
     review_brief
@@ -64,7 +48,7 @@ defmodule SymphonyElixir.PlaybookTest do
       assert {:ok, body} = Playbook.fetch("status_map")
 
       assert body =~ "`Code Review`"
-      assert body =~ "`Plan Review`"
+      refute body =~ "Plan Review"
       assert body =~ "`Blocked` and `Needs Decision` are labels, not states"
       refute body =~ "`Auto Review`"
       refute body =~ "In Review"
@@ -84,18 +68,6 @@ defmodule SymphonyElixir.PlaybookTest do
       assert body =~ "the self-heal lane"
     end
 
-    test "parent_tickets hands over to Plan Review and sends a change through Rework" do
-      assert {:ok, body} = Playbook.fetch("parent_tickets")
-
-      assert body =~ "hands the parent over with `linear_update_state` naming `Plan Review`"
-      assert body =~ "Only a plan parent may name it."
-      refute body =~ "In Review"
-      refute body =~ "Human Review"
-      refute body =~ "Final verification:"
-      assert body =~ "Symphony moves the\n  parent to `Rework` itself, and the run revises the plan in place"
-      assert body =~ "State: only `Plan Review`"
-    end
-
     test "the partials that write walkthroughs write plain steps: the implementer names the test, CI gates the merge" do
       assert {:ok, backlog} = Playbook.fetch("out_of_scope_backlog")
       backlog = String.replace(backlog, ~r/\s+/, " ")
@@ -109,27 +81,13 @@ defmodule SymphonyElixir.PlaybookTest do
       assert backlog =~ "A judgment by sight of what the user sees ends with `Proved by: QA`"
       assert backlog =~ "One journey sits in one walkthrough."
 
-      for partial <- ["out_of_scope_backlog", "parent_tickets", "plan_pipeline", "ticket_types"] do
+      for partial <- ["out_of_scope_backlog", "ticket_types"] do
         assert {:ok, body} = Playbook.fetch(partial)
         refute body =~ "<check> › <test>", "#{partial} still asks for a check name"
       end
 
-      assert {:ok, parent} = Playbook.fetch("parent_tickets")
-      parent = String.replace(parent, ~r/\s+/, " ")
-
-      assert parent =~ "the result they should see, naming no test and no check"
-      assert parent =~ "One journey never sits both in a sub-ticket's walkthrough and in an end-to-end sub-ticket"
-
       assert {:ok, types} = Playbook.fetch("ticket_types")
       assert String.replace(types, ~r/\s+/, " ") =~ "record it on the step with `linear_record_walkthrough_proofs` (`Proved by: <test>`, never a check name)"
-    end
-
-    test "plan_pipeline files no verification sub-ticket: the epic closes itself" do
-      assert {:ok, body} = Playbook.fetch("plan_pipeline")
-
-      assert body =~ "The split files no verification sub-ticket: the epic closes"
-      refute body =~ "Final verification:"
-      refute body =~ "sub-ticket last)"
     end
 
     # The partials that once handed off to `In Review`: each names none of the retired states,
@@ -156,73 +114,6 @@ defmodule SymphonyElixir.PlaybookTest do
       assert FileSystem.read_template_file("status_map", nil) == Playbook.fetch("status_map")
       assert {:error, %Solid.FileSystem.Error{}} = FileSystem.read_template_file("not_a_partial", nil)
     end
-  end
-
-  test "parent_tickets hands a plan over to Plan Review and leaves the approval to a person" do
-    assert {:ok, body} = Playbook.fetch("parent_tickets")
-    flat = String.replace(body, ~r/\s+/, " ")
-
-    assert flat =~ "Then hand the parent over to `Plan Review` with `linear_update_state` and end the turn."
-    assert flat =~ "Never move the parent to `Waiting on sub-tickets` yourself"
-    assert flat =~ "Symphony then moves every sub-ticket still in `Backlog` to `Todo` in one batch"
-    refute flat =~ "A human promotes the sub-tickets to `Todo`."
-  end
-
-  test "the rendered prompt names the `plan` label, with `breakdown` as its older name" do
-    template = Solid.parse!(~s({% render "status_map" %}\n{% render "parent_tickets" %}))
-    {:ok, rendered, []} = Solid.render(template, %{}, file_system: {FileSystem, nil})
-    prompt = rendered |> IO.iodata_to_binary() |> String.replace(~r/\s+/, " ")
-
-    assert prompt =~ "The `plan` label is a person's signal that a ticket is a plan ticket"
-    assert prompt =~ "`breakdown` is the label's older name and is still accepted"
-    assert prompt =~ "Follow this section instead of the normal implementation steps when the ticket has the `plan` label."
-    assert prompt =~ "`Waiting on sub-tickets` -> a plan parent whose plan a person approved"
-    assert prompt =~ "### Plan run (a new plan: no `Sub-issues` in the issue context"
-    refute prompt =~ "The `breakdown` label is"
-  end
-
-  test "parent_tickets makes the plan's checks on the record the epic's definition of done, changed by a message" do
-    template = Solid.parse!(~s({% render "parent_tickets" %}))
-    {:ok, rendered, []} = Solid.render(template, %{}, file_system: {FileSystem, nil})
-    flat = rendered |> IO.iodata_to_binary() |> String.replace(~r/\s+/, " ")
-
-    assert flat =~ "The epic's definition of done is the checks of its plan in Symphony's record, which the `ticket_plan` tool reads"
-    assert flat =~ "never rows of the parent's Linear description"
-
-    assert flat =~
-             "A change that adds, drops or rewords a requirement arrives as a message (the control API's message, or the Conductor's own powers), " <>
-               "and the Conductor writes it into the plan and its checks on the record."
-
-    assert flat =~ "Never ask an agent or a person to change the parent's Linear description"
-    assert flat =~ "It resolves each check of the epic's plan in Symphony's record against what actually shipped, and records the proof of every check it finds met."
-    assert flat =~ "never as an edit of the parent's Linear description"
-
-    refute flat =~ "Keep the parent's own description the definition of done"
-    refute flat =~ "Keep the parent's description the definition of done"
-    refute flat =~ "so the person approving the plan can set it"
-    refute flat =~ "checklist row"
-    refute flat =~ "requirement rows"
-  end
-
-  test "parent_tickets resumes a stopped plan and revises one under review without re-planning" do
-    assert {:ok, body} = Playbook.fetch("parent_tickets")
-    flat = String.replace(body, ~r/\s+/, " ")
-
-    assert flat =~ "**Resume:** the parent is in `Todo` or `In Progress`, has sub-tickets in `Backlog` only"
-    assert flat =~ "keep every artifact document, comment and sub-ticket already made"
-    assert flat =~ "never file a sub-ticket a second time"
-    assert flat =~ "### Plan revision run (a person asked for changes to the plan under review)"
-    assert flat =~ "(Ask for Changes or Send Decisions in the Director, or a message)"
-    assert flat =~ "State: only `Plan Review`. To have a plan in any other state revised, a person moves the parent to `Rework`"
-    # Each source the revision and the re-plan read holds what they need: the Director's move
-    # carries its reason on the ticket's history (DirectorMovesTest proves it).
-    assert flat =~ "an Ask for Changes is the `reason` of the Director's `changes` move, a `person.action` event in the ticket's history (`ticket_events`)"
-    assert flat =~ "the answers Send Decisions gave to the plan's questions are the ticket's Decisions; a message is in its Messages."
-    assert flat =~ "Read why the plan was rejected: the `reason` of the Director's `rework` move, a `person.action` event in the ticket's history (`ticket_events`)."
-    assert flat =~ "documents with `linear_update_document`, the HTML screens as the `Plan pipeline` says, and artifact comments (use cases, features, journeys and so on) with `linear_update_comment`"
-    assert flat =~ "Leave every sub-ticket outside `Backlog` as it is."
-    assert flat =~ "Never move it to `Waiting on sub-tickets` and never promote a sub-ticket"
-    assert flat =~ "**Re-plan:** the parent is in `Rework` because a person rejected the plan."
   end
 
   test "escape_hatches checks a CI job's UTC age before asking a human, and withdraws a request not needed" do
@@ -289,26 +180,19 @@ defmodule SymphonyElixir.PlaybookTest do
       assert body =~ section
     end
 
-    assert flat =~
-             "A plan's brief covers the whole plan in one review: link every artifact (each document or artifact comment, the HTML screens), " <>
-               "list every sub-ticket with its identifier and one line on what it delivers, " <>
-               "and link each request the plan run raised for a choice it leaves open under `Decisions needed`, so the person reviews everything at once. " <>
-               "The brief links the requests and never restates them"
-
     refute body =~ "- Options: <A>; <B>"
 
     assert flat =~ "A PR's brief links the PR and says what to check"
 
-    for kind <- ["**Plan review**", "**PR review**", "**Decision**"] do
+    refute body =~ "**Plan review**"
+    refute body =~ "Plan Review"
+
+    for kind <- ["**PR review**", "**Decision**"] do
       assert body =~ kind
     end
 
     refute body =~ "**Human Review**"
     refute body =~ "**Final verification**"
-    assert flat =~ "Approve: Approve Plan in the Director, which moves the parent to `Waiting on sub-tickets`"
-    assert flat =~ "Reject: Reject Plan in the Director, which moves the parent to `Rework`; Symphony cancels its `Backlog` sub-tickets"
-    assert flat =~ "answer the plan's questions (Send Decisions in the Inbox), or ask for changes (Ask for Changes in the Inbox, or a message)"
-    assert flat =~ "keeps its sub-tickets and updates this brief. Nothing is approved until you approve it."
     assert flat =~ "Approve: nothing to do, or confirm the merge decision when manual review is on."
     assert flat =~ "Approve: reply under the `## Decision needed:` comment with the option you pick; the hold clears and the ticket continues where it stopped."
     refute flat =~ "do the steps"
@@ -319,34 +203,17 @@ defmodule SymphonyElixir.PlaybookTest do
     assert {"review_brief", 95} in Playbook.aggregate()
 
     slots = Map.new(Playbook.aggregate())
-    assert slots["parent_tickets"] < slots["review_brief"] and slots["review_brief"] < slots["completion_bar"]
+    assert slots["escape_hatches"] < slots["review_brief"] and slots["review_brief"] < slots["completion_bar"]
   end
 
   test "the repo WORKFLOW.md renders the review brief and asks for it at every handoff" do
     assert {:ok, prompt} = WorkflowPreview.render(file: @workflow_path, agent_kind: "claude")
     flat = String.replace(prompt, ~r/\s+/, " ")
 
-    # The brief's own section, with the plan's brief covering every artifact, decision and sub-ticket.
+    # The brief's own section; no plan is handed over for review any more.
     assert prompt =~ "\n## Review brief\n\nAt every handoff, leave one comment"
-    assert flat =~ "link every artifact (each document or artifact comment, the HTML screens), list every sub-ticket"
-    assert flat =~ "link each request the plan run raised for a choice it leaves open under `Decisions needed`"
-    assert flat =~ "Ask each choice the plan leaves open with `linear_request_human_action`, one request per choice, before the handoff"
-    assert flat =~ "Raise them all in the same turn"
-    assert flat =~ "name each one under `Decisions needed` in the brief, with why it was not asked"
-
-    # Plan to Plan Review: the plan run, a resumed plan and a re-plan.
-    assert flat =~
-             "Leave the review brief (see `Review brief`): one brief for the whole plan, linking every artifact, " <>
-               "listing every sub-ticket and linking each request step 4 raised, with the moves that approve, change or reject it. " <>
-               "Then hand the parent over to `Plan Review`"
-
-    assert flat =~ "leave the review brief (see `Review brief`), and hand the parent over as the plan run's last step says."
-    assert flat =~ "Edit the existing review brief in place with `linear_update_comment`, with what the new plan changes"
-
-    # A second handoff edits the brief instead of adding one: the plan revision run and the PR.
-    assert flat =~
-             "Edit the existing review brief in place with `linear_update_comment` (never post a second one): " <>
-               "bring every part up to date and list under `What changed since the last brief` one line per change"
+    refute flat =~ "Plan Review"
+    refute flat =~ "Approve Plan"
 
     assert flat =~
              "Only the first handoff creates it, with `linear_add_comment`; " <>
@@ -424,7 +291,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
       # What every ticket shares goes from Step 0 straight to Step 1.
       assert static =~ @ticket_types_anchor <> "\n\n## Step 1: "
-      assert ticket =~ ~s({% render "issue_context", issue: issue %}\n\n) <> @ticket_types_tag <> "\n\n" <> @plan_pipeline_tag
+      assert ticket =~ ~s({% render "issue_context", issue: issue %}\n\n) <> @ticket_types_tag
     end
 
     # Blank lines included: the left-trimmed tag takes the blank line before it, and the
@@ -487,186 +354,12 @@ defmodule SymphonyElixir.PlaybookTest do
       refute prompt =~ "## Ticket type: bug"
     end
 
-    test "a plan is never sent back and turns open questions into decisions with a recommended default" do
-      for label <- ["plan", "breakdown"] do
-        prompt = render_ticket_types([label])
-
-        assert prompt =~ "## Ticket type: plan"
-        assert prompt =~ "Every run on it follows `Parent tickets`, and the `Plan pipeline` when it has an `Artifacts wanted` section."
-        assert prompt =~ "A plan ticket is never sent back for missing input and has no readiness check."
-        assert prompt =~ "Do not use the clarification escape hatch for a thin or unclear ask, even one with only a `Vision`."
-        assert prompt =~ "Turn each open question into a decision: the options, the default you recommend and why."
-        assert prompt =~ "list every decision under a `Decisions` heading where the plan is handed over for review"
-        assert prompt =~ "With no box checked under `Artifacts wanted`, or no such section, the plan is a plain split into sub-tickets."
-        refute prompt =~ "### Readiness check"
-      end
-    end
-
-    test "plan wins over bug, and bug over feature, when a ticket has several type labels" do
-      plan = render_ticket_types(["type:bug", "type:feature", "plan"])
-      assert plan =~ "## Ticket type: plan"
-      refute plan =~ "## Ticket type: bug"
-      refute plan =~ "## Ticket type: feature"
+    test "bug wins over feature when a ticket has both type labels, and a plan label types nothing" do
+      for label <- ["plan", "breakdown"], do: assert(render_ticket_types([label]) =~ ~r/\A\s*\z/)
 
       bug = render_ticket_types(["type:feature", "type:bug"])
       assert bug =~ "## Ticket type: bug"
       refute bug =~ "## Ticket type: feature"
-    end
-  end
-
-  describe "plan_pipeline" do
-    test "the playbook aggregate renders plan_pipeline with the ticket's sections, after ticket_types, left-trimmed" do
-      assert {"plan_pipeline", 94} in Playbook.aggregate()
-
-      slots = Map.new(Playbook.aggregate())
-      assert slots["parent_tickets"] < slots["plan_pipeline"] and slots["plan_pipeline"] < slots["review_brief"]
-
-      {:ok, %{prompt_template: body}} = Workflow.load(@workflow_path)
-
-      # `{%-` left-trims the blank line before the tag, and the partial renders its own when it
-      # renders anything. The repo's Step 4 goes straight to the review brief.
-      assert body =~ @ticket_types_tag <> "\n\n" <> @plan_pipeline_tag <> "\n"
-      assert body =~ ~s(rather than starting over on your own.\n\n{% render "review_brief" %})
-    end
-
-    # A plan written before the templates (no `Artifacts wanted`) keeps today's plain split.
-    test "only a plan ticket with an Artifacts wanted section gets it; every other prompt is unchanged" do
-      {:ok, %{prompt_template: body}} = Workflow.load(@workflow_path)
-      without_tag = String.replace(body, "\n\n" <> @plan_pipeline_tag, "")
-      refute without_tag =~ "plan_pipeline"
-
-      for {labels, description} <- [
-            {[], @plan_description},
-            {["type:feature", "planning"], @plan_description},
-            {["plan"], "Split this into sub-tickets."},
-            {["breakdown"], nil}
-          ] do
-        prompt = render(body, labels, description)
-        assert prompt == render(without_tag, labels, description)
-        refute prompt =~ "## Plan pipeline"
-      end
-
-      for label <- ["plan", "breakdown"] do
-        prompt = render(body, [label], @plan_description)
-        assert prompt =~ ~r/Issue context:.*\n\n## Plan pipeline\n/s
-        assert prompt =~ ~r/starting over on your own\.\n\n## Review brief\n/
-      end
-    end
-
-    test "it names the six stages in order, a document each, and the screens as a document plus one HTML file" do
-      prompt = render_plan_pipeline(["plan"])
-
-      stages = [
-        "1. **Domain brief** (document `Domain brief`)",
-        "2. **User journeys** (document `User journeys`)",
-        "3. **Kano feature map** (document `Kano feature map`)",
-        "4. **Screens** (document `Screens`, plus one HTML file)",
-        "5. **Decisions** (document `Decisions`)",
-        "6. **Implementation plan**"
-      ]
-
-      positions = Enum.map(stages, fn stage -> prompt |> :binary.match(stage) |> elem(0) end)
-      assert positions == Enum.sort(positions)
-
-      assert prompt =~ "Each stage produces one Linear document, created with `linear_create_document(title, content)`"
-      assert prompt =~ "never create a second document for a stage."
-      assert prompt =~ "first launch, everyday use, fixing a mistake, finding something again, changing a setting, and moving to a new phone"
-      assert prompt =~ "Always add the platform baseline from the house standards as Must-be, whatever the niche."
-      assert prompt =~ "Material 3 on Android, the Human Interface Guidelines on Apple platforms"
-      assert prompt =~ "**One self-contained HTML file** shows every screen in the document"
-      assert prompt =~ "with no external assets"
-      assert prompt =~ "Write it inside the workspace, at `plan-artifacts/screens.html`"
-      assert prompt =~ "never under `$TMPDIR`: `linear_attach_file` refuses a file outside the workspace"
-      refute prompt =~ "Write it under `$TMPDIR`"
-
-      assert prompt =~
-               "attach it to the ticket with `linear_attach_file`, and link it at the top of the Screens document."
-
-      assert prompt =~ "one ADR-style section per real choice"
-    end
-
-    test "every implementation sub-ticket traces to a feature, a journey and a Kano class, Must-be first" do
-      prompt = render_plan_pipeline(["plan"])
-
-      assert prompt =~
-               "Every sub-ticket names the feature it builds, the journey and the screens it serves and the feature's Kano class " <>
-                 "(feature → journey → screen → ticket), and carries a `## User walkthrough`"
-
-      assert prompt =~ "File the Must-be tickets first, then Performance, then Attractive"
-    end
-
-    test "each sub-ticket's walkthrough is plain steps naming no test or check, and one journey sits in one place" do
-      prompt = render_plan_pipeline(["plan"])
-      flat = String.replace(prompt, ~r/\s+/, " ")
-
-      assert flat =~ "each with the result they should see, in plain words and naming no test and no check"
-      refute prompt =~ "<check> › <test>"
-      assert flat =~ "Never put one journey both in a sub-ticket's walkthrough and in an end-to-end ticket"
-      assert flat =~ "`## User walkthrough` of plain steps that name no test and no check"
-      refute prompt =~ "written so an end-to-end test or the QA agent can reproduce it"
-    end
-
-    test "it loads the house standards, with a project override and the baseline as fallback" do
-      prompt = render_plan_pipeline(["plan"])
-
-      assert prompt =~ "Load the house standards on every run that produces a Kano map or screens: read `docs/standards/house-standards.md`"
-      assert prompt =~ "A project overrides it with a Linear document named `House standards`"
-
-      assert prompt =~
-               "edit, delete, undo, search, backup/export/restore, settings, accessibility, offline use, notification control and privacy controls"
-    end
-
-    test "it checks every artifact against its stage's rubric before handing over" do
-      prompt = render_plan_pipeline(["plan"])
-
-      assert prompt =~ "Before handing over, check every artifact you produced against its rubric, fix what fails"
-
-      for rubric <- ["Domain brief:", "User journeys:", "Kano feature map:", "Screens:", "Decisions:", "Implementation plan:"] do
-        assert prompt =~ "- **#{rubric}**"
-      end
-
-      assert prompt =~ "every platform baseline item from the house standards is in it as Must-be"
-      assert prompt =~ "every Must-be feature has a screen"
-      assert prompt =~ "the HTML file shows every screen in the document and no other"
-      assert prompt =~ "every sub-ticket traces to a feature, a journey and a Kano class"
-    end
-
-    test "it hands over once, after every wanted stage, with no stop between stages" do
-      prompt = render_plan_pipeline(["plan"])
-
-      assert prompt =~ "Produce every wanted stage, then the sub-tickets, then hand over once."
-      assert prompt =~ "Never stop between stages for review, never move the ticket after one stage, and never wait for a stage to be approved"
-      assert prompt =~ "An open question never stops the run: write it as a decision with the options and a recommended default, go on with the default"
-      assert prompt =~ "The review brief (see `Review brief`) links every document, the HTML screens and the `Decisions` document"
-      assert prompt =~ "The summary block's `artifacts` link every document and the HTML screens"
-      assert prompt =~ "edits the documents with `linear_update_document`, attaches a revised HTML file and relinks it"
-    end
-
-    test "unchecked stages are skipped and the implementation plan is always produced" do
-      prompt = render_plan_pipeline(["breakdown"])
-
-      assert prompt =~ "Produce a stage only when its box is checked under `Artifacts wanted` (`[x]`). Skip every unchecked stage"
-      assert prompt =~ "The implementation plan (stage 6) is always produced, whatever is checked."
-      assert prompt =~ "With no box checked, the run is today's plain split into sub-tickets."
-    end
-
-    test "the house standards and the worked example exist" do
-      docs = Path.expand(Path.join([__DIR__, "..", "..", "docs"]))
-      standards = File.read!(Path.join([docs, "standards", "house-standards.md"]))
-
-      for item <- ["Edit", "Delete", "Undo", "Search", "Backup, export and restore", "Settings", "Accessibility", "Offline use", "Notification control", "Privacy controls"] do
-        assert standards =~ "\n| #{item} |"
-      end
-
-      assert standards =~ "## Design quality bar"
-
-      example = File.read!(Path.join([docs, "ticket-templates", "examples", "plan.md"]))
-
-      for section <- ["Vision", "Context", "Constraints", "Quality bar", "Artifacts wanted", "Done when"],
-          do: assert(example =~ "\n## #{section}\n")
-
-      for stage <- ["1. Domain brief", "2. User journeys", "3. Kano feature map", "4. Screens", "5. Decisions", "6. Implementation plan"],
-          do: assert(example =~ "\n### #{stage}\n")
     end
   end
 
@@ -675,19 +368,14 @@ defmodule SymphonyElixir.PlaybookTest do
 
     for {file, label, sections} <- [
           {"bug.md", "type:bug", ["Observed", "Expected", "Steps to reproduce", "Where", "Evidence"]},
-          {"feature.md", "type:feature", ["Goal", "Context", "Acceptance criteria", "User walkthrough", "Out of scope"]},
-          {"plan.md", "plan", ["Vision", "Context", "Constraints", "Quality bar", "Artifacts wanted", "Done when"]}
+          {"feature.md", "type:feature", ["Goal", "Context", "Acceptance criteria", "User walkthrough", "Out of scope"]}
         ] do
       body = File.read!(Path.join(templates, file))
       assert body =~ "- **Label:** `#{label}`"
       for section <- sections, do: assert(body =~ "\n## #{section}\n")
     end
 
-    plan = File.read!(Path.join(templates, "plan.md"))
-
-    for artifact <- ["Domain brief", "User journeys", "Kano feature map", "Screens", "Decisions"] do
-      assert plan =~ "- [ ] #{artifact}\n"
-    end
+    refute File.exists?(Path.join(templates, "plan.md"))
 
     assert File.read!(Path.join(templates, "README.md")) =~ "**Settings → Teams → _team_ → Templates**"
   end
@@ -714,12 +402,6 @@ defmodule SymphonyElixir.PlaybookTest do
     refute without_tag =~ "ticket_types"
 
     {without_tag, body}
-  end
-
-  defp render_plan_pipeline(labels) do
-    @plan_pipeline_tag
-    |> render(labels, @plan_description)
-    |> String.replace(~r/\s+/, " ")
   end
 
   defp render(source, labels, description \\ "Description") do
