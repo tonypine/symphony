@@ -24,6 +24,8 @@ issues:
 
 repositories:
   - key: symphony
+    # Symphony's own ticket identifiers (SY-1, SY-2); never a Linear team key.
+    prefix: SY
     # default: true
     # base_branch: main
     workflow: WORKFLOW.md

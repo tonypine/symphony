@@ -58,6 +58,12 @@ defmodule SymphonyElixir.RepoPrefixTest do
     end
   end
 
+  test "the symphony repo's prefix in the repository's symphony.yml is SY" do
+    {:ok, config} = YamlElixir.read_from_file("symphony.yml")
+    assert {:ok, system} = SystemSchema.parse(config)
+    assert %{prefix: "SY"} = Enum.find(system.repos, &(&1.name == "symphony"))
+  end
+
   test "the Director's repo-prefix QA fixture loads: one repo with SY, one with its default prefix" do
     fixture = "macos/Tests/Fixtures/director-app/repo-prefix"
     {:ok, config} = YamlElixir.read_from_file(Path.join(fixture, "config/symphony.yml"))
