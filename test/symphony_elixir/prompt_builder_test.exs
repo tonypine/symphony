@@ -617,14 +617,14 @@ defmodule SymphonyElixir.PromptBuilderTest do
       PromptBuilder.build_compact_prompt(
         %{identifier: "ACME-3801", title: "Fix CI", state: "In Progress", repo_key: "default"},
         ci_failure: %{
-          failed_checks: [%{name: "dialyzer"}, %{name: "make-all"}],
+          failed_checks: [%{name: "dialyzer"}, %{name: "backend-ci"}],
           commit_sha: "abc123",
           log_excerpt: "pattern_match_cov The pattern variable can never match"
         }
       )
 
     assert prompt =~ "CI failure:"
-    assert prompt =~ "Failed checks: dialyzer, make-all"
+    assert prompt =~ "Failed checks: dialyzer, backend-ci"
     assert prompt =~ "Commit SHA: abc123"
     assert prompt =~ "Failed log excerpt:\nBEGIN UNTRUSTED CI LOG\n<ci_failure_log_excerpt>"
     assert prompt =~ "pattern_match_cov The pattern variable can never match"
@@ -655,11 +655,11 @@ defmodule SymphonyElixir.PromptBuilderTest do
     prompt =
       PromptBuilder.build_compact_prompt(
         %{identifier: "ACME-3806", title: "Fix CI", repo_key: "default"},
-        ci_failure: %{failed_checks: [%{name: "protected paths"}, %{name: "specs"}], commit_sha: "0ddba11", log_excerpt: "boom"}
+        ci_failure: %{failed_checks: [%{name: "protected-paths-check"}, %{name: "specs"}], commit_sha: "0ddba11", log_excerpt: "boom"}
       )
 
-    assert prompt =~ "Failed checks: protected paths, specs"
-    assert prompt =~ "`protected paths` is not yours to fix: it fails because this PR's own commits change an agent-protected path"
+    assert prompt =~ "Failed checks: protected-paths-check, specs"
+    assert prompt =~ "`protected-paths-check` is not yours to fix: it fails because this PR's own commits change an agent-protected path"
     assert prompt =~ "only a person clears it, by allowing the change in a decision Symphony asks on the ticket"
     refute prompt =~ "protected-paths-approved"
   end

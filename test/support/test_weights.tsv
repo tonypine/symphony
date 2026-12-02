@@ -59,7 +59,7 @@ test/symphony_elixir_web/providers_state_test.exs	0.1
 test/symphony_elixir_web/pull_request_read_test.exs	0.2
 test/symphony_elixir_web/reconcile_state_test.exs	0.1
 test/symphony_elixir_web/records_merged_state_test.exs	0.0
-test/symphony_elixir_web/red_bases_state_test.exs	0.1
+test/symphony_elixir_web/red_workflows_state_test.exs	0.1
 test/symphony_elixir_web/reports_read_test.exs	0.1
 test/symphony_elixir_web/repository_pause_state_test.exs	0.1
 test/symphony_elixir_web/subject_questions_inbox_test.exs	0.0
@@ -398,7 +398,7 @@ test/symphony_elixir/questions_test.exs	0.6
 test/symphony_elixir/release_build_test.exs	0.5
 test/symphony_elixir/release_cookie_module_test.exs	0.0
 test/symphony_elixir/release_cookie_test.exs	0.4
-test/symphony_elixir/release_gate_test.exs	0.2
+test/symphony_elixir/main_workflows_test.exs	0.2
 test/symphony_elixir/release_node_test.exs	0.3
 test/symphony_elixir/release_package_script_test.exs	0.1
 test/symphony_elixir/repo_status_test.exs	0.4

@@ -51,7 +51,7 @@ Application.put_env(:symphony_elixir, :agent_caches,
 # Verification dev servers in tests start through a stand-in for `sandbox-exec` that drops the
 # profile and runs the command, so they also start on Linux and inside the agent sandbox, where
 # Seatbelt can't nest. The `:seatbelt` tests use the real one, and only run where it works; the
-# `seatbelt` workflow runs them on a macOS runner.
+# `sandbox-ci` workflow runs them on a macOS runner.
 fake_sandbox_exec = Path.join(agent_run_tmp_root, "fake-sandbox-exec")
 File.write!(fake_sandbox_exec, "#!/bin/sh\n# Drops `-p <profile>` and runs the command unsandboxed.\nshift 2\nexec \"$@\"\n")
 File.chmod!(fake_sandbox_exec, 0o755)
@@ -162,11 +162,11 @@ end
 ExUnit.configure(exclude: [:real_claude | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # The test that checks the dev server's record of the agent profiles' mach services against an SRT
-# install runs only with `--only srt_profile`; the `agent-profile` workflow runs it.
+# install runs only with `--only srt_profile`; the `sandbox-profile-check` workflow runs it.
 ExUnit.configure(exclude: [:srt_profile | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # The test that runs an AppKit program in the agent sandbox puts windows and a crash dialog on
-# screen, so it runs only with `--only appkit_dialog`, on the `appkit-dialog` workflow's macOS runner.
+# screen, so it runs only with `--only appkit_dialog`, on the `macos-dialog-check` workflow's macOS runner.
 ExUnit.configure(exclude: [:appkit_dialog | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # Tests that measure an agent's niceness need `setpriority`, which sandboxed

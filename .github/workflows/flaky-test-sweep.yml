@@ -1,4 +1,4 @@
-name: flaky sweep
+name: flaky-test-sweep
 
 # Runs the whole test suite many times in CI's four coverage partitions, each run with its own
 # seed, and lists every test that failed in any run (its partition, seed and failure) in the run's
@@ -63,7 +63,7 @@ jobs:
       - name: Install dependencies
         run: time mix deps.get
 
-      # The same sandbox tools as make-all's coverage job, so the `:bwrap` tests run here too.
+      # The same sandbox tools as backend-ci's coverage job, so the `:bwrap` tests run here too.
       - name: Install the dev server sandbox tools
         run: |
           scripts/ci/apt-install.sh bubblewrap socat
@@ -74,7 +74,7 @@ jobs:
       - name: Compile
         run: time MIX_ENV=test mix compile
 
-      # As make-all's coverage job runs it, with a seed of this run's own. A failing run doesn't
+      # As backend-ci's coverage job runs it, with a seed of this run's own. A failing run doesn't
       # fail the job: the report job lists it.
       - name: Run the partition
         timeout-minutes: 30

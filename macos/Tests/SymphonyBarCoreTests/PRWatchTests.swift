@@ -250,10 +250,10 @@ final class PRWatchTests: XCTestCase {
         XCTAssertEqual(PRWatchCard.Button.openInInbox.title, "Open in Inbox")
 
         let asked = try card(["rule": "R18", "action": "decision", "owner": "person",
-                              "reason": "Only `protected paths` is red on PR #42, and only a person can clear it"],
-                             facts: ["ci": "red", "red_kind": "human_only", "failing_check": "protected paths"], inboxDecision: true)
-        XCTAssertEqual(asked.headline, "Waiting on your decision: Only protected paths is red on PR #42, and only a person can clear it")
-        XCTAssertEqual(fact(asked, "Checks"), "protected paths failed; only a person clears it")
+                              "reason": "Only `protected-paths-check` is red on PR #42, and only a person can clear it"],
+                             facts: ["ci": "red", "red_kind": "human_only", "failing_check": "protected-paths-check"], inboxDecision: true)
+        XCTAssertEqual(asked.headline, "Waiting on your decision: Only protected-paths-check is red on PR #42, and only a person can clear it")
+        XCTAssertEqual(fact(asked, "Checks"), "protected-paths-check failed; only a person clears it")
         XCTAssertTrue(asked.buttons.contains(.openInInbox))
         let unexplained = try card(["action": "decision", "reason": NSNull()], facts: [:])
         XCTAssertEqual(unexplained.headline, "Waiting on your decision: a question in the Inbox")
@@ -519,21 +519,21 @@ final class PRWatchTests: XCTestCase {
     func testAProtectedPathsDecisionShowsTheFailingCheckAndTheFilesThePRChanges() throws {
         let watch = try XCTUnwrap(WatchBlock.decode(json(block(
             ["rule": "R4", "actions": [["rule": "R18", "action": "decision", "at": "2026-10-16T11:58:00Z"]]],
-            facts: ["hold": "needs_decision", "ci": "red", "red_kind": "human_only", "failing_check": "protected paths",
+            facts: ["hold": "needs_decision", "ci": "red", "red_kind": "human_only", "failing_check": "protected-paths-check",
                     "protected_files": ["WORKFLOW.md", "config/settings_ui_exempt.yml"]]
         ))))
         let evidence = try XCTUnwrap(WatcherEvidence(item: decision("T-4"), watch: watch))
         XCTAssertEqual(evidence.subject, "Protected files changed")
         XCTAssertEqual(evidence.help, "Rule R18")
         XCTAssertEqual(evidence.rows, [
-            WatcherEvidence.Row(label: "Failing check", values: ["protected paths on 9f8e7d6"]),
+            WatcherEvidence.Row(label: "Failing check", values: ["protected-paths-check on 9f8e7d6"]),
             WatcherEvidence.Row(label: "Protected files the PR changes", values: ["WORKFLOW.md", "config/settings_ui_exempt.yml"], monospaced: true),
         ])
         XCTAssertEqual(evidence.rows[1].accessibilityLabel, "Protected files the PR changes: WORKFLOW.md, config/settings_ui_exempt.yml")
 
         // A Symphony that doesn't list the files yet still names the check.
         let unlisted = try XCTUnwrap(WatcherEvidence(item: decision("T-4"), watch: WatchBlock(head: nil, rule: "R18", action: "decision")))
-        XCTAssertEqual(unlisted.rows, [WatcherEvidence.Row(label: "Failing check", values: ["protected paths"])])
+        XCTAssertEqual(unlisted.rows, [WatcherEvidence.Row(label: "Failing check", values: ["protected-paths-check"])])
     }
 
     func testTheOtherWatcherDecisionsShowTheirEvidence() throws {

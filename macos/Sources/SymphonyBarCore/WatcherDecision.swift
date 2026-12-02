@@ -50,7 +50,7 @@ public struct WatcherEvidence: Equatable {
         switch rule {
         case "R18":
             subject = "Protected files changed"
-            rows.append(Row(label: "Failing check", values: [[facts.failingCheck ?? "protected paths", head.map { "on \($0)" }].compactMap { $0 }.joined(separator: " ")]))
+            rows.append(Row(label: "Failing check", values: [[facts.failingCheck ?? "protected-paths-check", head.map { "on \($0)" }].compactMap { $0 }.joined(separator: " ")]))
             if !facts.protectedFiles.isEmpty {
                 rows.append(Row(label: "Protected files the PR changes", values: facts.protectedFiles, monospaced: true))
             }

@@ -1,5 +1,5 @@
 {
-  "about": "The tests that drive an app's window, which no run can launch on Symphony's host. A run's Window tests step runs, in the QA VM, each test whose script or covered path its change touches (lib/symphony_elixir/phase_steps/window_tests.ex, docs/configuration.md#phases). `run` is the line the Mac CI build runs from macos/ (.github/workflows/mac-checks.yml); `covers` are globs where ** spans folders. A test that does not pass on main in the QA VM is `off` there, with why, until it does.",
+  "about": "The tests that drive an app's window, which no run can launch on Symphony's host. A run's Window tests step runs, in the QA VM, each test whose script or covered path its change touches (lib/symphony_elixir/phase_steps/window_tests.ex, docs/configuration.md#phases). `run` is the line the Mac CI build runs from macos/ (.github/workflows/macos-checks.yml); `covers` are globs where ** spans folders. A test that does not pass on main in the QA VM is `off` there, with why, until it does.",
   "tests": [
     {
       "script": "macos/Tests/qa-scroll-test.py",

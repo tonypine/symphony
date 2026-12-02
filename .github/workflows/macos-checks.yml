@@ -1,13 +1,13 @@
-name: mac-checks
+name: macos-checks
 
 # Every check that needs a Mac, in two jobs on the self-hosted runners of the `ci-macos` VM (a VM
 # that keeps its disk, so builds are incremental: scripts/ci/build-store.sh), and the script tests
 # that need no Mac in a third, on Linux. The VM runs two runners (ci-macos, ci-macos-2), so the two
 # Mac jobs run at once, one on each:
-#   mac checks (app)    the app's release build and what runs on it: the release smoke test, the
+#   macos checks (app)    the app's release build and what runs on it: the release smoke test, the
 #                       update test, the install script, and the scripts' tests that need a Mac.
-#   mac checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA driver.
-#   mac checks (scripts) on ubuntu-latest: the Xcode selection script and the shared test helpers.
+#   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA driver.
+#   macos checks (scripts) on ubuntu-latest: the Xcode selection script and the shared test helpers.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
 # keychain search list or the Symphony app runs under the desktop lock (scripts/ci/desktop-lock.sh,
 # its `shell:`): one such step at a time on the VM, while builds and tests run beside it. Its
@@ -15,12 +15,12 @@ name: mac-checks
 # hang. A job runs only when one of its groups is on.
 #
 # Two workflows call it, and each says which groups of steps run:
-#   macos.yml    on a pull request: the groups whose inputs the pull request changed.
+#   macos-ci.yml    on a pull request: the groups whose inputs the pull request changed.
 #   release.yml  on a merge to main, as the release gate: every group, from a clean build, before
 #                anything is published.
 # A group a pull request skips still runs on main, in the gate. A failed gate publishes nothing,
-# and Symphony files a fix ticket for it (lib/symphony_elixir/release_gate.ex: every job here is
-# `release gate / mac checks (...)` there).
+# and Symphony files a fix ticket for it (lib/symphony_elixir/main_workflows.ex; every job here is
+# `release gate / macos checks (...)` there, which lib/symphony_elixir/release_build.ex reads).
 #
 # A pull request stops each job at its first step that fails (`fail_fast`), so the runner is free
 # for the next job. The gate runs every group whatever fails: its fix ticket names everything broken.
@@ -79,7 +79,7 @@ permissions:
 jobs:
   # The script tests that run anywhere: no Xcode, no keychain, no build store.
   scripts:
-    name: mac checks (scripts)
+    name: macos checks (scripts)
     if: ${{ inputs.helpers }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -103,7 +103,7 @@ jobs:
 
   # The app's executable and everything that runs on it or on the Symphony release.
   app:
-    name: mac checks (app)
+    name: macos checks (app)
     if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.helpers }}
     # The app targets macOS 26 (DD3): its tests run only on 26 or later, built with the Xcode pinned
     # in .xcode-version, which the runner has beside the image's own.
@@ -326,7 +326,7 @@ jobs:
   # The Swift tests and the builds beside the app's: the debug build, the gallery on it, the
   # agent-sandbox build, and the QA driver's tests.
   tests:
-    name: mac checks (tests)
+    name: macos checks (tests)
     if: ${{ inputs.unit || inputs.build || inputs.sandbox || inputs.driver }}
     runs-on: [self-hosted, macOS, tahoe]
     # Room for the desktop steps to wait for the other runner's.

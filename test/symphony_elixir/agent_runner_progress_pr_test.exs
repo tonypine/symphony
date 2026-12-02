@@ -56,7 +56,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
     end
 
     test "still waits on CI after the watcher clears the failure that dispatched the run" do
-      pending = [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil, url: "https://ci/pending"}]
+      pending = [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil, url: "https://ci/pending"}]
       :ok = put_pending_ci_failure(approved: false)
       Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-same", checks: pending}})
 
@@ -70,7 +70,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
         )
       end)
 
-      assert {:ci_pending, %{sha: "sha-same", run: "the CI Fix run", runs: [%{workflow_name: "make-all", url: "https://ci/pending"}]}} =
+      assert {:ci_pending, %{sha: "sha-same", run: "the CI Fix run", runs: [%{workflow_name: "backend-ci", url: "https://ci/pending"}]}} =
                catch_exit(capture_log(fn -> run_issue!("CI Fix", heads: ["sha-same"], max_turns: 5, repos: designed_repos()) end))
 
       assert turns() == 1
@@ -181,7 +181,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
     end
 
     test "the run moves on the recorded PR once its pushed head is the PR head, with no reviewer turn before" do
-      pending = [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]
+      pending = [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
       Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-fixed", checks: pending}})
 
       log =
@@ -271,9 +271,9 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
   end
 
   describe "a run on an issue whose PR is already open" do
-    @pending_checks [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]
-    @green_checks [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
-    @red_checks [%{name: "make-all", status: "COMPLETED", conclusion: "FAILURE"}]
+    @pending_checks [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
+    @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
+    @red_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]
 
     setup do
       # The conflict that started the run stays pending until the PR poller sees the PR clean,
@@ -352,7 +352,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
     test "hands off as CI running, not green, while a rerun of its pushed head's failed jobs is starting" do
       # TP-546: the failed checks leave the rollup until the rerun's new attempt queues them, so
       # only the checks that passed are left.
-      passed = [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS", run_id: "987"}]
+      passed = [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS", run_id: "987"}]
       run_not_finished = %{commit_sha: "sha-fixed", checks: passed, workflow_runs: [%{id: "987", status: "QUEUED", conclusion: nil}]}
 
       # The head's workflow run is not finished; then, with that run unread, the PR watcher's record
@@ -420,14 +420,14 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
                   commit_sha: "sha-dirty",
                   head_ref_name: "auto/TP-337",
                   base_ref_name: "main",
-                  checks: [%{name: "make-all", status: "COMPLETED", conclusion: "FAILURE"}]
+                  checks: [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]
                 }}
     @picked_up {:ok,
                 %{
                   commit_sha: "sha-fixed",
                   head_ref_name: "auto/TP-337",
                   base_ref_name: "main",
-                  checks: [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]
+                  checks: [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
                 }}
 
     setup do
@@ -555,8 +555,8 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
 
   describe "a CI-fix run that pushes nothing" do
     # TP-656: the red check was a flake (also red on main), and its rerun on the PR head passed.
-    @green_checks [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
-    @red_checks [%{name: "make-all", status: "COMPLETED", conclusion: "FAILURE"}]
+    @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
+    @red_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]
 
     test "on an approved PR goes back to Merging once CI on its head is green" do
       :ok = put_pending_ci_failure(approved: true)
@@ -613,7 +613,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
 
     test "waits while CI on its head runs, then goes back to Merging once it is green" do
       :ok = put_pending_ci_failure(approved: true)
-      pending = {:ok, %{commit_sha: "sha-same", checks: [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]}}
+      pending = {:ok, %{commit_sha: "sha-same", checks: [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]}}
       green = {:ok, %{commit_sha: "sha-same", checks: @green_checks}}
       Application.put_env(:symphony_elixir, :progress_pr_head_result, {:by_turn, [pending, pending, pending, green]})
 
@@ -664,7 +664,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
 
     test "in Rework after a CI failure moves to Code Review while checks run, without retrying or asking" do
       :ok = put_pending_ci_failure(approved: false)
-      pending = [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]
+      pending = [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
       Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-same", checks: pending}})
 
       run_issue!("Rework", heads: ["sha-same"], max_turns: 6)
@@ -724,7 +724,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
   describe "a CI Fix run that returns to its origin" do
     # The CI Fix lane's return: a mechanical repair that pushed nothing goes back where it came
     # from, rather than to the post-PR state review would judge again.
-    @green_checks [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
+    @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
 
     test "a repair on a Code Review ticket returns to Code Review, clearing the recorded origin" do
       :ok = put_pending_ci_failure(approved: true)
@@ -788,7 +788,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
   describe "a merge-conflict run that pushes nothing" do
     # TP-658: the PR no longer conflicts by the time the run looks (the base branch moved on), so
     # there is nothing to resolve.
-    @green_checks [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
+    @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
 
     test "on an approved PR goes back to Merging once it is mergeable and green" do
       :ok = put_pending_conflict(approved: true, head_sha: "sha-same")
@@ -853,9 +853,9 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
   describe "a fix run that pushed a commit and then waits on CI" do
     # TP-662: a Rework run asked for a CI fix pushed it, then spent its turns waiting on CI. The CI
     # failure that started it stays pending until the run ends, so the rework never reads finished.
-    @pending_checks [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]
-    @green_checks [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
-    @red_checks [%{name: "make-all", status: "COMPLETED", conclusion: "FAILURE"}]
+    @pending_checks [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
+    @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
+    @red_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]
 
     test "in Rework moves to Code Review instead of Backlog while CI on its pushed head runs or once it is green" do
       for {checks, ci} <- [{@pending_checks, "running"}, {@green_checks, "green"}] do
@@ -939,7 +939,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
   end
 
   test "empty landing turns are left to the Merging CI wait" do
-    green = [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
+    green = [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
     Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-same", checks: green}})
 
     run_issue!("Merging", heads: ["sha-same"], states: ["Merging", "Merging", "Done"], max_turns: 5)
@@ -966,7 +966,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
 
     next_run()
     :ok = put_pending_conflict()
-    green = [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
+    green = [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
     Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-fixed", checks: green}})
 
     assert_raise RuntimeError, ~r/pushed_head_handoff_failed/, fn ->

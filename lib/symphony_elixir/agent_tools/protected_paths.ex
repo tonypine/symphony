@@ -14,7 +14,7 @@ defmodule SymphonyElixir.AgentTools.ProtectedPaths do
 
   A path a person's decision unlocked for the current run (`SymphonyElixir.PathUnlock`) is left
   out, so that run can sync and push its change to it. A grant of one path in a folder whose files
-  are granted one by one (`.github/workflows/make-all.yml`) leaves out that path alone: a change to
+  are granted one by one (`.github/workflows/backend-ci.yml`) leaves out that path alone: a change to
   any other file in `.github` is still reported.
   """
 

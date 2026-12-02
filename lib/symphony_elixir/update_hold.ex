@@ -15,9 +15,9 @@ defmodule SymphonyElixir.UpdateHold do
   every blocker when the running build has no sha (a build from a checkout).
 
   The `skip-update-hold` label opts out, on the held ticket or on the blocker (a docs-only or
-  `WORKFLOW.md` change needs no app update). The release gate's fix ticket is never held
-  (`SymphonyElixir.ReleaseGate.fix_ticket?/3`), and a reason it holds is cleared: no build can publish
-  until its fix lands.
+  `WORKFLOW.md` change needs no app update). A fix ticket for a workflow that failed on `main` is
+  never held (`SymphonyElixir.MainWorkflows.fix_ticket?/3`), and a reason it holds is cleared: the
+  build it would wait for cannot publish until its fix lands.
 
   The self-heal lane's wait on a fix ticket, and a run's block report on its blockers, wait the same
   way for a ticket merged in that repository (`awaiting_update/4`, called by
@@ -41,7 +41,7 @@ defmodule SymphonyElixir.UpdateHold do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Pauses, ReleaseBuild, ReleaseGate, RunStore, SubIssueWait}
+  alias SymphonyElixir.{BuildInfo, MainWorkflows, Pauses, ReleaseBuild, RunStore, SubIssueWait}
   alias SymphonyElixir.GitHub.{PullRequest, Repo}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.{TicketPullRequest, TicketState}
@@ -305,12 +305,12 @@ defmodule SymphonyElixir.UpdateHold do
   end
 
   # A `Todo` ticket whose stored `:done` dependencies are all met (`SymphonyElixir.Dispatch.DependsOn`:
-  # terminal, or merged and waiting on its own sub-tickets): the dependency gate would release it. The
-  # release gate's fix ticket is never one: the build it would wait for publishes only once its own
-  # fix lands.
+  # terminal, or merged and waiting on its own sub-tickets): the dependency gate would release it. A
+  # fix ticket of a workflow on main is never one: the build it would wait for publishes only once its
+  # own fix lands.
   defp candidate?(%Issue{state: state} = issue, [_ | _] = blockers, terminal_states) when is_binary(state) do
     normalize(state) == @todo_state and Enum.all?(blockers, &met?(&1, terminal_states)) and
-      not skip_labelled?(issue) and not ReleaseGate.fix_ticket?(issue.repo_key, issue.identifier)
+      not skip_labelled?(issue) and not MainWorkflows.fix_ticket?(issue.repo_key, issue.identifier)
   end
 
   defp candidate?(_issue, _blockers, _terminal_states), do: false

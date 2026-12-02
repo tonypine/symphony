@@ -5,7 +5,7 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
   alias SymphonyElixir.Linear.Issue
 
   @issue_id "issue-1049"
-  @failed ["protected paths"]
+  @failed ["protected-paths-check"]
 
   setup do
     :ok = RunStore.clear()
@@ -27,7 +27,7 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
 
   test "a failed protected paths check holds the landing back when no decision unlocks a path" do
     assert ProtectedPathsGate.check(@failed, pr(nil, "head-1", "base-1"), nil) ==
-             {:blocked, "protected paths failed and no decision on the ticket unlocks the protected paths the PR changes"}
+             {:blocked, "protected-paths-check failed and no decision on the ticket unlocks the protected paths the PR changes"}
 
     assert {:blocked, _reason} = ProtectedPathsGate.check(@failed, pr(nil, "head-1", "base-1"), issue([]))
   end
@@ -42,32 +42,32 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
     head = commit!(repo, %{"WORKFLOW.md" => "v2\n", ".agents/skills/push/SKILL.md" => "push v2\n"})
 
     assert ProtectedPathsGate.check(@failed, pr(repo, head, base), issue(["Unlock WORKFLOW.md for ACME-1049"])) ==
-             {:blocked, "protected paths failed and no decision on the ticket unlocks .agents/skills/push/SKILL.md"}
+             {:blocked, "protected-paths-check failed and no decision on the ticket unlocks .agents/skills/push/SKILL.md"}
   end
 
   describe "a grant of one CI workflow" do
     setup %{repo: repo} do
-      base = commit!(repo, %{".github/workflows/make-all.yml" => "v1\n", ".github/workflows/protected-paths.yml" => "v1\n"})
-      %{base: base, grant: issue(["Unlock .github/workflows/make-all.yml for ACME-1049"])}
+      base = commit!(repo, %{".github/workflows/backend-ci.yml" => "v1\n", ".github/workflows/protected-paths-check.yml" => "v1\n"})
+      %{base: base, grant: issue(["Unlock .github/workflows/backend-ci.yml for ACME-1049"])}
     end
 
     test "lets exactly that file through", %{repo: repo, base: base, grant: grant} do
-      head = commit!(repo, %{".github/workflows/make-all.yml" => "v2\n", "lib/app.ex" => "v2\n"})
+      head = commit!(repo, %{".github/workflows/backend-ci.yml" => "v2\n", "lib/app.ex" => "v2\n"})
       assert ProtectedPathsGate.check(@failed, pr(repo, head, base), grant) == :ok
 
-      both = commit!(repo, %{".github/workflows/protected-paths.yml" => "agent turns the check off\n", ".github/CODEOWNERS" => "* @agent\n"})
+      both = commit!(repo, %{".github/workflows/protected-paths-check.yml" => "agent turns the check off\n", ".github/CODEOWNERS" => "* @agent\n"})
 
       assert ProtectedPathsGate.check(@failed, pr(repo, both, base), grant) ==
-               {:blocked, "protected paths failed and no decision on the ticket unlocks .github/CODEOWNERS, .github/workflows/protected-paths.yml"}
+               {:blocked, "protected-paths-check failed and no decision on the ticket unlocks .github/CODEOWNERS, .github/workflows/protected-paths-check.yml"}
     end
 
     test "a changed workflow is named by its own file, so the question about it unlocks no other", %{repo: repo, base: base} do
-      head = commit!(repo, %{".github/workflows/make-all.yml" => "v2\n", "WORKFLOW.md" => "v2\n"})
-      assert ProtectedPathsGate.changed_entries(pr(repo, head, base)) == {:ok, [".github/workflows/make-all.yml", "WORKFLOW.md"]}
+      head = commit!(repo, %{".github/workflows/backend-ci.yml" => "v2\n", "WORKFLOW.md" => "v2\n"})
+      assert ProtectedPathsGate.changed_entries(pr(repo, head, base)) == {:ok, [".github/workflows/backend-ci.yml", "WORKFLOW.md"]}
     end
 
     test "a grant of the whole folder lets every file in it through", %{repo: repo, base: base} do
-      head = commit!(repo, %{".github/workflows/make-all.yml" => "v2\n", ".github/workflows/protected-paths.yml" => "v2\n"})
+      head = commit!(repo, %{".github/workflows/backend-ci.yml" => "v2\n", ".github/workflows/protected-paths-check.yml" => "v2\n"})
       assert ProtectedPathsGate.check(@failed, pr(repo, head, base), issue(["Unlock .github for ACME-1049"])) == :ok
     end
   end
@@ -76,13 +76,13 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
     grant = issue(["Unlock WORKFLOW.md for ACME-1049"])
 
     assert ProtectedPathsGate.check(@failed, pr(nil, "head-1", base), grant) ==
-             {:blocked, "protected paths failed and the protected paths the PR changes couldn't be read: the ticket has no workspace"}
+             {:blocked, "protected-paths-check failed and the protected paths the PR changes couldn't be read: the ticket has no workspace"}
 
     assert ProtectedPathsGate.check(@failed, pr(repo, "head-1", nil), grant) ==
-             {:blocked, "protected paths failed and the protected paths the PR changes couldn't be read: the PR's base commit is unknown"}
+             {:blocked, "protected-paths-check failed and the protected paths the PR changes couldn't be read: the PR's base commit is unknown"}
 
     # The workspace lacks the head and has no `origin` to fetch it from.
-    assert {:blocked, "protected paths failed and the protected paths the PR changes couldn't be read: git fetch origin head-1 exited " <> _detail} =
+    assert {:blocked, "protected-paths-check failed and the protected paths the PR changes couldn't be read: git fetch origin head-1 exited " <> _detail} =
              ProtectedPathsGate.check(@failed, pr(repo, "head-1", base), grant)
   end
 
@@ -96,7 +96,7 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
       ["ls-tree" | _args], ^repo -> {"", 128}
     end
 
-    assert {:blocked, "protected paths failed and the protected paths the PR changes couldn't be read: git ls-tree -r -z base-1 -- " <> listed} =
+    assert {:blocked, "protected-paths-check failed and the protected paths the PR changes couldn't be read: git ls-tree -r -z base-1 -- " <> listed} =
              ProtectedPathsGate.check(@failed, pr(repo, "head-1", "base-1"), grant, git: git)
 
     assert String.ends_with?(listed, " exited 128")
@@ -136,7 +136,7 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
 
     test "an ungranted ticket stays locked through every name", %{repo: repo, linked: linked, head: head} do
       assert ProtectedPathsGate.check(@failed, pr(repo, head, linked), issue(["Unlock WORKFLOW.md for ACME-1049"])) ==
-               {:blocked, "protected paths failed and no decision on the ticket unlocks priv/skills/linear/SKILL.md"}
+               {:blocked, "protected-paths-check failed and no decision on the ticket unlocks priv/skills/linear/SKILL.md"}
     end
 
     test "the change is named once, by the real folder", %{repo: repo, linked: linked, head: head} do

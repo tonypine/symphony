@@ -1382,7 +1382,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert_received {:read, "https://github.com/acme/app/pull/1", _opts}
     end
 
-    # Ticket 1's PR #1, whose head is red only on `protected paths`, which a person clears, and which
+    # Ticket 1's PR #1, whose head is red only on `protected-paths-check`, which a person clears, and which
     # changes `WORKFLOW.md`: in Merging, R18 asks about it. Puts the ticket's workspace and the PR's
     # read, and returns the git runner the gate reads the PR with.
     defp protected_paths_head!(repo_key) do
@@ -1392,7 +1392,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       run = %{repo_key: repo_key, run_id: "run-1", issue_id: "1", status: "success", started_at: @now}
       :ok = RunStore.put_run(Map.put(run, :workspace_path, workspace))
 
-      check = "protected paths"
+      check = "protected-paths-check"
       failed = [%{name: check, run_id: "5"}]
       red = %{ci: :red, red_kind: :human_only, past_human_only: :green, failing_check: check, failed_checks: failed}
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), Map.merge(red, %{base_sha: "base-1", pr_node_id: "node-1"}))}})
@@ -1922,7 +1922,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1592: in Merging, checks the PR's own CI run proves wait on their proof, never on Rework or a person", %{repo_key: repo_key} do
-      named = %{kind: "outcome", statement: "The make-all check passes.", proof: "ci", ci_check: "make-all"}
+      named = %{kind: "outcome", statement: "The backend-ci check passes.", proof: "ci", ci_check: "backend-ci"}
       timed = %{kind: "outcome", statement: "The tests run faster than on main.", proof: "ci"}
 
       for {id, check} <- [{"1", named}, {"2", timed}, {"3", timed}, {"4", timed}] do
@@ -1934,7 +1934,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       put_dispatch(repo_key, "4", kind: :landing, state: "Merging", head: "sha-4")
 
       issues!(for id <- ["1", "2", "3", "4"], do: with_pr(repo_key, issue(id, "Merging"), String.to_integer(id)))
-      finished = %{check_names: ["make-all"], running_checks: [], failed_checks: []}
+      finished = %{check_names: ["backend-ci"], running_checks: [], failed_checks: []}
 
       reads!(%{
         pr_url(1) => {:ok, read_of(pr_url(1), finished)},

@@ -891,6 +891,7 @@ defmodule SymphonyElixir.ExtensionsTest do
         }
       ],
       "red_bases" => [],
+      "red_workflows" => [],
       "issues" => [],
       "silent_waits" => [],
       "rate_limit" => nil,

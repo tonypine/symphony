@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Walkthrough do
   @proved_by ~r/proved by:/i
   @backticks ~r/`+/
   @separator ~r/\s*(?:›|\s>\s)\s*/u
-  # The check an older `<check> › <test>` proof names: `make-all`, `macos-e2e`, `CI / build`.
+  # The check an older `<check> › <test>` proof names: `backend-ci`, `macos-e2e`, `CI / build`.
   @check_name ~r/^[\w-]+(?:\s+\/\s+[\w-]+)?$/u
   # `QA` as the whole spec, or followed only by a note: `QA (light mode only)`, `QA: desktop`.
   @qa ~r/^qa(?:$|\s*[(:,;]|\s+[-–—]\s)/iu

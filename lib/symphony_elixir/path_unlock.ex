@@ -21,7 +21,7 @@ defmodule SymphonyElixir.PathUnlock do
 
   Either way the path must be on the protected list, or sit in a folder whose files are granted
   one by one (`.github`, `AgentSandboxConfig.file_grant_folders/0`): a grant of
-  `.github/workflows/make-all.yml` lifts that file and leaves the rest of `.github` protected. A grant on an alias of a protected folder
+  `.github/workflows/backend-ci.yml` lifts that file and leaves the rest of `.github` protected. A grant on an alias of a protected folder
   (`.claude/skills`, a symlink to `.agents/skills`) is a grant on the real folder, and lifts it
   under every name (`AgentSandboxConfig.aliases/0`). Each path has a plain description
   (`describe/1`) that a request shows the Director instead of the path.
@@ -173,7 +173,7 @@ defmodule SymphonyElixir.PathUnlock do
   @doc """
   The entries of `paths` a grant may name (`AgentSandboxConfig.grantable?/1`), each once, without a
   leading `./`: the protected list, and one path in a folder whose files are granted one by one
-  (`.github/workflows/make-all.yml`). An alias of a protected folder (`.claude/skills`) is named by
+  (`.github/workflows/backend-ci.yml`). An alias of a protected folder (`.claude/skills`) is named by
   its real folder (`.agents/skills`), so a grant on any of its names lifts it under all of them
   (`AgentSandboxConfig.unlocked_entries/1`).
   """

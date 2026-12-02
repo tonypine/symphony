@@ -208,10 +208,10 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
   defp red, do: [ci: :red, failing_check: "specs", failed_checks: [%{name: "specs", run_id: "77", workflow_name: "ci", conclusion: "FAILURE"}]]
   defp dirty, do: [mergeable: :dirty]
 
-  # Red only on `protected paths`, which a person clears; `past` is what the other checks say.
+  # Red only on `protected-paths-check`, which a person clears; `past` is what the other checks say.
   defp human_only(past) do
-    failed = [%{name: "protected paths", run_id: "5"}]
-    [ci: :red, red_kind: :human_only, past_human_only: past, failing_check: "protected paths", failed_checks: failed]
+    failed = [%{name: "protected-paths-check", run_id: "5"}]
+    [ci: :red, red_kind: :human_only, past_human_only: past, failing_check: "protected-paths-check", failed_checks: failed]
   end
 
   defp pr!(id, attrs), do: World.update(:prs, &Map.update!(&1, "https://github.com/acme/app/pull/#{id}", fn pr -> Map.merge(pr, Map.new(attrs)) end))
@@ -1432,7 +1432,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     @pr_1 "https://github.com/acme/app/pull/1"
     @pr_2 "https://github.com/acme/app/pull/2"
 
-    # A Merging PR whose only red check is `protected paths`, which a person clears (R18).
+    # A Merging PR whose only red check is `protected-paths-check`, which a person clears (R18).
     defp protected_merging!(attrs \\ []) do
       issue_id = ticket!("1", "Merging", human_only(:green) ++ attrs)
       workspace!(issue_id)
@@ -1773,7 +1773,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
         assert PrWatch.dispatch_reason(Map.fetch!(World.get(:issues), issue_id), Config.settings!()) == nil
         refute deciding(issue_id)
         assert {issue_id, "CI green"} in World.calls(:label)
-        assert %{facts: %{ci: :green, failing_check: "protected paths"}} = watch(issue_id)
+        assert %{facts: %{ci: :green, failing_check: "protected-paths-check"}} = watch(issue_id)
         assert moves(issue_id) == []
         stop_supervised!({Repo, @repo_key})
       end
@@ -1850,8 +1850,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
           red_kind: :human_only,
           past_human_only: :green,
           auto_merge: :armed,
-          failing_check: "protected paths",
-          failed_checks: [%{name: "protected paths", run_id: "5"}]
+          failing_check: "protected-paths-check",
+          failed_checks: [%{name: "protected-paths-check", run_id: "5"}]
         )
 
       workspace!(issue_id)
@@ -1875,8 +1875,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
           ci: :red,
           red_kind: :human_only,
           past_human_only: :green,
-          failing_check: "protected paths",
-          failed_checks: [%{name: "protected paths", run_id: "5"}]
+          failing_check: "protected-paths-check",
+          failed_checks: [%{name: "protected-paths-check", run_id: "5"}]
         )
 
       workspace!(issue_id)
@@ -1906,8 +1906,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
           ci: :red,
           red_kind: :human_only,
           past_human_only: :green,
-          failing_check: "protected paths",
-          failed_checks: [%{name: "protected paths", run_id: "5"}]
+          failing_check: "protected-paths-check",
+          failed_checks: [%{name: "protected-paths-check", run_id: "5"}]
         )
 
       pid = start!()
@@ -2249,8 +2249,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
           red_kind: :human_only,
           past_human_only: :green,
           mergeable: :unstable,
-          failing_check: "protected paths",
-          failed_checks: [%{name: "protected paths", run_id: "5"}]
+          failing_check: "protected-paths-check",
+          failed_checks: [%{name: "protected-paths-check", run_id: "5"}]
         )
 
       ruling = SymphonyElixir.Decisions.entry("ruling-c1", ~D[2026-10-16], nil, nil, "Unlock WORKFLOW.md for TP-1")

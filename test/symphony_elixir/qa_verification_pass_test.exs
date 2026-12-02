@@ -470,7 +470,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
     end
 
     defp fail_result do
-      {:ok, %{result: %{verdict: :fail, summary: "CI did not run.", steps: [], findings: ["the make-all workflow never ran on this head"]}, tokens: %{}}}
+      {:ok, %{result: %{verdict: :fail, summary: "CI did not run.", steps: [], findings: ["the backend-ci workflow never ran on this head"]}, tokens: %{}}}
     end
 
     test "a fail on a red head is blocked on CI and handed to the PR watcher, never Rework" do
@@ -491,7 +491,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "**Verdict:** blocked → QA (blocked on CI; the PR watcher routes the head)"
       assert report =~ "Reason: CI is red on this head: coverage (2/4) failed"
-      assert report =~ "- the make-all workflow never ran on this head"
+      assert report =~ "- the backend-ci workflow never ran on this head"
       assert Handoff.signals(@repo_key, @issue_id) == []
     end
 
@@ -846,10 +846,10 @@ defmodule SymphonyElixir.QaVerificationPassTest do
 
     defp unread_gh, do: fn args, _opts -> flunk("the pass read CI: gh #{inspect(args)}") end
 
-    defp make_all(status, conclusion), do: %{"name" => "make-all", "workflowName" => "make-all", "status" => status, "conclusion" => conclusion}
+    defp backend_ci(status, conclusion), do: %{"name" => "backend-ci", "workflowName" => "backend-ci", "status" => status, "conclusion" => conclusion}
 
     test "starts the agent with the step proved, reading no CI, whether the checks passed, run, failed or are absent" do
-      for checks <- [[make_all("COMPLETED", "SUCCESS")], [make_all("IN_PROGRESS", nil)], [make_all("COMPLETED", "FAILURE")], []] do
+      for checks <- [[backend_ci("COMPLETED", "SUCCESS")], [backend_ci("IN_PROGRESS", nil)], [backend_ci("COMPLETED", "FAILURE")], []] do
         RunStore.delete_ticket_state(@issue_id)
         clear_store!()
         record_proof!(1, "test/check_test.exs")
@@ -887,7 +887,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
 
     test "a proof recorded in the older form naming a check is proved by its test, whatever the check" do
       proofs =
-        for check <- ["make-all", "ci", "macos-e2e"] do
+        for check <- ["backend-ci", "ci", "macos-e2e"] do
           RunStore.delete_ticket_state(@issue_id)
           clear_store!()
           record_proof!(1, "#{check} › test/check_test.exs")

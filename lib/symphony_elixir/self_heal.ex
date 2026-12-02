@@ -35,7 +35,7 @@ defmodule SymphonyElixir.SelfHeal do
       the same block differently each time cannot loop. A block whose fix belongs to another repo
       than the last one's is a new break, filed in its own repo rather than compared.
 
-  A CI check that is itself a protection (`protected paths`, `SymphonyElixir.CiPoller.human_only_check?/1`)
+  A CI check that is itself a protection (`protected-paths-check`, `SymphonyElixir.CiPoller.human_only_check?/1`)
   is never filed either: a fix ticket's goal would invite an agent to weaken the guard, so the lane
   asks a person through the Inbox instead (a `Needs Decision` hold). The PR watcher never names
   such a check as a red head's failure (`SymphonyElixir.PrWatch.Fetch`), so this is the backstop.
@@ -313,7 +313,7 @@ defmodule SymphonyElixir.SelfHeal do
     end
   end
 
-  # A CI check that is itself a protection (`protected paths`: only a person may allow the files it
+  # A CI check that is itself a protection (`protected-paths-check`: only a person may allow the files it
   # guards to change) is never a fix ticket's goal: a ticket that asks an agent to make it pass
   # invites weakening the guard. Its name, so the lane asks a person instead; nil for any other.
   defp protection(@ci_prefix <> check), do: if(CiPoller.human_only_check?(%{name: check}), do: check)

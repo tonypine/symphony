@@ -1401,7 +1401,7 @@ defmodule SymphonyElixir.EpicReviewTest do
     @now ~U[2026-10-14 18:30:00Z]
 
     test "waits for CI: no agent pass, no verdict, no report, and the epic stays in Epic Review" do
-      runs = [ci_run("make-all", "completed"), ci_run("macos", "in_progress"), ci_run("release", "queued")]
+      runs = [ci_run("backend-ci", "completed"), ci_run("macos", "in_progress"), ci_run("release", "queued")]
 
       runner = gh_runner(runs)
       log = capture_log(fn -> assert {:error, {:ci_pending, _info}} = run(epic(), gh_runner: runner, now: @now) end)
@@ -1435,7 +1435,7 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "once every run finished the review runs as usual" do
-      runs = [ci_run("make-all", "completed"), ci_run("macos", "completed", %{"conclusion" => "failure"})]
+      runs = [ci_run("backend-ci", "completed"), ci_run("macos", "completed", %{"conclusion" => "failure"})]
 
       assert :ok = run(epic(), gh_runner: gh_runner(runs), now: @now)
 

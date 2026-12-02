@@ -632,7 +632,7 @@ defmodule SymphonyElixir.PrWatch.Fetch do
   # The check a red head is named by: a cancelled one for a `:cancelled` head (beside a check a
   # person must clear, the cancellation is what R19 reruns), the check a person must clear for a
   # `:human_only` head (R18 names it), else the failure CI Fix repairs and the red backstop counts:
-  # never a check a person must clear (`protected paths`, red by design on a PR a person allowed to
+  # never a check a person must clear (`protected-paths-check`, red by design on a PR a person allowed to
   # change protected files), a real failure before a cancellation, and a check the base branch
   # requires before one it doesn't, as far as the watcher knows the base's required checks.
   defp failing_check(:cancelled, failing, _known), do: failing |> Enum.sort_by(&(not cancelled?(&1))) |> Enum.map(& &1.name) |> List.first()

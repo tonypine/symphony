@@ -58,7 +58,7 @@
       "ci": "red",
       "competing": [],
       "conflict_attempts": 0,
-      "failing_check": "protected paths",
+      "failing_check": "protected-paths-check",
       "fix_failures": [],
       "github": "ok",
       "github_reset_at": null,

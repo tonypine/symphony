@@ -1,4 +1,4 @@
-name: pr-description-lint
+name: pr-description-check
 
 on:
   pull_request:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  validate-pr-description:
+  pr-description-check:
     runs-on: ubuntu-latest
 
     steps:

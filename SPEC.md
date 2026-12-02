@@ -1639,7 +1639,7 @@ Fields:
 
 Review-comment options are ignored when `enabled` is not `true`. CI failure dispatch is driven only
 by failed status checks and ignores comment authorship; the ignored reviewer set above does not
-affect CI escalation. A head whose only failed check is `protected paths` is not red: it gets no
+affect CI escalation. A head whose only failed check is `protected-paths-check` is not red: it gets no
 flaky re-run, no CI-fix run and no escalation, and uses no fix attempt, and it reads as its other
 checks, so QA runs once they passed. Only a person clears that check, by a decision
 that allows the change (an option whose `unlocks` grants the protected paths the PR changes; a
@@ -1647,7 +1647,7 @@ grant on a folder reached under several names, such as the shared skills in `.ag
 their `.claude/skills` and `.codex/skills` links, covers it under every name), and
 the issue is asked about it once it reaches `Merging`, where it waits until such a decision covers
 it. When another check fails beside it, the head is red and the CI-fix run's prompt names
-`protected paths` as not the agent's to fix. A red head on an issue parked for a person, outside `tracker.active_states`
+`protected-paths-check` as not the agent's to fix. A red head on an issue parked for a person, outside `tracker.active_states`
 with `needs-human` or another `escalate.labels` label, gets the
 same: no re-run, CI-fix run, escalation or state move, and no fix attempt used. So does a red head on
 an issue in none of `tracker.active_states`, the review states and `Merging`
@@ -3740,7 +3740,7 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   the ticket to `Done`, or to the waiting state with started sub-issues open. Auto-merge goes off
   before a `CI Fix` run, a fix-ticket hold, a conflict wait or a person's question, and whenever the
   ticket is outside `Merging`. A head a person pushed in `Merging` sends the ticket back to the
-  Code Review state. A `protected paths` check that only a person clears asks a person once per
+  Code Review state. A `protected-paths-check` check that only a person clears asks a person once per
   stay in `Merging`, unless the ticket's `PathUnlock` grants cover every protected path the PR
   changes, in which case the head reads as green. The question offers "Allow the
   change", whose `unlocks` carry the protected paths the PR changes (recommended when the ticket's
@@ -3818,6 +3818,32 @@ record, never moves one whose record is closed, and a later poll of the same mer
 The PR and CI watcher owns every CI and merge decision. Pending
 review-comment, merge-conflict, and CI-failure prompt context lookups use the issue's repository
 scope when one is known, and otherwise search the configured repositories.
+
+#### 7.5.2 Workflows on main
+
+Symphony reads every workflow's finished runs on `main` of a configured repo from GitHub's
+`workflow_run` delivery, with no polling of its own (`SymphonyElixir.MainWorkflows`): whatever
+started the run (a merge, a schedule, a person), unless a pull request did. The workflow's name comes
+from the delivery; no list of workflow names is kept. The `release` workflow is read by the release
+build watch (`SymphonyElixir.ReleaseBuild`), which hands it a failure of its release gate's job and
+every published build.
+
+- A failed run (`failure`, `timed_out`) whose jobs ran a step files one Urgent fix ticket for its
+  workflow under the configured repo whose GitHub repository sent the delivery, through Symphony's
+  record, in Todo, at the top of the dispatch queue. It carries the commit, the workflow, job and step
+  that failed, the first error line and the end of the step's log, and what done means. A run whose
+  jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
+  configured for file nothing.
+- One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
+  evidence to it as a comment and moves it back to the top of the queue (the same move as
+  `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
+  after the ticket is terminal files a new one.
+- A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
+  the rest is dispatched as usual. No update hold waits on it (Section 8.2).
+- A run of the workflow that passes on `main` while its fix ticket is open adds a comment saying so
+  and what the ticket still asks for (a check that fails at random is a defect in the check); the
+  ticket is neither closed nor moved. The workflow is red from its failure until a later run passes
+  or its fix ticket is terminal; the state payload lists the red ones under `red_workflows`.
 
 ### 7.6 Ticket State Machine
 
@@ -3902,7 +3928,7 @@ Rules:
   the question, whose option does the same (the third leaves it paused), and the count starts
   again.
 - **Green-head gating.** CI state (`running` / `green` / `red`) is an attribute per PR head, not a
-  state. A failed check only a person clears (`protected paths`) does not make a head red: with no
+  state. A failed check only a person clears (`protected-paths-check`) does not make a head red: with no
   other failure, the head is green once its other checks passed. A green CI gates the merge, not the
   review: the reviewer run MUST dispatch on a conflict-free PR whatever CI says, and a CI failure
   during it MUST NOT interrupt it. Its verdict applies CI's state: an approve on a head the PR
@@ -4245,6 +4271,9 @@ An issue is dispatch-eligible only if all are true:
     the issue dispatches in that poll. A compare that fails changes nothing. A run whose first
     prompt fails to render while the build is behind ends in that hold, with no retry and no failed
     attempt; on a current build the failure is a plain failure.
+  - Neither hold waits on a fix ticket of a workflow that failed on `main` (Section 7.5.2): the
+    build it would wait for cannot publish until its own fix lands. A reason it already holds is
+    cleared.
 - Parent rule passes:
   - A plan parent is an issue with the `plan` label, or `breakdown`, the label's older name
     (case-insensitive); both are accepted.
@@ -5064,7 +5093,7 @@ Current Elixir sandbox behavior:
   `symphony.yml`, `symphony.local.yml`, `.claude/settings.json`, `.git`, `mise.toml`,
   `.tool-versions`, `.github` (CI workflows, actions, `CODEOWNERS`, dependabot),
   `config/settings_ui_exempt.yml`, shell startup files, `~/.gitconfig`, and macOS launch agent
-  roots. A person's grant MAY name one path inside `.github` (`.github/workflows/make-all.yml`),
+  roots. A person's grant MAY name one path inside `.github` (`.github/workflows/backend-ci.yml`),
   which unlocks that path alone: the rest of `.github` stays protected in the run's sandbox, the
   push tools and the merge gate.
 - The instruction files a `WORKFLOW.md` playbook line pulls in (`.symphony/instructions/` by
@@ -5634,7 +5663,7 @@ Scoped GitHub tool extension contract:
   skips them, and what it pushed then counts as the branch's `origin` copy.
   CI SHOULD therefore fail a pull request from a Symphony branch whose own
   commits since the merge-base with the base branch change a write-protected
-  path (Symphony's `protected-paths` workflow runs
+  path (Symphony's `protected-paths-check` workflow runs
   `mix protected_paths.check`), unless a person with write access other than
   the pull request's author waives it.
 - `github_merge_pull_request`, if exposed, MUST merge only the current
@@ -6349,10 +6378,11 @@ Minimum endpoints:
     MT-1 to land (shares 2 files)`.
   - `red_bases` lists each check that is red on a base branch and holds watched PRs (rule R23 of
     `docs/pr-ci-decisions.md`), once per base and check: `base`, `check` and the
-    `issue_identifiers` waiting for it to go green. A row leaves once the base is green. A repo whose
-    release gate is red on `main` (`SymphonyElixir.ReleaseGate`) has a row too: `base` `main`,
-    `check` the gate's job (`release gate`) and the `issue_identifiers` its hold keeps from
-    dispatch; it leaves once the gate is green.
+    `issue_identifiers` waiting for it to go green. A row leaves once the base is green.
+  - `red_workflows` lists each workflow whose last run on `main` of a configured repo failed
+    (`SymphonyElixir.MainWorkflows`, Section 7.5): `repo_key`, `workflow`, the commit (`sha`), the
+    `job` and `step` that failed and its `fix_ticket`. A row leaves once a later run of the workflow
+    passes on `main` or its fix ticket is terminal. A red workflow holds no ticket back.
   - `issues` lists the tickets the PR and CI watcher watches, each with `issue_id`, `identifier`,
     `repo_key` and `watch`: `facts`, the facts the decision table reads (`docs/pr-ci-decisions.md`)
     plus `pr_url`, `head_sha`, `source` (`poll`), `read_at`, `github` (`ok` or `rate_limited`, with

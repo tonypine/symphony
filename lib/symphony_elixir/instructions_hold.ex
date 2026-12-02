@@ -12,9 +12,9 @@ defmodule SymphonyElixir.InstructionsHold do
   build that includes the base branch's head: a `:build` reason on its pause
   (`waits_on: %{commit: sha}`), set by the rule "Instructions update hold", that reads "Holding for
   the v0.0.1.839 build: the instructions on main need it". The `skip-update-hold` label does not
-  opt out. The release gate's fix ticket does (`SymphonyElixir.ReleaseGate.fix_ticket?/3`): the build
-  it would wait for cannot publish until its own fix lands, so it is never held, and a reason it
-  already holds is cleared.
+  opt out. A fix ticket for a workflow that failed on `main` does
+  (`SymphonyElixir.MainWorkflows.fix_ticket?/3`): the build it would wait for cannot publish until its
+  own fix lands, so it is never held, and a reason it already holds is cleared.
 
   `resolve/4`, in the poll task, compares the running build's commit with the base branch on GitHub
   (`SymphonyElixir.GitHub.PullRequest.compare_to_branch/4`) and brings each polled ticket's pause in
@@ -29,7 +29,7 @@ defmodule SymphonyElixir.InstructionsHold do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Config, Pauses, ReleaseBuild, ReleaseGate}
+  alias SymphonyElixir.{BuildInfo, Config, MainWorkflows, Pauses, ReleaseBuild}
   alias SymphonyElixir.GitHub.{PullRequest, Repo}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Repo.Status, as: RepoStatus
@@ -109,11 +109,11 @@ defmodule SymphonyElixir.InstructionsHold do
   already stays while the build still lacks its commit); once the build is not behind, every such
   reason is cleared. A failed compare changes nothing. Returns what `check/2` said. `opts`: those of
   `check/2`, and `:fix_ticket?` (`repo_key, identifier -> boolean`, default
-  `SymphonyElixir.ReleaseGate.fix_ticket?/2`): the release gate's fix ticket is never held.
+  `SymphonyElixir.MainWorkflows.fix_ticket?/2`): a fix ticket of a workflow on `main` is never held.
   """
   @spec resolve([Issue.t()], String.t() | nil, keyword()) :: {:ok, behind() | nil} | {:error, term()}
   def resolve(issues, repo_key, opts \\ []) do
-    fix_ticket? = Keyword.get(opts, :fix_ticket?, &ReleaseGate.fix_ticket?/2)
+    fix_ticket? = Keyword.get(opts, :fix_ticket?, &MainWorkflows.fix_ticket?/2)
 
     tickets =
       for %Issue{id: issue_id} = issue when is_binary(issue_id) <- issues,
@@ -127,7 +127,7 @@ defmodule SymphonyElixir.InstructionsHold do
     end
   end
 
-  # The release gate's fix ticket is synced as on a current build: never held.
+  # A fix ticket of a workflow on main is synced as on a current build: never held.
   defp sync_tickets({:ok, behind} = result, tickets, _repo_key) do
     Enum.each(tickets, fn {ticket_repo_key, issue, fix_ticket?} -> sync(ticket_repo_key, issue, if(fix_ticket?, do: nil, else: behind)) end)
     result

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Which groups of Mac checks (.github/workflows/mac-checks.yml) a pull request needs, from the
+# Which groups of Mac checks (.github/workflows/macos-checks.yml) a pull request needs, from the
 # paths it changed, one per line on stdin. Prints `<group>=true|false` for each group and `any`,
 # as GitHub's step outputs. The first argument is the conclusion of the release gate's last run on
 # main: while it is `failure`, every group runs, so a pull request proves a fix for a check its own
@@ -16,7 +16,7 @@ all() { build=true unit=true sandbox=true helpers=true driver=true update=true s
 while IFS= read -r path; do
   case "$path" in
     # The checks themselves, and the lock the desktop steps run under: prove the whole set.
-    .github/workflows/macos.yml | .github/workflows/mac-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh) all ;;
+    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh) all ;;
   esac
   case "$path" in
     macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | priv/qa_driver/* | .xcode-version) build=true ;;

@@ -216,7 +216,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
 
     test "a pushed head an In Progress run left with no signal does not advance, on a pending rework signal" do
       :ok = put_pending_conflict()
-      green = [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]
+      green = [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
       Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-fixed", checks: green}})
 
       assert_raise RuntimeError, ~r/pushed_head_handoff_failed.*handoff_signal_missing/, fn ->

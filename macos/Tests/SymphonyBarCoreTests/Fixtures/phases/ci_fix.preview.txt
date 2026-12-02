@@ -14,11 +14,11 @@ A ci_fix run follows these steps (the default list, `phases.ci_fix.steps`):
 5. `failed_check` The failed check · machine · times out after 60 min · on failure returns to `fix`
    - `symphony:failed_check`
    - can only be proved by CI: dialyzer (its full run of the whole code base takes longer than a run's step allows)
-   - can only be proved by CI: protected paths (it reads the pull request's author and reviews on GitHub)
-   - can only be proved by CI: validate-pr-description (it reads the pull request's description on GitHub)
-   - can only be proved by CI: macos (it only sums up the Mac checks, which the step runs itself)
-   - can only be proved by CI: mac checks › Test the QA signing identity script (it changes the keychain of the machine it runs on)
-   - can only be proved by CI: mac checks › Test update, restart and rollback (it signs, installs and launches the app on the machine it runs on)
+   - can only be proved by CI: protected-paths-check (it reads the pull request's author and reviews on GitHub)
+   - can only be proved by CI: pr-description-check (it reads the pull request's description on GitHub)
+   - can only be proved by CI: macos-ci (it only sums up the Mac checks, which the step runs itself)
+   - can only be proved by CI: macos checks › Test the QA signing identity script (it changes the keychain of the machine it runs on)
+   - can only be proved by CI: macos checks › Test update, restart and rollback (it signs, installs and launches the app on the machine it runs on)
 6. `window_tests` Window tests · machine · times out after 120 min · on failure returns to `fix`
    - `symphony:window_tests`
 7. `handoff` Hand off: push the fix · delegated

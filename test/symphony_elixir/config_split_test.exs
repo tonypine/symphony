@@ -246,7 +246,7 @@ defmodule SymphonyElixir.ConfigSplitTest do
       hooks:
         after_create: echo setup
       # The GitHub check that runs this repo's automated tests.
-      proof_check: make-all
+      proof_check: backend-ci
       ---
       Repo prompt
       """)
@@ -262,12 +262,12 @@ defmodule SymphonyElixir.ConfigSplitTest do
   end
 
   test "a dropped proof check loads whatever its value" do
-    for value <- ["make-all", "", "  ", ["make-all"], nil, 3] do
+    for value <- ["backend-ci", "", "  ", ["backend-ci"], nil, 3] do
       assert {:ok, workflow} = RepoWorkflowSchema.parse(%{"proof_check" => value, "validation" => ["mix test"]})
       assert RepoWorkflowSchema.to_config_map(workflow) == %{"validation" => ["mix test"]}
     end
 
-    assert {:ok, _workflow} = RepoWorkflowSchema.parse(%{proof_check: "make-all"})
+    assert {:ok, _workflow} = RepoWorkflowSchema.parse(%{proof_check: "backend-ci"})
   end
 
   test "Symphony's own WORKFLOW.md no longer names a proof check" do

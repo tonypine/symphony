@@ -19,7 +19,7 @@ mise exec -- mix setup
 ### Xcode
 
 `.xcode-version` at the repo root pins the one Xcode every macOS workflow on `macos-26` builds
-the Mac app with (`mac-checks.yml`, `release.yml`), so CI and the release compile with the same
+the Mac app with (`macos-checks.yml`, `release.yml`), so CI and the release compile with the same
 Swift. The policy is the newest Xcode installed on GitHub's `macos-26` runner image.
 `scripts/ci/xcode-developer-dir.sh` prints its `/Applications/Xcode_<version>.app/Contents/Developer`
 for `DEVELOPER_DIR` and fails, naming the wanted version and the Xcodes found, when the runner
@@ -273,7 +273,7 @@ The tests tagged `:unix_socket` listen on a unix socket in the temp folder, as t
 on macOS. The agent sandbox refuses that bind, so `test/test_helper.exs` skips them there too; CI
 runs them.
 
-The [`seatbelt` workflow](../.github/workflows/seatbelt.yml) runs the same command on the newest
+The [`sandbox-ci` workflow](../.github/workflows/sandbox-ci.yml) runs the same command on the newest
 macOS runner image, on pull requests and pushes to `main` that change `lib/symphony_elixir/verification/`,
 `lib/symphony_elixir/agent_sandbox_config.ex`, `lib/symphony_elixir/http_server.ex`, the
 dashboard scripts (`scripts/qa-dashboard-server.sh`, `scripts/qa-dashboard-build.sh`), the code
@@ -285,20 +285,20 @@ The test tagged `:appkit_dialog` runs a minimal AppKit program under the agent p
 that it draws no window and that the Bash hook refuses to start it, and records whether it checks
 in with LaunchServices and shows a crash dialog (see [security](security.md#no-windows-on-the-host-desktop)).
 It puts windows and dialogs on screen itself, so never run it on your Mac: the
-[`appkit-dialog` workflow](../.github/workflows/appkit-dialog.yml) runs it on a disposable macOS
+[`macos-dialog-check` workflow](../.github/workflows/macos-dialog-check.yml) runs it on a disposable macOS
 runner, weekly and on pull requests that change the probe, the test, the hook or
 `lib/symphony_elixir/agent_sandbox_config.ex`. It is not a required check.
 
 ## Required checks
 
-`main` requires the `make-all`, `macos` and `validate-pr-description` checks. A required check
+`main` requires the `backend-ci`, `macos-ci` and `pr-description-check` checks. A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge
 waits on it forever. Don't put a `paths` filter on the trigger of a workflow that holds a
 required check. Run it on every pull request, decide in a first job whether anything relevant
 changed, skip the expensive jobs when nothing did, and end with a gate job under the required
 name that passes when they passed or were skipped. Give the gate job `if: ${{ !cancelled() }}`,
 not `always()`: a run cancelled by a newer push then leaves the gate cancelled instead of failed,
-so the PR watcher doesn't rerun it or send the ticket to CI Fix. The [`macos` workflow](../.github/workflows/macos.yml)
+so the PR watcher doesn't rerun it or send the ticket to CI Fix. The [`macos-ci` workflow](../.github/workflows/macos-ci.yml)
 does this, and only builds the app when `macos/`, `scripts/install-macos.sh` or the workflow
 itself changed.
 

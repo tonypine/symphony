@@ -529,7 +529,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       summary: "CI runs faster.",
       text: "Run the steps in parallel.",
       checks: [
-        %{id: "c1", kind: "outcome", statement: "The make-all check passes.", proof: "ci", ci_check: "make-all"},
+        %{id: "c1", kind: "outcome", statement: "The backend-ci check passes.", proof: "ci", ci_check: "backend-ci"},
         %{id: "c2", kind: "outcome", statement: "The tests run faster than on main.", proof: "ci"}
       ],
       size: %{tokens: 1_000, runs: 1}
@@ -540,7 +540,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       :ok
     end
 
-    defp ci_read, do: read(ci: :green, check_names: ["make-all"], running_checks: [], failed_checks: [])
+    defp ci_read, do: read(ci: :green, check_names: ["backend-ci"], running_checks: [], failed_checks: [])
     defp ci_ctx(attrs \\ []), do: ctx(:merging, Keyword.merge([read: ci_read(), facts: %{merge_guard: :ci_checks}], attrs))
 
     test "R28b records the check a passed CI check proves, with no run and no move, each time it is decided on the head" do
@@ -584,7 +584,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert_received {:move, @issue_id, "Rework"}
       assert_received {:comment, @issue_id, "Symphony moved this ticket to Rework: " <> rest}
       assert rest =~ "The run that read the pull request's checks on the head head-1 did not prove"
-      assert rest =~ "[c1] The make-all check passes.; [c2] The tests run faster than on main."
+      assert rest =~ "[c1] The backend-ci check passes.; [c2] The tests run faster than on main."
       assert rest =~ "The run said: The tests took as long as on main. A rework run works on it on the same pull request."
       signals = TicketState.recent_signals(RunStore.get_ticket_state(@issue_id))
       assert [%{name: "review verdict", details: %{outcome: "ci_checks_unproved"}} | _] = signals
@@ -960,7 +960,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       action = action("R18", :decision, args: %{question: "q", options: []}, owner: :person)
       read = read(protected_paths: ["WORKFLOW.md", ".agents/skills"])
 
-      assert %{outcome: :applied} = Apply.apply(action, ctx(:code_review, facts: %{failing_check: "protected paths"}, read: read))
+      assert %{outcome: :applied} = Apply.apply(action, ctx(:code_review, facts: %{failing_check: "protected-paths-check"}, read: read))
 
       assert_received {:comment, @issue_id, "## Decision needed: Protected files changed on TP-7" <> body}
       files = "the workflow settings file, which runs commands on your Mac and the agents' shared guides, also linked from the Claude and Codex agents' folders"
@@ -1109,7 +1109,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
   end
 
   test "a Merging PR whose only red check is one a person clears asks a person, auto-merge off first (R18)" do
-    action = action("R18", :decision, args: %{question: "Only the `protected paths` check is red", options: []}, owner: :person)
+    action = action("R18", :decision, args: %{question: "Only the `protected-paths-check` check is red", options: []}, owner: :person)
     :ok = RunStore.clear()
     :ok = TicketPullRequest.record_created(@repo_key, @issue_id, @pr_url, "auto/TP-7")
     read = read(protected_paths: ["config/settings_ui_exempt.yml"])

@@ -119,7 +119,7 @@ defmodule SymphonyElixir.QaPreCheckTest do
       1. Open it. Proved by: QA
       2. Run it. Proved by: `test/symphony_elixir/check_test.exs`
       3. Close it.
-      4. Fold it. Proved by: `make-all` › `test/nowhere_test.exs`
+      4. Fold it. Proved by: `backend-ci` › `test/nowhere_test.exs`
       """
 
       assert [%{number: 2, proof: %{by: :test, test: "test/symphony_elixir/check_test.exs"}}, %{number: 4, proof: %{test: "test/nowhere_test.exs"}}] =
@@ -137,25 +137,25 @@ defmodule SymphonyElixir.QaPreCheckTest do
     end
 
     test "no report line says a check passed on the head or that the test is in the checkout" do
-      lines = "1. Run it. Proved by: `make-all` › `test/symphony_elixir/check_test.exs`" |> steps() |> QaPreCheck.proved() |> QaPreCheck.report_checks()
+      lines = "1. Run it. Proved by: `backend-ci` › `test/symphony_elixir/check_test.exs`" |> steps() |> QaPreCheck.proved() |> QaPreCheck.report_checks()
 
       assert [%{detail: detail}] = lines
       refute detail =~ "passed"
       refute detail =~ "in the checkout"
-      refute detail =~ "make-all"
+      refute detail =~ "backend-ci"
     end
   end
 
   describe "missing_test/3" do
     test "a test name, a scenario name, a name with a slash or a bare file name is found in the checkout", context do
       for spec <- [
-            ~s(`make-all` › "reports pass when the check passed"),
+            ~s(`backend-ci` › "reports pass when the check passed"),
             "`macos-e2e` › update, restart and rollback",
-            "`make-all` › `check_test.exs:2`",
-            ~s(`make-all` › `test/symphony_elixir/check_test.exs` › "reports pass when the check passed"),
-            "`make-all` › Walkthrough.steps",
+            "`backend-ci` › `check_test.exs:2`",
+            ~s(`backend-ci` › `test/symphony_elixir/check_test.exs` › "reports pass when the check passed"),
+            "`backend-ci` › Walkthrough.steps",
             "`.github/workflows`",
-            ~s(`make-all` › `test/symphony_elixir/check_test.exs` › "handles a/b input")
+            ~s(`backend-ci` › `test/symphony_elixir/check_test.exs` › "handles a/b input")
           ] do
         assert missing(spec, context) == nil, spec
       end
@@ -168,8 +168,8 @@ defmodule SymphonyElixir.QaPreCheckTest do
       approved = "an approved plan's record is in the waiting state at once, and stays there when Linear refuses the move"
 
       for spec <- [
-            "make-all › #{moves}: #{approved}",
-            "make-all › #{full}",
+            "backend-ci › #{moves}: #{approved}",
+            "backend-ci › #{full}",
             "`#{full}`",
             "`#{status}: #{full}`",
             ~s(`#{moves}:3: "#{approved}"`),
@@ -179,10 +179,10 @@ defmodule SymphonyElixir.QaPreCheckTest do
             "`test #{full} (2.1ms) [L#7]`",
             ~s(`the stall check and the no-progress watchdog says "stalled" in the log`),
             "`#{status}: outside any describe`",
-            "`make-all` › `.github/workflows macos-e2e.yml`",
+            "`backend-ci` › `.github/workflows macos-e2e.yml`",
             "`symphony_elixir names are listed here`",
             "`docs/x.md matches the partials`",
-            "make-all › symphony.yml is required before children are built",
+            "backend-ci › symphony.yml is required before children are built",
             "`test/symphony_elixir/playbook_catalog_test.exs: docs/x.md matches the partials`"
           ] do
         assert missing(spec, context) == nil, spec
@@ -195,13 +195,13 @@ defmodule SymphonyElixir.QaPreCheckTest do
       handoff = ~s(the Inbox lists a quiet handoff, and Unblock lifts it, answering its question "Run it again")
 
       for spec <- [
-            "`make-all` › #{moves}: #{handoff}",
-            "`make-all` › the Director's moves › #{handoff}",
+            "`backend-ci` › #{moves}: #{handoff}",
+            "`backend-ci` › the Director's moves › #{handoff}",
             "`the Director's moves #{handoff}`",
-            ~s(make-all › #{moves}: "#{handoff}"),
-            ~s(make-all › #{moves}: a quiet handoff stays when its question is answered "Keep it paused"),
-            ~s(make-all › #{moves} › "Run" runs it, "Stop" stops it),
-            ~s(make-all › #{moves} › "Run" runs it, "Stop" stops "it")
+            ~s(backend-ci › #{moves}: "#{handoff}"),
+            ~s(backend-ci › #{moves}: a quiet handoff stays when its question is answered "Keep it paused"),
+            ~s(backend-ci › #{moves} › "Run" runs it, "Stop" stops it),
+            ~s(backend-ci › #{moves} › "Run" runs it, "Stop" stops "it")
           ] do
         assert missing(spec, context) == nil, spec
       end
@@ -217,10 +217,10 @@ defmodule SymphonyElixir.QaPreCheckTest do
         "`test/symphony_elixir/missing_test.exs: does it`",
         "`Walkthrough.steps parses it`",
         "`docs/x.md is nowhere`",
-        ~s(make-all › "never "here""),
-        ~s(make-all › "test/symphony_elixir/gone_test.exs"),
-        "`make-all` › the QA pre-check's test file",
-        ~s(`make-all` › `test/symphony_elixir/check_test.exs` › "only in the other file")
+        ~s(backend-ci › "never "here""),
+        ~s(backend-ci › "test/symphony_elixir/gone_test.exs"),
+        "`backend-ci` › the QA pre-check's test file",
+        ~s(`backend-ci` › `test/symphony_elixir/check_test.exs` › "only in the other file")
       ]
 
       assert Enum.map(specs, &missing(&1, context)) == [

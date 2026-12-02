@@ -106,7 +106,7 @@ defmodule SymphonyElixir.WalkthroughTest do
 
     test "refuses a check name, a QA proof, a step the walkthrough lacks and an author's Proved by: QA" do
       for {proofs, message} <- [
-            {[%{"step" => 1, "test" => "make-all › test/x_test.exs"}], "name the test only, never a check"},
+            {[%{"step" => 1, "test" => "backend-ci › test/x_test.exs"}], "name the test only, never a check"},
             {[%{"step" => 1, "test" => "ci > test/x_test.exs"}], "name the test only, never a check"},
             {[%{"step" => 1, "test" => "QA"}], "`QA` is not a test"},
             {[%{"step" => 1, "test" => "`test/x_test.exs`"}], "one non-blank line without backticks"},
@@ -191,7 +191,7 @@ defmodule SymphonyElixir.WalkthroughTest do
       steps = Walkthrough.steps("1. Do it.")
 
       results =
-        for check <- ["make-all", "macos-e2e", "ci", "CI / build", "any_check"] do
+        for check <- ["backend-ci", "macos-e2e", "ci", "CI / build", "any_check"] do
           recorded = [%{step: 1, test: "#{check} › test/b_test.exs: does it"}]
           {Walkthrough.with_recorded_proofs(steps, recorded), Walkthrough.proof_steps(recorded)}
         end
@@ -199,14 +199,14 @@ defmodule SymphonyElixir.WalkthroughTest do
       assert [{[%{proof: %{by: :test, test: "test/b_test.exs: does it"}}], [%{number: 1, proof: %{by: :test, test: "test/b_test.exs: does it"}}]}] =
                Enum.uniq(results)
 
-      assert Walkthrough.proof_test("make-all > does it") == "does it"
+      assert Walkthrough.proof_test("backend-ci > does it") == "does it"
     end
 
     test "a test's own file or a name with spaces before the separator stays part of the test" do
       assert Walkthrough.proof_test("test/b_test.exs › does it") == "test/b_test.exs › does it"
       assert Walkthrough.proof_test("b_test.exs › does it") == "b_test.exs › does it"
       assert Walkthrough.proof_test("the panel › folds") == "the panel › folds"
-      assert Walkthrough.proof_test("make-all › ") == "make-all ›"
+      assert Walkthrough.proof_test("backend-ci › ") == "backend-ci ›"
       assert Walkthrough.proof_test("  test/b_test.exs  ") == "test/b_test.exs"
     end
   end

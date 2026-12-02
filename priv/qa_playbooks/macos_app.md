@@ -421,7 +421,7 @@ GitHub or Linear in QA:
     and nothing says why." and its buttons **Check Now** (prominent) and **Open Ticket**; Open
     Ticket opens TP-702's page.
   - Inbox, Decisions: TP-703's review has **What the watcher found** above its options, with the
-    failing check `protected paths` and the files `WORKFLOW.md` and
+    failing check `protected-paths-check` and the files `WORKFLOW.md` and
     `config/settings_ui_exempt.yml`; "Drop the change in Rework" is marked Recommended. Send
     Decision moves the selection to TP-706 and shows "TP-703 Sending your decision" with **Undo**;
     10 s later it posts `POST /api/v1/control/decide` and the banner reads "Sent your decision".
@@ -947,7 +947,7 @@ the app in one appearance:
 After an update: the signed release pair. The `qa_build` app is signed ad hoc and has no update
 key, so it never installs an update. When a step judges what the app shows once an update
 installed, or once a failed one was rolled back, use the signed release pair instead. Whether the
-install works is proved by the `macos` check's update test, not by you: do not report the install itself as a
+install works is proved by the `macos-ci` check's update test, not by you: do not report the install itself as a
 step you proved, judge what the app shows.
 
 **One-time setup on the QA host.** The QA host gets a persistent test identity, installed and

@@ -117,14 +117,14 @@ same check locally (cwd is `macos/`, after the commands above):
 ../scripts/release/smoke_test.sh build/Symphony.app/Contents/Resources/symphony "$PWD/../symphony.yml"
 ```
 
-The release workflow runs only on pushes to `main`, so pull request CI (`make-all`'s `build`
+The release workflow runs only on pushes to `main`, so pull request CI (`backend-ci`'s `build`
 job) runs the same script on the escript, without the service step only the release
 needs. Locally, `make smoke` does the same. A pull request that changes how the release is
 built or started (`rel/`, `mix.exs`, `mix.lock`, `mise.toml`, the `Makefile`, `config/`'s
 `config.exs` and `runtime.exs`, `ReleaseNode`, `ReleaseCookie`, the `CLI` entry point and
 `Paths`, `scripts/release/`, the pinned Xcode, the sample `symphony.yml`, or the `release`
 workflow) also runs the Mac checks' `smoke` group (`scripts/ci/mac-check-groups.sh`,
-[`mac-checks.yml`](../.github/workflows/mac-checks.yml)): on the self-hosted runner it builds the
+[`macos-checks.yml`](../.github/workflows/macos-checks.yml)): on the self-hosted runner it builds the
 release and the app as `release` does and runs the whole script on the app's launcher, service
 step included. Every merge to `main` runs it again in the release gate.
 
@@ -137,39 +137,43 @@ repo that doesn't exist.
 A merge to `main` starts one `release` run. Its gate is the Mac checks with every group on, from a
 clean build, in three jobs that start together (TP-1591):
 
-- `release gate / mac checks (app)`, on one self-hosted runner: the script tests that need a Mac,
+- `release gate / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the update test and the install script.
   The smoke test builds the Symphony release for this run's build number from nothing and files it
   in the build store; the update test's two releases compile on top of it in the same job.
-- `release gate / mac checks (tests)`, on the other runner: the Swift tests from a clean debug
+- `release gate / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
   build, the gallery on that build, the agent-sandbox build and the QA driver's tests.
-- `release gate / mac checks (scripts)`, on Linux: the Xcode selection script and the shared test
+- `release gate / macos checks (scripts)`, on Linux: the Xcode selection script and the shared test
   helpers.
 
 The `release` job needs all three, so a red gate publishes nothing. It takes the app's executable
 and the smoke-tested release from the build store (building either from nothing when the store has
 none), signs, smoke-tests the signed app, packages and publishes.
 
-## When the release gate fails
+## When a workflow fails on main
 
-A merge to `main` whose release gate fails publishes nothing. Symphony files one Urgent fix ticket
-in Todo with the failure (a later failure is added to it while it is open), and moves it back to
-Todo itself if it ever sits in Backlog. While the gate is red:
+Symphony reads every workflow's runs on `main` from GitHub's `workflow_run` delivery
+(`SymphonyElixir.MainWorkflows`): the release gate, `backend-ci` on every merge, `sandbox-ci` on the
+merges that touch its paths, and the scheduled ones such as `sandbox-profile-check` and `macos-dialog-check`.
+A run that fails there, whatever started it, files one Urgent fix ticket for that workflow, in
+Todo, through Symphony's record, with the commit, the workflow, job and step that failed, the first
+error line and the end of the step's log, and what done means. A later failure of the same
+workflow is added to that ticket while it is open; another workflow's failure files its own. A
+cancelled run, a run no machine took, and a pull request's run file nothing.
 
-- the fix ticket is the only ticket of the repository Symphony dispatches; every other one reads
-  "Holding while the release gate on main is red: TP-… is fixing it";
-- no app-update hold waits on the fix ticket, since the build it would wait for publishes only once
-  its fix lands;
-- a ticket held for a build whose gate failed waits for the later build that carries its commit,
-  and its line names that build, never the failed one.
+A fix ticket holds nothing back: every other ticket is dispatched as usual. It is filed at the top
+of the dispatch queue, and moved back there when a later failure reuses it, so it starts first.
+No app-update hold waits on it, since the build it would wait for publishes only once its fix lands.
 
-The hold follows the gate, not the fix ticket. It lifts as soon as a `release` run on `main` passes
-the gate: a later build, or a rerun of the run that failed on the same commit. Symphony then starts
-a dispatch pass at once, so held tickets do not wait for the next poll, and every poll compares the
-gate with the builds it keeps in case GitHub's delivery was missed. It also lifts when the fix
-ticket is closed. While the gate is red, `/api/v1/state` lists it under `red_bases` with the tickets
-it holds.
+A merge to `main` whose release gate fails publishes nothing, and a ticket held for a build whose
+gate failed waits for the later build that carries its commit; its line names that build, never
+the failed one.
 
-A build that passes with the fix ticket still open (the check passed with no fix merged) adds a
+A workflow is red from its failure until a later run of it passes on `main` (for the release gate,
+a later build or a rerun of the run that failed; every poll also compares the gate with the builds
+Symphony keeps, in case GitHub's delivery was missed), or until its fix ticket is closed. While it
+is red, `/api/v1/state` lists it under `red_workflows` with its fix ticket.
+
+A run that passes with the fix ticket still open (the check passed with no fix merged) adds a
 comment to the ticket: a check that fails at random is a defect in the check, and the ticket still
 asks for it. The fix ticket is not closed or moved; it runs on as an ordinary ticket.
