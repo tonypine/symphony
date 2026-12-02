@@ -13,6 +13,7 @@ defmodule SymphonyElixir.Config do
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.ManagedClone
   alias SymphonyElixir.OpenRouter.Models, as: OpenRouterModels
+  alias SymphonyElixir.RepoPrefix
   alias SymphonyElixir.Routing.Resolver, as: RoutingResolver
   alias SymphonyElixir.RunKind
   alias SymphonyElixir.Secret
@@ -121,6 +122,20 @@ defmodule SymphonyElixir.Config do
   def repo(repo_key) do
     with {:ok, system_config} <- system() do
       find_repo(system_config, repo_key)
+    end
+  end
+
+  @doc """
+  `repo_key`'s effective identifier prefix (`SymphonyElixir.RepoPrefix`): its `prefix`, else its
+  default one, never a team key the settings name nor another repo's prefix. `team_keys` adds the
+  team keys found through Linear (`SymphonyElixir.RepoTeams`), by repo key, so a default avoids them too.
+  """
+  @spec repo_prefix(String.t() | nil, RepoPrefix.team_keys()) :: {:ok, String.t()} | {:error, term()}
+  def repo_prefix(repo_key, team_keys \\ %{}) do
+    with {:ok, system_config} <- system(),
+         {:ok, repo} <- find_repo(system_config, repo_key) do
+      keys = Map.merge(SystemSchema.static_team_keys(system_config), team_keys, fn _name, static, found -> Enum.uniq(static ++ found) end)
+      {:ok, system_config.repos |> RepoPrefix.effective(keys) |> Map.fetch!(repo.name)}
     end
   end
 

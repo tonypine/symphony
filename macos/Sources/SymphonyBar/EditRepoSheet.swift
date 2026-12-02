@@ -155,6 +155,16 @@ private struct EditRoutingForm: View {
     var body: some View {
         Form {
             Section {
+                DirectorTextField(EditRepo.prefixTitle, text: $model.draft.prefix, placeholder: prefixPlaceholder)
+                    .accessibilityIdentifier("repo-prefix-field")
+                if let problem = model.prefixProblem {
+                    caption(problem.message, problem: true)
+                        .accessibilityIdentifier("repo-prefix-problem")
+                } else {
+                    caption(EditRepo.prefixExplanation)
+                }
+            }
+            Section {
                 HStack {
                     Picker("Project", selection: model.project) {
                         Text("No project").tag(String?.none)
@@ -175,7 +185,7 @@ private struct EditRoutingForm: View {
                         if model.labelsState == .loading { ProgressView().controlSize(.small) }
                     }
                 }
-                if case let .failure(problem) = model.validation {
+                if case let .failure(problem) = model.validation, problem != model.prefixProblem {
                     Label(problem.message, systemImage: "exclamationmark.circle")
                         .font(.caption)
                         .foregroundStyle(.red)
@@ -215,6 +225,10 @@ private struct EditRoutingForm: View {
             EditSaveErrorSection(message: model.saveError)
         }
         .formStyle(.grouped)
+    }
+
+    private var prefixPlaceholder: String {
+        EditRepo.prefixPlaceholder(key: editing.key, prefixes: model.prefixes)
     }
 
     private var labelsPlaceholder: String {

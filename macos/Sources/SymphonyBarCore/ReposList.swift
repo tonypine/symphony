@@ -58,6 +58,24 @@ public struct RepoStatus: Equatable {
         }
     }
 
+    /// The repo's identifier prefix as Symphony reads it: the one set, the one in use, the one it has with none set,
+    /// and the Linear team keys a prefix must not equal.
+    public struct Prefix: Equatable {
+        /// `prefix` as set in `symphony.yml`, nil when none is.
+        public var set: String?
+        public var effective: String
+        /// The prefix the default rule gives the repo when none is set.
+        public var defaultPrefix: String
+        public var teamKeys: [String]
+
+        public init(set: String? = nil, effective: String, defaultPrefix: String, teamKeys: [String] = []) {
+            self.set = set
+            self.effective = effective
+            self.defaultPrefix = defaultPrefix
+            self.teamKeys = teamKeys
+        }
+    }
+
     public var key: String
     public var isDefault: Bool
     public var baseBranch: String?
@@ -69,6 +87,8 @@ public struct RepoStatus: Equatable {
     /// Nil until Symphony fetched the repo before a dispatch.
     public var lastFetch: Fetch?
     public var worktrees: [Worktree]
+    /// Nil from a Symphony older than repo prefixes.
+    public var prefix: Prefix?
 
     public init(
         key: String,
@@ -79,8 +99,10 @@ public struct RepoStatus: Equatable {
         route: RepositoryRoute = RepositoryRoute(),
         workflow: Workflow = Workflow(state: .valid),
         lastFetch: Fetch? = nil,
-        worktrees: [Worktree] = []
+        worktrees: [Worktree] = [],
+        prefix: Prefix? = nil
     ) {
+        self.prefix = prefix
         self.key = key
         self.isDefault = isDefault
         self.baseBranch = baseBranch
@@ -183,7 +205,18 @@ public enum ReposAPI {
             worktrees: (repo.worktrees ?? []).compactMap { worktree in
                 guard let identifier = worktree.issueIdentifier ?? worktree.issueId else { return nil }
                 return RepoStatus.Worktree(issueIdentifier: identifier, path: worktree.path, workerHost: worktree.workerHost)
-            }
+            },
+            prefix: prefix(repo)
+        )
+    }
+
+    private static func prefix(_ repo: Payload.Repo) -> RepoStatus.Prefix? {
+        guard let effective = repo.effectivePrefix else { return nil }
+        return RepoStatus.Prefix(
+            set: repo.prefix,
+            effective: effective,
+            defaultPrefix: repo.defaultPrefix ?? effective,
+            teamKeys: repo.teamKeys ?? []
         )
     }
 
@@ -263,6 +296,10 @@ public enum ReposAPI {
             let workflow: Workflow?
             let lastFetch: Fetch?
             let worktrees: [Worktree]?
+            let prefix: String?
+            let effectivePrefix: String?
+            let defaultPrefix: String?
+            let teamKeys: [String]?
         }
 
         struct Failure: Decodable {
