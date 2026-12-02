@@ -496,6 +496,37 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.outdated(@issue_id) == nil
     end
 
+    test "outdated/1: a plan version a steer delivered to the newest coding run is the one its code is written from" do
+      plan!()
+      run_id = "run-coding-1"
+      put_dispatch(@repo_key, @issue_id, kind: :implementation, run_id: run_id)
+      plan!()
+
+      steered = fn run_id, delivered, version ->
+        payload = %{text: "Plan changed.", when: "next_turn", trigger: "message", plan_version: version}
+        payload = if delivered, do: Map.put(payload, :delivered, %{how: "next_turn", at: "2026-12-02T10:00:00Z"}), else: payload
+        {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "conductor.steer", payload, run_id: run_id)
+      end
+
+      # The run ended before its next turn: nothing was delivered, so the code is behind the plan.
+      steered.(run_id, false, 2)
+      assert TicketJourney.outdated(@issue_id) == :rewritten
+
+      # A delivery to another run, or of an older version, covers nothing.
+      steered.("run-other", true, 2)
+      steered.(run_id, true, 1)
+      assert TicketJourney.outdated(@issue_id) == :rewritten
+
+      steered.(run_id, true, 2)
+      assert TicketJourney.outdated(@issue_id) == nil
+
+      # A version written after the delivery is not covered; a rework run codes it.
+      plan!()
+      assert TicketJourney.outdated(@issue_id) == :rewritten
+      started!(:rework)
+      assert TicketJourney.outdated(@issue_id) == nil
+    end
+
     test "outdated/1: a plan version the QA state check wrote only corrects where a check is walked, and outdates nothing (TP-1679)" do
       plan!()
       started!(:implementation)
