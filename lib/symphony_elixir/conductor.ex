@@ -1048,7 +1048,9 @@ defmodule SymphonyElixir.Conductor do
 
     facts =
       opts
-      |> Keyword.get_lazy(:facts, fn -> record |> Facts.build(junction) |> with_routes(plan) |> with_parking(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) |> with_ended(plan) end)
+      |> Keyword.get_lazy(:facts, fn ->
+        record |> Facts.build(junction) |> with_routes(plan) |> with_parking(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) |> with_ended(plan)
+      end)
       |> with_stages()
 
     record_run_started(plan, run_id, phase)
