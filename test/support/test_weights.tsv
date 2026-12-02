@@ -507,7 +507,6 @@ test/symphony_elixir/verification/loopback_bridge_test.exs	0.0
 test/symphony_elixir/views_test.exs	0.1
 test/symphony_elixir/walkthrough_test.exs	0.0
 test/symphony_elixir/workflow_instructions_test.exs	0.3
-test/symphony_elixir/workflow_preview_snapshot_test.exs	0.1
 test/symphony_elixir/workflow_preview_steps_test.exs	0.2
 test/symphony_elixir/workflow_preview_test.exs	0.0
 test/symphony_elixir/workflow_preview_test.exs	0.1
