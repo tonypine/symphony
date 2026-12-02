@@ -4437,6 +4437,13 @@ Each step has:
 - `on_fail` (a step id in the list; none ends the run): the step a failure returns to, with the
   failed step's output.
 
+When a command of a machine step fails, the tests its output names as failed are listed after it:
+each test adapter reads its own framework's output (today the Swift package one: XCTest's and Swift
+Testing's lines), and the list ends on one line that counts and names them. So the step's reason, the
+last bytes the next turn is given and the output the step keeps (its last 512 KB, from the failed
+command's own line) name what failed, even when the framework printed the failure early and
+thousands of lines after it.
+
 A machine step whose last run of the same commands passed on the commit the workspace holds now,
 with nothing uncommitted then and now, is not run again: a run restarted on that commit (an app
 update, say) records it `skipped`, naming the earlier pass, and goes on to the next step. A step

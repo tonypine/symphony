@@ -88,10 +88,11 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
-  alias SymphonyElixir.{ProjectFiles, StaticChecks, TransitionGuard, Workspace}
+  alias SymphonyElixir.{ProjectFiles, StaticChecks, TestRunner, TransitionGuard, Workspace}
   alias SymphonyElixir.Workpad.Projection
 
   @output_max_bytes 512 * 1024
+  @kept_for_the_rest 64 * 1024
   @prompt_output_bytes 12_000
   @end_line ~r/^\((exit status \d+|stopped: .*|could not run: .*)\)$/
   @reason_command 80
@@ -534,11 +535,24 @@ defmodule SymphonyElixir.PhaseSteps do
     case result do
       {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text])
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
-      {:ok, {text, status}} -> {:failed, [output, text, "\n(exit status #{status})\n"], details}
+      {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text, context), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
       {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
     end
   end
+
+  # The tests a failed command's output names, as the test adapters read their framework's output
+  # (`SymphonyElixir.TestRunner.failures_in_output/2`), put after it: a framework that prints a
+  # failure as it happens, then thousands of lines, leaves none in the last lines, which are what
+  # the step's reason, the next turn's prompt and a cut output keep.
+  defp failed_tests(text, context) do
+    printed = text |> IO.iodata_to_binary() |> String.replace_invalid()
+    TestRunner.failures_block(TestRunner.failures_in_output(context.repo_key, printed))
+  end
+
+  # A failed command's output, cut to its last bytes before what is put after it, so the output the
+  # step keeps (`@output_max_bytes`) still starts at the `$ ` line of the command that failed.
+  defp kept(text), do: text |> IO.iodata_to_binary() |> String.replace_invalid() |> tail(@output_max_bytes - @kept_for_the_rest)
 
   # A command of Symphony's own may say more of how it ended than its output (the Window tests
   # step's failing tests, `WindowTests.details/1`): fields its `step.completed` carries.

@@ -96,4 +96,19 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert TestRunner.timeout_ms() == 600_000
     assert TestRunner.run(workspace, []) == %{counts: nil, failures: [], duration_ms: 0, ran: [], errors: []}
   end
+
+  test "the failed tests a command's output names are read by the adapters, and listed so the last line names them" do
+    output = "\e[31m/w/Tests/CoreTests/ATests.swift:3: error: -[CoreTests.ATests testOne] : boom\e[0m\nTest Case '-[CoreTests.ATests testOne]' failed (0.1 seconds).\n"
+
+    assert [%{test: "CoreTests.ATests testOne", location: "/w/Tests/CoreTests/ATests.swift:3", lines: ["boom"]}] = failures = TestRunner.failures_in_output("default", output)
+
+    assert TestRunner.failures_block(failures) ==
+             "\nFailed tests, read from the output above:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    boom\n1 test(s) failed: CoreTests.ATests testOne\n"
+
+    assert TestRunner.failures_in_output("default", "all good\n") == []
+    assert TestRunner.failures_block([]) == ""
+
+    many = for n <- 1..7, do: %{test: "T test#{n}", location: nil, lines: []}
+    assert TestRunner.failures_block(many) =~ "- T test7\n7 test(s) failed: T test1, T test2, T test3, T test4, T test5 and 2 more\n"
+  end
 end
