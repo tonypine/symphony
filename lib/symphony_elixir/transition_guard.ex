@@ -4,8 +4,8 @@ defmodule SymphonyElixir.TransitionGuard do
 
   Every Linear state move routes through this module. The machine's own moves — the orchestrator,
   the PR and CI watcher, the PR review poller, the Code Review, QA and epic review runs, the
-  runner, the Director app, the workpad bootstrap, the Linear tool's human-action request and withdrawal, and its sub-issue
-  cancel — are performed by `perform/4`, the only caller of `Tracker.update_issue_state/2` besides
+  runner, the Director app, a run's claim (`SymphonyElixir.RunClaim`), the Linear tool's
+  human-action request and withdrawal, and its sub-issue cancel — are performed by `perform/4`, the only caller of `Tracker.update_issue_state/2` besides
   the move back of a hand move (`SymphonyElixir.TicketObservation`),
   which puts Linear back to the phase the record already holds. An
   agent's request to set a state (the Linear tool's `update_state`) is validated by
@@ -75,7 +75,7 @@ defmodule SymphonyElixir.TransitionGuard do
   # Review state, so a repo that names it differently still lands there.
   #
   # `:restart` is the Director app's full reset: close the pull request, start a fresh branch from
-  # main, supersede the workpad, back to `In Progress`. Only a person performs it (the control
+  # main, back to `In Progress`. Only a person performs it (the control
   # API's `restart` move), which is why `resolve_request/2` refuses an agent asking for
   # `In Progress` from a post-implementation phase: that request is a restart without the reset.
   #
@@ -149,7 +149,7 @@ defmodule SymphonyElixir.TransitionGuard do
   # target is the origin the caller read back) and the rework rows carry no marker, so a repair or a
   # rework never waits on a person in either mode.
   @edges [
-    # Claim: the workpad bootstrap moves a Todo ticket to In Progress before its first turn.
+    # Claim: a run moves a Todo ticket to In Progress before its first turn (`SymphonyElixir.RunClaim`).
     %{signal: :claim, from: ["Todo"], to: "In Progress"},
     # A person commented on a plan under review: the parent goes to Rework to revise it in place.
     %{signal: :plan_revise, from: ["Plan Review"], to: "Rework"},
@@ -589,7 +589,7 @@ defmodule SymphonyElixir.TransitionGuard do
   end
 
   # `Restart` is a person's move — the control API closes the pull request, starts a fresh branch
-  # from main and supersedes the workpad before it moves the ticket back to `In Progress`. An agent
+  # from main before it moves the ticket back to `In Progress`. An agent
   # asking for `In Progress` from a post-implementation phase is asking for that restart without its
   # reset, so it is refused; the claim from `Todo` and every move the machine makes itself are
   # unaffected.

@@ -192,7 +192,7 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
           "comments" =>
             comments([
               request_comment("comment-old", "Add the old secret", "2026-10-01T10:00:00.000Z"),
-              %{"id" => "comment-workpad", "body" => "## Symphony Workpad", "createdAt" => "2026-10-02T10:00:00.000Z"},
+              %{"id" => "comment-other", "body" => "## Progress", "createdAt" => "2026-10-02T10:00:00.000Z"},
               request_comment("comment-new", "Add the release signing secrets", "2026-10-03T10:00:00.000Z")
             ]),
           "history" =>

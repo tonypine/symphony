@@ -957,8 +957,8 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
 
     next_run()
 
-    # The first comment is the workpad bootstrap's; the second is the park's note.
-    Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [:ok, {:error, :linear_down}])
+    # The run's only comment is the park's note.
+    Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [{:error, :linear_down}])
 
     assert_raise RuntimeError, ~r/idle_park_failed/, fn ->
       run_issue!("In Progress", heads: ["sha-same"], pr_url: nil, max_turns: 5)
@@ -1018,11 +1018,11 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
       refute log =~ "Agent run failed"
     end
 
-    test "a workpad bootstrap tells the orchestrator it is waiting before the first turn" do
-      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
+    test "a run's claim of a Todo ticket tells the orchestrator it is waiting before the first turn, and posts no comment" do
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
 
       capture_log(fn ->
-        assert :ok = run_issue!("Rework", heads: ["sha-old", "sha-rework"], handoff: "sha-rework", recipient: self(), runner_opts: linear_wait_opts())
+        assert :ok = run_issue!("Todo", heads: ["sha-old", "sha-new"], handoff: "sha-new", recipient: self(), runner_opts: linear_wait_opts())
       end)
 
       # The orchestrator hears of the wait before any agent event, so its first-turn stall
@@ -1032,12 +1032,15 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
       assert is_integer(wait_at)
       assert wait_at < Enum.find_index(messages, &match?({:progress_turn, 1}, &1))
       assert_received {:linear_wait_slept, 30_000}
-      assert_received {:memory_tracker_comment, "issue-progress", "## Symphony Workpad" <> _}
+      assert_received {:memory_tracker_state_update, "issue-progress", "In Progress"}
+      # The only comment is the note of the park this idle agent ends in.
+      assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue" <> _}
+      refute_received {:memory_tracker_comment, "issue-progress", _body}
     end
 
     test "an idle park waits it out on its note instead of failing the run" do
-      # The first comment is the workpad bootstrap's; the second is the park note.
-      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [:ok, @rate_limited])
+      # The run's only comment is the park note.
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
 
       log =
         capture_log(fn ->
@@ -1046,16 +1049,15 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
 
       assert turns() == 2
       assert_received {:linear_wait_slept, 30_000}
-      assert_received {:memory_tracker_comment, "issue-progress", workpad}
-      assert workpad =~ "## Symphony Workpad"
       assert_received {:memory_tracker_comment, "issue-progress", note}
       assert note =~ "Symphony parked this issue where it is"
+      refute_received {:memory_tracker_comment, "issue-progress", _other}
       assert log =~ "Linear call failed while parking issue_id=issue-progress issue_identifier=TP-337 where it is"
       refute log =~ "Agent run failed for"
     end
 
     test "a note still rate-limited when the wait runs out ends the run as a Linear wait" do
-      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [:ok, @rate_limited])
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
       runner_opts = [linear_retry_opts: [max_wait_ms: 0]]
 
       capture_log(fn ->

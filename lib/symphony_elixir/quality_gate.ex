@@ -30,7 +30,7 @@ defmodule SymphonyElixir.QualityGate do
 
   require Logger
 
-  alias SymphonyElixir.{AgentLabels, AuditLog, Config.Schema, Linear.Issue, Messages, RunStore, Secret}
+  alias SymphonyElixir.{AuditLog, Config.Schema, Linear.Issue, Messages, RunStore, Secret}
   alias SymphonyElixir.QualityGate.Question
   alias SymphonyElixir.TicketEvents.Event
 
@@ -38,7 +38,6 @@ defmodule SymphonyElixir.QualityGate do
   @openai_provider "openai"
   @clarification_comment_marker "Symphony quality gate: clarification requested"
   @skip_comment_marker "Symphony quality gate: skipped"
-  @workpad_comment_markers AgentLabels.known_workpad_markers()
   @fallback_questions [
     "What specific acceptance criteria should the agent satisfy before opening a PR?",
     "Which files, modules, or product areas should the agent focus on?",
@@ -786,8 +785,7 @@ defmodule SymphonyElixir.QualityGate do
     trimmed = String.trim(body)
 
     String.starts_with?(trimmed, @clarification_comment_marker) or
-      String.starts_with?(trimmed, @skip_comment_marker) or
-      Enum.any?(@workpad_comment_markers, &String.starts_with?(trimmed, &1))
+      String.starts_with?(trimmed, @skip_comment_marker)
   end
 
   defp signature_excluded_comment?(_comment), do: false

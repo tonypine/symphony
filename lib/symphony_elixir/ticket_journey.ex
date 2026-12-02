@@ -538,7 +538,7 @@ defmodule SymphonyElixir.TicketJourney do
     (`linear_record_walkthrough_proofs` with the check's id as `step` and the test), a `proof: attached` check with \
     `ticket_record` (`check.proved`, `by: attached`, and the `evidence` event that holds the file).
     A check nothing can prove this way is waived by the Conductor after coding, with its reason: \
-    say which one and why in a `note` and in the workpad `Confusions`, and end the turn.\
+    say which one and why in a `note`, and end the turn.\
     """
   end
 

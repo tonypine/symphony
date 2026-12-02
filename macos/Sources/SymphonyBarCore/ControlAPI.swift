@@ -30,8 +30,8 @@ public enum ControlAction: Equatable {
     /// The Director's moves from the Inbox (DD4): each names the ticket; Symphony checks its state.
     case approvePlan(String)
     case rework(String, reason: String)
-    /// The full reset (design doc D7): close the pull request, branch fresh from main, supersede the
-    /// workpad, back to In Progress. A person's move; agents cannot ask for it.
+    /// The full reset (design doc D7): close the pull request, branch fresh from main,
+    /// back to In Progress. A person's move; agents cannot ask for it.
     case restart(String, reason: String)
     /// Answers a plan's questions: each pick goes under the request it names.
     case decisions(String, picks: [DecisionPick])

@@ -1,14 +1,15 @@
 defmodule SymphonyElixir.Linear.AuditCallersTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AuditLog, McpServer, TicketEvents, TicketObservation, TicketState}
+  alias SymphonyElixir.AgentTools.TicketLedger
+  alias SymphonyElixir.{AuditLog, McpServer, PhaseSteps, TicketEvents, TicketObservation, TicketState}
   alias SymphonyElixir.AuditLog.Writer
   alias SymphonyElixir.Config.Runs.Run
+  alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.{RateLimit, Usage}
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.Setup.TeamCache
-  alias SymphonyElixir.Workpad.Projection
 
   @token "lin_api_audit_callers_token_123"
 
@@ -116,39 +117,48 @@ defmodule SymphonyElixir.Linear.AuditCallersTest do
     end
   end
 
-  describe "the workpad rewrite that projects a machine step's outcome" do
-    test "is audited as its ticket's, under the workpad's caller, from a process that names none", ctx do
+  describe "a stepped run's step events" do
+    test "make no Linear request: no comment is read and none is written", ctx do
       repo_key = Config.repo_key!()
       record = %{repo_key: repo_key, issue_id: ctx.issue_id, issue_identifier: "ACME-#{ctx.n}", phase: "In Progress"}
       :ok = RunStore.put_ticket_state(Map.put(record, :observed_at, DateTime.utc_now()))
-      step = %{step_id: "build", title: "Build", mode: "machine"}
-      {:ok, _event} = TicketEvents.record(repo_key, ctx.issue_id, "step.completed", Map.merge(step, %{outcome: "passed", duration_ms: 1_000}), run_id: ctx.run_id)
-      workpad = %{"id" => "comment-workpad", "body" => "## Symphony Workpad\n\n### Notes\n", "user" => %{"name" => "Symphony"}}
 
-      linear_client = fn query, variables, opts ->
-        data =
-          if String.contains?(query, "SymphonyAgentIssueComments"),
-            do: %{"issue" => %{"comments" => %{"nodes" => [workpad]}}},
-            else: %{"commentUpdate" => %{"success" => true}}
+      [build] =
+        %Phases.Phase{}
+        |> Phases.Phase.changeset(%{"steps" => [%{"id" => "build", "title" => "Build", "mode" => "machine", "command" => "make build", "timeout_ms" => 5_000}]})
+        |> Ecto.Changeset.apply_action!(:validate)
+        |> Map.fetch!(:steps)
 
-        Client.graphql(query, variables, Keyword.put(opts, :request_fun, fn _payload, _headers -> {:ok, %{status: 200, headers: %{}, body: %{"data" => data}}} end))
-      end
+      context = %{
+        repo_key: repo_key,
+        issue_id: ctx.issue_id,
+        identifier: "ACME-#{ctx.n}",
+        phase: "In Progress",
+        run_id: ctx.run_id,
+        workspace: System.tmp_dir!(),
+        changes: %{changed: ["lib/a.ex"], existing: ["lib/a.ex"], tests: []},
+        steps: [build],
+        runner: fn _command, _env, _timeout_ms -> {:ok, {"built", 0}} end,
+        on_step: fn _notice -> :ok end
+      }
 
-      # As the step runner starts it: a task of its own.
-      opts = [settings: Config.settings!(), linear_client: linear_client, link: fn _id -> nil end]
-      {:ok, pid} = Projection.project_later({:ticket, repo_key, ctx.issue_id}, opts)
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 5_000
+      # The machine step Symphony runs, then the delegated step the agent records.
+      assert PhaseSteps.run_machine_step(build, context) == :passed
+      session = %{issue: %Issue{id: ctx.issue_id, repo_key: repo_key}, run_id: ctx.run_id, run_kind: "implementation"}
+      code = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+      assert {:ok, _event} = TicketLedger.record(session, %{"type" => "step.completed", "payload" => code}, settings: Config.settings!())
 
-      assert [read, write] = entries(issue: ctx.issue_id)
-      assert %{"operation" => "SymphonyAgentIssueComments", "caller" => "workpad", "repo_key" => ^repo_key, "filed" => true} = read
-      assert %{"operation" => "SymphonyAgentUpdateComment", "caller" => "workpad", "repo_key" => ^repo_key, "filed" => true} = write
+      assert [_started, _built, _coded] = TicketEvents.query(ctx.issue_id, types: ["step.started", "step.completed"], limit: 10)
+      Process.sleep(100)
+      assert entries(issue: ctx.issue_id) == []
     end
+  end
 
+  describe "code that names itself only when no caller is set" do
     test "keeps the caller of the run that asked for it" do
-      inner = fn -> Usage.with_default_caller(:workpad, &Usage.current_caller/0) end
+      inner = fn -> Usage.with_default_caller(:pause_projector, &Usage.current_caller/0) end
       assert Usage.with_caller({:agent, "ACME-1"}, inner) == {:agent, "ACME-1"}
-      assert Usage.with_default_caller(:workpad, &Usage.current_caller/0) == :workpad
+      assert Usage.with_default_caller(:pause_projector, &Usage.current_caller/0) == :pause_projector
     end
   end
 

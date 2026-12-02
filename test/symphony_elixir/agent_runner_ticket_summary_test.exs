@@ -93,8 +93,7 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
   end
 
   test "a request that can't be posted fails the run and leaves the question open for the Inbox to post", ctx do
-    # The workpad's comment goes through; the request's doesn't.
-    Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [:ok, {:error, :linear_down}])
+    Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [{:error, :linear_down}])
 
     assert_raise RuntimeError, ~r/ticket_summary_request_failed/, fn -> run(ctx) end
     refute_received {:turn, _prompt}
@@ -112,7 +111,7 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
     assert requests() == []
   end
 
-  # The decision requests the runs posted (each run also posts its workpad).
+  # The decision requests the runs posted.
   defp requests do
     receive do
       {:memory_tracker_comment, _id, body} -> if(body =~ "## Decision needed", do: [body], else: []) ++ requests()

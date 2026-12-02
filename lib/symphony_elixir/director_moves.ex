@@ -21,7 +21,7 @@ defmodule SymphonyElixir.DirectorMoves do
     stop keeps the workspace and closes no pull request), and the reset waits for its
     agent to exit before it touches the workspace. It closes the ticket's
     pull requests, removes its workspaces — so the next dispatch branches fresh from the configured
-    base branch — and supersedes the workpad, then moves the ticket to `In Progress`
+    base branch — then moves the ticket to `In Progress`
     (`SymphonyElixir.Restart`). The question a dispatch loop or a quiet handoff paused the ticket on
     is answered "Start it over from main" (`SymphonyElixir.DispatchLoop`), since the attempt it held
     is the one thrown away, and an operator's stop is released (`SymphonyElixir.Pauses.stop/2`).
@@ -613,8 +613,7 @@ defmodule SymphonyElixir.DirectorMoves do
   @doc "The comment `:restart` posts: what the full reset did, then the Director's reason."
   @spec restart_comment(String.t(), String.t()) :: String.t()
   def restart_comment(identifier, reason) when is_binary(identifier) and is_binary(reason) do
-    "Restarted by the Director: #{identifier} starts again from main — its pull requests are closed, its workspace is gone, " <>
-      "and the workpad's prior attempt is superseded.\n\n#{reason}"
+    "Restarted by the Director: #{identifier} starts again from main — its pull requests are closed and its workspace is gone.\n\n#{reason}"
   end
 
   @doc "The comment `:backlog` posts with the Director's note."
@@ -1686,8 +1685,8 @@ defmodule SymphonyElixir.DirectorMoves do
       nil ->
         conflict("there is no move on #{issue.identifier} to undo")
 
-      # A restart closed the pull request, deleted the workspace and superseded the workpad; none
-      # of that comes back, so moving the ticket to its previous phase would strand it without its work.
+      # A restart closed the pull request and deleted the workspace; neither
+      # comes back, so moving the ticket to its previous phase would strand it without its work.
       %{move: :restart} ->
         conflict("#{issue.identifier} was restarted; the pull request is closed and the workspace is gone, so it can't be undone")
 

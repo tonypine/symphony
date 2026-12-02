@@ -228,7 +228,7 @@ final class WorkflowTemplateTests: XCTestCase {
             XCTAssertEqual(text.components(separatedBy: "{% render").count, 2, name)
             let partials = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
                 .map { String(text[Range($0.range(at: 1), in: text)!]) }
-            XCTAssertEqual(partials, ["workpad_bootstrap", "reproduce_and_blast_radius"], name)
+            XCTAssertEqual(partials, ["reproduce_and_blast_radius"], name)
             for partial in partials {
                 let file = playbook.appendingPathComponent("\(partial).liquid").path
                 XCTAssertTrue(FileManager.default.fileExists(atPath: file), "\(name) adds \(partial), but \(file) is missing")

@@ -141,10 +141,10 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
   end
 
   describe "comments/1" do
-    test "keeps the workpad then the newest others, three in all, without empty bodies" do
+    test "keeps the newest three, whatever their heading, without empty bodies" do
       nodes =
         [
-          %{"body" => "## Symphony Workpad\n\nplan", "user" => %{"name" => "Symphony"}},
+          %{"body" => "## Progress\n\nplan", "user" => %{"name" => "Symphony"}},
           %{"body" => "one", "user" => %{"name" => " "}},
           %{"body" => "   "},
           %{"body" => "two"},
@@ -153,9 +153,9 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
         ]
 
       assert [
-               %{author: "Symphony", body: "## Symphony Workpad\n\nplan"},
                %{body: "three", created_at: ~U[2026-10-29 09:00:00Z]},
-               %{body: "two", author: "Unknown"}
+               %{body: "two", author: "Unknown"},
+               %{body: "one", author: "Unknown"}
              ] = IssueNormalizer.comments(%{"comments" => %{"nodes" => nodes}})
 
       assert [%{body: "two"}, %{body: "one", author: "Unknown"}] =

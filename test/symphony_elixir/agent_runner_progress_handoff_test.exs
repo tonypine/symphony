@@ -97,6 +97,16 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       assert RunStore.get_rework_base("default", "issue-progress") == nil
     end
 
+    test "a stepped run's start and its step events create no comment" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
+
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"))
+
+      assert_received :machine_push
+      assert [_ | _] = SymphonyElixir.TicketEvents.query("issue-progress", types: ["step.started", "step.completed"], limit: 20)
+      refute_received {:memory_tracker_comment, "issue-progress", _body}
+    end
+
     test "a machine handoff step that left the PR on another head moves nothing" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
 

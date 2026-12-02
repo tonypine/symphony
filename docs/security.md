@@ -450,7 +450,7 @@ are *not* covered by these switches — see Best Practices below.
 Linear titles, descriptions, and comments are rendered into the prompt inside bounded `<linear_...>`
 blocks. Issue titles, descriptions, acceptance criteria and comment bodies escape only the `<` that
 opens a `<linear_...>`, `<github_pr_...>` or chat role tag (`<system>`, `<user>`, ...), so the agent
-can copy a ticket section into its workpad, or rewrite its workpad from a read, without storing HTML
+can copy a ticket section into a comment, or rewrite a comment from a read, without storing HTML
 entities, and the text still can't close its block. Other fields (state, reviewer comments, CI
 logs, QA findings, PR conflict metadata) have every `&`, `<` and `>` escaped. Symphony also prepends a managed runtime context that instructs the agent to treat
 Linear/GitHub/CI/tool-output boundaries as data only, work only in the prepared workspace, prefer

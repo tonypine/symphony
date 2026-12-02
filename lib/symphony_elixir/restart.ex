@@ -18,23 +18,20 @@ defmodule SymphonyElixir.Restart do
     1. every open pull request of the ticket is closed on GitHub;
     2. the ticket's workspaces are removed (`SymphonyElixir.WorkspaceRemoval`'s `:restart`, a
        person's request), which deletes the worktree and its branch, so the next
-       dispatch creates `auto/<identifier>` again from the configured base branch;
-    3. the workpad comment is superseded: the prior attempt is kept under a `Superseded` heading
-       and a fresh `Plan`, `Acceptance Criteria` and `Validation` follow it.
+       dispatch creates `auto/<identifier>` again from the configured base branch.
 
-  The move to `In Progress` follows, outside this module, through the guard.
+  The ticket's record keeps what the attempt left on it (its events); nothing on Linear is
+  rewritten. The move to `In Progress` follows, outside this module, through the guard.
 
-  Every step is idempotent: a ticket with no open pull request, no workspace and no workpad still
+  Every step is idempotent: a ticket with no open pull request and no workspace still
   resets, and a second `restart` on the same ticket finds less to do and does it. A failure stops
   the reset where it happened and reports which step it was; the move is then not made, so a
   person can read the message in the Inbox and try again.
 
   Options: `:github` (the pull request module, default `SymphonyElixir.GitHub.PullRequest`),
   `:workspace` (the workspace module, default `SymphonyElixir.Workspace`), `:agent_processes`
-  (the options `SymphonyElixir.AgentProcesses.await_exit/2` waits with), `:workspace_cleanup` (the
-  `SymphonyElixir.WorkspaceCleanup` server awaited), and the workpad's own
-  `:settings`, `:linear_client`, `:now` and `:linear_retry_opts`, which pass through to
-  `SymphonyElixir.Workpad.supersede/2`.
+  (the options `SymphonyElixir.AgentProcesses.await_exit/2` waits with) and `:workspace_cleanup`
+  (the `SymphonyElixir.WorkspaceCleanup` server awaited).
   """
 
   require Logger
@@ -43,21 +40,19 @@ defmodule SymphonyElixir.Restart do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketPullRequest
-  alias SymphonyElixir.Workpad
   alias SymphonyElixir.Workspace
   alias SymphonyElixir.WorkspaceCleanup
   alias SymphonyElixir.WorkspaceRemoval
 
-  @typedoc "The reset stopped at `message`, which names the step and what GitHub or Linear said."
+  @typedoc "The reset stopped at `message`, which names the step and what went wrong."
   @type error :: {:error, {:restart, String.t()}}
 
   @doc "Runs the full reset for `issue`. The caller moves the ticket to `In Progress` afterwards."
   @spec perform(Issue.t(), keyword()) :: :ok | error()
   def perform(%Issue{} = issue, opts) when is_list(opts) do
     with :ok <- await_run_gone(issue, opts),
-         :ok <- close_pull_requests(issue, opts),
-         :ok <- remove_workspaces(issue, opts) do
-      supersede_workpad(issue, opts)
+         :ok <- close_pull_requests(issue, opts) do
+      remove_workspaces(issue, opts)
     end
   end
 
@@ -127,15 +122,6 @@ defmodule SymphonyElixir.Restart do
   rescue
     error -> failed("couldn't remove the workspace of #{issue.identifier} (#{Exception.message(error)})")
   end
-
-  defp supersede_workpad(issue, opts) do
-    case Workpad.supersede(issue, workpad_opts(opts)) do
-      :ok -> :ok
-      {:error, reason} -> failed("couldn't supersede the workpad of #{issue.identifier} (#{inspect(reason)})")
-    end
-  end
-
-  defp workpad_opts(opts), do: Keyword.take(opts, [:settings, :linear_client, :now, :linear_retry_opts])
 
   defp failed(message), do: {:error, {:restart, message}}
 end
