@@ -1,0 +1,114 @@
+# symphony
+
+<!-- describes: d8932c201 (main, 2026-12-02) -->
+
+Symphony is a software factory. It takes tickets filed in Linear, runs coding agents on each one in its own
+workspace, reviews and tests the change, and merges the pull request. One person, the Director,
+steers it from a Mac app. It manages several repositories, its own included.
+
+## Where it runs
+
+- **Devices:** computer (Mac). No phone, tablet, watch or TV.
+- **Platforms:** macOS app, CLI. No web app, iOS or Android app of its own.
+- **Backend:** the engine. Elixir 1.19 on OTP 28, Phoenix on Bandit, JSON over HTTP on loopback.
+- **Infrastructure:** the Director's Mac. The engine runs as a release inside the app. QA runs on a macOS VM over SSH. CI is GitHub Actions with self-hosted Mac runners.
+- **Database:** Mnesia on disk. No SQL database.
+
+## Pieces
+
+One line per piece: yes, no or unused (in the code, never used), what it is here, where to start reading.
+
+### Engine: ways in and out
+
+- **Control API:** yes. Every move a person makes, `POST /api/v1/control/*`, bearer token. `lib/symphony_elixir_web/router.ex`
+- **Read API:** yes. `GET /api/v1/*`, JSON, no token. `lib/symphony_elixir_web/controllers/`
+- **Server-Sent Events (SSE):** yes. One notice per ticket event; the ticket page reads from it. `lib/symphony_elixir_web/controllers/stream_controller.ex`
+- **Webhooks in:** yes, the primary way to learn of a change outside. GitHub for pull requests and CI; Linear only for newly filed tickets. `lib/symphony_elixir/github/webhook.ex`, `lib/symphony_elixir/linear/webhook.ex`
+- **Webhook relay:** yes. The engine listens on loopback, so GitHub's deliveries arrive through a relay: a public URL (Tailscale Funnel) or `gh webhook forward`. `lib/symphony_elixir/github/webhook_setup.ex`
+- **Polling:** fallback only, every 90 s, for Linear and pull requests. Never build on it. `lib/symphony_elixir/pr_watch.ex`
+- **Tools for agents:** yes. An MCP server gives runs their tools: tests, checks, the tracker, and the push and pull request a run cannot do itself. `lib/symphony_elixir/agent_tools/`
+- **Notifications out:** yes, optional. Slack and a generic webhook, off unless configured. `lib/symphony_elixir/notifications/notifier.ex`
+- **GraphQL API:** no. GraphQL is used only as Linear's client.
+- **WebSockets:** no.
+- **Web pages:** no. The engine serves JSON only.
+
+### Engine: work it does on its own
+
+- **Orchestrator:** yes. One process picks the next ticket and starts its run. `lib/symphony_elixir/orchestrator.ex`
+- **Dispatch queue:** yes. One stored order of open tickets across all repositories, set by the Director. It orders tickets, not jobs. `lib/symphony_elixir/dispatch/queue.ex`
+- **Slots:** yes. How many tickets are worked at once (`execution.concurrency.max_total`). A ticket holds its slot until it is done, also while it waits on a person or on another ticket. `lib/symphony_elixir/dispatch/slots.ex`
+- **Job queue:** no. Work owed is a mark on the ticket's record, tried again at the next event, poll or start.
+- **Event ledger:** yes. One append-only, typed event stream per ticket. `lib/symphony_elixir/ticket_events.ex`
+- **Pub/sub:** yes, in-process and best-effort. A notice follows each stored event. `lib/symphony_elixir_web/observability_pubsub.ex`
+- **Scheduler:** reports only, on a clock cadence and on some ticket events. No general cron. `lib/symphony_elixir/reports/scheduler.ex`
+- **Agent runs:** yes. One OS process per run, through a harness (claude, codex, opencode), in a sandbox. `lib/symphony_elixir/agent_runner.ex`
+- **Step runner:** yes. Machine steps run between agent turns, with no model. `lib/symphony_elixir/phase_steps.ex`
+- **Conductor:** yes. A short model turn at each junction of a ticket's life: before the first run, between runs, on a person's message. `lib/symphony_elixir/conductor.ex`
+- **PR and CI watcher:** yes. A decision table picks one action per pull request, such as CI Fix for a red head. `lib/symphony_elixir/pr_decision.ex`
+- **QA:** yes. Builds a managed repository's app and drives it on the QA VM; its Android app on an emulator. `lib/symphony_elixir/qa_driver.ex`
+- **Self-heal:** yes. A block caused by tooling files its own fix ticket. `lib/symphony_elixir/self_heal.ex`
+- **Run profiles:** yes. Each kind of run has its harness, provider and model, with fallbacks, set under `runs:` in `symphony.yml`. `lib/symphony_elixir/config/runs.ex`
+- **Provider limits:** yes. A provider at its usage limit is held until it resets; the run's next start takes its next free fallback. `lib/symphony_elixir/usage_limit.ex`
+- **Pauses:** yes. On a ticket, a repository or all of Symphony, each with its reasons. A pause stops dispatch only. `lib/symphony_elixir/pauses.ex`
+- **Questions to the Director:** yes. Stored on the ticket's record, shown in the Inbox, answered through the control API. `lib/symphony_elixir/questions.ex`
+- **Workspaces:** yes. One git worktree per ticket, under the workspace root. `lib/symphony_elixir/workspace.ex`
+- **Remote workers:** unused. Code for runs on other hosts over SSH; never configured. `lib/symphony_elixir/ssh.ex`
+
+### Engine: who gets in
+
+- **Control token:** yes. One bearer token, read from a local file. `lib/symphony_elixir/control_token.ex`
+- **Webhook signatures:** yes. `lib/symphony_elixir/github/webhook_secret.ex`
+- **Accounts and sign-in:** no. One person.
+- **Roles:** no.
+- **Agent sandbox:** yes. A run writes only its workspace and `/tmp`, reads no credential store, and cannot push; it asks Symphony to push through a tool. Review and Conductor runs are read-only. `lib/symphony_elixir/agent_sandbox_config.ex`
+- **Secrets:** yes. The app keeps keys in a file only the user can read and hands them to the engine. A run's environment is stripped of them; a harness signs in to its provider with its own login files. `lib/symphony_elixir/agent_env.ex`
+
+### Store
+
+- **Main store:** Mnesia. Runs, ticket records, ticket events, pull requests, pauses, saved views of the Tickets page. New tables are added here. `lib/symphony_elixir/run_store.ex`
+- **Ticket record:** yes. One record per ticket is the truth. A ticket is created in Linear and read once; after that no Linear edit changes the record. `lib/symphony_elixir/ticket_state.ex`
+- **Audit log:** yes. What agents and Symphony did to outside systems, in daily hash-chained NDJSON files. `lib/symphony_elixir/audit_log.ex`
+- **Artifacts:** yes. Screenshots and transcripts in a content-addressed folder. `lib/symphony_elixir/artifacts.ex`
+- **Config:** `symphony.yml` for the operator: the managed repositories, run profiles, slots. `WORKFLOW.md` and `.symphony/instructions/` per repository: what a run is told. `lib/symphony_elixir/config/schema.ex`
+- **Config migrations:** yes. They rewrite an older `symphony.yml`, not the store. `lib/symphony_elixir/config/migration.ex`
+- **Postgres or SQLite:** no.
+- **Search index:** no.
+
+### macOS app
+
+- **Main window:** yes. Home, Inbox, Tickets, ticket page, Initiatives, Insights, Settings. `macos/Sources/SymphonyBar/SymphonyWindowView.swift`
+- **Menu bar icon and menu:** yes. `macos/Sources/SymphonyBar/AppDelegate.swift`
+- **Notifications:** yes. For what waits on the Director. `macos/Sources/SymphonyBar/InboxNotificationCenter.swift`
+- **Open at login:** yes. `macos/Sources/SymphonyBarCore/LoginItem.swift`
+- **Self-update:** yes. Reads GitHub Releases and verifies a minisign signature. `macos/Sources/SymphonyBarCore/Updates.swift`
+- **Runs the engine:** yes. The app starts the bundled engine as a child process. `macos/Sources/SymphonyBar/SymphonyRunner.swift`
+- **Talks to the engine:** HTTP and SSE. `macos/Sources/SymphonyBarCore/EventStream.swift`
+- **Design system:** yes. Tokens, shared components and a Gallery app. `macos/Sources/SymphonyBarCore/DesignTokens.swift`
+- **Desktop widgets:** no.
+- **Shortcuts:** no.
+- **Companion apps:** no.
+
+### CLI
+
+- **`symphony`:** yes. `run`, `pr`, `check`, `init`, `dashboard` (a terminal view), `report`, `workflow preview`, `config migrate`. `lib/symphony_elixir/cli.ex`
+
+### Outside services
+
+- **Linear:** where tickets are created, and a copy of each ticket for people to read. `lib/symphony_elixir/tracker.ex`
+- **GitHub:** pull requests, CI, auto-merge, releases. `lib/symphony_elixir/github/`
+- **Model providers:** Anthropic, OpenRouter, OpenCode Go. `lib/symphony_elixir/agent_providers.ex`
+
+### Build and delivery
+
+- **CI:** GitHub Actions. `make-all` (format, lint, tests at 100% line coverage, Dialyzer) and `macos`. `.github/workflows/`
+- **Release:** every merge to main builds, checks, signs and publishes the app. `.github/workflows/release.yml`
+- **Tests:** ExUnit; Swift unit and snapshot tests.
+
+## Flows
+
+- **A ticket's life:** Coding → Code Review → QA → Merging → Done. Rework and CI Fix are phases, not stages: Rework returns it to Coding; CI Fix repairs the stage it interrupted. The Conductor plans before Coding and briefs between stages.
+- **A ticket event:** recorded → stored in Mnesia → announced on pub/sub → the Conductor's watch, the reports scheduler and SSE react.
+- **A person's move:** Mac app → control API → the ticket's record → the Linear copy.
+- **A change outside:** webhook → the ticket's record → the decision table picks one action → applied.
+- **A run:** the queue's head → workspace → harness process in the sandbox → the agent calls tools → handoff → next phase.
+- **An update:** merge to main → release published → the app sees it → waits until no agent run is active → swaps and restarts.
