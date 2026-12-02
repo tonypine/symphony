@@ -11229,8 +11229,20 @@ defmodule SymphonyElixir.Orchestrator do
   @usage_read_wait_ms 60_000
 
   defp usage_read_gate(%State{} = state, %Issue{} = issue) do
-    %{provider: provider} = profile = run_profile_for_issue(state, issue)
+    repo_key = dispatch_repo_key(state, issue)
 
+    # A repo whose settings do not load leaves the start to the dispatch, which revalidates the ticket
+    # first and reports the error there.
+    case Config.settings_for_repo(repo_key) do
+      {:ok, settings} ->
+        usage_read_gate_for_profile(state, run_profile_for_issue(state, issue, false, settings, repo_key))
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp usage_read_gate_for_profile(%State{} = state, %{provider: provider} = profile) do
     cond do
       provider not in ProviderUsage.providers() -> nil
       is_nil(Schema.Execution.reserve(Config.settings!().execution, provider)) -> nil
@@ -11855,6 +11867,10 @@ defmodule SymphonyElixir.Orchestrator do
   # first of its fallbacks whose provider is not paused and no usage limit holds for this run.
   defp run_profile_for_issue(%State{} = state, %Issue{} = issue, continuation? \\ false) do
     repo_key = dispatch_repo_key(state, issue)
+    run_profile_for_issue(state, issue, continuation?, Config.settings_for_repo!(repo_key), repo_key)
+  end
+
+  defp run_profile_for_issue(%State{} = state, %Issue{} = issue, continuation?, settings, repo_key) do
     # A continuation stays on its run kind's own choice: it never takes a fallback.
     available? = fn profile ->
       own_choice? = is_nil(profile.fallback)
@@ -11863,7 +11879,7 @@ defmodule SymphonyElixir.Orchestrator do
         is_nil(usage_limit_holding(state, issue, profile, continuation?))
     end
 
-    AgentRunner.run_profile(issue, Config.settings_for_repo!(repo_key), repo_key: repo_key, available?: available?)
+    AgentRunner.run_profile(issue, settings, repo_key: repo_key, available?: available?)
   end
 
   # A run's reading is also the reader's latest for the provider, so a state asked for while a read

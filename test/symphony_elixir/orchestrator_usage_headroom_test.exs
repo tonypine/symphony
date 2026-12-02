@@ -764,6 +764,9 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
       assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-land", "MT-LAND", %{state: "Merging"})) == nil
       assert Orchestrator.usage_read_gate_for_test(%{state | usage_reads: %{"anthropic" => :read}}, issue("issue-fresh-read", "MT-READ")) == nil
 
+      # A ticket of a repo whose settings do not load is left to the dispatch, which revalidates it first.
+      assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-unknown", "MT-UNKNOWN", %{repo_key: "no-such-repo"})) == nil
+
       write_headroom_workflow!(ctx, execution_providers: nil)
       assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-none", "MT-NONE")) == nil
 
