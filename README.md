@@ -122,7 +122,7 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
   and Symphony promotes every `Backlog` sub-ticket to `Todo`; comment on the plan while it is in
   `Plan Review` to have it revised in place (artifact comments edited, `Backlog` sub-tickets
   updated, each comment answered); move it to `Rework` to have the plan made again. A plan run that
-  stopped midway resumes from its workpad when the parent is moved to `In Progress`, keeping the
+  stopped midway resumes from the ticket's record when the parent is moved to `In Progress`, keeping the
   sub-tickets already filed. The approved parent waits without being re-dispatched until every
   sub-ticket is closed, then Symphony moves it to `Epic Review`, which checks the epic against what
   shipped. Any other ticket whose PR merges with a sub-ticket still open outside

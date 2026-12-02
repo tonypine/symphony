@@ -86,7 +86,7 @@ Holds pause a ticket in its current phase. They are attributes persisted at the 
 | **Deprioritize** | Any active phase → Backlog. Never automatic. |
 | **Unblock** | Clear an access, dispatch-loop or CI-wait hold; the ticket continues. |
 | **Decide** | Resolve a Needs Decision hold: it clears and the phase continues, or the decision directs a move. |
-| **Restart** | Full reset: close the PR, fresh branch from main, supersede the workpad → In Progress. The old "Rework" meaning, kept rare and deliberate. |
+| **Restart** | Full reset: close the PR, fresh branch from main → In Progress. The old "Rework" meaning, kept rare and deliberate. |
 
 ## Attributes (not states)
 
@@ -138,7 +138,7 @@ Every duty the review skill performed has exactly one home. No state is added fo
 
 | Duty | Home |
 |---|---|
-| PR judgment: correctness, security, criteria, intent | **Code Review** (inputs: the QA report and the workpad) |
+| PR judgment: correctness, security, criteria, intent | **Code Review** (inputs: the QA report and the ticket's record) |
 | Approve → merge | **Code Review** verdict → **QA** → **Merging**; the machinery arms auto-merge, and no run touches it by hand |
 | Changes on the same PR | **Rework** |
 | Full reset / re-plan | **Restart** (human); parents re-plan via **Rework** |
