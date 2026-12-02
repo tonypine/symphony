@@ -3026,6 +3026,9 @@ not require recognizing or validating extension fields unless that extension is 
     set effort, which has no mapping onto `model_reasoning_effort`.
   - The `opencode` harness passes `--model <provider>/<model>` and sets the provider's key
     variable in the process env.
+  - Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`, on this host and on a worker: a
+    run never forks itself (a fork copies the session's whole context and reads it again on each
+    call).
   - A `claude` run whose provider is `openrouter` also starts with
     `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, `ANTHROPIC_AUTH_TOKEN` set from the
     `OPENROUTER_API_KEY` environment variable of the Symphony process, an empty

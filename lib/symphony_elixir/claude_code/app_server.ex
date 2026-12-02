@@ -907,7 +907,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       base_args = command_args ++ claude_settings_args(session) ++ ["--exclude-dynamic-system-prompt-sections"] ++ Enum.flat_map(system_paths, &["--append-system-prompt-file", &1])
       args = base_args ++ claude_stream_json_args(base_args) ++ run_profile_args(session) ++ resume_args(session)
 
-      env = background_wait_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env)
+      env = cli_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env)
 
       case open_local_prompt_port(executable, args, prompt_path, workspace, env) do
         {:ok, port, priority} ->
@@ -953,9 +953,19 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   # it (TP-1570).
   @background_wait_ceiling_env "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
 
+  # A run never forks itself. A fork is a copy of the session with its whole context, on the same
+  # model, so each of its calls reads that context again: three forks of a 258K-token session cost
+  # 38.5M tokens on TP-1729, 63% of the ticket. `CLAUDE_CODE_FORK_SUBAGENT=0` takes the fork out of
+  # what the Agent tool offers; a sub-agent started from a brief stays.
+  @fork_env "CLAUDE_CODE_FORK_SUBAGENT"
+  @fork_off "0"
+
   defp background_wait_ceiling_ms, do: Integer.to_string(EventStream.background_wait_ms() + 60_000)
-  defp background_wait_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms()}
-  defp background_wait_assignment, do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()}"
+
+  # What every `claude` run gets, on this host and on a worker: the background wait's ceiling and
+  # forks off.
+  defp cli_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms(), @fork_env => @fork_off}
+  defp cli_env_assignments, do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()} #{@fork_env}=#{@fork_off}"
 
   defp open_local_prompt_port(executable, args, prompt_path, workspace, env) do
     case System.find_executable("sh") do
@@ -1244,7 +1254,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       "cat > \"$prompt_file\"",
       "chmod 0600 \"$prompt_file\"",
       "cd #{shell_escape(workspace)}",
-      "#{@agent_runtime_env}=#{@agent_runtime_env_value} #{background_wait_assignment()} #{command} < \"$prompt_file\""
+      "#{@agent_runtime_env}=#{@agent_runtime_env_value} #{cli_env_assignments()} #{command} < \"$prompt_file\""
     ]
     |> Enum.join(" && ")
   end
