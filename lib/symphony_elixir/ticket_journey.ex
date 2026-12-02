@@ -43,7 +43,7 @@ defmodule SymphonyElixir.TicketJourney do
   @coding_kinds ["implementation", "rework"]
   # What can leave the code on a pull request behind its plan: a run that writes it, a plan version,
   # and the Conductor's hold (its instructions routed `hold`).
-  @outdating_types ["run.started", "plan.written", "conductor.instructions"]
+  @outdating_types ["run.started", "plan.written", "conductor.instructions", "conductor.steer"]
   # Room left for the section headings and for what escaping untrusted text adds.
   @plan_text_margin 2_000
   @cut "\n\n[Cut here to fit the prompt. The `ticket_plan` tool reads it whole.]"
@@ -465,17 +465,21 @@ defmodule SymphonyElixir.TicketJourney do
   of it carries it to the merge: `:held` when the Conductor held its merge (a
   `conductor.instructions` routed `hold`) since the newest implementation or rework run started,
   `:rewritten` when a plan version was written since then (but for one Symphony's QA state check
-  wrote, which only corrects where a check is walked), nil otherwise. A plan written before any
+  wrote, which only corrects where a check is walked, and one a steer delivered to that run, which then
+  worked from it: a `conductor.steer` of the run with a `delivered` and a `plan_version` at or after
+  the version), nil otherwise. A plan written before any
   coding run started is the one the code was written from; a hold counts with no coding run too.
   Read from the ticket's events, in their order (`seq`).
   """
   @spec outdated(ticket() | [Event.t()]) :: :held | :rewritten | nil
   def outdated(events) when is_list(events) do
-    since = events |> Enum.filter(&coding_start?/1) |> Enum.map(& &1.seq) |> Enum.filter(&is_integer/1) |> Enum.max(fn -> -1 end)
+    newest = newest_coding_start(events)
+    since = if newest, do: newest.seq, else: -1
+    delivered = delivered_version(events, newest && newest.run_id)
 
     cond do
       Enum.any?(events, &(hold?(&1) and later?(&1, since))) -> :held
-      since >= 0 and Enum.any?(events, &(rewrite?(&1) and later?(&1, since))) -> :rewritten
+      since >= 0 and Enum.any?(events, &rewritten_since?(&1, since, delivered)) -> :rewritten
       true -> nil
     end
   end
@@ -488,6 +492,10 @@ defmodule SymphonyElixir.TicketJourney do
     end
   end
 
+  defp newest_coding_start(events) do
+    events |> Enum.filter(&(coding_start?(&1) and is_integer(&1.seq))) |> Enum.max_by(& &1.seq, fn -> nil end)
+  end
+
   defp coding_start?(%Event{type: "run.started", payload: payload}), do: field(payload, :run_kind) in @coding_kinds
   defp coding_start?(_event), do: false
 
@@ -495,6 +503,21 @@ defmodule SymphonyElixir.TicketJourney do
   # (`SymphonyElixir.QaState`): the code was not written from anything it changes.
   defp rewrite?(%Event{type: "plan.written", payload: payload}), do: field(payload, :signal) != "qa_state"
   defp rewrite?(_event), do: false
+
+  # The newest plan version a steer delivered to the run `run_id`: the code was written from it.
+  defp delivered_version(events, run_id) when is_binary(run_id) do
+    for %Event{type: "conductor.steer", run_id: ^run_id, payload: payload} <- events,
+        field(payload, :delivered) != nil and is_integer(field(payload, :plan_version)),
+        reduce: -1 do
+      newest -> max(newest, field(payload, :plan_version))
+    end
+  end
+
+  defp delivered_version(_events, _run_id), do: -1
+
+  defp rewritten_since?(event, since, delivered), do: rewrite?(event) and later?(event, since) and not delivered?(event, delivered)
+
+  defp delivered?(%Event{payload: payload}, delivered), do: is_integer(field(payload, :version)) and field(payload, :version) <= delivered
 
   defp hold?(%Event{type: "conductor.instructions", payload: payload}), do: field(payload, :route) == "hold"
   defp hold?(_event), do: false

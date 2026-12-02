@@ -1,9 +1,10 @@
 defmodule SymphonyElixir.Conductor.MessageTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketPlan, TicketState}
+  alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Message, Steer}
   alias SymphonyElixir.Config.{Cache, Schema}
+  alias SymphonyElixir.{TicketPlan, TicketState}
 
   @on %Schema.Conductor{enabled: true}
 
@@ -386,6 +387,46 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert Steer.interrupt("run-w-codex-#{ctx.n}") == :no_turn
       assert Steer.turn_prompt("run-w-codex-#{ctx.n}", false, fn -> "own" end) =~ "And test it."
       assert length(events(ctx.issue_id, "conductor.instructions")) == 1
+    end
+
+    test "a plan the turn writes while a coding run works is delivered to that run, with or without a steer", ctx do
+      conductor_on!()
+      Steer.create_table()
+      run_id = "run-coding-#{ctx.n}"
+      put_dispatch("default", ctx.issue_id, kind: :implementation, run_id: run_id)
+      profile = fn kind -> %{harness: "codex", kind: kind} end
+      working = fn kind -> fn _id -> %{run_id: run_id, issue_id: ctx.issue_id, run_profile: profile.(kind)} end end
+      turn = fn replies, more -> answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => replies}, more)) end
+
+      # The plan alone steers the run: the new version, its checks and a line saying to work from it.
+      rewrite = reply(%{"plan" => answered_plan()})
+      assert turn.(rewrite, running: working.(:implementation)) == :ok
+      assert %{version: 2} = TicketPlan.current(ctx.issue_id)
+      assert Steer.turn_prompt(run_id, false, fn -> "own" end) =~ "The search text survives a reload."
+      assert [%{payload: %{plan_version: 2, delivered: %{how: "next_turn"}, text: text}}] = events(ctx.issue_id, "conductor.steer")
+      assert text =~ "work from this version"
+      assert TicketJourney.outdated(ctx.issue_id) == nil
+
+      # A steer the answer carries goes with the plan.
+      steer = %{"steer" => %{"message" => "Keep the filter in the view state store.", "when" => "next_turn"}}
+      later = answered_plan(%{"summary" => "The list keeps its filter, search text and sort."})
+      assert turn.(reply(Map.merge(steer, %{"plan" => later})), running: working.(:rework)) == :ok
+      assert Steer.turn_prompt(run_id, false, fn -> "own" end) =~ "Keep the filter in the view state store."
+      assert [%{payload: %{plan_version: 2}}, %{payload: %{plan_version: 3}}] = events(ctx.issue_id, "conductor.steer")
+      assert TicketJourney.outdated(ctx.issue_id) == nil
+
+      # The run ended before its next turn: nothing is delivered and the plan is a rewrite of the code.
+      assert turn.(rewrite, running: working.(:implementation)) == :ok
+      Steer.drop(run_id)
+      assert [_two, _three, %{payload: %{plan_version: 4} = dropped}] = events(ctx.issue_id, "conductor.steer")
+      refute Map.has_key?(dropped, :delivered)
+      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
+
+      # A run that writes no code gets no plan, and neither does a ticket with no run.
+      assert turn.(rewrite, running: working.(:code_review)) == :ok
+      assert turn.(rewrite, []) == :ok
+      assert Steer.turn_prompt(run_id, false, fn -> "own" end) == "own"
+      assert length(events(ctx.issue_id, "conductor.steer")) == 3
     end
 
     test "a stop ends the working run and says why; one that stops nothing is only logged", ctx do
