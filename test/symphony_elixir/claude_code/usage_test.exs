@@ -5,22 +5,39 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
 
   @fixtures Path.expand("../../fixtures/claude_code_usage", __DIR__)
 
+  # The signed-in answer in `signed_in.jsonl` was captured live on 2026-12-02 with Claude Code
+  # 2.1.334 (`get_usage` with `skip_behaviors: true`, on a Max plan, the model's name replaced by
+  # placeholders). That plan's answer holds `seven_day` alone; its other windows are `null`. The
+  # lines before the answer in that file were added to test the skipping of other output.
+  @captured_windows %{
+    "seven_day" => %{status: "allowed", utilization: 0.61, resets_at: ~U[2026-12-07 16:00:00.404561Z]}
+  }
+
+  # Derived, not captured: the captured answer with its `null` windows filled in, so one answer
+  # holds all four windows.
   @four_windows %{
     "five_hour" => %{status: "allowed", utilization: 0.37, resets_at: ~U[2026-12-02 10:00:00.000000Z]},
-    "seven_day" => %{status: "allowed", utilization: 0.645, resets_at: ~U[2026-12-05 08:00:00.000000Z]},
-    "seven_day_opus" => %{status: "rejected", utilization: 1.0, resets_at: ~U[2026-12-05 08:00:00.000000Z]},
+    "seven_day" => %{status: "allowed", utilization: 0.61, resets_at: ~U[2026-12-07 16:00:00.404561Z]},
+    "seven_day_opus" => %{status: "rejected", utilization: 1.0, resets_at: ~U[2026-12-07 16:00:00.000000Z]},
     "seven_day_sonnet" => %{status: "allowed", utilization: 0.03, resets_at: ~U[2026-12-06 12:00:00.000000Z]}
   }
 
-  # The `response` of the CLI's control response, as `signed_in.jsonl` holds it. That file was
-  # written by hand from the `get_usage` answer schema bundled in Claude Code 2.1.334 (utilization
-  # a percentage, 0-100; resets_at ISO 8601), because the agent sandbox has no plan login to
-  # capture a real one. `signed_out.jsonl` was captured live from that CLI.
+  # The `response` of the CLI's control response, as `signed_in.jsonl` holds it.
   defp signed_in_answer do
     {:ok, %{"response" => %{"response" => answer}}} =
       Path.join(@fixtures, "signed_in.jsonl") |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode()
 
     answer
+  end
+
+  defp four_window_answer do
+    update_in(signed_in_answer(), ["rate_limits"], fn rate_limits ->
+      Map.merge(rate_limits, %{
+        "five_hour" => %{"utilization" => 37.0, "resets_at" => "2026-12-02T10:00:00.000000+00:00"},
+        "seven_day_opus" => %{"utilization" => 100.0, "resets_at" => "2026-12-07T16:00:00.000000+00:00"},
+        "seven_day_sonnet" => %{"utilization" => 3.0, "resets_at" => "2026-12-06T12:00:00.000000+00:00"}
+      })
+    end)
   end
 
   defp answering(response) do
@@ -58,10 +75,14 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
 
   describe "read/1 with the outside call swapped" do
     test "returns the four windows from the CLI's usage answer, with no Claude run in progress" do
-      assert Usage.read(request_fun: answering({:ok, signed_in_answer()})) == {:ok, @four_windows}
+      assert Usage.read(request_fun: answering({:ok, four_window_answer()})) == {:ok, @four_windows}
 
       assert_received {:requested, "claude", %{"type" => "control_request", "request_id" => "symphony-usage-" <> _id, "request" => request}, _opts}
       assert request == %{"subtype" => "get_usage", "skip_behaviors" => true}
+    end
+
+    test "reads the live-captured signed-in answer: its null windows are left out" do
+      assert Usage.read(request_fun: answering({:ok, signed_in_answer()})) == {:ok, @captured_windows}
     end
 
     test "returns only the windows a partial answer holds" do
@@ -84,7 +105,8 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
 
   describe "parse/1" do
     test "reads the answer decoded or as JSON text" do
-      assert Usage.parse(Jason.encode!(signed_in_answer())) == {:ok, @four_windows}
+      assert Usage.parse(Jason.encode!(four_window_answer())) == {:ok, @four_windows}
+      assert Usage.parse(Jason.encode!(signed_in_answer())) == {:ok, @captured_windows}
     end
 
     test "a utilization outside the documented 0-100 leaves its window out, and is an error when none is left" do
@@ -123,7 +145,7 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
     end
 
     test "sends the get_usage control request on stream-json and reads the matching answer past other lines", %{script: script, request_file: request_file} do
-      assert Usage.read(request_fun: &Usage.request/3, command: script) == {:ok, @four_windows}
+      assert Usage.read(request_fun: &Usage.request/3, command: script) == {:ok, @captured_windows}
       refute_received {_port, {:data, _data}}
       refute_received {_port, {:exit_status, _status}}
 

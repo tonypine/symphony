@@ -25,11 +25,22 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   window used, 0-100." and "ISO 8601 timestamp when the window resets.". The request itself is
   described as "Experimental — the response shape may change."
 
-  Only the signed-out answer was captured live, from that CLI in the agent sandbox, which has no
-  plan login. The signed-in example the tests read (`signed_in.jsonl`) was written by hand from
-  that schema, not captured. So `parse/1` trusts the schema's scale only inside its documented
-  range: a `utilization` outside 0 to 100 leaves its window out, and an answer left with no window
-  is an error, never a reading on a guessed scale.
+  Both examples the tests read were captured live from Claude Code 2.1.334 on 2026-12-02: the
+  signed-out answer in the agent sandbox, which has no plan login, and the signed-in one
+  (`signed_in.jsonl`) by the operator on the host, on a Max plan, from the same request with
+  `skip_behaviors: true`, with the model's name replaced by placeholders. It confirms the schema:
+  `utilization` 61 beside `utilization_precise` 60.2 is a percentage, and `resets_at` is ISO 8601
+  with an offset. Windows the plan does not have come as `null` and are left out: that answer
+  holds `seven_day` alone. The tests' four-window answer is derived from it, not captured, and
+  the lines before the answer in that file (a session hook, a line that isn't JSON, another
+  request's answer) were added to test the skipping of other output. `parse/1` still trusts the
+  scale only inside its documented range: a `utilization` outside 0 to 100 leaves its window out,
+  and an answer left with no window is an error, never a reading on a wrong scale.
+
+  The captured answer also holds a `limits` list beside the named windows (`weekly_all`, and
+  `weekly_scoped` with a `scope.model`). A per-model weekly limit is only there: that answer gave
+  `weekly_scoped` at 71% while `seven_day` read 61%, and `seven_day_opus` and `seven_day_sonnet`
+  were `null`. This read keeps the named windows only; reading `limits` is for TP-1735.
 
   ## Why this way
 
@@ -40,9 +51,9 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
     not hold: a harness signs in with its own login files (`SymphonyElixir.AgentEnv`). Running the
     CLI with the agent environment reads with exactly the login the Claude runs use, and the CLI
     refreshes the token itself.
-  - It costs no tokens: the request answers before any prompt, so no model turn runs. The read
-    captured for this ticket reported `total_cost_usd: 0` and empty `model_usage`, and the CLI sent
-    no assistant or result message. The fallback the ticket allowed, a one-turn `claude -p` probe
+  - It costs no tokens: the request answers before any prompt, so no model turn runs. Both
+    captured reads reported `total_cost_usd: 0` and empty `model_usage`, and the CLI sent no
+    assistant or result message. The fallback the ticket allowed, a one-turn `claude -p` probe
     returning the turn's `rate_limit_event`, would spend a model turn per read; it is not needed.
   - A read costs one CLI start (about a second, most of it the CLI's own startup and session
     hooks) and one call to Anthropic's usage endpoint. The process runs in the system temp
@@ -54,8 +65,8 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   `SymphonyElixir.UsageLimit.remember_windows/3` and `headroom_crossings/4` take: a map of window
   name to `%{status:, utilization:, resets_at:}`, `utilization` from 0 to 1 and `status` `allowed`,
   or `rejected` once the window is used up. A window the answer lacks, holds as `null`, or holds
-  with a utilization outside 0 to 100 or a `resets_at` that is not ISO 8601, is left out; an answer with no readable window is `{:error, :invalid_body}`, and one without a plan login
-  `{:error, :rate_limits_unavailable}`.
+  with a utilization outside 0 to 100 or a `resets_at` that is not ISO 8601, is left out; an answer with no readable window is
+  `{:error, :invalid_body}`, and one without a plan login `{:error, :rate_limits_unavailable}`.
 
   Tests swap the outside call with the `:claude_code_usage_request` app env or the `:request_fun`
   option, a `(command, request, opts) -> {:ok, answer} | {:error, reason}` function given the CLI
