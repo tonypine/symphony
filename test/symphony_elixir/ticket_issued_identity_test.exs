@@ -327,6 +327,10 @@ defmodule SymphonyElixir.TicketIssuedIdentityTest do
 
       move = fn identifier, target -> DirectorQueue.move(identifier, target, orchestrator: :no_orchestrator) end
       assert {:ok, %{order: [^new_identifier, "ACME-3"]}} = move.(new_identifier, {:before, "ACME-3"})
+      # The old-scheme ticket depends on the new-scheme one, so the queue keeps it below.
+      assert {:error, {:conflict, _reason}} = move.("ACME-3", {:before, new_identifier})
+
+      assert :ok = RunStore.remove_dependency("lin-old", new_id)
       assert {:ok, %{order: ["ACME-3", ^new_identifier]}} = move.("ACME-3", {:before, new_identifier})
       # The control API resolves a Linear key to the ticket's own identifier before the move.
       assert {:ok, %{order: [^new_identifier, "ACME-3"]}} = move.(TicketRecord.canonical_identifier("ACME-7"), :top)
