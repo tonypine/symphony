@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Linear.Adapter do
 
   @behaviour SymphonyElixir.Tracker
 
-  alias SymphonyElixir.Linear.{Client, Issue, Usage}
+  alias SymphonyElixir.Linear.{Client, Issue, IssueNormalizer, Usage}
   alias SymphonyElixir.Tracker
 
   @create_comment_mutation """
@@ -137,14 +137,14 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
+  # The create's answer carries what the new ticket's record holds (`TicketObservation.file_created/4`),
+  # so Symphony never reads the ticket it just filed back from Linear.
   @create_issue_mutation """
   mutation SymphonyCreateIssue($input: IssueCreateInput!) {
     issueCreate(input: $input) {
       success
       issue {
-        id
-        identifier
-        url
+        #{SymphonyElixir.Linear.IssueNormalizer.created_issue_fields()}
       }
     }
   }
@@ -415,7 +415,8 @@ defmodule SymphonyElixir.Linear.Adapter do
   Creates an issue from `attrs` — `title`, `description`, `priority`, `team` (a key or an id),
   `state` (a state name, `Todo` by default), an optional `project` (a name, slug id or id), an
   optional `assignee_id` (a Linear user id) and an optional `parent_id` (the id of the issue it is
-  a sub-issue of) — and returns its `%{id:, identifier:, url:}`. The
+  a sub-issue of) — and returns its `%{id:, identifier:, url:, issue:}`, `issue` the new
+  `SymphonyElixir.Linear.Issue` as the create's answer describes it. The
   team's state and project are resolved from the team, so a machine that files work (the self-heal
   lane's fix tickets) does not need an issue to read them from. Only a Linear tracker files issues.
   """
@@ -433,8 +434,8 @@ defmodule SymphonyElixir.Linear.Adapter do
            |> maybe_put("parentId", attrs |> Map.get(:parent_id) |> blank_nil()),
          {:ok, response} <- client_module().graphql(@create_issue_mutation, %{input: input}),
          true <- get_in(response, ["data", "issueCreate", "success"]) == true,
-         %{"id" => id, "identifier" => identifier} <- get_in(response, ["data", "issueCreate", "issue"]) do
-      {:ok, %{id: id, identifier: identifier, url: get_in(response, ["data", "issueCreate", "issue", "url"])}}
+         %{"id" => id, "identifier" => identifier} = node <- get_in(response, ["data", "issueCreate", "issue"]) do
+      {:ok, %{id: id, identifier: identifier, url: node["url"], issue: IssueNormalizer.from_graphql_node(node, nil)}}
     else
       {:error, reason} -> {:error, reason}
       _failed -> {:error, :issue_create_failed}

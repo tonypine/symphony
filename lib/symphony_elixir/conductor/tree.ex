@@ -26,9 +26,10 @@ defmodule SymphonyElixir.Conductor.Tree do
   their states are read from Symphony's records (`SymphonyElixir.TicketRecord`), never from Linear,
   and each dependency and move to `Todo` is made where it is missing.
 
-  The sub-tickets a split creates go on Symphony's records as they are filed (an observation of the
-  parent and of each, read back from the tracker that filed them, not a poll), before the tree is
-  read from the records and their dependencies are stored. A sub-ticket filed by an earlier split
+  Each sub-ticket a split creates goes on Symphony's records as it is filed, built from what
+  Symphony sent and the create's answer (`SymphonyElixir.TicketObservation.file_created/4`), with
+  its parent on it, so the parent lists it at once: nothing reads it, or its parent, back from
+  Linear. Then the tree is read from the records and their dependencies are stored. A sub-ticket filed by an earlier split
   is on the records already. Once they are started the parent moves to the waiting state
   (`groomed_split`), where it holds no run. The split runs again whenever a first run is about to
   start on a ticket whose plan is a split (`SymphonyElixir.Conductor.Grooming.split_due?/2`), so a
@@ -123,7 +124,6 @@ defmodule SymphonyElixir.Conductor.Tree do
     TicketObservation,
     TicketPlan,
     TicketRecord,
-    TicketSignals,
     TicketState
   }
 
@@ -330,20 +330,18 @@ defmodule SymphonyElixir.Conductor.Tree do
   @doc """
   Carries out the split the current plan of `issue` holds (see the module doc) and parks the ticket
   in the waiting state. `:ok` once it waits there; `{:error, why}`, in plain words, when a step
-  failed, with what was created kept on the plan. `opts`: `tracker` (the writes and the read back of
-  what it files, default `SymphonyElixir.Tracker`), `store` (the records, default
-  `SymphonyElixir.RunStore`), `repo` and `routed_teams` (how another repo's team and project are
-  found, as `refusal/4` and `SymphonyElixir.RepoTeams.routed_teams/1`), `observe`
-  (`(repo_key, issue -> term)`, default `SymphonyElixir.TicketObservation.observe/2`).
+  failed, with what was created kept on the plan. `opts`: `tracker` (the writes, default
+  `SymphonyElixir.Tracker`), `store` (the records, default `SymphonyElixir.RunStore`), `repo` and
+  `routed_teams` (how another repo's team and project are found, as `refusal/4` and
+  `SymphonyElixir.RepoTeams.routed_teams/1`).
   """
   @spec split(String.t(), Issue.t(), keyword()) :: :ok | {:error, String.t()}
   def split(repo_key, %Issue{id: issue_id} = issue, opts \\ []) do
     issue = with_record(issue)
 
     with %{shape: "split", sub_tickets: [_ | _] = entries} = plan <- TicketPlan.current(issue_id),
-         {entries, created, failure} = create_missing(entries, repo_key, issue, opts),
+         {entries, failure} = create_missing(entries, repo_key, issue, opts),
          :ok <- write_identifiers(repo_key, issue_id, plan, entries),
-         :ok <- observe_created(issue_id, created, entries, repo_key, opts),
          :ok <- failure || :ok,
          {:ok, parent} <- read_one(issue_id, opts),
          {:ok, children} <- read_children(entries, parent, opts),
@@ -380,46 +378,42 @@ defmodule SymphonyElixir.Conductor.Tree do
     end
   end
 
-  # The sub-tickets this split filed go on Symphony's records, with the parent that now lists them.
-  defp observe_created(_issue_id, [], _entries, _repo_key, _opts), do: :ok
-  defp observe_created(issue_id, created, entries, repo_key, opts), do: observe([issue_id | Enum.map(created, & &1.id)], entries, repo_key, opts)
-
   # Each entry with no sub-ticket yet gets one, in order; the first that fails stops the rest. A
   # sub-ticket an earlier, interrupted split left under the ticket is taken instead of a second one.
   defp create_missing(entries, repo_key, issue, opts) do
     with true <- Enum.any?(entries, &(not is_binary(Map.get(&1, :identifier)))),
          {:ok, left} <- left_behind(issue, opts) do
       taken = for %{identifier: identifier} <- entries, is_binary(identifier), do: identifier
-      acc = {[], nil, Enum.reject(left, &(&1.identifier in taken)), []}
-      {entries, failure, _left, created} = Enum.reduce(entries, acc, &create_or_adopt(&1, &2, {repo_key, issue, opts}))
-      {entries, created, failure}
+      acc = {[], nil, Enum.reject(left, &(&1.identifier in taken))}
+      {entries, failure, _left} = Enum.reduce(entries, acc, &create_or_adopt(&1, &2, {repo_key, issue, opts}))
+      {entries, failure}
     else
-      false -> {entries, [], nil}
-      {:error, why} -> {entries, [], {:error, why}}
+      false -> {entries, nil}
+      {:error, why} -> {entries, {:error, why}}
     end
   end
 
-  defp create_or_adopt(%{identifier: identifier} = entry, {done, failure, left, created}, _context) when is_binary(identifier),
-    do: {done ++ [entry], failure, left, created}
+  defp create_or_adopt(%{identifier: identifier} = entry, {done, failure, left}, _context) when is_binary(identifier),
+    do: {done ++ [entry], failure, left}
 
-  defp create_or_adopt(entry, {done, nil, left, created}, {repo_key, issue, opts}) do
+  defp create_or_adopt(entry, {done, nil, left}, {repo_key, issue, opts}) do
     case Enum.find(left, &(&1.title == entry.title)) do
       %{identifier: identifier} = adopted ->
         Logger.info("Took the sub-ticket #{identifier} an earlier split left for #{entry.key} #{context(issue, repo_key)}")
         # One the split created and never recorded is Symphony's all the same: it is asked, given its
         # dependencies and started.
         if TicketPlan.ask(adopted.id) == [], do: asked(Map.get(entry, :repo) || repo_key, adopted, entry.ask, issue, opts)
-        {done ++ [Map.put(entry, :identifier, identifier)], nil, left -- [adopted], created}
+        {done ++ [Map.put(entry, :identifier, identifier)], nil, left -- [adopted]}
 
       nil ->
         case create(repo_key, issue, entry, opts) do
-          {:ok, child} -> {done ++ [Map.put(entry, :identifier, child.identifier)], nil, left, created ++ [child]}
-          {:error, why} -> {done ++ [entry], {:error, "sub-ticket #{entry.key} could not be created: #{why}"}, left, created}
+          {:ok, child} -> {done ++ [Map.put(entry, :identifier, child.identifier)], nil, left}
+          {:error, why} -> {done ++ [entry], {:error, "sub-ticket #{entry.key} could not be created: #{why}"}, left}
         end
     end
   end
 
-  defp create_or_adopt(entry, {done, failure, left, created}, _context), do: {done ++ [entry], failure, left, created}
+  defp create_or_adopt(entry, {done, failure, left}, _context), do: {done ++ [entry], failure, left}
 
   # The sub-tickets the ticket's record lists under it, each read from its own record, with the
   # title a plan entry would name it by: the one it was filed under from this ticket
@@ -463,9 +457,10 @@ defmodule SymphonyElixir.Conductor.Tree do
 
     with :ok <- if(family == %{}, do: :ok, else: room(repo_key, parent_id, entry.title)),
          {:ok, team, project} <- target(issue, repo_key, repo, opts),
-         attrs = %{title: entry.title, description: entry.ask, priority: @urgent, state: first_state(entry), team: team, project: project},
-         {:ok, %{id: id, identifier: identifier}} <- tracker(opts).create_issue(attrs |> Map.put(:assignee_id, issue.assignee_id) |> Map.merge(family)) do
+         attrs = %{title: entry.title, description: entry.ask, priority: @urgent, state: first_state(entry), team: team, project: project, assignee_id: issue.assignee_id},
+         {:ok, %{id: id, identifier: identifier} = created} <- tracker(opts).create_issue(Map.merge(attrs, family)) do
       child = %{id: id, identifier: identifier, repo: repo}
+      on_records(child, created, attrs, if(family != %{}, do: issue))
       if family != %{}, do: filed(repo_key, issue, child, entry)
       asked(repo, child, entry.ask, issue, opts)
       # What Linear holds on the new ticket is on its record from the start (`SymphonyElixir.DesignAttachments`).
@@ -475,6 +470,15 @@ defmodule SymphonyElixir.Conductor.Tree do
       {:error, why} when is_binary(why) -> {:error, why}
       {:error, reason} -> {:error, inspect(reason)}
     end
+  end
+
+  # The new ticket is on Symphony's records the moment it exists, from what was sent and the create's
+  # answer, under its parent (nil for a ticket of its own), which lists it at once.
+  defp on_records(child, created, attrs, parent) do
+    parent = parent && %{identifier: parent.identifier, title: parent.title}
+
+    with {:error, reason} <- TicketObservation.file_created(child.repo, created, attrs, parent),
+         do: Logger.warning("Could not put the new ticket #{child.identifier} on Symphony's records: #{inspect(reason)}")
   end
 
   defp asked(repo, %{id: id, identifier: identifier}, ask, %Issue{} = issue, opts) do
@@ -494,10 +498,6 @@ defmodule SymphonyElixir.Conductor.Tree do
         {:error, reason} <- [TicketEvents.record(key, issue_id, type, payload)] do
       Logger.warning("Could not record #{type} for the sub-ticket #{child.identifier} of issue_id=#{parent_id}: #{inspect(reason)}")
     end
-
-    # Its parent is on its own record too, so it runs through the parent's slot and counts among the
-    # parent's sub-tickets with no read of Linear.
-    TicketSignals.record_parent(child.repo, child, %{identifier: parent.identifier, title: parent.title})
   end
 
   defp first_state(entry), do: if(Map.get(entry, :after, []) == [], do: @todo, else: @backlog)
@@ -597,31 +597,6 @@ defmodule SymphonyElixir.Conductor.Tree do
   end
 
   defp created?(issue_id), do: Enum.any?(TicketPlan.ask(issue_id), &(&1.source == "parent"))
-
-  # Symphony's records take the parent's new sub-tickets, and each sub-ticket, now and not at a poll.
-  defp observe(ids, entries, repo_key, opts) do
-    observe = Keyword.get(opts, :observe, &TicketObservation.observe/2)
-    repos = for %{identifier: identifier} = entry <- entries, into: %{}, do: {identifier, Map.get(entry, :repo) || repo_key}
-
-    case tracker(opts).fetch_issue_states_by_ids(ids) do
-      {:ok, issues} ->
-        for %Issue{} = issue <- issues, do: observe.(Map.get(repos, issue.identifier, repo_key), issue)
-        :ok
-
-      {:error, reason} ->
-        {:error, "the new sub-tickets could not be read back: #{inspect(reason)}"}
-    end
-  end
-
-  @doc """
-  Puts the ticket `issue_id` and its new sub-tickets `children` on Symphony's records now: each is
-  read from the tracker by id and observed under its repo, so the parent lists its sub-tickets and
-  each names its parent before any poll. `opts`: `tracker` and `observe`, as `split/3`'s.
-  """
-  @spec observed(String.t(), String.t(), [child()], keyword()) :: :ok | {:error, String.t()}
-  def observed(repo_key, issue_id, children, opts) do
-    observe([issue_id | Enum.map(children, & &1.id)], children, repo_key, opts)
-  end
 
   defp park(repo_key, %Issue{id: issue_id} = issue, opts) do
     ctx = %{repo_key: repo_key, settings: Config.settings_for_repo!(repo_key), issue_identifier: issue.identifier}
@@ -1094,7 +1069,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     versions = TicketPlan.versions(issue_id)
     plan = List.last(versions) || %{}
     ctx = Map.put(ctx, :keys, for(version <- versions, entry <- Map.get(version, :sub_tickets, []), into: MapSet.new(), do: entry.key))
-    start = %{entries: Map.get(plan, :sub_tickets, []), created: [], reasons: [], made: %{}, skipped: []}
+    start = %{entries: Map.get(plan, :sub_tickets, []), reasons: [], made: %{}, skipped: []}
 
     done =
       Enum.reduce(operations, start, fn operation, acc ->
@@ -1109,22 +1084,18 @@ defmodule SymphonyElixir.Conductor.Tree do
         end
       end)
 
-    if done.reasons != [], do: record_version(plan, done, why, ctx, opts)
+    if done.reasons != [], do: record_version(plan, done, why, ctx)
     if done.skipped != [], do: not_done(repo_key, issue_id, Map.get(ctx, :junction, "tree"), ctx.run_id, done.skipped)
     length(done.reasons)
   end
 
-  defp record_version(plan, done, why, %{issue: %Issue{id: issue_id}, repo_key: repo_key}, opts) do
+  defp record_version(plan, done, why, %{issue: %Issue{id: issue_id}, repo_key: repo_key}) do
     reason = Facts.fit("#{why}: " <> Enum.join(done.reasons, " "), 1_000)
     next = plan |> Map.drop(@written_fields ++ [:sub_tickets]) |> Map.merge(%{reason: reason, by: "recalibration"})
     next = if done.entries == [], do: next, else: Map.put(next, :sub_tickets, done.entries)
 
     with {:error, why} <- TicketPlan.write(repo_key, issue_id, next),
          do: Logger.warning("The plan's new version could not be written issue_id=#{issue_id} repo_key=#{repo_key}: #{inspect(why)}")
-
-    with [_ | _] = created <- done.created,
-         {:error, why} <- observe([issue_id | Enum.map(created, & &1.id)], done.entries, repo_key, opts),
-         do: Logger.warning("The added sub-tickets are not on Symphony's records yet issue_id=#{issue_id} repo_key=#{repo_key}: #{why}")
   end
 
   # A new sub-ticket: created, made to depend on what it waits on and started, under the next free
@@ -1140,7 +1111,7 @@ defmodule SymphonyElixir.Conductor.Tree do
       listed = Map.merge(entry, %{identifier: child.identifier, after: plan_keys(Enum.map(blockers, & &1.identifier), acc.entries)})
       made = %{id: child.id, identifier: child.identifier, state: first_state(entry), repo: child.repo}
       aliases = [child.identifier | List.wrap(operation[:key])]
-      acc = %{acc | entries: acc.entries ++ [listed], created: acc.created ++ [child], made: Map.merge(acc.made, Map.new(aliases, &{&1, made}))}
+      acc = %{acc | entries: acc.entries ++ [listed], made: Map.merge(acc.made, Map.new(aliases, &{&1, made}))}
       {:ok, placed(acc, child, operation, ctx, opts)}
     end
   end
@@ -1185,7 +1156,6 @@ defmodule SymphonyElixir.Conductor.Tree do
   defp operate(%{op: "reorder", ticket: name} = operation, acc, ctx, opts) do
     with {:ok, child} <- open_child(name, acc, ctx),
          {:ok, target} <- place(operation, acc, ctx),
-         :ok <- tracked(child, target, acc, opts),
          :ok <- reorder(child, target, opts) do
       intervene(child, "reordered", operation.reason, ctx)
       {:ok, %{acc | entries: reordered(acc.entries, child.identifier, target)}}
@@ -1195,10 +1165,9 @@ defmodule SymphonyElixir.Conductor.Tree do
   # What a sub-ticket waits on among its siblings, set to the list given: each dependency it lacks is
   # stored, each one on a sibling it no longer lists is removed, and one that would close a cycle is
   # refused. Its dependencies on tickets outside this one stay.
-  defp operate(%{op: "depend", ticket: name, after: waits} = operation, acc, ctx, opts) do
+  defp operate(%{op: "depend", ticket: name, after: waits} = operation, acc, ctx, _opts) do
     with {:ok, child} <- open_child(name, acc, ctx),
          {:ok, blockers} <- blockers_named(waits, child, acc, ctx),
-         :ok <- tracked([child | for(%{identifier: identifier} <- blockers, %{} = made <- [Map.get(acc.made, identifier)], do: made)], opts),
          :ok <- rewire(child, blockers, acc, ctx) do
       intervene(child, "rewired", operation.reason, ctx)
       keys = plan_keys(Enum.map(blockers, & &1.identifier), acc.entries)
@@ -1213,11 +1182,10 @@ defmodule SymphonyElixir.Conductor.Tree do
     end
   end
 
-  # A sub-ticket just added goes in front of the one it names, once it is on Symphony's records; a
-  # place that can't be taken leaves it added, at the end, and is said on the ticket.
+  # A sub-ticket just added goes in front of the one it names (it is on Symphony's records since it
+  # was filed); a place that can't be taken leaves it added, at the end, and is said on the ticket.
   defp placed(acc, child, %{before: before}, ctx, opts) do
     with {:ok, target} <- place(%{before: before}, acc, ctx),
-         :ok <- tracked(child, target, acc, opts),
          :ok <- reorder(child, target, opts) do
       %{acc | entries: reordered(acc.entries, child.identifier, target)}
     else
@@ -1236,15 +1204,6 @@ defmodule SymphonyElixir.Conductor.Tree do
       :error -> {:error, "#{name} is not a sub-ticket of this ticket"}
     end
   end
-
-  # A queue move reads Symphony's records: a sub-ticket this turn added, moved or named as the
-  # place, is put on them first.
-  defp tracked(child, target, acc, opts) do
-    neighbours = for {:before, identifier} <- [target], %{} = made <- [Map.get(acc.made, identifier)], do: made
-    tracked([child | neighbours], opts)
-  end
-
-  defp tracked(children, opts), do: Enum.find_value(children, :ok, &with(:ok <- on_record(Map.take(&1, [:id, :identifier, :repo]), opts), do: nil))
 
   defp reorder(child, target, opts) do
     case Keyword.get(opts, :reorder, &DirectorQueue.move(&1, &2, [])).(child.identifier, target) do
@@ -1359,12 +1318,12 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   @doc """
   Starts the sub-ticket `child` of `parent`, which Symphony created in `Backlog` because it waits
-  on `blockers` (each its `id` and `identifier`): it is put on Symphony's records when it is not
-  there yet, given a stored `:done` dependency on each of them (`SymphonyElixir.RunStore.add_dependency/3`,
+  on `blockers` (each its `id` and `identifier`): it is given a stored `:done` dependency on each of
+  them on the record it got when it was filed (`SymphonyElixir.RunStore.add_dependency/3`,
   no Linear link) and only then moved to `Todo`, so no dispatch finds it before its dependencies.
   When one can't be stored it is not moved: it stays in `Backlog`, where no run starts on it. `:ok` once it is in `Todo`; `{:error, why}`, in plain
   words, when a step failed, which is also said on the parent (a status note under
-  `tree.start_failed:<the sub-ticket's id>`). `opts`: `tracker` and `observe`, as `split/3`'s.
+  `tree.start_failed:<the sub-ticket's id>`). `opts`: `tracker`, as `split/3`'s.
   """
   @spec start(child(), [%{id: String.t(), identifier: String.t()}], Issue.t(), String.t() | nil, keyword()) ::
           :ok | {:error, String.t()}
@@ -1381,7 +1340,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   end
 
   defp link_and_promote(child, blockers, opts) do
-    case for(blocker <- blockers, {:error, reason} <- [depend(child, blocker, opts)], do: "its dependency on #{blocker.identifier} (#{inspect(reason)})") do
+    case for(blocker <- blockers, {:error, reason} <- [depend(child, blocker)], do: "its dependency on #{blocker.identifier} (#{inspect(reason)})") do
       [] ->
         ctx = %{repo_key: child.repo, issue_identifier: child.identifier}
 
@@ -1393,17 +1352,8 @@ defmodule SymphonyElixir.Conductor.Tree do
     end
   end
 
-  # A dependency is stored on the sub-ticket's record, which it gets first when it has none yet.
-  defp depend(child, blocker, opts) do
-    with :ok <- on_record(child, opts), do: RunStore.add_dependency(child.id, blocker.id, :done)
-  end
-
-  defp on_record(child, opts) do
-    case RunStore.get_ticket_state(child.id) do
-      %{} -> :ok
-      _none -> observe([child.id], [child], child.repo, opts)
-    end
-  end
+  # A dependency is stored on the sub-ticket's record, which it got when it was filed.
+  defp depend(child, blocker), do: RunStore.add_dependency(child.id, blocker.id, :done)
 
   # What the Conductor of `ctx.issue` did to the sub-ticket `child`, on the sub-ticket's own record.
   defp intervene(child, action, reason, %{run_id: run_id} = ctx) do

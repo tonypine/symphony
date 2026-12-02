@@ -28,19 +28,10 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
   end
 
-  # The tracker a new sub-issue is read back from to go on Symphony's records: each id is the issue
-  # `Process.get(:observed)` names (its identifier), in Todo.
   # A run store that can't be read; it reports any write.
   defmodule UnreadableStore do
     def get_ticket_state(_issue_id), do: {:error, :down}
     def update_ticket_state(issue_id, attrs), do: send(self(), {:kept, issue_id, attrs}) && :ok
-  end
-
-  defmodule ObservedTracker do
-    def fetch_issue_states_by_ids(ids) do
-      named = Process.get(:observed, %{})
-      {:ok, for(id <- ids, Map.has_key?(named, id), do: %SymphonyElixir.Linear.Issue{id: id, identifier: Map.fetch!(named, id), state: "Todo"})}
-    end
   end
 
   # The repositories the sessions' tickets belong to, besides the test's own.
@@ -1115,6 +1106,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
 
     test "a ticket that is not a plan files its sub-issue in Todo and waits for it" do
+      # Earlier tests file the same new issue under other repos; this one files it afresh.
+      RunStore.delete_ticket_state("issue-new")
       {:ok, registry} = Linear.CommentRegistry.start_link()
       scope = Map.put(split_scope(), "children", %{"nodes" => [%{"id" => "issue-old", "identifier" => "TP-50"}]})
       tracked!(%{"issue-old" => "TP-50", "issue-parent-uuid" => "TP-500"})
@@ -1123,15 +1116,20 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
                Linear.create_subissue(
                  on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
                  %{"title" => "Split: the server side first", "description" => "body", "blocked_by" => ["TP-50"]},
-                 [linear_client: subissue_client(self(), scope)] ++ observing(%{"issue-new" => "TP-999"})
+                 linear_client: subissue_client(self(), scope)
                )
 
       assert_received {:linear_called, scope_query, %{id: "issue-parent"}}
       assert scope_query =~ "labels { nodes { name } }"
       assert_received {:linear_called, _mutation, %{input: %{"stateId" => "state-todo", "parentId" => "issue-parent-uuid"}}}
 
-      # The new issue goes on Symphony's records and depends on its sibling; the issue that split it
-      # off depends on it. No Linear relation is written.
+      # The new issue goes on Symphony's records from the create's answer, under the issue that split
+      # it off, which lists it; nothing reads it back. It depends on its sibling; the issue that split
+      # it off depends on it. No Linear relation is written.
+      filed = "issue-new" |> RunStore.get_ticket_state() |> TicketState.normalize()
+      assert %{repo_key: "repo-a", issue_identifier: "TP-999", observed_from: :filed, parent: %{identifier: "TP-500"}} = filed
+      assert Enum.any?(RunStore.get_ticket_state("issue-parent-uuid").sub_issues, &(&1.id == "issue-new"))
+      refute_received {:linear_called, "query SymphonyLinearIssuesById" <> _rest, _variables}
       assert depends_on("issue-new") == [{"issue-old", "TP-50"}]
       assert depends_on("issue-parent-uuid") == [{"issue-new", "TP-999"}]
 
@@ -1358,7 +1356,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       {:ok, linear} = Agent.start_link(fn -> %{children: [%{"id" => "issue-old", "identifier" => "TP-50"}], relations: []} end)
       context = on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry})
       tracked!(%{"issue-old" => "TP-50"})
-      opts = [linear_client: in_memory_linear(linear)] ++ observing(%{"issue-101" => "TP-101", "issue-102" => "TP-102", "issue-103" => "TP-103"})
+      opts = [linear_client: in_memory_linear(linear)]
 
       create = fn title, blocked_by ->
         attrs = %{"title" => title, "description" => "Depends on: #{Enum.join(blocked_by, ", ")}", "blocked_by" => blocked_by}
@@ -1384,13 +1382,14 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       Linear.CommentRegistry.record_subissue(registry, "issue-parent", "Earlier", "TP-7", "issue-7")
       test_pid = self()
+      # The earlier one is on Symphony's records since this run filed it.
+      tracked!(%{"issue-7" => "TP-7"})
 
-      # Neither is on Symphony's records yet: both are read back and put there first.
       assert {:ok, _response} =
                Linear.create_subissue(
                  on_record("repo-a", %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}),
                  %{"title" => "Next", "description" => "body", "blocked_by" => ["TP-7"]},
-                 [linear_client: subissue_client(test_pid, subissue_scope())] ++ observing(%{"issue-new" => "TP-999", "issue-7" => "TP-7"})
+                 linear_client: subissue_client(test_pid, subissue_scope())
                )
 
       assert depends_on("issue-new") == [{"issue-7", "TP-7"}]
@@ -1536,7 +1535,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
         end
       end
 
-      opts = [linear_client: client] ++ observing(%{"issue-new" => "TP-999"})
+      opts = [linear_client: client]
 
       # linear_add_blocked_by: the current issue depends on a ticket Symphony tracks.
       assert {:ok, %{"blockedBy" => ["OPS-1"]}} = Linear.add_blocked_by(context, %{"blocked_by" => ["OPS-1"]}, opts)
@@ -2713,20 +2712,6 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       _none ->
         []
     end
-  end
-
-  # The options that put a new issue (id => identifier) on Symphony's records when a tool reads it
-  # back, as an observation does.
-  defp observing(issues) do
-    Process.put(:observed, issues)
-
-    observe = fn repo_key, %Issue{} = issue ->
-      if is_nil(RunStore.get_ticket_state(issue.id)),
-        do: RunStore.put_ticket_state(%{repo_key: repo_key, issue_id: issue.id, issue_identifier: issue.identifier, phase: issue.state}),
-        else: :ok
-    end
-
-    [tracker: ObservedTracker, observe: observe]
   end
 
   # A plan parent's scope: `create_subissue/3` files its sub-issues in Backlog.

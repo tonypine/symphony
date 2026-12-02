@@ -26,7 +26,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
   # is that call's answer.
   defmodule Scripted do
     @moduledoc false
-    for {name, arity} <- [fetch_issue_states_by_ids: 1, create_issue: 1, update_issue_state: 2] do
+    for {name, arity} <- [create_issue: 1, update_issue_state: 2] do
       args = Macro.generate_arguments(arity, __MODULE__)
 
       def unquote(name)(unquote_splicing(args)) do
@@ -160,13 +160,13 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       second = %{first | title: "The list", description: "Read it in the list.", state: "Backlog"}
 
       # The sub-tickets exist, the second depending on the first and started, before the parent
-      # waits on them; no blocker link is written in the tracker.
+      # waits on them; no blocker link is written in the tracker, and nothing is read back from it.
       assert [
                {:memory_tracker_issue_created, "memory-issue-2", ^first},
                {:memory_tracker_issue_created, "memory-issue-3", ^second},
                {:memory_tracker_state_update, "memory-issue-3", "Todo"},
                {:memory_tracker_state_update, parent_id, @waiting}
-             ] = Enum.reject(mailbox(), &(elem(&1, 0) == :memory_tracker_fetch_issue_states_by_ids))
+             ] = mailbox()
 
       assert parent_id == ctx.issue_id
 
@@ -178,11 +178,17 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert [%{source: "parent", from: ^from, text: "Add the filter to the API."}] = TicketPlan.ask("memory-issue-2")
       assert [%{source: "parent", text: "Read it in the list."}] = TicketPlan.ask("memory-issue-3")
 
-      # Symphony's records hold the tree at once: the parent lists its sub-tickets, and each names it.
+      # Symphony's records hold the tree at once, from what was sent and the create's answer: the
+      # parent lists its sub-tickets, and each names it.
       parent = RunStore.get_ticket_state(ctx.issue_id)
       assert %{phase: @waiting, phase_owner: :symphony} = parent
       assert [%{identifier: "MT-9002"}, %{identifier: "MT-9003"}] = parent.sub_issues
       assert TicketPlan.parent_id("memory-issue-2") == ctx.issue_id
+      filed = "memory-issue-2" |> RunStore.get_ticket_state() |> TicketState.normalize()
+      assert %{title: "The API filter", priority: 1, assignee: "user-1", observed_from: :filed} = filed
+      assert %{parent: %{identifier: parent_identifier}} = filed
+      assert parent_identifier == ctx.issue.identifier
+      assert %DateTime{} = filed.observed_at
       assert %{repo_key: "default"} = RunStore.get_ticket_state("memory-issue-3")
       assert [%{issue_id: "memory-issue-2", identifier: "MT-9002", kind: :done}] = depends_on("memory-issue-3")
       assert depends_on("memory-issue-2") == []
@@ -332,28 +338,16 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Tree.split("default", %Issue{id: "tree-no-record"}) == {:error, "the ticket holds no split plan"}
       write!(ctx)
 
-      for {call, replies, why} <- [
-            {:create_issue, [{:error, :refused}], "sub-ticket s1 could not be created: :refused"},
-            {:fetch_issue_states_by_ids, [{:error, :timeout}], "the new sub-tickets could not be read back: :timeout"}
-          ] do
-        script(call, replies)
-        assert capture_log(fn -> assert Tree.split("default", ctx.issue, opts) == {:error, why} end)
-        script(call, [])
-      end
+      script(:create_issue, [{:error, :refused}])
+      assert capture_log(fn -> assert Tree.split("default", ctx.issue, opts) == {:error, "sub-ticket s1 could not be created: :refused"} end)
+      script(:create_issue, [])
 
-      # The sub-tickets exist, and Symphony's records do not hold them yet: nothing is read from the tracker.
-      assert Tree.split("default", ctx.issue, opts) == {:error, "Symphony's records do not list MT-9002, MT-9003 under the ticket yet"}
+      # The ticket's own record can't be read, or is not there: nothing is created.
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, NoRecords)) == {:error, "the ticket has no record"}
       Process.put(:records_down, [ctx.issue_id])
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the ticket could not be read: :timeout"}
-
-      # The parent lists them, and their own records can't be read, or are not there yet.
-      :ok = observe_tracked()
-      Process.put(:records_down, ["memory-issue-2"])
-      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the sub-tickets could not be read: :timeout"}
       Process.put(:records_down, [])
-      Process.put(:records_missing, ["memory-issue-3"])
-      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "Symphony's records do not list MT-9003 under the ticket yet"}
+      refute Enum.any?(mailbox(), &(elem(&1, 0) == :memory_tracker_issue_created))
 
       # The store refuses the dependency (MT-9002 already depends on MT-9003: a cycle), so nothing starts.
       :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "memory-issue-2", issue_identifier: "MT-9002", phase: "Todo"})
@@ -361,6 +355,13 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Tree.split("default", ctx.issue, opts) == {:error, "MT-9003 could not be made to depend on MT-9002: :dependency_cycle"}
       refute Enum.any?(mailbox(), &match?({:memory_tracker_state_update, "memory-issue-3", "Todo"}, &1))
       :ok = RunStore.remove_dependency("memory-issue-2", "memory-issue-3")
+
+      # The parent lists the sub-tickets it filed; their own records can't be read, or are not there.
+      Process.put(:records_down, ["memory-issue-2"])
+      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "the sub-tickets could not be read: :timeout"}
+      Process.put(:records_down, [])
+      Process.put(:records_missing, ["memory-issue-3"])
+      assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "Symphony's records do not list MT-9003 under the ticket yet"}
 
       for {call, replies, why} <- [
             {:update_issue_state, [{:error, :refused}], "MT-9003 could not be moved to Todo: :refused"},
@@ -895,14 +896,16 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert [_asked] = status_notes(ctx.issue_id)
     end
 
-    test "what can't be recorded or read back is logged, and the sub-ticket stays added", ctx do
+    test "what can't be recorded is logged, and the sub-ticket stays added", ctx do
       answer = %{done: false, tree: [%{op: "add", title: "The docs", ask: "Write them.", after: [], reason: "Missing."}]}
       ctx_of = &%{junction: "final_check", issue: &1, repo_key: &2, run_id: "run-1", conductor: @on}
 
-      script(:fetch_issue_states_by_ids, [{:error, :timeout}])
-      log = capture_log(fn -> assert Tree.apply(answer, ctx_of.(ctx.parent, "default"), tracker: Scripted) == :ok end)
-      assert log =~ "The added sub-tickets are not on Symphony's records yet"
+      # The added sub-ticket is on Symphony's records from its filing, under its parent: nothing reads it back.
+      assert Tree.apply(answer, ctx_of.(ctx.parent, "default"), tracker: Scripted) == :ok
       assert Tree.rounds(Facts.events(ctx.issue_id)) == 1
+      refute Enum.any?(mailbox(), &(elem(&1, 0) == :memory_tracker_fetch_issue_states_by_ids))
+      assert %{identifier: added} = List.last(TicketPlan.current(ctx.issue_id).sub_tickets)
+      assert Enum.any?(RunStore.get_ticket_state(ctx.issue_id).sub_issues, &(&1.identifier == added))
 
       # A ticket Symphony holds no record of, under no repo key: nothing can be written.
       bare = %Issue{id: "tree-bare-#{System.unique_integer([:positive])}", identifier: "BARE-1", team: %{key: "MT"}, sub_issues: []}
@@ -1035,6 +1038,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
     setup ctx do
       parent = waiting!(ctx, [hd(ended()), @left])
+      # MT-3 is on Symphony's records since Symphony filed it.
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "c3", issue_identifier: "MT-3", phase: "Backlog"})
       # MT-1 and the parent already depend on MT-3, so MT-3 can depend on neither: a cycle.
       :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "c1", issue_identifier: "MT-1", phase: "Done"})
       :ok = RunStore.add_dependency("c1", "c3", :done)

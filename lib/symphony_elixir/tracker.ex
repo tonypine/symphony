@@ -53,8 +53,11 @@ defmodule SymphonyElixir.Tracker do
           team_keys: [String.t()]
         }
 
-  @typedoc "An issue `create_issue/1` made: its id, its identifier and its URL."
-  @type created_issue :: %{id: String.t(), identifier: String.t(), url: String.t() | nil}
+  @typedoc """
+  An issue `create_issue/1` made: its id, its identifier, its URL and the issue as the create's
+  answer describes it, which its record is built from (`SymphonyElixir.TicketObservation.file_created/4`).
+  """
+  @type created_issue :: %{id: String.t(), identifier: String.t(), url: String.t() | nil, issue: Issue.t()}
 
   @typedoc "A Linear team a repo route can name: by its key or its id."
   @type team :: %{id: String.t() | nil, key: String.t() | nil, name: String.t() | nil}
@@ -259,7 +262,7 @@ defmodule SymphonyElixir.Tracker do
   Creates an issue from `attrs`: `title`, `description`, `priority` (Linear's number), `team` (a key
   or an id), `state` (a state name, `Todo` by default), and optionally `project` (a name, slug id or
   id), `assignee_id` and `parent_id` (the id of the issue it is a sub-issue of). Returns its id,
-  identifier and URL. The split of a groomed ticket files its sub-tickets with it
+  identifier, URL and the new issue (`t:created_issue/0`). The split of a groomed ticket files its sub-tickets with it
   (`SymphonyElixir.Conductor.Grooming.split/4`).
   """
   @spec create_issue(map()) :: {:ok, created_issue()} | {:error, term()}

@@ -214,8 +214,7 @@ defmodule SymphonyElixir.ReleaseGateTest do
       Keyword.merge(opts,
         fixer: SymphonyElixir.SelfHeal.Fixer,
         repo: fn _scope -> {:ok, %{team: "TP", projects: []}} end,
-        scope_filter: fn _repo -> {:ok, %{}} end,
-        observe: fn _repo_key, filed -> {:ok, put_record(filed.identifier, filed.state)} end
+        scope_filter: fn _repo -> {:ok, %{}} end
       )
 
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
