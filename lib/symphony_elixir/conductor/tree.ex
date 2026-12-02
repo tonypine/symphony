@@ -82,7 +82,11 @@ defmodule SymphonyElixir.Conductor.Tree do
   ## Recalibration
 
   While sub-tickets are still open, each one that ends owes the parent a `sub_ticket_ended` turn
-  (`due/3`, `seen/3`). That turn, like every other Conductor turn on a ticket with sub-tickets
+  (`due/3`, `seen/3`). So does one that blocked the parent (`blocker_ended?/3`, TP-1692): whatever
+  the parent's state and whatever holds it, and when it was the last one open and the parent's own
+  pull request has not merged. That turn reads what ended (`ended/2`) with the stage the parent goes
+  on to (`resume_stage/2`) and the questions open on the parent, and may settle the ones what ended
+  answered (`SymphonyElixir.Conductor`). That turn, like every other Conductor turn on a ticket with sub-tickets
   (`family?/1`), may change the tree with `tree` operations (`apply/3`): `add` a sub-ticket (in
   front of another one in the queue with `before`),
   `cancel` one that is not Done (the Director's cancel move: its run stops, its pull request
@@ -646,8 +650,10 @@ defmodule SymphonyElixir.Conductor.Tree do
       when is_binary(issue_id) and is_list(sub_issues) do
     settings = Keyword.get_lazy(opts, :conductor, &Config.conductor_settings/0)
 
+    unmerged = fn -> due_unmerged(issue, {terminal_states, settings}, read_events(issue_id, opts)) end
+
     if Issue.open_sub_issues(issue, terminal_states) == [],
-      do: due_ended(issue, settings),
+      do: due_ended(issue, settings, unmerged),
       else: due_open(issue, terminal_states, settings, read_events(issue_id, opts))
   end
 
@@ -662,15 +668,24 @@ defmodule SymphonyElixir.Conductor.Tree do
   def due(issue, terminal_states), do: due(issue, terminal_states, [])
 
   # Every sub-ticket ended (or none is left): the ticket closes, after its final check when one is owed.
-  # Only a final check that cannot run at all (the Conductor or its junction is off) is skipped.
-  defp due_ended(%Issue{id: issue_id, sub_issues: sub_issues}, settings) do
+  # Only a final check that cannot run at all (the Conductor or its junction is off) is skipped. A
+  # ticket whose own pull request has not merged does not close: it waited on a sub-ticket that
+  # blocked it (TP-1692), and the turn on the sub-ticket that ended decides where it goes on.
+  defp due_ended(%Issue{id: issue_id, sub_issues: sub_issues}, settings, unmerged) do
     cond do
-      RunStore.merged_wait?(issue_id) != true and SubIssueWait.pull_request(issue_id) == :unmerged -> nil
+      RunStore.merged_wait?(issue_id) != true and SubIssueWait.pull_request(issue_id) == :unmerged -> unmerged.()
       sub_issues == [] -> :close
       turn?(settings, "final_check") -> :final_check
       true -> :close
     end
   end
+
+  # Its pull request is not merged: a sub-ticket that ended and no turn looked at yet is owed a look.
+  defp due_unmerged(issue, {terminal_states, settings}, {:ok, events}) do
+    if turn?(settings, "sub_ticket_ended") and unseen(issue, terminal_states, events) != [], do: :sub_ticket_ended
+  end
+
+  defp due_unmerged(_issue, _settings, {:error, _reason}), do: nil
 
   # A read of the events that failed owes nothing: every ended sub-ticket would look unseen.
   defp due_open(_issue, _terminal_states, _settings, {:error, _reason}), do: nil
@@ -781,6 +796,103 @@ defmodule SymphonyElixir.Conductor.Tree do
     seen = for %{type: "note", idempotency: @ended_key <> id} <- events, into: MapSet.new(), do: id
     Enum.reject(sub_issues, &(MapSet.member?(open, &1.id) or MapSet.member?(seen, &1.id)))
   end
+
+  @doc """
+  Whether the ticket `issue` is owed a `sub_ticket_ended` turn for a sub-ticket that blocked it
+  (TP-1692), whatever its state and whatever holds it (a question, a pause): a blocker of it ended
+  and no such turn looked at it yet. A blocker is a sub-ticket a run or the Conductor filed to split
+  off from it (`ticket.filed` of kind `split_off`) or one it holds a stored dependency on
+  (`SymphonyElixir.RunStore.dependencies/1`). False while the Conductor or its `sub_ticket_ended`
+  junction is off, for a ticket with no ended sub-ticket (read before any event is), and when its
+  events can't be read. `opts`: `conductor` and `events` or `read`, as `due/3`'s.
+  """
+  @spec blocker_ended?(Issue.t() | term(), Enumerable.t(String.t()), keyword()) :: boolean()
+  def blocker_ended?(%Issue{id: issue_id, sub_issues: [_ | _]} = issue, terminal_states, opts) when is_binary(issue_id) do
+    settings = Keyword.get_lazy(opts, :conductor, &Config.conductor_settings/0)
+
+    with true <- turn?(settings, "sub_ticket_ended"),
+         true <- length(Issue.open_sub_issues(issue, terminal_states)) < length(issue.sub_issues),
+         {:ok, events} <- read_events(issue_id, opts) do
+      Enum.any?(unseen(issue, terminal_states, events), &blocker?(&1, blockers_of(issue_id, events)))
+    else
+      _not_owed -> false
+    end
+  end
+
+  def blocker_ended?(_issue, _terminal_states, _opts), do: false
+
+  @doc """
+  The sub-tickets of `issue` that ended and that no `sub_ticket_ended` turn looked at yet, each as
+  the turn's facts read it (`ended_sub_tickets`): its `identifier`, the `state` it ended in, whether
+  it `blocked` the ticket (`blocker_ended?/3`), and, for a blocker, the phase the ticket was in when
+  it was filed (`filed_in`) and the stage the ticket goes on to once it ended (`resumes_in`,
+  `resume_stage/2`). Read before the turn records them as seen (`seen/3`).
+  """
+  @spec ended(Issue.t(), Enumerable.t(String.t())) :: [map()]
+  def ended(%Issue{id: issue_id} = issue, terminal_states) when is_binary(issue_id) do
+    events = Facts.events(issue_id)
+    blockers = blockers_of(issue_id, events)
+
+    for sub <- unseen(issue, terminal_states, events) do
+      filed = Enum.find(events, &(&1.type == "ticket.filed" and filed_kind(&1) == "split_off" and filed_identifier(&1) == sub.identifier))
+      blocked = blocker?(sub, blockers)
+      base = %{identifier: sub.identifier, state: sub.state, blocked: blocked}
+
+      if blocked,
+        do: Map.merge(base, %{filed_in: filed && filed.phase, resumes_in: filed && resume_stage(filed, events)}),
+        else: base
+    end
+  end
+
+  def ended(_issue, _terminal_states), do: []
+
+  @doc """
+  The stage a ticket goes on to once the blocker that `filed` (its `ticket.filed`) names ended,
+  read from its `events` as data, never from a text: the phase the newest QA verdict before the
+  filing was recorded in, when that verdict is the newest one (QA stopped on the fault the blocker
+  fixes, whether the filing came from QA, the Conductor's turn after it or the rework run it sent
+  the ticket to), else the phase the ticket was in when the blocker was filed.
+  """
+  @spec resume_stage(TicketEvents.Event.t(), [TicketEvents.Event.t()]) :: String.t() | nil
+  def resume_stage(%TicketEvents.Event{id: filed_id, phase: phase}, events) when is_list(events) do
+    verdict =
+      events
+      |> Enum.take_while(&(&1.id != filed_id))
+      |> Enum.filter(&(&1.type == "verdict.recorded" and is_nil(field(&1, :signal))))
+      |> List.last()
+
+    case verdict do
+      %{phase: qa} when is_binary(qa) -> if field(verdict, :kind) == "qa", do: qa, else: phase
+      _none -> phase
+    end
+  end
+
+  # The ids and identifiers of the tickets that block the ticket `issue_id`: the ones filed to split
+  # off from it, and the ones it holds a stored dependency on.
+  defp blockers_of(issue_id, events) do
+    filed =
+      for %{type: "ticket.filed"} = event <- events,
+          filed_kind(event) == "split_off",
+          id = filed_identifier(event),
+          is_binary(id),
+          do: id
+
+    # A store that can't be read answers an error, which names no dependency.
+    stored =
+      for {%{issue_id: id} = entry, _record} <- List.wrap(RunStore.dependencies(issue_id)),
+          name <- [id, Map.get(entry, :identifier)],
+          is_binary(name),
+          do: name
+
+    MapSet.new(filed ++ stored)
+  end
+
+  defp blocker?(%{id: id, identifier: identifier}, blockers), do: MapSet.member?(blockers, id) or MapSet.member?(blockers, identifier)
+
+  defp filed_kind(event), do: field(event, :kind)
+  defp filed_identifier(event), do: field(event, :identifier)
+
+  defp field(%{payload: payload}, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
 
   @doc """
   Records each sub-ticket of `issue` that ended and was not looked at yet as seen (a status note

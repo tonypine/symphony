@@ -596,7 +596,10 @@ neither a plan nor a question is counted in a status note that says why, the tic
 again at its next dispatch with that reason in its facts, and after 2 such tries it starts without
 a plan; a plan of shape `split` is carried out
 instead of a first run: its sub-tickets are created under the ticket, which then waits on them; on
-such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch, and
+such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch (and
+`sub_ticket_ended` on any ticket a sub-ticket that blocked it ended on, whatever its state and
+while a question is open on it, which no run on the ticket precedes; its answer may `settle` the
+open questions what ended answered), and
 their answer's `tree` operations and `done` are carried out by Symphony; every turn on a ticket with
 sub-tickets, whatever its junction, reads one form that adds, rewrites, cancels, stops, reorders
 and sets the dependencies of the sub-tickets that have not ended and writes the parent's plan again

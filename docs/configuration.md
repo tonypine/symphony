@@ -3752,7 +3752,17 @@ exactly as before.
 - **`sub_ticket_ended`.** Each sub-ticket that ends while others are open owes the parent one turn.
   Its facts are the tree (the parent's plan and checks; each sub-ticket's state, plan summary,
   checks, tagged notes, asks and whether its pull request merged; the rounds), and its answer is
-  the one form above.
+  the one form above. A sub-ticket that blocked its parent (one a run or the Conductor filed to split
+  off from it, or one the parent holds a stored dependency on) owes the parent this turn too when it
+  ends, whatever the parent's state, while a question is open on the parent, and when it was the
+  last one open and the parent's own pull request has not merged. Until that turn runs no run starts
+  on the parent. Its facts add `ended_sub_tickets` (each one the turn looks at: its state, whether it
+  `blocked` the parent, the phase it was filed in and the stage the parent goes on to,
+  `resumes_in`: the phase of QA's verdict when QA stopped on the fault, else the phase it was filed
+  in) and `open_questions` (each with its `id`). Its answer may `settle` the questions what ended
+  answered, each with a reason naming that ticket: the question is withdrawn as `settled` and holds
+  the parent no more. With its `move` and `instructions` the parent goes on to the named stage on the
+  same pull request, and its next run reads why.
 - **`final_check`.** Once the last sub-ticket ended and the close rule holds, the parent owes the
   final check. Its operations other than `add` are carried out first. `done: true` with nothing to
   add moves the ticket to `Done` (`final_check_pass`). `add` operations are a round: the plan's new version has a `reason` that starts with

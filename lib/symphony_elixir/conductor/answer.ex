@@ -106,6 +106,11 @@ defmodule SymphonyElixir.Conductor.Answer do
       `{"check_id": ..., "reason": ...}` (the reason cut to 1,000 characters); an entry that misses
       its shape is dropped and logged.
 
+    * `settle` (`settle: true`: at `sub_ticket_ended`): the open questions on the ticket that what
+      ended answered, each `{"question_id": ..., "reason": ...}` (the reason cut to 1,000
+      characters), so nobody needs to answer them (`SymphonyElixir.Questions.settle/4`); an entry
+      that misses its shape is dropped and logged.
+
     * `hold` (`hold: true`: at `before_merge`, at `message` and on a watch turn): null, or
       `{"reason": ...}` to hold the ticket's merge, when the pull request is about to merge work
       that is not what is asked now (the plan changed under it, a check is open). The reason, a
@@ -200,6 +205,7 @@ defmodule SymphonyElixir.Conductor.Answer do
           ask: boolean(),
           new_ticket: new_ticket() | nil,
           waive: [%{check_id: String.t(), reason: String.t()}],
+          settle: [%{question_id: String.t(), reason: String.t()}],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
           resume: boolean()
@@ -297,7 +303,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `settle: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -340,6 +346,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       dropped: dropped,
       new_ticket: if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket"))),
       waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive")), else: []),
+      settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
       hold: if(Keyword.get(opts, :hold, false), do: hold(Map.get(answer, "hold")))
     }
   end
@@ -406,6 +413,26 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp waiver(_waiver, _where), do: nil
+
+  # The questions the turn settles, one entry per question; the rest are dropped one by one and logged.
+  defp settlements(settlements) when is_list(settlements) do
+    settlements
+    |> Enum.with_index(1)
+    |> Enum.flat_map(fn {settlement, place} -> settlement |> settlement("settle[#{place}]") |> kept("settle[#{place}]") end)
+    |> Enum.uniq_by(& &1.question_id)
+    |> Enum.take(@waivers_max)
+  end
+
+  defp settlements(_settlements), do: []
+
+  defp settlement(%{} = settlement, where) do
+    with id when is_binary(id) <- optional_text(settlement, "question_id", 64, where),
+         reason when is_binary(reason) <- optional_text(settlement, "reason", @reason_max, where) do
+      %{question_id: id, reason: reason}
+    end
+  end
+
+  defp settlement(_settlement, _where), do: nil
 
   defp kept(nil, where) do
     Logger.warning("Conductor answer's `#{where}` was dropped: it misses its shape or its reason")

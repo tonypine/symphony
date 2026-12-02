@@ -475,7 +475,7 @@ defmodule SymphonyElixir.Situation do
 
   defp holds?("waiting_on_you", ctx), do: open_questions(ctx) != [] or reason(ctx, :question) != nil or ctx.phase == "plan review"
   defp holds?("retrying", ctx), do: ctx.retry != nil
-  defp holds?("blocked_by_ticket", ctx), do: reason(ctx, :ticket) != nil or depends_on_skip?(ctx)
+  defp holds?("blocked_by_ticket", ctx), do: reason(ctx, :ticket) != nil or depends_on_skip?(ctx) or waits_on_dependency?(ctx)
   defp holds?("waiting_on_sub_tickets", ctx), do: waits_on_sub_tickets?(ctx)
   defp holds?("waiting_for_provider", ctx), do: ctx.provider_skip != nil
   defp holds?("paused_by_rule", ctx), do: rule_reason(ctx) != nil or ctx.phase == "backlog" or ctx.skipped != nil or pause_holds_slot?(ctx)
@@ -757,6 +757,10 @@ defmodule SymphonyElixir.Situation do
     base("waiting_for_ci", "Waiting on Symphony", skip_cause(skip), "It starts once the new plan is in.", skip[:since])
   end
 
+  defp skipped(:conductor_turn, skip, _ctx) do
+    base("waiting_for_ci", "Waiting on Symphony", skip_cause(skip), "It goes on once the Conductor has read what ended.", skip[:since])
+  end
+
   defp skipped(:running, skip, _ctx), do: base("working", "Working", "A run is working on it.", nil, skip[:since])
   defp skipped(:merging_ci, skip, _ctx), do: base("waiting_for_ci", "Waiting for CI", skip_cause(skip), "Merging starts when they pass.", skip[:since])
 
@@ -1009,6 +1013,18 @@ defmodule SymphonyElixir.Situation do
   # A ticket the dispatch pass held on its stored dependencies (the `:depends_on` gate).
   defp depends_on_skip?(%{gate_skip: %{gate: :depends_on}}), do: true
   defp depends_on_skip?(_ctx), do: false
+
+  # A ticket no run works on that waits on a blocker its record names, open in a phase Symphony
+  # knows (TP-1692): it reads as blocked by it whether or not a dispatch pass held it yet, so a ticket
+  # whose run just filed its blocker never reads as retrying or waiting on a question meanwhile.
+  defp waits_on_dependency?(%{running: nil} = ctx) do
+    Enum.any?(ctx.record.depends_on, fn dependency ->
+      phase = dependency.identifier && ctx.phase_of.(dependency.identifier)
+      is_binary(phase) and normalized(phase) != "done"
+    end)
+  end
+
+  defp waits_on_dependency?(_ctx), do: false
 
   # The dependency it waits on, named as a blocker is: the first whose ticket is not Done, else the
   # first that waits for a Symphony update including its Done ticket.

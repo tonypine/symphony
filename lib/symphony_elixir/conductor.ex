@@ -189,7 +189,8 @@ defmodule SymphonyElixir.Conductor do
   # How a turn ends that `SymphonyElixir.ConductorGate` did not let start.
   @closed "closed"
   @final_check "final_check"
-  @tree_junctions ["sub_ticket_ended", "final_check"]
+  @sub_ticket_ended "sub_ticket_ended"
+  @tree_junctions [@sub_ticket_ended, @final_check]
   # Not a junction: what `tend/4` does for a waiting ticket with a sub-ticket left in Backlog.
   @start "start"
   @message "message"
@@ -596,7 +597,10 @@ defmodule SymphonyElixir.Conductor do
   defp tend_turn(%{junction: junction} = plan, issue, opts) do
     made = Tree.rounds(Facts.events(plan.issue_id))
     started = DateTime.utc_now()
-    if junction != @final_check, do: Tree.seen(plan.repo_key, issue, Config.settings_for_repo!(plan.repo_key).tracker.terminal_states)
+    terminal_states = Config.settings_for_repo!(plan.repo_key).tracker.terminal_states
+    # What ended is read before it is recorded as seen: the turn's facts name it (TP-1692).
+    plan = if junction == @sub_ticket_ended, do: Map.put(plan, :ended, Tree.ended(issue, terminal_states)), else: plan
+    if junction != @final_check, do: Tree.seen(plan.repo_key, issue, terminal_states)
     {exit, held, _route} = turn(plan, issue, opts)
     left = %{held: held, rounds: made, exit: exit, at: started}
     if junction == @final_check, do: ask_about(Tree.checked(plan.repo_key, issue, left), plan, issue)
@@ -877,7 +881,12 @@ defmodule SymphonyElixir.Conductor do
     started_at = DateTime.utc_now()
     record = record(issue_id, opts)
     phase = record.phase || issue.state
-    facts = opts |> Keyword.get_lazy(:facts, fn -> record |> Facts.build(junction) |> with_routes(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) end) |> with_stages()
+
+    facts =
+      opts
+      |> Keyword.get_lazy(:facts, fn -> record |> Facts.build(junction) |> with_routes(plan) |> with_code(plan) |> Message.facts(plan) |> Tree.facts(issue_id) |> with_ended(plan) end)
+      |> with_stages()
+
     record_run_started(plan, run_id, phase)
     Logger.info("Conductor turn started #{context(issue, plan)} run_id=#{run_id} junction=#{junction} model=#{plan.run_profile.model}")
 
@@ -945,6 +954,36 @@ defmodule SymphonyElixir.Conductor do
       {:exit, reason} -> {:error, {:crashed, reason}}
     end
   end
+
+  # At `sub_ticket_ended`, the sub-tickets the turn looks at (`Tree.ended/2`) and the questions open
+  # on the ticket, which what ended may have answered (TP-1692): the turn settles those it answered.
+  defp with_ended(facts, %{junction: @sub_ticket_ended, ended: ended} = plan) do
+    questions =
+      for question <- Questions.open({:ticket, plan.repo_key, plan.issue_id}) do
+        %{id: question.id, title: question.title, question: question.question, asked_by: get_in(question, [:asked_by, :name]), asked_in: question.asked_in}
+      end
+
+    Map.merge(facts, %{ended_sub_tickets: ended, open_questions: questions})
+  end
+
+  defp with_ended(facts, _plan), do: facts
+
+  # The questions the answer settles, each with its reason, as the turn's (`Questions.settle/4`):
+  # what ended answered them, so nobody needs to. One that is not open on the ticket is dropped.
+  defp settle(%{settle: [_ | _] = settlements}, plan, issue) do
+    ticket = {:ticket, plan.repo_key, plan.issue_id}
+
+    for %{question_id: id, reason: reason} <- settlements do
+      case Questions.settle(ticket, id, reason, by: %{kind: :run, name: @asker}) do
+        {:ok, _settled} -> Logger.info("Conductor settled question #{id} #{context(issue, plan)} junction=#{plan.junction}")
+        {:error, why} -> Logger.warning("Conductor's settlement of question #{id} was dropped #{context(issue, plan)}: #{inspect(why)}")
+      end
+    end
+
+    :ok
+  end
+
+  defp settle(_answer, _plan, _issue), do: :ok
 
   # The stages a move may name, the ones a person's free move takes (`DirectorMoves.phases/1`).
   defp with_stages(facts), do: Map.put_new_lazy(facts, :stages, fn -> DirectorMoves.phases(Config.settings!()) end)
@@ -1100,6 +1139,7 @@ defmodule SymphonyElixir.Conductor do
       message: reply_read(plan),
       new_ticket: match?(%{message: %{finished: true}}, plan),
       waive: junction in @waive_junctions,
+      settle: junction == @sub_ticket_ended,
       hold: junction in @hold_junctions
     ]
   end
@@ -1156,6 +1196,8 @@ defmodule SymphonyElixir.Conductor do
     waive(answer.waive, plan, issue)
     # The question goes first: the update's `question` block names the decision it opened.
     asked = ask_person(answer.ask_person, plan, issue, run_id)
+    # A question what ended answered is settled before the move, so it no longer holds the ticket.
+    settle(answer, plan, issue)
     # What the answer's `tree` left out is said on the ticket, as what Symphony could not carry out is.
     if answer.dropped != [], do: Tree.not_done(plan.repo_key, plan.issue_id, plan.junction, run_id, answer.dropped)
     # A ticket that blocks this one holds it as a question does; only a question lets a watch stop the run.
