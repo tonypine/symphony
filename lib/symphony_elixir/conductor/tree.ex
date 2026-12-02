@@ -1311,7 +1311,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   # store (`TicketRecord.record_and_sub_tickets/2`): each identifier with its id and state.
   defp known_children(issue_id) do
     {_record, sub_tickets} = TicketRecord.record_and_sub_tickets(issue_id)
-    for %{id: id, identifier: identifier, state: state} <- sub_tickets, into: %{}, do: {identifier, %{id: id, state: state}}
+    Map.new(sub_tickets, &{&1.identifier, %{id: &1.id, state: &1.state}})
   end
 
   @doc """
