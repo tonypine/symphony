@@ -75,6 +75,76 @@ defmodule SymphonyElixir.TicketStateTest do
     end
   end
 
+  describe "a ticket's sub-tickets are derived from the records that name it as parent" do
+    defp sub(id, identifier, attrs) do
+      TicketState.new("repo-a", id, Map.merge(%{issue_identifier: identifier, parent: %{identifier: "ACME-1", title: "Epic"}}, attrs))
+    end
+
+    test "sub_tickets/2 gives each one's id, identifier and phase, oldest first, then by identifier, one with no creation time last" do
+      records = [
+        TicketState.new("repo-a", "epic", %{issue_identifier: "ACME-1", sub_issues: [%{id: "stale", identifier: "ACME-9", state: "Todo"}]}),
+        sub("c", "ACME-4", %{phase: "Todo"}),
+        sub("b", "ACME-3", %{phase: "Done", created_at: ~U[2026-10-02 00:00:00Z]}),
+        sub("a", "ACME-2", %{phase: "In Progress", created_at: ~U[2026-10-01 00:00:00Z]}),
+        sub("d", "ACME-5", %{phase: "QA", created_at: ~U[2026-10-02 00:00:00Z]}),
+        TicketState.new("repo-b", "other", %{issue_identifier: "ACME-7", phase: "Todo", parent: %{identifier: "ACME-6"}})
+      ]
+
+      assert TicketState.sub_tickets(records, "ACME-1") == [
+               %{id: "a", identifier: "ACME-2", state: "In Progress"},
+               %{id: "b", identifier: "ACME-3", state: "Done"},
+               %{id: "d", identifier: "ACME-5", state: "QA"},
+               %{id: "c", identifier: "ACME-4", state: "Todo"}
+             ]
+
+      # The list an older build stored on the parent's record is read by no one.
+      assert TicketState.sub_tickets(records, "ACME-9") == []
+      assert TicketState.sub_tickets(records, nil) == []
+      assert Map.keys(TicketState.sub_tickets_by_parent(records)) == ["ACME-1", "ACME-6"]
+      under = TicketState.sub_ticket_records(records)["ACME-1"]
+      assert [%{issue_id: "a", title: nil}, %{issue_id: "b"}, %{issue_id: "d"}, %{issue_id: "c"}] = under
+    end
+
+    test "a sub-ticket Linear removed or no longer finds stays listed and counted, as ended: Canceled, or the terminal phase it held" do
+      records = [
+        sub("a", "ACME-2", %{phase: "In Progress", removed_at: @at}),
+        sub("b", "ACME-3", %{phase: "Todo", not_found_at: @at}),
+        sub("c", "ACME-4", %{phase: " done ", removed_at: @at}),
+        sub("d", "ACME-5", %{not_found_at: @at}),
+        sub("e", "ACME-6", %{phase: "Canceled"}),
+        sub("f", "ACME-7", %{phase: "Todo"})
+      ]
+
+      listed = TicketState.sub_tickets(records, "ACME-1")
+      assert listed == TicketState.sub_tickets_by_parent(records)["ACME-1"]
+
+      assert Enum.map(listed, &{&1.identifier, &1.state}) == [
+               {"ACME-2", "Canceled"},
+               {"ACME-3", "Canceled"},
+               {"ACME-4", "done"},
+               {"ACME-5", "Canceled"},
+               {"ACME-6", "Canceled"},
+               {"ACME-7", "Todo"}
+             ]
+
+      # Only the one still open holds the parent.
+      issue = %Issue{labels: ["plan"], sub_issues: listed}
+      assert [%{identifier: "ACME-7"}] = Issue.open_sub_issues(issue, ["Done", "Canceled"])
+
+      # A view built from the records reads the same ended state as each one's phase.
+      under = TicketState.sub_ticket_records(records)["ACME-1"]
+      assert Enum.map(under, & &1.phase) == ["Canceled", "Canceled", "done", "Canceled", "Canceled", "Todo"]
+      assert %{removed_at: @at} = hd(under)
+    end
+
+    test "a record with no id, and anything that is no record, is no sub-ticket" do
+      nameless = %{issue_id: nil, issue_identifier: "ACME-4", parent: %{identifier: "ACME-1"}}
+      records = [nameless, {:error, :unreadable}, sub("c", "ACME-5", %{phase: "Todo"})]
+
+      assert TicketState.sub_tickets(records, "ACME-1") == [%{id: "c", identifier: "ACME-5", state: "Todo"}]
+    end
+  end
+
   describe "the queue's sort key" do
     test "is a fractional sort key or nil, set only by put_sort_key/2, no observation writes it, and no integer place is kept" do
       record = TicketState.new("repo-a", "issue-1", %{sort_key: "a0V", queue_position: 3})
@@ -1145,7 +1215,7 @@ defmodule SymphonyElixir.TicketStateTest do
     @created_at ~U[2026-10-01 08:00:00Z]
     @team %{key: "ACME", name: "Acme"}
     @project %{id: "project-1", name: "Symphony", slug_id: "symphony-1a2b"}
-    @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee sub_issues parent url created_at source_updated_at)a
+    @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee parent url created_at source_updated_at)a
 
     defp linear_issue(attrs \\ %{}) do
       struct!(
@@ -1186,7 +1256,6 @@ defmodule SymphonyElixir.TicketStateTest do
                  labels: ["backend", "plan"],
                  priority: 1,
                  assignee: "user-1",
-                 sub_issues: [%{id: "issue-2", identifier: "ACME-2", state: "Todo"}, %{id: "issue-3", identifier: "ACME-3", state: "Done"}],
                  parent: nil,
                  url: "https://linear.app/acme/issue/ACME-1",
                  created_at: @created_at,
@@ -1194,6 +1263,9 @@ defmodule SymphonyElixir.TicketStateTest do
                  observed_at: @observed_at,
                  updated_at: @observed_at
                }
+
+      # The read's list of the ticket's own sub-issues is not kept: they are derived from their records.
+      assert record.sub_issues == []
     end
 
     test "a record that already holds a phase (a move of Symphony's before the ticket was filed) keeps it and who wrote it, and the rest" do
@@ -1203,7 +1275,7 @@ defmodule SymphonyElixir.TicketStateTest do
                TicketState.observe(owned, linear_issue(%{state: "Todo"}), @observed_at)
     end
 
-    test "an unknown field, a missing state, identifier, parent, creation time or updatedAt keep the known values" do
+    test "a missing state, identifier, parent, creation time or updatedAt keep the known values, and a list an older build stored stays" do
       parent = %{identifier: "ACME-0", title: "Epic", done: 0, total: 1, children: ["started"]}
 
       known = %{

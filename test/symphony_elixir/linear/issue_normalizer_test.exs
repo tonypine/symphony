@@ -128,6 +128,16 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
       refute Map.has_key?(issue, :blocked_by)
       assert issue.sub_issues == [%{id: "c1", identifier: "TP-3", state: "Done"}, %{id: "c2", identifier: nil, state: nil}]
     end
+
+    test "names the issue's parent by identifier and title, and none when it has none or it is malformed" do
+      node = %{"id" => "c1", "identifier" => "TP-3", "parent" => %{"identifier" => "TP-1", "title" => "The epic"}}
+
+      parent = %{identifier: "TP-1", title: "The epic", done: 0, total: 0, children: []}
+      assert IssueNormalizer.from_graphql_node(node, nil).parent == parent
+      assert IssueNormalizer.from_graphql_node(Map.put(node, "parent", nil), nil).parent == nil
+      assert IssueNormalizer.from_graphql_node(Map.put(node, "parent", %{"title" => "No identifier"}), nil).parent == nil
+      assert IssueNormalizer.from_graphql_node(Map.delete(node, "parent"), nil).parent == nil
+    end
   end
 
   describe "comments/1" do

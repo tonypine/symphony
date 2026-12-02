@@ -56,7 +56,12 @@ defmodule SymphonyElixir.SituationTest do
 
   defp started(number \\ 2, kind \\ "rework"), do: event("run.started", %{run_id: "run-3", run_kind: kind, run_number: number})
 
-  defp compute(record, events \\ [], live \\ live()), do: Situation.compute(record, events, live)
+  defp compute(record, events \\ [], live \\ live(), tickets \\ []), do: Situation.compute(record, events, live, tickets)
+
+  # The records of the ticket's sub-tickets: each names it as parent and holds its own phase.
+  defp sub_records(subs) do
+    for sub <- subs, do: TicketState.new(@repo, sub.id, %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: "TP-1"}})
+  end
 
   # What makes each kind hold on the ticket in the store; what it arranges only in memory it returns.
   defp arrange("waiting_on_you") do
@@ -72,8 +77,9 @@ defmodule SymphonyElixir.SituationTest do
   end
 
   defp arrange("waiting_on_sub_tickets") do
-    sub_issues = [%{id: "a", identifier: "TP-2", state: "Done"}, %{id: "b", identifier: "TP-3", state: "QA"}]
-    :ok = RunStore.update_ticket_state(@id, %{phase: "Waiting on sub-tickets", phase_at: @at, sub_issues: sub_issues})
+    subs = [%{id: "a", identifier: "TP-2", state: "Done"}, %{id: "b", identifier: "TP-3", state: "QA"}]
+    for record <- sub_records(subs), do: :ok = RunStore.put_ticket_state(record)
+    :ok = RunStore.update_ticket_state(@id, %{phase: "Waiting on sub-tickets", phase_at: @at})
     %{}
   end
 
@@ -367,7 +373,7 @@ defmodule SymphonyElixir.SituationTest do
     @reasons [%{kind: :ticket, waits_on: %{identifier: "TP-1251"}, text: "Waiting for TP-1251 to finish"}]
 
     test "names the blocker's phase from its own record" do
-      situation = Situation.compute(record(%{pause: pause(@reasons)}), [], live(), fn "TP-1251" -> "Code Review" end)
+      situation = Situation.compute(record(%{pause: pause(@reasons)}), [], live(), [%{issue_identifier: "TP-1251", phase: "Code Review"}])
 
       assert %{word: "Blocked by TP-1251", cause: "It is in Code Review.", next: "Starts when TP-1251 lands.", since: @at, waits_on: %{ticket: "TP-1251"}, and_more: 0} = situation
     end
@@ -398,7 +404,7 @@ defmodule SymphonyElixir.SituationTest do
     test "a ticket the dependency gate holds reads as blocked by the ticket it depends on, as a blocker does, never Not started" do
       held = live(%{skipped: %{@id => @held}})
       dependencies = [%{issue_id: "i-6", identifier: "TP-6", kind: :done}, %{issue_id: "i-7", identifier: "TP-7", kind: :done}]
-      phases = %{"TP-6" => "Done", "TP-7" => "Code Review"}
+      others = [%{issue_identifier: "TP-6", phase: "Done"}, %{issue_identifier: "TP-7", phase: "Code Review"}]
 
       assert %{
                kind: "blocked_by_ticket",
@@ -407,14 +413,14 @@ defmodule SymphonyElixir.SituationTest do
                next: "Starts when TP-7 lands.",
                since: @later,
                waits_on: %{ticket: "TP-7"}
-             } = Situation.compute(depending(dependencies), [], held, &Map.get(phases, &1))
+             } = Situation.compute(depending(dependencies), [], held, others)
 
       # The same shape as a ticket paused on a blocker.
       paused = record(%{pause: pause([%{kind: :ticket, waits_on: %{identifier: "TP-7"}, text: "Waiting for TP-7 to finish"}])})
-      blocker = Situation.compute(paused, [], live(), &Map.get(phases, &1))
+      blocker = Situation.compute(paused, [], live(), others)
 
       assert Map.take(blocker, [:kind, :word, :cause, :next, :waits_on]) ==
-               Map.take(Situation.compute(depending(dependencies), [], held, &Map.get(phases, &1)), [:kind, :word, :cause, :next, :waits_on])
+               Map.take(Situation.compute(depending(dependencies), [], held, others), [:kind, :word, :cause, :next, :waits_on])
 
       refute Situation.not_known?(depending(dependencies), held)
     end
@@ -438,14 +444,18 @@ defmodule SymphonyElixir.SituationTest do
              } =
                [%{issue_id: "i-7", identifier: "TP-7", kind: :released}]
                |> depending()
-               |> Situation.compute([], held, fn "TP-7" -> "Done" end)
+               |> Situation.compute([], held, [%{issue_identifier: "TP-7", phase: "Done"}])
     end
 
     test "a hold the records no longer bear out names the first dependency, or another ticket" do
       held = live(%{skipped: %{@id => @held}})
       met = depending([%{issue_id: "i-7", identifier: "TP-7", kind: :done}])
 
-      assert %{word: "Blocked by TP-7", cause: "Waiting for TP-7 to be done.", waits_on: %{ticket: "TP-7"}} = Situation.compute(met, [], held, fn "TP-7" -> "Done" end)
+      done = [%{issue_identifier: "TP-7", phase: "Done"}]
+
+      assert %{word: "Blocked by TP-7", cause: "Waiting for TP-7 to be done.", waits_on: %{ticket: "TP-7"}} =
+               Situation.compute(met, [], held, done)
+
       assert %{word: "Blocked by another ticket", waits_on: %{ticket: "another ticket"}} = compute(depending([]), [], held)
       assert %{word: "Blocked by another ticket"} = compute(depending([%{issue_id: "i-8", identifier: nil, kind: :done}]), [], held)
     end
@@ -479,7 +489,22 @@ defmodule SymphonyElixir.SituationTest do
                next: "It moves on when every sub-ticket has ended.",
                since: @at,
                waits_on: %{sub_tickets: ["TP-3", "TP-5", "TP-6"]}
-             } = compute(record(%{phase: "Waiting on sub-tickets", sub_issues: @subs}))
+             } = compute(record(%{phase: "Waiting on sub-tickets"}), [], live(), sub_records(@subs))
+    end
+
+    test "a list of sub-issues an older build stored on the record is not read: the sub-tickets' own records say their state" do
+      stale = record(%{phase: "Waiting on sub-tickets", sub_issues: [%{id: "a", identifier: "TP-2", state: "Todo"}]})
+      :ok = RunStore.put_ticket_state(stale)
+      subs = [%{id: "a", identifier: "TP-2", state: "Done"}, %{id: "b", identifier: "TP-3", state: "QA"}]
+      for sub <- sub_records(subs), do: :ok = RunStore.put_ticket_state(sub)
+
+      # With the records the caller read, and with the store's when it read none.
+      assert %{kind: "waiting_on_sub_tickets", cause: "1 of 2 done.", waits_on: %{sub_tickets: ["TP-3"]}} = Situation.read(stale, live(), RunStore.list_all_ticket_states())
+      assert %{kind: "waiting_on_sub_tickets", cause: "1 of 2 done.", waits_on: %{sub_tickets: ["TP-3"]}} = Situation.read(stale, live())
+      refute Situation.not_known?(stale, live())
+
+      :ok = SymphonyElixir.TicketSignals.record_phase(@repo, "b", "Done")
+      refute Situation.read(stale, live()).kind == "waiting_on_sub_tickets"
     end
 
     test "the dispatch pass's hold for its sub-tickets is the wait, whatever the record knows of them" do
@@ -488,24 +513,35 @@ defmodule SymphonyElixir.SituationTest do
       assert %{kind: "waiting_on_sub_tickets", cause: "Its sub-tickets are still open.", since: @later, waits_on: %{sub_tickets: []}} =
                compute(record(%{phase: "Waiting on sub-tickets"}), [], held)
 
-      assert %{kind: "waiting_on_sub_tickets", cause: "2 of 5 done."} = compute(record(%{phase: "In Progress", sub_issues: @subs}), [], held)
+      assert %{kind: "waiting_on_sub_tickets", cause: "2 of 5 done."} = compute(record(%{phase: "In Progress"}), [], held, sub_records(@subs))
+    end
+
+    test "a ticket the pass holds for its sub-tickets reads them from the store when the caller read no records" do
+      held = live(%{skipped: %{@id => %{since: @later, reason: "waiting on its sub-tickets", rule: nil, gate: :sub_tickets}}})
+      parent = record(%{phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(parent)
+      for sub <- sub_records(@subs), do: :ok = RunStore.put_ticket_state(sub)
+
+      assert %{kind: "waiting_on_sub_tickets", cause: "2 of 5 done."} = Situation.read(parent, held)
     end
 
     test "a ticket blocked by a ticket reads that first" do
       reasons = [%{kind: :ticket, waits_on: %{identifier: "TP-9"}, text: "Waiting for TP-9 to finish"}]
 
-      assert compute(record(%{phase: "Waiting on sub-tickets", sub_issues: @subs, pause: pause(reasons)})).kind == "blocked_by_ticket"
+      assert compute(record(%{phase: "Waiting on sub-tickets", pause: pause(reasons)}), [], live(), sub_records(@subs)).kind == "blocked_by_ticket"
     end
 
     test "a plan whose sub-tickets all ended has its epic review next" do
-      ended = %{phase: "Waiting on sub-tickets", labels: ["plan"], sub_issues: [%{id: "a", identifier: "TP-2", state: "Done"}]}
+      ended = %{phase: "Waiting on sub-tickets", labels: ["plan"]}
+      subs = sub_records([%{id: "a", identifier: "TP-2", state: "Done"}])
 
-      assert %{kind: "waiting_for_slot", word: "Starting", cause: "The epic review is next and a slot is free."} = compute(record(ended))
+      assert %{kind: "waiting_for_slot", word: "Starting", cause: "The epic review is next and a slot is free."} = compute(record(ended), [], live(), subs)
       assert %{word: "Starting", cause: "The epic review is next and a slot is free."} = compute(record(%{phase: "Epic Review"}))
     end
 
     test "MOT-93: a merged ticket that is no plan, whose sub-tickets all ended, is closing, never has its epic review next" do
-      ended = %{phase: "Waiting on sub-tickets", labels: ["improvement"], sub_issues: [%{id: "a", identifier: "TP-2", state: "Canceled"}]}
+      ended = %{phase: "Waiting on sub-tickets", labels: ["improvement"]}
+      subs = sub_records([%{id: "a", identifier: "TP-2", state: "Canceled"}])
       :ok = RunStore.put_merged_wait(@id)
       held = live(%{skipped: %{@id => %{since: @later, reason: "waiting on its sub-tickets", rule: nil, gate: :sub_tickets}}})
 
@@ -518,20 +554,22 @@ defmodule SymphonyElixir.SituationTest do
       }
 
       for live <- [live(), held] do
-        situation = compute(record(ended), [], live)
+        situation = compute(record(ended), [], live, subs)
         assert Map.take(situation, Map.keys(closing)) == closing
         refute situation.cause =~ "epic review"
       end
 
       # One still open keeps it waiting on it.
-      open = %{ended | sub_issues: [%{id: "a", identifier: "TP-2", state: "In Progress"}]}
-      assert %{kind: "waiting_on_sub_tickets", waits_on: %{sub_tickets: ["TP-2"]}} = compute(record(open))
+      open = sub_records([%{id: "a", identifier: "TP-2", state: "In Progress"}])
+      assert %{kind: "waiting_on_sub_tickets", waits_on: %{sub_tickets: ["TP-2"]}} = compute(record(ended), [], live(), open)
     end
 
     test "a ticket that is no plan a person moved to Waiting on sub-tickets has no run next and is not closing" do
-      ended = %{phase: "Waiting on sub-tickets", labels: [], sub_issues: [%{id: "a", identifier: "TP-2", state: "Done"}]}
+      ended = %{phase: "Waiting on sub-tickets", labels: []}
 
-      assert %{kind: "unknown", word: "Not known"} = compute(record(ended))
+      subs = sub_records([%{id: "a", identifier: "TP-2", state: "Done"}])
+
+      assert %{kind: "unknown", word: "Not known"} = compute(record(ended), [], live(), subs)
     end
   end
 

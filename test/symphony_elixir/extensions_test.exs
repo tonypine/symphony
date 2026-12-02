@@ -1413,6 +1413,11 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert :ok = RunStore.put_ticket_state(gone)
     on_exit(fn -> RunStore.delete_ticket_state("issue-gone") end)
 
+    # Its sub-ticket: the record that names it as parent.
+    sub = TicketState.new("default", "issue-sub", %{issue_identifier: "MT-SUB", phase: "Todo", parent: %{identifier: "MT-WATCH"}})
+    assert :ok = RunStore.put_ticket_state(sub)
+    on_exit(fn -> RunStore.delete_ticket_state("issue-sub") end)
+
     snapshot =
       static_snapshot()
       |> Map.update!(:watching, fn entries -> Enum.map(entries, &Map.put(&1, :connected, connected)) end)
@@ -1428,7 +1433,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert watched == %{
              "parent" => nil,
              "epic" => nil,
-             "sub_tickets" => [%{"identifier" => "MT-SUB", "title" => nil, "state" => "Todo", "situation" => nil}],
+             "sub_tickets" => [%{"identifier" => "MT-SUB", "title" => nil, "state" => "Todo", "situation" => "waiting_for_slot"}],
              "blocked_by" => [],
              "blocks" => [%{"identifier" => "MT-NEXT", "title" => "Downstream", "state" => "Todo", "situation" => nil}],
              "related" => [%{"identifier" => "MT-REL", "title" => "Context", "state" => "Done"}]
@@ -1746,8 +1751,8 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     link = fn identifier, id, state -> %{id: id, identifier: identifier, state: state} end
 
-    # The parents Symphony split, each with the sub-tickets its record lists, and a ticket that only
-    # carries the plan label: it is not listed.
+    # The parents Symphony split, each with its sub-tickets (their records name it as parent), and a
+    # ticket that only carries the plan label: it is not listed.
     parents = [
       {"MT-DONE", "Done", %{phase_at: DateTime.utc_now()}, [link.("MT-D1", "issue-MT-D1", "Done")], true},
       {"MT-REVIEW", "Plan Review", %{}, [link.("MT-R1", "issue-MT-R1", "Backlog")], true},
@@ -1758,9 +1763,20 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     for {identifier, phase, fields, sub_issues, split?} <- parents do
       id = "issue-" <> identifier
-      fields = Map.merge(%{issue_identifier: identifier, title: "Plan " <> identifier, url: "https://linear.app/example/issue/" <> identifier, phase: phase, sub_issues: sub_issues}, fields)
+      fields = Map.merge(%{issue_identifier: identifier, title: "Plan " <> identifier, url: "https://linear.app/example/issue/" <> identifier, phase: phase}, fields)
       :ok = RunStore.put_ticket_state(TicketState.new("default", id, fields))
       on_exit(fn -> RunStore.delete_ticket_state(id) end)
+
+      for sub <- sub_issues do
+        case RunStore.get_ticket_state(sub.id) do
+          nil ->
+            :ok = RunStore.put_ticket_state(TicketState.new("default", sub.id, %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: identifier}}))
+            on_exit(fn -> RunStore.delete_ticket_state(sub.id) end)
+
+          _record ->
+            :ok = RunStore.update_ticket_state(sub.id, %{parent: %{identifier: identifier}})
+        end
+      end
 
       if split? do
         [%{identifier: first} | _rest] = sub_issues

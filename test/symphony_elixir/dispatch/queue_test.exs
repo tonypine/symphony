@@ -83,16 +83,15 @@ defmodule SymphonyElixir.Dispatch.QueueTest do
   end
 
   describe "parents/1" do
-    test "the record's own parent wins, else the parent whose sub-issues list the ticket" do
+    test "a ticket's parent is the one its own record names; a list of sub-issues an older build stored on a record names none" do
       records = [
-        Map.put(keyed("epic", "a1"), :sub_issues, [%{id: "never-ran"}, %{id: "ran"}, %{id: nil}]),
-        Map.put(keyed("other", "a2"), :sub_issues, nil),
+        Map.put(keyed("epic", "a1"), :sub_issues, [%{id: "listed"}, %{id: "ran"}]),
         keyed("ran", "a0", "OTHER"),
-        keyed("never-ran", "a1"),
-        %{issue_id: "no-identifier", sub_issues: [%{id: "lost"}]}
+        keyed("listed", "a1"),
+        %{issue_id: "no-parent", parent: %{identifier: nil}}
       ]
 
-      assert Queue.parents(records) == %{"never-ran" => "EPIC", "ran" => "OTHER"}
+      assert Queue.parents(records) == %{"ran" => "OTHER"}
     end
   end
 

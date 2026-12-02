@@ -227,18 +227,18 @@ defmodule SymphonyElixir.PlanBrief do
   # A plan is a ticket whose record carries the label `plan` or `breakdown`; its review brief is the
   # one thing `read_node` reads, from Linear.
   defp plan(issue_id, read_node, now) do
-    record = ticket_record(issue_id)
+    # One read of the store: the plan's record and the records of its sub-tickets.
+    records = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []))
+    # No record reads as an empty one (`TicketState.normalize/1`).
+    record = records |> Enum.find(&(Map.get(&1, :issue_id) == issue_id)) |> TicketState.normalize()
 
     if Enum.any?(record.labels, &Issue.breakdown_label?/1) do
       with {:ok, node} <- read_node.(),
-           do: {:ok, %{brief: brief(node), sub_tickets: sub_tickets(record), choices: [], read_at: now}}
+           do: {:ok, %{brief: brief(node), sub_tickets: sub_tickets(record, records), choices: [], read_at: now}}
     else
       {:error, :not_a_plan}
     end
   end
-
-  # A store error reads as no record: `TicketState.normalize/1` turns it into an empty one.
-  defp ticket_record(issue_id), do: TicketState.normalize(RunStore.get_ticket_state(issue_id))
 
   # The latest `## Review brief` comment, parsed.
   defp brief(node) do
@@ -253,19 +253,14 @@ defmodule SymphonyElixir.PlanBrief do
     end
   end
 
-  # Plans file their sub-tickets in landing order: each sub-issue of the record, as its own record
-  # holds it, in the order they were filed; one Symphony keeps no record of comes last.
-  defp sub_tickets(record) do
-    record.sub_issues
-    |> Enum.map(fn link -> {link, ticket_record(link.id)} end)
-    |> Enum.sort_by(fn {_link, sub} -> filed_at(sub) end)
-    |> Enum.map(fn {link, sub} ->
-      %{identifier: sub.issue_identifier || link.identifier, title: sub.title, url: sub.url, state: sub.phase || link.state}
-    end)
+  # Plans file their sub-tickets in landing order: the tickets whose record names this one as
+  # parent, oldest first (`TicketState.sub_ticket_records/1`).
+  defp sub_tickets(record, records) do
+    for sub <- records |> TicketState.sub_ticket_records() |> Map.get(record.issue_identifier, []) do
+      sub = TicketState.normalize(sub)
+      %{identifier: sub.issue_identifier, title: sub.title, url: sub.url, state: sub.phase}
+    end
   end
-
-  defp filed_at(%{created_at: %DateTime{} = at}), do: {0, DateTime.to_unix(at, :microsecond)}
-  defp filed_at(_sub), do: {1, 0}
 
   defp store(repo_key, issue_id, {:ok, brief}) do
     case write(repo_key, issue_id, %{plan_brief: brief, plan_brief_error: nil}) do

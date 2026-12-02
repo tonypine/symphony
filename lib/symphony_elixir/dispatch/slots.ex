@@ -25,8 +25,8 @@ defmodule SymphonyElixir.Dispatch.Slots do
     The rule holds at any depth: a sub-ticket of a sub-ticket runs through the slot of the ticket at
     the top of its tree (its top ancestor in progress), and a parent in the middle of the tree that
     waits on its own sub-tickets holds no slot of its own, costs none and holds nothing back. The
-    orchestrator's `parents` map names a ticket's parent as its record does, else as its parent's
-    record lists it among its sub-issues, so a sub-ticket that never ran keeps its chain to the top.
+    orchestrator's `parents` map names a ticket's parent as its own record does, from the read that
+    files it, so a sub-ticket that never ran keeps its chain to the top.
   - A ticket that holds a slot lends it to a ticket it waits on outside its own tree (the ticket
     its pause waits on, an open stored dependency): the orchestrator names the holder as that
     ticket's parent in the map it gives `through/3`, `used/2` and `cost/3`, so with one slot the

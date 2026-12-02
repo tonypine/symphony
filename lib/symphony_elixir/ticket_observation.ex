@@ -3,16 +3,17 @@ defmodule SymphonyElixir.TicketObservation do
   Files a ticket Symphony has not seen from what a read of Linear says of it, into its record
   (`SymphonyElixir.TicketState`): the ticket's state as the record's `phase` (unless a move of
   Symphony's already wrote one), its title, description, team, project, labels, priority, assignee,
-  sub-issues (each by id, identifier and state), parent, URL, creation time and Linear's
-  `updatedAt`. Linear's blocker links are not read: a ticket's dependencies are Symphony's own
+  parent (the ticket it is a sub-ticket of, by identifier and title), URL, creation time and Linear's
+  `updatedAt`. The read's list of the ticket's own sub-issues is not kept: a ticket's sub-tickets are
+  the records whose parent names it (`SymphonyElixir.TicketState.sub_tickets/2`). Linear's blocker links are not read: a ticket's dependencies are Symphony's own
   (`depends_on`, written by `SymphonyElixir.RunStore`).
 
   Linear is only for creating tickets. Once a ticket is filed (its record was observed once:
   `observed_at` is set), no read of Linear changes its record: its phase, labels, priority,
-  assignee, sub-issues and everything else change through Symphony only. An observation of a filed
+  assignee, parent and everything else change through Symphony only. An observation of a filed
   ticket writes nothing, records no event, announces nothing and asks for no cycle, whatever Linear
-  says, a removal included. A filed parent's sub-issues follow its sub-tickets' records
-  (`SymphonyElixir.TicketSignals.sync_parent/1`).
+  says, a removal included. A ticket filed under a parent is announced to its parent's readers
+  (`SymphonyElixir.TicketSignals.announce_parent/1`).
 
   `observe/3` files the ticket under `repo_key`. A filing writes no ledger event. A new record
   filed by a read other than the poll's or a by-id read is announced as
@@ -159,8 +160,9 @@ defmodule SymphonyElixir.TicketObservation do
   and URL, and the issue as the create's answer describes it) and from `sent`, what Symphony asked
   for (`title`, `description`, `priority`, `state`, `assignee_id`, and `labels` it set once the
   ticket existed), the answer winning where it holds a value. `parent` (its `identifier` and
-  `title`, nil for a ticket of its own) goes on the record, which brings the new ticket into its
-  parent's record (`SymphonyElixir.TicketSignals.sync_parent/1`). The record is filed
+  `title`, nil for a ticket of its own) goes on the record, which is what makes the new ticket a
+  sub-ticket of its parent (`SymphonyElixir.TicketSignals.announce_parent/1` tells the parent's
+  readers). The record is filed
   (`source: :filed`), so the ticket's own webhook delivery finds it held and reads nothing.
   Returns what `observe/3` returns, or `{:error, :no_record_key}` without a repo key or an id.
   """
@@ -200,8 +202,8 @@ defmodule SymphonyElixir.TicketObservation do
   An `Issue` create or update about a ticket a configured repo holds a record of is `:unchanged`:
   nothing is written, whatever it carries. A ticket no configured repo has a record of yet (a new
   one) is filed under the one repo whose poll would return it, as
-  `SymphonyElixir.Routing.PollScope.route/3` decides from the delivery's fields. A delivery carries
-  no sub-issues, so the record is written from a by-id read of the ticket (`:tracker`'s
+  `SymphonyElixir.Routing.PollScope.route/3` decides from the delivery's fields. A delivery does not
+  carry the identifier and title of the ticket's parent, which its record keeps, so the record is written from a by-id read of the ticket (`:tracker`'s
   `fetch_issue_states_by_ids/1`, default `SymphonyElixir.Tracker`) with `source: :webhook`: it is
   `:updated`, asks the orchestrator for a poll of that repo at once and is announced, so a new
   ticket dispatches from its first delivery. A ticket no repo's scope or several take, or whose
@@ -543,46 +545,27 @@ defmodule SymphonyElixir.TicketObservation do
 
   defp filed(stored, observed, source) do
     issue_id = observed.issue_id
-    :ok = TicketSignals.sync_parent(issue_id)
+    :ok = TicketSignals.announce_parent(issue_id)
     :ok = TicketSignals.adopt_sub_tickets(issue_id)
     announce({:ok, :updated}, {observed.repo_key, issue_id, changed(stored, observed)}, source)
   end
 
-  # The issue's parent and sub-issues named by their tickets' own identifier and id where Symphony
-  # holds them: a read names them by Linear's key and id, which a ticket with a Symphony identifier
-  # holds only in its `linear` reference.
-  defp own_links(%Issue{parent: parent, sub_issues: sub_issues} = issue) do
-    with true <- is_map(parent) or (is_list(sub_issues) and sub_issues != []),
-         records when is_list(records) <- RunStore.list_all_ticket_states() do
-      records = records |> Enum.map(&TicketState.normalize/1) |> Enum.filter(&(&1.removed_at == nil))
-      sub_issues = if is_list(sub_issues), do: Enum.map(sub_issues, &own_sub_issue(&1, records)), else: sub_issues
-      %{issue | parent: own_parent(parent, records), sub_issues: sub_issues}
-    else
+  # The issue's parent named by its ticket's own identifier where Symphony holds it: a read names it
+  # by Linear's key, which a ticket with a Symphony identifier holds only in its `linear` reference.
+  # The sub-ticket's record is the one place that says which ticket it is under, so the name it
+  # keeps is the one the parent's sub-tickets are derived by.
+  defp own_links(%Issue{parent: %{identifier: key} = parent} = issue) when is_binary(key) do
+    # A store that can't be read names no one: the parent keeps the key the read gave.
+    records = for record <- List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])), do: TicketState.normalize(record)
+    held = Enum.filter(records, &(&1.removed_at == nil))
+
+    case Enum.find(held, &(&1.issue_identifier == key)) || Enum.find(held, &TicketState.known_as?(&1, key)) do
+      %{issue_identifier: own} when is_binary(own) -> %{issue | parent: %{parent | identifier: own}}
       _none -> issue
     end
   end
 
-  defp own_parent(%{identifier: key} = parent, records) when is_binary(key) do
-    case Enum.find(records, &(&1.issue_identifier == key)) || Enum.find(records, &TicketState.known_as?(&1, key)) do
-      %{issue_identifier: identifier} when is_binary(identifier) -> %{parent | identifier: identifier}
-      _none -> parent
-    end
-  end
-
-  defp own_parent(parent, _records), do: parent
-
-  defp own_sub_issue(sub_issue, records) do
-    case held_sub_ticket(records, Map.get(sub_issue, :id)) do
-      %{issue_id: id, issue_identifier: identifier} -> Map.merge(sub_issue, %{id: id, identifier: identifier})
-      nil -> sub_issue
-    end
-  end
-
-  # The ticket, held under an id of its own, whose `linear` reference is `linear_id`.
-  defp held_sub_ticket(records, linear_id) when is_binary(linear_id),
-    do: Enum.find(records, &(&1.issue_id != linear_id and TicketState.linear_id(&1) == linear_id))
-
-  defp held_sub_ticket(_records, _linear_id), do: nil
+  defp own_links(issue), do: issue
 
   defp filed?(nil), do: false
   defp filed?(stored), do: TicketState.normalize(stored).observed_at != nil
@@ -659,7 +642,7 @@ defmodule SymphonyElixir.TicketObservation do
   defp observe_under(repo_key, issue, opts),
     do: {delivered(repo_key, issue, observe(repo_key, %{issue | repo_key: repo_key}, opts)), repo_key}
 
-  # A delivery never carries the ticket's sub-issues, which dispatch reads, so the new
+  # A delivery does not carry the identifier and title of the ticket's parent, so the new
   # record is filed from a by-id read of the ticket (one Linear request) under the repo its delivery
   # routes to. A ticket the read doesn't return is left to the poll.
   defp file_new(issue, repos, opts) do

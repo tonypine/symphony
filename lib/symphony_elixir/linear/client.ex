@@ -71,6 +71,10 @@ defmodule SymphonyElixir.Linear.Client do
             }
           }
         }
+        parent {
+          identifier
+          title
+        }
         children(first: #{@sub_issue_page_size}) {
           nodes {
             id
@@ -135,6 +139,10 @@ defmodule SymphonyElixir.Linear.Client do
             }
           }
         }
+        parent {
+          identifier
+          title
+        }
         children(first: #{@sub_issue_page_size}) {
           nodes {
             id
@@ -193,6 +201,10 @@ defmodule SymphonyElixir.Linear.Client do
             name
           }
         }
+      }
+      parent {
+        identifier
+        title
       }
       children(first: #{@sub_issue_page_size}) {
         nodes {

@@ -3854,7 +3854,6 @@ defmodule SymphonyElixir.PrReviewPollerTest do
         phase: issue.state,
         url: issue.url,
         labels: issue.labels,
-        sub_issues: issue.sub_issues,
         source_updated_at: issue.updated_at || ~U[2026-01-01 00:00:00Z],
         observed_at: ~U[2026-01-01 00:00:00Z]
       }
@@ -3862,6 +3861,12 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       case RunStore.get_ticket_state(issue.id) do
         nil -> :ok = RunStore.put_ticket_state(TicketState.new(repo_key, issue.id, attrs))
         _record -> :ok = RunStore.update_ticket_state(issue.id, attrs)
+      end
+
+      # Each of its sub-issues is a record of its own that names it as parent.
+      for sub <- issue.sub_issues do
+        child = %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: issue.identifier}}
+        :ok = RunStore.put_ticket_state(TicketState.new(repo_key, sub.id, child))
       end
     end
 

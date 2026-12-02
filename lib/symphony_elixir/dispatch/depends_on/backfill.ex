@@ -10,8 +10,8 @@ defmodule SymphonyElixir.Dispatch.DependsOn.Backfill do
       with an `identifier` and an `after` gives that sub-ticket a `:done` dependency on each sibling
       its `after` names;
     * a sub-ticket the Conductor filed from a run to do after its ticket (the parent's
-      `ticket.filed` by the Conductor, `kind: follow_up`, of a ticket its record lists among its
-      sub-tickets) gets a `:done` dependency on the parent.
+      `ticket.filed` by the Conductor, `kind: follow_up`, of a ticket whose record names it as
+      parent) gets a `:done` dependency on the parent.
 
   Only an open sub-ticket (its record's phase not terminal) is given one; a sibling already done
   gives a dependency met at once. A sub-ticket or sibling Symphony holds no record of is skipped,
@@ -58,16 +58,19 @@ defmodule SymphonyElixir.Dispatch.DependsOn.Backfill do
         {record.issue_id, record}
       end
 
+    # Each parent's sub-tickets: the records that name it (`TicketState.sub_tickets_by_parent/1`).
+    sub_tickets = by_id |> Map.values() |> TicketState.sub_tickets_by_parent()
+
     by_id
     |> Map.values()
-    |> Enum.flat_map(&wanted/1)
+    |> Enum.flat_map(&wanted(&1, Map.get(sub_tickets, &1.issue_identifier, [])))
     |> Enum.filter(fn {issue_id, _on_issue_id} -> open?(Map.get(by_id, issue_id), terminal) end)
     |> Enum.uniq()
     |> Enum.count(&store/1)
   end
 
   # The pairs `{sub-ticket id, id it depends on}` the parent's events name.
-  defp wanted(%{sub_issues: [_ | _] = sub_issues} = parent) do
+  defp wanted(parent, [_ | _] = sub_issues) do
     ids =
       for %{id: id, identifier: identifier} when is_binary(id) and is_binary(identifier) <- sub_issues, into: %{} do
         {identifier, id}
@@ -77,7 +80,7 @@ defmodule SymphonyElixir.Dispatch.DependsOn.Backfill do
     planned(TicketPlan.current(events), ids) ++ filed_after(events, parent.issue_id, ids)
   end
 
-  defp wanted(_parent), do: []
+  defp wanted(_parent, []), do: []
 
   defp planned(%{sub_tickets: [_ | _] = entries}, ids) do
     by_key =

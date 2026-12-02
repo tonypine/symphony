@@ -253,8 +253,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
         repo_key: "default",
         issue_id: issue_id,
         issue_identifier: issue.identifier,
-        phase: phase,
-        sub_issues: issue.sub_issues
+        phase: phase
       }
 
       # A paused ticket's record holds its pause already.
@@ -278,9 +277,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
   end
 
   describe "a ticket read of what dispatch skipped" do
-    defp situation(state, issue_id, phase, attrs \\ %{}) do
+    # `tickets` are the other tickets' records, which say which are its sub-tickets.
+    defp situation(state, issue_id, phase, attrs \\ %{}, tickets \\ []) do
       record = TicketState.normalize(Map.merge(%{repo_key: "default", issue_id: issue_id, issue_identifier: issue_id, phase: phase}, attrs))
-      Situation.compute(record, [], Situation.live_facts(snapshot_of(state)))
+      Situation.compute(record, [], Situation.live_facts(snapshot_of(state)), tickets)
     end
 
     test "a running ticket's own skip leaves it working" do
@@ -306,9 +306,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert %{reason: "waiting on its sub-tickets", gate: :sub_tickets} = state.dispatch_skipped["epic"]
 
       assert %{kind: "waiting_on_sub_tickets", word: "Waiting on its sub-tickets", cause: "1 of 2 done.", waits_on: %{sub_tickets: ["MT-72"]}} =
-               situation(state, "epic", @waiting, %{sub_issues: subs})
+               situation(state, "epic", @waiting, %{}, for(sub <- subs, do: TicketState.new("default", sub.id, %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: "epic"}})))
 
-      # The record may know none of them yet: the pass's hold still says what it waits on.
+      # No record may name it as parent yet: the pass's hold still says what it waits on.
       assert %{kind: "waiting_on_sub_tickets", cause: "Its sub-tickets are still open."} = situation(state, "epic", @waiting)
     end
 

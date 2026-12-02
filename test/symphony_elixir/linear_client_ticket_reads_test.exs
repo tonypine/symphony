@@ -55,6 +55,7 @@ defmodule SymphonyElixir.LinearClientTicketReadsTest do
       |> raw_issue("MOT-42")
       |> Map.put("inverseRelations", %{"nodes" => [blocker]})
       |> Map.put("children", %{"nodes" => [%{"id" => "issue-c", "identifier" => "MOT-43", "state" => %{"name" => "Todo"}}]})
+      |> Map.put("parent", %{"identifier" => "MOT-40", "title" => "The epic"})
 
     graphql_fun =
       graphql(%{
@@ -70,6 +71,8 @@ defmodule SymphonyElixir.LinearClientTicketReadsTest do
     for read <- [polled, by_id, by_identifier] do
       refute Map.has_key?(read, :blocked_by)
       assert [%{identifier: "MOT-43"}] = read.sub_issues
+      # The ticket it was filed under, which the record of a ticket filed in Linear by hand keeps.
+      assert %{identifier: "MOT-40", title: "The epic"} = read.parent
     end
 
     for operation <- ["SymphonyLinearPoll", "SymphonyLinearIssuesById", "SymphonyLinearIssueByIdentifier"] do
@@ -77,6 +80,7 @@ defmodule SymphonyElixir.LinearClientTicketReadsTest do
       refute query =~ "inverseRelations"
       refute query =~ "issueRelation"
       assert query =~ "children"
+      assert query =~ ~r/parent \{\s+identifier\s+title\s+\}/
       refute query =~ "relations"
       refute Map.has_key?(variables, :relationFirst)
     end

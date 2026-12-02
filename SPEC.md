@@ -190,7 +190,13 @@ Fields:
 - `labels` (list of strings)
   - Normalized to lowercase.
 - `sub_issues` (list of sub-issue refs)
-  - Direct children of the issue, each with `id`, `identifier`, and `state` (string or null).
+  - Direct children of the issue, each with `id`, `identifier`, and `state` (string or null). On an
+    issue read from Symphony's records they are derived, never stored: the tickets whose record
+    names the issue as `parent`, each in the phase its own record holds, oldest first (by creation
+    time, then identifier). A ticket's record stores nothing about its sub-tickets.
+- `parent` (map or null)
+  - The issue it is a sub-issue of (`identifier`, `title`), from the read that files the ticket.
+    A sub-ticket's record names its parent: the only place that says which ticket it is under.
 - `created_at` (timestamp or null)
 - `updated_at` (timestamp or null)
 - `comments` (list)
@@ -368,11 +374,14 @@ by-id read that fills a record a move of Symphony's wrote before any read observ
 nothing reads Linear for a ticket once it is filed. A ticket Symphony creates in Linear itself (a
 sub-ticket the Conductor or an agent tool files, a fix ticket the self-heal lane files) is filed the
 moment the create answers, from what Symphony sent and the create's answer, with `observed_from`
-`filed`, under its parent when it has one, which lists it at once; nothing reads it back from
+`filed`, with its parent on its own record when it has one, which makes it that ticket's sub-ticket at once; nothing reads it back from
 Linear, and a webhook delivery of its creation finds it already filed. The read that files a ticket writes into its
 record the ticket's Linear state as its `phase` (unless the record already holds one, which a move
 of Symphony's wrote), its `issue_identifier` (see below: Symphony's own for a new ticket), `title`, description, team, project, `labels`,
-`priority`, `assignee` (the assignee's ID), sub-issues, parent, `url`, creation time and Linear's
+`priority`, `assignee` (the assignee's ID), parent (the issue it is a sub-issue of, by identifier
+and title, which the poll and the by-id read both ask for, so a ticket a person filed in Linear
+under a parent names it from its first read; the parent is named by its ticket's own identifier
+where Symphony holds it), `url`, creation time and Linear's
 `updatedAt` as `source_updated_at`, with `observed_at` and `observed_from` (the read that filed
 it), and its `linear` reference. Filing records no ledger event. Observing adds no request to Linear.
 
@@ -442,9 +451,29 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
 - Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
   of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,
   project or removal, writes nothing, records nothing, announces nothing and asks for no cycle.
-- A parent's sub-issues follow its sub-tickets' records: a sub-ticket filed under it, and each phase
-  Symphony writes on a sub-ticket, update the parent's sub-issue entry (its id, identifier and
-  state), never a read of the parent.
+- A sub-ticket's record names its parent and holds its own phase, and that is the only place either
+  fact lives. A ticket's sub-tickets are derived when asked: the tickets whose record names it as
+  parent, each in the phase its own record holds, in a stable order (creation time, then
+  identifier). A sub-ticket never stops being one: a cancelled one, one a webhook marked removed
+  and one Linear no longer finds stay listed and counted under their parent, and none holds it
+  open. A removed or no-longer-found one reads as ended whatever phase it last held: that phase
+  when it is one of the default terminal states, else `Canceled` (no state of its own exists for
+  it; the derivation alone decides this). Nothing
+  about its sub-tickets is stored on the parent's record and nothing is synced to it: the list of
+  sub-issues a read of Linear carries is not kept. Every reader (dispatch, the ticket read, the
+  Conductor's tree, the close of a parent, the situations, Home, the Initiatives, the connected
+  tickets) derives them the same way, so a sub-ticket that moved is seen by the next read of its
+  parent. A phase written on a sub-ticket, and a sub-ticket filed under a parent, announce the
+  parent's record as changed, so dispatch considers the parent at once; nothing is written on it.
+- The first start of the release that derives sub-tickets repairs the records once, before anything
+  derives them: each sub-ticket a parent's record still listed (the copy an older release kept)
+  whose own record names no parent gets the parent's identifier and title. The list holds Linear's
+  ids and keys, so a listed sub-ticket is found by its `linear` reference as well as by its own id
+  and identifier, and the parent is named by its own identifier. A listed sub-ticket
+  Symphony holds no record of gets a record that names its parent, so the parent's sub-tickets and
+  their count do not shrink: an open one is filed from a by-id read at the next poll; one the list
+  says ended takes that state as its phase and counts as filed, so it is not read from Linear, is
+  never dispatched and holds no place in the queue. The stored list is read by nothing after that.
 - Symphony's own moves and the Director's write the record first: the move's target becomes the
   record's `phase` (and nothing else) before Linear is asked to move the ticket, with the
   `phase.entered` event the move records. Linear is the record's projection: a Linear write that
@@ -5858,7 +5887,9 @@ Additional normalization details:
 
 - `labels` -> lowercase strings
 - `blocked_by` -> derived from inverse relations where relation type is `blocks`
-- `sub_issues` -> derived from the issue's `children` connection (bounded page)
+- `sub_issues` -> derived from the issue's `children` connection (bounded page); not written to
+  the ticket's record
+- `parent` -> the issue's `parent` (`identifier`, `title`), null when it has none
 - `priority` -> integer only (non-integers become null)
 - `created_at` and `updated_at` -> parse ISO-8601 timestamps
 
@@ -7003,7 +7034,7 @@ Minimum endpoints:
     phase, or null), `tokens` (the sub-tickets' ended runs' tokens, summed from their
     ledgers), `sub_tickets`, `counts` and `slot`.
   - `sub_tickets` are the parent's sub-tickets as Symphony's records link them (the records that
-    name it as their parent and the sub-issues its record lists), a done one kept under its parent,
+    name it as their parent), a done one kept under its parent,
     in landing order (the stored dependencies between them, then creation order; a cycle is broken
     by creation order), canceled ones left out. Each has `issue_id`, `identifier`, `title`, `state`, `url`,
     `completed_at` (when its record entered a terminal phase, or null), `pull_request` (the number of the pull request its

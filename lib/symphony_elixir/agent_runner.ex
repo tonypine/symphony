@@ -1915,14 +1915,16 @@ defmodule SymphonyElixir.AgentRunner do
 
   # What the run knows of its ticket after a turn, or once its machine steps ran, is Symphony's record
   # of it: the run keeps the ticket it started with (its repo key, its description, its pull request)
-  # and takes the record's phase as its state and the record's sub-tickets. `:none` for a ticket with
+  # and takes the record's phase as its state and its sub-tickets as their own records say them
+  # (`TicketState.sub_tickets/2`). `:none` for a ticket with
   # no record, such as a pull request's run, one whose record holds no phase, or one whose record
   # can't be read: nothing says it is still active, so the run ends, and the orchestrator dispatches
   # it again from its record.
   defp recorded_issue(%Issue{id: issue_id} = issue) do
-    with %{} = record <- RunStore.get_ticket_state(issue_id),
-         %{phase: phase} = record when is_binary(phase) <- TicketState.normalize(record) do
-      {:ok, %{issue | state: phase, sub_issues: record.sub_issues}}
+    # One read of the store gives the record and the tickets that name it as parent.
+    with {%{} = record, sub_tickets} <- SymphonyElixir.TicketRecord.record_and_sub_tickets(issue_id),
+         %{phase: phase} when is_binary(phase) <- TicketState.normalize(record) do
+      {:ok, %{issue | state: phase, sub_issues: sub_tickets}}
     else
       _no_phase -> :none
     end

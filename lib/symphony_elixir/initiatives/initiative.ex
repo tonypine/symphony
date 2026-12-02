@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Initiatives.Initiative do
 
   `from_record/3` reads it from Symphony's own records: its group (`active`, `in_review` or `done`,
   from its record's phase), when Symphony split it and when it finished, and its sub-tickets (the
-  records under it and the links its record lists, `SymphonyElixir.Home.SubTickets`), each with
+  records under it, `SymphonyElixir.Home.SubTickets`), each with
   when it landed (the time its record entered a terminal phase). A done sub-ticket stays under its
   parent; a cancelled one is left out. `live/2` adds, from what Symphony knows at GET time, the
   tickets each sub-ticket depends on (its stored dependencies, `depends_on`, each open while
@@ -80,18 +80,18 @@ defmodule SymphonyElixir.Initiatives.Initiative do
 
   @doc """
   The initiative of the parent `record` (a normalized ticket record, `SymphonyElixir.TicketState`)
-  Symphony split, over its `subs` (`SymphonyElixir.Home.SubTickets.of/2`: the records under it and
-  the links of those Symphony holds no record of, a cancelled one left out), or nil for one outside
+  Symphony split, over its `subs` (`SymphonyElixir.Home.SubTickets.of/2`: the records under it,
+  a cancelled one left out), or nil for one outside
   the three groups (in Backlog or Triage, cancelled, or done more than 7 days before `now`).
   `context` gives the repo's `settings` (the review and terminal states), `now` and `started_at`,
   when Symphony split it.
   """
   @spec from_record(
           map(),
-          %{records: [map()], links: [map()]},
+          %{records: [map()]},
           %{settings: term(), now: DateTime.t(), started_at: DateTime.t() | nil}
         ) :: t() | nil
-  def from_record(%{issue_id: id} = record, %{records: records, links: links}, %{settings: settings, now: %DateTime{} = now} = context)
+  def from_record(%{issue_id: id} = record, %{records: records}, %{settings: settings, now: %DateTime{} = now} = context)
       when is_binary(id) do
     terminal = terminal(settings)
 
@@ -100,7 +100,7 @@ defmodule SymphonyElixir.Initiatives.Initiative do
         nil
 
       group ->
-        children = Enum.map(records, &record_sub_ticket(&1, terminal)) ++ Enum.map(links, &link_sub_ticket(&1, terminal))
+        children = Enum.map(records, &record_sub_ticket(&1, terminal))
 
         %{
           id: id,
@@ -174,20 +174,6 @@ defmodule SymphonyElixir.Initiatives.Initiative do
       state_type: type,
       created_at: iso8601(record.created_at),
       completed_at: if(type == "completed", do: iso8601(record.phase_at)),
-      blocked_by: []
-    }
-  end
-
-  defp link_sub_ticket(link, terminal) do
-    %{
-      id: link.id,
-      identifier: link.identifier,
-      title: nil,
-      url: nil,
-      state: link.state,
-      state_type: state_type(link.state, terminal),
-      created_at: nil,
-      completed_at: nil,
       blocked_by: []
     }
   end

@@ -2,10 +2,10 @@ defmodule SymphonyElixir.TicketRecord do
   @moduledoc """
   The read of one ticket, or of a few by id, from Symphony's record of it (`SymphonyElixir.TicketState`
   in `SymphonyElixir.RunStore`), as the `SymphonyElixir.Linear.Issue` its readers take: its state is
-  the record's phase, its repo the record's repo key, its sub-issues the ones the record keeps
-  (`SymphonyElixir.Dispatch.Candidates.issue_from_record/1`), each in the phase its own record holds
-  and joined by the sub-tickets filed later (`SymphonyElixir.Dispatch.Candidates.with_sub_issues/2`):
-  a sub-ticket's state is read from the sub-ticket, never from the copy its parent's record keeps.
+  the record's phase, its repo the record's repo key (`SymphonyElixir.Dispatch.Candidates.issue_from_record/1`),
+  its sub-issues the tickets whose record names it as parent, each in the phase its own record holds
+  (`SymphonyElixir.Dispatch.Candidates.with_sub_issues/2`): nothing about a ticket's sub-tickets is
+  stored on its own record.
 
   Linear is where a ticket is filed; once filed, Symphony's record is what every reader of the ticket
   reads. A ticket with no record, or one whose record says Linear removed it or the by-id read no
@@ -40,6 +40,24 @@ defmodule SymphonyElixir.TicketRecord do
     case store.list_all_ticket_states() do
       records when is_list(records) -> {:ok, records}
       {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
+  The stored record of the ticket `issue_id` (nil when it has none) and its sub-tickets (the tickets
+  whose record names it as parent, `SymphonyElixir.TicketState.sub_tickets/2`), from one read of
+  the store: what a reader takes that needs both and no more. A store that can't be read gives no
+  record and no sub-ticket.
+  """
+  @spec record_and_sub_tickets(String.t(), keyword()) :: {map() | nil, [TicketState.sub_ticket()]}
+  def record_and_sub_tickets(issue_id, opts \\ []) when is_binary(issue_id) do
+    case Keyword.get(opts, :store, RunStore).list_all_ticket_states() do
+      records when is_list(records) ->
+        record = Enum.find(records, &(Map.get(&1, :issue_id) == issue_id))
+        {record, TicketState.sub_tickets(records, record && Map.get(record, :issue_identifier))}
+
+      {:error, _reason} ->
+        {nil, []}
     end
   end
 

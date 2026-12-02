@@ -15,13 +15,15 @@ defmodule SymphonyElixir.HomeTest do
 
   describe "in progress" do
     test "an epic with a ticket in progress holds it, with the epic's counts; a ticket with no epic stands alone" do
-      epic =
-        record("MT-1", "Waiting on sub-tickets",
-          title: "Checkout that survives a reload",
-          sub_issues: [link("MT-2", "Done"), link("MT-3", "In Progress"), link("MT-4", "Todo"), link("MT-5", "Backlog"), link("MT-6", "Canceled"), link("MT-7", nil)]
-        )
+      # The list an older build stored on the epic's record is not read: its tickets are the records
+      # that name it as parent.
+      epic = record("MT-1", "Waiting on sub-tickets", title: "Checkout that survives a reload", sub_issues: [link("MT-99", "Todo")])
 
       parent = %{identifier: "MT-1", title: "Checkout"}
+      waiting = record("MT-5", "Backlog", parent: parent)
+      cancelled = record("MT-6", "Canceled", parent: parent)
+      # One Symphony holds a record of that no read filed yet: it has no phase.
+      unfiled = record("MT-7", nil, parent: parent)
       done = record("MT-2", "Done", parent: parent)
       working = record("MT-3", "In Progress", parent: parent)
       next = record("MT-4", "Todo", parent: parent, depends_on: [dep("MT-3")])
@@ -36,7 +38,7 @@ defmodule SymphonyElixir.HomeTest do
         %{answer: %{allowed: false, reason: "not waiting on a decision"}, unblock: %{allowed: true, reason: nil}}
       end
 
-      read = Home.read(order, [epic, done, working, next, asking, alone], live, moves: moves)
+      read = Home.read(order, [epic, done, working, next, asking, alone, waiting, cancelled, unfiled], live, moves: moves)
 
       assert [%{kind: "epic"} = node, %{kind: "ticket", identifier: "LONE", phase: "Rework", working: false, move: nil}] = read.in_progress
 
@@ -56,17 +58,17 @@ defmodule SymphonyElixir.HomeTest do
       assert [%{identifier: "MT-4", after: "MT-3", also_waits_on: [], situation: nil, children: []} = root] = read.queue.roots
       assert root.epic == %{identifier: "MT-1", title: "Checkout that survives a reload"}
 
-      assert read.outside == %{backlog: 0, below_priority: 0, epic: 0, behind: 0}
+      assert read.outside == %{backlog: 1, below_priority: 0, epic: 0, behind: 0}
     end
 
     test "an epic none of whose tickets is in progress is no node: it counts outside, and its queued tickets name it by the parent's title" do
-      epic = record("MT-1", "Todo", sub_issues: [link("MT-2", "Todo")])
-      kid = record("MT-2", "Todo", parent: %{identifier: "MT-9", title: "Annual plans"})
+      epic = record("MT-1", "Todo", title: "Annual plans")
+      kid = record("MT-2", "Todo", parent: %{identifier: "MT-1", title: "An older title"})
 
       read = Home.read(walk(["MT-1", "MT-2"]), [epic, kid], live())
 
       assert read.in_progress == []
-      assert [%{identifier: "MT-2", epic: %{identifier: "MT-9", title: "Annual plans"}, after: nil}] = read.queue.roots
+      assert [%{identifier: "MT-2", epic: %{identifier: "MT-1", title: "Annual plans"}, after: nil}] = read.queue.roots
       assert read.outside.epic == 1
     end
 
