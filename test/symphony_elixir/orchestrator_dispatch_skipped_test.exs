@@ -734,10 +734,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert Questions.open({:ticket, "default", parent.id}) == []
       # Its situation names the blocker, from its record alone as from the pass that held it.
       record = TicketState.normalize(RunStore.get_ticket_state(parent.id))
-      phase_of = fn "MT-51" -> "Todo" end
+      tickets = [%{issue_identifier: "MT-51", phase: "Todo"}]
 
       for live <- [Situation.live_facts(snapshot_of(orchestrator_state())), Situation.live_facts(snapshot_of(state))] do
-        assert %{kind: "blocked_by_ticket", word: "Blocked by MT-51", waits_on: %{ticket: "MT-51"}} = Situation.compute(record, [], live, phase_of)
+        assert %{kind: "blocked_by_ticket", word: "Blocked by MT-51", waits_on: %{ticket: "MT-51"}} = Situation.compute(record, [], live, tickets)
       end
     end
 
@@ -753,7 +753,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert %{gate: :conductor_turn, reason: "the Conductor reads the sub-ticket that ended before it runs again"} = state.dispatch_skipped[parent.id]
       record = TicketState.normalize(RunStore.get_ticket_state(parent.id))
       live = Situation.live_facts(snapshot_of(state))
-      assert %{kind: "waiting_for_ci", word: "Waiting on Symphony"} = Situation.compute(record, [], live, fn _id -> "Done" end)
+      assert %{kind: "waiting_for_ci", word: "Waiting on Symphony"} = Situation.compute(record, [], live, [%{issue_identifier: "MT-51", phase: "Done"}])
 
       # The turn read it: the ticket starts again where the turn left it.
       :ok = Tree.seen("default", done, ["Done", "Canceled"])

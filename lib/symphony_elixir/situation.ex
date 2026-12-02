@@ -1027,7 +1027,7 @@ defmodule SymphonyElixir.Situation do
   # whose run just filed its blocker never reads as retrying or waiting on a question meanwhile.
   defp waits_on_dependency?(%{running: nil} = ctx) do
     Enum.any?(ctx.record.depends_on, fn dependency ->
-      phase = dependency.identifier && ctx.phase_of.(dependency.identifier)
+      phase = dependency.identifier && phase_of_ticket(dependency.identifier, ctx)
       is_binary(phase) and normalized(phase) != "done"
     end)
   end
