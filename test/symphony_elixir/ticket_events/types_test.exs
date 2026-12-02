@@ -116,7 +116,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
                {:error, {:invalid_payload, [:output]}}
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
-      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100)}"
+      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100)}"
     end
 
     test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
