@@ -111,7 +111,7 @@ defmodule SymphonyElixir.Setup.FixesTest do
 
       board =
         Enum.with_index(
-          ["In Progress", "Code Review", "QA", "Merging", "Rework", "Plan Review", "Waiting on sub-tickets", "CI Fix"],
+          ["In Progress", "Code Review", "QA", "Merging", "Rework", "Waiting on sub-tickets", "CI Fix"],
           &%{id: &1, name: &1, team_id: "TP", team_key: "TP", type: "started", position: &2 + 1}
         )
 
@@ -137,15 +137,15 @@ defmodule SymphonyElixir.Setup.FixesTest do
                "team" => "TP",
                "name" => "Epic Review",
                "type" => "started",
-               "after" => "Plan Review",
-               "position" => 6.5
+               "after" => "Rework",
+               "position" => 5.5
              }
 
       Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
       assert {:ok, %{problems: []}} = Fixes.run(fix, server: server)
       assert_received {:memory_tracker_created_workflow_state, "Epic Review", "TP"}
-      assert %{type: "started", position: 6.5} = List.last(Application.get_env(:symphony_elixir, :memory_tracker_workflow_states_list))
+      assert %{type: "started", position: 5.5} = List.last(Application.get_env(:symphony_elixir, :memory_tracker_workflow_states_list))
     end
 
     # The Mac app's request (`SetupPayload.Fix.descriptor()`) names the place it showed, `after`, and
@@ -156,7 +156,7 @@ defmodule SymphonyElixir.Setup.FixesTest do
         Setup.refresh(server)
 
         assert {:ok, %{problems: []}} = Fixes.run(descriptor, server: server)
-        assert %{name: "Epic Review", type: "started", position: 6.5} = List.last(states())
+        assert %{name: "Epic Review", type: "started", position: 5.5} = List.last(states())
       end
     end
 

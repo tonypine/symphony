@@ -422,16 +422,81 @@ final class HomeReadTests: XCTestCase {
     func testASignInHoldIsOneLineAboveTheSections() throws {
         let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
         let state = try XCTUnwrap(OverviewState.decode(try Data(contentsOf: Self.fixture("state.json", in: "sign-in-hold"))))
-        XCTAssertEqual(HomeQueueModel.notices(state.snapshot, reference: reference, timeZone: utc), [
+        let notices = HomeQueueModel.notices(state.snapshot, reference: reference, timeZone: utc)
+        XCTAssertEqual(notices.map(\.text), [
             "Agents can't sign in to Claude since 14:02 (Failed to authenticate. API Error: 403 Attention Required! | "
                 + "Cloudflare): new runs wait until 14:24.",
         ])
+        XCTAssertNil(notices[0].action)
         func limit(_ reason: String, phase: StateSnapshot.UsageLimit.Phase = .paused) -> StateSnapshot.UsageLimit {
             StateSnapshot.UsageLimit(phase: phase, reason: reason)
         }
         var snapshot = StateSnapshot()
-        snapshot.usageLimits = [limit("model_api_sign_in_failed", phase: .canary), limit("usage_limit"), limit("model_api_unreachable")]
+        snapshot.usageLimits = [limit("model_api_sign_in_failed", phase: .canary), limit("usage_limit", phase: .canary)]
         XCTAssertTrue(HomeQueueModel.notices(snapshot, reference: reference).isEmpty)
+    }
+
+    // MARK: - Usage-limit holds (TP-1604)
+
+    /// The 2026-11-22 state: Claude refused a run (its usage-limit message read from the result text), nothing pauses
+    /// dispatch and the pause's own reason is null. Home still says new runs are held, with the hold and Try Now.
+    func testARefusedLimitWithNoPauseShowsNewRunsHeldWithTryNow() throws {
+        let state = try stateWithLimits([[
+            "provider": "anthropic", "scope": "all", "phase": "paused", "reason": "claude_usage_limit", "source": "result_text",
+            "window": NSNull(), "resets_at": "2026-10-09T16:02:00Z", "resume_at": "2026-10-09T16:02:00Z", "since": "2026-10-07T14:13:00Z",
+        ]])
+        XCTAssertNil(state.snapshot.pause)
+
+        let notices = HomeQueueModel.notices(state.snapshot, reference: reference, timeZone: utc)
+
+        XCTAssertEqual(notices.map(\.text).first, HomeHoldNotice.heldSentence)
+        XCTAssertEqual(notices.count, 2)
+        XCTAssertTrue(notices[1].text.hasPrefix("Paused: Claude limit"), notices[1].text)
+        XCTAssertEqual(notices[1].action, .tryNow)
+        XCTAssertEqual(notices[1].actionTitle, StatusMenu.tryNowTitle)
+        XCTAssertEqual(notices[1].controlAction, .tryNow(condition: "usage_limit:anthropic:all"))
+        XCTAssertNil(notices[0].controlAction)
+    }
+
+    /// A provider at its reserve: its line names the reserve and offers Lift Hold, which sends Resume on its condition.
+    func testAReserveHoldOffersLiftHoldWhichSendsTheLift() async throws {
+        let state = try stateWithLimits([
+            [
+                "provider": "anthropic", "scope": "all", "phase": "headroom", "reason": "claude_usage_headroom", "reserve": 0.9,
+                "utilization": 0.93, "window": "five_hour", "resets_at": "2026-10-07T17:00:00Z", "resume_at": "2026-10-07T17:02:00Z",
+            ],
+            [
+                "provider": "opencode-go", "scope": "all", "phase": "paused", "reason": "provider_usage_limit", "window": "seven_day",
+                "resets_at": "2026-10-09T10:00:00Z", "resume_at": "2026-10-09T10:00:00Z",
+            ],
+        ])
+
+        let notices = HomeQueueModel.notices(state.snapshot, reference: reference, timeZone: utc)
+        let reserve = try XCTUnwrap(notices.first { $0.limit?.provider == "anthropic" })
+        let paused = try XCTUnwrap(notices.first { $0.limit?.provider == "opencode-go" })
+
+        XCTAssertEqual(notices.first?.text, HomeHoldNotice.heldSentence)
+        XCTAssertTrue(reserve.text.contains("90% reserve"), reserve.text)
+        XCTAssertEqual(reserve.action, .lift)
+        XCTAssertEqual(reserve.actionTitle, StatusMenu.liftHoldTitle)
+        XCTAssertEqual(reserve.actionHelp, StatusMenu.liftHoldHelp)
+        XCTAssertEqual(paused.action, .tryNow)
+        XCTAssertEqual(paused.actionHelp, StatusMenu.tryNowHelp)
+
+        var sent: [ControlAction] = []
+        let model = HomeQueueModel(fetch: { _, _ in .unchanged }, send: { sent.append($0); return .done })
+        await model.perform(try XCTUnwrap(reserve.controlAction))
+        XCTAssertEqual(sent, [.liftHold(condition: "usage_limit:anthropic:all")])
+    }
+
+    private var utc: TimeZone { TimeZone(identifier: "UTC")! }
+
+    /// The sign-in fixture's state with `limits` as its usage limits.
+    private func stateWithLimits(_ limits: [[String: Any]]) throws -> OverviewState {
+        let data = try Data(contentsOf: Self.fixture("state.json", in: "sign-in-hold"))
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["usage_limits"] = limits
+        return try XCTUnwrap(OverviewState.decode(try JSONSerialization.data(withJSONObject: object)))
     }
 
     // MARK: - The fixture

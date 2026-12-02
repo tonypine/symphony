@@ -42,6 +42,13 @@ Linear issue or PR -> Symphony -> workspace -> agent -> pull request
 ```
 
 1. **Pick up work.** Symphony polls Linear and claims eligible issues (or you hand it a PR directly).
+   An issue it sees for the first time becomes a ticket under Symphony's own identifier, the repo's
+   prefix and next number (`SY-12`); the Linear key (`TP-1800`) stays on the ticket as its Linear
+   reference and still finds it. Tickets filed before keep the identifier they have. A ticket can
+   also start in Symphony (`POST /api/v1/control/tickets`): it is in Symphony's record, queued and
+   dispatchable before the call answers, and its Linear issue is created from it afterwards. Every
+   ticket Symphony files itself (the Conductor's sub-tickets, a run's sub-tickets, an epic review's
+   follow-ups, self-heal fix tickets) starts the same way, so a Linear that is down never stops it.
 2. **Isolate it.** Each run gets a fresh workspace — a clean checkout or worktree, never your source repo.
 3. **Run the agent.** It launches the configured agent against that repo's `WORKFLOW.md` prompt.
 4. **Keep it moving.** Failed runs retry with backoff, stalled agents are detected and recovered, and
@@ -100,23 +107,17 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
 - **Ticket state machine** — every repo runs one ticket flow: `In Progress` → `Code Review` (a
   reviewer agent, as soon as the PR is open) → `QA` (a journey-driven QA agent) → `Merging` → `Done`, with
   `Rework` continuing the same PR, `CI Fix` repairing red heads and conflicts, and epic parents
-  going `Plan Review` → `Waiting on sub-tickets` → `Epic Review`. `Blocked` and `Needs Decision`
+  going `Waiting on sub-tickets` → `Epic Review`. `Blocked` and `Needs Decision`
   are labels that pause a ticket in place; a person only decides, and `Restart` from the Director
-  app is the full reset. The `Auto Review`, `In Review` and `Human Review` states are retired: the
+  app is the full reset. The `Auto Review`, `In Review`, `Human Review` and `Plan Review` states are retired: the
   transition guard refuses every move into them, and Symphony logs any ticket still found in one at
   startup, at error level, and lists it in the dashboard's Drain report. The acceptance gate is
   retired too: its QA moved to the `QA` state, its judgment to `Code Review`, and its escalation
   rules to a Needs Decision hold or a deeper Code Review. Supervisor checks and
   `Final verification:` tickets are retired as well: an epic closes in its epic review. See
   [docs/design/state-machine.md](docs/design/state-machine.md) and SPEC §7.6.
-- **Parent tickets** — label a large ticket `plan` (`breakdown`, the label's older name, still works)
-  and the agent splits this plan ticket into sub-tickets instead of opening a PR, then hands the
-  parent over to `Plan Review`. Approve the plan by moving the parent to `Waiting on sub-tickets`
-  and Symphony promotes every `Backlog` sub-ticket to `Todo`; comment on the plan while it is in
-  `Plan Review` to have it revised in place (artifact comments edited, `Backlog` sub-tickets
-  updated, each comment answered); move it to `Rework` to have the plan made again. A plan run that
-  stopped midway resumes from its workpad when the parent is moved to `In Progress`, keeping the
-  sub-tickets already filed. The approved parent waits without being re-dispatched until every
+- **Parent tickets** — a parent labelled `plan` (`breakdown`, the label's older name, still works)
+  waits without being re-dispatched until every
   sub-ticket is closed, then Symphony moves it to `Epic Review`, which checks the epic against what
   shipped. Any other ticket whose PR merges with a sub-ticket still open outside
   `Backlog` waits in `Waiting on sub-tickets` too instead of closing, and Symphony moves it to `Done`
@@ -131,7 +132,7 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
   blocker link someone adds in Linear has no effect on it. The parent and sub-ticket link is still
   read from Linear.
   The design this flow
-  is moving to (bug, feature and `plan` ticket types, one review of a whole plan, artifacts in
+  is moving to (bug, feature and `plan` ticket types, artifacts in
   Linear documents) is recorded in
   [ADR 0001: the Director workflow](docs/adr/0001-director-workflow.md).
 
@@ -160,7 +161,6 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
   agent picks one per step and the report names it (`fixture: update-paused`, `live: seed`); a
   `qa:live` or `qa:fixture` label overrides the choice. See
   [Two environments](docs/configuration.md#two-environments-fixtures-and-a-live-server).
-- **Docker runner** — host Symphony with mounted repos, state, logs, and agent credentials.
 - **macOS menu bar app** — start, stop, pause, and resume Symphony from the menu bar, with its status in
   the icon, the Linear key in a file only you can read, optional launch at login, and updates from the menu. See
   [macos/README.md](macos/README.md).
@@ -356,7 +356,7 @@ again on every poll so it finds a restarted Symphony on its new port; press `q` 
 Symphony draws the terminal dashboard itself only when its output is a terminal, so a Symphony whose
 output goes to a file (as under the menu bar app) logs no dashboard frames.
 
-Run a single issue synchronously, without the poll loop or dashboard:
+Run a single issue Symphony already holds a record of synchronously, without the poll loop or dashboard:
 
 ```bash
 ./bin/symphony run ACME-123 --timeout 30m --no-retry
@@ -438,7 +438,6 @@ These transitions stay with a person:
 | Transition | Who |
 | --- | --- |
 | `Backlog` → `Todo` | a person promotes the ticket |
-| `Plan Review` → `Waiting on sub-tickets` | a person approves a plan |
 | a `Needs Decision` hold | a person records the decision |
 | any state → `Restart` | a person resets the approach |
 
@@ -491,12 +490,11 @@ board, and it is let go once a poll finds it closed or out of the workflow.
 
 **Waiting on you.** The Mac app's Inbox (`/api/v1/inbox`), the dashboard's `Waiting on you`
 section, `/api/v1/state`'s `waiting_on_you` list and the menu bar app list everything only you can
-move on, oldest first: a plan in `Plan Review`, a ticket with an open
+move on, oldest first: a ticket with an open
 `linear_request_human_action` decision (and, with manual review on, a merge to confirm), and a
 ticket the quality gate holds or skipped. The Inbox also lists, apart and asking nothing, a `CI Fix`
-ticket waiting on its checks. Each entry shows its kind, its one-line ask (the `**What to
-review:**` line of its `## Review brief`) and how long it has waited; the Inbox also shows the brief
-in its parts, the PR's checks and size, the request's steps or what the quality gate found. The
+ticket waiting on its checks. Each entry shows its kind, its one-line ask and how long it has waited; the Inbox also shows
+the PR's checks and size, the request's steps or what the quality gate found. The
 menu bar icon shows a dot while the list is not empty, and the app notifies each new entry once.
 Symphony builds the list on each read from its own records of the tickets, with no Linear request,
 so an answer, an Unblock or a Stop shows on the very next read, and the list is there while Linear
@@ -509,17 +507,14 @@ what each waits on (you, a ticket it depends on, CI, a slot), when each landed a
 start and its tokens. Symphony builds the list from its own ticket records on each read, so a GET
 makes no Linear request, and a done sub-ticket stays under its parent.
 
-You answer from the Inbox too. A plan offers **Approve Plan…** and **Send Decisions** (once a pick
-differs from the brief's recommendation), and each **Send to Rework…** with a required reason. An action that asks a decision
+You answer from the Inbox too. An action that asks a decision
 offers **Send Decision…**: the option you pick is recorded as a reply under the request and the
 ticket continues in its phase, with **Send to Rework…** under ⋯ answering it as a redirect. Every
 action opens a sheet that says what happens in Linear before anything changes; the move goes through
 Symphony's control API
-(`POST /api/v1/control/approve_plan`, `rework`, `restart`, `decisions`, `backlog`, `decide`,
-`undo`), which checks the ticket's state, makes the Linear move and writes a
-`director_move` audit record. A banner offers **Undo** for 10 seconds after a move. The decisions
-comment counts as yours,
-so it starts the plan revision run like any comment of yours.
+(`POST /api/v1/control/restart`, `backlog`, `decide`, `undo`), which checks the ticket's state,
+makes the Linear move and writes a `director_move` audit record. A banner offers **Undo** for 10
+seconds after a move.
 
 Every ticket row opens the ticket's page: what runs now, a timeline of its runs and of your moves, its
 facts and the agent's last message, with **View Transcript** (the run's events, grouped by turn, in their
@@ -541,9 +536,9 @@ run continues from where it stopped, and **Send to Rework…** answers it as a r
 ticket through the guard.
 
 Away from the Mac, keep the same list as a saved Linear view, **Waiting on me**: in Linear, open
-**Views → New view**, filter **Status** is `Plan Review` or **Labels** include `Needs Decision`,
+**Views → New view**, filter **Labels** include `Needs Decision`,
 and **Assignee** is `Me`, order it by **Updated**, and save it as `Waiting on me`. It shows on the phone app
-too. It does not show the brief headline; open the ticket and read its `## Review brief` comment.
+too.
 
 When a run hits the Claude or Codex usage limit, Symphony holds new runs of that agent on its own
 and resumes them when the limit resets (plus `execution.usage_limit.resume_margin_seconds`), keeping each held issue's
@@ -578,12 +573,8 @@ Claude reports that share of a window used, Anthropic is at its reserve until th
 start on their fallbacks or wait, while runs in flight finish and landing runs still start. The dashboards
 show `Holding new runs: Anthropic at its 90% reserve, resets ~14:05`. Claude only reports utilization from
 about 75%, so a lower reserve acts as if set there. Only a provider whose usage Symphony reads takes a
-reserve.
-
-### Docker
-
-The Docker runtime mounts your operator config, repositories, credentials, and agent command into
-the service. See [docker/README.md](docker/README.md).
+reserve. Changing the reserve decides the hold again at once from the usage last read, and Lift hold
+on Home lifts it for the rest of its window.
 
 ## Writing tickets
 

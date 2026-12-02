@@ -5,6 +5,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     IdlePark,
     Pauses,
     PrWatch,
+    PrWatchSupport,
     Questions,
     TicketChecks,
     TicketEvents,
@@ -21,19 +22,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
   @now ~U[2026-10-16 12:00:00Z]
 
-  # Linear: the watched states' issues from the test's env. The CI label the watcher projects is
-  # reported to the test; every other write fails it.
+  # Linear: the CI label the watcher projects is reported to the test; every other write fails it.
   defmodule FakeTracker do
-    def fetch_issues_by_states_with_failures(states) do
-      send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:linear_read, states})
-
-      case Application.get_env(:symphony_elixir, :pr_watch_test_issues, []) do
-        {:error, _reason} = error -> error
-        {issues, failures} -> {:ok, issues, failures}
-        issues -> {:ok, issues, []}
-      end
-    end
-
     @writes [
       create_comment: 2,
       update_issue_state: 2,
@@ -51,19 +41,12 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     def clear_machine_label(_issue_id, _label), do: :ok
   end
 
-  # Linear for R18's question: FakeTracker's reads and the comment the question posts, each reported
-  # to the test. A ticket read by id is reported and fails: the watcher never makes one.
+  # Linear for R18's question: the comment the question posts and a move, each reported to the test.
   defmodule AskingTracker do
     alias SymphonyElixir.PrWatch.RepoTest.FakeTracker
 
-    defdelegate fetch_issues_by_states_with_failures(states), to: FakeTracker
     defdelegate set_machine_label(issue_id, label), to: FakeTracker
     defdelegate clear_machine_label(issue_id, label), to: FakeTracker
-
-    def fetch_issue_states_by_ids(ids) do
-      send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:linear_read_by_id, ids})
-      {:error, :linear_must_not_be_read}
-    end
 
     def create_comment(issue_id, body), do: send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:comment, issue_id, body}) && :ok
     def update_issue_state(issue_id, state), do: send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:moved, issue_id, state}) && :ok
@@ -145,9 +128,24 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
   end
 
+  # The run store, reading the tickets' records and failing every other read and write the watcher makes.
+  defmodule WriteFailingStore do
+    alias SymphonyElixir.PrWatch.RepoTest.FailingStore
+
+    defdelegate list_ticket_states(repo_key), to: RunStore
+    defdelegate list_all_ticket_states(), to: RunStore
+    defdelegate get_ticket_state(issue_id), to: RunStore
+    defdelegate list_runs_with_status(status), to: FailingStore
+    defdelegate put_ticket_pr_watch(repo_key, issue_id, identifier, watch), to: FailingStore
+    defdelegate get_github_updates(key), to: FailingStore
+    defdelegate put_github_updates(key, value), to: FailingStore
+    defdelegate list_pr_reviews(repo_key), to: FailingStore
+  end
+
   # The run store, failing every read and write the watcher makes.
   defmodule FailingStore do
     def list_ticket_states(_repo_key), do: {:error, :store_down}
+    def list_all_ticket_states, do: {:error, :store_down}
     def list_runs_with_status(_status), do: {:error, :store_down}
     def put_ticket_pr_watch(_repo_key, _issue_id, _identifier, _watch), do: {:error, :store_down}
     def get_github_updates(_key), do: {:error, :store_down}
@@ -204,7 +202,15 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     issue
   end
 
-  defp issues!(issues), do: Application.put_env(:symphony_elixir, :pr_watch_test_issues, issues)
+  # The tickets as Linear holds them, written into Symphony's records the watcher reads: a ticket
+  # an earlier call listed and this one doesn't has left the watched set.
+  defp issues!(issues) do
+    ids = MapSet.new(issues, & &1.id)
+    gone = for id <- Application.get_env(:symphony_elixir, :pr_watch_test_issues, []), id not in ids, do: id
+    :ok = PrWatchSupport.mirror_tickets!(Config.repo_key!(), issues, gone)
+    Application.put_env(:symphony_elixir, :pr_watch_test_issues, Enum.map(issues, & &1.id))
+  end
+
   defp reads!(reads), do: Application.put_env(:symphony_elixir, :pr_watch_test_reads, reads)
 
   defp start_repo!(repo_key, opts \\ []) do
@@ -358,12 +364,10 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       issue("6", "Code Review", repo_key: "other-repo")
     ])
 
-    assert RunStore.get_ticket_state("1") == nil
     pid = start_repo!(repo_key)
 
     assert {:ok, %{watched: 3, errors: 0, rate_limited: nil, next_tick_ms: 30_000}} = Repo.poll(pid)
 
-    assert_received {:linear_read, ["In Progress", "Code Review", "QA", "Rework", "CI Fix", "Merging"]}
     assert %{issue_identifier: "TP-1"} = RunStore.get_ticket_state("1")
 
     assert %{facts: %Facts{phase: :code_review, pr: :open, pr_number: 1, ci: :green}} = watch(repo_key, "1")
@@ -393,8 +397,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     assert %{facts: %Facts{phase: :in_progress, pr: :missing}, pr_url: nil, landing: nil} = watch(repo_key, "2")
     assert %{decision: %{rule: "R5", kind: :wait, owner: :agent}} = watch(repo_key, "2")
 
-    assert RunStore.get_ticket_state("5") == nil
-    assert RunStore.get_ticket_state("4") == nil
+    assert %{pr_watch: nil} = RunStore.get_ticket_state("5")
+    assert %{pr_watch: nil} = RunStore.get_ticket_state("4")
     # Ticket 6 is the other repo's: its one record, which this repo reads too, is that repo's.
     refute match?(%{repo_key: ^repo_key}, RunStore.get_ticket_state("6"))
   end
@@ -644,25 +648,6 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     assert {:ok, %{errors: 0, next_tick_ms: 30_000}} = Repo.poll(pid)
   end
 
-  test "a failed Linear read is an error, never tickets leaving the set", %{repo_key: repo_key} do
-    issues!([repo_key |> with_pr(issue("1", "Code Review"), 1)])
-    pid = start_repo!(repo_key)
-    assert {:ok, _summary} = Repo.poll(pid)
-
-    issues!({[], [{repo_key, :timeout}]})
-    assert {:error, {:linear_read_failed, ^repo_key}} = Repo.poll(pid)
-
-    issues!({:error, :unauthorized})
-    assert {:error, :unauthorized} = Repo.poll(pid)
-
-    assert %{facts: %Facts{phase: :code_review}} = watch(repo_key, "1")
-
-    # Another repo's failed read is not this one's.
-    issues!({[], [{"other-repo", :timeout}]})
-    assert {:ok, %{watched: 0}} = Repo.poll(pid)
-    assert watch(repo_key, "1") == nil
-  end
-
   test "a tick writes every repo's watched tickets it read into their records, and watches only its own", %{repo_key: repo_key} do
     own = repo_key |> with_pr(issue("1", "Code Review", repo_key: repo_key, updated_at: ~U[2026-10-16 11:00:00Z]), 1)
     other = issue("2", "QA", repo_key: "observed-other-repo", url: "https://linear.app/acme/issue/TP-2", updated_at: ~U[2026-10-16 11:30:00Z])
@@ -671,18 +656,18 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
     assert {:ok, %{watched: 1}} = Repo.poll(pid)
 
-    assert %{phase: "Code Review", issue_identifier: "TP-1", linear_updated_at: ~U[2026-10-16 11:00:00Z]} = RunStore.get_ticket_state("1")
+    assert %{phase: "Code Review", issue_identifier: "TP-1", source_updated_at: ~U[2026-10-16 11:00:00Z]} = RunStore.get_ticket_state("1")
     assert %{phase: "QA", url: "https://linear.app/acme/issue/TP-2", pr_watch: nil} = RunStore.get_ticket_state("2")
   end
 
   test "a store that can't be read or written leaves the tick going", %{repo_key: repo_key} do
     issues!([repo_key |> with_pr(issue("1", "Code Review"), 1), issue("2", "In Progress")])
-    pid = start_repo!(repo_key, run_store: FailingStore, settings: Config.settings!())
+    pid = start_repo!(repo_key, run_store: WriteFailingStore, settings: Config.settings!())
 
     log = ExUnit.CaptureLog.capture_log(fn -> assert {:ok, %{watched: 2, errors: 0}} = Repo.poll(pid) end)
     assert log =~ "PR watch could not write the facts issue_id=1 issue_identifier=TP-1 reason=:store_down"
     assert log =~ "PR watch could not keep the GitHub delivery health repo_key=#{repo_key} reason=:store_down"
-    assert RunStore.get_ticket_state("1") == nil
+    assert %{pr_watch: nil} = RunStore.get_ticket_state("1")
   end
 
   test "open PRs that can't be read on the first tick leave nobody ahead", %{repo_key: repo_key} do
@@ -812,10 +797,10 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       repo_key |> with_pr(issue("3", "Rework"), 3)
     ])
 
-    :ok = RunStore.put_ticket_state(TicketState.new(repo_key, "1", %{ci_fix_origin: "QA"}))
+    :ok = RunStore.update_ticket_state("1", %{ci_fix_origin: "QA"})
     {:ok, _pause} = SymphonyElixir.Pauses.set({:ticket, repo_key, "1"}, SymphonyElixir.SelfHeal.environment_reason("dev_server"))
 
-    :ok = RunStore.put_ticket_state(TicketState.new(repo_key, "2", %{ci_fix_origin: "Todo"}))
+    :ok = RunStore.update_ticket_state("2", %{ci_fix_origin: "Todo"})
     {:ok, _question} = Questions.ask({:ticket, repo_key, "2"}, decision_request("Which base?"), request: true)
     {:ok, _pause} = SymphonyElixir.Pauses.set({:ticket, repo_key, "2"}, SymphonyElixir.SelfHeal.environment_reason("dev_server"))
 
@@ -885,12 +870,6 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
     assert_receive {:read, _url, _opts}, 1_000
     assert_receive {:read, _url, _opts}, 1_000
-
-    # A tick whose Linear read fails tries again after a longer wait.
-    issues!({:error, :unauthorized})
-    flush()
-    assert_receive {:linear_read, _states}, 1_000
-    assert_receive {:linear_read, _states}, 1_000
   end
 
   test "reads its settings from the repo's config and registers under the repo's name", %{repo_key: repo_key} do
@@ -1177,8 +1156,6 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert PrWatch.check("TP-404", repo_key: repo_key) == {:error, :not_watched}
       assert PrWatch.check("TP-404") == {:error, :not_watched}
 
-      issues!({:error, :unauthorized})
-      assert capture_log(fn -> assert PrWatch.check("TP-1", repo_key: repo_key) == {:error, :unauthorized} end) =~ "PR watch tick failed"
       refute_received {:DOWN, ^watcher, :process, ^pid, _reason}
 
       stop_supervised!({Repo, repo_key})
@@ -1320,15 +1297,14 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
   end
 
-  describe "dispatch.source: record" do
+  describe "from the records" do
     setup do
       on_exit(&Client.reset_viewer_cache_for_test/0)
       :ok
     end
 
-    defp record_source!(opts \\ []) do
+    defp workflow!(opts \\ []) do
       write_workflow_file!(Workflow.workflow_file_path(), opts)
-      File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: record\n")
       Cache.clear()
     end
 
@@ -1336,42 +1312,12 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       for %{pr_watch: %{}, issue_id: id} <- RunStore.list_ticket_states(repo_key), do: id
     end
 
-    defp observed!(repo_key, %Issue{} = issue), do: {:ok, _outcome} = TicketObservation.observe(repo_key, %{issue | updated_at: @now})
-
-    test "a tick watches the records in the watched states the Linear read would have returned, and reads no Linear", %{repo_key: repo_key} do
-      issues =
-        for issue <- [
-              repo_key |> with_pr(issue("1", "Code Review"), 1),
-              issue("2", "In Progress"),
-              repo_key |> with_pr(issue("3", "In Progress"), 3),
-              issue("4", "Todo"),
-              issue("5", "Rework", labels: ["plan"]),
-              issue("6", "Code Review", repo_key: "other-repo")
-            ],
-            do: %{issue | repo_key: issue.repo_key || repo_key, updated_at: @now}
-
-      # Polling, the Linear read observes every ticket into its record and picks the watched ones.
-      issues!(issues)
-      pid = start_repo!(repo_key)
-      assert {:ok, %{watched: 3}} = Repo.poll(pid)
-      assert_received {:linear_read, _states}
-      polled = Enum.sort(watched_ids(repo_key))
-      assert polled == ["1", "2", "3"]
-
-      # From the records: the same tickets, decided as before, and no Linear read.
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
-      flush()
-      assert {:ok, %{watched: 3, errors: 0}} = Repo.poll(pid)
-      refute_received {:linear_read, _states}
-      assert Enum.sort(watched_ids(repo_key)) == polled
-      assert %{facts: %Facts{phase: :code_review, pr_number: 1}, decision: %{rule: "R27"}} = watch(repo_key, "1")
-      assert_received {:read, "https://github.com/acme/app/pull/3", _opts}
+    defp observed!(repo_key, %Issue{} = issue) do
+      {:ok, _outcome} = observe_existing(repo_key, %{issue | updated_at: @now})
     end
 
     test "a ticket a Director move put in Code Review is watched on the next tick, with no Linear read", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("7", "Todo"), 7))
       pid = start_repo!(repo_key)
 
@@ -1381,12 +1327,10 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       :ok = SymphonyElixir.TicketSignals.record_phase(repo_key, "7", "Code Review")
       assert {:ok, %{watched: 1}} = Repo.poll(pid)
       assert %{stay: :code_review, facts: %Facts{phase: :code_review, pr_number: 7}} = watch(repo_key, "7")
-      refute_received {:linear_read, _states}
     end
 
     test "the confirm read after a delivery reads GitHub only", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "Code Review"), 1))
       test_pid = self()
       pid = start_repo!(repo_key, timer: fn message, _delay_ms -> send(test_pid, {:timer, message}) && make_ref() end)
@@ -1412,7 +1356,6 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       :sys.get_state(pid)
 
       assert_received {:read, "https://github.com/acme/app/pull/1", _opts}
-      refute_received {:linear_read, _states}
     end
 
     # Ticket 1's PR #1, whose head is red only on `protected paths`, which a person clears, and which
@@ -1445,56 +1388,46 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       String.replace(body, ~r/\n\n<!-- symphony:question \S+ -->\z/, "")
     end
 
-    test "R18's question recommends what it did under poll, from the record's description and the store's rulings, with no Linear read",
-         %{repo_key: repo_key} do
-      write_workflow_file!(Workflow.workflow_file_path(), pr_review_mode: "polling", ci: %{enabled: true})
+    test "R18's question recommends from the record's description and the store's rulings", %{repo_key: repo_key} do
+      workflow!(pr_review_mode: "polling", ci: %{enabled: true})
       git = protected_paths_head!(repo_key)
       ticket = %{with_pr(repo_key, issue("1", "Merging", description: "Add the hook to `WORKFLOW.md`."), 1) | repo_key: repo_key, updated_at: @now}
 
-      # Polling, the Linear read carries the description, which names the protected path.
+      # The record's description names the protected path.
       issues!([ticket])
       pid = start_repo!(repo_key, tracker: AskingTracker, git: git)
       assert {:ok, %{errors: 0}} = Repo.poll(pid)
       polled = question("1")
       assert polled =~ "**Allow the change** (recommended)"
 
-      # From the record, as if the watcher had not asked yet: the record's description gives the
-      # same question, and no Linear is read.
+      # As if the watcher had not asked yet: the same question again.
       ask_again = fn ->
         withdraw_questions(repo_key, "1")
         :ok = RunStore.put_ticket_pr_watch(repo_key, "1", "TP-1", nil)
         flush()
         assert {:ok, %{errors: 0}} = Repo.poll(pid)
-        refute_received {:linear_read, _states}
-        refute_received {:linear_read_by_id, _ids}
         question("1")
       end
 
-      record_source!(pr_review_mode: "polling", ci: %{enabled: true})
-      issues!({:error, :linear_must_not_be_read})
       assert ask_again.() == polled
 
-      # A description that names no protected path recommends dropping the change, as under poll...
-      observed!(repo_key, %{ticket | description: "Add the hook."})
+      # A description that names no protected path recommends dropping the change...
+      :ok = RunStore.update_ticket_state("1", %{description: "Add the hook."})
       assert ask_again.() =~ "**Drop the change in Rework** (recommended)"
 
       # ...unless a ruling the store recorded on the ticket names it.
       ruling = SymphonyElixir.Decisions.entry("ruling-c1", ~D[2026-10-16], "Change workflow.md too.", nil, "Change workflow.md too.")
-      {:ok, projected} = SymphonyElixir.Decisions.put("Add the hook.", [ruling])
-      :ok = SymphonyElixir.Decisions.record("1", [ruling], repo_key: repo_key, description: projected)
+      :ok = SymphonyElixir.Decisions.record("1", [ruling], repo_key: repo_key)
       assert ask_again.() == polled
 
       # Asked, the ticket waits on its hold: the next tick reads no Linear and asks nothing.
       assert {:ok, %{errors: 0}} = Repo.poll(pid)
-      refute_received {:linear_read, _states}
-      refute_received {:linear_read_by_id, _ids}
       refute_received {:comment, "1", _body}
     end
 
     test "R18 in Merging: picking Allow grants the PR's protected paths from the store, and the head then lands, with no Linear read",
          %{repo_key: repo_key} do
-      record_source!(pr_review_mode: "polling", ci: %{enabled: true})
-      issues!({:error, :linear_must_not_be_read})
+      workflow!(pr_review_mode: "polling", ci: %{enabled: true})
       git = protected_paths_head!(repo_key)
       observed!(repo_key, with_pr(repo_key, issue("1", "Merging", description: "Ship it."), 1))
       pid = start_repo!(repo_key, tracker: AskingTracker, github: LandingGitHub, git: git)
@@ -1508,8 +1441,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       # The person picks Allow: the answer goes into the ticket's store record with its paths, and the
       # hold clears. The record's description, not observed again, never shows it.
       picked = SymphonyElixir.Decisions.entry("request-1", ~D[2026-10-16], decision.title, decision.question, "Allow the change", unlocks)
-      {:ok, projected} = SymphonyElixir.Decisions.put("Ship it.", [picked])
-      :ok = SymphonyElixir.Decisions.record("1", [picked], repo_key: repo_key, description: projected)
+      :ok = SymphonyElixir.Decisions.record("1", [picked], repo_key: repo_key)
       {:ok, _answered} = Questions.answer({:ticket, repo_key, "1"}, decision.id, "Allow the change")
       assert %{description: "Ship it."} = RunStore.get_ticket_state("1")
 
@@ -1524,13 +1456,10 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert %{phase: "Done", phase_owner: :symphony} = RunStore.get_ticket_state("1")
       refute Questions.deciding({:ticket, repo_key, "1"})
       refute_received {:comment, "1", _body}
-      refute_received {:linear_read, _states}
-      refute_received {:linear_read_by_id, _ids}
     end
 
     test "the self-heal lane gets the ticket with its record's team and project, with no Linear read", %{repo_key: repo_key} do
-      record_source!(pr_review_mode: "polling", ci: %{enabled: true, max_retries: 1})
-      issues!({:error, :linear_must_not_be_read})
+      workflow!(pr_review_mode: "polling", ci: %{enabled: true, max_retries: 1})
       team = %{key: "ENG", name: "Engineering"}
       project = %{id: "project-1", name: "App", slug_id: "app-1"}
       observed!(repo_key, with_pr(repo_key, issue("1", "QA", team: team, project: project), 1))
@@ -1545,21 +1474,18 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert {:ok, %{errors: 0}} = Repo.poll(pid)
       assert %{decision: %{rule: "R20"}} = watch(repo_key, "1")
       assert_received {:heal, %Issue{id: "1", team: ^team, project: ^project}}
-      refute_received {:linear_read, _states}
     end
 
     test "records that can't be read fail the tick instead of reading as tickets that left", %{repo_key: repo_key} do
-      record_source!()
+      workflow!()
       pid = start_repo!(repo_key, run_store: FailingStore)
 
       log = capture_log(fn -> assert {:error, :store_down} = Repo.poll(pid) end)
       assert log =~ "PR watch tick failed repo_key=#{repo_key} reason=:store_down"
-      refute_received {:linear_read, _states}
     end
 
     test "with assignee me, the tick waits until a poll learned the viewer, then watches the viewer's tickets", %{repo_key: repo_key} do
-      record_source!(linear_tracker(tracker_assignee: "me"))
-      issues!({:error, :linear_must_not_be_read})
+      workflow!(linear_tracker(tracker_assignee: "me"))
       observed!(repo_key, with_pr(repo_key, issue("1", "Code Review", assignee_id: "user-2"), 1))
       observed!(repo_key, with_pr(repo_key, issue("2", "Code Review", assignee_id: "someone-else"), 2))
       SymphonyElixir.PrWatchSupport.put_watch!(repo_key, "1", phase: :code_review)
@@ -1579,7 +1505,6 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert {:ok, []} = Client.fetch_candidate_issues_for_test(graphql_fun)
       assert {:ok, %{watched: 1}} = Repo.poll(pid)
       assert watched_ids(repo_key) == ["1"]
-      refute_received {:linear_read, _states}
     end
 
     # The watcher has handled every record change sent before this call, and the re-decision they
@@ -1597,14 +1522,11 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     defp no_reads! do
       refute_received {:read, _pr_url, _opts}
       refute_received {:list_open_pull_requests, _pr_url}
-      refute_received {:linear_read, _states}
-      refute_received {:linear_read_by_id, _ids}
     end
 
     test "TP-1223: a move to Code Review re-decides the ticket at once on the read the watcher holds, with no GitHub or Linear read",
          %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "In Progress"), 1))
       pid = start_repo!(repo_key, follow_records: true)
       assert {:ok, %{watched: 1}} = Repo.poll(pid)
@@ -1626,8 +1548,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1223: a ticket with no PR is re-decided with nothing to read", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, issue("2", "In Progress"))
       pid = start_repo!(repo_key, tracker: AskingTracker, follow_records: true)
       assert {:ok, %{watched: 1}} = Repo.poll(pid)
@@ -1643,8 +1564,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1223: a ticket the watcher holds no read of has its one PR read, as a confirm read does", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "Todo"), 1))
       observed!(repo_key, with_pr(repo_key, issue("2", "Code Review"), 2))
       pid = start_repo!(repo_key, follow_records: true)
@@ -1673,8 +1593,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1223: an answer that clears a question's hold re-decides the ticket at once, and it proceeds", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "Code Review"), 1))
       {:ok, question} = Questions.ask({:ticket, repo_key, "1"}, decision_request("Which base?"), request: true)
       pid = start_repo!(repo_key, follow_records: true)
@@ -1692,10 +1611,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       no_reads!()
     end
 
-    test "TP-1223: a change of a title or a priority, another repo's change and any change under dispatch from the poll re-decide nothing",
-         %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+    test "TP-1223: a change of a title or a priority and another repo's change re-decide nothing", %{repo_key: repo_key} do
+      workflow!()
       ticket = %{with_pr(repo_key, issue("1", "Code Review"), 1) | repo_key: repo_key, updated_at: @now}
       observed!(repo_key, ticket)
       # The clock moves after the tick, so a re-decision would write a decision made later.
@@ -1706,26 +1623,17 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       :counters.put(clock, 1, 60)
       flush()
 
-      # A webhook delivery's title and priority change is announced with those fields only.
-      renamed = %{ticket | title: "Renamed", priority: 1, updated_at: DateTime.add(@now, 60)}
-      {:ok, :updated} = TicketObservation.observe(repo_key, renamed, source: :webhook)
+      # A title and priority change announced with those fields only, and another repo's change.
+      send(pid, {:ticket_record, repo_key, "1", :changed, [:title, :priority]})
       send(pid, {:ticket_record, "other-repo", "1", :changed, [:phase]})
       redecided!(pid)
-      assert watch(repo_key, "1") == before
-
-      write_workflow_file!(Workflow.workflow_file_path())
-      Cache.clear()
-      :ok = SymphonyElixir.TicketSignals.record_phase(repo_key, "1", "QA")
-      redecided!(pid)
-
       assert watch(repo_key, "1") == before
       no_reads!()
     end
 
     test "TP-1163: a review's approval on a green PR: the run's end has the PR read at once, with no timed tick, and QA's dispatch announced",
          %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "Code Review"), 1))
       :ok = RunStore.put_run(%{repo_key: repo_key, run_id: "run-1", issue_id: "1", status: "running"})
       # A timed tick an hour away: only the read the run's end asks for can answer in this test.
@@ -1751,8 +1659,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1163: a rework run that pushed and ended has the PR read at once, and the reviewer then waits only on CI", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "QA"), 1))
       :ok = RunStore.put_run(%{repo_key: repo_key, run_id: "run-1", issue_id: "1", status: "running"})
       test_pid = self()
@@ -1775,8 +1682,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1163: a read Symphony asks for costs nothing for a ticket the watcher doesn't follow", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       test_pid = self()
       pid = start_repo!(repo_key, timer: reporting_timer(test_pid))
 
@@ -1792,27 +1698,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       no_reads!()
     end
 
-    test "TP-1163: under dispatch from the poll, a hold cleared has the PR read at once; a phase announced before Linear moved waits for the move's own read",
-         %{repo_key: repo_key} do
-      write_workflow_file!(Workflow.workflow_file_path())
-      Cache.clear()
-      issues!([repo_key |> with_pr(issue("1", "Code Review"), 1)])
-      test_pid = self()
-      pid = start_repo!(repo_key, follow_records: true, timer: reporting_timer(test_pid))
-      assert {:ok, %{watched: 1}} = Repo.poll(pid)
-      flush()
-
-      :ok = SymphonyElixir.TicketSignals.record_phase(repo_key, "1", "QA")
-      :sys.get_state(pid)
-      refute_received {:timer, :confirm, _delay_ms}
-
-      {:ok, _pause} = SymphonyElixir.Pauses.set({:ticket, repo_key, "1"}, SymphonyElixir.Pauses.ticket_reason(:dependency, "TP-9"))
-      assert_receive {:timer, :confirm, 0}
-    end
-
     test "TP-1223: a burst of changes to one ticket is one re-decision; a change after it is another", %{repo_key: repo_key} do
-      record_source!()
-      issues!({:error, :linear_must_not_be_read})
+      workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "Code Review"), 1))
       # A read that fails leaves the watcher holding none, so each re-decision reads the PR once.
       reads!(%{pr_url(1) => {:error, :boom}})
@@ -1837,8 +1724,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1223: R18's question on a re-decision reads the record's description, with no GitHub or Linear read", %{repo_key: repo_key} do
-      record_source!(pr_review_mode: "polling", ci: %{enabled: true})
-      issues!({:error, :linear_must_not_be_read})
+      workflow!(pr_review_mode: "polling", ci: %{enabled: true})
       git = protected_paths_head!(repo_key)
       observed!(repo_key, with_pr(repo_key, issue("1", "Merging", description: "Add the hook to `WORKFLOW.md`."), 1))
       pid = start_repo!(repo_key, tracker: AskingTracker, git: git, follow_records: true)

@@ -535,24 +535,6 @@ defmodule SymphonyElixir.RunStoreTest do
     assert RunStore.update_ticket_pause(@repo_key, nil, at, fn _pause -> {:ok, nil} end) == {:error, :invalid_issue_id}
   end
 
-  test "persists Symphony's own state moves across run store restart" do
-    moved_at = ~U[2026-10-04 00:23:15Z]
-
-    assert RunStore.get_own_state_move("issue-own") == nil
-    assert :ok = RunStore.put_own_state_move("issue-own", moved_at)
-    assert :ok = RunStore.put_own_state_move("issue-own", DateTime.add(moved_at, 60))
-
-    restart_run_store()
-
-    assert RunStore.get_own_state_move("issue-own") == DateTime.add(moved_at, 60)
-    assert RunStore.get_own_state_move("issue-other") == nil
-    assert {:error, :invalid_own_state_move} = RunStore.put_own_state_move("issue-own", "2026-10-04")
-    assert {:error, :invalid_own_state_move} = RunStore.put_own_state_move(nil, moved_at)
-    assert {:error, :invalid_issue_id} = RunStore.get_own_state_move(nil)
-
-    restart_run_store()
-  end
-
   test "TP-1611: the forced queue a previous release kept loads and is deleted, the other repo's too only by its own key" do
     entries = %{"issue-forced" => %{issue_id: "issue-forced", identifier: "MT-1", forced_since: ~U[2026-11-01 00:00:00Z]}}
     {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({:symphony_run_store_totals, {:forced, @repo_key}, entries}) end)
@@ -791,24 +773,20 @@ defmodule SymphonyElixir.RunStoreTest do
   test "records a ticket's decisions once, across a restart, and creates no record for nothing" do
     decision = %{key: "comment-1", date: ~D[2026-10-13], title: "Keep it", question: "Keep it?", answer: "Yes", scope: "As answered"}
 
-    assert {:ok, []} = RunStore.record_ticket_decisions(@repo_key, "issue-1", [], [])
+    assert {:ok, []} = RunStore.record_ticket_decisions(@repo_key, "issue-1", [])
     assert RunStore.get_ticket_state("issue-1") == nil
 
-    old = %{decision | key: "old"}
-    assert {:ok, [%{key: "comment-1"}]} = RunStore.record_ticket_decisions(@repo_key, "issue-1", [decision], [])
+    assert {:ok, [%{key: "comment-1"}]} = RunStore.record_ticket_decisions(@repo_key, "issue-1", [decision])
     restart_run_store()
 
     assert {:ok, [%{key: "comment-1"}, %{key: "comment-2"}]} =
-             RunStore.record_ticket_decisions(@repo_key, "issue-1", [decision, %{decision | key: "comment-2"}], [old])
+             RunStore.record_ticket_decisions(@repo_key, "issue-1", [decision, %{decision | key: "comment-2"}])
 
     assert %{decisions: [%{key: "comment-1", date: ~D[2026-10-13]}, %{key: "comment-2"}]} =
              RunStore.get_ticket_state("issue-1")
 
-    # A record that holds no decision takes the backfill first.
-    assert {:ok, [%{key: "old"}, %{key: "comment-1"}]} = RunStore.record_ticket_decisions(@repo_key, "issue-2", [decision], [old])
-
-    assert {:error, :invalid_issue_id} = RunStore.record_ticket_decisions(@repo_key, nil, [decision], [])
-    assert {:error, :invalid_repo_key} = RunStore.record_ticket_decisions(nil, "issue-1", [decision], [])
+    assert {:error, :invalid_issue_id} = RunStore.record_ticket_decisions(@repo_key, nil, [decision])
+    assert {:error, :invalid_repo_key} = RunStore.record_ticket_decisions(nil, "issue-1", [decision])
   end
 
   test "interrupt_running_runs marks stale running records as failures" do

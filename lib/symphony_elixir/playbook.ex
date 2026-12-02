@@ -30,16 +30,12 @@ defmodule SymphonyElixir.Playbook do
     guardrails
     issue_context
     out_of_scope_backlog
-    parent_tickets
-    plan_pipeline
     pr_feedback_sweep
     reproduce_and_blast_radius
     review_brief
     scoped_tools
     status_map
     ticket_types
-    workpad_bootstrap
-    workpad_template
   )
 
   # The partials `{% render "playbook" %}` renders, in canonical order, each on a slot.
@@ -56,14 +52,11 @@ defmodule SymphonyElixir.Playbook do
     {"pr_feedback_sweep", 60},
     {"ci_triage", 70},
     {"escape_hatches", 80},
-    {"parent_tickets", 90},
-    {"plan_pipeline", 94},
     {"review_brief", 95},
     {"completion_bar", 100},
     {"guardrails", 110},
     {"out_of_scope_backlog", 120},
-    {"dependency_guardrail", 130},
-    {"workpad_template", 140}
+    {"dependency_guardrail", 130}
   ]
 
   @source_root Path.expand(Path.join([__DIR__, "..", "..", "priv", "playbook"]))

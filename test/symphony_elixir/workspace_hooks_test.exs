@@ -24,17 +24,13 @@ defmodule SymphonyElixir.WorkspaceHooksTest do
       File.write!(Path.join(open_workspace, "uncommitted.txt"), "still being worked on\n")
       Enum.each(stale, &File.touch!(&1, {{2026, 1, 1}, {0, 0, 0}}))
 
-      # MT-STALE's ticket no longer exists; MT-ENDED's is Done; MT-OPEN's is open, however old.
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [
-        %Issue{id: "issue-ended", identifier: "MT-ENDED", state: "Done"},
-        %Issue{id: "issue-open", identifier: "MT-OPEN", state: "Backlog"},
-        %Issue{id: "issue-running", identifier: "MT-RUNNING", state: "Done"}
-      ])
-
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: workspace_root,
         workspace_lifecycle: %{max_age_days: 14}
       )
+
+      # MT-STALE's ticket has no record; MT-ENDED's is Done; MT-OPEN's is open, however old.
+      put_records([{"issue-ended", "MT-ENDED", "Done"}, {"issue-open", "MT-OPEN", "Backlog"}, {"issue-running", "MT-RUNNING", "Done"}])
 
       now = DateTime.new!(~D[2026-01-20], ~T[00:00:00], "Etc/UTC")
 
@@ -79,13 +75,13 @@ defmodule SymphonyElixir.WorkspaceHooksTest do
 
       Enum.each([tracked_workspace, orphan_workspace, backlog_workspace, other_repo_orphan], &File.mkdir_p!/1)
 
-      # An open ticket outside the tracked set (in Backlog) is no orphan.
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%Issue{id: "issue-backlog", identifier: "MT-BACKLOG", state: "Backlog"}])
-
       write_workflow_file!(Workflow.workflow_file_path(),
         workspace_root: workspace_root,
         workspace_lifecycle: %{orphan_action: "delete"}
       )
+
+      # An open ticket outside the tracked set (in Backlog) is no orphan.
+      put_records([{"issue-backlog", "MT-BACKLOG", "Backlog"}])
 
       assert {:ok, actions} = Workspace.sweep_orphan_workspaces(["MT-TRACKED"])
 
@@ -104,6 +100,14 @@ defmodule SymphonyElixir.WorkspaceHooksTest do
     after
       Application.delete_env(:symphony_elixir, :memory_tracker_issues)
       File.rm_rf(test_root)
+    end
+  end
+
+  # The tickets as Symphony's records hold them, which the sweeps read.
+  defp put_records(tickets) do
+    for {id, identifier, phase} <- tickets do
+      record = %{repo_key: Config.repo_key!(), issue_id: id, issue_identifier: identifier, phase: phase}
+      :ok = RunStore.put_ticket_state(record)
     end
   end
 

@@ -2,7 +2,7 @@ defmodule SymphonyElixir.StateProvisioning do
   @moduledoc """
   Creates the machine-owned Linear workflow states and labels at startup, and reports drift.
 
-  The five phase states (`Code Review`, `QA`, `Plan Review`, `Epic Review`, `CI Fix`, named by
+  The four phase states (`Code Review`, `QA`, `Epic Review`, `CI Fix`, named by
   `issues.states.code_review` and its siblings) and the machine-owned labels (`Blocked`,
   `Needs Decision`, `CI green`, `CI red`, `CI running`) are found by name, team-scoped: a state or
   label a team is missing is created there, and one it already has is left alone, so a second
@@ -26,7 +26,6 @@ defmodule SymphonyElixir.StateProvisioning do
   @machine_states [
     {:code_review_state, "issues.states.code_review"},
     {:qa_state, "issues.states.qa"},
-    {:plan_review_state, "issues.states.plan_review"},
     {:epic_review_state, "issues.states.epic_review"},
     {:ci_fix_state, "issues.states.ci_fix"}
   ]
@@ -36,7 +35,6 @@ defmodule SymphonyElixir.StateProvisioning do
   @state_colors %{
     "issues.states.code_review" => "#f2994a",
     "issues.states.qa" => "#e5b53b",
-    "issues.states.plan_review" => "#d9a05b",
     "issues.states.epic_review" => "#c98a3c",
     "issues.states.ci_fix" => "#eb5757"
   }
@@ -51,7 +49,6 @@ defmodule SymphonyElixir.StateProvisioning do
   }
 
   @read_labels [
-    {["plan", "breakdown"], "No ticket can be marked as a plan, so a plan is worked as one pull request."},
     {["qa:skip"], "No ticket can skip QA."},
     {["protected-paths-approved"], "A pull request that changes protected paths can't be waived through."},
     {["skip-update-hold"], "A ticket can't skip waiting for the app update that includes its fix."}

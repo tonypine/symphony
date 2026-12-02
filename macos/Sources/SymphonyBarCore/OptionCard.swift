@@ -1,7 +1,7 @@
 import Foundation
 
-/// N7: one option of a decision as its card draws it, for a request (D2c) and for a plan's decisions (C16, DD-4):
-/// the label, its effect under it, the trade-off tags (N8), and why it is recommended on the recommended card.
+/// N7: one option of a decision as its card draws it, for a request (D2c) and for a decision sheet's Questions (C16,
+/// DD-4): the label, its effect under it, the trade-off tags (N8), and why it is recommended on the recommended card.
 public struct OptionCard: Equatable, Identifiable {
     /// The option's number, from 1: its number key.
     public var number: Int

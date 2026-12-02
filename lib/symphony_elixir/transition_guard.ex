@@ -4,19 +4,18 @@ defmodule SymphonyElixir.TransitionGuard do
 
   Every Linear state move routes through this module. The machine's own moves — the orchestrator,
   the PR and CI watcher, the PR review poller, the Code Review, QA and epic review runs, the
-  runner, the Director app, the workpad bootstrap, the Linear tool's human-action request and withdrawal, and its sub-issue
-  cancel — are performed by `perform/4`, the only caller of `Tracker.update_issue_state/2` besides
-  the move back of a hand move under `dispatch.source: record` (`SymphonyElixir.TicketObservation`),
+  runner, the Director app, a run's claim (`SymphonyElixir.RunClaim`), the Linear tool's
+  human-action request and withdrawal, and its sub-issue cancel — are performed by `perform/4`, the only caller of `Tracker.update_issue_state/2` besides
+  the move back of a hand move (`SymphonyElixir.TicketObservation`),
   which puts Linear back to the phase the record already holds. An
   agent's request to set a state (the Linear tool's `update_state`) is validated by
   `resolve_request/2`, which applies the machine's refusals and redirects and returns the same
   `{:error, reason}` tuples as before, so the existing `refused_agent_action` audit path is
   unchanged; the tool writes the record's phase before Linear is asked, as `perform/4` does.
 
-  One state write sits outside this module by design: sub-issue creation's initial state. The
-  Linear tool's `issueCreate` sets the state a brand-new issue starts in, which is not a move of an
-  existing issue — there is no from-state to guard — so `subissue_input/5` builds it directly. The
-  Linear tool's state-scanning test keeps it the only such site.
+  A brand-new ticket's first phase is not a move: there is no from-state to guard. It is written
+  with its record when Symphony creates it (`SymphonyElixir.TicketCreation.file/2`), and its Linear
+  issue is created in that state from the record (`SymphonyElixir.LinearCopy`).
 
   `edges/0` is the legal-edge table: one row per named signal, naming the origin states the signal
   may fire from and the target state it moves to. Flow tickets change behavior by editing this
@@ -28,15 +27,15 @@ defmodule SymphonyElixir.TransitionGuard do
   `:code_review_state`, `:qa_state`, `:epic_review_state`, `:ci_fix_state` and
   `:waiting_on_sub_issues`.
 
-  No move may enter a retired state (`retired_states/0`): `Auto Review`, `In Review` and
-  `Human Review` are gone (`docs/design/state-machine.md` §Retired), so `perform/4` and
+  No move may enter a retired state (`retired_states/0`): `Auto Review`, `In Review`,
+  `Human Review` and `Plan Review` are gone (`docs/design/state-machine.md` §Retired), so `perform/4` and
   `resolve_request/2` refuse them whatever the signal, and no ticket can enter one again. Startup
   fails loud while one still holds a ticket (`SymphonyElixir.RetiredStates`).
   """
 
   require Logger
 
-  alias SymphonyElixir.{Pauses, PlanReview, Questions, RunStore, SubIssueWait, TicketJourney, TicketSignals, Tracker}
+  alias SymphonyElixir.{Pauses, Questions, RunStore, SubIssueWait, TicketJourney, TicketSignals, Tracker}
 
   @in_progress_state "In Progress"
   @merging_state "Merging"
@@ -45,7 +44,7 @@ defmodule SymphonyElixir.TransitionGuard do
   @done_state "Done"
   # The moves to `Done` that close a ticket on its own pull request, so its plan's checks hold them.
   @done_on_own_pr [:landing_done, :pr_merged, :director_move]
-  @retired_states ["Auto Review", "In Review", "Human Review"]
+  @retired_states ["Auto Review", "In Review", "Human Review", "Plan Review"]
   @run %{kind: :run, name: "The run"}
   @unblock_option "Unblock and run again"
   @keep_option "Keep it paused"
@@ -76,7 +75,7 @@ defmodule SymphonyElixir.TransitionGuard do
   # Review state, so a repo that names it differently still lands there.
   #
   # `:restart` is the Director app's full reset: close the pull request, start a fresh branch from
-  # main, supersede the workpad, back to `In Progress`. Only a person performs it (the control
+  # main, back to `In Progress`. Only a person performs it (the control
   # API's `restart` move), which is why `resolve_request/2` refuses an agent asking for
   # `In Progress` from a post-implementation phase: that request is a restart without the reset.
   #
@@ -138,24 +137,16 @@ defmodule SymphonyElixir.TransitionGuard do
   # `:epic_review_gaps`'s the configured waiting state, so a repo that names either differently
   # still lands where the design says.
   #
-  # `:plan_revise` sends a plan parent a person commented on back through `Rework` — the epic path's
-  # re-plan, which continues in place and hands the plan back to `Plan Review`. The move is the
-  # machine's own, recorded with `RunStore.put_own_state_move/2`, so `SymphonyElixir.BreakdownReview`
-  # never reads it as a person's rejection of the plan (only a person's move to `Rework` cancels the
-  # plan's sub-tickets).
-  #
   # `confirm: true` marks the three rows whose move is a *verdict* carrying the ticket into `Merging`:
   # with the repo's manual review `on`, each waits for a person instead
   # (`SymphonyElixir.MergeConfirmation`). The rows that repair a red head (`:ci_fix_mechanical`, whose
   # target is the origin the caller read back) and the rework rows carry no marker, so a repair or a
   # rework never waits on a person in either mode.
   @edges [
-    # Claim: the workpad bootstrap moves a Todo ticket to In Progress before its first turn.
+    # Claim: a run moves a Todo ticket to In Progress before its first turn (`SymphonyElixir.RunClaim`).
     %{signal: :claim, from: ["Todo"], to: "In Progress"},
-    # A person commented on a plan under review: the parent goes to Rework to revise it in place.
-    %{signal: :plan_revise, from: ["Plan Review"], to: "Rework"},
-    # A plan parent whose approved sub-issues are open waits on them (`SubIssueWait.park?/3`).
-    %{signal: :plan_approve, from: ["In Progress"], to: :waiting_on_sub_issues},
+    # A plan parent whose sub-issues are open waits on them (`SubIssueWait.park?/3`).
+    %{signal: :parent_park, from: ["In Progress"], to: :waiting_on_sub_issues},
     # Grooming split a ticket into sub-tickets: it waits on them and gets no run (`Conductor.Tree`).
     %{signal: :groomed_split, from: ["Todo", "In Progress"], to: :waiting_on_sub_issues},
     # The final check of a groomed ticket whose sub-tickets all ended passed: Done.
@@ -174,10 +165,8 @@ defmodule SymphonyElixir.TransitionGuard do
     %{signal: :sub_issues_done, from: ["Waiting on sub-tickets"], to: "Done"},
     # A PR merged with sub-issues still open: wait on them.
     %{signal: :wait_on_merge, from: ["In Progress", "Code Review", "QA", "Rework", "CI Fix", "Merging"], to: :waiting_on_sub_issues},
-    # Plan approval promotes a Backlog sub-ticket to Todo.
-    %{signal: :breakdown_promote, from: ["Backlog"], to: "Todo"},
-    # Re-planning cancels a Backlog sub-ticket (the caller supplies the canceled state it finds).
-    %{signal: :breakdown_cancel, from: ["Backlog"], to: :requested},
+    # Grooming's split starts a sub-ticket it created in Backlog (`Conductor.Tree`): Todo.
+    %{signal: :sub_ticket_promote, from: ["Backlog"], to: "Todo"},
     %{signal: :restart, from: :any, to: "In Progress"},
     %{signal: :handoff, from: ["In Progress", "Rework"], to: :code_review_state},
     %{signal: :rework_answered, from: ["Rework"], to: :qa_state},
@@ -274,8 +263,8 @@ defmodule SymphonyElixir.TransitionGuard do
 
   @doc """
   Performs the move `signal` names for `issue_id`, resolving its target from `ctx`. This is the one
-  caller of `Tracker.update_issue_state/2` for a move (the drift move back and the
-  reconciler's projection in `SymphonyElixir.TicketObservation` change no phase); `opts[:tracker]` overrides the tracker
+  caller of `Tracker.update_issue_state/2` for a move (the reconciler's projection in
+  `SymphonyElixir.TicketObservation` changes no phase); `opts[:tracker]` overrides the tracker
   (tests, a fake).
   A move into a retired state is refused with `{:error, {:retired_state, target}}`, and one whose
   target resolves to no state name (a requested or configured state that is nil or blank) with
@@ -293,8 +282,9 @@ defmodule SymphonyElixir.TransitionGuard do
 
   The record is written first: with `ctx.repo_key`, the ticket's record takes the target as its
   phase (`SymphonyElixir.TicketSignals.record_phase/3`) before Linear is asked, so Symphony's record
-  never lags Symphony's own move. A move with no repo key has no record to write: it is logged at
-  error with the key it tried, and Linear moves as before. Linear is its projection: a write Linear refuses leaves the record
+  never lags Symphony's own move. Without `ctx.repo_key` the ticket's record names its repo; a ticket
+  with neither has no record to write, so its move is refused with `{:error, :no_repo_key}` and
+  nothing is written to Linear. Linear is its projection: a write Linear refuses leaves the record
   moved, is logged with the ticket's identifier (`ctx.issue_identifier`, else the record's) and the
   target, is marked on the record for the reconciler to project again
   (`SymphonyElixir.TicketSignals.mark_projection/4`), and comes back as the error it was. A target the ticket's team doesn't have
@@ -323,11 +313,33 @@ defmodule SymphonyElixir.TransitionGuard do
         {:error, {:open_checks, owed}}
 
       true ->
-        repo_key = Map.get(ctx, :repo_key)
-        :ok = warn_keyless(repo_key, issue_id, target, ctx)
+        move_resolved(issue_id, signal, target, ctx, opts)
+    end
+  end
+
+  defp move_resolved(issue_id, signal, target, ctx, opts) do
+    case resolve_repo_key(issue_id, ctx) do
+      nil ->
+        Logger.warning(
+          "Refused a move of a ticket with no record issue_id=#{issue_id} issue_identifier=#{Map.get(ctx, :issue_identifier)} " <>
+            "signal=#{signal} to=#{target}"
+        )
+
+        {:error, :no_repo_key}
+
+      repo_key ->
+        ctx = Map.put(ctx, :repo_key, repo_key)
         before = TicketSignals.recorded_phase(repo_key, issue_id)
         :ok = TicketSignals.record_phase(repo_key, issue_id, target)
         update_state(issue_id, target, ctx, before, opts)
+    end
+  end
+
+  # The ticket's repo: the caller's, else its record's. With neither, the move has no record to write.
+  defp resolve_repo_key(issue_id, ctx) do
+    case Map.get(ctx, :repo_key) do
+      repo_key when is_binary(repo_key) and repo_key != "" -> repo_key
+      _none -> RunStore.ticket_repo_key(issue_id)
     end
   end
 
@@ -347,19 +359,6 @@ defmodule SymphonyElixir.TransitionGuard do
   end
 
   defp closes_on_own_pr?(signal, target), do: state_name_matches?(target, @done_state) and signal in @done_on_own_pr
-
-  # A move with no repo key has no record to write: Linear moves while Symphony's record, its events
-  # and its Inbox see nothing. That is an error, logged with the key it tried.
-  defp warn_keyless(repo_key, issue_id, target, ctx) do
-    if is_binary(repo_key) and repo_key != "" do
-      :ok
-    else
-      Logger.error(
-        "Moving a ticket with no record key; its record takes nothing issue_id=#{issue_id} " <>
-          "issue_identifier=#{Map.get(ctx, :issue_identifier)} to=#{target} repo_key=#{inspect(repo_key)}"
-      )
-    end
-  end
 
   defp update_state(issue_id, target, ctx, before, opts) do
     case Keyword.get(opts, :tracker, Tracker).update_issue_state(issue_id, target) do
@@ -387,20 +386,14 @@ defmodule SymphonyElixir.TransitionGuard do
     end
   end
 
-  defp identifier(issue_id, ctx) do
-    with nil <- Map.get(ctx, :issue_identifier),
-         repo_key when is_binary(repo_key) <- Map.get(ctx, :repo_key),
-         %{issue_identifier: identifier} <- RunStore.get_ticket_state(issue_id) do
-      identifier
-    else
-      identifier when is_binary(identifier) -> identifier
-      _unknown -> nil
-    end
-  end
+  # The ticket's identifier: the caller's, else its record's; nil when neither names it.
+  defp identifier(issue_id, ctx), do: Map.get(ctx, :issue_identifier) || record_identifier(RunStore.get_ticket_state(issue_id))
+
+  defp record_identifier(record), do: if(is_map(record), do: Map.get(record, :issue_identifier))
 
   @doc """
   Validates an agent's request to set the state `state` (its resolved Linear state map). Applies
-  the machine's refusals in order — the retired-state refusal, the Plan Review entry refusal, the
+  the machine's refusals in order — the retired-state refusal, the
   human-only refusal, the restart refusal, the Code Review entry refusal, the QA entry refusal,
   the Epic Review entry refusal, then the waiting-state refusal — and returns `{:ok, state}` or
   `{:error, reason}` with the tuple the Linear tool's `refused_agent_action` audit path records.
@@ -410,7 +403,6 @@ defmodule SymphonyElixir.TransitionGuard do
   `In Progress` from a phase past implementation (`Rework`, `Code Review`, `QA` or `Merging`): that
   is a `Restart`, which only a person performs. `Epic Review` is refused the same way: the machine
   enters it once an epic parent's sub-issues are all terminal and its review's verdict leaves it.
-  `Plan Review` is the plan handoff's: only a plan parent (`ctx`'s `:plan_parent?`) may name it.
 
   An agent asking to park its issue in `Backlog` while it is `In Progress` or `Rework` is not a
   move: the guard pauses the ticket in its phase with a recorded reason instead of moving it (the
@@ -429,8 +421,7 @@ defmodule SymphonyElixir.TransitionGuard do
   `:environment` reason the Director may release instead ("The run reported a block"). A pause the
   store refuses is the error; without `:ticket` the guard writes nothing.
 
-  `ctx` carries `:settings`, `:from_state` (the issue's current state), `:plan_parent?` (the
-  issue carries the `plan` label, so it is an epic parent), `:open_blockers` (the identifiers of
+  `ctx` carries `:settings`, `:from_state` (the issue's current state), `:open_blockers` (the identifiers of
   the tickets its open stored dependencies name), and optionally `:ticket` and
   `:issue_identifier`, which names the ticket in the question.
   """
@@ -442,7 +433,6 @@ defmodule SymphonyElixir.TransitionGuard do
     case hold_request(state_name, ctx) do
       :not_a_hold ->
         with :ok <- refuse_retired_state(state_name),
-             :ok <- refuse_plan_review_entry(state_name, ctx, settings),
              :ok <- refuse_human_only(state),
              :ok <- refuse_restart_state(state, ctx, settings),
              :ok <- refuse_code_review_entry(state, settings),
@@ -572,21 +562,8 @@ defmodule SymphonyElixir.TransitionGuard do
       else: :ok
   end
 
-  # `Plan Review` is the plan handoff: the plan run hands the plan over by naming it. Any other
-  # ticket naming `Plan Review` is refused, so the state belongs to the plan handoff, not to the
-  # tool.
-  defp refuse_plan_review_entry(state_name, ctx, settings) do
-    with false <- Map.get(ctx, :plan_parent?, false),
-         plan_review when is_binary(plan_review) <- PlanReview.state(settings),
-         true <- state_name_matches?(state_name, plan_review) do
-      {:error, {:plan_review_requires_handoff_signal, state_name}}
-    else
-      _keep -> :ok
-    end
-  end
-
   # `Restart` is a person's move — the control API closes the pull request, starts a fresh branch
-  # from main and supersedes the workpad before it moves the ticket back to `In Progress`. An agent
+  # from main before it moves the ticket back to `In Progress`. An agent
   # asking for `In Progress` from a post-implementation phase is asking for that restart without its
   # reset, so it is refused; the claim from `Todo` and every move the machine makes itself are
   # unaffected.
@@ -622,13 +599,12 @@ defmodule SymphonyElixir.TransitionGuard do
       else: :ok
   end
 
-  # Moving a `breakdown` parent to the waiting state approves its plan and promotes its sub-tickets,
-  # so only a human does it.
+  # Only the machine moves a ticket to the waiting state, when it waits on its sub-tickets.
   defp refuse_waiting_state(%{"name" => state_name}, settings) do
     case SubIssueWait.state(settings) do
       waiting_state when is_binary(waiting_state) ->
         if state_name_matches?(state_name, waiting_state),
-          do: {:error, {:waiting_on_sub_issues_state_requires_human_approval, state_name}},
+          do: {:error, {:waiting_on_sub_issues_requires_machine_move, state_name}},
           else: :ok
 
       nil ->

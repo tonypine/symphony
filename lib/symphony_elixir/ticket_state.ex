@@ -7,16 +7,16 @@ defmodule SymphonyElixir.TicketState do
   (`phase_at`, by a move of Symphony's or an observation that changed it) and by whom (`phase_owner`:
   `:symphony` for a move of Symphony's or the Director's, `:external` for an observation of Linear),
   and the decisions a person recorded
-  on it (`SymphonyElixir.Decisions`), which the description's Decisions section projects, and
+  on it (`SymphonyElixir.Decisions`), which live only here, never in the description, and
   the PR and CI watcher's fact record (`pr_watch`, written by `SymphonyElixir.PrWatch.Repo`) and what
   it last read of the PR for the ticket read (`pull_request`, kept once the watch ends), and
   the sequence number of the last event in its event stream (`event_seq`, `SymphonyElixir.TicketEvents`),
-  and what the last observation of the ticket in Linear found (`observe/4`): its title, description,
-  team, project, labels, priority, assignee, sub-issues (each by id, identifier and state), parent,
-  URL, creation time and Linear's `updatedAt`, with when it was observed, which read
-  brought the last change (`observed_from`) and when a webhook said the ticket was removed
-  (`removed_at`), and when the ticket's newest comment was made (`last_comment_at`, from a `Comment`
-  delivery or a read's comments, `observe_comment/3`), and the projections to Linear that failed and wait for the reconciler
+  and what the read that filed the ticket found in Linear (`observe/4`): its title, description,
+  team, project, labels, priority, assignee, parent (the ticket it is a sub-ticket of: the one
+  place that says so, `sub_tickets/2` derives a ticket's sub-tickets from it),
+  URL, creation time and the tracker's last update time (`source_updated_at`), with when it was observed and which read filed it
+  (`observed_from`), and, on a record an older build kept, when a webhook said the ticket was removed
+  (`removed_at`; no build writes it any more), and the projections to Linear that failed and wait for the reconciler
   (`pending_projection`, `mark_projection/4`), and when the reconciler's by-id read of a record no
   read had observed did not find the ticket, archived or deleted in Linear (`not_found_at`), so it
   does not read it again; dispatch ignores it; and the ticket's `pause` (`SymphonyElixir.Pauses`):
@@ -26,11 +26,10 @@ defmodule SymphonyElixir.TicketState do
   converted the record into its pause and questions (`pause_backfilled_at`,
   `SymphonyElixir.Pauses.Backfill`), so it never converts it again; and what the pause projector
   last applied to Linear from the pause and the questions (`projected`,
-  `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of the Decisions section and the
-  questions' request comments and replies; and the plan's brief as it entered `Plan Review`
-  (`plan_brief`, `SymphonyElixir.PlanBrief`): the review brief, the sub-tickets and the open choices,
-  with when they were read, and why the last capture failed (`plan_brief_error`, nil when it didn't);
-  and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
+  `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of its description pass and the
+  questions' request comments and replies; and the description Symphony last wrote to the ticket in
+  Linear (`shown_description`, `SymphonyElixir.TicketDescription`), which its next write starts from,
+  so no write reads the description back; and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
   fractional sort key (`SymphonyElixir.Dispatch.SortKey`) ordering a top-level ticket in the one
   queue, and a sub-ticket among the sub-tickets of the same parent, given by
   `SymphonyElixir.RunStore` when an open ticket's record is first written (or its parent changes)
@@ -45,6 +44,13 @@ defmodule SymphonyElixir.TicketState do
   set by the orchestrator when the ticket takes a slot and cleared when it gives the slot up, nil
   while it holds none, so a restart keeps every holder; and the number of that slot
   (`slot_number`, from 1), written and cleared with it, so a restart keeps each holder's number;
+  the ticket's external references (`references`, `t:external_reference/0`): the issues that stand for it in
+  another tracker, each by its system (`linear` today), that system's id, its key (`TP-1722`) and its
+  URL. A ticket holds none, one or several; nothing else in the record names a tracker, so every
+  call to Linear about the ticket addresses the issue by its `linear` reference's id
+  (`linear_id/1`), and a key resolves to its ticket through them (`known_as?/2`). A record stored
+  before references existed reads back with one `linear` reference built from its id, identifier
+  and URL, and one stored with `linear_updated_at` reads it as `source_updated_at`;
   and, on a record from before the event stream existed, the `signals`, `verdicts` and `dispatches`
   it kept then (`legacy_history`), until the ledger's backfill converts them into events
   (`SymphonyElixir.TicketEvents.Backfill`) and drops them.
@@ -62,7 +68,6 @@ defmodule SymphonyElixir.TicketState do
   alias SymphonyElixir.Dispatch.SortKey
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
-  alias SymphonyElixir.PlanBrief
   alias SymphonyElixir.PrDecision
   alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.Questions
@@ -254,34 +259,37 @@ defmodule SymphonyElixir.TicketState do
   @typedoc """
   A projection of the record to Linear whose write failed, so Linear may not show what the record
   holds: the phase a move of Symphony's wrote (`type: :phase`), a question's request comment
-  (`type: :question_comment`, with the `question` id), the reply and Decisions entry of a
+  (`type: :question_comment`, with the `question` id), the reply of a
   question the Director answered (`type: :question_answer`, with the `question` id and the request
-  `comment` the reply goes under, nil when unknown), or the labels and Decisions section the pause
+  `comment` the reply goes under, nil when unknown), or the labels, comments and description the pause
   projector renders from the pause and the questions (`type: :pause`,
-  `SymphonyElixir.Pauses.Projector`). The reconciler projects the record's truth
+  `SymphonyElixir.Pauses.Projector`), or the ticket's Linear issue itself, for a ticket created in
+  Symphony whose issue Linear has not created yet (`type: :linear_issue`,
+  `SymphonyElixir.LinearCopy`): its Linear copy is behind (`linear_behind?/1`). The reconciler projects the record's truth
   again and drops the mark (`SymphonyElixir.TicketObservation.reconcile_all/3`). A mark a record
   kept from before the holds were retired, of a hold's machine label, reads as a mark of the pause,
   whose projector writes the labels now. The mark only says what to re-project and when and why it
   failed.
   """
   @type projection :: %{
-          required(:type) => :phase | :question_comment | :question_answer | :pause,
+          required(:type) => :phase | :question_comment | :question_answer | :pause | :linear_issue,
           optional(:question) => String.t(),
           optional(:comment) => String.t() | nil,
           required(:error) => String.t() | nil,
           required(:at) => DateTime.t() | nil
         }
 
-  @typedoc "What a projection mark names: the phase, a question's request comment or its answer, or the pause's labels and section."
+  @typedoc "What a projection mark names: the phase, a question's request comment or its answer, the pause's labels and section, or the Linear issue."
   @type projection_name ::
           :phase
           | :pause
+          | :linear_issue
           | {:question_comment, String.t()}
           | {:question_answer, String.t(), String.t() | nil}
 
   @typedoc """
   What the pause projector last applied to Linear (`SymphonyElixir.Pauses.Projector`): the machine
-  labels the ticket carries, the hash of its Decisions section's entries, nil before it wrote one,
+  labels the ticket carries, the hash of what its description pass wrote, nil before it wrote one,
   each question's comments by its id (`projected_comment/0`), nil before it wrote any, and
   `described`, there once it wrote a groomed ticket's description
   (`SymphonyElixir.TicketProjection`).
@@ -299,10 +307,24 @@ defmodule SymphonyElixir.TicketState do
   """
   @type projected_comment :: %{comment: String.t() | nil, reply: String.t() | nil}
 
+  @typedoc """
+  An external reference of the ticket: an issue that stands for it in a tracker. `system` names the
+  tracker (`"linear"` today; any name is accepted, so another tracker needs no change here), `id` is
+  that system's id of the issue, `key` its human key (`TP-1722`) and `url` its link.
+  """
+  @type external_reference :: %{system: String.t(), id: String.t() | nil, key: String.t() | nil, url: String.t() | nil}
+
+  @typedoc """
+  A ticket's record. `sub_issues` is no longer kept: it is the list a read of Linear once copied onto
+  a parent's record, which only a record written by an older build still holds and only the one-time
+  repair reads (`SymphonyElixir.TicketSignals.backfill_listed_parents/1`). A ticket's sub-tickets are
+  the records whose `parent` names it (`sub_tickets/2`), each in the phase its own record holds.
+  """
   @type t :: %{
           repo_key: String.t() | nil,
           issue_id: String.t() | nil,
           issue_identifier: String.t() | nil,
+          references: [external_reference()],
           phase: String.t() | nil,
           phase_at: DateTime.t() | nil,
           phase_owner: phase_owner(),
@@ -325,19 +347,17 @@ defmodule SymphonyElixir.TicketState do
           parent: SymphonyElixir.Connected.parent() | nil,
           url: String.t() | nil,
           created_at: DateTime.t() | nil,
-          linear_updated_at: DateTime.t() | nil,
+          source_updated_at: DateTime.t() | nil,
           observed_at: DateTime.t() | nil,
           observed_from: observation_source() | nil,
           removed_at: DateTime.t() | nil,
-          last_comment_at: DateTime.t() | nil,
           pending_projection: [projection()],
           not_found_at: DateTime.t() | nil,
           pause: Pauses.pause() | nil,
           questions: [Questions.question()],
           pause_backfilled_at: DateTime.t() | nil,
           projected: projected() | nil,
-          plan_brief: PlanBrief.t() | nil,
-          plan_brief_error: String.t() | nil,
+          shown_description: String.t() | nil,
           legacy_history: legacy_history() | nil,
           looked: looked(),
           sort_key: String.t() | nil,
@@ -356,31 +376,31 @@ defmodule SymphonyElixir.TicketState do
 
   @typedoc """
   Which read of Linear an observation came from: the repo poll, a by-id read, the PR and CI
-  watcher's read, or a webhook delivery.
+  watcher's read, or a webhook delivery; or `:filed`, a ticket an older build filed in Linear
+  itself, from what it sent and the create's answer, and the QA seed's existing tickets; or
+  `:created`, a ticket created in Symphony itself (`SymphonyElixir.TicketCreation`), whose Linear
+  issue is created from its record afterwards.
   """
-  @type observation_source :: :poll | :by_id | :watcher | :webhook
+  @type observation_source :: :poll | :by_id | :watcher | :webhook | :filed | :created
 
   @typedoc """
   Who wrote the record's phase: `:symphony` for a move of Symphony's or the Director's (`put_phase/4`),
-  `:external` for an observation of Linear (`observe/4`) and for a record written before Symphony
-  kept the owner. Under `dispatch.source: record` an observation does not take Linear's state over a
-  phase Symphony owns (`SymphonyElixir.TicketObservation`).
+  `:external` for the read that filed the ticket (`observe/4`) and for a record written before
+  Symphony kept the owner. No read of Linear changes a filed ticket's phase.
   """
   @type phase_owner :: :symphony | :external
 
-  @observation_sources [:poll, :by_id, :watcher, :webhook]
+  @observation_sources [:poll, :by_id, :watcher, :webhook, :filed, :created]
 
   @queue_terminal_phases %SymphonyElixir.Config.Schema.Tracker{}.terminal_states |> MapSet.new(&String.downcase/1)
 
   # The observed fields a read that doesn't carry them (nil) leaves as the record has them.
-  @kept_when_missing [:issue_identifier, :phase, :parent, :created_at, :linear_updated_at]
-
-  # The observed fields a webhook delivery that leaves them out (nil) leaves as the record has them;
-  # Linear's reads always select them, so a nil from one is Linear's own empty value.
-  @kept_when_delivery_lacks [:description, :team, :project]
+  @kept_when_missing [:issue_identifier, :phase, :parent, :created_at, :source_updated_at]
 
   # The fields an observation of the ticket in Linear writes (`observe/4`).
-  @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at last_comment_at)a
+  @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee parent url created_at source_updated_at)a
+
+  @linear "linear"
 
   @doc """
   A new record for `repo_key`'s `issue_id`, with any `attrs` applied. `attrs` may set `:phase`,
@@ -405,6 +425,7 @@ defmodule SymphonyElixir.TicketState do
       repo_key: map_string(record, :repo_key),
       issue_id: map_string(record, :issue_id),
       issue_identifier: map_string(record, :issue_identifier),
+      references: normalize_references(record),
       phase: map_string(record, :phase),
       phase_at: map_datetime(record, :phase_at),
       phase_owner: phase_owner(Map.get(record, :phase_owner)),
@@ -427,19 +448,18 @@ defmodule SymphonyElixir.TicketState do
       parent: normalize_parent(Map.get(record, :parent)),
       url: map_string(record, :url),
       created_at: map_datetime(record, :created_at),
-      linear_updated_at: map_datetime(record, :linear_updated_at),
+      # A record stored before the field was renamed holds it as `linear_updated_at`.
+      source_updated_at: map_datetime(record, :source_updated_at) || map_datetime(record, :linear_updated_at),
       observed_at: map_datetime(record, :observed_at),
       observed_from: observation_source(Map.get(record, :observed_from)),
       removed_at: map_datetime(record, :removed_at),
-      last_comment_at: map_datetime(record, :last_comment_at),
       pending_projection: normalize_projections(Map.get(record, :pending_projection)),
       not_found_at: map_datetime(record, :not_found_at),
       pause: Pauses.normalize(Map.get(record, :pause)),
       questions: record |> Map.get(:questions) |> Questions.normalize() |> carried_requests(Map.get(record, :holds)),
       pause_backfilled_at: map_datetime(record, :pause_backfilled_at),
       projected: normalize_projected(Map.get(record, :projected)),
-      plan_brief: PlanBrief.normalize(Map.get(record, :plan_brief)),
-      plan_brief_error: map_string(record, :plan_brief_error),
+      shown_description: text(Map.get(record, :shown_description)),
       legacy_history: carried_history(record),
       looked: normalize_looked(Map.get(record, :looked)),
       sort_key: sort_key(Map.get(record, :sort_key)),
@@ -455,6 +475,7 @@ defmodule SymphonyElixir.TicketState do
       repo_key: nil,
       issue_id: nil,
       issue_identifier: nil,
+      references: [],
       phase: nil,
       phase_at: nil,
       phase_owner: :external,
@@ -477,19 +498,17 @@ defmodule SymphonyElixir.TicketState do
       parent: nil,
       url: nil,
       created_at: nil,
-      linear_updated_at: nil,
+      source_updated_at: nil,
       observed_at: nil,
       observed_from: nil,
       removed_at: nil,
-      last_comment_at: nil,
       pending_projection: [],
       not_found_at: nil,
       pause: nil,
       questions: [],
       pause_backfilled_at: nil,
       projected: nil,
-      plan_brief: nil,
-      plan_brief_error: nil,
+      shown_description: nil,
       legacy_history: nil,
       looked: %{},
       sort_key: nil,
@@ -500,46 +519,117 @@ defmodule SymphonyElixir.TicketState do
     }
   end
 
+  @typedoc "A sub-ticket as its own record gives it: its id, identifier and `state` (its phase)."
+  @type sub_ticket :: %{id: String.t(), identifier: String.t() | nil, state: String.t() | nil}
+
+  # What a sub-ticket Linear removed, or no longer finds, reads as when its record's phase is not an
+  # ended one already: the tracker's cancelled state, which every reader counts as ended.
+  @gone_state "Canceled"
+
   @doc """
-  Applies what Linear says of the ticket (`issue`, a `SymphonyElixir.Linear.Issue`) to its record:
-  its state as the `phase`, its identifier, title, description (as the read gives it, the summary
-  block already stripped), team, project, labels, priority, assignee, sub-issues, parent, URL,
-  `created_at` and `updated_at` as `linear_updated_at`. Returns the record and what happened:
+  Every ticket's sub-tickets among `records`, by the parent's identifier: the records whose `parent`
+  names it, oldest first (by creation time, one with none last, then by identifier), each as
+  `t:sub_ticket/0`. The one derivation of "which sub-tickets does a ticket have, and in which
+  state": nothing about them is stored on the parent's record. A reader that holds the records
+  indexes them once with this; `sub_tickets/2` answers for one ticket.
 
-  - `:stale` when the issue's `updated_at` is older than the record's `linear_updated_at`: the fact
-    is dropped and the record returned as it was;
-  - `:unchanged` when every field already holds what the issue says;
-  - `:changed` otherwise, with `observed_at` and `updated_at` set to `observed_at`, and
-    `observed_from` to the read's `source` (`t:observation_source/0`); `phase_at` too when the
-    phase changed, and `phase_owner` to `:external`, as Linear wrote it.
-
-  A field the issue marks `:unknown` (a webhook delivery that doesn't carry it) never overwrites the
-  record's value, nor does a missing state, parent, `created_at` or `updated_at`: a missing fact is
-  missing information, not a change. The poll reads no parent (only the dispatch-time enrichment
-  does), so the record keeps one once a read carries it. A webhook delivery (`source: :webhook`) that
-  leaves out the description, team or project keeps the record's, and a delivery's project carries no
-  slug id, so the record keeps the one a read recorded for the same project. Writing the record never
-  records a ledger event; Symphony's own moves do that.
+  A sub-ticket never stops being one: a record a webhook marked removed, or one Linear no longer
+  finds (`not_found_at`), stays listed and counted under its parent. It is ended, whatever phase it
+  last held: its `state` is that phase when it is one of the tracker's default terminal states
+  (a ticket removed after it was Done stays Done), else `Canceled`, so no reader that asks whether
+  a sub-ticket is still open waits on it. That is decided here and nowhere else.
   """
-  @spec observe(t(), Issue.t(), DateTime.t(), observation_source() | nil) :: {t(), :changed | :unchanged | :stale}
+  @spec sub_tickets_by_parent([map()]) :: %{String.t() => [sub_ticket()]}
+  def sub_tickets_by_parent(records) when is_list(records) do
+    records
+    |> sub_ticket_records()
+    |> Map.new(fn {parent, children} -> {parent, Enum.map(children, &sub_ticket/1)} end)
+  end
+
+  @doc """
+  The sub-tickets of the ticket `identifier` among `records`, as `sub_tickets_by_parent/1` gives them
+  for it, from one pass over the records; none for nil.
+  """
+  @spec sub_tickets([map()], String.t() | nil) :: [sub_ticket()]
+  def sub_tickets(records, identifier) when is_list(records) and is_binary(identifier) do
+    records
+    |> Enum.filter(&(sub_ticket_record?(&1) and &1.parent.identifier == identifier))
+    |> Enum.sort_by(&created_order/1)
+    |> Enum.map(&sub_ticket/1)
+  end
+
+  def sub_tickets(records, _identifier) when is_list(records), do: []
+
+  @doc """
+  The records under each parent, by the parent's identifier, in the order of
+  `sub_tickets_by_parent/1`. The record of a sub-ticket Linear removed or no longer finds is given
+  with the ended state `sub_tickets_by_parent/1` gives it as its `phase`, so a view built from the
+  records counts it as ended too.
+  """
+  @spec sub_ticket_records([map()]) :: %{String.t() => [map()]}
+  def sub_ticket_records(records) when is_list(records) do
+    records
+    |> Enum.filter(&sub_ticket_record?/1)
+    |> Enum.sort_by(&created_order/1)
+    |> Enum.group_by(&Map.get(&1, :parent).identifier, &ended_when_gone/1)
+  end
+
+  defp sub_ticket_record?(%{issue_id: id, parent: %{identifier: parent}}) when is_binary(id) and is_binary(parent), do: true
+  defp sub_ticket_record?(_record), do: false
+
+  defp sub_ticket(record), do: %{id: record.issue_id, identifier: Map.get(record, :issue_identifier), state: sub_ticket_state(record)}
+
+  defp ended_when_gone(record) do
+    state = sub_ticket_state(record)
+    if state == Map.get(record, :phase), do: record, else: Map.put(record, :phase, state)
+  end
+
+  defp sub_ticket_state(record) do
+    phase = Map.get(record, :phase)
+
+    cond do
+      is_nil(Map.get(record, :removed_at)) and is_nil(Map.get(record, :not_found_at)) -> phase
+      is_binary(phase) and MapSet.member?(@queue_terminal_phases, phase |> String.trim() |> String.downcase()) -> phase
+      true -> @gone_state
+    end
+  end
+
+  defp created_order(record) do
+    case map_datetime(record, :created_at) do
+      nil -> {true, nil, Map.get(record, :issue_identifier)}
+      at -> {false, DateTime.to_unix(at, :microsecond), Map.get(record, :issue_identifier)}
+    end
+  end
+
+  @doc """
+  Files the ticket from what Linear says of it (`issue`, a `SymphonyElixir.Linear.Issue`), the read
+  that first observes it: its state as the `phase` (unless the record already holds one, which a move
+  of Symphony's wrote before the ticket was filed), identifier, title, description, team, project,
+  labels, priority, assignee, parent, URL, `created_at` and `updated_at` as
+  `source_updated_at` (a record whose own id is not the issue's and that holds an identifier keeps
+  that identifier: a Symphony-issued one is never replaced by Linear's key), its `linear`
+  reference (the issue's id, identifier and URL, replacing the one
+  the record held and keeping any other system's), with `observed_at` and `updated_at` set to `observed_at` and `observed_from`
+  to the read's `source` (`t:observation_source/0`); `phase_at` too when the phase changed, and
+  `phase_owner` to `:external`, as Linear wrote it.
+
+  A missing state, parent, `created_at` or `updated_at` never overwrites the record's value: a
+  missing fact is missing information. Once filed, a ticket's record changes through Symphony only:
+  `SymphonyElixir.TicketObservation` never observes a filed ticket again. Writing the record never
+  records a ledger event.
+  """
+  @spec observe(t(), Issue.t(), DateTime.t(), observation_source() | nil) :: t()
   def observe(record, %Issue{} = issue, %DateTime{} = observed_at, source \\ nil) do
     record = normalize(record)
+    stamps = %{observed_at: observed_at, observed_from: observation_source(source), updated_at: observed_at}
+    issue = if record.phase, do: %{issue | state: nil}, else: issue
 
-    if stale?(record.linear_updated_at, issue.updated_at) do
-      {record, :stale}
-    else
-      observed =
-        record
-        |> Map.merge(observed_fields(issue, record, source))
-        |> normalize()
-
-      if Map.take(observed, @observed_fields) == Map.take(record, @observed_fields) do
-        {record, :unchanged}
-      else
-        stamps = %{observed_at: observed_at, observed_from: observation_source(source), updated_at: observed_at}
-        {observed |> Map.merge(stamps) |> stamp_phase_change(record.phase, observed_at), :changed}
-      end
-    end
+    record
+    |> Map.merge(observed_fields(issue) |> keep_own_identifier(record, issue))
+    |> Map.put(:references, put_reference(record.references, linear_reference(issue)))
+    |> normalize()
+    |> Map.merge(stamps)
+    |> stamp_phase_change(record.phase, observed_at)
   end
 
   @doc """
@@ -549,28 +639,6 @@ defmodule SymphonyElixir.TicketState do
   @spec observation(t()) :: map()
   def observation(record),
     do: record |> normalize() |> Map.take(@observed_fields ++ [:phase_at, :phase_owner, :observed_at, :observed_from, :updated_at])
-
-  @doc """
-  Records that a comment was made on the ticket at `commented_at`, as a `Comment` create delivery
-  says: `last_comment_at` becomes the newer of the two, with `updated_at` set to `at`. Returns the
-  record and `:changed`, or `:unchanged` when the record already knows of a comment as new. Nothing
-  else changes: the delivery says nothing else of the ticket, so `observed_from` stays the read's.
-  """
-  @spec observe_comment(t(), DateTime.t(), DateTime.t()) :: {t(), :changed | :unchanged}
-  def observe_comment(record, %DateTime{} = commented_at, %DateTime{} = at) do
-    record = normalize(record)
-
-    if newer?(commented_at, record.last_comment_at),
-      do: {%{record | last_comment_at: commented_at, updated_at: at}, :changed},
-      else: {record, :unchanged}
-  end
-
-  @doc """
-  Marks the ticket removed in Linear at `removed_at`, as an `Issue` remove delivery says. Nothing else
-  changes, and a later observation does not clear it.
-  """
-  @spec mark_removed(t(), DateTime.t()) :: t()
-  def mark_removed(record, %DateTime{} = removed_at), do: %{normalize(record) | removed_at: removed_at, updated_at: removed_at}
 
   @doc """
   Marks a projection of the record to Linear as failed (`t:projection/0`): `projection` is `:phase`,
@@ -595,17 +663,28 @@ defmodule SymphonyElixir.TicketState do
     %{record | pending_projection: Enum.reject(record.pending_projection, &same_mark?(&1, mark))}
   end
 
-  @doc "The projection a mark names: `:phase`, `:pause`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`."
+  @doc "The projection a mark names: `:phase`, `:pause`, `:linear_issue`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`."
   @spec projection_of(projection()) :: projection_name()
   def projection_of(%{type: :question_comment, question: id}), do: {:question_comment, id}
   def projection_of(%{type: :question_answer, question: id} = mark), do: {:question_answer, id, Map.get(mark, :comment)}
   def projection_of(%{type: :phase}), do: :phase
   def projection_of(%{type: :pause}), do: :pause
+  def projection_of(%{type: :linear_issue}), do: :linear_issue
+
+  @doc """
+  Whether the ticket's Linear copy is behind: it was created in Symphony and its Linear issue is not
+  created yet (a `:linear_issue` mark, `SymphonyElixir.LinearCopy`). Its `linear` reference then
+  holds the id Symphony chose for the issue and no key: incoming Linear data about that id finds
+  the ticket, and no write to Linear is made about it (`SymphonyElixir.TicketRecord.linear_id/2`).
+  """
+  @spec linear_behind?(t() | map()) :: boolean()
+  def linear_behind?(record), do: record |> normalize() |> Map.fetch!(:pending_projection) |> Enum.any?(&(&1.type == :linear_issue))
 
   defp same_mark?(mark, other), do: projection_of(mark) == projection_of(other) and mark.at == Map.get(other, :at)
 
   defp projection_key(:phase), do: %{type: :phase}
   defp projection_key(:pause), do: %{type: :pause}
+  defp projection_key(:linear_issue), do: %{type: :linear_issue}
   defp projection_key({:question_comment, id}) when is_binary(id), do: %{type: :question_comment, question: id}
 
   defp projection_key({:question_answer, id, comment}) when is_binary(id) and (is_binary(comment) or is_nil(comment)),
@@ -625,6 +704,7 @@ defmodule SymphonyElixir.TicketState do
     case Map.get(mark, :type) do
       type when type in [:pause, :hold_label] -> [Map.merge(%{type: :pause}, stamps)]
       :phase -> [Map.merge(%{type: :phase}, stamps)]
+      :linear_issue -> [Map.merge(%{type: :linear_issue}, stamps)]
       :question_comment -> question_mark(Map.get(mark, :question), stamps)
       :question_answer -> answer_mark(Map.get(mark, :question), map_string(mark, :comment), stamps)
       _unknown -> []
@@ -670,57 +750,113 @@ defmodule SymphonyElixir.TicketState do
   defp phase_owner(owner) when owner in [:symphony, "symphony"], do: :symphony
   defp phase_owner(_owner), do: :external
 
-  defp stale?(%DateTime{} = known, %DateTime{} = fact), do: DateTime.compare(fact, known) == :lt
-  defp stale?(_known, _fact), do: false
-
-  # The newest comment a read carries, never older than the one the record already knows: a read
-  # holds the ticket's last comments only, and a delivery none (`:unknown`).
-  defp latest_comment_at(comments, known) when is_list(comments) do
-    comments
-    |> Enum.flat_map(fn
-      %{created_at: %DateTime{} = at} -> [at]
-      _comment -> []
-    end)
-    |> Enum.reduce(known, &later/2)
-  end
-
-  defp latest_comment_at(_comments, known), do: known
-
-  defp later(at, known), do: if(newer?(at, known), do: at, else: known)
-
-  defp newer?(_at, nil), do: true
-  defp newer?(at, known), do: DateTime.compare(at, known) == :gt
-
-  defp observed_fields(issue, record, source) do
-    kept = if source == :webhook, do: @kept_when_missing ++ @kept_when_delivery_lacks, else: @kept_when_missing
-
+  defp observed_fields(issue) do
     [
       issue_identifier: issue.identifier,
       phase: issue.state,
       title: issue.title,
       description: issue.description,
       team: issue.team,
-      project: with_known_slug(issue.project, record.project),
+      project: issue.project,
       labels: issue.labels,
       priority: issue.priority,
       assignee: issue.assignee_id,
-      sub_issues: issue.sub_issues,
       parent: issue.parent,
       url: issue.url,
       created_at: issue.created_at,
-      linear_updated_at: issue.updated_at,
-      last_comment_at: latest_comment_at(issue.comments, record.last_comment_at)
+      source_updated_at: issue.updated_at
     ]
-    |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in kept) end)
+    |> Enum.reject(fn {field, value} -> is_nil(value) and field in @kept_when_missing end)
     |> Map.new()
   end
 
-  # A webhook delivery's project has no `:slug_id` key: the slug a read recorded for the same project stays.
-  defp with_known_slug(%{} = project, %{id: id, slug_id: slug_id}) when not is_map_key(project, :slug_id) and is_binary(id) do
-    if map_string(project, :id) == id, do: Map.put(project, :slug_id, slug_id), else: project
+  # A ticket whose id is its own, not the issue's (a Symphony-issued one, or one found through its
+  # `linear` reference), keeps the identifier it holds: Linear's key is its reference's only.
+  defp keep_own_identifier(fields, %{issue_id: issue_id, issue_identifier: identifier}, %Issue{id: linear_id})
+       when is_binary(identifier) and issue_id != linear_id,
+       do: Map.delete(fields, :issue_identifier)
+
+  defp keep_own_identifier(fields, _record, _issue), do: fields
+
+  defp linear_reference(%Issue{} = issue), do: %{system: @linear, id: issue.id, key: issue.identifier, url: issue.url}
+
+  @doc """
+  The record's references of `system` (`"linear"`, say), in the order it holds them; empty when it
+  holds none.
+  """
+  @spec references(t() | map(), String.t()) :: [external_reference()]
+  def references(record, system) when is_binary(system), do: record |> normalize() |> Map.fetch!(:references) |> Enum.filter(&(&1.system == system))
+
+  @doc "The record's first reference of `system`, or nil when it holds none."
+  @spec reference(t() | map(), String.t()) :: external_reference() | nil
+  def reference(record, system) when is_binary(system), do: record |> references(system) |> List.first()
+
+  @doc """
+  The id of the Linear issue that stands for the ticket: its `linear` reference's id, nil when it
+  holds no `linear` reference. Every call to Linear about a ticket addresses the issue by it, never
+  by the ticket's own id.
+  """
+  @spec linear_id(t() | map()) :: String.t() | nil
+  def linear_id(record) do
+    case reference(record, @linear) do
+      %{id: id} -> id
+      nil -> nil
+    end
   end
 
-  defp with_known_slug(project, _known), do: project
+  @doc """
+  Whether `key` names the ticket: its own identifier or the key of one of its external references
+  (`TP-1722`), compared as given.
+  """
+  @spec known_as?(t() | map(), String.t()) :: boolean()
+  def known_as?(record, key) when is_binary(key) do
+    record = normalize(record)
+    record.issue_identifier == key or Enum.any?(record.references, &(&1.key == key))
+  end
+
+  def known_as?(_record, _key), do: false
+
+  # Replaces the references of `reference`'s system with it, in the place of the first, keeping the
+  # other systems' references.
+  defp put_reference(references, %{system: system} = reference) do
+    {before, rest} = Enum.split_while(references, &(&1.system != system))
+    before ++ [reference | Enum.reject(rest, &(&1.system == system))]
+  end
+
+  # A record stored before references existed (no `references` key) holds one `linear` reference,
+  # built from its id, identifier and URL, which were Linear's. A record that holds a list keeps it.
+  defp normalize_references(record) do
+    case Map.get(record, :references) do
+      references when is_list(references) -> Enum.flat_map(references, &normalize_reference/1)
+      _missing -> derived_references(record)
+    end
+  end
+
+  defp derived_references(record) do
+    case map_string(record, :issue_id) do
+      nil -> []
+      id -> [%{system: @linear, id: id, key: map_string(record, :issue_identifier), url: map_string(record, :url)}]
+    end
+  end
+
+  defp normalize_reference(%{} = reference) do
+    case map_string(reference, :system) do
+      nil ->
+        []
+
+      system ->
+        [
+          %{
+            system: system,
+            id: map_string(reference, :id),
+            key: map_string(reference, :key),
+            url: map_string(reference, :url)
+          }
+        ]
+    end
+  end
+
+  defp normalize_reference(_reference), do: []
 
   defp normalize_team(%{} = team), do: %{key: map_string(team, :key), name: map_string(team, :name)}
   defp normalize_team(_team), do: nil
@@ -788,14 +924,12 @@ defmodule SymphonyElixir.TicketState do
 
   @doc """
   Appends the `entries` whose key the record does not hold yet to its decisions, each once, and
-  returns the record with its whole list. When the record holds no decision yet, the `backfill` ones
-  (the decisions a description recorded before the store kept them) go first, so a ticket is
-  backfilled once and never twice. A record nothing is added to is returned as it was.
+  returns the record with its whole list. A record nothing is added to is returned as it was.
   """
-  @spec put_decisions(t(), [map()], [map()], DateTime.t()) :: t()
-  def put_decisions(record, entries, backfill \\ [], at \\ DateTime.utc_now()) when is_list(entries) and is_list(backfill) do
+  @spec put_decisions(t(), [map()], DateTime.t()) :: t()
+  def put_decisions(record, entries, at \\ DateTime.utc_now()) when is_list(entries) do
     record = normalize(record)
-    base = if record.decisions == [], do: normalize_decisions(backfill), else: record.decisions
+    base = record.decisions
     keys = MapSet.new(base, & &1.key)
     added = entries |> normalize_decisions() |> Enum.reject(&MapSet.member?(keys, &1.key))
 
@@ -1059,27 +1193,6 @@ defmodule SymphonyElixir.TicketState do
   end
 
   @doc """
-  The titles of the choices the ticket's latest run was refused for reaching its limit of requests
-  (`question.not_asked`), in the order refused, read from its event stream: an earlier run's refusals
-  are that run's, and a choice the record holds an open or answered Question of was asked after all.
-  A withdrawn Question asks nothing any more, so its title stays listed. A record whose events can't
-  be read has none.
-  """
-  @spec unasked_choices(map()) :: [String.t()]
-  def unasked_choices(record) do
-    asked = record |> Map.get(:questions, []) |> Enum.reject(&(&1.state == :withdrawn)) |> MapSet.new(& &1.title)
-
-    record
-    |> events(types: ["run.started", "question.not_asked"])
-    |> Enum.reverse()
-    |> Enum.take_while(&(&1.type != "run.started"))
-    |> Enum.reverse()
-    |> Enum.map(&map_string(&1.payload, :title))
-    |> Enum.uniq()
-    |> Enum.reject(&MapSet.member?(asked, &1))
-  end
-
-  @doc """
   The ticket's verdicts, newest first, read from its event stream (`verdicts_in/1`). A record whose
   events can't be read has none.
   """
@@ -1093,7 +1206,7 @@ defmodule SymphonyElixir.TicketState do
   carries in the typed shape (`SymphonyElixir.TicketEvents.VerdictFacts`): a code review's
   `findings` (read from `details` for a verdict stored before they were typed) and QA's
   `qa_findings`. A `verdict.recorded` a
-  signal records (`fix verdict`, a plan's `plan verdict`) is that signal's (`signals_in/1`), not a
+  signal records (`fix verdict`, or a `plan verdict` recorded before plans were groomed) is that signal's (`signals_in/1`), not a
   verdict here.
   """
   @spec verdicts_in([Event.t()]) :: [verdict()]

@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Inbox.MentionsTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.Inbox.{Mentions, ReviewBrief}
+  alias SymphonyElixir.Inbox.Mentions
 
   describe "texts/1" do
     test "reads every text an action shows: its fields, steps, options, effects, trade-offs and why recommended" do
@@ -33,38 +33,6 @@ defmodule SymphonyElixir.Inbox.MentionsTest do
                "Merges today, unlike TP-893.",
                "It is one line."
              ]
-    end
-
-    test "reads a plan's parsed brief and its questions, the markdown of a brief that didn't parse, and nothing without a brief" do
-      brief =
-        ReviewBrief.parse("""
-        ## Review brief
-
-        **What to review:** the plan for TP-923.
-
-        - TP-947: agents write decisions in your words.
-
-        **What changed since the last brief:**
-
-        - TP-988 filed.
-
-        **Decisions needed:**
-
-        1. Chips for TP-952?
-           - Options: A; B
-           - Recommendation: B, see #12
-
-        **How to approve / change / reject:**
-
-        - Approve: move TP-923 on.
-        """)
-
-      question = %{question: "Chips for TP-952?", options: [%{label: "A", effect: "Like PR #13."}], recommendation_reason: "See #12"}
-      texts = Mentions.texts(%{kind: :plan, ask: "Approve the plan", review: %{brief: brief, decisions: [question]}})
-      assert Mentions.scan(texts) == ["TP-923", "TP-947", "TP-988", "TP-952", "PR #13", "#12"]
-
-      assert Mentions.texts(%{kind: :plan, ask: "Approve the plan", review: %{brief: %{format: "raw", markdown: "See TP-1"}}}) == ["Approve the plan", "See TP-1"]
-      assert Mentions.texts(%{kind: :plan, ask: "Approve the plan", review: %{brief: nil}}) == ["Approve the plan"]
     end
 
     test "reads what the quality gate found and asked, a hold's reason and what clears it, and only the ask of another kind" do

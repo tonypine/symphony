@@ -3,19 +3,20 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.TicketLedger
-  alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan, Workpad}
+  alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Types
-  alias SymphonyElixir.Workpad.Projection
   alias SymphonyElixirWeb.Presenter
 
-  @repo_key "repo-a"
+  @repo_key "default"
   @issue_id "issue-1"
   @png <<0x89, "PNG\r\n", 0x1A, "\n", 0, 0, 0, 13, "IHDR", 0, 0, 0, 1>>
 
   setup do
     :ok = RunStore.clear()
+    # The session's ticket belongs to the test's configured repository on its record, as in production.
+    :ok = put_ticket_record(@issue_id, @repo_key)
     File.rm_rf!(Paths.artifacts_dir())
 
     base = Path.join(System.tmp_dir!(), "symphony-ticket-ledger-#{System.unique_integer([:positive])}")
@@ -34,7 +35,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
   defp session(ctx, extra \\ []) do
     [
-      issue: %Issue{id: @issue_id, identifier: "TP-1", repo_key: @repo_key},
+      issue: %Issue{id: @issue_id, identifier: "TP-1"},
       workspace: ctx.workspace,
       agent_tmp_dir: ctx.tmp_dir,
       run_id: "run-1",
@@ -66,6 +67,17 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
   end
 
   describe "the user walkthrough" do
+    test "a read that names no types leaves out what the ticket waited on, and one that names the type gets it", ctx do
+      note = record!("note", %{text: "Kept the old column."}, actor: {:agent, "run-1", "implementation"})
+      wait = record!("situation.changed", %{to: "waiting_on_you", word: "Paused", cause: "Dispatch is paused: updating."}, [])
+
+      assert {true, %{"events" => [%{"id" => id}]}} = call("ticket_events", %{}, session(ctx))
+      assert id == note.id
+
+      assert {true, %{"events" => [%{"id" => id}]}} = call("ticket_events", %{"types" => ["situation.changed"]}, session(ctx))
+      assert id == wait.id
+    end
+
     test "a rework run asks for its open findings across heads and gets them with their screenshot links, naming no ticket", ctx do
       qa = [actor: {:agent, "qa-1", "qa"}]
 
@@ -186,6 +198,21 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
                call("ticket_record", %{"type" => "evidence", "payload" => good}, session(ctx))
     end
 
+    test "a run records its test result as counts it states; one without them or in another shape is refused with the shape (TP-1697)", ctx do
+      for payload <- [%{"passed" => 41}, %{"passed" => 41, "failed" => "1"}, %{"passed" => 41, "failed" => 1, "output" => "41 tests, 1 failure"}] do
+        assert {false, %{"error" => %{"reason" => "invalid_payload", "shape" => shape}}} = call("ticket_record", %{"type" => "tests.ran", "payload" => payload}, session(ctx))
+        assert shape == Types.shape("tests.ran")
+      end
+
+      nothing_written()
+      result = %{"passed" => 41, "failed" => 1, "skipped" => 2, "duration_ms" => 95_000}
+
+      assert {true, %{"event" => %{"type" => "tests.ran", "payload" => ^result, "summary" => %{"title" => "Tests ran: 1 failed, 41 passed, 2 skipped"}}}} =
+               call("ticket_record", %{"type" => "tests.ran", "payload" => result}, session(ctx))
+
+      assert [%{type: "tests.ran", payload: %{passed: 41, failed: 1}}] = RunStore.list_ticket_events(@issue_id, [])
+    end
+
     test "an artifact outside the workspace and $TMPDIR is refused, and nothing is written", ctx do
       write!(ctx.workspace, "ok.png", @png)
       outside = write!(ctx.outside, "secret.png", @png)
@@ -295,108 +322,62 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {false, %{"error" => %{"reason" => "invalid_payload"}}} = call("ticket_record", %{"type" => "step.completed", "payload" => failed}, session(ctx))
     end
 
-    test "a delegated step the agent records rewrites the workpad's Plan", ctx do
+    test "a delegated step the agent records makes no Linear request", ctx do
       write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear", tracker_api_token: "token", agent_kind: "claude")
       test = self()
-      workpad = %{"id" => "comment-workpad", "body" => Workpad.bootstrap_body("## Symphony Workpad", ctx.workspace), "user" => %{"name" => "Symphony"}}
 
-      linear = fn query, variables, _opts ->
-        if String.contains?(query, "SymphonyAgentUpdateComment") do
-          send(test, {:updated, variables})
-          {:ok, %{"data" => %{"commentUpdate" => %{"success" => true}}}}
-        else
-          {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [workpad]}}}}}
-        end
+      linear = fn query, _variables, _opts ->
+        send(test, {:linear_request, query})
+        {:error, :no_linear_request_expected}
       end
 
       code = %{"step_id" => "code", "title" => "Code", "mode" => "delegated", "outcome" => "passed"}
       assert {true, _event} = call("ticket_record", %{"type" => "step.completed", "payload" => code}, session(ctx, linear_client: linear))
 
-      assert_receive {:updated, %{id: "comment-workpad", body: body}}, 5_000
-      assert body =~ "- [x] Write the code: passed"
+      refute_receive {:linear_request, _query}, 200
     end
 
-    test "the agent's workpad write waits for a projection in flight, keeps its Notes and carries the current Plan", ctx do
-      write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear", tracker_api_token: "token", agent_kind: "claude")
-      settings = Config.settings!()
+    test "an agent's comment update is written as it is, whatever its heading, with no read before it", ctx do
       test = self()
-      bootstrap = Workpad.bootstrap_body("## Symphony Workpad", ctx.workspace)
-      workpad = %{"id" => "comment-workpad", "body" => bootstrap, "user" => %{"name" => "Symphony"}}
-      {:ok, registry} = CommentRegistry.start_link(seed_ids: ["comment-workpad"])
-
-      # The projection's read reports it entered and holds until released; every write is reported.
-      linear = fn query, variables, _opts ->
-        if String.contains?(query, "SymphonyAgentUpdateComment") do
-          send(test, {:updated, variables})
-          {:ok, %{"data" => %{"commentUpdate" => %{"id" => "comment-workpad", "success" => true}}}}
-        else
-          send(test, {:reading, self()})
-
-          receive do
-            :release -> {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [workpad]}}}}}
-          end
-        end
-      end
-
+      {:ok, registry} = CommentRegistry.start_link(seed_ids: ["comment-1", "comment-2"])
       record!("step.completed", %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "passed"}, run_id: "run-1")
-      projection = Task.async(fn -> Projection.project_now({:ticket, @repo_key, @issue_id}, settings: settings, linear_client: linear) end)
-      assert_receive {:reading, reader}, 5_000
 
-      # The agent writes new Notes while the projection holds the comment it read.
-      agent_body = String.replace(bootstrap, "### Notes\n", "### Notes\n\n- the agent's newest note\n")
-      args = %{"comment_id" => "comment-workpad", "body" => agent_body}
-      agent = Task.async(fn -> DynamicTool.execute("linear_update_comment", args, session(ctx, linear_client: linear, comment_registry: registry)) end)
-      refute_receive {:updated, _variables}, 200
-
-      send(reader, :release)
-      assert :ok = Task.await(projection)
-      assert_receive {:updated, %{body: projected}}, 5_000
-      refute projected =~ "the agent's newest note"
-
-      assert %{"success" => true} = Task.await(agent)
-      assert_receive {:updated, %{body: written}}, 5_000
-      assert written =~ "- the agent's newest note"
-      assert written =~ ~r/^- \[x\] .+: passed/m
-    end
-
-    test "an agent's comment that is not a workpad, or one with no step event yet, is written as it is", ctx do
-      test = self()
-      {:ok, registry} = CommentRegistry.start_link(seed_ids: ["comment-1", "comment-workpad"])
-
-      linear = fn _query, variables, _opts ->
-        send(test, {:updated, variables})
+      linear = fn query, variables, _opts ->
+        send(test, {:linear_request, query, variables})
         {:ok, %{"data" => %{"commentUpdate" => %{"id" => variables.id, "success" => true}}}}
       end
 
       opts = session(ctx, linear_client: linear, comment_registry: registry)
-      bootstrap = Workpad.bootstrap_body("## Symphony Workpad", ctx.workspace)
 
-      for {id, body} <- [{"comment-1", "A plain note"}, {"comment-workpad", bootstrap}] do
+      for {id, body} <- [{"comment-1", "A plain note"}, {"comment-2", "## Progress\n\n### Plan\n\n- [ ] mine\n\n### Notes\n"}] do
         assert %{"success" => true} = DynamicTool.execute("linear_update_comment", %{"comment_id" => id, "body" => body}, opts)
-        assert_receive {:updated, %{id: ^id, body: ^body}}
+        assert_receive {:linear_request, query, %{id: ^id, body: ^body}}
+        assert query =~ "SymphonyAgentUpdateComment"
       end
 
-      write = fn body -> {:written, body} end
-      assert TicketLedger.write_comment(%{issue: nil}, bootstrap, write) == {:written, bootstrap}
-      assert TicketLedger.write_comment(%{}, nil, write) == {:written, nil}
+      refute_receive {:linear_request, _query, _variables}, 50
     end
 
     test "a session with no ticket is refused by both tools", ctx do
       for {tool, args} <- [{"ticket_events", %{}}, {"ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}}}] do
         assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: nil))
-        assert {false, %{"error" => %{"reason" => "no_ticket"}}} = call(tool, args, session(ctx, issue: %Issue{id: @issue_id}))
+        # A ticket with no record has no repository, whatever key its ticket copy carries.
+        assert {false, %{"error" => %{"reason" => "no_repo", "message" => message}}} =
+                 call(tool, args, session(ctx, issue: %Issue{id: "issue-unrecorded", repo_key: @repo_key}))
+
+        assert message =~ "ticket_has_no_repo"
       end
 
       assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.record(%{issue: nil}, %{"type" => "note", "payload" => %{"text" => "x"}})
     end
 
-    test "Symphony fills the head from the workspace and the phase from the ticket's record; issue_id and repo_key may come from the session", ctx do
+    test "Symphony fills the head from the workspace and the phase from the ticket's record; the issue_id may come from the session", ctx do
       git = fn args -> {_out, 0} = System.cmd("git", ["-c", "user.name=T", "-c", "user.email=t@x", "-C", ctx.workspace | args], stderr_to_stdout: true) end
       git.(["init", "-q"])
       git.(["commit", "-q", "--allow-empty", "-m", "start"])
       {head, 0} = System.cmd("git", ["-C", ctx.workspace, "rev-parse", "HEAD"])
       head = String.trim(head)
-      from_session_ids = session(ctx, issue: nil, issue_id: @issue_id, repo_key: @repo_key)
+      from_session_ids = session(ctx, issue: nil, issue_id: @issue_id)
       :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, phase: "Rework"})
 
       assert {true, %{"event" => %{"head_sha" => ^head}}} =
@@ -617,7 +598,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert TicketLedger.tool_arguments() == %{
                "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
                "ticket_record" => ["type", "payload", "artifacts", "parent"],
-               "ticket_plan" => []
+               "ticket_plan" => [],
+               "ticket_repo" => []
              }
 
       for %{"name" => name, "inputSchema" => %{"properties" => properties}} <- TicketLedger.tool_specs() do
@@ -631,7 +613,29 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         assert "ticket_events" in names
         assert "ticket_record" in names
         assert "ticket_plan" in names
+        assert "ticket_repo" in names
       end
+    end
+
+    test "name the session's current ticket under its record's repository, never the ticket copy's (TP-1708)" do
+      copy = %Issue{id: @issue_id, identifier: "TP-1"}
+
+      assert {:ok, %{issue_id: @issue_id, repo_key: @repo_key}} = TicketLedger.current_ticket(%{issue: copy})
+      assert {:ok, %{repo_key: @repo_key}} = TicketLedger.current_ticket(%{issue: %{copy | repo_key: "repo-other"}})
+
+      # A ticket whose record names a repository Symphony has no configuration for is refused.
+      :ok = put_ticket_record("issue-elsewhere", "repo-unconfigured")
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:ticket_ledger, %{"reason" => "no_repo", "message" => message}}} =
+                   TicketLedger.current_ticket(%{issue: %{copy | id: "issue-elsewhere"}})
+
+          assert message =~ "repo_not_configured"
+        end)
+
+      assert log =~ "could not resolve the repository of its ticket"
+      assert {:error, {:ticket_ledger, %{"reason" => "no_ticket"}}} = TicketLedger.current_ticket(%{})
     end
   end
 

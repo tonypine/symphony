@@ -170,6 +170,8 @@ public struct AddRepoDraft: Equatable {
     public var manualReview: ManualReviewChoice
     /// Whether Code Review's built-in ticket patterns apply to the repo, which only the Review sheet shows.
     public var ticketPatternsBuiltIn: BuiltInTicketPatternsChoice
+    /// The repo's identifier prefix as typed, which only the Linear routing sheet shows; empty gives it its default.
+    public var prefix: String
 
     public init(
         mode: Mode = .gitHub,
@@ -183,8 +185,10 @@ public struct AddRepoDraft: Equatable {
         labels: [String] = [],
         isDefault: Bool = false,
         manualReview: ManualReviewChoice = .off,
-        ticketPatternsBuiltIn: BuiltInTicketPatternsChoice = .inherit
+        ticketPatternsBuiltIn: BuiltInTicketPatternsChoice = .inherit,
+        prefix: String = ""
     ) {
+        self.prefix = prefix
         self.mode = mode
         self.gitHubInput = gitHubInput
         self.folder = folder

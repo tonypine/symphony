@@ -452,10 +452,9 @@ opens:
 No GitHub event reports a change Symphony makes, so it asks the watcher to read at once rather than
 leave the decision to the next timed tick. A move into `Merging` and a run's normal end make every
 watched PR read (`poll_now`). Any other move, and a run Symphony stopped, have that ticket's PR read
-(`read_ticket`), as a confirm read with no delay and only for a ticket the watcher follows. With
-`dispatch.source: record` a change of a ticket's phase, blockers or pause is also re-decided at once
-on the read the watcher holds; with `dispatch.source: poll` a change of its blockers or pause has its
-PR read. A dispatch held back on the decision logs the watcher's own reason and rule, and a retry
+(`read_ticket`), as a confirm read with no delay and only for a ticket the watcher follows. A
+change of a ticket's phase, blockers or pause is also re-decided at once on the read the watcher
+holds. A dispatch held back on the decision logs the watcher's own reason and rule, and a retry
 that the dispatch refuses names the check that refused it and asks for another cycle.
 
 ### Silent waits

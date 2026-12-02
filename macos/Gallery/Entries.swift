@@ -142,7 +142,7 @@ let galleryEntries: [GalleryEntry] = [
         files: ["SymphonyBarUI/DesignSystem/Breadcrumb.swift", "SymphonyBarCore/WindowBar.swift"]),
     GalleryEntry(
         id: "mention-chips", title: "Mention chips and their popovers", kind: .component,
-        prefixes: ["ticket-popover", "pr-popover", "missing-popover", "plan-chips", "pr-chips", "clarify-chips", "blocked-chips", "decision-chips-"],
+        prefixes: ["ticket-popover", "pr-popover", "missing-popover", "pr-chips", "clarify-chips", "blocked-chips", "decision-chips-"],
         files: ["SymphonyBarUI/Chip", "SymphonyBarUI/ReferencePopoverView.swift", "SymphonyBarCore/Mention"]),
     GalleryEntry(
         id: "situation-line", title: "Situation line", kind: .component,
@@ -244,6 +244,12 @@ let galleryEntries: [GalleryEntry] = [
     GalleryEntry(
         id: "recently-done-head", title: "Recently done head", kind: .component, prefixes: ["recently-done-head-"],
         files: ["SymphonyBarUI/DesignSystem/RecentlyDoneHead.swift", "SymphonyBarUI/DesignSystem/SegmentedControl.swift"]),
+    GalleryEntry(
+        id: "run-conversation", title: "Run conversation", kind: .component, prefixes: ["run-conversation-"],
+        files: [
+            "SymphonyBarUI/DesignSystem/RunConversation.swift", "SymphonyBarCore/RunConversation.swift", "SymphonyBarUI/RunGroup.swift",
+            "SymphonyBarUI/StepList.swift",
+        ]),
     GalleryEntry(id: "type-styles", title: "Type styles", kind: .component, prefixes: ["type-styles-"], files: []),
     // Screens.
     GalleryEntry(
@@ -261,7 +267,7 @@ let galleryEntries: [GalleryEntry] = [
         ]),
     GalleryEntry(
         id: "inbox", title: "Inbox, its reviews and the peek", kind: .screen,
-        prefixes: ["inbox-drawer", "inbox-blocked-", "plan-questions", "plan-unapplied", "plan-unasked", "watcher-decision", "peek-"],
+        prefixes: ["inbox-drawer", "inbox-blocked-", "watcher-decision", "peek-"],
         files: ["SymphonyBar/InboxView.swift", "SymphonyBar/PeekView.swift", "SymphonyBar/PRWatchCardView.swift", "SymphonyBarCore/Inbox", "SymphonyBarCore/Peek"]),
     GalleryEntry(
         id: "initiatives", title: "Initiatives", kind: .screen, prefixes: ["initiative-story-"],

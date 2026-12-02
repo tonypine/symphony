@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Pauses.Dependencies do
       (`SymphonyElixir.UpdateHold.awaiting_update/4`): it then stays until the app includes it. In
       `Todo`, and with the `skip-update-hold` label, it lifts at once: in `Todo` the wait for an app
       update is `SymphonyElixir.UpdateHold`'s own.
-    * A fix ticket the self-heal lane filed (`SymphonyElixir.SelfHeal`) is read by its identifier;
+    * A fix ticket the self-heal lane filed (`SymphonyElixir.SelfHeal`) is read by its identifier
+      from its record (`SymphonyElixir.TicketRecord`);
       its reason ("Waiting for TP-12 to finish: it fixes what stopped this ticket") clears once it is
       terminal, waiting as above for a fix to Symphony itself. The fix-ticket pointer of the
       self-heal bookkeeping goes with it; the failure signature stays, so a break that comes back
@@ -30,7 +31,7 @@ defmodule SymphonyElixir.Pauses.Dependencies do
 
   require Logger
 
-  alias SymphonyElixir.{BuildInfo, Pauses, RunStore, TicketState, Tracker, UpdateHold}
+  alias SymphonyElixir.{BuildInfo, Pauses, RunStore, TicketRecord, TicketState, UpdateHold}
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Linear.Issue
 
@@ -50,8 +51,7 @@ defmodule SymphonyElixir.Pauses.Dependencies do
   Lifts the reasons of each polled issue of `opts[:repo_key]` whose ticket no longer holds it (see
   the moduledoc) and returns how many reasons it cleared, with the `SymphonyElixir.UpdateHold` cache
   its build lookups extended. `opts`: `:repo_key` (required: a polled issue names no repo), `:store`
-  (default `SymphonyElixir.RunStore`), `:tracker` (the fix tickets' reads, default
-  `SymphonyElixir.Tracker`), `:build` (default `SymphonyElixir.BuildInfo.current/0`),
+  (default `SymphonyElixir.RunStore`: the records of the tickets and of the tickets they wait on), `:build` (default `SymphonyElixir.BuildInfo.current/0`),
   `:update_hold_cache`, `:open_dependencies` (`issue_id -> [{dependency, record}]`, default
   `SymphonyElixir.Dispatch.DependsOn.open_for/1`) and `SymphonyElixir.UpdateHold`'s lookup options. A
   ticket whose record can't be read is skipped.
@@ -149,8 +149,8 @@ defmodule SymphonyElixir.Pauses.Dependencies do
   defp name(_entry, %{issue_identifier: identifier}), do: identifier
   defp name(_entry, _record), do: nil
 
-  # Whether the running app still lacks the fix the ticket `identifier` merged, read from the tracker
-  # for its pull requests and labels; one that can't be read is not waited on.
+  # Whether the running app still lacks the fix the ticket `identifier` merged, read from its record
+  # for its pull requests and labels; one that has no record is not waited on.
   defp awaiting_released(identifier, cache, opts) do
     case read(identifier, opts) do
       %Issue{} = on -> UpdateHold.awaiting_update(on, build(opts), cache, opts)
@@ -159,7 +159,7 @@ defmodule SymphonyElixir.Pauses.Dependencies do
   end
 
   # The fix tickets that went terminal, unless the running app still lacks a fix to Symphony itself.
-  # A fix ticket that can't be read is waited on.
+  # A fix ticket with no record is waited on.
   defp landed_fix_tickets(identifiers, {skip?, terminal, cache}, opts) do
     Enum.reduce(identifiers, {[], cache}, fn identifier, {lifted, cache} ->
       with %Issue{} = fix <- read(identifier, opts),
@@ -189,7 +189,7 @@ defmodule SymphonyElixir.Pauses.Dependencies do
   end
 
   defp read(identifier, opts) do
-    case Keyword.get(opts, :tracker, Tracker).fetch_issue_by_identifier(identifier) do
+    case TicketRecord.fetch(identifier, store: store(opts)) do
       {:ok, %Issue{} = issue} -> issue
       _unreadable -> nil
     end

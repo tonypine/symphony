@@ -40,7 +40,7 @@ description:
    `mix.exs` `test_coverage` `ignore_modules` only for genuinely untestable I/O
    shims, never as a shortcut. `make all` stays an optional extra for a
    change to shared infrastructure (the config schema, orchestrator core); run
-   it with `TEST_MAX_CASES=2 BEAM_SCHEDULERS=2` and record why in the workpad.
+   it with `TEST_MAX_CASES=2 BEAM_SCHEDULERS=2` and record why in a `note` with `ticket_record`.
    A new `symphony.yml` setting needs a control in the macOS app or a
    person's exemption: see `docs/configuration.md#settings-in-the-macos-app`.
 3. Push branch to `origin` with upstream tracking if needed, using whatever

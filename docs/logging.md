@@ -79,6 +79,18 @@ Prompt bodies are not stored in the audit stream. Audit prompt events store a SH
 and a redacted preview. Configured secrets such as tracker API keys, notification webhooks, and
 common API key environment variables are scrubbed before records are written.
 
+Every Linear touch point is audited too (`SymphonyElixir.Linear.Audit`): each request Symphony
+sends to Linear, through the GraphQL client, a file upload or download, or the macOS app's own
+requests it reports, is one `linear_request` record (operation, read or write, caller, agent tool,
+ticket, repo, run id and kind, filed or ingest, outcome, status, duration; names and ids only, never
+variables, bodies, URLs or tokens), and each webhook delivery received is one
+`linear_webhook_delivery` record with what Symphony did with it. Read them with
+`GET /api/v1/audit?type=linear_request&caller=&operation=&access=` and count them with
+`GET /api/v1/audit/linear/summary` (SPEC §13.3 and §13.8). They are written through
+`SymphonyElixir.AuditLog.Writer`, so a request never waits on the audit file's lock. To tag a new
+caller, set `SymphonyElixir.Linear.Usage.put_caller/1` in its process; to name its run, tool or
+ticket, `SymphonyElixir.Linear.Usage.put_context/1` or `with_context/2`.
+
 Each audit record includes `previous_hash` and `record_hash` fields. Use
 `SymphonyElixir.AuditLog.verify_file/1` to verify a daily file, or `mix symphony.audit ISSUE_ID
 --from YYYY-MM-DD --to YYYY-MM-DD --state-root /path/to/state-root` to print an issue-scoped

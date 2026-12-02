@@ -5,8 +5,6 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   alias Mix.Tasks.Symphony.Audit
   alias SymphonyElixir.{AuditLog, RetiredStates, StrayProcesses, TicketEvents, TicketMoves, TicketState}
-  alias SymphonyElixir.Dispatch.Shadow
-  alias SymphonyElixir.Inbox.ReviewBrief
   alias SymphonyElixir.Linear.{Adapter, Client, Usage}
   alias SymphonyElixir.Pauses.Backfill, as: PauseBackfill
   alias SymphonyElixir.PrDecision.Facts
@@ -15,11 +13,6 @@ defmodule SymphonyElixir.ExtensionsTest do
   @endpoint SymphonyElixirWeb.Endpoint
 
   defmodule FakeLinearClient do
-    def fetch_candidate_issues do
-      send(self(), :fetch_candidate_issues_called)
-      {:ok, [:candidate]}
-    end
-
     def fetch_candidate_issues_for_repo(repo) do
       send(self(), {:fetch_candidate_issues_for_repo_called, repo})
       {:ok, [repo]}
@@ -30,19 +23,9 @@ defmodule SymphonyElixir.ExtensionsTest do
       {:ok, %SymphonyElixir.Linear.Issue{id: "issue-1", identifier: identifier}}
     end
 
-    def fetch_issues_by_states(states) do
-      send(self(), {:fetch_issues_by_states_called, states})
-      {:ok, states}
-    end
-
     def fetch_issue_states_by_ids(issue_ids) do
       send(self(), {:fetch_issue_states_by_ids_called, issue_ids})
       {:ok, issue_ids}
-    end
-
-    def fetch_issue_enrichment(issue) do
-      send(self(), {:fetch_issue_enrichment_called, issue})
-      {:ok, %{issue | comments: [%{author: "Reviewer", body: "Existing context", created_at: ~U[2026-05-05 01:00:00Z]}]}}
     end
 
     def graphql(query, variables) do
@@ -224,12 +207,11 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     assert Config.settings!().tracker.kind == "memory"
     assert SymphonyElixir.Tracker.adapter() == Memory
-    assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_candidate_issues()
+    assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_candidate_issues_for_repo(%{name: "all"})
     assert {:ok, ^issue} = SymphonyElixir.Tracker.fetch_issue_by_identifier("MT-1")
     assert {:error, :issue_not_found} = SymphonyElixir.Tracker.fetch_issue_by_identifier("MT-404")
-    assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issues_by_states([" in progress ", 42])
+    assert {:ok, [^issue], []} = SymphonyElixir.Tracker.fetch_issues_by_states_with_failures([" in progress ", 42])
     assert {:ok, [^issue]} = SymphonyElixir.Tracker.fetch_issue_states_by_ids(["issue-1"])
-    assert {:ok, ^issue} = SymphonyElixir.Tracker.enrich_issue(issue)
     assert :ok = SymphonyElixir.Tracker.create_comment("issue-1", "comment")
     assert :ok = SymphonyElixir.Tracker.update_issue_state("issue-1", "Done")
     assert_receive {:memory_tracker_comment, "issue-1", "comment"}
@@ -286,7 +268,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     write_workflow_file!(Workflow.workflow_file_path(), tracker_memory_issues_file: "issues.json")
     assert Config.settings!().tracker.memory_issues_file == issues_file
 
-    assert {:ok, [first, second]} = Memory.fetch_candidate_issues()
+    assert {:ok, [first, second]} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
 
     assert %Issue{
              id: "issue-file-1",
@@ -301,32 +283,29 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     # Read on every fetch, so a test can change the issues while Symphony runs.
     File.write!(issues_file, Jason.encode!([%{"id" => "issue-file-1", "identifier" => "E2E-1", "state" => "Done"}]))
-    assert {:ok, [%Issue{state: "Done"}]} = Memory.fetch_issues_by_states(["Done"])
+    assert {:ok, [%Issue{state: "Done"}], []} = Memory.fetch_issues_by_states_with_failures(["Done"])
 
     log =
       capture_log(fn ->
         File.write!(issues_file, ~s({"id": "not-a-list"}))
-        assert {:ok, []} = Memory.fetch_candidate_issues()
+        assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
         File.rm!(issues_file)
-        assert {:ok, []} = Memory.fetch_candidate_issues()
+        assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
       end)
 
     assert log =~ "Memory tracker could not read issues_file=#{issues_file}"
     assert log =~ ":enoent"
 
     write_workflow_file!(Workflow.workflow_file_path())
-    assert {:ok, []} = Memory.fetch_candidate_issues()
+    assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
 
     File.write!(Workflow.symphony_file_path(), "issues: [\n")
     Cache.clear()
-    assert {:ok, []} = Memory.fetch_candidate_issues()
+    assert {:ok, []} = Memory.fetch_candidate_issues_for_repo(%{name: "all"})
   end
 
   test "linear adapter delegates reads and validates mutation responses" do
     Application.put_env(:symphony_elixir, :linear_client_module, FakeLinearClient)
-
-    assert {:ok, [:candidate]} = Adapter.fetch_candidate_issues()
-    assert_receive :fetch_candidate_issues_called
 
     repo = %{name: "web", team: "ACME"}
     assert {:ok, [^repo]} = Adapter.fetch_candidate_issues_for_repo(repo)
@@ -335,16 +314,8 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert {:ok, %Issue{identifier: "ACME-1"}} = Adapter.fetch_issue_by_identifier("ACME-1")
     assert_receive {:fetch_issue_by_identifier_called, "ACME-1"}
 
-    assert {:ok, ["Todo"]} = Adapter.fetch_issues_by_states(["Todo"])
-    assert_receive {:fetch_issues_by_states_called, ["Todo"]}
-
     assert {:ok, ["issue-1"]} = Adapter.fetch_issue_states_by_ids(["issue-1"])
     assert_receive {:fetch_issue_states_by_ids_called, ["issue-1"]}
-
-    issue = %Issue{id: "issue-1", identifier: "MT-1"}
-    assert {:ok, enriched_issue} = Adapter.enrich_issue(issue)
-    assert enriched_issue.comments == [%{author: "Reviewer", body: "Existing context", created_at: ~U[2026-05-05 01:00:00Z]}]
-    assert_receive {:fetch_issue_enrichment_called, ^issue}
 
     Process.put(
       {FakeLinearClient, :graphql_result},
@@ -652,7 +623,6 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   test "phoenix observability api preserves state, issue, and refresh responses" do
     SymphonyElixir.TicketObservation.reset()
-    Shadow.reset()
     PauseBackfill.reset()
     put_build(sha: "D3D301B0123456789ABCDEF0123456789ABCDEF0", repo: "https://github.com/acme/symphony", number: "168")
     snapshot = static_snapshot()
@@ -693,6 +663,7 @@ defmodule SymphonyElixir.ExtensionsTest do
       "build" => %{"version" => "0.0.1.168", "sha" => "d3d301b0123456789abcdef0123456789abcdef0"},
       "uptime_seconds" => state_payload["uptime_seconds"],
       "repos" => ["default"],
+      "external_keys" => [],
       "phases" => Enum.map(SymphonyElixir.StateMachine.phases(Config.settings!()), &%{"name" => &1.name, "dispatches" => &1.dispatches}),
       "all_repositories_paused" => false,
       "repositories" => [],
@@ -1008,30 +979,14 @@ defmodule SymphonyElixir.ExtensionsTest do
         "last_rejected_reason" => nil,
         "counts" => [],
         "rejected_reasons" => [],
-        "observations" => %{"updated" => 0, "unchanged" => 0, "stale" => 0, "unrouted" => 0, "removed" => 0, "no_record" => 0, "error" => 0},
-        "recent" => [],
-        "compare" => %{"webhook_first" => 0, "poll_first" => 0, "poll_first_recent" => []}
-      },
-      "dispatch_shadow" => %{
-        "source" => "poll",
-        "window" => 20,
-        "cycles_compared" => 0,
-        "cycles_with_differences" => 0,
-        "window_cycles" => 0,
-        "window_differences" => 0,
-        "recent" => [],
-        "record_newer" => %{"count" => 0, "recent" => []}
+        "observations" => %{"updated" => 0, "unchanged" => 0, "unrouted" => 0, "error" => 0},
+        "recent" => []
       },
       "reconcile" => %{
         "last_run_at" => nil,
         "interval_ms" => 300_000,
-        "applied" => 0,
         "reapplied" => 0,
-        "unobserved_filled" => 0,
-        "detected" => 0,
-        "reverted" => 0,
-        "revert_failed" => 0,
-        "recent" => []
+        "unobserved_filled" => 0
       },
       "pause_backfill" => nil,
       "records_merged" => nil,
@@ -1090,10 +1045,9 @@ defmodule SymphonyElixir.ExtensionsTest do
              "recent_events" => [],
              "last_error" => nil,
              "tracked" => %{},
-             "ticket" => %{"title" => nil, "phase" => nil, "priority" => nil, "labels" => [], "description" => nil},
+             "ticket" => %{"title" => nil, "phase" => nil, "priority" => nil, "labels" => [], "description" => nil, "references" => [], "linear_behind" => false},
              "verdicts" => [],
              "watch" => nil,
-             "plan_brief" => nil,
              "situation" => issue_payload["situation"],
              "lifecycle" => issue_payload["lifecycle"],
              "phase_path" => issue_payload["phase_path"],
@@ -1143,10 +1097,9 @@ defmodule SymphonyElixir.ExtensionsTest do
              "recent_events" => [],
              "last_error" => nil,
              "tracked" => %{},
-             "ticket" => %{"title" => nil, "phase" => nil, "priority" => nil, "labels" => [], "description" => nil},
+             "ticket" => %{"title" => nil, "phase" => nil, "priority" => nil, "labels" => [], "description" => nil, "references" => [], "linear_behind" => false},
              "verdicts" => [],
              "watch" => nil,
-             "plan_brief" => nil,
              "situation" => watching_payload["situation"],
              "lifecycle" => watching_payload["lifecycle"],
              "phase_path" => watching_payload["phase_path"],
@@ -1457,6 +1410,11 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert :ok = RunStore.put_ticket_state(gone)
     on_exit(fn -> RunStore.delete_ticket_state("issue-gone") end)
 
+    # Its sub-ticket: the record that names it as parent.
+    sub = TicketState.new("default", "issue-sub", %{issue_identifier: "MT-SUB", phase: "Todo", parent: %{identifier: "MT-WATCH"}})
+    assert :ok = RunStore.put_ticket_state(sub)
+    on_exit(fn -> RunStore.delete_ticket_state("issue-sub") end)
+
     snapshot =
       static_snapshot()
       |> Map.update!(:watching, fn entries -> Enum.map(entries, &Map.put(&1, :connected, connected)) end)
@@ -1468,11 +1426,11 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     assert %{"status" => "watching", "connected" => watched} = json_response(get(build_conn(), "/api/v1/MT-WATCH"), 200)
 
-    # The parent the run's enrichment read decides nothing: Symphony's records name none for it.
+    # The parent the snapshot carries decides nothing: Symphony's records name none for it.
     assert watched == %{
              "parent" => nil,
              "epic" => nil,
-             "sub_tickets" => [%{"identifier" => "MT-SUB", "title" => nil, "state" => "Todo", "situation" => nil}],
+             "sub_tickets" => [%{"identifier" => "MT-SUB", "title" => nil, "state" => "Todo", "situation" => "waiting_for_slot"}],
              "blocked_by" => [],
              "blocks" => [%{"identifier" => "MT-NEXT", "title" => "Downstream", "state" => "Todo", "situation" => nil}],
              "related" => [%{"identifier" => "MT-REL", "title" => "Context", "state" => "Done"}]
@@ -1734,6 +1692,13 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert json_response(get(build_conn(), "/unknown"), 404) ==
              %{"error" => %{"code" => "not_found", "message" => "Route not found"}}
 
+    # The retired plan moves answer as any move the control API doesn't know.
+    unknown = json_response(post(build_conn(), "/api/v1/control/not_a_move", %{"issue_identifier" => "MT-1"}), 404)
+
+    for move <- ~w(approve_plan rework decisions changes) do
+      assert json_response(post(build_conn(), "/api/v1/control/#{move}", %{"issue_identifier" => "MT-1"}), 404) == unknown
+    end
+
     state_payload = json_response(get(build_conn(), "/api/v1/state"), 200)
 
     assert state_payload ==
@@ -1777,7 +1742,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     # are not read.
     for {id, identifier, phase, fields} <- [
           {"issue-MT-3", "MT-3", "Todo", %{created_at: ~U[2026-10-01 09:00:00Z]}},
-          {"issue-MT-2", "MT-2", "Plan Review", %{created_at: ~U[2026-10-01 10:00:00Z]}},
+          {"issue-MT-2", "MT-2", "Backlog", %{created_at: ~U[2026-10-01 10:00:00Z]}},
           {"issue-http", "MT-HTTP", "In Progress", %{created_at: ~U[2026-10-01 10:00:00Z]}},
           {"issue-MT-1", "MT-1", "Done", %{phase_at: ~U[2026-10-02 10:00:00Z]}}
         ] do
@@ -1790,21 +1755,32 @@ defmodule SymphonyElixir.ExtensionsTest do
 
     link = fn identifier, id, state -> %{id: id, identifier: identifier, state: state} end
 
-    # The parents Symphony split, each with the sub-tickets its record lists, and a ticket that only
-    # carries the plan label: it is not listed.
+    # The parents Symphony split, each with its sub-tickets (their records name it as parent), and a
+    # ticket that only carries the plan label: it is not listed.
     parents = [
       {"MT-DONE", "Done", %{phase_at: DateTime.utc_now()}, [link.("MT-D1", "issue-MT-D1", "Done")], true},
-      {"MT-REVIEW", "Plan Review", %{}, [link.("MT-R1", "issue-MT-R1", "Backlog")], true},
-      {"MT-PLAN", "Waiting on sub-tickets", %{}, [link.("MT-3", "issue-MT-3", "Todo"), link.("MT-2", "issue-MT-2", "Plan Review"), link.("MT-HTTP", "issue-http", "In Progress")], true},
+      {"MT-REVIEW", "Epic Review", %{}, [link.("MT-R1", "issue-MT-R1", "Backlog")], true},
+      {"MT-PLAN", "Waiting on sub-tickets", %{}, [link.("MT-3", "issue-MT-3", "Todo"), link.("MT-2", "issue-MT-2", "Backlog"), link.("MT-HTTP", "issue-http", "In Progress")], true},
       {"MT-QUEUED", "Waiting on sub-tickets", %{}, [link.("MT-LANDED", landed_id, "Done")], true},
       {"MT-LABEL", "Waiting on sub-tickets", %{labels: ["plan"]}, [link.("MT-L1", "issue-MT-L1", "Todo")], false}
     ]
 
     for {identifier, phase, fields, sub_issues, split?} <- parents do
       id = "issue-" <> identifier
-      fields = Map.merge(%{issue_identifier: identifier, title: "Plan " <> identifier, url: "https://linear.app/example/issue/" <> identifier, phase: phase, sub_issues: sub_issues}, fields)
+      fields = Map.merge(%{issue_identifier: identifier, title: "Plan " <> identifier, url: "https://linear.app/example/issue/" <> identifier, phase: phase}, fields)
       :ok = RunStore.put_ticket_state(TicketState.new("default", id, fields))
       on_exit(fn -> RunStore.delete_ticket_state(id) end)
+
+      for sub <- sub_issues do
+        case RunStore.get_ticket_state(sub.id) do
+          nil ->
+            :ok = RunStore.put_ticket_state(TicketState.new("default", sub.id, %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: identifier}}))
+            on_exit(fn -> RunStore.delete_ticket_state(sub.id) end)
+
+          _record ->
+            :ok = RunStore.update_ticket_state(sub.id, %{parent: %{identifier: identifier}})
+        end
+      end
 
       if split? do
         [%{identifier: first} | _rest] = sub_issues
@@ -1917,8 +1893,6 @@ defmodule SymphonyElixir.ExtensionsTest do
     reason = %{kind: :environment, waits_on: waits_on, text: text, releasable: true, set_at: at, set_by: symphony}
     %{subject: :symphony, reasons: [reason], set_by: reason.set_by, since: at}
   end
-
-  defp plan_brief(markdown, at), do: %{brief: ReviewBrief.parse(markdown), sub_tickets: [], choices: [], read_at: at}
 
   @signing %{
     title: "Add the signing secret",
@@ -2072,8 +2046,8 @@ defmodule SymphonyElixir.ExtensionsTest do
     refute Map.has_key?(review, "est_minutes")
   end
 
-  # TP-892 waits on a decision that mentions TP-891 and #448; TP-923 is its parent, a plan in review
-  # whose brief mentions TP-947; TP-894 waits on its merge confirmation (#450); TP-900 is paused
+  # TP-892 waits on a decision that mentions TP-891 and #448; TP-923 is its parent, waiting on its
+  # sub-tickets; TP-894 waits on its merge confirmation (#450); TP-900 is paused
   # and TP-901 held by the quality gate, both mentioning TP-891.
   defp inbox_mentions_fixture(opts) do
     {inbox, orchestrator_name} = inbox_mentions_records(opts)
@@ -2117,11 +2091,7 @@ defmodule SymphonyElixir.ExtensionsTest do
       })
 
     plan =
-      inbox_record("TP-923", %{
-        phase: "Plan Review",
-        labels: ["plan"],
-        plan_brief: plan_brief("## Review brief\n\n**What to review:** the plan.\n\n- TP-947: decisions in your words.\n", ~U[2026-10-13 07:00:00Z])
-      })
+      inbox_record("TP-923", %{phase: "Waiting on sub-tickets"})
 
     blocked = inbox_record("TP-900", %{pause: env_pause("Waits on TP-891's fix to the review states", ~U[2026-10-13 06:00:00Z])})
 
@@ -2190,7 +2160,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     payload = inbox_mentions_fixture([])
 
     assert Enum.map(payload["items"], &{&1["identifier"], &1["kind"]}) |> Enum.sort() ==
-             [{"TP-892", "action"}, {"TP-894", "action"}, {"TP-900", "blocked"}, {"TP-901", "clarify"}, {"TP-923", "plan"}]
+             [{"TP-892", "action"}, {"TP-894", "action"}, {"TP-900", "blocked"}, {"TP-901", "clarify"}]
 
     for item <- payload["items"] do
       assert is_map(item["references"]), item["identifier"]
@@ -2251,12 +2221,11 @@ defmodule SymphonyElixir.ExtensionsTest do
              "earlier_decisions" => [%{"at" => "2026-10-13T05:48:00Z", "title" => "Keep the old step", "answer" => "Keep it"}]
            }
 
-    # A pull request waiting on its merge confirmation, a plan, a paused ticket and a held one.
+    # A pull request waiting on its merge confirmation, a paused ticket and a held one.
     merge = inbox_item(payload, "TP-894")
     assert merge["review"]["confirm"] == "Merging"
     assert %{"kind" => "pull_request", "number" => 450} = merge["references"]["PR #450"]
 
-    assert %{"TP-947" => %{"kind" => "ticket", "state" => "Done", "waiting_on" => nil}} = inbox_item(payload, "TP-923")["references"]
     assert %{"TP-891" => %{"kind" => "ticket"}} = inbox_item(payload, "TP-900")["references"]
     assert %{"TP-891" => %{"kind" => "ticket"}} = inbox_item(payload, "TP-901")["references"]
   end
@@ -2313,24 +2282,27 @@ defmodule SymphonyElixir.ExtensionsTest do
              }
   end
 
-  defmodule DrainTracker do
-    def fetch_issues_by_states(_states), do: {:ok, Process.get(:drain_issues, [])}
-    def fetch_issue_states_by_ids(_ids), do: {:ok, [%{id: "issue-gone", state: "Plan Review"}]}
+  # The run store the drain report reads the tickets' records from.
+  defmodule DrainStore do
+    def list_all_ticket_states, do: Enum.map(Process.get(:drain_issues, []), &SymphonyElixir.TicketState.new("repo-drain", &1.id, &1))
+
+    def get_ticket_state("issue-gone"), do: SymphonyElixir.TicketState.new("repo-drain", "issue-gone", %{phase: "Todo"})
+    def get_ticket_state(_id), do: nil
   end
 
   test "the state api shows the drain report: stragglers with their wait, and where the gone ones landed" do
     on_exit(&RetiredStates.reset_for_test/0)
     RetiredStates.reset_for_test()
 
-    Process.put(:drain_issues, [%{id: "issue-gone", identifier: "MT-GONE", state: "Human Review", labels: ["plan"]}])
-    capture_log(fn -> RetiredStates.report(tracker: DrainTracker, now_ms: 0) end)
+    Process.put(:drain_issues, [%{id: "issue-gone", issue_identifier: "MT-GONE", phase: "Human Review", labels: ["plan"]}])
+    capture_log(fn -> RetiredStates.report(store: DrainStore, now_ms: 0) end)
 
     Process.put(:drain_issues, [
-      %{id: "issue-drain", identifier: "MT-DRAIN", title: "Old", url: "https://linear.app/example/issue/MT-DRAIN", state: "In Review", labels: []},
-      %{id: "issue-nourl", identifier: nil, state: "Human Review", labels: []}
+      %{id: "issue-drain", issue_identifier: "MT-DRAIN", title: "Old", url: "https://linear.app/example/issue/MT-DRAIN", phase: "In Review", labels: []},
+      %{id: "issue-nourl", issue_identifier: nil, phase: "Human Review", labels: []}
     ])
 
-    capture_log(fn -> RetiredStates.report(tracker: DrainTracker, now_ms: 1) end)
+    capture_log(fn -> RetiredStates.report(store: DrainStore, now_ms: 1) end)
 
     orchestrator_name = Module.concat(__MODULE__, :DrainOrchestrator)
     {:ok, _pid} = StaticOrchestrator.start_link(name: orchestrator_name, snapshot: static_snapshot())
@@ -2341,7 +2313,7 @@ defmodule SymphonyElixir.ExtensionsTest do
                %{"issue_identifier" => "MT-DRAIN", "state" => "In Review", "wait" => "supervisor_check", "waits_on" => "a supervisor check of its PR"},
                %{"issue_identifier" => "issue-nourl", "wait" => "open_decision", "url" => nil}
              ],
-             "landed" => [%{"issue_identifier" => "MT-GONE", "from" => "Human Review", "to" => "Plan Review"}]
+             "landed" => [%{"issue_identifier" => "MT-GONE", "from" => "Human Review", "to" => "Todo"}]
            } = json_response(get(build_conn(), "/api/v1/state"), 200)["drain_report"]
   end
 
@@ -2354,21 +2326,14 @@ defmodule SymphonyElixir.ExtensionsTest do
       open_question("q-" <> title, %{@signing | title: title, options: options}, ago.(hours))
     end
 
-    brief = fn headline -> plan_brief("## Review brief\n\n**What to review:** #{headline}\n", now) end
-
-    plan = fn identifier, headline, hours ->
-      inbox_record(identifier, %{phase: "Plan Review", phase_at: ago.(hours), labels: ["plan"], plan_brief: brief.(headline)})
-    end
-
     options = [%{label: "Ship it", effect: "It merges", recommended: true}]
 
     inbox =
       record_inbox([
-        inbox_record("MT-PR", %{phase: "Plan Review", phase_at: ago.(1), questions: [ask.("The retry fix", options, 1)]}),
+        inbox_record("MT-PR", %{phase: "QA", phase_at: ago.(1), questions: [ask.("The retry fix", options, 1)]}),
         inbox_record("MT-UNKNOWN", %{pause: env_pause("Waits on the registry token", nil)}),
-        plan.("MT-PLAN", "The split into four sub-tickets", 3),
         inbox_record("MT-ACTION", %{phase_at: ago.(2), questions: [ask.("Pick a name", [], 2)]}),
-        plan.("MT-APPROVED", "Approved already", 4),
+        inbox_record("MT-APPROVED", %{phase: "QA", phase_at: ago.(4), questions: [ask.("Answered already", [], 4)]}),
         inbox_record("MT-HTTP", %{pause: env_pause("Running again", ago.(5))})
       ])
 
@@ -2382,7 +2347,7 @@ defmodule SymphonyElixir.ExtensionsTest do
       seconds_since_last_run: nil
     }
 
-    in_review = %{approved | issue_id: "issue-MT-PR", identifier: "MT-PR", state: "Plan Review"}
+    in_review = %{approved | issue_id: "issue-MT-PR", identifier: "MT-PR", state: "QA"}
     snapshot = static_snapshot()
     snapshot = %{snapshot | watching: snapshot.watching ++ [approved, in_review], running: Enum.map(snapshot.running, &%{&1 | issue_id: "issue-MT-HTTP"})}
     orchestrator_name = Module.concat(__MODULE__, :WaitingOnYouOrchestrator)
@@ -2397,27 +2362,25 @@ defmodule SymphonyElixir.ExtensionsTest do
     start_test_endpoint(orchestrator: orchestrator_name, inbox: inbox, snapshot_timeout_ms: 50)
 
     waiting = json_response(get(build_conn(), "/api/v1/state"), 200)["waiting_on_you"]
-    assert Enum.map(waiting, & &1["issue_identifier"]) == ["MT-PLAN", "MT-ACTION", "MT-PR", "MT-UNKNOWN"]
+    assert Enum.map(waiting, & &1["issue_identifier"]) == ["MT-ACTION", "MT-PR", "MT-UNKNOWN"]
 
     assert [
              %{
-               "issue_id" => "issue-MT-PLAN",
-               "title" => "Title of MT-PLAN",
-               "url" => "https://linear.app/example/issue/MT-PLAN",
-               "state" => "Plan Review",
-               "kind" => "plan",
+               "issue_id" => "issue-MT-ACTION",
+               "title" => "Title of MT-ACTION",
+               "url" => "https://linear.app/example/issue/MT-ACTION",
+               "kind" => "action",
                "decision" => false,
-               "headline" => "The split into four sub-tickets",
+               "headline" => "Pick a name",
                "waiting_since" => waiting_since,
                "waiting_seconds" => waiting_seconds
              },
-             %{"kind" => "action", "decision" => false, "headline" => "Pick a name"},
-             %{"kind" => "action", "decision" => true, "state" => "Plan Review", "headline" => "The retry fix"},
+             %{"kind" => "action", "decision" => true, "state" => "QA", "headline" => "The retry fix"},
              %{"kind" => "blocked", "waiting_since" => nil, "waiting_seconds" => nil}
            ] = waiting
 
     assert is_binary(waiting_since)
-    assert waiting_seconds in 10_799..10_860
+    assert waiting_seconds in 7_199..7_260
   end
 
   test "the state api shows each repository's GitHub webhook delivery health" do

@@ -4,8 +4,8 @@ This standard covers every question a person is asked, whatever raises it: an ag
 `linear_request_human_action`, a plan's open choices, a rework that failed the same way twice, and
 the requests Symphony raises itself. Each one goes through one writer
 (`SymphonyElixir.DecisionRequest`), which checks it against this standard, records it and shows it
-in the Inbox with "Answer in my own words"; the answer is written into the ticket's Decisions
-section, which every later run reads. A decision request is read by the Director in the Inbox. The Director decides like a film director: they want the picture
+in the Inbox with "Answer in my own words"; the answer is recorded among the ticket's decisions in
+Symphony's record, which every later run reads. A decision request is read by the Director in the Inbox. The Director decides like a film director: they want the picture
 brighter or darker, not the f-stop. Every field of a request is written in their words.
 
 This is the standard. The tool description and the agent instructions repeat it, and the tool

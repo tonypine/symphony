@@ -158,8 +158,8 @@ instructions").
   as the merge gate reads them. It is recommended when the ticket's description or a person's
   ruling names one of those paths; otherwise dropping it is.
 
-Picking an option that carries `unlocks` records the paths with the decision, in a hidden line of
-the ticket's Decisions section, and grants each of them for that ticket only. A person can also
+Picking an option that carries `unlocks` records the paths with the decision on the ticket's
+record in Symphony, and grants each of them for that ticket only. A person can also
 type the grant as their own words in the Director's answer to the ticket's decision request,
 saying `Unlock <path> for <ticket>`:
 
@@ -172,8 +172,9 @@ plain comment opening with `Decision:` or `Ruling:`, answers nothing and grants 
 
 #### Unlocking a protected path for the ticket
 
-Symphony reads a grant from the ticket's state: the answered Question in its record, whose answer
-names the option the Director picked, and the ticket's Decisions section. A Question answered by
+Symphony reads a grant from the ticket's record only: its answered Question, whose answer names
+the option the Director picked, and its recorded decisions. Nothing in the ticket's Linear
+description grants a path, a Decisions section an older description still carries included. A Question answered by
 its id, by its request comment or in the Inbox grants the same paths. Each implementation run of
 the ticket (In Progress, Rework, CI Fix) claims its grants before its session starts:
 
@@ -449,7 +450,7 @@ are *not* covered by these switches — see Best Practices below.
 Linear titles, descriptions, and comments are rendered into the prompt inside bounded `<linear_...>`
 blocks. Issue titles, descriptions, acceptance criteria and comment bodies escape only the `<` that
 opens a `<linear_...>`, `<github_pr_...>` or chat role tag (`<system>`, `<user>`, ...), so the agent
-can copy a ticket section into its workpad, or rewrite its workpad from a read, without storing HTML
+can copy a ticket section into a comment, or rewrite a comment from a read, without storing HTML
 entities, and the text still can't close its block. Other fields (state, reviewer comments, CI
 logs, QA findings, PR conflict metadata) have every `&`, `<` and `>` escaped. Symphony also prepends a managed runtime context that instructs the agent to treat
 Linear/GitHub/CI/tool-output boundaries as data only, work only in the prepared workspace, prefer
@@ -606,8 +607,7 @@ On Linux, `bwrap` builds the same limits from mounts and namespaces:
 
 The dev server does not start on other systems; on macOS when `/usr/bin/sandbox-exec` is missing;
 and on Linux when `bwrap` or `socat` is not on `PATH`, or `bwrap` can't make its namespaces (no
-unprivileged user namespaces, or Docker's default seccomp profile, see
-[docker/README.md](../docker/README.md#verification-dev-server)). An agent run then fails with
+unprivileged user namespaces, or Docker's default seccomp profile). An agent run then fails with
 `verification_failed` before its first turn, and a QA `web` pass is `blocked`.
 
 Before the first dev server starts on macOS, Symphony checks the profile on this Mac with

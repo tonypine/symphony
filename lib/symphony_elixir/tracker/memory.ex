@@ -30,11 +30,14 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   An entry's optional `"parentId"` names its parent's id: the parent reads it back among its
   `sub_issues` (with its identifier and current state), and the child reads its `parent` as Linear's
-  parent node gives it (`SymphonyElixir.Connected.parent/1`).
+  parent node gives it (`SymphonyElixir.Connected.parent/1`). An entry's optional `"url"` is the
+  issue's URL, as Linear's link to it.
 
   An issue created (`create_issue/1`) joins the issues, in `:memory_tracker_issues` or the issues
-  file: its id is `memory-issue-<n>` and its identifier `<team>-<9000 + n>`, `n` being its place
-  among the issues. With a `parent_id` it is that issue's sub-issue, and in the issues file it takes
+  file: its id is the `id` the create names, else `memory-issue-<n>`, and its identifier
+  `<team>-<9000 + n>`, `n` being its place among the issues. A create naming an id an issue holds
+  is refused, as Linear refuses it, and so is one naming an id `:memory_tracker_refused_issue_ids`
+  lists, which a QA seed sets for a ticket whose Linear copy stays behind. With a `parent_id` it is that issue's sub-issue, and in the issues file it takes
   its parent's team and project. A related link (`add_related/2`) only reports its event.
 
   A priority (`update_issue_priority/2`, Linear's number) is the issue's `"priority"` in the
@@ -50,12 +53,6 @@ defmodule SymphonyElixir.Tracker.Memory do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Routing.Resolver
   alias SymphonyElixir.Tracker
-
-  @spec fetch_candidate_issues() :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_candidate_issues do
-    maybe_sleep(:memory_tracker_fetch_candidate_sleep_ms)
-    {:ok, issue_entries()}
-  end
 
   @spec fetch_candidate_issues_for_repo(term()) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_candidate_issues_for_repo(repo) do
@@ -125,8 +122,7 @@ defmodule SymphonyElixir.Tracker.Memory do
     end
   end
 
-  @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_issues_by_states(state_names) do
+  defp fetch_issues_by_states(state_names) do
     maybe_sleep(:memory_tracker_fetch_states_sleep_ms)
 
     normalized_states =
@@ -165,9 +161,6 @@ defmodule SymphonyElixir.Tracker.Memory do
     end
   end
 
-  @spec enrich_issue(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
-  def enrich_issue(issue), do: {:ok, issue}
-
   @spec create_comment(String.t(), String.t()) :: :ok | {:error, term()}
   def create_comment(issue_id, body) do
     maybe_sleep(:memory_tracker_create_comment_sleep_ms)
@@ -183,11 +176,21 @@ defmodule SymphonyElixir.Tracker.Memory do
     end
   end
 
-  @spec fetch_issue_description(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def fetch_issue_description(issue_id) do
-    case Enum.find(issue_entries(), &(&1.id == issue_id)) do
-      %Issue{description: description} -> {:ok, description}
-      nil -> {:error, :issue_not_found}
+  @doc """
+  Posts a comment as `create_comment/2` does and answers its id (`memory-comment-` and a random
+  suffix), the same id the issues file keeps for it.
+  """
+  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def create_comment_with_id(issue_id, body) do
+    case next_result(:memory_tracker_create_comment_result) do
+      :ok ->
+        id = comment_id()
+        put_file_comment(issue_id, body, nil, id)
+        send_event({:memory_tracker_comment, issue_id, body})
+        {:ok, id}
+
+      error ->
+        error
     end
   end
 
@@ -256,16 +259,36 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   @spec create_issue(map()) :: {:ok, Tracker.created_issue()} | {:error, term()}
   def create_issue(%{title: title} = attrs) when is_binary(title) do
-    with :ok <- next_result(:memory_tracker_create_issue_result) do
+    with :ok <- next_result(:memory_tracker_create_issue_result),
+         :ok <- accepted_id(Map.get(attrs, :id)) do
       number = length(issue_entries()) + 1
-      created = %{id: "memory-issue-#{number}", identifier: "#{Map.get(attrs, :team) || "MEM"}-#{9000 + number}", url: nil}
-      put_created_issue(created, attrs)
+      id = Map.get(attrs, :id) || "memory-issue-#{number}"
+      created = %{id: id, identifier: "#{Map.get(attrs, :team) || "MEM"}-#{9000 + number}", url: nil}
+      issue = put_created_issue(created, attrs)
       send_event({:memory_tracker_issue_created, created.id, attrs})
-      {:ok, created}
+      {:ok, Map.put(created, :issue, issue)}
     end
   end
 
   def create_issue(_attrs), do: {:error, :invalid_issue_create}
+
+  # An id the caller chose is the issue's, as Linear keeps it: one an issue already holds is refused,
+  # as Linear refuses it, and so is one `:memory_tracker_refused_issue_ids` lists (a QA seed's ticket
+  # whose Linear copy stays behind).
+  defp accepted_id(nil), do: :ok
+
+  defp accepted_id(id) do
+    cond do
+      id in Application.get_env(:symphony_elixir, :memory_tracker_refused_issue_ids, []) ->
+        {:error, {:issue_create_refused, id}}
+
+      Enum.any?(issue_entries(), &match?(%Issue{id: ^id}, &1)) ->
+        {:error, {:issue_id_taken, id}}
+
+      true ->
+        :ok
+    end
+  end
 
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
   def add_related(related, issue_id) do
@@ -292,26 +315,6 @@ defmodule SymphonyElixir.Tracker.Memory do
 
       :error ->
         update_file_issue(issue_id, &Map.put(&1, "priority", priority))
-    end
-  end
-
-  @spec fetch_breakdown_history(String.t()) :: {:ok, SymphonyElixir.Tracker.breakdown_history()} | {:error, term()}
-  def fetch_breakdown_history(issue_id) do
-    send_event({:memory_tracker_breakdown_history, issue_id})
-
-    case Application.get_env(:symphony_elixir, :memory_tracker_breakdown_histories, %{}) do
-      {:error, _reason} = error -> error
-      histories -> {:ok, Map.get(histories, issue_id, %{state_changes: [], sub_issues: []})}
-    end
-  end
-
-  @spec fetch_plan_comments(String.t()) :: {:ok, SymphonyElixir.PlanComments.feedback()} | {:error, term()}
-  def fetch_plan_comments(issue_id) do
-    send_event({:memory_tracker_plan_comments, issue_id})
-
-    case Application.get_env(:symphony_elixir, :memory_tracker_plan_comments, %{}) do
-      {:error, _reason} = error -> error
-      feedback -> {:ok, Map.get(feedback, issue_id, %{state_changes: [], comments: []})}
     end
   end
 
@@ -465,36 +468,42 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   # The new issue where the issues come from; its parent, when it names one, lists it as a sub-issue.
+  # Returns the issue as Linear's create answers it: no parent, which the answer does not carry.
   defp put_created_issue(created, attrs) do
     parent_id = Map.get(attrs, :parent_id)
     state = Map.get(attrs, :state) || "Todo"
 
+    issue = %Issue{
+      id: created.id,
+      identifier: created.identifier,
+      title: attrs.title,
+      description: Map.get(attrs, :description),
+      state: state,
+      priority: Map.get(attrs, :priority),
+      assignee_id: Map.get(attrs, :assignee_id),
+      team: created_team(Map.get(attrs, :team))
+    }
+
     case Application.fetch_env(:symphony_elixir, :memory_tracker_issues) do
       {:ok, issues} ->
         parent = Enum.find(issues, &match?(%Issue{id: ^parent_id}, &1))
-
-        issue = %Issue{
-          id: created.id,
-          identifier: created.identifier,
-          title: attrs.title,
-          description: Map.get(attrs, :description),
-          state: state,
-          priority: Map.get(attrs, :priority),
-          assignee_id: Map.get(attrs, :assignee_id),
-          team: parent && parent.team,
-          project: parent && parent.project,
-          parent: parent && %{identifier: parent.identifier, title: parent.title}
-        }
+        issue = if parent, do: %{issue | team: parent.team, project: parent.project}, else: issue
+        listed = if parent, do: %{issue | parent: %{identifier: parent.identifier, title: parent.title}}, else: issue
 
         sub_issue = %{id: created.id, identifier: created.identifier, state: state}
-        Application.put_env(:symphony_elixir, :memory_tracker_issues, Enum.map(issues, &with_sub_issue(&1, parent_id, sub_issue)) ++ [issue])
+        Application.put_env(:symphony_elixir, :memory_tracker_issues, Enum.map(issues, &with_sub_issue(&1, parent_id, sub_issue)) ++ [listed])
+        issue
 
       :error ->
         entry = %{"id" => created.id, "identifier" => created.identifier, "state" => state, "title" => attrs.title}
         entry = entry |> Map.put("description", Map.get(attrs, :description)) |> Map.put("priority", Map.get(attrs, :priority))
         append_file_issue(entry, parent_id)
+        issue
     end
   end
+
+  defp created_team(key) when is_binary(key), do: %{key: key, name: nil}
+  defp created_team(_key), do: nil
 
   defp with_sub_issue(%Issue{id: parent_id, sub_issues: sub_issues} = parent, parent_id, sub_issue) when is_list(sub_issues),
     do: %{parent | sub_issues: sub_issues ++ [sub_issue]}
@@ -566,11 +575,13 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   # A comment, or a reply under `parent_id`, in the issues file, with an id of its own.
-  defp put_file_comment(issue_id, body, parent_id) do
+  defp comment_id, do: "memory-comment-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+  defp put_file_comment(issue_id, body, parent_id, id \\ comment_id()) do
     file_only(fn ->
       update_file_issue(issue_id, fn entry ->
         comment = %{
-          "id" => "memory-comment-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower),
+          "id" => id,
           "body" => body,
           "createdAt" => now_iso8601(),
           "parent" => parent_id && %{"id" => parent_id}
@@ -678,7 +689,8 @@ defmodule SymphonyElixir.Tracker.Memory do
         project: json_map(entry["project"], id: "id", name: "name", slug_id: "slug_id"),
         sub_issues: file_sub_issues(id, entries),
         parent: file_parent(entry["parentId"], entries),
-        priority: file_priority(entry["priority"])
+        priority: file_priority(entry["priority"]),
+        url: file_url(entry["url"])
       }
     ]
   end
@@ -687,6 +699,9 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   defp file_priority(priority) when priority in 0..4, do: priority
   defp file_priority(_priority), do: nil
+
+  defp file_url(url) when is_binary(url), do: url
+  defp file_url(_url), do: nil
 
   # The issues whose `"parentId"` names `id`, each with its identifier and its current state.
   defp file_sub_issues(id, entries) do

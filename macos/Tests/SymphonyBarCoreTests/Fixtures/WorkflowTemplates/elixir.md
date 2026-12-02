@@ -5,12 +5,11 @@ hooks:
   # Runs once in each new workspace, before the agent starts.
   after_create: |
     mise trust && mise exec -- mix deps.get
-# The body's last line expands to Symphony's playbook. It leaves out these two partials, which the
+# The body's last line expands to Symphony's playbook. It leaves out this partial, which the
 # body's Step 1 relies on.
 playbook:
   lockfile: mix.lock
   partials:
-    workpad_bootstrap: 55
     reproduce_and_blast_radius: 56
 ---
 
@@ -37,13 +36,13 @@ You are working on a Linear ticket `{{ issue.identifier }}` in the `acme/billing
 - Step 0, route: fetch the issue and route it per the Status map below. For `Todo`, move the issue to
   `In Progress` before any other tool call. If the branch's pull request is closed or merged, start a fresh
   branch from `origin/main`. A ticket with the `plan` label follows `Parent tickets` instead of Steps 1 and 2.
-- Step 1, start: find or create the workpad, then capture a reproduction signal and the blast radius before
-  the first edit (both below).
-- Step 2, execute: merge the latest `origin/main` into the branch, implement the plan with the workpad
-  checklist current, and run the checks and the tests of the changed code (see Commands) until they pass.
+- Step 1, start: read the ticket's plan and events (`ticket_plan`, `ticket_events`), then capture a reproduction
+  signal and the blast radius before the first edit (both below).
+- Step 2, execute: merge the latest `origin/main` into the branch, implement the plan, and run the checks and the
+  tests of the changed code (see Commands) until they pass.
   Review `git diff origin/main..HEAD` for debug output, stray files and temporary edits, then commit. Push
   and open a pull request against `main` linked to the issue: that push hands the ticket to `Code Review`.
-  Keep validation evidence in the workpad, not in the pull request body.
+  Keep validation evidence on the ticket's record, not in the pull request body.
 - Step 3, review: in `Code Review`, `QA` and `Merging`, make no changes; Symphony brings review comments back
   as `In Progress` on the same pull request.
 - Step 4, rework: continue on the same pull request and branch, address what sent it back, and push.

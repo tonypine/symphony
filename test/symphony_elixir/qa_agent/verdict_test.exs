@@ -89,7 +89,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
         "status" => "Failed",
         "details" => " clipped ",
         "evidence" => "qa-evidence/a.png",
-        "checklist" => true,
+        "check" => " c2 ",
         "gap" => "Clipped pane",
         "defect" => " clip ",
         "blocked_by" => "TP-1",
@@ -103,7 +103,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
                status: "fail",
                details: "clipped",
                evidence: ["qa-evidence/a.png"],
-               checklist: true,
+               check: "c2",
                gap: "Clipped pane",
                defect: "clip",
                blocked_by: ["TP-1"],
@@ -121,7 +121,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
       assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "score" => 3}]}) == {:error, :invalid_step_field}
       assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "blocked_by" => [1]}]}) == {:error, :invalid_evidence}
       assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "details" => 1}]}) == {:error, :invalid_steps}
-      assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "checklist" => "yes"}]}) == {:error, :invalid_steps}
+      assert Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "pass", "check" => 1}]}) == {:error, :invalid_steps}
 
       assert {:ok, %{steps: [%{name: "a", status: "skipped", details: "", evidence: []}]}} =
                Verdict.from_map(%{"verdict" => "pass", "steps" => [%{"name" => "a", "status" => "SKIP"}]})
@@ -223,7 +223,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
           {:missing_fail_findings, "a fail needs at least one finding or failing step."},
           {:missing_blocked_reason, "a blocked verdict needs a non-empty `reason`."},
           {:unknown_field, "the verdict names a field the tool does not take; use only the fields of the valid shape."},
-          {:invalid_step_field, "a step names a field the tool does not take; a step takes name, status, details, evidence, environment, checklist, gap, blocked_by and defect."},
+          {:invalid_step_field, "a step names a field the tool does not take; a step takes name, status, details, evidence, environment, check, gap, blocked_by and defect."},
           {:invalid_finding_field, "a finding names a field the tool does not take; a finding takes summary, step, viewport, expected, actual and evidence."},
           {:invalid_step_environment, "a step's `environment` must be fixture or live."},
           {:invalid_evidence, "`evidence` and `blocked_by` must be lists of strings."},

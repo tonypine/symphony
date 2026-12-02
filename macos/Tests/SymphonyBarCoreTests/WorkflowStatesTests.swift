@@ -2,20 +2,20 @@ import XCTest
 @testable import SymphonyBarCore
 
 final class WorkflowStatesTests: XCTestCase {
-    func testReadsTheFiveNamesFromABlock() throws {
+    func testReadsTheFourNamesFromABlock() throws {
         let yaml = """
             issues:
               states:
                 code_review: Review
                 qa: QA
-                plan_review: Plan Review
                 epic_review: Epic Review
                 ci_fix: CI Fix
             """
         XCTAssertEqual(
             try WorkflowStates.values(in: yaml),
-            WorkflowStates(codeReview: "Review", qa: "QA", planReview: "Plan Review", epicReview: "Epic Review", ciFix: "CI Fix")
+            WorkflowStates(codeReview: "Review", qa: "QA", epicReview: "Epic Review", ciFix: "CI Fix")
         )
+        XCTAssertEqual(WorkflowStates.keys, ["code_review", "qa", "epic_review", "ci_fix"])
     }
 
     func testMissingKeysFallBackToSymphonyDefaults() throws {
@@ -44,7 +44,7 @@ final class WorkflowStatesTests: XCTestCase {
         let updated = try WorkflowStates.updating(
             yaml,
             from: WorkflowStates(),
-            to: WorkflowStates(codeReview: "Review", qa: "QA", planReview: "Plan Review", epicReview: "Epic Review", ciFix: "CI Fix")
+            to: WorkflowStates(codeReview: "Review", qa: "QA", epicReview: "Epic Review", ciFix: "CI Fix")
         )
         XCTAssertTrue(updated.contains("code_review: Review"))
         XCTAssertTrue(updated.contains("qa: QA"))

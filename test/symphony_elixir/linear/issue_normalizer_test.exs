@@ -128,13 +128,23 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
       refute Map.has_key?(issue, :blocked_by)
       assert issue.sub_issues == [%{id: "c1", identifier: "TP-3", state: "Done"}, %{id: "c2", identifier: nil, state: nil}]
     end
+
+    test "names the issue's parent by identifier and title, and none when it has none or it is malformed" do
+      node = %{"id" => "c1", "identifier" => "TP-3", "parent" => %{"identifier" => "TP-1", "title" => "The epic"}}
+
+      parent = %{identifier: "TP-1", title: "The epic", done: 0, total: 0, children: []}
+      assert IssueNormalizer.from_graphql_node(node, nil).parent == parent
+      assert IssueNormalizer.from_graphql_node(Map.put(node, "parent", nil), nil).parent == nil
+      assert IssueNormalizer.from_graphql_node(Map.put(node, "parent", %{"title" => "No identifier"}), nil).parent == nil
+      assert IssueNormalizer.from_graphql_node(Map.delete(node, "parent"), nil).parent == nil
+    end
   end
 
   describe "comments/1" do
-    test "keeps the workpad then the newest others, three in all, without empty bodies" do
+    test "keeps the newest three, whatever their heading, without empty bodies" do
       nodes =
         [
-          %{"body" => "## Symphony Workpad\n\nplan", "user" => %{"name" => "Symphony"}},
+          %{"body" => "## Progress\n\nplan", "user" => %{"name" => "Symphony"}},
           %{"body" => "one", "user" => %{"name" => " "}},
           %{"body" => "   "},
           %{"body" => "two"},
@@ -143,9 +153,9 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
         ]
 
       assert [
-               %{author: "Symphony", body: "## Symphony Workpad\n\nplan"},
                %{body: "three", created_at: ~U[2026-10-29 09:00:00Z]},
-               %{body: "two", author: "Unknown"}
+               %{body: "two", author: "Unknown"},
+               %{body: "one", author: "Unknown"}
              ] = IssueNormalizer.comments(%{"comments" => %{"nodes" => nodes}})
 
       assert [%{body: "two"}, %{body: "one", author: "Unknown"}] =
@@ -155,26 +165,17 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
     end
   end
 
-  describe "comment_from_webhook_data/1" do
-    test "is the comment with its id, cut as the poll cuts it" do
-      data = fixture("comment_create.json")["data"]
+  describe "the fields a create asks of the issue it creates" do
+    test "are the ones the record is built from, so the new ticket is never read back" do
+      fields = IssueNormalizer.created_issue_fields()
 
-      assert IssueNormalizer.comment_from_webhook_data(data) == %{
-               id: "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
-               author: "Ada Operator",
-               body: "Ship the normaliser first, then the parser.",
-               created_at: ~U[2026-10-29 09:20:41.377Z]
-             }
+      for field <- ~w(id identifier title description priority branchName url createdAt updatedAt) do
+        assert fields =~ ~r/^\s*#{field}$/m, "#{field} is not asked"
+      end
 
-      long = IssueNormalizer.comment_from_webhook_data(%{"id" => "c1", "body" => String.duplicate("a", 900)})
-      assert String.length(long.body) == 800
-      assert IssueNormalizer.comment_from_webhook_data(%{"id" => "c1", "body" => nil}).body == ""
-    end
-
-    test "is nil without an id" do
-      assert IssueNormalizer.comment_from_webhook_data(%{"body" => "hi"}) == nil
-      assert IssueNormalizer.comment_from_webhook_data(%{"id" => ""}) == nil
-      assert IssueNormalizer.comment_from_webhook_data(nil) == nil
+      for selection <- ["state { name }", "team { key name }", "project { id name slugId }", "assignee { id }", "labels { nodes { name } }"] do
+        assert fields =~ selection
+      end
     end
   end
 end

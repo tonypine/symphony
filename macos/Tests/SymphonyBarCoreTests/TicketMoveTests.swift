@@ -146,7 +146,7 @@ final class TicketMoveTests: XCTestCase {
 
         XCTAssertEqual(page.phaseName, "Backlog")
         let menu = try XCTUnwrap(page.moveMenu)
-        XCTAssertEqual(menu.entries.count, 13)
+        XCTAssertEqual(menu.entries.count, 12)
         XCTAssertEqual(menu.entries.first?.name, "Backlog")
         XCTAssertEqual(menu.entries.last?.name, "Canceled")
         XCTAssertEqual(menu.entries.filter(\.isCurrent).map(\.name), ["Backlog"])

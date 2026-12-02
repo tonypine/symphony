@@ -176,7 +176,7 @@ final class DesignGuardTests: XCTestCase {
 
     func testTheSharedButtonStyleAndTheIconButtonDoNotCount() {
         XCTAssertEqual(scan("""
-        Button("Approve Plan") { approve() }
+        Button("Approve and Merge") { approve() }
             .keyboardShortcut(.defaultAction)
             .directorButton(.primary, disabledReason: reason)
         Button {

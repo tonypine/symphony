@@ -7,6 +7,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   `SymphonyElixir.TicketChecks`): every ask, the current plan, its checks with where each stands,
   and the tagged notes of the ticket and of its parent. A ticket that is not groomed has no plan
   and no checks.
+  `ticket_repo` reads the repository the ticket's record belongs to: its key, GitHub repository,
+  base branch and workflow (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`).
 
   The ticket comes from the session context, never from an argument, as
   `SymphonyElixir.AgentTools.Linear` does. Symphony fills what the agent cannot vouch for: the
@@ -39,20 +41,17 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   alias SymphonyElixir.{
     Artifacts,
     PathSafety,
-    PhaseSteps,
     PromptSafety,
     QaPreCheck,
     RunStore,
     TicketChecks,
     TicketEvents,
     TicketPlan,
-    Workpad,
     WorkspaceHead
   }
 
-  alias SymphonyElixir.Config.Schema.Phases
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.TicketEvents.{Event, Types}
-  alias SymphonyElixir.Workpad.Projection
 
   @max_limit 200
   @screenshot_exts ~w(.png .jpg .jpeg)
@@ -61,7 +60,6 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @type context :: %{
           optional(:issue) => map() | nil,
           optional(:issue_id) => String.t() | nil,
-          optional(:repo_key) => String.t() | nil,
           optional(:workspace) => Path.t() | nil,
           optional(:run_id) => String.t() | nil,
           optional(:run_kind) => String.t() | nil,
@@ -80,6 +78,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "name" => "ticket_events",
         "description" =>
           "Read the current ticket's history of events (Symphony's ledger), oldest first: findings, steps, evidence, notes, runs, verdicts and moves. " <>
+            "What the ticket waited on from moment to moment and its past pauses (#{Enum.map_join(TicketEvents.wait_types(), ", ", &"`#{&1}`")}) are left out unless `types` names them. " <>
             "Each event carries its id, seq, time, type, actor, summary, payload, the head it was recorded on and its artifacts (id, kind, label, url). " <>
             "A finding's `finding.recorded` carries `finding`: its `state` (`open`, `resolved_awaiting_qa`, `reopened`, `confirmed`), its `resolution` and the head it was `resolved_on`, the event that `reopened_by` it and the resolution it `superseded`, and the verdict's `confirmed_by`. " <>
             "`open_findings: true` keeps the findings QA has not confirmed fixed (open, resolved awaiting QA, reopened); `types`, `since` (ISO 8601, exclusive), `run_id` and `limit` (at most #{@max_limit}) narrow the read.",
@@ -101,7 +100,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
           "Record an event on the current ticket's history. A run records `finding.resolved` (an open or reopened finding it fixed, by `finding_id`; Symphony fills the head that fixes it), " <>
             "a delegated step's `step.started` and `step.completed` (`outcome` `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, or `skipped` with a `reason`; Symphony records machine and orchestrated steps), " <>
             "`evidence` (with an optional `proof`: the walkthrough `step` number and the `test` that proves it; its measured values as `measures`, each a `measure`; " <>
-            "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), `checklist.answered`, " <>
+            "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), " <>
+            "`tests.ran` (`run_tests` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
             "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, `qa`, `design`, `attached`, or `ci` for a `proof: ci` check the pull request's own CI run proves, with `details` naming the checks and the head) and `note` " <>
             "(with an optional `tag`: `discovery` for something found that is not this ticket's to solve, `base_fault` for a fault of the base branch); " <>
             "a QA run also records `finding.recorded`, and an implementation, rework or review-feedback run `brief.written` " <>
@@ -128,6 +128,14 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "description" =>
           "Read what the current ticket works from: `ask` (what a person asked for, word for word, oldest first), `plan` (the current plan: its version, summary, text, shape, layers and size; null when the ticket has none), " <>
             "`checks` (the plan's checks, each with its id, kind, statement, how it is proved and its `state`: `open`, `proved` or `waived`) and `notes` (the tagged notes of this ticket and of its parent). " <>
+            "It takes no argument.",
+        "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      },
+      %{
+        "name" => "ticket_repo",
+        "description" =>
+          "Read the repository the current ticket belongs to, from Symphony's record: its `key`, its `github_repository` (`owner/repo`, null when it has none), its `base_branch`, " <>
+            "and its `workflow`, the `WORKFLOW.md` Symphony reads for it (`file`, `source` `ref` or `local`, and `read_from`: the remote base branch for `ref`, the file's path for `local`). " <>
             "It takes no argument.",
         "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
       }
@@ -176,8 +184,22 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     %{
       "ticket_events" => ["types", "since", "run_id", "open_findings", "limit"],
       "ticket_record" => ["type", "payload", "artifacts", "parent"],
-      "ticket_plan" => []
+      "ticket_plan" => [],
+      "ticket_repo" => []
     }
+  end
+
+  @doc """
+  `ticket_repo`: the attributes of the repository the current ticket's record belongs to
+  (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`), or the `no_ticket` or `no_repo` refusal,
+  logged.
+  """
+  @spec repo(context()) :: {:ok, map()} | {:error, error()}
+  def repo(context) do
+    case TicketRepo.attributes(context) do
+      {:ok, attributes} -> {:ok, attributes}
+      {:error, reason} -> repo_refusal(reason)
+    end
   end
 
   @doc "`ticket_events`: the current ticket's events `args` keeps (see the moduledoc)."
@@ -185,7 +207,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   def events(context, args) do
     with {:ok, %{issue_id: issue_id}} <- ticket(context),
          {:ok, opts} <- query_opts(args),
-         events when is_list(events) <- TicketEvents.query(issue_id, opts),
+         events when is_list(events) <- TicketEvents.query(issue_id, without_waits(opts)),
          stored when is_list(stored) <- RunStore.list_ticket_events(issue_id, []) do
       findings = stored |> TicketEvents.findings() |> Map.new(&{&1.finding.id, &1})
       {:ok, %{"events" => Enum.map(events, &(&1 |> event_json() |> put_present("finding", finding_json(findings[&1.id]))))}}
@@ -245,12 +267,10 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp finding_state(state), do: Atom.to_string(state)
 
   @doc """
-  `ticket_record`: records `args`' event on the current ticket (see the moduledoc). A step event
-  projects the workpad (`SymphonyElixir.Workpad.Projection`) with `opts`' `:linear_client` and
-  `:settings`.
+  `ticket_record`: records `args`' event on the current ticket (see the moduledoc).
   """
   @spec record(context(), map(), keyword()) :: {:ok, map()} | {:error, error() | term()}
-  def record(context, args, opts \\ []) do
+  def record(context, args, _opts \\ []) do
     type = Map.get(args, "type")
     run_kind = Map.get(context, :run_kind)
 
@@ -273,7 +293,6 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
              parent: parent,
              artifacts: artifact_ids
            ) do
-      project(type, ticket, run_kind, Keyword.take(opts, [:linear_client, :settings]))
       {:ok, %{"event" => event_json(event)}}
     end
   end
@@ -282,48 +301,29 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp write(ticket, "check.proved", payload, opts), do: TicketChecks.prove(ticket.repo_key, ticket.issue_id, payload, opts)
   defp write(ticket, type, payload, opts), do: TicketEvents.record(ticket.repo_key, ticket.issue_id, type, payload, opts)
 
-  # A delegated step's event changes the workpad's Plan, rendered in the run's step-list order
-  # (`SymphonyElixir.Workpad.Projection`), as the step runner's own step events do.
-  defp project(type, ticket, run_kind, opts) when type in ["step.started", "step.completed"],
-    do: Projection.project_later({:ticket, ticket.repo_key, ticket.issue_id}, [steps: PhaseSteps.steps(Phases.kind(run_kind))] ++ opts)
-
-  defp project(_type, _ticket, _run_kind, _opts), do: :ok
-
   @doc """
-  Writes the agent's comment `body` with `write` (`linear_update_comment`). A workpad body of the
-  current ticket is written under the workpad projection's lock, with Symphony's Plan and
-  Validation put in (`SymphonyElixir.Workpad.Projection.write_agent_body/4`), so a projection
-  started by a step event never writes the agent's newer Notes back to older ones. Any other body
-  is written as it is.
-  """
-  @spec write_comment(context(), term(), (term() -> result), keyword()) :: result when result: term()
-  def write_comment(context, body, write, opts \\ []) when is_function(write, 1) do
-    with true <- Workpad.workpad_body?(body),
-         {:ok, ticket} <- ticket(context) do
-      steps = PhaseSteps.steps(Phases.kind(Map.get(context, :run_kind)))
-      Projection.write_agent_body(ticket.issue_id, body, write, [steps: steps] ++ Keyword.take(opts, [:linear_client, :settings]))
-    else
-      _not_a_workpad_or_no_ticket -> write.(body)
-    end
-  end
-
-  @doc """
-  The ticket the session `context` names (`issue_id` and `repo_key`, else its issue's), or the
-  `no_ticket` refusal. The qa_* picture tools check it before they take a picture
+  The ticket the session `context` names (its `issue_id`, else its issue's) with the repository its
+  record belongs to, or the `no_ticket` (no ticket) or `no_repo` (no configured repository)
+  refusal. The qa_* picture tools check it before they take a picture
   (`SymphonyElixir.AgentTools.QaPictures`).
   """
   @spec current_ticket(context()) :: {:ok, %{issue_id: String.t(), repo_key: String.t()}} | {:error, error()}
   def current_ticket(context), do: ticket(context)
 
+  # The run's ticket and the repository its record belongs to (`SymphonyElixir.AgentTools.TicketRepo`).
   defp ticket(context) do
-    issue = Map.get(context, :issue) || %{}
-    issue_id = present(Map.get(context, :issue_id)) || present(Map.get(issue, :id))
-    repo_key = present(Map.get(context, :repo_key)) || present(Map.get(issue, :repo_key))
-
-    if issue_id && repo_key,
-      do: {:ok, %{issue_id: issue_id, repo_key: repo_key}},
-      else: refusal("no_ticket", "This session has no current ticket.")
+    case TicketRepo.ticket(context) do
+      {:ok, ticket} -> {:ok, ticket}
+      {:error, reason} -> repo_refusal(reason)
+    end
   end
+
+  defp repo_refusal(:missing_issue_id), do: refusal("no_ticket", "This session has no current ticket.")
+  defp repo_refusal(reason), do: refusal("no_repo", "The ticket's record names no configured repository (#{inspect(reason)}).")
+
+  # What the ticket waited on says nothing of its work, so a read that names no types leaves it
+  # out; a read that names the types gets them.
+  defp without_waits(opts), do: if(Keyword.has_key?(opts, :types), do: opts, else: [except: TicketEvents.wait_types()] ++ opts)
 
   defp query_opts(args) do
     Enum.reduce_while(args, {:ok, []}, fn {key, value}, {:ok, opts} ->
@@ -586,7 +586,4 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
-
-  defp present(value) when is_binary(value) and value != "", do: value
-  defp present(_value), do: nil
 end

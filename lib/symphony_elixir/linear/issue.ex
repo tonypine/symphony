@@ -1,18 +1,11 @@
 defmodule SymphonyElixir.Linear.Issue do
   @moduledoc """
   Normalized Linear issue representation used by the orchestrator.
-
-  `last_comment_at` is when the ticket's newest comment was made as Symphony's record of it knows
-  (`SymphonyElixir.TicketState`): an issue rebuilt from the record carries it, one read from Linear
-  carries its `comments` instead and leaves it nil.
   """
 
-  # A human puts the `plan` label on a parent ticket to have it groomed into sub-tickets; it stays on
-  # while the sub-tickets are worked. `breakdown` is its older name, still accepted.
+  # The `plan` label marks an epic parent of the flow before Grooming, closed by its epic review once
+  # its sub-tickets end; Grooming takes it off a ticket it plans. `breakdown` is its older name.
   @breakdown_labels ["plan", "breakdown"]
-  @rework_state "rework"
-  @backlog_state "backlog"
-  @done_state "done"
 
   defstruct [
     :id,
@@ -41,8 +34,7 @@ defmodule SymphonyElixir.Linear.Issue do
     labels: [],
     assigned_to_worker: true,
     created_at: nil,
-    updated_at: nil,
-    last_comment_at: nil
+    updated_at: nil
   ]
 
   # `:unknown` marks a field the source did not carry (a webhook delivery has no children or
@@ -83,8 +75,7 @@ defmodule SymphonyElixir.Linear.Issue do
           labels: [String.t()],
           assigned_to_worker: boolean(),
           created_at: DateTime.t() | nil,
-          updated_at: DateTime.t() | nil,
-          last_comment_at: DateTime.t() | nil
+          updated_at: DateTime.t() | nil
         }
 
   @spec label_names(t()) :: [String.t()]
@@ -93,32 +84,15 @@ defmodule SymphonyElixir.Linear.Issue do
   end
 
   @doc """
-  True when the issue is a plan parent whose plan was approved and is being worked: it has a
-  sub-issue outside `terminal_states` and the plan is not `unapproved_plan?/2`. Such a parent waits
-  instead of being dispatched. A sub-issue without a known state counts as approved and open.
+  True when the issue is a plan parent with a sub-issue outside `terminal_states`. Such a parent
+  waits instead of being dispatched. A sub-issue without a known state counts as open.
   """
   @spec waiting_on_sub_issues?(t(), Enumerable.t(String.t())) :: boolean()
   def waiting_on_sub_issues?(%__MODULE__{} = issue, terminal_states) do
-    breakdown?(issue) and open_sub_issues(issue, terminal_states) != [] and not unapproved_plan?(issue, terminal_states)
+    breakdown?(issue) and open_sub_issues(issue, terminal_states) != []
   end
 
   def waiting_on_sub_issues?(_issue, _terminal_states), do: false
-
-  @doc """
-  True when the issue is a plan parent with open sub-issues, every one of them in `Backlog`,
-  and none `Done`. Approving a plan moves all its `Backlog` sub-issues to `Todo` at once, so none was
-  approved: the breakdown run stopped before handing the plan over for review, or the plan is still
-  under review. A `Backlog` sub-issue a person adds once others are `Done` follows an approved plan.
-  """
-  @spec unapproved_plan?(t(), Enumerable.t(String.t())) :: boolean()
-  def unapproved_plan?(%__MODULE__{sub_issues: sub_issues} = issue, terminal_states) when is_list(sub_issues) do
-    open = open_sub_issues(issue, terminal_states)
-
-    breakdown?(issue) and open != [] and Enum.all?(open, &in_state?(&1, @backlog_state)) and
-      not Enum.any?(sub_issues, &in_state?(&1, @done_state))
-  end
-
-  def unapproved_plan?(_issue, _terminal_states), do: false
 
   @doc "True when the issue is a plan parent with sub-issues, every one of them in `terminal_states`."
   @spec close_out_ready?(t(), Enumerable.t(String.t())) :: boolean()
@@ -127,16 +101,6 @@ defmodule SymphonyElixir.Linear.Issue do
   end
 
   def close_out_ready?(_issue, _terminal_states), do: false
-
-  @doc """
-  True when the issue is a plan parent in `Rework`: a human rejected its plan, so it is
-  broken down again whatever state its sub-issues are in.
-  """
-  @spec replanning?(t()) :: boolean()
-  def replanning?(%__MODULE__{state: state} = issue) when is_binary(state),
-    do: breakdown?(issue) and normalize_state(state) == @rework_state
-
-  def replanning?(_issue), do: false
 
   @doc "True when the issue carries the `plan` label (or `breakdown`, its older name)."
   @spec breakdown?(t()) :: boolean()
@@ -160,9 +124,6 @@ defmodule SymphonyElixir.Linear.Issue do
   end
 
   def open_sub_issues(_issue, _terminal_states), do: []
-
-  defp in_state?(%{state: state}, expected) when is_binary(state), do: normalize_state(state) == expected
-  defp in_state?(_sub_issue, _expected), do: false
 
   defp normalize_state(state), do: state |> String.trim() |> String.downcase()
 end

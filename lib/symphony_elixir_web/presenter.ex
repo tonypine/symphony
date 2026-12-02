@@ -18,7 +18,8 @@ defmodule SymphonyElixirWeb.Presenter do
     ModelNames,
     Orchestrator,
     Pauses,
-    PlanBrief,
+    Providers,
+    ProviderUsage,
     PrWatch,
     Quality,
     ReleaseBuild,
@@ -49,7 +50,6 @@ defmodule SymphonyElixirWeb.Presenter do
   alias SymphonyElixir.Connected.Read, as: ConnectedRead
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Dispatch.Order, as: DispatchOrder
-  alias SymphonyElixir.Dispatch.Shadow, as: DispatchShadow
   alias SymphonyElixir.GitHub.WebhookSetup.Cache, as: WebhookSetupCache
   alias SymphonyElixir.Linear.Webhook, as: LinearWebhook
   alias SymphonyElixir.Linear.Webhook.Deliveries, as: LinearWebhookDeliveries
@@ -73,9 +73,11 @@ defmodule SymphonyElixirWeb.Presenter do
   def state_payload(orchestrator, snapshot_timeout_ms, stray_processes \\ StrayProcesses, inbox \\ Inbox, setup \\ Setup, github_updates \\ []) do
     now = DateTime.utc_now()
     generated_at = now |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    usage_reads = read_provider_usage()
 
     case Orchestrator.snapshot(orchestrator, snapshot_timeout_ms) do
       %{} = snapshot ->
+        usage = Task.await_many(usage_reads, :infinity)
         run_history = Map.get(snapshot, :run_history, [])
         blocked = Map.get(snapshot, :blocked, [])
         shipped_today = Map.get(snapshot, :shipped_today, [])
@@ -128,7 +130,7 @@ defmodule SymphonyElixirWeb.Presenter do
           conductor_runs: ConductorGate.status().running,
           repositories: Enum.map(repositories, &repository_payload/1),
           all_repositories_paused: repositories != [] and Enum.all?(repositories, & &1.pause),
-          providers: snapshot |> Map.get(:providers, []) |> Enum.map(&provider_state_payload/1),
+          providers: snapshot |> Map.get(:providers, []) |> Enum.map(&(&1 |> with_usage(usage) |> provider_state_payload())),
           usage_limits: snapshot |> Map.get(:usage_limits, []) |> Enum.map(&usage_limit_payload(&1, now)),
           stray_processes: stray_processes |> StrayProcesses.warnings() |> Enum.map(&Map.delete(&1, :start_time)),
           budget: normalize_budget(Map.get(snapshot, :budget)),
@@ -139,6 +141,7 @@ defmodule SymphonyElixirWeb.Presenter do
           landing_waits: snapshot |> Map.get(:landing_waits, []) |> Enum.map(&landing_wait_payload/1),
           red_bases: PrWatch.red_bases() ++ ReleaseGate.red_bases(Map.get(snapshot, :dispatch_skipped, []), []),
           issues: watched_issues_payload(records, snapshot),
+          external_keys: external_keys_payload(records),
           silent_waits: Enum.map(PrWatch.silent_waits(), &WatchPayload.silent_wait/1),
           rate_limit: WatchPayload.rate_limit(PrWatch.rate_limit()),
           slot_waiting: snapshot |> Map.get(:slot_waiting, []) |> Enum.map(&(&1 |> slot_waiting_payload() |> status.())),
@@ -153,7 +156,6 @@ defmodule SymphonyElixirWeb.Presenter do
           rate_limits: snapshot.rate_limits,
           linear_usage: normalize_linear_usage(get_in(snapshot, [:polling, :linear, :usage])),
           linear_webhooks: linear_webhooks_payload(),
-          dispatch_shadow: dispatch_shadow_payload(),
           reconcile: reconcile_payload(),
           pause_backfill: pause_backfill_payload(PauseBackfill.summary()),
           records_merged: records_merged_payload(RunStore.get_report(RunStore.records_merged_marker())),
@@ -490,9 +492,9 @@ defmodule SymphonyElixirWeb.Presenter do
     end
   end
 
-  # What the ticket's record adds to its payload: its verdicts, the watcher's block, a plan's brief
-  # (`SymphonyElixir.PlanBrief`), why it does not move (`ticket_status/2`), where it stands
-  # (`SymphonyElixir.Situation`), where it has been (`SymphonyElixir.Lifecycle`) and its pull request
+  # What the ticket's record adds to its payload: its verdicts, the watcher's block, why it does not
+  # move (`ticket_status/2`), where it stands (`SymphonyElixir.Situation`), where it has been
+  # (`SymphonyElixir.Lifecycle`) and its pull request
   # (`SymphonyElixirWeb.PullRequestPayload`), where it sits among the others
   # (`SymphonyElixir.Connected.Read`), its marks: since the person last looked and the note for
   # the next run (`SymphonyElixir.Marks`), its brief (`SymphonyElixir.TicketBrief`), its plan, checks
@@ -505,7 +507,6 @@ defmodule SymphonyElixirWeb.Presenter do
     |> Map.put(:ticket, ticket_payload(record))
     |> Map.put(:verdicts, verdicts_payload(record))
     |> Map.put(:watch, WatchPayload.watch(record))
-    |> Map.put(:plan_brief, plan_brief_payload(record))
     |> Map.put(:situation, situation_payload(record || %{issue_id: payload.issue_id, repo_key: payload.repo_key}, Situation.live_facts(snapshot), nil))
     |> Map.merge(Lifecycle.read(payload.issue_id, DateTime.utc_now(), running_entry(snapshot, payload.issue_id), paused?(record)))
     |> Map.merge(Marks.read(record, events))
@@ -542,12 +543,19 @@ defmodule SymphonyElixirWeb.Presenter do
   defp stamped(%{at: at} = entry), do: %{entry | at: at && DateTime.to_iso8601(at)}
 
   # The ticket as its record holds it: the title, the phase, Linear's priority and the labels, the
-  # values the ticket list's columns of the same names serve, and the description as runs receive
-  # it (without Symphony's summary block). A ticket with no record has none.
-  defp ticket_payload(nil), do: %{title: nil, phase: nil, priority: nil, labels: [], description: nil}
+  # values the ticket list's columns of the same names serve, the description as runs receive it
+  # (without Symphony's summary block), and its external references (`system`, `key` and `url`: its
+  # Linear issue's key and link), and whether its Linear copy is behind (`linear_behind`: a ticket
+  # created in Symphony whose Linear issue is not created yet, `TicketState.linear_behind?/1`). A
+  # ticket with no record has none.
+  defp ticket_payload(nil), do: %{title: nil, phase: nil, priority: nil, labels: [], description: nil, references: [], linear_behind: false}
 
   defp ticket_payload(record) do
-    record |> Map.take([:title, :phase, :priority, :labels]) |> Map.put(:description, Map.get(record, :description))
+    record
+    |> Map.take([:title, :phase, :priority, :labels])
+    |> Map.put(:description, Map.get(record, :description))
+    |> Map.put(:references, Enum.map(TicketState.normalize(record).references, &Map.take(&1, [:system, :key, :url])))
+    |> Map.put(:linear_behind, TicketState.linear_behind?(record))
   end
 
   # Every event of the ticket, oldest first; none for a ticket with no id or a store that can't be read.
@@ -669,6 +677,20 @@ defmodule SymphonyElixirWeb.Presenter do
     %{provider: provider, name: AgentProviders.display_name(provider), paused: not is_nil(status.pause), pause: pause_payload(status)}
   end
 
+  # Each provider's usage, read from the provider when the state is asked for, in this process and
+  # beside the orchestrator's snapshot, never inside it (`SymphonyElixir.ProviderUsage.windows/2`:
+  # a read in flight is joined, and one that fails or is slow answers the latest reading).
+  defp read_provider_usage do
+    for provider <- ProviderUsage.providers(), do: Task.async(fn -> {provider, ProviderUsage.windows(provider)} end)
+  end
+
+  defp with_usage(%{provider: provider} = entry, usage) do
+    case List.keyfind(usage, provider, 0) do
+      {^provider, windows} -> Providers.put_usage_windows(entry, windows)
+      nil -> entry
+    end
+  end
+
   @doc """
   A provider as `/api/v1/state`'s `providers` lists it (`SymphonyElixir.Providers`): its times as
   ISO 8601, each usage window's reset too.
@@ -721,14 +743,6 @@ defmodule SymphonyElixirWeb.Presenter do
 
   defp open_questions_payload(_record), do: []
 
-  # The plan's brief the record holds, with when it was read, nil when it holds none.
-  defp plan_brief_payload(record) do
-    case PlanBrief.from_record(record) do
-      nil -> nil
-      brief -> %{brief | read_at: iso8601(brief.read_at)}
-    end
-  end
-
   defp ticket_state_record(issue_id, issue_identifier) when is_binary(issue_id) do
     case RunStore.get_ticket_state(issue_id) do
       %{} = record -> TicketState.normalize(record)
@@ -750,6 +764,16 @@ defmodule SymphonyElixirWeb.Presenter do
   # no record.
   defp ticket_state_records do
     RunStore.list_all_ticket_states() |> List.wrap() |> Enum.map(&TicketState.normalize/1) |> Map.new(&{&1.issue_id, &1})
+  end
+
+  # The keys of each ticket's external references that differ from its own identifier (its Linear key,
+  # say), so the app's Find a ticket finds the ticket by them and opens it under its own identifier.
+  defp external_keys_payload(records) do
+    for {_issue_id, %{issue_identifier: identifier, references: references}} <- records,
+        is_binary(identifier),
+        %{key: key} <- references,
+        is_binary(key) and key != identifier,
+        do: %{identifier: identifier, key: key}
   end
 
   # The issues the PR and CI watcher watches, with the facts it last read of each one's PR, read
@@ -1175,8 +1199,6 @@ defmodule SymphonyElixirWeb.Presenter do
 
   defp normalize_linear_usage(_usage), do: %{window_ms: 3_600_000, total: 0, callers: [], queries: []}
 
-  # The Linear webhook's settings, the deliveries counted since Symphony started with what observing
-  # them into the record did, and how often a later read found the webhook first or the poll first.
   # The Setup server's payload; without a running server, the payload of one that hasn't checked yet.
   defp setup_payload(setup) do
     case Setup.payload(setup) do
@@ -1185,10 +1207,11 @@ defmodule SymphonyElixirWeb.Presenter do
     end
   end
 
+  # The Linear webhook's settings and the deliveries counted since Symphony started with what observing
+  # them did.
   defp linear_webhooks_payload do
     settings = LinearWebhook.settings()
     summary = LinearWebhookDeliveries.summary()
-    compare = TicketObservation.summary().compare
 
     %{
       enabled: settings.enabled,
@@ -1203,32 +1226,7 @@ defmodule SymphonyElixirWeb.Presenter do
       counts: summary.counts,
       rejected_reasons: summary.rejected_reasons,
       observations: summary.observations,
-      recent: Enum.map(summary.recent, &%{&1 | received_at: iso8601(&1.received_at)}),
-      compare: %{
-        webhook_first: compare.webhook_first,
-        poll_first: compare.poll_first,
-        poll_first_recent: Enum.map(compare.poll_first_recent, &%{&1 | at: iso8601(&1.at)})
-      }
-    }
-  end
-
-  # Where dispatch reads its candidates from (`dispatch.source`), and how the candidates the ticket
-  # records give compared with the poll cache's (`SymphonyElixir.Dispatch.Shadow`): cycles compared
-  # and with a difference, the differences of the last `window` cycles, the last ten that appeared,
-  # newest first, and the differences the record's newer write explained (`record_newer`: how many,
-  # and the identifier and side of the last five, newest first).
-  defp dispatch_shadow_payload do
-    summary = DispatchShadow.summary()
-
-    %{
-      source: Config.dispatch_source(),
-      window: Config.dispatch_shadow_window(),
-      cycles_compared: summary.cycles_compared,
-      cycles_with_differences: summary.cycles_with_differences,
-      window_cycles: summary.window_cycles,
-      window_differences: summary.window_differences,
-      recent: Enum.map(summary.recent, &%{&1 | at: iso8601(&1.at)}),
-      record_newer: summary.record_newer
+      recent: Enum.map(summary.recent, &%{&1 | received_at: iso8601(&1.received_at)})
     }
   end
 
@@ -1245,24 +1243,16 @@ defmodule SymphonyElixirWeb.Presenter do
   defp records_merged_payload(%{at: at} = report), do: %{report | at: iso8601(at)}
   defp records_merged_payload(_none), do: nil
 
-  # The reconciler under `dispatch.source: record` (`TicketObservation.reconcile_all/3`): when it last
-  # ran, its interval, the changes made in Linear it applied, the failed projections it made again and
-  # the never observed records it filled; and the drift observations found on phases Symphony owns:
-  # how many, how many were moved back in Linear and how many failed to, and the last ten, newest
-  # first, with the ticket, both states and the outcome.
+  # The repo poll's reconcile (`TicketObservation.reconcile_all/3`): when it last ran, its interval,
+  # the failed projections it made again and the never observed records it filed.
   defp reconcile_payload do
-    %{drift: drift, reconcile: reconcile} = TicketObservation.summary()
+    %{reconcile: reconcile} = TicketObservation.summary()
 
     %{
       last_run_at: iso8601(reconcile.last_run_at),
       interval_ms: Config.linear_reconcile_interval_ms(),
-      applied: reconcile.applied,
       reapplied: reconcile.reapplied,
-      unobserved_filled: reconcile.unobserved_filled,
-      detected: drift.detected,
-      reverted: drift.reverted,
-      revert_failed: drift.revert_failed,
-      recent: Enum.map(drift.recent, &%{&1 | at: iso8601(&1.at)})
+      unobserved_filled: reconcile.unobserved_filled
     }
   end
 

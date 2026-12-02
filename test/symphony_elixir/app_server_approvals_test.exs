@@ -229,7 +229,7 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
                    get_in(payload, ["params", "dynamicTools"])
                    |> Enum.map(& &1["name"])
                    |> then(fn tool_names ->
-                     "linear_get_current_issue" in tool_names and
+                     "linear_get_document" in tool_names and
                        "linear_update_state" in tool_names and
                        "github_create_pull_request" in tool_names and
                        "github_fetch_origin" in tool_names and
@@ -1488,11 +1488,11 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
         labels: ["backend"]
       }
 
+      # The audit names the repository of the ticket's record, which the app server is handed.
+      :ok = put_ticket_record(issue.id)
+
       assert {:ok, _result} =
-               AppServer.run(workspace, "Handle injected action requests", issue,
-                 audit_log_opts: [dir: audit_dir, timestamp: ~U[2026-05-13 07:00:00Z]],
-                 repo_key: "default"
-               )
+               AppServer.run(workspace, "Handle injected action requests", issue, audit_log_opts: [dir: audit_dir, timestamp: ~U[2026-05-13 07:00:00Z]])
 
       trace = File.read!(trace_file)
       lines = String.split(trace, "\n", trim: true)
@@ -1619,11 +1619,11 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
         labels: ["backend"]
       }
 
+      # The audit names the repository of the ticket's record, which the app server is handed.
+      :ok = put_ticket_record(issue.id)
+
       assert {:ok, _result} =
-               AppServer.run(workspace, "Handle git push approvals", issue,
-                 audit_log_opts: [dir: Path.join(test_root, "audit")],
-                 repo_key: "default"
-               )
+               AppServer.run(workspace, "Handle git push approvals", issue, audit_log_opts: [dir: Path.join(test_root, "audit")])
 
       decisions =
         trace_file
@@ -1692,7 +1692,7 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
             ;;
           4)
             printf '%s\\n' '{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-90a\",\"status\":\"inProgress\",\"items\":[]}}}'
-            printf '%s\\n' '{\"id\":102,\"method\":\"item/tool/call\",\"params\":{\"name\":\"linear_get_current_issue\",\"callId\":\"call-90a\",\"threadId\":\"thread-90a\",\"turnId\":\"turn-90a\",\"arguments\":{}}}'
+            printf '%s\\n' '{\"id\":102,\"method\":\"item/tool/call\",\"params\":{\"name\":\"linear_get_document\",\"callId\":\"call-90a\",\"threadId\":\"thread-90a\",\"turnId\":\"turn-90a\",\"arguments\":{}}}'
             ;;
           5)
             printf '%s\\n' '{\"method\":\"turn/completed\"}'
@@ -1741,7 +1741,7 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
       assert {:ok, _result} =
                AppServer.run(workspace, "Handle supported tool calls", issue, tool_executor: tool_executor)
 
-      assert_received {:tool_called, "linear_get_current_issue", %{}}
+      assert_received {:tool_called, "linear_get_document", %{}}
 
       trace = File.read!(trace_file)
       lines = String.split(trace, "\n", trim: true)

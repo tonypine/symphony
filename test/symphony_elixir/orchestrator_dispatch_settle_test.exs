@@ -59,12 +59,11 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       state = Orchestrator.dispatch_chosen_issues_for_test([created], state)
       assert %{timer: ^timer} = state.dispatch_settle[created.id]
 
-      # A dependency is stored on the ticket's record, which changes it: the settle ends with a
-      # by-id read, which pauses nothing; the dependency gate holds it from the record.
-      {:ok, :updated} = TicketObservation.observe("default", created, source: :webhook)
+      # A dependency is stored on the ticket's record, which changes it: the settle ends, reading
+      # nothing from Linear and pausing nothing; the dependency gate holds it from the record.
       :ok = RunStore.add_dependency(created.id, upstream.id, :done)
       {:noreply, state} = Orchestrator.handle_info({:ticket_record, "default", created.id, :changed, [:depends_on]}, state)
-      assert_received {:memory_tracker_fetch_issue_states_by_ids, [_id]}
+      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
       refute Settle.settling?(state.dispatch_settle, created.id)
       refute Pauses.paused?({:ticket, "default", created.id})
 
@@ -89,14 +88,14 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       assert Settle.settling?(state.dispatch_settle, created.id)
       assert state.dispatch_skipped[created.id].reason == "waiting for its relations: Linear created it a moment ago"
 
-      # The settle's one timer is set for its end; its message reads the ticket (and cancels the
-      # timer): nothing blocks it, and a cycle is asked for.
+      # The settle's one timer is set for its end; its message ends the settle (and cancels the
+      # timer), reading nothing from Linear: nothing blocks it, and a cycle is asked for.
       created_id = created.id
       %{timer: timer} = state.dispatch_settle[created_id]
       assert Process.read_timer(timer) in 1..60_000
       {:noreply, state} = Orchestrator.handle_info({:dispatch_settle, created_id}, state)
       refute Process.read_timer(timer)
-      assert_received {:memory_tracker_fetch_issue_states_by_ids, [^created_id]}
+      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
       refute Pauses.paused?({:ticket, "default", created_id})
       assert state.tick_timer_ref != nil or state.cycle_requested
 
@@ -110,23 +109,6 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       # Past the settle, the dispatch dropped its entry.
       refute Map.has_key?(state.dispatch_settle, created_id)
       stop_runs(state)
-    end
-
-    test "a settle read that fails, or finds nothing, settles the ticket for its revalidation" do
-      created = new_ticket()
-      linear!([])
-
-      state = capture(fn -> Orchestrator.dispatch_chosen_issues_for_test([created], orchestrator_state()) end)
-      {{:noreply, state}, log} = with_log(fn -> Orchestrator.handle_info({:dispatch_settle, created.id}, state) end)
-      assert log =~ "Settle read of a new ticket found nothing: issue_id=#{created.id}"
-      refute Settle.settling?(state.dispatch_settle, created.id)
-
-      other = %{new_ticket() | id: "settle-failed", identifier: "MT-8"}
-      Application.put_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result, {:error, :linear_down})
-      state = capture(fn -> Orchestrator.dispatch_chosen_issues_for_test([other], state) end)
-      {{:noreply, state}, log} = with_log(fn -> Orchestrator.handle_info({:dispatch_settle, other.id}, state) end)
-      assert log =~ "Settle read of a new ticket failed: issue_id=#{other.id}: :linear_down"
-      refute Settle.settling?(state.dispatch_settle, other.id)
     end
 
     test "an older ticket, or one with no creation time, dispatches at once" do
@@ -147,7 +129,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       state = running(orchestrator_state(), ticket, nil)
 
       # A record change with no dependency leaves the start alone.
-      {:ok, :updated} = TicketObservation.observe("default", ticket, source: :webhook)
+      {:ok, :updated} = observe_existing("default", ticket, source: :webhook)
       {:noreply, state} = Orchestrator.handle_info({:ticket_record, "default", ticket.id, :changed, [:title]}, state)
       assert Map.has_key?(state.running, ticket.id)
 
@@ -166,7 +148,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
     test "a run whose agent session started finishes its turn; a pause change of a starting run is checked too" do
       upstream = upstream!()
       ticket = %{new_ticket() | created_at: nil}
-      {:ok, :updated} = TicketObservation.observe("default", ticket, source: :webhook)
+      {:ok, :updated} = observe_existing("default", ticket, source: :webhook)
       :ok = RunStore.add_dependency(ticket.id, upstream.id, :done)
 
       started = running(orchestrator_state(), ticket, "thread-1")
@@ -215,7 +197,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       updated_at: DateTime.truncate(DateTime.utc_now(), :second)
     }
 
-    {:ok, _outcome} = TicketObservation.observe("default", upstream, source: :webhook)
+    {:ok, _outcome} = observe_existing("default", upstream, source: :webhook)
     upstream
   end
 

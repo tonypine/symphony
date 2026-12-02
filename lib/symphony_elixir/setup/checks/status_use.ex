@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
 
     * Turned off (S2, warning): the waiting state (`issues.states.waiting_on_sub_issues`) the
       startup check didn't find and turned off (`SymphonyElixir.SubIssueWait.disabled_teams/1`), so
-      plan parents stay In Progress until a restart finds it. The statuses check offers to create
+      parents stay In Progress until a restart finds it. The statuses check offers to create
       the state; turning it back on takes a restart, so there is no fix here.
     * Retired and draining (S3, warning): the tickets the drain report
       (`SymphonyElixir.RetiredStates.drain_report/0`) still finds in a retired state, one problem
@@ -23,7 +23,7 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
   @active_key "issues.states.active"
   @waiting_key "issues.states.waiting_on_sub_issues"
 
-  # The phase states that can be listed as active: config refuses Plan Review there.
+  # The phase states that can be listed as active.
   @phase_fields [
     {:code_review_state, "issues.states.code_review"},
     {:qa_state, "issues.states.qa"},
@@ -61,7 +61,7 @@ defmodule SymphonyElixir.Setup.Checks.StatusUse do
             category: :statuses,
             title: ~s(Symphony turned "#{state}" off),
             consequence:
-              ~s(At startup Symphony found no "#{state}" state#{in_teams(teams)}, so approved plans stay In Progress while ) <>
+              ~s(At startup Symphony found no "#{state}" state#{in_teams(teams)}, so parents stay In Progress while ) <>
                 "their sub-tickets are worked. Add the state, then restart Symphony to turn it back on.",
             details: [State: state, Teams: join(teams), "Set by": @waiting_key]
           )

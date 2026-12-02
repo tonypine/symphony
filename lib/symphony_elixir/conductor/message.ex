@@ -29,12 +29,6 @@ defmodule SymphonyElixir.Conductor.Message do
   answered once the plan exists: `SymphonyElixir.Conductor` says so as Grooming ends
   (`plan_written/2`).
 
-  A person's edit of a groomed ticket's Linear description, once Symphony wrote it, is a message
-  too (`source: linear_description`, `SymphonyElixir.Conductor.DescriptionEdit`): the turn reads
-  the whole edited text with `rules` that say so, and when the edit changes what is asked its
-  answer gives the words it adds (`added`), which are recorded as the ask in place of the whole
-  description; an answer that changes the ask without them is refused, and the turn tried again.
-
   `tend/2` runs what a ticket is owed. It is started as a message is written (`start/3`), as a
   parent writes a new ask (`recalibrate/3`), as a plan is first written, and by the orchestrator's
   poll for a ticket still owed one (`SymphonyElixir.Orchestrator.conductor_owed/1`), which finds
@@ -104,17 +98,11 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Steer, Tree, Watch}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketState}
+  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
   @grooming "grooming"
-  @description_edit "linear_description"
-  @edit "This `message` is no message a person sent: it is the ticket's whole Linear description as a person edited it " <>
-          "after Symphony had written it from the asks, the plan and its checks. Read what the edit adds or changes " <>
-          "compared with the asks and the plan. When it changes what is asked, answer `\"ask\": true` with the plan " <>
-          "written again, and put in `added` (then required: an answer without it is refused) the person's own words the edit adds, word for word: Symphony records them " <>
-          "as the new ask in place of the whole description. When it changes nothing, say so in `update`."
   @child_junction "child_message"
   @finished "This ticket is finished, so nothing on it changes any more. Reply to the message. If it asks for more work, " <>
               "put that work in `new_ticket` (`title`, `ask` in the person's own words, optionally `repo`): Symphony creates it " <>
@@ -226,7 +214,8 @@ defmodule SymphonyElixir.Conductor.Message do
   What the ticket `issue_id` is owed (see the module doc). A ticket with no plan is owed its
   messages with no reply while the Conductor answers them (`due?/2`: it can be groomed now), and
   nothing otherwise.
-  `opts` as `due?/2`'s.
+  `opts` as `due?/2`'s, and `:sub_tickets`: the ticket's sub-tickets when the caller already derived
+  them (`SymphonyElixir.TicketState.sub_tickets_by_parent/1`), else they are read.
   """
   @spec owed(String.t(), keyword()) :: owed()
   def owed(issue_id, opts \\ []) when is_binary(issue_id) do
@@ -258,12 +247,15 @@ defmodule SymphonyElixir.Conductor.Message do
     end)
   end
 
+  # The ticket's sub-tickets: the tickets whose record names it as parent, from one read of the store.
+  defp sub_tickets(issue_id), do: issue_id |> TicketRecord.record_and_sub_tickets() |> elem(1)
+
   # The messages on the ticket's sub-tickets that their own Conductor replied to and this ticket's
   # has not read, oldest first.
   defp children(issue_id, events, opts) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
-    record = RunStore.get_ticket_state(issue_id)
-    subs = for %{id: id, identifier: identifier} <- List.wrap(is_map(record) && Map.get(record, :sub_issues)), is_binary(id), do: {id, identifier}
+    sub_tickets = Keyword.get_lazy(opts, :sub_tickets, fn -> sub_tickets(issue_id) end)
+    subs = for %{id: id, identifier: identifier} <- sub_tickets, is_binary(id), do: {id, identifier}
     seen = for %Event{type: "note", idempotency: @seen_key <> id} <- events, into: MapSet.new(), do: id
 
     said =
@@ -286,7 +278,14 @@ defmodule SymphonyElixir.Conductor.Message do
   """
   @spec owed_tickets(keyword()) :: [String.t()]
   def owed_tickets(opts \\ []) do
-    for %{issue_id: issue_id} <- List.wrap(RunStore.list_all_ticket_states()), due?(issue_id, opts), owed?(owed(issue_id, opts)), do: issue_id
+    records = List.wrap(RunStore.list_all_ticket_states())
+    # Every ticket's sub-tickets, indexed once for all of them.
+    sub_tickets = TicketState.sub_tickets_by_parent(records)
+
+    for %{issue_id: issue_id} = record <- records,
+        due?(issue_id, opts),
+        owed?(owed(issue_id, [sub_tickets: Map.get(sub_tickets, Map.get(record, :issue_identifier), [])] ++ opts)),
+        do: issue_id
   end
 
   @doc """
@@ -425,11 +424,7 @@ defmodule SymphonyElixir.Conductor.Message do
     facts = Map.put(facts, :message, said(message))
     facts = if earlier == [], do: facts, else: Map.put(facts, :earlier_messages, earlier)
 
-    cond do
-      finished -> Map.put(facts, :rules, @finished)
-      field(message, :source) == @description_edit -> Map.put(facts, :rules, @edit)
-      true -> answers(facts, plan, message)
-    end
+    if finished, do: Map.put(facts, :rules, @finished), else: answers(facts, plan, message)
   end
 
   defp about(facts, _plan), do: facts
@@ -448,8 +443,7 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   defp said(%Event{} = message) do
-    said = %{event_id: message.id, by: Messages.writer(message.actor), text: Facts.cut(field(message, :text), @message_max)}
-    if field(message, :source) == @description_edit, do: Map.put(said, :source, @description_edit), else: said
+    %{event_id: message.id, by: Messages.writer(message.actor), text: Facts.cut(field(message, :text), @message_max)}
   end
 
   defp child_said(%Event{} = message, child) do
@@ -482,9 +476,9 @@ defmodule SymphonyElixir.Conductor.Message do
   plan (`by: recalibration`), keeping the ticket's shape and sub-tickets, which change only through
   `tree` operations, and then, when the message changed what is asked (`answer.ask`), the message's
   words as an ask. Any turn outside Grooming writes the plan this way: a message's, and every turn on
-  a ticket with sub-tickets. A plan that gives a `reason` of its own may drop an outcome nothing
-  inside the ticket's life can prove (`TicketPlan.write/4`'s `drop_outcomes`); one without a
-  reason may not. `{:error, why}`, in plain words, for a plan Symphony refuses; nothing is recorded
+  a ticket with sub-tickets. A plan that gives a `reason` of its own may change the outcomes,
+  dropping or rewording one (`TicketPlan.write/4`'s `change_outcomes`); one without a reason may
+  not. `{:error, why}`, in plain words, for a plan Symphony refuses; nothing is recorded
   then.
   """
   @spec write_plan(map(), Issue.t(), Answer.t(), String.t()) :: :ok | {:error, String.t()}
@@ -496,17 +490,15 @@ defmodule SymphonyElixir.Conductor.Message do
     messages = answered(plan) ++ List.wrap(get_in(plan, [:message, :event]))
 
     # A message that changes what is asked may change the outcomes: its ask is recorded right after.
-    # An outcome is dropped only with the reason the turn gave for it.
-    drop? = is_binary(Map.get(answered, :reason))
+    # An outcome changes only with the reason the turn gave for it.
+    change? = is_binary(Map.get(answered, :reason))
     # A new QA check says where it is walked; one it keeps keeps the stored setting (`TicketPlan.write/4`).
-    opts = [run_id: run_id, idempotency: "plan.written:#{run_id}", new_ask: answer.ask == true, drop_outcomes: drop?, qa_setting: true]
+    opts = [run_id: run_id, idempotency: "plan.written:#{run_id}", new_ask: answer.ask == true, change_outcomes: change?, qa_setting: true]
 
-    with :ok <- added_given(answer, messages),
-         {:ok, _event} <- TicketPlan.write(repo_key, issue_id, next, opts),
+    with {:ok, _event} <- TicketPlan.write(repo_key, issue_id, next, opts),
          :ok <- record_asks(answer, repo_key, issue_id, messages, run_id) do
       :ok
     else
-      {:refused, why} -> {:error, why}
       {:error, {:invalid_plan, reasons}} -> {:error, "its plan was refused: " <> Enum.join(reasons, "; ")}
       {:error, reason} -> {:error, "its plan could not be recorded: #{inspect(reason)}"}
     end
@@ -521,15 +513,14 @@ defmodule SymphonyElixir.Conductor.Message do
   defp answered(%{junction: @junction, message: %{also: also}}), do: for(%{event: %Event{type: "message.sent"} = event} <- also, do: event)
   defp answered(_plan), do: []
 
-  # Each message the turn answered is what is asked now, word for word, oldest first. Of a Linear
-  # description edit, the words the turn says it adds (`added`, `added_given/2`).
+  # Each message the turn answered is what is asked now, word for word, oldest first.
   defp record_asks(%{ask: false}, _repo_key, _issue_id, _messages, _run_id), do: :ok
 
-  defp record_asks(answer, repo_key, issue_id, messages, run_id) do
+  defp record_asks(_answer, repo_key, issue_id, messages, run_id) do
     asked =
       for %Event{id: id} = message <- messages do
         opts = [source: "message", from: id, run_id: run_id, idempotency: "ask.recorded:#{id}"]
-        TicketPlan.record_ask(repo_key, issue_id, asked_text(message, Map.get(answer, :added)), opts)
+        TicketPlan.record_ask(repo_key, issue_id, field(message, :text), opts)
       end
 
     Enum.find(asked, :ok, &match?({:error, _reason}, &1))
@@ -613,17 +604,14 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   # A ticket of its own for what a message on a finished ticket asks: related to it, never under it.
+  # It names where it came from (`ticket.filed_from`, a follow-up) as it is created, and its Linear
+  # copy links it to that ticket as related once both issues exist (`SymphonyElixir.LinearCopy`).
   defp file(wanted, plan, issue, message, opts) do
     from = issue.identifier || plan.issue_id
     ask = [source: "message", from: message.id, idempotency: "ask.recorded:#{message.id}"]
+    filed_from = {%{from: from, by: "conductor", kind: "follow_up"}, []}
 
-    with {:ok, filed} <- Tree.create(plan.repo_key, issue, Map.put(wanted, :after, []), Keyword.merge(opts, standalone: true, ask: ask)) do
-      with {:error, reason} <- Keyword.get(opts, :tracker, SymphonyElixir.Tracker).add_related(from, filed.id),
-           do: Logger.warning("Could not link #{filed.identifier} as related to #{from}: #{inspect(reason)}")
-
-      _ = TicketEvents.record(filed.repo, filed.id, "ticket.filed_from", %{from: from, by: "conductor", kind: "follow_up"})
-      {:ok, filed}
-    end
+    Tree.create(plan.repo_key, issue, Map.put(wanted, :after, []), Keyword.merge(opts, standalone: true, ask: ask, filed_from: filed_from))
   end
 
   @doc """
@@ -802,19 +790,6 @@ defmodule SymphonyElixir.Conductor.Message do
 
     :ok
   end
-
-  # A Linear description edit holds Symphony's own projection of the ask, the plan and its checks:
-  # recorded whole as an ask, the next projection would nest it inside itself. So an answer that
-  # changes the ask for one names the words the edit adds (`added`), and one that does not is refused.
-  defp added_given(%{ask: true} = answer, messages) do
-    if Enum.any?(messages, &(field(&1, :source) == @description_edit)) and not is_binary(Map.get(answer, :added)),
-      do: {:refused, "it changed the ask for a Linear description edit without `added`, the person's words the edit adds"},
-      else: :ok
-  end
-
-  defp added_given(_answer, _messages), do: :ok
-
-  defp asked_text(message, added), do: if(field(message, :source) == @description_edit, do: added, else: field(message, :text))
 
   defp field(%Event{payload: payload}, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
 end

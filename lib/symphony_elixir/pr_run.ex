@@ -35,6 +35,22 @@ defmodule SymphonyElixir.PrRun do
 
   def resolve(_target, _opts), do: {:error, :invalid_pr_target}
 
+  @doc """
+  The identity of a pull request's run, `pr:<repo>:<number>`. A PR run has no ticket and no ticket
+  record: its repository is part of its identity, named by the dispatch that started it.
+  """
+  @spec issue_id(String.t(), pos_integer()) :: String.t()
+  def issue_id(repo_key, number), do: "pr:#{repo_key}:#{number}"
+
+  @doc "The repository a PR run's identity (`issue_id/2`) names, or `:error` for any other id."
+  @spec repo_key_of(String.t()) :: {:ok, String.t()} | :error
+  def repo_key_of(issue_id) when is_binary(issue_id) do
+    case Regex.run(~r/\Apr:(.+):\d+\z/, issue_id) do
+      [_id, repo_key] -> {:ok, repo_key}
+      nil -> :error
+    end
+  end
+
   defp primary_repo(%{workspace: %{repo: repo}}) when is_binary(repo) and repo != "" do
     {:ok, Path.expand(repo)}
   end
@@ -108,7 +124,7 @@ defmodule SymphonyElixir.PrRun do
 
       {:ok,
        %Issue{
-         id: "pr:#{repo_key}:#{number}",
+         id: issue_id(repo_key, number),
          identifier: "PR-#{number}",
          title: title,
          description: body,

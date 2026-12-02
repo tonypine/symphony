@@ -80,8 +80,7 @@ defmodule SymphonyElixir.Dispatch.Queue do
 
   @doc """
   The places of `places/1`, each ticket ordered under the parent `parents` names for it (issue id to
-  the parent's identifier, `parents/1`) instead of its record's own: a sub-ticket that never ran,
-  whose record names no parent, is placed under the parent whose record lists it. `nil` reads each
+  the parent's identifier, `parents/1`) instead of reading its record's own again. `nil` reads each
   record's own parent, as `places/1` does.
   """
   @spec places([map()], %{String.t() => String.t()} | nil) :: %{String.t() => place()}
@@ -91,28 +90,15 @@ defmodule SymphonyElixir.Dispatch.Queue do
   end
 
   @doc """
-  Each ticket's parent, by issue id, as its parent's identifier: as its own record names it, else as
-  its parent's record lists it among its sub-issues. Every poll reads a ticket's sub-issues, but its
-  parent only when a run starts, so a sub-ticket that never ran is known by its parent's record
-  alone. What the slots' parents map (`SymphonyElixir.Dispatch.Slots`) and the Home read's queue
-  (`SymphonyElixir.Home.Queue`) both resolve parents with.
+  Each ticket's parent, by issue id, as its parent's identifier: as its own record names it, the
+  one place that says which ticket a sub-ticket is under. What the slots' parents map
+  (`SymphonyElixir.Dispatch.Slots`) and the Home read's queue (`SymphonyElixir.Home.Queue`) both
+  resolve parents with.
   """
   @spec parents([map()]) :: %{String.t() => String.t()}
-  def parents(records) when is_list(records), do: records |> listed_parents() |> Map.merge(named_parents(records))
-
-  defp listed_parents(records) do
-    records
-    |> Enum.filter(&is_binary(Map.get(&1, :issue_identifier)))
-    |> Enum.flat_map(fn record -> for child <- sub_ids(Map.get(record, :sub_issues)), do: {child, record.issue_identifier} end)
-    |> Map.new()
-  end
-
-  defp named_parents(records) do
+  def parents(records) when is_list(records) do
     for %{issue_id: id, parent: %{identifier: parent}} <- records, is_binary(parent), into: %{}, do: {id, parent}
   end
-
-  defp sub_ids(subs) when is_list(subs), do: for(%{id: child} <- subs, is_binary(child), do: child)
-  defp sub_ids(_subs), do: []
 
   # The keyed tickets' keys and the parent each one is ordered under (one that holds a key), by id:
   # the record's own parent, or the one `named` gives (issue id to the parent's identifier).

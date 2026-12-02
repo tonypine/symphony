@@ -1,6 +1,6 @@
 {% comment %}
 name: issue_context
-description: Standard Linear issue fields, description, recent comments, linked issues, and sub-issues for the agent to act on.
+description: Standard issue fields, description, linked issues, and sub-issues for the agent to act on.
 vars: [issue]
 {% endcomment %}Issue context:
 Identifier: {{ issue.identifier }}
@@ -11,14 +11,6 @@ URL: {{ issue.url }}
 
 Description:
 {% if issue.description %}{{ issue.description }}{% else %}No description provided.{% endif %}
-{%- if issue.comments.size > 0 %}
-
-Recent comments:
-{% for comment in issue.comments -%}
-[{{ comment.author }} @ {{ comment.created_at }}]
-{{ comment.body }}
-{% endfor -%}
-{%- endif -%}
 {%- if issue.linked_issues.size > 0 %}
 
 Linked issues:

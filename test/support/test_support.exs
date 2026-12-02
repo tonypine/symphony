@@ -36,6 +36,14 @@ defmodule SymphonyElixir.TestSupport do
           write_workflow_file!: 1,
           write_workflow_file!: 2,
           write_symphony_blocks!: 0,
+          put_ticket_phase: 3,
+          file_tickets!: 1,
+          file_tickets!: 2,
+          observe_existing: 2,
+          observe_existing: 3,
+          put_ticket_record: 1,
+          put_ticket_record: 2,
+          on_ticket_record: 1,
           restore_env: 2,
           linear_tracker: 0,
           linear_tracker: 1,
@@ -110,8 +118,6 @@ defmodule SymphonyElixir.TestSupport do
           Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result)
           Application.delete_env(:symphony_elixir, :memory_tracker_fetch_issue_states_result)
           Application.delete_env(:symphony_elixir, :memory_tracker_create_comment_result)
-          Application.delete_env(:symphony_elixir, :memory_tracker_breakdown_histories)
-          Application.delete_env(:symphony_elixir, :memory_tracker_plan_comments)
           Application.delete_env(:symphony_elixir, :memory_tracker_add_issue_label_result)
           Application.delete_env(:symphony_elixir, :memory_tracker_remove_issue_label_result)
           Application.delete_env(:symphony_elixir, :memory_tracker_fetch_candidate_sleep_ms)
@@ -410,6 +416,66 @@ defmodule SymphonyElixir.TestSupport do
     payload = %{run_id: run_id, exit: attrs.exit, head: Map.get(attrs, :head), counted: Map.get(attrs, :counted, true)}
     record_event!(repo_key, issue_id, "run.ended", payload, [run_id: run_id], at || DateTime.utc_now())
   end
+
+  @doc """
+  Writes `phase` as the phase of `repo_key`'s ticket `issue_id` on its record, creating the record
+  when there is none and keeping its other fields: what a run reads of its ticket after a turn.
+  """
+  def put_ticket_phase(repo_key, issue_id, phase) do
+    record = SymphonyElixir.RunStore.get_ticket_state(issue_id) || SymphonyElixir.TicketState.new(repo_key, issue_id)
+    :ok = record |> SymphonyElixir.TicketState.put_phase(phase) |> SymphonyElixir.RunStore.put_ticket_state()
+  end
+
+  @doc """
+  Puts the ticket `issue_id`'s record in Symphony's store, belonging to `repo_key` (the test's
+  configured repository when none is given), and keeps a record it already has. A run's tools find
+  their repository through it (`SymphonyElixir.AgentTools.TicketRepo`), as in production.
+  """
+  def put_ticket_record(issue_id, repo_key \\ nil) do
+    case SymphonyElixir.RunStore.get_ticket_state(issue_id) do
+      %{} ->
+        :ok
+
+      nil ->
+        repo_key = repo_key || SymphonyElixir.Config.repo_key!()
+        :ok = SymphonyElixir.RunStore.put_ticket_state(SymphonyElixir.TicketState.new(repo_key, issue_id))
+    end
+  end
+
+  @doc """
+  Gives the ticket of `issue` a record in Symphony's store (`put_ticket_record/2`), belonging to the
+  repository the test routes it to (its `repo_key`, else the test's configured repository), and
+  returns `issue`: a run takes its repository from that record, as in production.
+  """
+  def on_ticket_record(issue) do
+    :ok = put_ticket_record(Map.fetch!(issue, :id), Map.get(issue, :repo_key))
+    issue
+  end
+
+  @doc """
+  Files each of `issues` in Symphony's record, in `repo_key`'s repository (each issue's own
+  `repo_key`, else the test's configured repository), as the repo poll files a ticket it has not
+  seen, and returns `issues`. Dispatch, a retry and the reconcile of running tickets read a filed
+  ticket from its record only, so a ticket a test only puts in the memory tracker is never seen.
+  Each is filed under its own id and identifier, as a ticket filed before Symphony issued its own
+  (`identity: :linear`), so a test finds it by them.
+  """
+  def file_tickets!(issues, repo_key \\ nil) when is_list(issues) do
+    Enum.each(issues, fn issue ->
+      key = repo_key || Map.get(issue, :repo_key) || SymphonyElixir.Config.repo_key!()
+      {:ok, _outcome} = SymphonyElixir.TicketObservation.observe(key, issue, identity: :linear)
+    end)
+
+    issues
+  end
+
+  @doc """
+  Observes `issue` into `repo_key`'s records as `SymphonyElixir.TicketObservation.observe/3` does,
+  filing a ticket it has not seen under its own id and identifier, as a ticket filed before Symphony
+  issued its own (`identity: :linear`), so a test finds it by them.
+  """
+  def observe_existing(repo_key, issue, opts \\ []),
+    do: SymphonyElixir.TicketObservation.observe(repo_key, issue, Keyword.put(opts, :identity, :linear))
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})
   def ticket_verdicts(issue_id), do: SymphonyElixir.TicketState.verdicts(%{issue_id: issue_id})
@@ -1002,7 +1068,6 @@ defmodule SymphonyElixir.TestSupport do
       [
         "---",
         issues_yaml(%{
-          plan_review: Keyword.fetch(config, :tracker_plan_review_state),
           kind: tracker_kind,
           endpoint: tracker_endpoint,
           memory_issues_file: tracker_memory_issues_file,
@@ -1154,9 +1219,6 @@ defmodule SymphonyElixir.TestSupport do
     |> Enum.join("\n")
   end
 
-  defp plan_review_yaml({:ok, state}), do: "    plan_review: #{yaml_value(state)}"
-  defp plan_review_yaml(:error), do: nil
-
   defp phase_names_yaml(nil), do: nil
   defp phase_names_yaml(names), do: Enum.map_join(names, "\n", fn {phase, name} -> "    #{phase}: #{yaml_value(name)}" end)
 
@@ -1177,7 +1239,6 @@ defmodule SymphonyElixir.TestSupport do
       "  states:",
       "    active: #{yaml_value(config.active_states)}",
       "    terminal: #{yaml_value(config.terminal_states)}",
-      plan_review_yaml(config.plan_review),
       phase_names_yaml(config.phase_names)
     ]
     |> Enum.reject(&is_nil/1)
@@ -1466,6 +1527,7 @@ defmodule SymphonyElixir.TestSupport do
     %{}
     |> maybe_put(:key, Map.get(repo, :key) || Map.get(repo, "key") || Map.get(repo, :name) || Map.get(repo, "name"))
     |> maybe_put(:workflow, normalize_test_repository_workflow(repo))
+    |> maybe_put(:workflow_source, repo_field(repo, :workflow_source))
     |> maybe_put(:base_branch, repo_field(repo, :base_branch))
     |> maybe_put(:default, repo_field(repo, :default))
     |> maybe_put(:route, route)
@@ -1473,6 +1535,7 @@ defmodule SymphonyElixir.TestSupport do
     |> maybe_put(:runs, repo_runs(repo_field(repo, :agent)))
     |> maybe_put(:acceptance_gate, repo_field(repo, :acceptance_gate))
     |> maybe_put(:manual_review, repo_field(repo, :manual_review))
+    |> maybe_put(:prefix, repo_field(repo, :prefix))
   end
 
   # A repository's `agent` option (`model`, `effort`, `provider`, `run_profiles`) as its `runs:`.

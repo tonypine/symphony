@@ -1,92 +1,91 @@
 defmodule SymphonyElixir.SelfHeal.Fixer do
   @moduledoc """
-  Files and updates the fix tickets the self-heal lane opens, through the machine-side Linear
-  adapter (`SymphonyElixir.Linear.Adapter`).
+  Files and updates the fix tickets the self-heal lane opens, through Symphony's record
+  (`SymphonyElixir.TicketCreation.file/2`): the ticket exists in the record, with a Symphony
+  identifier, the moment it is filed, and its Linear issue is created from the record afterwards
+  (`SymphonyElixir.LinearCopy`), so a Linear that fails or is slow never stops a filing.
 
-  A fix ticket is created in **Todo** — not Backlog: it is work the machine is already waiting on
-  (only a ticket the Conductor files to do after its parent names another `state`: `Backlog`, until
-  its dependency on its parent is stored) —
-  at the affected ticket's priority when that is more urgent than High (an Urgent ticket's fix is
-  Urgent, so `tickets.priorities` dispatches it like the ticket it unblocks), else at High, in the
-  affected ticket's Linear team (else the team of the repo the scope rule names,
-  `SymphonyElixir.SelfHeal.scope/3`, as `SymphonyElixir.RepoTeams.routed_teams/2` resolves it: its
-  `route.team`, else its routed projects' team, else its polled tickets') and in the affected
-  ticket's project when
-  the fix belongs to its own repo, else the scope repo's first routed project. The affected
-  ticket waits on it through its pause (`SymphonyElixir.SelfHeal`), with no Linear blocker link,
-  and a recurring failure attaches its evidence as a comment on the fix ticket it already has. A reused fix ticket keeps the priority it was filed at.
+  A fix ticket is created in **Todo**: it is work the machine is already waiting on. It is filed at
+  the affected ticket's priority when that is more urgent than High (an Urgent ticket's fix is
+  Urgent, so `tickets.priorities` dispatches it like the ticket it unblocks), else at High. Its
+  Linear issue goes to the affected ticket's Linear team (else the team of the repo the scope rule
+  names, `SymphonyElixir.SelfHeal.scope/3`, as `SymphonyElixir.RepoTeams.routed_teams/2` resolves it:
+  its `route.team`, else its routed projects' team, else its polled tickets') and to the affected
+  ticket's project when the fix belongs to its own repo, else the scope repo's first routed project:
+  both are held on the record, which the Linear copy sends. The affected ticket waits on it through
+  its pause (`SymphonyElixir.SelfHeal`), with no Linear blocker link, and a recurring failure
+  attaches its evidence as a comment on the fix ticket it already has. A reused fix ticket keeps the
+  priority it was filed at.
 
   The fix ticket is assigned to the user the scope repo's route polls with (its `assignee`, else
-  `issues.linear.assignee`, `me` being the API key's user), so Symphony dispatches it: an unassigned
-  ticket falls outside an assignee-filtered poll. With no assignee configured, or when it cannot be
-  resolved, it takes the affected ticket's assignee.
+  `issues.linear.assignee`, `me` being the API key's user), so Symphony dispatches it as it does a
+  polled ticket. With no assignee configured, or when it cannot be resolved, it takes the affected
+  ticket's assignee.
 
   The same filer files the Conductor's tickets (`SymphonyElixir.SelfHeal.file_ticket/3`): those
   carry `team: :scope`, so a ticket for another repo goes to that repo's team rather than the
-  affected ticket's, and `labels`, set once the ticket exists (a label that cannot be set is
-  logged, never undoes the filing); a follow-up is linked as related (`relate/3`).
+  affected ticket's, `labels` (set on the Linear issue once it exists), the dependencies stored with
+  the record (`depends_on`), the ask recorded on it (`ask_opts`) and where it came from
+  (`filed_from`). A follow-up is linked as related to the ticket it came from by the Linear copy,
+  once both tickets' issues exist.
 
-  `SymphonyElixir.SelfHeal` takes this module through `opts[:fixer]`, so tests use a fake and no
-  Linear call is made.
+  `SymphonyElixir.SelfHeal` takes this module through `opts[:fixer]`, so tests use a fake.
+  `opts[:creation]` is passed to `SymphonyElixir.TicketCreation.file/2`.
   """
 
   require Logger
 
-  alias SymphonyElixir.{Config, Linear, RepoTeams}
+  alias SymphonyElixir.{Config, RepoTeams, TicketCreation, TicketRecord}
   alias SymphonyElixir.Linear.{Client, Issue}
 
   # Linear's priority scale: 0 none, 1 urgent, 2 high, 3 medium, 4 low.
   @priority 2
-  @todo_state "Todo"
 
   @doc """
-  Files the fix ticket `attrs` (a `scope`, a `component`, a `title` and a `description`), under
-  the ticket `parent_id` names when it has one, in the `state` it names when it names one.
+  Files the fix ticket `attrs` (a `scope`, a `component`, a `title` and a `description`), under the
+  ticket `parent_id` names when it has one (the affected `issue`), with the `labels`, `depends_on`,
+  `ask_opts` and `filed_from` it names. `{:ok, %{id, identifier, url}}`: the new ticket's Symphony id
+  and identifier, and no URL while its Linear copy is behind.
   """
   @spec create(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def create(%{scope: scope} = attrs, opts) do
     with {:ok, repo} <- repo(scope, opts),
          {:ok, team, project} <- target(attrs, repo, opts) do
-      %{
+      fields = %{
+        repo: scope,
         title: attrs.title,
-        description: attrs.description,
+        ask: attrs.description,
         priority: Keyword.get(opts, :priority, priority(Map.get(attrs, :issue))),
-        team: team,
+        team: %{key: team},
         project: project,
-        assignee_id: assignee_id(scope, repo, Map.get(attrs, :issue), opts),
-        state: Map.get(attrs, :state) || @todo_state,
-        parent_id: Map.get(attrs, :parent_id)
+        assignee: assignee_id(scope, repo, Map.get(attrs, :issue), opts),
+        labels: Map.get(attrs, :labels, []),
+        parent: parent(attrs),
+        depends_on: Map.get(attrs, :depends_on, []),
+        ask_opts: Map.get(attrs, :ask_opts),
+        filed_from: Map.get(attrs, :filed_from)
       }
-      |> Linear.Adapter.create_issue()
-      |> labelled(Map.get(attrs, :labels, []))
-    end
-  end
 
-  defp labelled({:ok, %{id: id, identifier: identifier}} = created, labels) do
-    for label <- labels do
-      case Linear.Adapter.add_issue_label(id, label) do
-        :ok -> :ok
-        {:error, reason} -> Logger.warning("Could not label #{identifier} #{inspect(label)}: #{inspect(reason)}")
+      case TicketCreation.file(fields, Keyword.get(opts, :creation, [])) do
+        {:ok, record} -> {:ok, %{id: record.issue_id, identifier: record.issue_identifier, url: nil}}
+        {:error, reason} -> {:error, reason}
       end
     end
-
-    created
   end
 
-  defp labelled(other, _labels), do: other
+  # The parent the ticket is filed under, as its record names it: the affected ticket it names by id.
+  defp parent(%{parent_id: parent_id, issue: %Issue{id: parent_id, identifier: identifier} = issue}) when is_binary(parent_id),
+    do: %{identifier: identifier, title: issue.title}
 
-  @doc "Records that `issue` and `ticket` are related: a follow-up the Conductor filed, which holds nothing."
-  @spec relate(Issue.t(), map(), keyword()) :: :ok | {:error, term()}
-  def relate(%Issue{id: issue_id}, %{identifier: identifier}, _opts) when is_binary(issue_id) and is_binary(identifier) do
-    Linear.Adapter.add_related(identifier, issue_id)
-  end
+  defp parent(_attrs), do: nil
 
-  def relate(_issue, _ticket, _opts), do: {:error, :invalid_related}
-
-  @doc "Attaches `body` as a comment on the fix ticket named `identifier`."
+  @doc """
+  Attaches `body` as a comment on the fix ticket named `identifier`, found by its record in Symphony
+  (`SymphonyElixir.TicketRecord`, `opts[:store]`).
+  """
   @spec attach(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
   def attach(identifier, body, opts) when is_binary(identifier) and is_binary(body) do
-    with {:ok, issue} <- tracker(opts).fetch_issue_by_identifier(identifier) do
+    with {:ok, issue} <- TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       tracker(opts).create_comment(issue.id, body)
     end
   end
@@ -103,7 +102,14 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
     case team do
       nil -> {:error, {:self_heal_team_unknown, scope}}
-      team -> {:ok, team, (own_repo? && present(issue_project(issue))) || List.first(Map.get(repo, :projects) || [])}
+      team -> {:ok, team, (own_repo? && issue_project(issue)) || repo_project(repo)}
+    end
+  end
+
+  defp repo_project(repo) do
+    case present(List.first(Map.get(repo, :projects) || [])) do
+      nil -> nil
+      slug -> %{slug_id: slug}
     end
   end
 
@@ -139,7 +145,10 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   defp issue_team(%Issue{team: %{key: key}}), do: key
   defp issue_team(_issue), do: nil
 
-  defp issue_project(%Issue{project: %{name: name}}), do: name
+  defp issue_project(%Issue{project: %{} = project}) do
+    if Enum.any?(Map.values(Map.take(project, [:id, :name, :slug_id])), &present/1), do: project
+  end
+
   defp issue_project(_issue), do: nil
 
   defp issue_assignee_id(%Issue{assignee_id: assignee_id}), do: assignee_id

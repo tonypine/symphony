@@ -702,8 +702,9 @@ public struct TicketPage: Equatable {
     /// The Director's move as a timeline step: "Moved to Backlog by you".
     static func moveTitle(_ move: AuditRecord) -> String {
         switch move.move {
+        // Moves Symphony retired (the PR sign-off, and plan review's approve, rework and decisions); older audit
+        // records still name them.
         case "approve_plan": return "Plan approved by you"
-        // A move Symphony retired; older audit records still name it.
         case "approve_pr": return "Moved to Merging by you"
         case "rework": return "Sent to Rework by you"
         case "decisions": return "Decisions sent by you"
@@ -1085,7 +1086,7 @@ extension TicketPage {
             guard let item = items.first(where: { $0.identifier == identifier }) else { return nil }
             let review = item.review
             switch item.kind {
-            case .plan, .pr:
+            case .pr:
                 title = "Review brief"
                 paragraphs = Self.paragraphs(of: review.brief) ?? [item.ask]
             case .action:

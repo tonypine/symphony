@@ -4,6 +4,22 @@ What `GET /api/v1/:issue_identifier` serves about one ticket, and what each entr
 `GET /api/v1/state`'s `issues` shares with it. The older fields (`status`, `pause`, `watch`) stay for
 the pages that read them.
 
+## A ticket by an external key
+
+Every route and read that takes a ticket identifier (`GET /api/v1/:issue_identifier`, the
+`/api/v1/tickets/:issue_identifier/*` reads, the transcript and watch routes, and the control moves'
+`issue_identifier`, `blocker`, `on`, `before` and `after`) also takes the key of one of the ticket's
+external references: a ticket holds references (`linear` today, with its id, key such as `TP-1722`
+and URL), and a key that is not a ticket's own identifier resolves to the ticket holding it. A
+ticket's own identifier wins over another ticket's external key. The answer names the ticket by its
+own identifier. A ticket first seen from Linear is filed under Symphony's own identifier (the
+repository's prefix and next number, `SY-12`), with Linear's key (`TP-1800`) as its `linear`
+reference's key: `GET /api/v1/TP-1800` answers the ticket `SY-12`. A ticket filed before keeps the
+identifier it has, which may be its Linear key. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), and
+`GET /api/v1/state` lists under `external_keys` each reference key that differs from its ticket's
+identifier (`identifier`, `key`), so the app's Tickets search and Find a ticket match them too and
+open the ticket under its own identifier.
+
 ## Reading again only on change
 
 `GET /api/v1/:issue_identifier`, `GET /api/v1/tickets/:issue_identifier/decisions` (the ticket's
@@ -29,10 +45,12 @@ the open page on the next poll, as before. Opening a ticket's page reads both in
 
 The ticket itself, as its record holds it: the same values the ticket list's `title`, `phase`,
 `priority` and `labels` columns serve (`GET /api/v1/tickets`, below), so a client reads one ticket's
-title without listing every ticket, and its description as runs receive it.
+title without listing every ticket, its description as runs receive it, and its external
+references.
 
 ```json
-{ "title": "Undo a Director move within ten seconds", "phase": "Rework", "priority": 1, "labels": ["qa:live"] }
+{ "title": "Undo a Director move within ten seconds", "phase": "Rework", "priority": 1, "labels": ["qa:live"],
+  "references": [{ "system": "linear", "key": "TP-1800", "url": "https://linear.app/acme/issue/TP-1800" }] }
 ```
 
 | Field | What it holds |
@@ -42,6 +60,8 @@ title without listing every ticket, and its description as runs receive it.
 | `priority` | Linear's priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low; null when unknown. |
 | `labels` | The ticket's labels; `[]` when it has none. |
 | `description` | The ticket's description as the last read of Linear gave it, without Symphony's summary block: the text a run receives. The ticket page shows its first section before a run writes a brief, and all of it under the brief's "What was asked". Null when Symphony holds none. |
+| `references` | The ticket's external references, each its `system` (`linear`), its `key` there (`TP-1800`) and its `url`. The ticket page shows the Linear key beside a Symphony identifier, as a link to the issue. `[]` when it holds none. A ticket created in Symphony holds a `linear` reference with no key and no URL until its Linear issue exists. |
+| `linear_behind` | True while the ticket was created in Symphony (`POST /api/v1/control/tickets`, below) and its Linear issue is not created yet; false once it is, and for every ticket that came from Linear. The ticket page shows a short "Linear behind" chip beside the identifier while it is true, and no Linear key. |
 
 ## `situation`
 
@@ -81,7 +101,7 @@ When more than one holds, the first in this order is the situation:
 
 | `kind` | `word` | `waits_on` |
 | --- | --- | --- |
-| `waiting_on_you` | Waiting on you | `question_id`, or `phase` for a plan in review |
+| `waiting_on_you` | Waiting on you | `question_id` |
 | `retrying` | Retrying | null |
 | `blocked_by_ticket` | Blocked by TP-n | `ticket` |
 | `waiting_on_sub_tickets` | Waiting on its sub-tickets | `sub_tickets`: the open ones' identifiers |
@@ -109,7 +129,6 @@ closest one:
   (`waiting_for_ci`), a build or an update (`waiting_for_build`), its own pause by its reasons, a
   phase that is not active (`paused_by_rule`), and one the pass can't tell apart reads "Not started"
   (`unknown`).
-- A plan in `Plan Review` reads `waiting_on_you`.
 - A parent the dispatch pass held for its sub-tickets, or one in `Waiting on sub-tickets` with one
   still open, reads `waiting_on_sub_tickets`: its cause says how many are done ("2 of 5 done.").
   A ticket that is no plan, which its PR's merge put there and whose sub-tickets all ended, reads
@@ -184,7 +203,7 @@ Rework and CI Fix have no stage of their own; they count as visits of the stage 
 
 A run belongs to the stage the ticket was in when it started, so the work a Rework run does counts in
 Coding. A run that started outside any stage counts in Coding: a first run starts just before
-its move out of Todo, and a plan run or an epic review never enters a stage. A run still working counts
+its move out of Todo, and an epic review never enters a stage. A run still working counts
 its tokens and time so far, so the numbers move while it works; once it ends, its `run.ended` counts
 instead.
 
@@ -193,7 +212,7 @@ Code Review, QA and CI Fix go by the names the repository configures (`issues.st
 same under a renamed phase, and `phase_path` shows the phase's own name. An event naming a phase by a
 name it no longer has counts as a phase outside the stages.
 
-A phase outside the stages (Backlog, Todo, Plan Review, Waiting on sub-tickets, Epic Review, a
+A phase outside the stages (Backlog, Todo, Waiting on sub-tickets, Epic Review, a
 cancelled ticket's) adds to no stage. With nothing current, the stages up to the last one entered
 read `passed` or `skipped`.
 
@@ -249,7 +268,7 @@ and the same words. The older `start` field is `moves.start`, with the same shap
 | Move | Control call | Refused when | Example `reason` |
 | --- | --- | --- | --- |
 | `answer` | `/decide` with the `question_id` of one of `open_questions` | no Question is open | TP-1 is not waiting on a decision |
-| `start` | `/start` | Backlog, closed, its plan waits on a person, it waits on its sub-tickets, a stored dependency is unmet, Symphony or the repository is paused, a Question is open, a run works on it | TP-977 depends on TP-976 and can't start before it is done. |
+| `start` | `/start` | Backlog, closed, it waits on its sub-tickets, a stored dependency is unmet, Symphony or the repository is paused, a Question is open, a run works on it | TP-977 depends on TP-976 and can't start before it is done. |
 | `stop` | `/stop` | no run works on it | No run is working. |
 | `restart` | `/restart` | closed, or no record | The ticket is done. |
 | `cancel` | `/cancel` | closed, no record, or open tickets depend on it | TP-976 can't be cancelled: TP-977 and TP-978 depend on it. Remove those dependencies first. |
@@ -260,10 +279,6 @@ and the same words. The older `start` field is `moves.start`, with the same shap
 | `priority` | `/priority` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't set its priority. |
 | `labels` | `/label` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't change its labels. |
 | `ruling` | `/decision` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't record a decision on it. |
-| `approve_plan` | `/approve_plan` | not a plan, not in Plan Review, or the waiting state is off | TP-1 is not a plan; approve_plan is for a plan |
-| `rework` | `/rework` | not in Plan Review | TP-1 is In Progress; the Director answers it only from Plan Review |
-| `decisions` | `/decisions` | not a plan, or not in Plan Review | TP-1 is not a plan; decisions is for a plan |
-| `changes` | `/changes` | not a plan, or not in Plan Review | TP-1 is not a plan; changes is for a plan |
 | `backlog` | `/backlog` | closed, already in Backlog, or no record | TP-1 is already in Backlog |
 
 A closed ticket's reason names its phase: `The ticket is done.`, `The ticket is cancelled.`
@@ -380,8 +395,8 @@ it reads the records, the ledgers, what the orchestrator holds and the Initiativ
 | Field | What it holds |
 | --- | --- |
 | `epic` | The plan the ticket is part of, below; null when it has none, and on a plan ticket itself. |
-| `parent` | The ticket it is part of, from Symphony's own tree of its records (the tree the queue orders by: as the ticket's record names its parent, else as the parent's record lists it among its sub-issues), whether a split, a person or an adoption filed it and whether or not a run worked on it: `identifier`, `title`, `done`, `total` and `children` (`completed` for a done sub-ticket, else null). What a run's enrichment read from Linear does not decide it. Null when the tree names none. |
-| `sub_tickets` | The ticket's own sub-tickets in the same tree, with the sub-issues its poll lists that Symphony holds no record of: `identifier`, `title`, `state` and `situation` (null without a record), in their order inside it: the done ones first, oldest first, then the open ones in the stored queue order, then the unrecorded open ones. A cancelled one is left out. |
+| `parent` | The ticket it is part of, from Symphony's own tree of its records (the tree the queue orders by: as the ticket's record names its parent), whether a split, a person or an adoption filed it and whether or not a run worked on it: `identifier`, `title`, `done`, `total` and `children` (`completed` for a done sub-ticket, else null). What a run's enrichment read from Linear does not decide it. Null when the tree names none. |
+| `sub_tickets` | The ticket's own sub-tickets in the same tree (the tickets whose record names it as parent): `identifier`, `title`, `state` and `situation`, in their order inside it: the done ones first, oldest first, then the open ones in the stored queue order. A cancelled one is left out. |
 | `blocked_by` | Every blocker ever linked, below. |
 | `blocks` | The tickets it holds up, below. |
 | `related` | The related links of a tracked ticket: `identifier`, `title` and `state`. A ticket the orchestrator no longer tracks has none: its record does not keep them. |
@@ -458,6 +473,57 @@ opening the page or from a read, so a page kept open keeps the `looked_at` it op
 "Since you last looked" stays where it was for the visit, while each new event still comes `new` and gets
 its dot. A first visit (`looked_at` null) shows no line, no dots and no count, although the feed calls
 every event new then.
+
+## Creating a ticket
+
+    POST /api/v1/control/tickets  {"repo": "symphony", "title": "Undo a Director move", "ask": "Let me undo a move within ten seconds.", "priority": "high"}
+
+Creates a ticket in Symphony's record and needs the control token. Symphony is where the ticket
+starts: the record exists before the route answers, and its Linear issue is created from it
+afterwards.
+
+| Field | What it holds |
+| --- | --- |
+| `repo` | Required. The key of a configured repository. |
+| `title` | Required. The ticket's title, without an identifier. |
+| `ask` | Required. What is asked, word for word, at most 100,000 characters: recorded as the ticket's first ask (`source: "control"`) and its description. |
+| `priority` | Required. One of Linear's five, by name (`urgent`, `high`, `medium`, `low`, `none`) or number, as `/control/priority` takes it. |
+| `parent` | Optional. The ticket it is a sub-ticket of, by its identifier, its id or an external key. |
+| `depends_on` | Optional. A list of tickets, named the same way, it cannot start before: each is stored as a `done` dependency, as `/control/dependency` stores one. |
+| `position`, `after`, `before` | Optional, one of them. Its place in the queue, as `/control/queue/move` takes it: `top` or `end`, or after or before a ticket of the same scope (the top level, or the parent's sub-tickets). With none it joins the end of its scope. |
+
+```json
+{ "action": "create_ticket", "issue_id": "01M8SY13…", "issue_identifier": "SY-13", "repo_key": "symphony", "linear_behind": true }
+```
+
+The answer is `201`. In one write of the store the ticket gets a Symphony-issued id and identifier
+(the repo's prefix and its next number), its record (the title, the ask as its description, the
+priority, phase `Todo`, the user the repo's route polls with as its assignee, the parent), its
+dependencies and its place, so dispatch can take it at once. Every field is checked before anything
+is written: a missing field, an unknown repo, parent, dependency or neighbour, an ask too long, a
+priority that is not one or a refused prefix is `422` `invalid_request`, its `message` naming the
+problem; a place that breaks the queue (a neighbour in another scope, above a ticket it depends on)
+is `409` `move_not_allowed`; a store that could not write is `502` `store_error`. A refusal writes no
+record, no ask and no dependency.
+
+Then, outside the request, Symphony creates the Linear issue from the record: its title is the
+identifier and the title (`SY-13 Undo a Director move`), its description the ask, with the record's
+priority and phase as its state, the parent's Linear issue as its parent, and the repo's Linear team,
+first project and the record's assignee. Symphony chooses the issue's id before it sends the create
+and stores it as the ticket's `linear` reference, so a webhook delivery or a poll that reports the
+new issue finds the same ticket, never a second one. Once Linear answers, the issue's key and URL are
+stored in that reference and `linear_behind` turns false. When Linear fails, the ticket is still
+worked (Symphony writes nothing to Linear for it meanwhile) and the repo poll creates the issue again
+at each poll, with no person, until it succeeds; a parent whose own Linear issue is behind holds its
+sub-ticket's create until it exists. Tickets a person files in Linear are still ingested as before.
+
+Every ticket Symphony files itself goes through the same creation, with no route: a Conductor's
+sub-ticket (a split, a tree `add`, a ticket a turn files), a run's sub-ticket
+(`linear_create_subissue`), an epic review's follow-up and a self-heal fix ticket. The filing writes
+the record at once, with the parent, the dependencies and the queue place it chose, its ask and its
+`ticket.filed_from`; its Linear issue is created from the record afterwards, in the team and project
+the filing chose (held on the record) with the labels it set, and a follow-up's issue is linked as
+related to the ticket it came from once both issues exist. No other code creates a Linear issue.
 
 ## Messages
 
@@ -569,11 +635,46 @@ and the asks it has, if any.
 | `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head) or `waived` (no proof names it and a `check.waived` does). |
 | `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
-| `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`), `from` (the parent ticket or the message event), `at` and `event_id`. |
+| `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
 
 A check the newest plan dropped is no longer listed; one it kept keeps its state. The summary of the
 ticket's history that every run's prompt carries opens, for a groomed ticket, with `Ask`, `Plan` and
 `Checks` in the brief's place.
+
+## The `tests.ran` event
+
+A run's test result is a `tests.ran` event on the ticket's history: `passed` and `failed` (both
+required, integers of 0 or more) and, when known, `skipped`, `duration_ms` and the test `files` that
+ran. The `run_tests` tool records it for the run, with the counts its test framework's results state and
+the files it ran; a run that ran tests another way records it through `ticket_record`, as numbers it
+states, never pasted output. A record missing a count or holding another field is refused, with the
+valid shape. In
+the events feed (`GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events`, with or without
+`group=run`) the event sits in its run's group, its `payload` holding those fields as recorded, and its
+`summary.title` reads "Tests ran: 1 failed, 41 passed, 2 skipped" (the failed and skipped counts only
+when above 0), with the duration as `summary.detail`.
+
+```json
+{ "type": "tests.ran", "run_id": "run-impl-1", "payload": { "passed": 41, "failed": 1, "skipped": 2, "duration_ms": 95000 } }
+```
+
+A call of the `run_checks` tool is a `checks.ran` event in the same place: `findings` (how many
+findings its static checks returned) and `formatted` (how many files it formatted), both required
+integers of 0 or more. Only the tool records it, never `ticket_record`. Its `summary.title` reads
+"Checks ran: 2 findings" or "Checks ran: no findings", with "1 file formatted" as `summary.detail`
+when it formatted any.
+
+A lookup of a Conductor turn's code tools (`code_search`, `code_read`) is a `code.looked` event:
+`tool`, the `ref` it read (the ticket's branch while its pull request is open, else
+`origin/<base branch>`), the `pattern` or `path`, `from_line` and `to_line` for a read, and how much
+it `found` (matches, lines or folder entries). Only the tools record it, at most five per turn. It
+is bookkeeping: the timeline's default view leaves it out. Its `summary.title` reads "The Conductor
+searched the code for `queue`" or "The Conductor read `lib/queue.ex`", with the path and the ref as
+`summary.detail`.
+
+The check a test proves is the `check.proved` the feed already carries: with `by: "test"`, its
+`check_id` (the plan's check) and the `test` the run named. The Director reads both events into typed
+values from these fields only.
 
 ## `running`
 
@@ -584,7 +685,7 @@ doing now, for the run in place on the ticket page (facts 4, 8 and 13 of
 | Field | What it holds |
 | --- | --- |
 | `current_step` | The step the run started and has not ended, from its `step.started` on the ledger: `id`, `title`, `mode` and `started_at`. Null between steps and on a run with no step list. |
-| `recent_lines` | The run's newest lines, oldest first and at most 20, from the session stream the orchestrator buffers for the run: that step's while `current_step` names one, else the lines since the run's last step completed, or the whole stream's for a run that walks no steps (a QA or Code Review run, whose lines the Director draws under the run). Each is a line as below; a tool line carries only the tool's name, since the stream holds no arguments. |
+| `recent_lines` | The run's lines, oldest first, every one the session stream still holds the orchestrator buffers for the run: that step's while `current_step` names one, else the lines since the run's last step completed, or the whole stream's for a run that walks no steps (a QA or Code Review run, whose lines the Director draws under the run). Each is a line as below; a Claude tool call carries its arguments in short, its `tool` and its `file` as the saved lines do, another harness's only the tool's name. |
 
 Once a step ends, its whole slice of the session transcript is a `transcript` artifact on its
 `step.completed`, served by `GET /api/v1/artifacts/:id` like any other, so the Director's timeline unfolds
@@ -595,7 +696,9 @@ that walks no steps. It is JSON lines (`text/x-ndjson`), one object a line:
 | Field | What it holds |
 | --- | --- |
 | `kind` | `say` (what the agent said), `tool` (a call: the tool's name and its arguments summarised, the command, path, pattern or query when it has one, else its input as JSON) or `result` (what the call returned, summarised). |
-| `text` | The line, its whitespace folded and bounded: 4,000 characters for what the agent said, 300 for a call's arguments, 500 for a result. |
+| `text` | The line. What the agent said is whole, its line breaks kept (it is Markdown); a call's arguments have their whitespace folded and are bounded at 300 characters; a result keeps its lines, blank ones dropped, bounded at 500. |
+| `tool` | On a call, the tool's name (`Bash`, `Edit`, `mcp__symphony__ticket_record`): the app counts a step's actions from it, never from `text`. |
+| `file` | On a call whose input names one (`file_path`, `notebook_path` or `path`), that file: the app names the files written or edited from it. |
 | `at` | When the entry was written; absent when the transcript gave no time. |
 | `duration_ms` | On a result, how long its call took. |
 | `failed` | `true` on a result whose call failed. |
@@ -667,7 +770,7 @@ An epic's node holds the tickets of the epic in progress (`tickets`, entries as 
 `issue_id` (null when Symphony holds no record of the epic), `identifier`, `title` and `repo_key`, with
 `counts` of the epic's tickets by state, which `total` sums: `done`, `in_progress`, `needs_person` (it
 waits on the Director), `needs_fix` (in Rework or CI Fix) and `not_started` (Backlog or Todo). The epic's
-tickets are the records naming it as their parent and the sub-issues its own record lists; a cancelled
+tickets are the records naming it as their parent; a cancelled
 one counts in none. An epic is a node only while one of its tickets is in progress; a ticket with no epic
 is an entry of its own.
 
@@ -732,8 +835,8 @@ yet.
 
 `queue.rows` is one page of the queue: every open ticket with a place in the stored queue that is not in
 work (it holds no slot, no run works on it, and no ancestor of it holds a slot or has a run), Backlog
-included, flat, in the stored order. A ticket's parent is its record's, else the ticket whose record
-lists it among its sub-issues, so a sub-ticket that never ran sits under its parent.
+included, flat, in the stored order. A ticket's parent is the one its own record names, which the
+read that files it writes, so a sub-ticket that never ran sits under its parent.
 
 | Field | What it holds |
 | --- | --- |
@@ -806,7 +909,7 @@ Each ticket, in `queue` and in `groups`:
 | Field | What it holds |
 | --- | --- |
 | `issue_id`, `identifier`, `title`, `state`, `repo_key` | The ticket. |
-| `outcome` | `starts` (a pass run now starts it), `waits` (it waits for a slot), `paused` (its gates are open but the whole pass is paused), `held` (a gate keeps it out of the pass), `running` (a run works on it) or `not_a_candidate` (an open ticket the poll does not offer for dispatch: Backlog, a plan in review, a parent waiting on its sub-tickets). |
+| `outcome` | `starts` (a pass run now starts it), `waits` (it waits for a slot), `paused` (its gates are open but the whole pass is paused), `held` (a gate keeps it out of the pass), `running` (a run works on it) or `not_a_candidate` (an open ticket the poll does not offer for dispatch: Backlog, a parent waiting on its sub-tickets). |
 | `position` | Its place in line, 1 for the next one; null for `held`, `running` and `not_a_candidate`. |
 | `reason` | `next: a slot is free`; `next: ` and why it waits (`next: work slots full`); `2nd: a slot is free` for a later one a pass run now starts too; `2nd: behind TP-n` for a later one that waits; the pause's line for a paused one (`dispatch is paused: updating to v0.0.1.825`); the gate's reason for a held one (`Waiting for TP-1399 to finish`); `already running` for a running one; the situation's `cause` for one that is not a candidate. |
 | `wait` | For `waits`: why it waits (`work slots full`, or `no worker host is free` for a ticket that holds its slot). |
@@ -1046,7 +1149,7 @@ parameters don't mix.
 ```
 
 A ticket is a record with an identifier that no webhook removed and that Linear still has. Each row
-is its `issue_id` and the columns asked for, times in ISO 8601. The sort puts the tickets without a
+is its `issue_id`, its `linear_behind` (as the ticket read's, above) and the columns asked for, times in ISO 8601. The sort puts the tickets without a
 value last, either way, and breaks ties by identifier (`TP-9` before `TP-10`). The situations are
 computed from the ledger and what the orchestrator holds now, only when the view shows, filters or
 sorts by one; when the orchestrator's snapshot can't be read they come from the records alone and the
@@ -1131,8 +1234,12 @@ is a trigger, never a bypass: no run goes past a limit the provider still enforc
 
 The answer is Symphony's pause with `usage_limit`, the hold as `GET /api/v1/state`'s `usage_limits`
 lists it (`phase: "canary"` while it checks), or null once it cleared. A hold already checking
-answers the same, and starts nothing more. No hold on `condition` is `404` `usage_limit_not_found`;
-a headroom hold, which the provider never refused, is `409` `usage_limit_headroom`.
+answers the same, and starts nothing more. No hold on `condition` is `404` `usage_limit_not_found`.
+
+On a reserve hold (`phase: "headroom"`: the provider at its reserve, never a refusal) Resume lifts
+the hold: nothing is tried, the hold clears at once, the runs it held dispatch, and the answer
+carries `lifted_by: "person"` with `usage_limit` null. The hold is not placed again on that window
+until the window resets, the provider's reserve setting changes, or the provider refuses a run.
 
 The reason's time is local to Symphony's host and names its zone (`UTC-3`), so it reads in one clock
 beside the hold's UTC `resume_at` and `resets_at`.
@@ -1145,7 +1252,7 @@ deterministic JSON document built only from what Symphony already holds on the t
 its events, plus the workspace's git diff stat when the workspace exists. Like the other reads of
 `/api/v1`, it needs no token. The identifier resolves through the ticket's record, by identifier in any
 case or by id: a ticket with none is `404` `ticket_not_found`. `junction` is optional; one that is not
-`grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message` or `during_run` is `400` `invalid_query`.
+`grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message`, `during_run` or `before_park` is `400` `invalid_query`.
 
 At `grooming` the document is another one, since no run has worked on the ticket yet: `schema`, `junction` and `focus` as below, `ticket` (`identifier`, `title`, `url`, `repo`, `labels`), `asks` (every `ask.recorded`, oldest first: `event_id`, `source`, `from`, `text`), the person's `decisions`, `notes` and `answers`, `parent` (null, or the parent ticket's `identifier`, `title`, current `plan` (`event_id`, `version`, `shape`, `layers`, `summary`, `text`, `sub_tickets`) and tagged `notes`), `siblings` (the parent's other sub-tickets that hold a tagged note: `identifier`, `title`, `phase`, `notes`), `layers` (each layer a plan may name: `name`, `means`; a plan may name none, and Symphony drops a name outside the list), `conductor`, `earlier_tries` (each earlier Grooming try on the ticket that wrote no plan, oldest first: `event_id`, `try`, `at` and the `reason` Symphony gave, such as why it refused the answer; empty on a first try) and `budget`. The Grooming turn itself also reads `code`: whether the repository is checked out in its working directory. The document also holds `sub_tickets`: the sub-tickets the ticket already has (`identifier`, `title`, `state`), for a split to adopt.
 
@@ -1190,3 +1297,70 @@ Each fact read from an event carries its `event_id`, so a claim built on it can 
 Conductor's update keeps only the ids the facts carry as its `refs`. Long texts end in ` [cut by
 Symphony]`, lists keep their newest entries and no transcript is read, so a normal ticket's document
 stays well under 20,000 tokens.
+
+# A provider's reserve
+
+    POST /api/v1/control/providers/anthropic/reserve  {"percent": 95}
+    POST /api/v1/control/providers/anthropic/reserve  {"percent": null}
+
+Sets where new runs on a provider stop (`execution.providers.<provider>.reserve`) in Symphony's own
+`symphony.yml`, by editing that one line: `percent` is a whole percent from 1 to 100 (95 is written
+as `0.95`), null removes the reserve. The Director's "Stop new runs at" sends it when the app names no
+`symphony.yml` of its own. The orchestrator decides the provider's holds again in the same call, so a
+state read after the answer shows the new reserve. It answers `200`
+`{"action": "set_reserve", "provider": "anthropic", "reserve": 0.95, "percent": 95}`; a provider whose
+usage Symphony doesn't read, a missing `percent` or one out of range is `422` `invalid_request`, and a
+file Symphony can't change is `502` `config_error`. Either refusal leaves the file as it is.
+
+# The Linear audit
+
+    POST /api/v1/control/audit/linear  {"operation": "SymphonyBarProjects", "access": "read", "outcome": "ok", "duration_ms": 120, "status": 200}
+
+The macOS app sends Linear a few requests itself, with the key, while its Add Repo sheet lists the
+workspace's projects, a project's teams and its labels. After each one it reports it here, so
+Symphony's audit log holds every Linear request (`SymphonyElixir.Linear.Audit`). `operation` is the
+GraphQL operation name, `access` `read` or `write`, `outcome` `ok`, `error` or `rate_limited`,
+`duration_ms` a whole number of milliseconds, and `status` the HTTP status (absent when Linear wasn't
+reached). Nothing else of the request is read: no key, variables or answer. It writes one
+`linear_request` record under the caller `mac_app` and answers `202` `{"status": "recorded"}`; a
+report missing a field or with one out of range is `400` `invalid_report`.
+
+`GET /api/v1/audit?type=linear_request` reads the records back, with the `caller`, `operation`,
+`access`, `issue`, `since` and `until` filters, and `GET /api/v1/audit/linear/summary` counts them by
+ticket, by caller and by operation, reads apart from writes and touches of a filed ticket apart from
+ingest (SPEC §13.8). A record names the ticket its request concerns, resolved against Symphony's
+record by id or identifier; a request about several tickets (Symphony's read by ids) is one record
+naming them all in `issue_ids`, with the filed ones in `filed_issue_ids`. The `issue` filter finds
+it under each of them, and the summary counts it once in `requests`, `by_caller` and
+`by_operation` (filed when one of its tickets is) and once under each ticket in `by_ticket`, filed
+or ingest as that ticket was.
+
+## `GET /api/v1/usage/readings`
+
+    GET /api/v1/usage/readings?provider=&window=&since=&until=
+
+```json
+{
+  "readings": [
+    {
+      "received_at": "2026-12-02T09:30:01.590689Z",
+      "provider": "anthropic",
+      "window": "seven_day",
+      "utilization": 0.4312,
+      "resets_at": "2026-12-05T10:00:00Z",
+      "status": "allowed",
+      "run": { "id": "run-1", "ticket_id": "issue-1", "ticket": "TP-1685", "kind": "work", "model": "claude-opus-5-5", "effort": "high" }
+    }
+  ]
+}
+```
+
+Every usage reading Symphony received, oldest first by when it received it: each window a Claude run
+reported in a `rate_limit_event` (allowed or a limit hit), with the run, ticket, run kind, model and
+effort that reported it, and each window of a direct read of a provider's usage (Anthropic,
+OpenCode Go), whose `run` is `null`. `utilization` is the number exactly as it arrived. A reading
+equal to the one before it is listed too: its time bounds the interval. The store keeps 90 days.
+
+Every parameter is optional: `provider` and `window` keep that provider's or window's readings, and
+`since` and `until` are inclusive ISO 8601 bounds on `received_at`. A `since` or `until` that is not
+ISO 8601 is `400` `invalid_query`. Like the other reads of `/api/v1`, it needs no token.

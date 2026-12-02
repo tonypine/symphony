@@ -19,25 +19,23 @@ defmodule SymphonyElixir.Conductor.Filing do
   current one, and the relation says where it points:
 
     * `before`: the current ticket is held on it, as `blocks` holds it;
-    * `after`: the current ticket goes on at once, and the sub-ticket gets a stored dependency on
-      the current ticket (`:done`, `SymphonyElixir.RunStore.add_dependency/3`; no Linear blocker
-      link), so it starts once the current ticket is done. It is created in `Backlog`, put on
-      Symphony's records, given the dependency, and only then moved to `Todo`
-      (`SymphonyElixir.Conductor.Tree.start/5`), so no dispatch finds it before its dependency; when
-      the dependency can't be stored it stays in `Backlog`, which is said on the current ticket, and
-      Symphony tries the dependency and the move again.
+    * `after`: the current ticket goes on at once, and the sub-ticket is created in `Todo` with a
+      stored dependency on the current ticket (`:done`, written with its record in one transaction,
+      `SymphonyElixir.TicketCreation.file/2`; no Linear blocker link), so the `:depends_on` dispatch
+      gate holds it until the current ticket is done.
 
   A sub-ticket holds the current ticket's close (`SymphonyElixir.Conductor.Tree`). Its description
-  is recorded on it as its ask (`ask.recorded`, `source: parent`), and Symphony's records take it
-  at once. `blocks` and `follow_up` read as `before` and `after` there, and on a ticket with no
+  is recorded on it as its ask (`ask.recorded`, `source: parent`). `blocks` and `follow_up` read as `before` and `after` there, and on a ticket with no
   plan `before` and `after` are refused, so such a ticket keeps what it had. A follow-up on a ticket
   with no plan is the one ticket filed with no parent.
 
   Symphony assembles the description in the house format (Problem, Wanted behaviour, Acceptance
   criteria, User walkthrough, and the evidence from the current ticket's events, naming the ticket
   it came from) and files it through the self-heal lane's filer (`SymphonyElixir.SelfHeal.file_ticket/3`),
-  the one way Symphony creates a ticket: in Todo, Urgent, labelled `tech debt`, assigned to the
-  owner the target repo polls for, in that repo's project.
+  which creates it in Symphony's record, the one way Symphony creates a ticket
+  (`SymphonyElixir.TicketCreation.file/2`): in Todo, Urgent, with a Symphony identifier, its parent,
+  its dependency and its ask from the start; its Linear issue, labelled `tech debt`, assigned to the
+  owner the target repo polls for, in that repo's project, is created from the record afterwards.
 
   The bounds, read from the ticket's events: `conductor.file_tickets` on; at most
   `conductor.max_filed_tickets` tickets filed per ticket over its whole life (a link to an open
@@ -51,7 +49,9 @@ defmodule SymphonyElixir.Conductor.Filing do
   is linked instead of a duplicate.
 
   What a filing records: a `ticket.filed` on the current ticket (`by: conductor`, the relation as
-  its `kind`: `split_off` for `blocks`, `follow_up`), and a `ticket.filed_from` on the new one. A
+  its `kind`: `split_off` for `blocks`, `follow_up`), and a `ticket.filed_from` on the new one,
+  recorded with it before its Linear issue is created, which links a follow-up to this ticket as
+  related (`SymphonyElixir.LinearCopy`). A
   route past a bound, naming a repo Symphony does not manage, or missing a section is refused
   (`{:error, why}`), and the turn takes no route.
   """
@@ -59,13 +59,12 @@ defmodule SymphonyElixir.Conductor.Filing do
   require Logger
 
   alias SymphonyElixir.Conductor.{Facts, Tree}
-  alias SymphonyElixir.{Config, RunStore, SelfHeal, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Config, RunStore, SelfHeal, TicketEvents, TicketPlan, TicketRecord}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
   @label "tech debt"
-  @backlog "Backlog"
   @urgent 1
   # Each relation: the kind its `ticket.filed` records, and the self-heal lane's relation it is filed with.
   @relations %{
@@ -132,7 +131,8 @@ defmodule SymphonyElixir.Conductor.Filing do
   of `settings` (the `conductor` section). `{:ok, filed}` once the ticket exists and is linked (and,
   for `blocks`, the current ticket is held on it); `{:error, why}`, in plain words, when the route is
   refused or no ticket was filed. A ticket created whose hold could not be set is still recorded and
-  returned with `unheld`, which says why, so the update names it and the current ticket goes on. `opts`: the injectable `:tracker`, `:fixer`, `:hold` (`SymphonyElixir.SelfHeal.file_ticket/3`'s),
+  returned with `unheld`, which says why, so the update names it and the current ticket goes on. `opts`: the injectable `:tracker`, `:store` (the records an existing ticket is read from,
+  default `SymphonyElixir.RunStore`), `:fixer`, `:hold` (`SymphonyElixir.SelfHeal.file_ticket/3`'s),
   `:repo` (`(key -> {:ok, repo} | {:error, term})`, default `Config.repo/1`) and `:terminal_states`.
   """
   @spec file(map(), map(), Schema.Conductor.t(), keyword()) :: {:ok, filed()} | {:error, String.t()}
@@ -248,8 +248,8 @@ defmodule SymphonyElixir.Conductor.Filing do
   # The open ticket that already covers the problem: the one the turn named, else one it already
   # filed from this ticket in the same repo under the same title, else an open ticket this one
   # already depends on (stored by Symphony: a split, the Director or the self-heal lane) under the
-  # same title. A named ticket that is terminal, unreadable or the current one covers nothing, and a
-  # new ticket is filed.
+  # same title. Each is read from its record. A named ticket that is terminal, has no record or is the
+  # current one covers nothing, and a new ticket is filed.
   defp existing(route, issue, events, opts) do
     named = route.existing && open_ticket(route.existing, issue, opts)
     named || already_filed(route, issue, events, opts) || linked_blocker(route, issue, opts)
@@ -259,14 +259,12 @@ defmodule SymphonyElixir.Conductor.Filing do
     issue
     |> blockers(opts)
     |> Enum.reject(&(is_binary(&1[:state]) and terminal?(&1.state, opts)))
-    |> Enum.find_value(fn %{identifier: id} -> covering(open_issue(id, issue, opts), id, route) end)
+    |> Enum.find_value(fn %{identifier: id} ->
+      with %Issue{title: title, url: url} <- open_issue(id, issue, opts),
+           true <- same_title?(title, route.title),
+           do: %{identifier: id, url: url}
+    end)
   end
-
-  defp covering(%Issue{title: title, url: url}, identifier, route) do
-    if same_title?(title, route.title), do: %{identifier: identifier, url: url}
-  end
-
-  defp covering(nil, _identifier, _route), do: nil
 
   # The tickets `issue` depends on, as Symphony stores them (`SymphonyElixir.RunStore.dependencies/1`),
   # each with its identifier and the phase its record holds.
@@ -304,17 +302,20 @@ defmodule SymphonyElixir.Conductor.Filing do
     end
   end
 
-  # The ticket `identifier` names when it is open and not `issue` itself, else nil.
+  # The ticket `identifier` names when its record holds it open and it is not `issue` itself, else
+  # nil: a ticket Symphony holds no record of is not found.
   defp open_issue(identifier, issue, opts) do
-    case tracker(opts).fetch_issue_by_identifier(identifier) do
+    case TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       {:ok, %Issue{id: id, state: state} = found} when id != issue.id -> if terminal?(state, opts), do: nil, else: found
       _other -> nil
     end
   end
 
   defp file_ticket(route, relation, existing, %{issue: issue, repo_key: repo_key} = context, opts) do
-    {_kind, lane} = Map.fetch!(@relations, relation)
+    {kind, lane} = Map.fetch!(@relations, relation)
     description = description(route, relation, context)
+    from = issue.identifier || issue.id
+    parented? = relation != @unparented
 
     ticket = %{
       scope: route.repo,
@@ -323,45 +324,22 @@ defmodule SymphonyElixir.Conductor.Filing do
       description: description,
       labels: [@label],
       existing: existing && existing.identifier,
-      parent_id: if(relation != @unparented, do: issue.id),
-      # One that comes after waits in Backlog until its dependency is stored, as a split's does.
-      state: if(relation == "after", do: @backlog)
+      parent_id: if(parented?, do: issue.id),
+      # One that comes after waits on its parent's merge from the start: its dependency is stored with it.
+      depends_on: if(relation == "after", do: [{issue.id, :done}], else: []),
+      # A sub-ticket's ask is recorded on it from its parent, so its own Grooming plans from it.
+      ask_opts: if(parented?, do: [source: "parent", from: from, idempotency: "ask.recorded:parent"]),
+      filed_from: {%{from: from, by: "conductor", kind: kind}, run_id: context.run_id, idempotency: "ticket.filed_from:#{context.run_id}"}
     }
 
-    child = &(&1 |> with_url(existing) |> sub_ticket(relation, description, route, context, opts))
-
-    case SelfHeal.file_ticket(issue, ticket, [repo_key: repo_key, priority: @urgent] ++ Keyword.take(opts, [:fixer, :hold])) do
-      {:ok, filed} -> {:ok, child.(filed)}
-      {:error, reason, filed} -> {:error, reason, child.(filed)}
+    case SelfHeal.file_ticket(issue, ticket, [repo_key: repo_key, priority: @urgent] ++ Keyword.take(opts, [:fixer, :hold, :creation])) do
+      {:ok, filed} -> {:ok, with_url(filed, existing)}
+      {:error, reason, filed} -> {:error, reason, with_url(filed, existing)}
       {:error, _reason} = error -> error
     end
   end
 
   defp with_url(filed, existing), do: Map.merge(%{url: existing && existing.url}, filed)
-
-  # A sub-ticket just created under a groomed ticket: its ask is recorded on it from its parent,
-  # Symphony's records take it now, not at a poll, and one that comes after gets a stored dependency
-  # on its parent (`SymphonyElixir.Conductor.Tree.start/5`), so it waits on its parent's merge.
-  defp sub_ticket(%{existing: false, id: id, identifier: identifier} = filed, relation, description, route, context, opts)
-       when relation != @unparented and is_binary(id) do
-    %{issue: issue, repo_key: repo_key} = context
-    from = issue.identifier || issue.id
-    child = %{id: id, identifier: identifier, repo: route.repo}
-
-    attempts = [
-      {"record its ask", fn -> TicketPlan.record_ask(route.repo, id, String.slice(description, 0, 20_000), source: "parent", from: from, idempotency: "ask.recorded:parent") end},
-      {"put it on Symphony's records", fn -> Tree.observed(repo_key, issue.id, [child], Keyword.take(opts, [:tracker, :observe])) end},
-      {"start it", fn -> if(relation == "after", do: Tree.start(child, [%{id: issue.id, identifier: from}], issue, repo_key, Keyword.take(opts, [:tracker, :observe])), else: :ok) end}
-    ]
-
-    for {what, attempt} <- attempts, {:error, reason} <- [attempt.()] do
-      Logger.warning("Conductor filed the sub-ticket #{identifier} of #{from} but could not #{what}: #{if is_binary(reason), do: reason, else: inspect(reason)}")
-    end
-
-    filed
-  end
-
-  defp sub_ticket(filed, _relation, _description, _route, _context, _opts), do: filed
 
   @doc """
   The description Symphony writes for the ticket `route` names, filed from `context`'s issue: the
@@ -415,10 +393,6 @@ defmodule SymphonyElixir.Conductor.Filing do
       |> Map.put(:reason, route.problem && fit(route.problem, @reason_max))
 
     record(repo_key, issue.id, "ticket.filed", payload, run_id)
-
-    if not filed.existing and is_binary(Map.get(ticket, :id)),
-      do: record(filed.repo, ticket.id, "ticket.filed_from", %{from: issue.identifier || issue.id, by: "conductor", kind: kind}, run_id)
-
     filed
   end
 
@@ -439,6 +413,4 @@ defmodule SymphonyElixir.Conductor.Filing do
   defp fit(text, max), do: Facts.fit(text, max)
 
   defp field(%Event{payload: payload}, key), do: Map.get(payload, key, Map.get(payload, Atom.to_string(key)))
-
-  defp tracker(opts), do: Keyword.get(opts, :tracker, SymphonyElixir.Tracker)
 end

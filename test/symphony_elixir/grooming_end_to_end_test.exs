@@ -21,11 +21,17 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     File.mkdir_p!(prompts)
     claude = Path.join(root, "fake-claude")
 
-    # The prompt comes on stdin. Grooming's opens with its own words, so the script tells it apart.
+    # The prompt comes in two parts: what every turn of its kind shares in the system prompt file,
+    # and the turn's own on stdin. Grooming's opens with its own words, so the script tells it apart.
     File.write!(claude, """
     #!/bin/sh
     prompt="#{prompts}/$(date +%s)-$$.txt"
-    cat > "$prompt"
+    : > "$prompt"
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--append-system-prompt-file" ]; then cat "$2" >> "$prompt"; fi
+      shift
+    done
+    cat >> "$prompt"
     if grep -q "this turn is Grooming" "$prompt"; then pwd > "#{root}/grooming.cwd"; fi
     if grep -q "this turn is Grooming" "$prompt"; then cat "#{root}/grooming.jsonl"; else cat "#{root}/run.jsonl"; fi
     exit 0
@@ -222,20 +228,29 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     # The run's task ended before its agent started, for the ticket's next dispatch.
     assert reason == {:shutdown, :groom_again}
 
-    # Both sub-tickets exist under the ticket in the tracker.
-    assert [parent, first, second] = Application.get_env(:symphony_elixir, :memory_tracker_issues)
-    assert parent.id == issue_id
-    assert [%{id: first_id}, %{id: second_id}] = parent.sub_issues
-    assert %Issue{id: ^first_id, title: "The API", description: "Add the filter."} = first
-    assert %Issue{id: ^second_id, title: "The list"} = second
-    assert %{identifier: parent_identifier} = first.parent
-    assert %{identifier: ^parent_identifier} = second.parent
-    assert parent_identifier == issue.identifier
-    assert_received {:memory_tracker_issue_created, ^first_id, %{parent_id: ^issue_id, state: "Todo"}}
-    assert_received {:memory_tracker_issue_created, ^second_id, %{parent_id: ^issue_id, state: "Backlog"}}
-    # The second was given its stored dependency on the first while in Backlog, and only then moved to Todo.
-    assert [%{issue_id: ^first_id, kind: :done}] = second_id |> RunStore.get_ticket_state() |> TicketState.normalize() |> Map.fetch!(:depends_on)
-    assert_received {:memory_tracker_state_update, ^second_id, "Todo"}
+    # Both sub-tickets exist under the ticket in Symphony's record, in Todo, with Symphony's
+    # identifiers; the second waits on the first by the dependency stored when it was created.
+    parent_identifier = issue.identifier
+    assert %{shape: "split", sub_tickets: [%{identifier: first_identifier}, planned]} = TicketPlan.current(issue_id)
+    second_identifier = planned.identifier
+    parent_identifier = RunStore.get_ticket_state(issue_id).issue_identifier
+    records = RunStore.list_all_ticket_states()
+    assert [%{id: first_id}, %{id: second_id}] = SymphonyElixir.TicketState.sub_tickets(records, parent_identifier)
+    first = first_id |> RunStore.get_ticket_state() |> TicketState.normalize()
+    second = second_id |> RunStore.get_ticket_state() |> TicketState.normalize()
+    assert %{phase: "Todo", title: "The API", issue_identifier: ^first_identifier, parent: parent} = first
+    assert %{phase: "Todo", title: "The list", issue_identifier: ^second_identifier, parent: ^parent} = second
+    assert parent.identifier == parent_identifier
+    assert [%{issue_id: ^first_id, kind: :done}] = second.depends_on
+
+    # Their Linear issues are created from the record afterwards, under the parent's, in Todo.
+    first_title = "#{first_identifier} The API"
+    second_title = "#{second_identifier} The list"
+
+    for title <- [first_title, second_title] do
+      assert_receive {:memory_tracker_issue_created, _linear_id, %{title: ^title} = attrs}, 2_000
+      assert %{parent_id: ^issue_id, state: "Todo"} = attrs
+    end
 
     # Each sub-ticket's ask is on its own ledger, from the parent.
     assert [%{payload: %{text: "Add the filter.", source: "parent", from: ^parent_identifier}}] = events(first_id, "ask.recorded")
@@ -245,9 +260,8 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert_received {:memory_tracker_state_update, ^issue_id, @waiting}
     assert %{phase: @waiting} = RunStore.get_ticket_state(issue_id)
     assert %{shape: "split", sub_tickets: [planned_first, planned_second]} = TicketPlan.current(issue_id)
-    assert %{key: "s1", identifier: first_identifier} = planned_first
-    assert %{key: "s2", identifier: second_identifier, after: ["s1"]} = planned_second
-    assert [first_identifier, second_identifier] == [first.identifier, second.identifier]
+    assert %{key: "s1", identifier: ^first_identifier} = planned_first
+    assert %{key: "s2", identifier: ^second_identifier, after: ["s1"]} = planned_second
     assert [%{payload: %{junction: "grooming"}}] = events(issue_id, "conductor.update")
 
     # No implementation run started on it: the only run is the Conductor's, and the command was
@@ -257,7 +271,12 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert grooming_prompt =~ "this turn is Grooming"
 
     # A dispatch that finds it again holds it: a groomed ticket in the waiting state gets no run.
-    waiting = %{parent | state: @waiting}
+    waiting = %{
+      issue
+      | state: @waiting,
+        sub_issues: Enum.map(SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), RunStore.get_ticket_state(issue_id).issue_identifier), &Map.put(&1, :state, "Todo"))
+    }
+
     assert SubIssueWait.held?(waiting, ["Done", "Canceled"], Config.settings!())
     state = Orchestrator.dispatch_chosen_issues_for_test([waiting], orchestrator_state())
     assert state.running == %{}

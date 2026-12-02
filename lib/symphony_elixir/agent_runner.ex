@@ -14,15 +14,16 @@ defmodule SymphonyElixir.AgentRunner do
     AgentTmpDir,
     AgentTools,
     AgentTools.Linear.CommentRegistry,
+    AgentTools.TicketRepo,
     AuditLog,
     ChecksHold,
     CiFix,
     CiPoller,
     ClosedPullRequest,
     CodeReview,
+    Conductor,
     Conductor.Steer,
     Config,
-    Connected,
     DecisionRequest,
     Decisions,
     DependencyAudit,
@@ -51,6 +52,7 @@ defmodule SymphonyElixir.AgentRunner do
     QaVerification,
     Questions,
     RuleActions,
+    RunClaim,
     RunKind,
     RunStore,
     SetupBlock,
@@ -60,11 +62,11 @@ defmodule SymphonyElixir.AgentRunner do
     TicketJourney,
     TicketPullRequest,
     TicketSignals,
+    TicketState,
     Tracker,
     TransitionGuard,
     UsageLimit,
     Verification,
-    Workpad,
     Workspace,
     WorkspaceCleanup,
     WorkspaceHead,
@@ -120,7 +122,20 @@ defmodule SymphonyElixir.AgentRunner do
 
   @spec run(map(), pid() | nil, keyword()) :: :ok | no_return()
   def run(issue, codex_update_recipient \\ nil, opts \\ []) do
-    repo_key = run_repo_key(issue, opts)
+    # A run belongs to its ticket and the ticket to a repository: the run's repository, its settings
+    # and its workspace come from the ticket's record (run, then ticket, then repo), never from its
+    # options, the issue copy or a default. A ticket whose record names no configured repository is
+    # the run's error, logged by the resolver.
+    case TicketRepo.resolve(%{issue_id: Map.get(issue, :id)}) do
+      {:ok, repo_key} ->
+        run_in_repo(issue, codex_update_recipient, opts, repo_key)
+
+      {:error, reason} ->
+        raise RuntimeError, "Agent run failed for #{issue_context(issue)}: #{inspect({:ticket_repo, reason})}"
+    end
+  end
+
+  defp run_in_repo(issue, codex_update_recipient, opts, repo_key) do
     settings = Config.settings_for_repo!(repo_key)
 
     opts =
@@ -133,6 +148,14 @@ defmodule SymphonyElixir.AgentRunner do
     # The orchestrator owns host retries so one worker lifetime never hops machines.
     worker_host = selected_worker_host(Keyword.get(opts, :worker_host), settings.worker.ssh_hosts)
     Usage.put_caller({:agent, Map.get(issue, :identifier)})
+
+    Usage.put_context(%{
+      run_id: Keyword.get(opts, :run_id),
+      run_kind: profile_kind(Keyword.get(opts, :run_profile)),
+      issue_id: Map.get(issue, :id),
+      issue_identifier: Map.get(issue, :identifier),
+      repo_key: repo_key
+    })
 
     Logger.info("Starting agent run for #{issue_context(issue)} worker_host=#{worker_host_for_log(worker_host)}")
 
@@ -248,33 +271,18 @@ defmodule SymphonyElixir.AgentRunner do
                      {:ok, dev_server_pid} <-
                        Verification.start_dev_server(verification, workspace, settings: settings) do
                   remember_verification_dev_server(dev_server_pid)
-                  enriched_issue = enrich_issue_for_dispatch(issue, opts)
-                  send_linked_issues(codex_update_recipient, enriched_issue)
 
-                  # Start the comment registry before workpad bootstrap so the
-                  # bootstrap comment is recorded as run-owned at creation time
-                  # instead of relying on the post-hoc Linear re-query, which can
-                  # miss a just-created comment (read lag).
+                  # The registry of the comments this run owns starts here, so the reviews a run
+                  # can turn into (code review, QA, epic review) share it with the agent's turns.
                   with {:ok, linear_comment_registry} <- CommentRegistry.start_link([]),
-                       {:ok, bootstrapped_issue} <-
-                         Workpad.bootstrap(
-                           enriched_issue,
-                           workspace,
-                           opts
-                           |> Keyword.put(:worker_host, worker_host)
-                           |> Keyword.put(:comment_registry, linear_comment_registry)
-                         ) do
-                    try do
-                      run_issue(
-                        workspace,
-                        bootstrapped_issue,
-                        codex_update_recipient,
-                        Keyword.put(opts, :linear_comment_registry, linear_comment_registry),
-                        worker_host
-                      )
-                    after
-                      send_run_comment_ids(codex_update_recipient, issue, linear_comment_registry)
-                    end
+                       {:ok, claimed_issue} <- RunClaim.ensure_in_progress(issue, opts) do
+                    run_issue(
+                      workspace,
+                      claimed_issue,
+                      codex_update_recipient,
+                      Keyword.put(opts, :linear_comment_registry, linear_comment_registry),
+                      worker_host
+                    )
                   end
                 end
               after
@@ -372,25 +380,6 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp stop_leftover_processes(_workspace, _tmp_dirs, _issue, _worker_host, _opts), do: :ok
 
-  defp enrich_issue_for_dispatch(issue, opts) do
-    issue_enricher = Keyword.get(opts, :issue_enricher, &Tracker.enrich_issue/1)
-
-    try do
-      case with_linear_retry(fn -> issue_enricher.(issue) end, "enriching #{issue_context(issue)}", opts) do
-        {:ok, enriched_issue} ->
-          enriched_issue
-
-        {:error, reason} ->
-          Logger.warning("issue_enrichment_failed #{issue_context(issue)} reason=#{inspect(reason)}")
-          issue
-      end
-    rescue
-      exception ->
-        Logger.warning("issue_enrichment_failed #{issue_context(issue)} reason=#{inspect(exception)}")
-        issue
-    end
-  end
-
   defp workspace_for_issue(issue, codex_update_recipient, opts, worker_host) do
     # A removal of this issue's workspace may still be running from when it last ended.
     WorkspaceCleanup.await(issue.identifier)
@@ -456,6 +445,10 @@ defmodule SymphonyElixir.AgentRunner do
         issue
     end
   end
+
+  # The run profile is a `Config.Runs.Run` struct, which has no Access.
+  defp profile_kind(%{kind: kind}) when not is_nil(kind), do: to_string(kind)
+  defp profile_kind(_profile), do: nil
 
   defp kept_workspace_synced?(issue, head_ref, opts, nil) do
     repo_key = run_repo_key(issue, opts)
@@ -643,25 +636,6 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp send_start_head(_recipient, _issue, _head), do: :ok
 
-  # The ticket's parent and links the enrichment read, so the ticket page can show them without a
-  # Linear read of its own (see `SymphonyElixir.Connected`).
-  defp send_linked_issues(recipient, %Issue{id: issue_id} = issue) when is_binary(issue_id) and is_pid(recipient) do
-    send(recipient, {:worker_runtime_info, issue_id, %{linked: Connected.linked(issue)}})
-    :ok
-  end
-
-  defp send_linked_issues(_recipient, _issue), do: :ok
-
-  # The comments the run posted, so the orchestrator can tell them from people's comments on a
-  # breakdown parent's plan (see `SymphonyElixir.PlanComments`).
-  defp send_run_comment_ids(recipient, %Issue{id: issue_id}, registry)
-       when is_binary(issue_id) and is_pid(recipient) and is_pid(registry) do
-    send(recipient, {:worker_runtime_info, issue_id, %{comment_ids: CommentRegistry.comment_ids(registry)}})
-    :ok
-  end
-
-  defp send_run_comment_ids(_recipient, _issue, _registry), do: :ok
-
   defp send_agent_session_info(recipient, %Issue{id: issue_id}, agent_module, session)
        when is_binary(issue_id) and is_pid(recipient) and is_atom(agent_module) do
     send(
@@ -678,9 +652,8 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp send_agent_session_info(_recipient, _issue, _agent_module, _session), do: :ok
 
-  # Reuse the registry started before workpad bootstrap (it already owns the
-  # bootstrap comment) and merge in ids recovered from Linear; fall back to a
-  # fresh registry for callers that skip the bootstrap path.
+  # Reuse the registry started with the run and merge in ids recovered from Linear; fall back to
+  # a fresh registry for callers that start the turns themselves.
   defp ensure_comment_registry(opts, seed_ids) do
     case Keyword.get(opts, :linear_comment_registry) do
       pid when is_pid(pid) ->
@@ -801,7 +774,6 @@ defmodule SymphonyElixir.AgentRunner do
   defp start_codex_turns(workspace, issue, codex_update_recipient, opts, worker_host) do
     settings = Keyword.fetch!(opts, :settings)
     max_turns = Keyword.get(opts, :max_turns, settings.execution.max_turns)
-    issue_state_fetcher = Keyword.get(opts, :issue_state_fetcher, &Tracker.fetch_issue_states_by_ids/1)
 
     seed_ids = AgentTools.Linear.recover_comment_registry_seeds(issue, settings.tracker.kind, Keyword.take(opts, [:linear_retry_opts]))
 
@@ -835,7 +807,6 @@ defmodule SymphonyElixir.AgentRunner do
         issue: issue,
         codex_update_recipient: codex_update_recipient,
         opts: run_opts,
-        issue_state_fetcher: issue_state_fetcher,
         worker_host: worker_host,
         progress: initial_progress(workspace, worker_host, issue, run_opts),
         dispatch_pr_url: ticket_pr_url(issue, run_opts),
@@ -937,8 +908,7 @@ defmodule SymphonyElixir.AgentRunner do
     %{
       workspace: workspace,
       issue: issue,
-      opts: opts,
-      issue_state_fetcher: issue_state_fetcher
+      opts: opts
     } = run_context
 
     run_id = Keyword.get(opts, :run_id)
@@ -969,16 +939,7 @@ defmodule SymphonyElixir.AgentRunner do
 
         case maybe_hold_for_dependency_approval(workspace, issue, turn_session, run_context) do
           :ok ->
-            continue_after_turn(
-              issue,
-              issue_state_fetcher,
-              opts,
-              run_context,
-              agent_module,
-              app_session,
-              turn_number,
-              max_turns
-            )
+            continue_after_turn(issue, opts, run_context, agent_module, app_session, turn_number, max_turns)
 
           {:hold, _items} ->
             :ok
@@ -1032,7 +993,6 @@ defmodule SymphonyElixir.AgentRunner do
       issue: issue,
       run_id: Keyword.get(opts, :run_id),
       run_profile: Keyword.fetch!(opts, :run_profile),
-      repo_key: Keyword.get(opts, :repo_key),
       linear_comment_registry: Keyword.get(opts, :linear_comment_registry),
       dependency_audit_module: dependency_audit_module(opts),
       dependency_audit_base_ref: Keyword.get(opts, :dependency_audit_base_ref),
@@ -1049,12 +1009,11 @@ defmodule SymphonyElixir.AgentRunner do
 
     agent_module.run_turn(
       app_session,
-      prompt,
+      PromptBuilder.for_harness(agent_module, prompt),
       issue,
       [
         on_message: remembering_turn_session(codex_message_handler(codex_update_recipient, issue)),
         settings: Keyword.fetch!(opts, :settings),
-        repo_key: Keyword.get(opts, :repo_key),
         run_id: Keyword.get(opts, :run_id),
         run_profile: Keyword.get(opts, :run_profile),
         agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
@@ -1067,6 +1026,8 @@ defmodule SymphonyElixir.AgentRunner do
     )
   end
 
+  # `claude` takes the part of a prompt that is the same for every ticket as a system prompt
+  # (`SymphonyElixir.ClaudeCode.AppServer`); every other harness takes the prompt as one text.
   # A turn that fails returns no session, and what it added to the transcript still belongs to its step.
   defp remembering_turn_session(on_message) do
     fn message ->
@@ -1100,8 +1061,8 @@ defmodule SymphonyElixir.AgentRunner do
   defp resume_opts(%{resume_session_id: session_id}), do: [resume_session_id: session_id]
   defp resume_opts(_run_context), do: []
 
-  defp continue_after_completed_turn(issue, issue_state_fetcher, opts, run_context, agent_module, app_session, turn_number, max_turns) do
-    case continue_with_issue?(issue, issue_state_fetcher, opts, run_context) do
+  defp continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn_number, max_turns) do
+    case continue_with_issue?(issue, opts, run_context) do
       {:continue, refreshed_issue} ->
         run_context = track_turn_progress(run_context, refreshed_issue)
 
@@ -1133,8 +1094,8 @@ defmodule SymphonyElixir.AgentRunner do
       merging_ci_pending?(issue, run_context) ->
         :ok
 
-      rework_answered?(issue, run_context) ->
-        return_answered_rework_to_qa(issue, run_context)
+      answered = answered_rework(issue, run_context) ->
+        return_answered_rework(issue, answered, run_context)
 
       rework_finished?(issue, run_context) ->
         hand_off_finished_rework(issue, run_context)
@@ -1169,7 +1130,7 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  defp audit_dependencies(workspace, issue, turn_session, %{opts: opts, issue_state_fetcher: issue_state_fetcher}) do
+  defp audit_dependencies(workspace, issue, turn_session, %{opts: opts}) do
     audit_module = dependency_audit_module(opts)
 
     audit_opts =
@@ -1183,7 +1144,7 @@ defmodule SymphonyElixir.AgentRunner do
         :ok
 
       result ->
-        if DependencyGate.issue_terminal?(issue, issue_state_fetcher) do
+        if recorded_terminal?(issue) do
           Logger.info("Skipping dependency hold for #{issue_context(issue)}; issue is already terminal")
           :ok
         else
@@ -1226,16 +1187,6 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  defp hold_dependency_approval(issue, items, turn_session, opts) do
-    Notifications.emit_issue_event(
-      :dependency_pending_approval,
-      issue,
-      dependency_approval_attrs(issue, items, turn_session, opts)
-    )
-
-    {:hold, items}
-  end
-
   defp dependency_approval_attrs(issue, items, turn_session, opts) do
     %{
       repo_key: Keyword.get(opts, :repo_key),
@@ -1252,19 +1203,19 @@ defmodule SymphonyElixir.AgentRunner do
 
   # A walk's agent turn that asked a person through the question tool ends its step `paused` on the
   # Question before anything else reads the turn: the run waits for the answer instead of ending.
-  defp continue_after_turn(issue, fetcher, opts, %{walk: %{step: step} = walk} = run_context, agent_module, app_session, turn, max_turns)
+  defp continue_after_turn(issue, opts, %{walk: %{step: step} = walk} = run_context, agent_module, app_session, turn, max_turns)
        when step.mode != "machine" do
     case PhaseSteps.asked_question(step_context(run_context), walk.started_at) do
       nil ->
-        continue_after_completed_turn(issue, fetcher, opts, run_context, agent_module, app_session, turn, max_turns)
+        continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn, max_turns)
 
       asked ->
         pause_walk(agent_module, run_context, step, asked, turn, max_turns)
     end
   end
 
-  defp continue_after_turn(issue, fetcher, opts, run_context, agent_module, app_session, turn, max_turns),
-    do: continue_after_completed_turn(issue, fetcher, opts, run_context, agent_module, app_session, turn, max_turns)
+  defp continue_after_turn(issue, opts, run_context, agent_module, app_session, turn, max_turns),
+    do: continue_after_completed_turn(issue, opts, run_context, agent_module, app_session, turn, max_turns)
 
   defp remember_turn_session(%{walk: %{} = walk} = run_context, turn_session), do: %{run_context | walk: %{walk | session_id: turn_session[:session_id]}}
   defp remember_turn_session(run_context, _turn_session), do: run_context
@@ -1535,14 +1486,13 @@ defmodule SymphonyElixir.AgentRunner do
 
   # A list that ends on a machine `handoff` step pushed with its own command, past the tool hooks, and
   # no agent turn follows to reach the post-turn handoff. The run that pushed the head moves the ticket,
-  # by the rules a post-turn handoff follows. The step may have run long with the slot free, so the ticket
-  # is read again first. A step that failed (`carry`) or another last step hands nothing off.
+  # by the rules a post-turn handoff follows. The step may have run long with the slot free, so the ticket's
+  # record is read again first. A step that failed (`carry`) or another last step hands nothing off.
   defp end_machine_walk(%{walk: %{steps: steps}, issue: issue} = run_context, nil) do
     with %{id: "handoff"} <- List.last(steps),
-         {:ok, [%Issue{} = refreshed_issue | _]} <- refresh_issue_state(issue, run_context.issue_state_fetcher, run_context.opts) do
-      hand_off_machine_head(refreshed_issue, run_context)
+         {:ok, %Issue{} = recorded_issue} <- recorded_issue(issue) do
+      hand_off_machine_head(recorded_issue, run_context)
     else
-      {:error, reason} -> {:error, {:issue_state_refresh_failed, reason}}
       _no_handoff -> :ok
     end
   end
@@ -1558,8 +1508,8 @@ defmodule SymphonyElixir.AgentRunner do
     # An answered rework goes back to QA ahead of the Code Review handoff, as after a turn
     # (`end_run_after_turn/2`); a hold or a person's move while the steps ran wins over both.
     cond do
-      not waiting_on_hold?(issue, opts) and rework_answered?(issue, run_context) ->
-        return_answered_rework_to_qa(issue, run_context)
+      answered = if(waiting_on_hold?(issue, opts), do: nil, else: answered_rework(issue, run_context)) ->
+        return_answered_rework(issue, answered, run_context)
 
       machine_head_handed_off?(issue, run_context) ->
         hand_off_handed_machine_head(issue, head, run_context)
@@ -1733,7 +1683,7 @@ defmodule SymphonyElixir.AgentRunner do
 
     - The previous #{agent_name} turn completed normally, but the Linear issue is still in an active state.
     - This is continuation turn ##{turn_number} of #{max_turns} for the current agent run.
-    - Resume from the current workspace and workpad state instead of restarting from scratch.
+    - Resume from the current workspace state instead of restarting from scratch.
     - The original task instructions and prior turn context are already present in this thread, so do not restate them before acting.
     - Focus on the remaining ticket work and do not end the turn while the issue stays active unless you are truly blocked.
     """
@@ -1887,23 +1837,23 @@ defmodule SymphonyElixir.AgentRunner do
     if Keyword.has_key?(opts, :decisions) do
       opts
     else
-      Keyword.put(opts, :decisions, Decisions.stored(issue, repo_key: Keyword.get(opts, :repo_key) || issue_repo_key(issue)))
+      Keyword.put(opts, :decisions, Decisions.stored(issue, repo_key: Keyword.get(opts, :repo_key)))
     end
   end
 
   defp pending_ticket_state(%Issue{id: issue_id}) when is_binary(issue_id), do: RunStore.get_ticket_state(issue_id)
   defp pending_ticket_state(_issue), do: nil
 
-  defp pending_lookup_opts(%Issue{} = issue, opts) do
-    case Keyword.get(opts, :repo_key) || issue_repo_key(issue) do
+  defp pending_lookup_opts(%Issue{}, opts) do
+    case Keyword.get(opts, :repo_key) do
       repo_key when is_binary(repo_key) and repo_key != "" -> [repo_key: repo_key]
       _repo_key -> []
     end
   end
 
-  defp continue_with_issue?(%Issue{id: issue_id} = issue, issue_state_fetcher, opts, run_context) when is_binary(issue_id) do
-    case refresh_issue_state(issue, issue_state_fetcher, opts) do
-      {:ok, [%Issue{} = refreshed_issue | _]} ->
+  defp continue_with_issue?(%Issue{id: issue_id} = issue, opts, run_context) when is_binary(issue_id) do
+    case recorded_issue(issue) do
+      {:ok, %Issue{} = refreshed_issue} ->
         audit_linear_state_transition(issue, refreshed_issue, Keyword.get(opts, :run_id), opts)
         warn_if_pr_url_lost(refreshed_issue, run_context)
 
@@ -1914,15 +1864,12 @@ defmodule SymphonyElixir.AgentRunner do
           continue_unheld_issue?(issue, refreshed_issue, run_context)
         end
 
-      {:ok, []} ->
+      :none ->
         {:done, issue}
-
-      {:error, reason} ->
-        {:error, {:issue_state_refresh_failed, reason}}
     end
   end
 
-  defp continue_with_issue?(issue, _issue_state_fetcher, _opts, _run_context), do: {:done, issue}
+  defp continue_with_issue?(issue, _opts, _run_context), do: {:done, issue}
 
   defp continue_unheld_issue?(%Issue{} = issue, %Issue{} = refreshed_issue, run_context) do
     cond do
@@ -1956,23 +1903,38 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp warn_if_pr_url_lost(_refreshed_issue, _run_context), do: :ok
 
-  # The turn is done; a rate limit or a dropped connection on this refresh says
-  # nothing about the run. Wait for Linear in this run and session instead of
-  # failing the run and starting a new session.
-  defp refresh_issue_state(%Issue{id: issue_id} = issue, issue_state_fetcher, opts) do
-    retry_opts = Keyword.get(opts, :linear_retry_opts, [])
-    notify_wait = Keyword.get(retry_opts, :on_wait, fn _reason, _delay_ms -> :ok end)
-
-    on_wait = fn reason, delay_ms ->
-      Logger.warning("Linear refresh after turn failed for #{issue_context(issue)}; retrying in #{delay_ms}ms in the same session reason=#{inspect(reason)}")
-      notify_wait.(reason, delay_ms)
+  # What the run knows of its ticket after a turn, or once its machine steps ran, is Symphony's record
+  # of it: the run keeps the ticket it started with (its repo key, its description, its pull request)
+  # and takes the record's phase as its state and its sub-tickets as their own records say them
+  # (`TicketState.sub_tickets/2`). `:none` for a ticket with
+  # no record, such as a pull request's run, one whose record holds no phase, or one whose record
+  # can't be read: nothing says it is still active, so the run ends, and the orchestrator dispatches
+  # it again from its record.
+  defp recorded_issue(%Issue{id: issue_id} = issue) do
+    # One read of the store gives the record and the tickets that name it as parent.
+    with {%{} = record, sub_tickets} <- SymphonyElixir.TicketRecord.record_and_sub_tickets(issue_id),
+         %{phase: phase} when is_binary(phase) <- TicketState.normalize(record) do
+      {:ok, %{issue | state: phase, sub_issues: sub_tickets}}
+    else
+      _no_phase -> :none
     end
-
-    TransientRetry.run(fn -> issue_state_fetcher.([issue_id]) end, Keyword.put(retry_opts, :on_wait, on_wait))
   end
 
-  # Waits out a rate limit or a dropped connection on a Linear call the run makes, the
-  # same way the post-turn refresh does, instead of failing the run.
+  # A dependency hold never reopens a ticket whose record says it already ended (`Done` once its
+  # pull request merged, say). A ticket with no record is held, as an unknown state is.
+  defp recorded_terminal?(%Issue{} = issue) do
+    case recorded_issue(issue) do
+      {:ok, %Issue{state: state}} when is_binary(state) -> terminal_issue_state?(state)
+      _unknown -> false
+    end
+  end
+
+  defp terminal_issue_state?(state_name) do
+    Enum.any?(Config.settings!().tracker.terminal_states, &(normalize_issue_state(&1) == normalize_issue_state(state_name)))
+  end
+
+  # Waits out a rate limit or a dropped connection on a Linear call the run makes (a move, a
+  # comment, a pause) instead of failing the run.
   defp with_linear_retry(fun, label, opts) do
     TransientRetry.run(fun, opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.put(:label, label))
   end
@@ -2154,7 +2116,7 @@ defmodule SymphonyElixir.AgentRunner do
 
   # Nothing moves an issue out of `Rework` once its rework is done: the post-PR move skips `Rework`.
   # A rework that answered every finding of the ticket without a code change goes back to QA on the
-  # same head instead (`rework_answered?/2`), ahead of these rules.
+  # same head instead (`answered_rework/2`), ahead of these rules.
   #
   # The rework is done once the workspace HEAD has moved past the head the Rework started from (by
   # this run or an earlier one), that HEAD is the attached PR's head, and no review, CI, QA or
@@ -2198,26 +2160,100 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  # A Rework whose findings are all answered without a code change (a proof recorded again, TP-1579;
-  # a finding the rework run ruled needs no change, such as one a blocked QA pass's Conductor route
-  # filed for a check it waived, TP-1655) has nothing for Code Review to read: the head it leaves is
-  # the one QA judged. So once the workspace HEAD is still the head the Rework started from, with a
-  # clean tree, and that HEAD is the attached PR's head, QA failed or could not judge (`blocked`)
-  # that head after Code Review approved it, the ticket has at least one finding and none still open
-  # or reopened, no plan check a test proves is open (`TicketJourney.unproved/1`) and no reviewer
-  # comment, CI failure or conflict is pending, the run moves the ticket to QA, which runs again on
-  # that head (only a pass carries over a head). This wins over the Code Review handoff even when
-  # the run pushed the unchanged head, called the PR tool or ended on the step list's machine
-  # `handoff` step (`hand_off_machine_head/2`), and over the idle park: such a run is never parked
-  # for no progress, so no hold and no question. A Rework with no finding, a finding left open or a
-  # new head keeps the rules below, and an idle one is parked as before.
-  defp rework_answered?(%Issue{id: issue_id} = issue, %{progress: %{head: head} = progress} = run_context) do
-    unchanged_clean_rework_head?(issue, head, progress) and attached_pr?(issue, run_context.opts) and
-      findings_answered?(issue_id) and
-      qa_failed_approved_head?(run_repo_key(issue, run_context.opts), issue_id, head) and
-      TicketJourney.unproved(issue_id) == [] and
-      no_pending_rework_signal?(issue, run_context.opts) and
-      pr_head?(issue, head, run_context)
+  # A Rework answered with no code change leaves the head it started from: there is nothing for Code
+  # Review to read, so the ticket moves on to the stage that head is owed (`answered_rework/2`,
+  # `:qa` or `:merging`), or nil to keep the rules below. It needs the workspace HEAD still the head
+  # the Rework started from, with a clean tree, that HEAD the attached PR's head, and no reviewer
+  # comment, CI failure or conflict pending. Then:
+  #
+  #   * `:merging` (TP-1679): the merge gate sent the ticket to Rework only because plan checks were
+  #     open after QA passed (the ticket's newest entry into Rework is QA's `merge_held` move, read
+  #     from the ticket's events), no check the move into Merging waits on is open any more
+  #     (`TicketJourney.owed_into_merging/1`), no finding is open or reopened, and the repo's manual
+  #     review does not ask a person to confirm the step into Merging. The ticket goes to Merging.
+  #   * `:qa`: every finding of the ticket is resolved (a proof recorded again, TP-1579; a finding the
+  #     rework run ruled needs no change, TP-1655), and there is at least one, no plan check a test
+  #     proves is open (`TicketJourney.unproved/1`), and the findings came from QA on that head after
+  #     Code Review approved it (`qa_failed_approved_head?/3`) or from Symphony's own check of the QA
+  #     state before QA (a `qa_state` finding on that head after the approve, TP-1679). The ticket
+  #     goes back to QA, which runs again on that head (only a pass carries over a head).
+  #
+  # This wins over the Code Review handoff even when the run pushed the unchanged head, called the
+  # PR tool or ended on the step list's machine `handoff` step (`hand_off_machine_head/2`), and over
+  # the idle park: such a run is never parked for no progress, so no hold and no question. A Rework
+  # Code Review sent back (its request-changes posts no finding), with a finding left open or a new
+  # head keeps the rules below, and an idle one is parked as before.
+  defp answered_rework(%Issue{id: issue_id} = issue, %{progress: %{head: head} = progress} = run_context) do
+    with true <- unchanged_clean_rework_head?(issue, head, progress) and attached_pr?(issue, run_context.opts),
+         events when is_list(events) <- RunStore.list_ticket_events(issue_id, []),
+         target when not is_nil(target) <- answered_target(issue, head, events, run_context.opts),
+         true <- no_pending_rework_signal?(issue, run_context.opts) and pr_head?(issue, head, run_context) do
+      target
+    else
+      _not_answered -> nil
+    end
+  end
+
+  defp answered_target(%Issue{id: issue_id} = issue, head, events, opts) do
+    states = events |> TicketEvents.findings() |> Enum.map(& &1.state)
+    answered? = Enum.all?(states, &(&1 in [:resolved, :confirmed]))
+
+    cond do
+      answered? and held_checks_proved?(issue_id, events, opts) -> :merging
+      answered? and states != [] and back_to_qa?(issue, head, events, opts) -> :qa
+      true -> nil
+    end
+  end
+
+  # The merge gate held the ticket on open checks, and none the move into Merging waits on is open.
+  defp held_checks_proved?(issue_id, events, opts) do
+    entered_rework_on_merge_held?(events) and TicketJourney.owed_into_merging(issue_id) == [] and
+      not merge_confirmation?(opts)
+  end
+
+  # Every finding answered with QA still owed on the head: QA failed the approved head, or the QA
+  # state check sent it here before QA ran.
+  defp back_to_qa?(%Issue{id: issue_id} = issue, head, events, opts) do
+    repo_key = run_repo_key(issue, opts)
+
+    TicketJourney.unproved(issue_id) == [] and
+      (qa_failed_approved_head?(repo_key, issue_id, head) or qa_state_before_qa?(repo_key, issue_id, head, events))
+  end
+
+  # The ticket's newest phase entry is QA's `merge_held` move into Rework: the merge gate held a
+  # passing QA pass on open checks (`SymphonyElixir.QaVerification`), not the PR watcher's hold on a
+  # rewritten plan, which enters under its own signal.
+  defp entered_rework_on_merge_held?(events) do
+    case events |> Enum.filter(&(Map.get(&1, :type) == "phase.entered")) |> List.last() do
+      nil -> false
+      entry -> rework_state?(event_payload(entry, :to)) and merge_held_by_qa?(entry)
+    end
+  end
+
+  defp merge_held_by_qa?(entry), do: event_payload(entry, :via) == "merge_held" and event_payload(entry, :signal) == "qa"
+
+  defp merge_confirmation?(opts), do: TransitionGuard.confirmation_required?(:qa_pass, %{settings: Keyword.fetch!(opts, :settings)})
+
+  # Symphony's own check of the QA state sent the ticket to Rework before QA ran on `head`: Code
+  # Review's newest verdict approves `head`, no QA verdict is newer, and a `qa_state` finding was
+  # recorded on `head` after the approve.
+  defp qa_state_before_qa?(repo_key, issue_id, head, events) do
+    with %{outcome: "approve", head_sha: ^head, recorded_at: %DateTime{} = approved_at} <- List.first(Handoff.verdicts(repo_key, issue_id, "code_review")),
+         true <- no_qa_verdict_since?(repo_key, issue_id, approved_at) do
+      Enum.any?(events, fn event ->
+        Map.get(event, :type) == "finding.recorded" and event_payload(event, :class) == "qa_state" and Map.get(event, :head_sha) == head and
+          match?(%DateTime{}, Map.get(event, :at)) and DateTime.compare(event.at, approved_at) == :gt
+      end)
+    else
+      _other -> false
+    end
+  end
+
+  defp no_qa_verdict_since?(repo_key, issue_id, since) do
+    case List.first(Handoff.verdicts(repo_key, issue_id, "qa")) do
+      %{recorded_at: %DateTime{} = at} -> DateTime.compare(at, since) != :gt
+      _none -> true
+    end
   end
 
   defp unchanged_clean_rework_head?(%Issue{state: state}, head, progress) do
@@ -2242,13 +2278,26 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp clean_tree?(%{fingerprint: {_head, tree, _state, _pr_url}}), do: is_nil(tree)
 
-  # Every finding of the ticket's events is resolved or confirmed, and there is at least one; an
-  # unreadable ledger answers nothing.
-  defp findings_answered?(issue_id) do
-    events = RunStore.list_ticket_events(issue_id, [])
-    states = if is_list(events), do: events |> TicketEvents.findings() |> Enum.map(& &1.state), else: []
-    states != [] and Enum.all?(states, &(&1 in [:resolved, :confirmed]))
+  # Checks held the merge and are proved now, with no code change: the ticket goes to Merging through
+  # the guard (`:merge_ready`), which still decides.
+  defp return_answered_rework(%Issue{id: issue_id} = issue, :merging, %{progress: %{head: head}} = run_context) do
+    Logger.info("Rework for #{issue_context(issue)} proved the checks that held its merge on its unchanged PR head #{head}; moving to #{@merging_state}")
+
+    ctx = %{settings: Keyword.fetch!(run_context.opts, :settings), repo_key: run_repo_key(issue, run_context.opts)}
+    move = fn -> TransitionGuard.perform(issue_id, :merge_ready, ctx) end
+
+    case with_linear_retry(move, "moving #{issue_context(issue)} to #{@merging_state} after an answered rework", run_context.opts) do
+      :ok ->
+        record_move_signal(issue, "rework answered", %{to: @merging_state, head: head, move: true}, run_context.opts)
+        forget_rework_base(issue, run_context.opts)
+        :ok
+
+      {:error, reason} ->
+        {:error, {:rework_handoff_failed, reason}}
+    end
   end
+
+  defp return_answered_rework(issue, :qa, run_context), do: return_answered_rework_to_qa(issue, run_context)
 
   defp return_answered_rework_to_qa(%Issue{id: issue_id} = issue, %{progress: %{head: head}} = run_context) do
     settings = Keyword.fetch!(run_context.opts, :settings)
@@ -2372,7 +2421,7 @@ defmodule SymphonyElixir.AgentRunner do
   defp refuse_unproved(%Issue{id: issue_id} = issue, checks, post_pr_state, reason, run_context) do
     ids = Enum.map(checks, & &1.id)
     Logger.warning("Not moving #{issue_context(issue)} to #{post_pr_state} #{reason}: its plan's checks #{Enum.join(ids, ", ")} are open")
-    repo_key = Keyword.get(run_context.opts, :repo_key) || issue_repo_key(issue)
+    repo_key = Keyword.get(run_context.opts, :repo_key)
     run = %{run_id: Keyword.get(run_context.opts, :run_id), head: run_context.progress.head}
 
     with :ask <- ChecksHold.refused(repo_key, issue_id, checks, run) do
@@ -2471,8 +2520,6 @@ defmodule SymphonyElixir.AgentRunner do
   defp handoff_emitted?(%Issue{id: issue_id} = issue, run_context) when is_binary(issue_id) do
     Handoff.emitted?(run_repo_key(issue, run_context.opts), issue_id, run_context.progress.head)
   end
-
-  defp handoff_emitted?(_issue, _run_context), do: false
 
   # A CI Fix run whose turn changed nothing while checks run on the PR head it started on has nothing
   # to repair yet, and another turn would only find them running again (TP-1175). It ends in a CI
@@ -2636,7 +2683,7 @@ defmodule SymphonyElixir.AgentRunner do
   # attached PR's head, no reviewer comment, CI failure or conflict is pending and a question on the
   # ticket was answered since it last entered Rework, the run hands that head back to Code Review
   # with the answer as the move's reason. The newest such answer, or nil. An answered QA rework
-  # (`rework_answered?/2`) already went back to QA ahead of this; a run with changes, another head,
+  # (`answered_rework/2`) already went back to QA ahead of this; a run with changes, another head,
   # or no answer is parked as before.
   defp rework_answer(%Issue{id: issue_id} = issue, %{progress: %{head: head} = progress} = run_context) do
     with true <- unchanged_clean_rework_head?(issue, head, progress) and attached_pr?(issue, run_context.opts),
@@ -2732,7 +2779,29 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
+  # Before the park asks the person, the Conductor gets a turn (`Conductor.before_park/4`,
+  # `opts[:park_conductor]`): one that moved the ticket, or asked the person itself, routed it, so
+  # the ticket is not paused and the park asks nothing. One that did not route it (no move, a move
+  # the guard refused, a failed turn, the Conductor off) leaves the park as it was. One turn per
+  # park: a ticket that idles again on the same head after it is parked with the question.
   defp park_idle_run(%Issue{} = issue, run_context) do
+    case conduct_before_park(issue, run_context) do
+      routed when routed in [:moved, :held] ->
+        Logger.info("Not parking #{issue_context(issue)}: the Conductor's turn before the park routed it")
+        forget_rework_base(issue, run_context.opts)
+        :ok
+
+      _not_routed ->
+        park_unrouted_idle_run(issue, run_context)
+    end
+  end
+
+  defp conduct_before_park(%Issue{} = issue, %{opts: opts, progress: progress}) do
+    parking = %{stage: issue.state, head: Map.get(progress, :head), why: "its last #{@max_empty_turns} turns changed nothing"}
+    Keyword.get(opts, :park_conductor, &Conductor.before_park/3).(issue, run_repo_key(issue, opts), parking)
+  end
+
+  defp park_unrouted_idle_run(%Issue{} = issue, run_context) do
     forget_rework_base(issue, run_context.opts)
     committed = commit_parked_work(issue, run_context)
     pushed = push_parked_work(issue, run_context)
@@ -2930,10 +2999,9 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp attached_pr?(%Issue{} = issue, opts), do: is_binary(ticket_pr_url(issue, opts))
 
-  # The ticket's in-flight PR, from Symphony's record. An issue the post-turn refresh returned may
-  # carry no repo key, so the run's own repo key finds its record.
+  # The ticket's in-flight PR, from Symphony's record, under the repository the run resolved from it.
   defp ticket_pr_url(%Issue{} = issue, opts) do
-    TicketPullRequest.current_url(%{issue | repo_key: issue_repo_key(issue) || Keyword.get(opts, :repo_key) || Config.repo_key_or_nil()})
+    TicketPullRequest.current_url(%{issue | repo_key: Keyword.get(opts, :repo_key)})
   end
 
   defp rework_state?(state_name) when is_binary(state_name) do
@@ -2947,8 +3015,6 @@ defmodule SymphonyElixir.AgentRunner do
   defp merging_state?(state_name) when is_binary(state_name) do
     normalize_issue_state(state_name) == "merging"
   end
-
-  defp merging_state?(_state_name), do: false
 
   # A landing agent that ends its turn while the PR head's checks are pending would only spend
   # turns finding them still pending. End the run and tell the orchestrator, which holds the
@@ -3011,8 +3077,6 @@ defmodule SymphonyElixir.AgentRunner do
     |> Enum.any?(fn active_state -> normalize_issue_state(active_state) == normalized_state end)
   end
 
-  defp active_issue_state?(_state_name), do: false
-
   defp selected_worker_host(nil, []), do: nil
 
   defp selected_worker_host(preferred_host, configured_hosts) when is_list(configured_hosts) do
@@ -3029,19 +3093,14 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  defp run_repo_key(issue, opts) do
-    Keyword.get(opts, :repo_key) || issue_repo_key(issue) || Config.repo_key!()
-  end
-
-  defp issue_repo_key(%Issue{repo_key: repo_key}) when is_binary(repo_key) and repo_key != "", do: repo_key
-  defp issue_repo_key(%{repo_key: repo_key}) when is_binary(repo_key) and repo_key != "", do: repo_key
-  defp issue_repo_key(%{"repo_key" => repo_key}) when is_binary(repo_key) and repo_key != "", do: repo_key
-  defp issue_repo_key(_issue), do: nil
+  # The repository `run/3` resolved through the run's ticket record (`SymphonyElixir.AgentTools.TicketRepo`):
+  # never the issue copy's key or a default.
+  defp run_repo_key(_issue, opts), do: Keyword.get(opts, :repo_key)
 
   # Best-effort recording of a state move into the ticket's signals ledger (inert; a store failure
   # never changes the move). Runs only after the move has succeeded.
-  defp record_move_signal(%Issue{id: issue_id} = issue, name, details, opts) when is_binary(issue_id) do
-    TicketSignals.record(Keyword.get(opts, :repo_key) || issue_repo_key(issue), issue_id, name, details)
+  defp record_move_signal(%Issue{id: issue_id}, name, details, opts) when is_binary(issue_id) do
+    TicketSignals.record(Keyword.get(opts, :repo_key), issue_id, name, details)
   end
 
   defp record_move_signal(_issue, _name, _details, _opts), do: :ok

@@ -113,6 +113,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   @qa_blocked "after_qa_blocked"
   @grooming "grooming"
   @tree_junctions ["sub_ticket_ended", "final_check"]
+  # The steps of a QA pass the facts before the merge or the park carry.
+  @max_pass_steps 40
   @message_junctions ["message", "child_message"]
   # A message holds as much as an ask (`message.sent`'s bound), and reaches the turn whole.
   @message_text_max 100_000
@@ -138,8 +140,8 @@ defmodule SymphonyElixir.Conductor.Facts do
            @waive_rule <>
            " " <>
            "A check of kind `outcome` is what the person asked for: Symphony refuses its waiver in `waive`, and only the " <>
-           "person can waive it. Dropping an outcome is not a waiver: it is the plan written again without it, with the " <>
-           "plan's `reason`, and only for an outcome nothing inside the ticket's life can prove."
+           "person can waive it. Dropping or changing an outcome is not a waiver: it is the plan written again, with the " <>
+           "plan's `reason` saying why."
   @open_checks "These checks of the plan are still open, and the pull request merges next. A merge does not prove them. " <>
                  "Say so in your update. Waive one that nobody can prove the way the plan says, with its reason " <>
                  "(never a check of kind `outcome`: only the person waives one), or send the ticket back with instructions " <>
@@ -184,11 +186,15 @@ defmodule SymphonyElixir.Conductor.Facts do
     "final_check" => "The last sub-ticket ended; you check that the plan was delivered, and close the ticket when it was.",
     "child_message" => "A person sent a message on a sub-ticket of this ticket.",
     "after_coding" => "The implementation run handed off; Code Review or QA judges it next.",
-    "after_qa_fail" => "QA failed; a rework run answers its findings next.",
+    "after_qa_fail" =>
+      "The ticket went back to Rework: QA failed, or another route sent it there (Code Review's request for changes, Symphony's own check before QA, a CI fix, a person's move), as the newest verdicts and moves say. A rework run answers what sent it back next.",
     "after_qa_blocked" =>
       "QA could not judge the change: its newest pass ended blocked or inconclusive. You decide how the ticket gets a real QA result; `qa_passes` holds every pass and why each was blocked.",
     "after_rework" => "The rework run handed off; Code Review or QA judges it again next.",
-    "before_merge" => "QA passed or was skipped; the pull request merges next.",
+    "before_merge" =>
+      "QA passed or was skipped; the pull request merges next. When checks of the plan are still open (`open_checks`), prove each one the record of a QA pass already proves (`prove`, naming the QA event it rests on), and say in your instructions what is still missing for the others: the ticket goes to Rework with them.",
+    "before_park" =>
+      "The run's last turns changed nothing, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
     "during_run" => "A run is working on the ticket now; its live state is under `live`."
   }
   @problem_heading ~r/\A(problem|why|context|background|summary|goal|what)\b/i
@@ -208,9 +214,9 @@ defmodule SymphonyElixir.Conductor.Facts do
           | {:repos, [String.t()]}
           | {:records, [map()]}
 
-  @doc "The junctions a document may be shaped for: the Conductor's, and `during_run` for a watch turn."
+  @doc "The junctions a document may be shaped for: the Conductor's, `during_run` for a watch turn and `before_park` for the turn before the idle park."
   @spec junctions() :: [String.t()]
-  def junctions, do: Schema.Conductor.junctions() ++ ["during_run"]
+  def junctions, do: Schema.Conductor.junctions() ++ ["during_run", "before_park"]
 
   @doc """
   The document for the ticket `name` (its identifier, in any case, or its id) at `junction` (nil for
@@ -290,10 +296,11 @@ defmodule SymphonyElixir.Conductor.Facts do
   # The tickets under `record`, at any depth: its sub-tickets, each with its own sub-tickets. The
   # first level is whole; a deeper one is compact (no asks, no notes) to keep the document small.
   # A ticket already on the path is not entered again, so a cycle in the records ends.
-  defp family(record, records), do: family(record, records, MapSet.new([record.issue_identifier]))
+  defp family(record, records), do: family(record, TicketState.sub_ticket_records(records), MapSet.new([record.issue_identifier]))
 
-  defp family(record, records, path) do
-    for %{identifier: identifier} = sub <- List.wrap(record.sub_issues), do: sub_ticket(sub, Enum.find(records, &(&1.issue_identifier == identifier)), records, path)
+  # `children` are the records under each parent (`TicketState.sub_ticket_records/1`), indexed once.
+  defp family(record, children, path) when is_map(children) do
+    for sub <- Map.get(children, record.issue_identifier, []), do: sub_ticket(sub, children, path)
   end
 
   # A groomed ticket's conversation with the person: what was asked, each message and its reply.
@@ -354,25 +361,23 @@ defmodule SymphonyElixir.Conductor.Facts do
     %{identifier: record.issue_identifier, title: record.title, phase: record.phase, pull_request: pull_request}
   end
 
-  # A sub-ticket as the parent's record lists it, with what its own record and events hold when Symphony tracks it.
-  defp sub_ticket(sub, %{issue_id: issue_id} = record, records, path) when is_binary(issue_id) do
+  # A sub-ticket (a record that names the ticket as parent), with what its record and events hold.
+  defp sub_ticket(%{issue_id: issue_id} = record, children, path) do
     plan = TicketPlan.current(issue_id)
     whole = if MapSet.size(path) == 1, do: %{notes: tagged_notes(issue_id), asks: asks(issue_id)}, else: %{}
 
     record
     |> family_ticket()
-    |> Map.merge(%{state: Map.get(sub, :state), plan: plan && plan.summary, checks: checks(issue_id)})
+    |> Map.merge(%{state: record.phase, plan: plan && plan.summary, checks: checks(issue_id)})
     |> Map.merge(whole)
-    |> put_sub_tickets(record, records, path)
+    |> put_sub_tickets(record, children, path)
   end
 
-  defp sub_ticket(sub, _untracked, _records, _path), do: %{identifier: sub.identifier, state: Map.get(sub, :state)}
-
-  defp put_sub_tickets(facts, %{sub_issues: [_ | _], issue_identifier: identifier} = record, records, path) do
-    if MapSet.member?(path, identifier), do: facts, else: Map.put(facts, :sub_tickets, family(record, records, MapSet.put(path, identifier)))
+  defp put_sub_tickets(facts, %{issue_identifier: identifier} = record, children, path) do
+    if MapSet.member?(path, identifier) or not Map.has_key?(children, identifier),
+      do: facts,
+      else: Map.put(facts, :sub_tickets, family(record, children, MapSet.put(path, identifier)))
   end
-
-  defp put_sub_tickets(facts, _record, _records, _path), do: facts
 
   defp asks(ticket), do: for(ask <- TicketPlan.ask(ticket), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: cut(ask.text, @plan_text_max)}))
 
@@ -420,14 +425,51 @@ defmodule SymphonyElixir.Conductor.Facts do
     |> put_qa_passes(junction, events)
     |> put_checks(events)
     |> put_open_checks(junction)
+    |> put_qa_pass(junction, events)
   end
 
+  # Before the merge or the park, the newest QA pass that ended `pass`, with what each of its steps
+  # recorded (their events, so a turn can prove a check from one): the record a check QA proved
+  # rests on.
+  defp put_qa_pass(facts, junction, events) when junction in ["before_merge", "before_park"] do
+    case events |> Enum.filter(&qa_pass?/1) |> List.last() do
+      %Event{run_id: run_id} = verdict when is_binary(run_id) ->
+        steps = events |> Enum.filter(&(&1.run_id == run_id)) |> Enum.flat_map(&pass_step/1) |> Enum.take(@max_pass_steps)
+        Map.put(facts, :qa_pass, %{event_id: verdict.id, run_id: run_id, head: payload(verdict, :head), steps: steps})
+
+      _none ->
+        facts
+    end
+  end
+
+  defp put_qa_pass(facts, _junction, _events), do: facts
+
+  defp qa_pass?(event), do: event.type == "verdict.recorded" and payload(event, :kind) == "qa" and is_nil(payload(event, :signal)) and payload(event, :outcome) == "pass"
+
+  defp pass_step(%Event{type: "step.completed"} = step) do
+    case payload(step, :result) do
+      %{} = result -> [drop_nil(%{event_id: step.id, step_id: payload(step, :step_id), title: payload(step, :title), result: step_result(result)})]
+      _none -> []
+    end
+  end
+
+  defp pass_step(%Event{type: "evidence"} = evidence) do
+    result = payload(evidence, :result) || %{}
+    [drop_nil(%{event_id: evidence.id, step: payload(evidence, :step), status: field(result, :status), details: cut(field(result, :actual), @step_text_max)})]
+  end
+
+  defp pass_step(_event), do: []
+
   # A ticket with sub-tickets: every turn on it may change them, so it sees them as the tree's turn does.
-  defp put_family(facts, %{sub_issues: [_ | _]} = record, opts), do: Map.put(facts, :sub_tickets, family(record, Keyword.get_lazy(opts, :records, &records/0)))
-  defp put_family(facts, _record, _opts), do: facts
+  defp put_family(facts, record, opts) do
+    case family(record, Keyword.get_lazy(opts, :records, &records/0)) do
+      [] -> facts
+      family -> Map.put(facts, :sub_tickets, family)
+    end
+  end
 
   # Before the merge of a groomed ticket's own pull request, the checks nobody proved or waived.
-  defp put_open_checks(facts, "before_merge") do
+  defp put_open_checks(facts, junction) when junction in ["before_merge", "before_park"] do
     case for(%{state: "open"} = check <- Map.get(facts, :checks, []), do: Map.take(check, [:id, :kind, :statement, :proof])) do
       [] -> facts
       open -> Map.put(facts, :open_checks, %{rule: @open_checks, checks: open})
@@ -512,9 +554,9 @@ defmodule SymphonyElixir.Conductor.Facts do
   end
 
   # The sub-tickets the ticket already has, each with the title its own record holds.
-  defp sub_tickets(%{sub_issues: sub_issues}, records) do
-    titles = Map.new(records, &{&1.issue_identifier, &1.title})
-    for %{identifier: identifier} = sub <- List.wrap(sub_issues), do: %{identifier: identifier, title: titles[identifier], state: Map.get(sub, :state)}
+  defp sub_tickets(record, records) do
+    for sub <- records |> TicketState.sub_ticket_records() |> Map.get(record.issue_identifier, []),
+        do: %{identifier: sub.issue_identifier, title: sub.title, state: sub.phase}
   end
 
   defp parent_record(%{parent: %{identifier: identifier}}, records), do: Enum.find(records, &(&1.issue_identifier == identifier and is_binary(&1.issue_id)))

@@ -3,12 +3,11 @@ import Foundation
 /// What notifies (D14, DD8, P11): a new Inbox item of each kind, and a new problem in Needs attention. Each can be
 /// turned off in Settings.
 public enum NoticeKind: String, CaseIterable, Equatable {
-    case plan, pr, action, clarify, blocked, problem
+    case pr, action, clarify, blocked, problem
 
     /// The switch's title in Settings.
     public var settingsTitle: String {
         switch self {
-        case .plan: "Plans to approve"
         case .pr: "Pull requests to review"
         case .action: "Actions only you can do"
         case .clarify: "Tickets the quality gate holds"
@@ -19,7 +18,6 @@ public enum NoticeKind: String, CaseIterable, Equatable {
 
     init?(_ kind: StateSnapshot.WaitingTicket.Kind) {
         switch kind.inboxKind {
-        case .plan?: self = .plan
         case .pr?: self = .pr
         case .action?: self = .action
         case .clarify?: self = .clarify

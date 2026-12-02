@@ -5,8 +5,8 @@ defmodule SymphonyElixir.Linear.Adapter do
 
   @behaviour SymphonyElixir.Tracker
 
-  alias SymphonyElixir.Linear.{Client, Issue}
-  alias SymphonyElixir.{PlanComments, Tracker}
+  alias SymphonyElixir.Linear.{Client, Issue, IssueNormalizer, Usage}
+  alias SymphonyElixir.Tracker
 
   @create_comment_mutation """
   mutation SymphonyCreateComment($issueId: String!, $body: String!) {
@@ -16,18 +16,21 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
-  @create_reply_mutation """
-  mutation SymphonyCreateReply($issueId: String!, $parentId: String!, $body: String!) {
-    commentCreate(input: {issueId: $issueId, parentId: $parentId, body: $body}) {
+  @create_comment_with_id_mutation """
+  mutation SymphonyCreateCommentWithId($issueId: String!, $body: String!) {
+    commentCreate(input: {issueId: $issueId, body: $body}) {
       success
+      comment {
+        id
+      }
     }
   }
   """
 
-  @issue_description_query """
-  query SymphonyIssueDescription($issueId: String!) {
-    issue(id: $issueId) {
-      description
+  @create_reply_mutation """
+  mutation SymphonyCreateReply($issueId: String!, $parentId: String!, $body: String!) {
+    commentCreate(input: {issueId: $issueId, parentId: $parentId, body: $body}) {
+      success
     }
   }
   """
@@ -134,14 +137,14 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
+  # The create's answer carries the new issue's key and URL, which `SymphonyElixir.LinearCopy` stores
+  # on the ticket's record, so Symphony never reads the issue it just created back from Linear.
   @create_issue_mutation """
   mutation SymphonyCreateIssue($input: IssueCreateInput!) {
     issueCreate(input: $input) {
       success
       issue {
-        id
-        identifier
-        url
+        #{SymphonyElixir.Linear.IssueNormalizer.created_issue_fields()}
       }
     }
   }
@@ -315,91 +318,11 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
-  # Bounded so the nested connection stays cheap; a breakdown parent is read only while it has
-  # Backlog sub-issues, and the transition that matters is a recent one.
-  @breakdown_history_query """
-  query SymphonyBreakdownHistory($id: String!) {
-    issue(id: $id) {
-      history(first: 50) {
-        nodes {
-          createdAt
-          fromState {
-            name
-          }
-          toState {
-            name
-          }
-        }
-      }
-      children(first: 50) {
-        nodes {
-          id
-          identifier
-          createdAt
-          state {
-            name
-          }
-          history(first: 20) {
-            nodes {
-              createdAt
-              toState {
-                name
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  """
-
-  # The newest comments are the ones that matter: a comment counts only after the parent's latest
-  # move into its state.
-  @plan_comments_query """
-  query SymphonyPlanComments($id: String!) {
-    issue(id: $id) {
-      history(first: 50) {
-        nodes {
-          createdAt
-          fromState {
-            name
-          }
-          toState {
-            name
-          }
-        }
-      }
-      comments(last: 50, orderBy: createdAt) {
-        nodes {
-          id
-          body
-          createdAt
-          parent {
-            id
-          }
-          user {
-            id
-          }
-          botActor {
-            id
-          }
-        }
-      }
-    }
-  }
-  """
-
-  @spec fetch_candidate_issues() :: {:ok, [term()]} | {:error, term()}
-  def fetch_candidate_issues, do: client_module().fetch_candidate_issues()
-
   @spec fetch_candidate_issues_for_repo(term()) :: {:ok, [term()]} | {:error, term()}
   def fetch_candidate_issues_for_repo(repo), do: client_module().fetch_candidate_issues_for_repo(repo)
 
   @spec fetch_issue_by_identifier(String.t()) :: {:ok, Issue.t()} | {:error, term()}
   def fetch_issue_by_identifier(identifier), do: client_module().fetch_issue_by_identifier(identifier)
-
-  @spec fetch_issues_by_states([String.t()]) :: {:ok, [term()]} | {:error, term()}
-  def fetch_issues_by_states(states), do: client_module().fetch_issues_by_states(states)
 
   @spec fetch_issues_by_states_with_failures([String.t()]) ::
           {:ok, [term()], [{String.t(), term()}]} | {:error, term()}
@@ -408,9 +331,6 @@ defmodule SymphonyElixir.Linear.Adapter do
   @spec fetch_issue_states_by_ids([String.t()]) :: {:ok, [term()]} | {:error, term()}
   def fetch_issue_states_by_ids(issue_ids), do: client_module().fetch_issue_states_by_ids(issue_ids)
 
-  @spec enrich_issue(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
-  def enrich_issue(issue), do: client_module().fetch_issue_enrichment(issue)
-
   @spec create_comment(String.t(), String.t()) :: :ok | {:error, term()}
   def create_comment(issue_id, body) when is_binary(issue_id) and is_binary(body) do
     with {:ok, response} <- client_module().graphql(@create_comment_mutation, %{issueId: issue_id, body: body}),
@@ -418,6 +338,17 @@ defmodule SymphonyElixir.Linear.Adapter do
       :ok
     else
       false -> {:error, :comment_create_failed}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :comment_create_failed}
+    end
+  end
+
+  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def create_comment_with_id(issue_id, body) when is_binary(issue_id) and is_binary(body) do
+    with {:ok, response} <- client_module().graphql(@create_comment_with_id_mutation, %{issueId: issue_id, body: body}),
+         %{"success" => true, "comment" => %{"id" => id}} when is_binary(id) <- get_in(response, ["data", "commentCreate"]) do
+      {:ok, id}
+    else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :comment_create_failed}
     end
@@ -433,15 +364,6 @@ defmodule SymphonyElixir.Linear.Adapter do
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :comment_create_failed}
-    end
-  end
-
-  @spec fetch_issue_description(String.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def fetch_issue_description(issue_id) when is_binary(issue_id) do
-    case client_module().graphql(@issue_description_query, %{issueId: issue_id}) do
-      {:ok, %{"data" => %{"issue" => %{} = issue}}} -> {:ok, issue["description"]}
-      {:ok, _response} -> {:error, :issue_not_found}
-      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -492,8 +414,10 @@ defmodule SymphonyElixir.Linear.Adapter do
   @doc """
   Creates an issue from `attrs` — `title`, `description`, `priority`, `team` (a key or an id),
   `state` (a state name, `Todo` by default), an optional `project` (a name, slug id or id), an
-  optional `assignee_id` (a Linear user id) and an optional `parent_id` (the id of the issue it is
-  a sub-issue of) — and returns its `%{id:, identifier:, url:}`. The
+  optional `assignee_id` (a Linear user id), an optional `parent_id` (the id of the issue it is
+  a sub-issue of) and an optional `id` (the issue's id, a UUID chosen by the caller, which Linear
+  keeps: a second create with the same id makes no second issue) — and returns its `%{id:, identifier:, url:, issue:}`, `issue` the new
+  `SymphonyElixir.Linear.Issue` as the create's answer describes it. The
   team's state and project are resolved from the team, so a machine that files work (the self-heal
   lane's fix tickets) does not need an issue to read them from. Only a Linear tracker files issues.
   """
@@ -507,12 +431,13 @@ defmodule SymphonyElixir.Linear.Adapter do
          input =
            team_id
            |> create_issue_input(state_id, project_id, title, description, priority)
+           |> maybe_put("id", attrs |> Map.get(:id) |> blank_nil())
            |> maybe_put("assigneeId", attrs |> Map.get(:assignee_id) |> blank_nil())
            |> maybe_put("parentId", attrs |> Map.get(:parent_id) |> blank_nil()),
          {:ok, response} <- client_module().graphql(@create_issue_mutation, %{input: input}),
          true <- get_in(response, ["data", "issueCreate", "success"]) == true,
-         %{"id" => id, "identifier" => identifier} <- get_in(response, ["data", "issueCreate", "issue"]) do
-      {:ok, %{id: id, identifier: identifier, url: get_in(response, ["data", "issueCreate", "issue", "url"])}}
+         %{"id" => id, "identifier" => identifier} = node <- get_in(response, ["data", "issueCreate", "issue"]) do
+      {:ok, %{id: id, identifier: identifier, url: node["url"], issue: IssueNormalizer.from_graphql_node(node, nil)}}
     else
       {:error, reason} -> {:error, reason}
       _failed -> {:error, :issue_create_failed}
@@ -528,10 +453,9 @@ defmodule SymphonyElixir.Linear.Adapter do
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
   def add_related(related, issue_id) when is_binary(related) and is_binary(issue_id) do
     with {:ok, related_id} <- issue_id(related),
-         {:ok, response} <-
-           client_module().graphql(@create_issue_relation_mutation, %{
-             input: %{"issueId" => related_id, "relatedIssueId" => issue_id, "type" => "related"}
-           }),
+         input = %{"issueId" => related_id, "relatedIssueId" => issue_id, "type" => "related"},
+         # Its audit entry names the ticket the link was made from (`SymphonyElixir.Linear.Audit`).
+         {:ok, response} <- Usage.with_context(%{issue_id: issue_id}, fn -> relate(input) end),
          true <- get_in(response, ["data", "issueRelationCreate", "success"]) == true do
       :ok
     else
@@ -541,6 +465,8 @@ defmodule SymphonyElixir.Linear.Adapter do
   end
 
   def add_related(_related, _issue_id), do: {:error, :invalid_related}
+
+  defp relate(input), do: client_module().graphql(@create_issue_relation_mutation, %{input: input})
 
   defp validate_create_issue(attrs) do
     title = attrs |> Map.get(:title) |> blank_nil()
@@ -609,8 +535,11 @@ defmodule SymphonyElixir.Linear.Adapter do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
+  # The read's audit entry names the ticket it looks up (`SymphonyElixir.Linear.Audit`).
   defp issue_id(identifier) do
-    with {:ok, response} <- client_module().graphql(@issue_id_query, %{id: identifier}),
+    lookup = fn -> client_module().graphql(@issue_id_query, %{id: identifier}) end
+
+    with {:ok, response} <- Usage.with_context(%{issue_id: identifier}, lookup),
          %{"id" => id} <- get_in(response, ["data", "issue"]) do
       {:ok, id}
     else
@@ -648,36 +577,6 @@ defmodule SymphonyElixir.Linear.Adapter do
     case mutate_label(@remove_label_mutation, "issueRemoveLabel", issue_id, label_id) do
       :ok -> {:cont, :ok}
       error -> {:halt, error}
-    end
-  end
-
-  @spec fetch_breakdown_history(String.t()) :: {:ok, Tracker.breakdown_history()} | {:error, term()}
-  def fetch_breakdown_history(issue_id) when is_binary(issue_id) do
-    with {:ok, response} <- client_module().graphql(@breakdown_history_query, %{id: issue_id}),
-         %{} = issue <- get_in(response, ["data", "issue"]) do
-      {:ok,
-       %{
-         state_changes: issue |> history_nodes() |> Enum.flat_map(&state_change/1),
-         sub_issues: issue |> get_in(["children", "nodes"]) |> List.wrap() |> Enum.map(&history_sub_issue/1)
-       }}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :issue_not_found}
-    end
-  end
-
-  @spec fetch_plan_comments(String.t()) :: {:ok, PlanComments.feedback()} | {:error, term()}
-  def fetch_plan_comments(issue_id) when is_binary(issue_id) do
-    with {:ok, response} <- client_module().graphql(@plan_comments_query, %{id: issue_id}),
-         %{} = issue <- get_in(response, ["data", "issue"]) do
-      {:ok,
-       %{
-         state_changes: issue |> history_nodes() |> Enum.flat_map(&state_change/1),
-         comments: issue |> get_in(["comments", "nodes"]) |> List.wrap() |> Enum.map(&plan_comment/1)
-       }}
-    else
-      {:error, reason} -> {:error, reason}
-      _ -> {:error, :issue_not_found}
     end
   end
 
@@ -839,48 +738,6 @@ defmodule SymphonyElixir.Linear.Adapter do
     wanted = String.downcase(team)
     Enum.any?(state_teams, fn state_team -> wanted in [String.downcase(to_string(state_team["key"])), String.downcase(to_string(state_team["id"]))] end)
   end
-
-  defp history_nodes(issue), do: issue |> get_in(["history", "nodes"]) |> List.wrap()
-
-  # History entries for other edits (title, labels, ...) carry no target state.
-  defp state_change(%{"toState" => %{"name" => to}} = entry) when is_binary(to) do
-    case parse_datetime(entry["createdAt"]) do
-      %DateTime{} = at -> [%{at: at, from: get_in(entry, ["fromState", "name"]), to: to}]
-      nil -> []
-    end
-  end
-
-  defp state_change(_entry), do: []
-
-  defp history_sub_issue(child) do
-    %{
-      id: child["id"],
-      identifier: child["identifier"],
-      state: get_in(child, ["state", "name"]),
-      created_at: parse_datetime(child["createdAt"]),
-      state_changed_at: child |> history_nodes() |> Enum.flat_map(&state_change/1) |> Enum.map(& &1.at) |> Enum.max(DateTime, fn -> nil end)
-    }
-  end
-
-  # A comment without a user came from an integration, as does one with a bot actor.
-  defp plan_comment(comment) do
-    %{
-      id: comment["id"],
-      body: comment["body"],
-      created_at: parse_datetime(comment["createdAt"]),
-      parent_id: get_in(comment, ["parent", "id"]),
-      bot?: is_map(comment["botActor"]) or not is_map(comment["user"])
-    }
-  end
-
-  defp parse_datetime(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, datetime, _offset} -> datetime
-      _ -> nil
-    end
-  end
-
-  defp parse_datetime(_value), do: nil
 
   defp client_module do
     Application.get_env(:symphony_elixir, :linear_client_module, Client)

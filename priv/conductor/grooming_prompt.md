@@ -56,6 +56,9 @@ How to groom, in order:
    - `design`: a screen is compared with its design; name the Gallery `story` when you know it.
    - `attached`: something attached to the ticket shows it (a measurement, a document, a
      screenshot), for a result no test and no QA step can show.
+     A check that says something was removed, or is no longer there, is a one-time fact. Prove it
+     once with `attached`: the output of a search that shows it is gone. Never give it a test: a
+     test that something is absent proves nothing later and stays in CI forever.
    - `ci`: the pull request's own CI run shows it: a workflow change, a CI timing on the pull
      request against main, a check that only runs on GitHub. It exists before the merge, but only
      once the pull request does, so it holds the merge and never the handoff. When it only asks

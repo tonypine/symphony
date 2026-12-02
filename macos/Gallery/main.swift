@@ -574,54 +574,6 @@ let unavailablePullRequest = pullRequest {
 }
 let untrackedPullRequest = pullRequest { $0["ticket"] = NSNull() }
 
-/// A plan's open questions (TP-1191): SHOP-330 from the Inbox fixture, its second question answered in the Director's
-/// own words.
-@MainActor
-func planQuestions() -> some View {
-    let api = here.appendingPathComponent("../Tests/Fixtures/director-app/inbox/api/v1/inbox.json").standardizedFileURL
-    guard let plan = InboxPayload.decode(try! Data(contentsOf: api))?.items.first(where: { $0.identifier == "SHOP-330" }) else {
-        fatalError("SHOP-330 is missing from \(api.path)")
-    }
-    let picks = DecisionPicks(picks: [1: plan.review.questions[1].writeInIndex], writeIns: [1: "Ask the finance team which currency the books use, then pick."])
-    return review(plan, width: 640, picks: picks)
-}
-
-/// SHOP-330 with two answers Symphony hasn't revised the plan from yet (TP-1202): the warning above its questions.
-@MainActor
-func planUnapplied() -> some View {
-    let api = here.appendingPathComponent("../Tests/Fixtures/director-app/inbox/api/v1/inbox.json").standardizedFileURL
-    guard var plan = InboxPayload.decode(try! Data(contentsOf: api))?.items.first(where: { $0.identifier == "SHOP-330" }) else {
-        fatalError("SHOP-330 is missing from \(api.path)")
-    }
-    plan.review.unappliedAnswers = 2
-    return review(plan, width: 640)
-}
-
-/// SHOP-330 of the `inbox-unasked-choices` fixture: choices its plan run could not ask.
-@MainActor
-func unaskedPlan() -> InboxItem {
-    let api = here.appendingPathComponent("../Tests/Fixtures/director-app/inbox-unasked-choices/api/v1/inbox.json").standardizedFileURL
-    guard let plan = InboxPayload.decode(try! Data(contentsOf: api))?.items.first(where: { $0.identifier == "SHOP-330" }) else {
-        fatalError("SHOP-330 is missing from \(api.path)")
-    }
-    return plan
-}
-
-/// The plan's page: the warning says which choices were not asked, and the plan never reads as fully asked.
-@MainActor
-func planUnasked() -> some View {
-    review(unaskedPlan(), width: 640)
-}
-
-/// The Approve sheet of the same plan, which says the same before the plan is approved.
-@MainActor
-func planUnaskedApprove() -> some View {
-    ConsequenceSheetView(
-        sheet: ConsequenceSheet(move: .approvePlan, item: unaskedPlan()), working: false, error: nil, cancel: {}, confirm: { _ in }
-    )
-    .background(DesignTokens.Surface.content.color)
-}
-
 // The ticket ledger's fixture (TP-1193, TP-1195): SHOP-410 with its events feed, and against an older Symphony without.
 let ledgerAPI = here.appendingPathComponent("../Tests/Fixtures/director-app/ticket-ledger/api/v1").standardizedFileURL
 let ledgerNow = ISO8601DateFormatter().date(from: "2026-10-18T11:20:00Z")!
@@ -2288,13 +2240,9 @@ MainActor.assumeIsolated {
         render(peekPage("#448"), scheme, to: "peek-pr-\(suffix).png")
         render(peekBesideReview(), scheme, to: "peek-beside-review-\(suffix).png")
         // The same chips in the other reviews (TP-988).
-        for (identifier, name) in [("TP-923", "plan"), ("TP-895", "pr"), ("TP-896", "clarify"), ("TP-897", "blocked")] {
+        for (identifier, name) in [("TP-895", "pr"), ("TP-896", "clarify"), ("TP-897", "blocked")] {
             render(review(identifier), scheme, to: "\(name)-chips-\(suffix).png")
         }
-        render(planQuestions(), scheme, to: "plan-questions-\(suffix).png")
-        render(planUnapplied(), scheme, to: "plan-unapplied-\(suffix).png")
-        render(planUnasked(), scheme, to: "plan-unasked-\(suffix).png")
-        render(planUnaskedApprove(), scheme, to: "plan-unasked-approve-\(suffix).png")
         // The PR and CI watcher (TP-946): S16.
         render(watcherDecision(), scheme, to: "watcher-decision-\(suffix).png")
         // Setup (TP-910): the page with problems, its Details, healthy, no Linear key, and the fix sheets.

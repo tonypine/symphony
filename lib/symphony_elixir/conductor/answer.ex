@@ -3,7 +3,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   The Conductor's answer (`SymphonyElixir.Conductor`), read from its turn's text and checked against
   its schema: one JSON object with
 
-    * `instructions`: what the next run should focus on, a non-blank string, cut to 3,000 characters;
+    * `instructions`: what the next run should focus on, a string cut to 3,000 characters, or
+      null when the next run needs no direction (a blank string reads as null);
     * `update`: for the person, markdown in the Conductor's own voice, a string of at most 1,200
       characters, or null (a blank string reads
       as null);
@@ -21,12 +22,11 @@ defmodule SymphonyElixir.Conductor.Answer do
       `SymphonyElixir.Conductor.Blocks` resolves them); an unknown or malformed entry is dropped, and
       never fails the answer;
     * `stop` (a watch turn's): null, or `{"reason": ...}` to end the running run;
-    * `route` (a turn's at `after_qa_blocked`, `route: true`): null, `{"to": "rerun"}` (QA runs
+    * `route` (`route: true`, which `SymphonyElixir.Conductor` passes at every turn): null, `{"to": "rerun"}` (QA runs
       again on the same change), `{"to": "rework", "finding": ...}` (the ticket goes to Rework with
       the finding: what must change so QA can prove the step, a non-blank string cut to 600
-      characters) or a `ticket` route (below). At `after_qa_fail`, `after_rework` and `during_run`
-      (`route: :ticket`) only a `ticket` route is read, and any other is ignored; at every other
-      junction the field is ignored;
+      characters) or a `ticket` route (below). `route: :ticket` reads a `ticket` route only and
+      `route: false` none;
     * a `ticket` route, `{"to": "ticket", "relation": "blocks" | "follow_up", "repo": ..., "title":
       ..., "problem": ..., "wanted": ..., "acceptance": [...], "walkthrough": [...], "evidence":
       [<event id>, ...], "existing": <identifier>}`: a ticket Symphony files for a problem that is
@@ -94,9 +94,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       is the reply and must be there; `ask` is `true` when the message changes what is asked
       (anything else reads as `false`, and so does `true` beside a question), and then the new
       `plan` must come in the same answer, with the `reason` it changed for (cut to 1,000
-      characters); `ask: true` with no plan is refused. With `ask: true`, `added` (optional, cut
-      to 100,000 characters) is the person's words a Linear description edit adds to the ask
-      (`SymphonyElixir.Conductor.DescriptionEdit`). `resume` is `true` when the message is the
+      characters); `ask: true` with no plan is refused. `resume` is `true` when the message is the
       person's answer, in their own words, to the question the ticket is held on and says to run
       the ticket again where it stands (anything else reads as `false`, and so does `true` beside a
       question; `SymphonyElixir.Conductor.Message.settle/5`). `message: :reply` (a finished ticket's) reads the reply
@@ -109,7 +107,20 @@ defmodule SymphonyElixir.Conductor.Answer do
       `{"check_id": ..., "reason": ...}` (the reason cut to 1,000 characters); an entry that misses
       its shape is dropped and logged.
 
-    * `hold` (`hold: true`: at `before_merge`, at `message` and on a watch turn): null, or
+    * `prove` (`prove: true`, every turn's): the open checks of the plan that a QA pass's
+      own record already proves, each `{"check_id": ..., "evidence": ..., "details": ...}`: the id
+      of the QA run's event it rests on (a step's `evidence` or `step.completed`) and, optionally,
+      what it shows (cut to 1,000 characters). `SymphonyElixir.Conductor` records each as
+      `check.proved`, by QA or by design as the plan proves the check, only when the event is a QA
+      run's; a waiver is never a proof. An entry that misses its shape is dropped and logged.
+
+    * `settle` (`settle: true`, every turn's): the open questions on the ticket that something
+      else answered (a blocking ticket that ended fixed the fault it stopped on), each
+      `{"question_id": ..., "reason": ...}` (the reason cut to 1,000 characters), so nobody needs to
+      answer them (`SymphonyElixir.Questions.settle/4`); an entry that misses its shape is dropped
+      and logged.
+
+    * `hold` (`hold: true`, every turn's): null, or
       `{"reason": ...}` to hold the ticket's merge, when the pull request is about to merge work
       that is not what is asked now (the plan changed under it, a check is open). The reason, a
       non-blank string cut to 1,000 characters, becomes the next run's instructions, so an answer
@@ -182,12 +193,9 @@ defmodule SymphonyElixir.Conductor.Answer do
   @places ~w(first last)
   @operations_max 10
   @reason_max 1_000
-  # The words a Linear description edit adds to the ask, as long as an ask.
-  @added_max 100_000
   @waivers_max 20
 
   @type t :: %{
-          optional(:added) => String.t(),
           instructions: String.t() | nil,
           update: String.t() | nil,
           refs: [String.t()],
@@ -203,12 +211,21 @@ defmodule SymphonyElixir.Conductor.Answer do
           ask: boolean(),
           new_ticket: new_ticket() | nil,
           waive: [%{check_id: String.t(), reason: String.t()}],
+          settle: [%{question_id: String.t(), reason: String.t()}],
+          prove: [proof()],
           hold: %{reason: String.t()} | nil,
           move: %{stage: String.t(), reason: String.t()} | nil,
           resume: boolean()
         }
 
   @typedoc "The ticket a message on a finished ticket asks for: its title, its ask and, optionally, its repo."
+  # A check the turn proved from the record, with the event it rests on.
+  @type proof :: %{
+          required(:check_id) => String.t(),
+          required(:evidence) => String.t(),
+          optional(:details) => String.t()
+        }
+
   @type new_ticket :: %{required(:title) => String.t(), required(:ask) => String.t(), optional(:repo) => String.t()}
 
   @typedoc """
@@ -300,7 +317,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   at a junction whose `ticket` route only is read, `plan: true` for the Grooming turn's, whose
   `plan` is read, and `tree: true` for a turn's on a ticket with sub-tickets, whose `done` and
   `tree` are read; `message: true` for a turn's that answers a person's message, `plan: :optional`,
-  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true` and `hold: true` as the module doc says.
+  `sub_tickets: :kept` or `:ignored`, `qa_setting: true` (Grooming's), `new_ticket: true`, `waive: true`, `prove: true`, `settle: true` and `hold: true` as the module doc says.
   """
   @spec parse(String.t(), keyword()) :: {:ok, t()} | {:error, String.t()}
   def parse(text, opts \\ []) when is_binary(text) do
@@ -308,7 +325,7 @@ defmodule SymphonyElixir.Conductor.Answer do
     plan_opt = Keyword.get(opts, :plan, false)
 
     with {:ok, %{} = answer} <- decode(text),
-         {:ok, instructions} <- instructions(Map.get(answer, "instructions"), nullable?(opts) or holds?(answer, opts)),
+         {:ok, instructions} <- instructions(Map.get(answer, "instructions")),
          {:ok, update} <- update(Map.get(answer, "update"), message != false),
          {:ok, refs} <- refs(Map.get(answer, "refs")),
          {:ok, ask_person} <- ask_person(Map.get(answer, "ask_person")),
@@ -322,15 +339,9 @@ defmodule SymphonyElixir.Conductor.Answer do
       read = %{instructions: instructions, update: update, refs: refs, ask_person: ask_person, steer: steer, stop: stop, blocks: blocks(Map.get(answer, "blocks"))}
       resume? = message == true and Map.get(answer, "resume") == true and is_nil(ask_person)
       read = read |> Map.merge(%{route: route, move: move, plan: plan, ask: asks?, resume: resume?}) |> Map.merge(extras(answer, opts))
-      {:ok, if(asks?, do: put_text(read, :added, answer, @added_max, "added"), else: read)}
+      {:ok, read}
     end
   end
-
-  # A turn whose answer is about something else than the next run may leave `instructions` null.
-  defp nullable?(opts), do: Enum.any?([:plan, :tree, :message, :watch], &(Keyword.get(opts, &1, false) != false))
-
-  # A hold's reason is the next run's instructions, so an answer that holds may leave them null.
-  defp holds?(answer, opts), do: Keyword.get(opts, :hold, false) and is_map(Map.get(answer, "hold"))
 
   # What only some turns' answers are read for: the tree, a new ticket, the waivers, the hold.
   defp extras(answer, opts) do
@@ -343,6 +354,8 @@ defmodule SymphonyElixir.Conductor.Answer do
       dropped: dropped,
       new_ticket: if(Keyword.get(opts, :new_ticket, false), do: new_ticket(Map.get(answer, "new_ticket"))),
       waive: if(Keyword.get(opts, :waive, false), do: waivers(Map.get(answer, "waive")), else: []),
+      settle: if(Keyword.get(opts, :settle, false), do: settlements(Map.get(answer, "settle")), else: []),
+      prove: if(Keyword.get(opts, :prove, false), do: proofs(Map.get(answer, "prove")), else: []),
       hold: if(Keyword.get(opts, :hold, false), do: hold(Map.get(answer, "hold")))
     }
   end
@@ -409,6 +422,45 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp waiver(_waiver, _where), do: nil
+
+  # The questions the turn settles, one entry per question; the rest are dropped one by one and logged.
+  defp settlements(settlements) when is_list(settlements) do
+    settlements
+    |> Enum.with_index(1)
+    |> Enum.flat_map(fn {settlement, place} -> settlement |> settlement("settle[#{place}]") |> kept("settle[#{place}]") end)
+    |> Enum.uniq_by(& &1.question_id)
+    |> Enum.take(@waivers_max)
+  end
+
+  defp settlements(_settlements), do: []
+
+  defp settlement(%{} = settlement, where) do
+    with id when is_binary(id) <- optional_text(settlement, "question_id", 64, where),
+         reason when is_binary(reason) <- optional_text(settlement, "reason", @reason_max, where) do
+      %{question_id: id, reason: reason}
+    end
+  end
+
+  defp settlement(_settlement, _where), do: nil
+  # The proofs that are well formed, one per check; the rest are dropped one by one and logged.
+  defp proofs(proofs) when is_list(proofs) do
+    proofs
+    |> Enum.with_index(1)
+    |> Enum.flat_map(fn {proof, place} -> proof |> proof("prove[#{place}]") |> kept("prove[#{place}]") end)
+    |> Enum.uniq_by(& &1.check_id)
+    |> Enum.take(@waivers_max)
+  end
+
+  defp proofs(_proofs), do: []
+
+  defp proof(%{} = proof, where) do
+    with check_id when is_binary(check_id) <- optional_text(proof, "check_id", @id_max, where),
+         evidence when is_binary(evidence) <- optional_text(proof, "evidence", 200, where) do
+      put_text(%{check_id: check_id, evidence: evidence}, :details, proof, @reason_max, where)
+    end
+  end
+
+  defp proof(_proof, _where), do: nil
 
   defp kept(nil, where) do
     Logger.warning("Conductor answer's `#{where}` was dropped: it misses its shape or its reason")
@@ -817,15 +869,17 @@ defmodule SymphonyElixir.Conductor.Answer do
     end
   end
 
-  defp instructions(nil, true = _watch?), do: {:ok, nil}
+  # Written only when the next run needs direction: null or a blank string reads as none.
+  defp instructions(nil), do: {:ok, nil}
 
-  defp instructions(text, _watch?) when is_binary(text) do
-    text = String.trim(text)
-
-    if text == "", do: {:error, "`instructions` is blank"}, else: {:ok, fit(text, @instructions_max, "instructions")}
+  defp instructions(text) when is_binary(text) do
+    case String.trim(text) do
+      "" -> {:ok, nil}
+      text -> {:ok, fit(text, @instructions_max, "instructions")}
+    end
   end
 
-  defp instructions(_text, _watch?), do: {:error, "`instructions` must be a string"}
+  defp instructions(_text), do: {:error, "`instructions` must be a string or null"}
 
   defp steer(nil), do: {:ok, nil}
 

@@ -10,7 +10,18 @@ defmodule SymphonyElixir.QaSeed do
   - `repository`: the configured repository key the seed's tickets belong to;
   - each tracker issue's state becomes its record's phase (`SymphonyElixir.TicketSignals.record_phase/3`),
     and the issue is observed into its record as the poll observes it
-    (`SymphonyElixir.TicketObservation.observe/3`), so the Inbox, read from the records, names it;
+    (`SymphonyElixir.TicketObservation.observe/3`), so the Inbox, read from the records, names it.
+    Each is filed as a ticket that existed before Symphony numbered its own: under the tracker's id
+    and identifier (`QA-101`);
+  - `issued`: the tracker identifiers of the issues Symphony sees for the first time, as a new issue
+    in Linear: each is filed by the poll's path alone, under a Symphony-issued id and the
+    repository's next identifier (`SY-1` on the QA server), with a `linear` reference holding the
+    tracker's id, identifier (`QA-125`) and URL. Nothing else in the seed names them;
+  - `created`: tickets created in Symphony itself (`SymphonyElixir.TicketCreation`, as
+    `POST /api/v1/control/tickets` creates one: `title`, `ask`, `priority`, and the `linear_id` its
+    Linear issue is to be created under) whose Linear copy stays behind: the memory tracker refuses
+    that id (`:memory_tracker_refused_issue_ids`), so the ticket keeps its Symphony identifier, no
+    Linear key and `linear_behind` in its payload;
   - `pauses.symphony` and `pauses.repository`: the Director's Symphony-wide pause and the
     repository's pause, with their reasons (`SymphonyElixir.Pauses.set/3`);
   - `holds`: a ticket paused for access (`reason`), which only a person's Unblock lifts: the
@@ -48,10 +59,14 @@ defmodule SymphonyElixir.QaSeed do
     (`SymphonyElixir.Artifacts.ingest/3`); `gone: true` removes its bytes from the store afterwards,
     so the Director reads it as unavailable. A `picture` names a PNG or JPEG the same way (`file`,
     `label`), kept as the event's `screenshot` artifact, as a picture a QA tool took is kept on its
-    `evidence` (`SymphonyElixir.AgentTools.QaPictures`). QA-104's history holds a fact of each kind
-    the ticket page draws: an implementation run's `run.changed` (its files and commits), a code
-    review's `verdict.recorded` with its findings, and a QA run's step answer with its measures, a
-    picture and a measured value.
+    `evidence` (`SymphonyElixir.AgentTools.QaPictures`). A `transcript` names a step's lines the same
+    way (`file`, `label`), one JSON object a line (`SymphonyElixir.PhaseSteps.Transcript`), kept as
+    the `transcript` artifact a step's `step.completed` carries, so the Director unfolds the step
+    into what the agent said and did. On a `run.ended` it names the run's whole session instead, a
+    Claude session JSONL file, which the Director reads as lines (`GET /api/v1/artifacts/:id/lines`)
+    for a run that walks no steps. Either way its lines' times (`at`, or a session's `timestamp`)
+    move so the last one falls at the event's own time, and the facts the run recorded fall among
+    them.
 
   It runs as a child of the application between the run store and the orchestrator, when the
   service was started with `--qa-seed <dir>`, so the orchestrator starts with the seeded runs and
@@ -71,6 +86,7 @@ defmodule SymphonyElixir.QaSeed do
     Pauses,
     RunStore,
     SelfHeal,
+    TicketCreation,
     TicketEvents,
     TicketObservation,
     UsageLimit
@@ -115,9 +131,11 @@ defmodule SymphonyElixir.QaSeed do
     with {:ok, seed} <- read_json(Path.join(dir, "seed.json")),
          {:ok, issues} <- read_json(Path.join(dir, "issues.json")),
          {:ok, repo_key} <- repository(seed),
-         :ok <- each(issues, &phase(repo_key, &1)),
+         issued = MapSet.new(Map.get(seed, "issued", [])),
+         :ok <- each(issues, &phase(repo_key, issued, &1)),
          :ok <- pauses(repo_key, Map.get(seed, "pauses", %{})),
          :ok <- each(issues, &observe(repo_key, tracker, now, &1)),
+         :ok <- each(Map.get(seed, "created", []), &created(repo_key, &1)),
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
          :ok <- usage_limits(Map.get(seed, "usage_limits", []), now),
          :ok <- each(Map.get(seed, "questions", []), &question(repo_key, tracker, &1)),
@@ -155,9 +173,25 @@ defmodule SymphonyElixir.QaSeed do
     end)
   end
 
-  defp phase(repo_key, %{"id" => id, "state" => state}), do: TicketSignals.record_phase(repo_key, id, state)
+  # A ticket created in Symphony whose Linear issue the memory tracker refuses, so its copy stays behind.
+  defp created(repo_key, %{"linear_id" => linear_id} = entry) do
+    refused = Application.get_env(:symphony_elixir, :memory_tracker_refused_issue_ids, [])
+    Application.put_env(:symphony_elixir, :memory_tracker_refused_issue_ids, Enum.uniq([linear_id | refused]))
+    params = entry |> Map.take(["title", "ask", "priority"]) |> Map.put("repo", repo_key)
+
+    case TicketCreation.create(params, linear_id: linear_id, linear: :later) do
+      {:ok, _created} -> :ok
+      {:error, reason} -> {:error, {{:created, entry["title"]}, reason}}
+    end
+  end
+
+  # An issue first seen under Symphony's numbering has no record before the read that files it.
+  defp phase(repo_key, issued, %{"id" => id, "identifier" => identifier, "state" => state}) do
+    if MapSet.member?(issued, identifier), do: :ok, else: TicketSignals.record_phase(repo_key, id, state)
+  end
+
   # A project or a team of the tracker's file, not an issue.
-  defp phase(_repo_key, _entry), do: :ok
+  defp phase(_repo_key, _issued, _entry), do: :ok
 
   defp observe(repo_key, tracker, now, %{"identifier" => identifier, "state" => _state}) do
     with {:ok, issue} <- issue(tracker, identifier) do
@@ -332,10 +366,11 @@ defmodule SymphonyElixir.QaSeed do
   end
 
   defp event(dir, repo_key, tracker, now, %{"issue" => identifier, "type" => type} = entry) do
+    at = DateTime.add(now, -Map.get(entry, "minutes_ago", 0) * 60, :second)
+
     with {:ok, issue} <- issue(tracker, identifier),
-         {:ok, artifacts} <- output(dir, repo_key, issue.id, entry) do
+         {:ok, artifacts} <- output(dir, repo_key, issue.id, Map.put(entry, "at", at)) do
       run_id = Map.get(entry, "run_id")
-      at = DateTime.add(now, -Map.get(entry, "minutes_ago", 0) * 60, :second)
       opts = [run_id: run_id, at: at, artifacts: artifacts, actor: actor(entry, run_id)]
 
       case TicketEvents.record(repo_key, issue.id, type, Map.get(entry, "payload", %{}), opts) do
@@ -350,12 +385,13 @@ defmodule SymphonyElixir.QaSeed do
 
   defp output(dir, repo_key, issue_id, %{"output" => %{"file" => _file} = output} = entry), do: keep(dir, repo_key, issue_id, entry, output, "step_output")
   defp output(dir, repo_key, issue_id, %{"picture" => %{"file" => _file} = picture} = entry), do: keep(dir, repo_key, issue_id, entry, picture, "screenshot")
+  defp output(dir, repo_key, issue_id, %{"transcript" => %{"file" => _file} = lines} = entry), do: keep(dir, repo_key, issue_id, entry, lines, "transcript")
   defp output(_dir, _repo_key, _issue_id, _entry), do: {:ok, []}
 
   defp keep(dir, repo_key, issue_id, %{"issue" => identifier} = entry, %{"file" => file} = output, kind) do
     meta = %{repo_key: repo_key, issue_id: issue_id, run_id: Map.get(entry, "run_id"), label: Map.get(output, "label"), kind: kind}
 
-    case Artifacts.ingest(Path.expand(file, dir), meta, roots: [dir]) do
+    case ingest(Path.expand(file, dir), dir, meta, entry["at"]) do
       {:ok, artifact} ->
         if Map.get(output, "gone") == true, do: gone(artifact.id)
         {:ok, [artifact.id]}
@@ -364,6 +400,55 @@ defmodule SymphonyElixir.QaSeed do
         {:error, {{:output, identifier, file}, reason}}
     end
   end
+
+  # A transcript's lines carry the times they were written at, while the seed's events count back
+  # from now: the lines move so the last one falls at the time of the event that keeps them, and a
+  # fact the run recorded falls among them as it did when the seed was written.
+  defp ingest(path, dir, %{kind: "transcript"} = meta, %DateTime{} = at) do
+    with {:ok, bytes} <- File.read(path),
+         {:ok, moved} <- moved_lines(bytes, at) do
+      tmp = Path.join(System.tmp_dir!(), "qa-seed-#{System.unique_integer([:positive])}-#{Path.basename(path)}")
+      File.write!(tmp, moved)
+
+      try do
+        Artifacts.ingest(tmp, meta, roots: [System.tmp_dir!()])
+      after
+        File.rm(tmp)
+      end
+    else
+      _unmoved -> Artifacts.ingest(path, meta, roots: [dir])
+    end
+  end
+
+  defp ingest(path, dir, meta, _at), do: Artifacts.ingest(path, meta, roots: [dir])
+
+  defp moved_lines(bytes, at) do
+    lines = Enum.map(String.split(bytes, "\n"), &{&1, line_at(&1)})
+
+    case lines |> Enum.map(&elem(&1, 1)) |> Enum.reject(&is_nil/1) |> List.last() do
+      nil ->
+        :unmoved
+
+      {_map, _key, last} ->
+        shift = at |> DateTime.truncate(:second) |> DateTime.diff(last, :second)
+        {:ok, Enum.map_join(lines, "\n", &move(&1, shift))}
+    end
+  end
+
+  # A step's lines keep their time as `at`; a run's whole session, a Claude session JSONL file, as
+  # `timestamp`.
+  defp line_at(line) do
+    with {:ok, %{} = map} <- Jason.decode(line),
+         key when is_binary(key) <- Enum.find(["at", "timestamp"], &is_binary(map[&1])),
+         {:ok, at, _offset} <- DateTime.from_iso8601(map[key]) do
+      {map, key, at}
+    else
+      _no_time -> nil
+    end
+  end
+
+  defp move({line, nil}, _shift), do: line
+  defp move({_line, {map, key, at}}, shift), do: Jason.encode!(Map.put(map, key, at |> DateTime.add(shift, :second) |> DateTime.to_iso8601()))
 
   # The store no longer holds the bytes; the next read of its path marks the artifact expired.
   defp gone(id) do

@@ -154,11 +154,11 @@ final class StatusMenuTests: XCTestCase {
     }
 
     func testWaitingLineShowsKindHeadlineAndHowLongItWaited() {
-        let plan = StateSnapshot.WaitingTicket(
-            identifier: "TP-123", title: "Research issue template", kind: .plan,
+        let clarify = StateSnapshot.WaitingTicket(
+            identifier: "TP-123", title: "Research issue template", kind: .clarify,
             headline: "  Split the importer\ninto four sub-tickets ", waitingSeconds: 7_300
         )
-        XCTAssertEqual(StatusMenu.waitingLine(plan), "TP-123 · Plan · Split the importer into four sub-tickets · 2h")
+        XCTAssertEqual(StatusMenu.waitingLine(clarify), "TP-123 · Clarify · Split the importer into four sub-tickets · 2h")
 
         // Without a brief the title stands in; without either, only what is known shows.
         XCTAssertEqual(
@@ -421,6 +421,19 @@ final class StatusMenuTests: XCTestCase {
         XCTAssertNil(StatusMenu.tryNowLimit(.stopped))
         XCTAssertNil(StatusMenu.tryNowLimit(.error("down")))
         XCTAssertEqual(StatusMenu.tryNowTitle, "Try Now")
+    }
+
+    /// Lift Hold is offered for the first reserve hold, and for nothing while Symphony doesn't answer (TP-1604).
+    func testLiftHoldLiftsTheFirstReserveHold() {
+        let headroom = StateSnapshot.UsageLimit(phase: .headroom, reserve: 0.9)
+        let snapshot = StateSnapshot(usageLimits: [claudeLimit, headroom])
+
+        XCTAssertEqual(StatusMenu.liftHoldLimit(.running(snapshot, external: false)), headroom)
+        XCTAssertEqual(StatusMenu.liftHoldLimit(.paused(snapshot, external: true))?.condition, "usage_limit:anthropic:all")
+        XCTAssertNil(StatusMenu.liftHoldLimit(.running(StateSnapshot(usageLimits: [claudeLimit]), external: false)))
+        XCTAssertNil(StatusMenu.liftHoldLimit(.stopped))
+        XCTAssertNil(StatusMenu.liftHoldLimit(.error("down")))
+        XCTAssertEqual(StatusMenu.liftHoldTitle, "Lift Hold")
     }
 
     func testUsageLimitLines() {

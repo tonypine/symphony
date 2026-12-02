@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.DecisionsTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Decisions, IssueSummary, RunStore}
+  alias SymphonyElixir.{Decisions, PathUnlock, RunStore}
   alias SymphonyElixir.Linear.{Adapter, Client}
   alias SymphonyElixir.Tracker.Memory
 
@@ -9,10 +9,8 @@ defmodule SymphonyElixir.DecisionsTest do
   @date ~D[2026-10-13]
   @repo_key "decisions-test"
 
-  # Records the writes, and answers reads from the process dictionary.
+  # Records a write of the description, which no decision makes.
   defmodule FakeTracker do
-    def fetch_issue_description(_issue_id), do: Process.get({__MODULE__, :description}, {:ok, "Fix it."})
-
     def update_issue_description(issue_id, description) do
       send(self(), {:description_written, issue_id, description})
       Process.get({__MODULE__, :update}, :ok)
@@ -27,16 +25,13 @@ defmodule SymphonyElixir.DecisionsTest do
   # A run store that reads, but refuses to record a decision.
   defmodule WriteFailingStore do
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
-    def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :disk_full}
+    def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :disk_full}
   end
 
-  # Answers the description query and the update mutation by operation name.
+  # Answers the update mutation.
   defmodule FakeClient do
     def graphql(query, variables) do
-      cond do
-        String.contains?(query, "SymphonyIssueDescription") -> Process.get({__MODULE__, :read})
-        String.contains?(query, "SymphonyUpdateIssueDescription") -> send(self(), {:update_variables, variables}) && Process.get({__MODULE__, :update})
-      end
+      if String.contains?(query, "SymphonyUpdateIssueDescription"), do: send(self(), {:update_variables, variables}) && Process.get({__MODULE__, :update})
     end
   end
 
@@ -49,20 +44,51 @@ defmodule SymphonyElixir.DecisionsTest do
     )
   end
 
-  # What Linear stores of a written description: `*` bullets, nested ones indented by four.
-  defp linear_stored(description), do: description |> String.replace("\n  - ", "\n    * ") |> String.replace("\n- ", "\n* ")
-
-  # The section's entries written `copies` times, the last copy after a blank line, as on TP-892.
-  defp repeated(description, copies) do
-    [before, section] = String.split(description, Decisions.start_marker())
-    [head, entries] = String.split(section, "\n\n* **D1**", parts: 2)
-    [entries, _end] = String.split("* **D1**" <> entries, "\n\n" <> Decisions.end_marker())
-    copies = Enum.join(List.duplicate(entries, copies - 1), "\n") <> "\n\n" <> entries
-    before <> Decisions.start_marker() <> head <> "\n\n" <> copies <> "\n" <> Decisions.end_marker()
+  # The pause projector on, as outside the tests: it still writes no decision anywhere.
+  defp projector_on do
+    Application.put_env(:symphony_elixir, :pause_projector, true)
+    on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
   end
+
+  # The ticket's record, holding the description it took at filing.
+  defp filed(issue_id, attrs \\ %{}),
+    do: :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: @repo_key, issue_id: issue_id, issue_identifier: "TP-1", description: "Fix it."}, attrs))
 
   defp comment(id, body, created_at),
     do: %{"id" => id, "body" => body, "createdAt" => created_at}
+
+  # TP-892's description as Linear stored it once Symphony had written its first decision into it,
+  # before decisions lived only on the record: `*` bullets, the summary block after the section.
+  @stored """
+  Retire the two old review steps.
+
+  ## Acceptance criteria
+
+  * The old steps are gone.
+
+  <!-- symphony:decisions:start -->
+  ### Decisions
+
+  _Symphony records a person's answer to each decision request here. Reviews, QA and later runs follow them._
+
+  * **D1** · 2026-10-13 · Keep the legacy prompt partials <!-- symphony:decision:comment-1 -->
+    * **Question:** Remove the legacy partials here, or leave them for TP-891?
+    * **Answer:** Defer to TP-891: don't make that change here.
+    * **Scope:** Deferred to TP-891
+    <!-- symphony:unlocks WORKFLOW.md -->
+  * **D2** · 2026-10-14 · Ruling <!-- symphony:decision:ruling-c2 -->
+    * **Question:** Ruling given in a comment.
+    * **Answer:** Unlock .agents/skills for TP-1 to fix the guide.
+    * **Scope:** As answered
+
+  <!-- symphony:decisions:end -->
+
+  <!-- symphony:summary:start -->
+  ## Symphony
+
+  PR open, waiting on Code Review
+  <!-- symphony:summary:end -->
+  """
 
   describe "entry/5 and scope/1" do
     test "reads the scope from the answer" do
@@ -96,120 +122,7 @@ defmodule SymphonyElixir.DecisionsTest do
     end
   end
 
-  describe "put/2" do
-    test "appends the section to a description with none, and leaves the rest as it is" do
-      assert {:ok, description} = Decisions.put("Fix it.\n", [entry()])
-
-      assert String.starts_with?(description, "Fix it.\n\n" <> Decisions.start_marker() <> "\n### Decisions")
-      assert String.ends_with?(description, Decisions.end_marker())
-
-      assert description =~
-               "- **D1** · 2026-10-13 · Keep the legacy partials <!-- symphony:decision:comment-1 -->\n" <>
-                 "  - **Question:** Remove the legacy partials here, or leave them for TP-891?\n" <>
-                 "  - **Answer:** Defer to TP-891: don't make that change.\n" <>
-                 "  - **Scope:** Deferred to TP-891"
-    end
-
-    test "starts an empty description with the section" do
-      assert {:ok, description} = Decisions.put(nil, [entry()])
-      assert String.starts_with?(description, Decisions.start_marker())
-    end
-
-    test "goes before the summary block, which stays last" do
-      {:ok, summary} = IssueSummary.new(%{"status" => "PR open", "changelog_entry" => "Opened the PR"})
-      {:ok, with_summary} = IssueSummary.put("Fix it.", summary, @date)
-
-      assert {:ok, description} = Decisions.put(with_summary, [entry()])
-
-      [before_summary, _summary] = String.split(description, IssueSummary.start_marker())
-      assert before_summary =~ "Fix it.\n\n" <> Decisions.start_marker()
-      assert String.ends_with?(before_summary, Decisions.end_marker() <> "\n\n")
-      assert IssueSummary.strip(description) =~ "Fix it."
-    end
-
-    test "adds a new decision at the end of the section, numbered after the ones there" do
-      {:ok, first} = Decisions.put("Fix it.", [entry()])
-      second = entry(%{key: "comment-2", title: "Sign the builds", question: "Sign them?", answer: "Yes, in scope", scope: "In scope"})
-
-      assert {:ok, description} = Decisions.put(first <> "\n\nA person's note.", [second, second])
-
-      assert [%{id: "D1", key: "comment-1"}, %{id: "D2", key: "comment-2", scope: "In scope"}] = Decisions.recorded(description)
-      assert String.ends_with?(description, Decisions.end_marker() <> "\n\nA person's note.")
-    end
-
-    test "changes nothing when every decision is already recorded" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-
-      assert {:ok, ^description} = Decisions.put(description, [entry(%{answer: "Something else"})])
-      assert {:ok, "Fix it."} = Decisions.put("Fix it.", [])
-    end
-
-    test "changes nothing on a section as Linear stores it, and numbers a new decision after it" do
-      {:ok, written} = Decisions.put("Fix it.", [entry()])
-      stored = linear_stored(written)
-      second = entry(%{key: "comment-2", title: "Sign the builds"})
-
-      assert {:ok, ^stored} = Decisions.put(stored, [entry()])
-      assert [%{id: "D1", key: "comment-1", date: "2026-10-13", scope: "Deferred to TP-891"}] = Decisions.recorded(stored)
-
-      assert {:ok, description} = Decisions.put(stored, [entry(), second])
-      assert [%{id: "D1", key: "comment-1"}, %{id: "D2", key: "comment-2"}] = Decisions.recorded(description)
-      assert String.ends_with?(description, "Scope:** Deferred to TP-891\n\n" <> Decisions.end_marker())
-    end
-
-    test "rewrites a section that holds a decision more than once, and drops the empty heading above it" do
-      second = entry(%{key: "comment-2", title: "Sign the builds"})
-      {:ok, written} = Decisions.put("Fix it.\n\n##", [entry(), second])
-      repeated = written |> linear_stored() |> repeated(4)
-
-      assert [%{id: "D1", key: "comment-1"}, %{id: "D2", key: "comment-2"}] = Decisions.recorded(repeated)
-      assert {:ok, repaired} = Decisions.put(repeated <> "\n\nAfter.", [])
-
-      assert String.starts_with?(repaired, "Fix it.\n\n" <> Decisions.start_marker())
-      assert String.ends_with?(repaired, Decisions.end_marker() <> "\n\nAfter.")
-      assert length(Regex.scan(~r/symphony:decision:comment-1/, repaired)) == 1
-      assert [%{id: "D1", date: "2026-10-13"}, %{id: "D2", key: "comment-2"}] = Decisions.recorded(repaired)
-      assert {:ok, ^repaired} = Decisions.put(repaired, [entry()])
-
-      third = entry(%{key: "comment-3", title: "Ship it"})
-      assert {:ok, extended} = Decisions.put(repeated, [third])
-      assert [%{id: "D1"}, %{id: "D2"}, %{id: "D3", key: "comment-3"}] = Decisions.recorded(extended)
-    end
-
-    test "goes before the empty heading Linear made of the summary's marker line, and drops it" do
-      summary = IssueSummary.start_marker() <> "\n\n### Symphony summary\n" <> IssueSummary.end_marker()
-
-      assert {:ok, description} = Decisions.put("Fix it.\n\n## " <> summary, [entry()])
-
-      assert String.starts_with?(description, "Fix it.\n\n" <> Decisions.start_marker())
-      assert String.ends_with?(description, Decisions.end_marker() <> "\n\n" <> summary)
-    end
-
-    test "refuses a section with no end marker" do
-      assert {:error, :decisions_block_unterminated} = Decisions.put("Fix it.\n" <> Decisions.start_marker() <> "\nhalf", [entry()])
-    end
-  end
-
-  describe "recorded/1, find/3 and strip/1" do
-    test "reads each decision back with its label" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-
-      assert [
-               %{
-                 id: "D1",
-                 key: "comment-1",
-                 title: "Keep the legacy partials",
-                 question: "Remove the legacy partials here, or leave them for TP-891?",
-                 answer: "Defer to TP-891: don't make that change.",
-                 scope: "Deferred to TP-891"
-               }
-             ] = Decisions.recorded(description)
-
-      assert Decisions.recorded("Fix it.") == []
-      assert Decisions.recorded(nil) == []
-      assert Decisions.recorded(Decisions.start_marker() <> "\nstray line\n  - **Answer:** orphan\n" <> Decisions.end_marker()) == []
-    end
-
+  describe "find/3 and strip/1" do
     test "finds a decision by its title or its question, ignoring case and spacing" do
       decisions = [entry()]
 
@@ -219,21 +132,24 @@ defmodule SymphonyElixir.DecisionsTest do
       assert Decisions.find(decisions, nil, nil) == nil
     end
 
-    test "strips the section and keeps the person's text" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
+    test "strips an older description's section and keeps the person's text" do
+      stripped = Decisions.strip(@stored)
 
-      assert Decisions.strip(description <> "\n\nAfter.") == "Fix it.\n\nAfter."
+      assert stripped =~ "Retire the two old review steps."
+      assert stripped =~ "<!-- symphony:summary:start -->"
+      refute stripped =~ "symphony:decisions"
+      refute stripped =~ "Defer to TP-891"
       assert Decisions.strip("Fix it.") == "Fix it."
+      assert Decisions.strip("Fix it.\n" <> Decisions.start_marker() <> "\nhalf") == "Fix it.\n" <> Decisions.start_marker() <> "\nhalf"
       assert Decisions.strip(nil) == nil
     end
   end
 
   describe "stored/2 and prompt_section/1" do
     test "renders the decisions the store records as untrusted Linear text, with no Linear read" do
-      Process.put({FakeTracker, :description}, {:ok, "Fix it."})
       assert :ok = Decisions.record(@issue_id, [entry()], tracker: FakeTracker, repo_key: @repo_key)
 
-      # The description lost its section: the store still holds the decision.
+      # The description holds no section: the store holds the decision.
       decisions = Decisions.stored(%{id: @issue_id, description: "Fix it.", repo_key: @repo_key})
       assert [%{id: "D1", key: "comment-1", date: @date}] = decisions
 
@@ -249,61 +165,31 @@ defmodule SymphonyElixir.DecisionsTest do
       assert Decisions.prompt_section([]) == ""
     end
 
-    test "backfills a store with no decision from the description's section, once" do
-      {:ok, description} = Decisions.put("Fix it.", [entry(), entry(%{key: "comment-2", date: "someday"})])
-      issue = %{id: @issue_id, description: description}
-
-      assert [%{id: "D1", key: "comment-1", date: @date}, %{id: "D2", key: "comment-2", date: "someday"}] = Decisions.stored(issue, repo_key: @repo_key)
-      assert [%{key: "comment-1"}, %{key: "comment-2"}] = RunStore.get_ticket_state(@issue_id).decisions
-
-      # A section that later holds another entry is not backfilled again: the store is the truth.
-      {:ok, edited} = Decisions.put(description, [entry(%{key: "comment-3"})])
-      assert [%{key: "comment-1"}, %{key: "comment-2"}] = Decisions.stored(%{issue | description: edited}, repo_key: @repo_key)
-      assert [%{key: "comment-1"}, %{key: "comment-2"}] = RunStore.get_ticket_state(@issue_id).decisions
-    end
-
-    test "reads the description's section when the store can't be read" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-
-      assert [%{id: "D1", key: "comment-1"}] = Decisions.stored(%{id: @issue_id, description: description}, repo_key: @repo_key, store: DownStore)
-      assert [%{id: "D1"}] = Decisions.stored(%{description: description})
-      assert Decisions.stored(%{id: @issue_id, description: nil}, repo_key: "") == []
+    test "is empty when the store can't be read, or for an issue with no id" do
+      assert Decisions.stored(%{id: @issue_id}, store: DownStore) == []
+      assert Decisions.stored(%{description: "Fix it."}) == []
     end
   end
 
   describe "the store record" do
-    test "an answer to a decision request is in the ticket's store record and in its description" do
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, repo_key: @repo_key)
+    test "an answer to a decision request is in the ticket's store record, and the description is not written for it" do
+      for projector <- [true, false] do
+        Application.put_env(:symphony_elixir, :pause_projector, projector)
+        on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
+        :ok = RunStore.clear()
+        filed(@issue_id)
 
-      assert_received {:description_written, @issue_id, description}
-      assert [%{id: "D1", key: "c1", scope: "Deferred to TP-891"}] = Decisions.recorded(description)
-      assert [%{key: "c1", date: ~D[2026-10-13], title: "Keep the legacy partials", scope: "Deferred to TP-891"}] = RunStore.get_ticket_state(@issue_id).decisions
-    end
+        assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, repo_key: @repo_key)
 
-    test "a section removed by hand is rewritten from the store on the next write, with the same entries" do
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, repo_key: @repo_key)
-      assert_received {:description_written, @issue_id, written}
+        refute_received {:description_written, _issue_id, _description}
+        assert [%{key: "c1", date: ~D[2026-10-13], title: "Keep the legacy partials", scope: "Deferred to TP-891"}] = RunStore.get_ticket_state(@issue_id).decisions
+        assert RunStore.get_ticket_state(@issue_id).shown_description == nil
 
-      # A person deletes the section.
-      assert :ok = Decisions.record(@issue_id, [], tracker: FakeTracker, repo_key: @repo_key, description: "Fix it.")
-      assert_received {:description_written, @issue_id, ^written}
-
-      # A section that shows every decision is left alone.
-      Process.put({FakeTracker, :description}, {:error, :must_not_read})
-      assert :ok = Decisions.record(@issue_id, [], tracker: FakeTracker, repo_key: @repo_key, description: written)
-      refute_received {:description_written, _issue_id, _description}
-    end
-
-    test "an existing ticket's section is backfilled into the store once, with no duplicate entries" do
-      {:ok, description} = Decisions.put("Fix it.", [entry(%{key: "c1"})])
-      Process.put({FakeTracker, :description}, {:error, :must_not_read})
-      opts = [tracker: FakeTracker, repo_key: @repo_key, description: description]
-
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], opts)
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], opts)
-
-      refute_received {:description_written, _issue_id, _description}
-      assert [%{key: "c1", date: @date}] = RunStore.get_ticket_state(@issue_id).decisions
+        # The same decisions again change nothing.
+        assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, repo_key: @repo_key)
+        assert [%{key: "c1"}] = RunStore.get_ticket_state(@issue_id).decisions
+        refute_received {:description_written, _issue_id, _description}
+      end
     end
 
     test "refuses a write with no repo to keep it in" do
@@ -324,10 +210,7 @@ defmodule SymphonyElixir.DecisionsTest do
       assert ticket_events(@repo_key, @issue_id) == []
     end
 
-    test "the decisions backfilled from the description and a write the store refuses record nothing" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-      assert [%{key: "comment-1"}] = Decisions.stored(%{id: @issue_id, description: description}, repo_key: @repo_key)
-
+    test "a write the store refuses records nothing" do
       log =
         capture_log(fn ->
           assert {:error, :down} = Decisions.record("issue-2", [entry()], tracker: FakeTracker, repo_key: @repo_key, store: DownStore)
@@ -343,26 +226,46 @@ defmodule SymphonyElixir.DecisionsTest do
   end
 
   describe "an answer that picks an option unlocking protected paths" do
-    test "an answer that picks it records the paths, in a hidden line of the entry that reads back, and in the store" do
+    test "an answer that picks it records the paths in the store, which grants them, and writes no description" do
+      projector_on()
+      filed(@issue_id)
       answer = Decisions.entry("c1", @date, "Change the workflow settings", "May TP-1 change the workflow settings file?", "1", ["WORKFLOW.md"])
       assert :ok = Decisions.record(@issue_id, [answer], tracker: FakeTracker, repo_key: @repo_key)
 
-      assert_received {:description_written, @issue_id, description}
-      assert description =~ "  - **Scope:** As answered\n  <!-- symphony:unlocks WORKFLOW.md -->\n"
-      refute description =~ "WORKFLOW.md\n  - "
-      assert [%{id: "D1", key: "c1", unlocks: ["WORKFLOW.md"]}] = Decisions.recorded(description)
-      assert [%{id: "D1", key: "c1", unlocks: ["WORKFLOW.md"]}] = Decisions.recorded(linear_stored(description))
+      refute_received {:description_written, _issue_id, _description}
       assert [%{key: "c1", unlocks: ["WORKFLOW.md"]}] = RunStore.get_ticket_state(@issue_id).decisions
+      assert [%{path: "WORKFLOW.md", decision: "D1"}] = PathUnlock.grants(%{id: @issue_id, identifier: "TP-1"})
     end
 
-    test "only protected paths are kept, and a hidden line naming none adds nothing" do
+    test "only protected paths are kept" do
       assert Decisions.entry("c1", @date, "t", "q", "a", ["lib/app.ex", "WORKFLOW.md"]).unlocks == ["WORKFLOW.md"]
       refute Map.has_key?(Decisions.entry("c1", @date, "t", "q", "a", ["lib/app.ex"]), :unlocks)
+    end
+  end
 
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-      tampered = String.replace(description, "  - **Scope:** Deferred to TP-891", "  - **Scope:** Deferred to TP-891\n  <!-- symphony:unlocks lib/app.ex -->\n  stray text")
-      assert [decision] = Decisions.recorded(tampered)
-      refute Map.has_key?(decision, :unlocks)
+  describe "a decision only a description's section holds" do
+    test "is no decision: no prompt shows it and it grants no protected path" do
+      filed(@issue_id, %{description: @stored, shown_description: @stored})
+      issue = %{id: @issue_id, identifier: "TP-1", description: @stored, repo_key: @repo_key}
+
+      assert Decisions.stored(issue) == []
+      assert Decisions.prompt_section(Decisions.stored(issue)) == ""
+      assert PathUnlock.grants(issue) == []
+    end
+
+    test "the record's decisions still are, beside a section the description keeps as it is" do
+      projector_on()
+      filed(@issue_id, %{description: @stored, shown_description: @stored})
+      issue = %{id: @issue_id, identifier: "TP-1", description: @stored, repo_key: @repo_key}
+      ruling = Decisions.entry("ruling-director-1", @date, "Ruling by the Director", nil, "Unlock symphony.yml for TP-1 to add the key.")
+
+      assert :ok = Decisions.record(@issue_id, [ruling], tracker: FakeTracker, repo_key: @repo_key)
+
+      refute_received {:description_written, _issue_id, _description}
+      assert RunStore.get_ticket_state(@issue_id).shown_description == @stored
+      assert [%{id: "D1", key: "ruling-director-1"}] = Decisions.stored(issue)
+      assert Decisions.prompt_section(Decisions.stored(issue)) =~ "D1: Ruling by the Director Answer: Unlock symphony.yml for TP-1"
+      assert [%{path: "symphony.yml", decision: "D1"}] = PathUnlock.grants(issue)
     end
   end
 
@@ -377,81 +280,12 @@ defmodule SymphonyElixir.DecisionsTest do
   end
 
   describe "record/3" do
-    test "a ruling whose answer the section already records as a request's answer adds nothing, an escaped one neither" do
-      {:ok, description} = Decisions.put("Fix it.", [entry(%{key: "r0", answer: "Keep the \\_legacy\\_ partials"})])
-      Process.put({FakeTracker, :description}, {:ok, description})
+    test "a ruling whose answer the record already holds as a request's answer adds nothing, an escaped one neither" do
+      assert :ok = Decisions.record(@issue_id, [entry(%{key: "r0", answer: "Keep the \\_legacy\\_ partials"})], tracker: FakeTracker, repo_key: @repo_key)
       ruling = Decisions.entry("ruling-c1", @date, "keep the _legacy_ partials", "Ruling given in a comment.", "keep the _legacy_ partials")
 
-      assert :ok = Decisions.record(@issue_id, [ruling, ruling], tracker: FakeTracker)
-      refute_received {:description_written, _issue_id, _description}
-    end
-
-    test "writes an answered request that the description does not record yet" do
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker)
-
-      assert_received {:description_written, @issue_id, description}
-      assert [%{id: "D1", key: "c1", scope: "Deferred to TP-891"}] = Decisions.recorded(description)
-      assert String.starts_with?(description, "Fix it.\n\n")
-    end
-
-    test "costs no Linear call when the description read already records every answer" do
-      {:ok, description} = Decisions.put("Fix it.", [entry(%{key: "c1"})])
-      Process.put({FakeTracker, :description}, {:error, :must_not_read})
-
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, description: description)
-      refute_received {:description_written, _issue_id, _description}
-    end
-
-    test "rewrites a section that holds an answer twice once, then writes nothing" do
-      {:ok, once} = Decisions.put("Fix it.", [entry(%{key: "c1"})])
-      twice = once |> linear_stored() |> repeated(2)
-      Process.put({FakeTracker, :description}, {:ok, twice})
-
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, description: twice)
-
-      assert_received {:description_written, @issue_id, repaired}
-      assert [%{id: "D1", key: "c1"}] = Decisions.recorded(repaired)
-      assert length(Regex.scan(~r/symphony:decision:c1/, repaired)) == 1
-
-      assert :ok = Decisions.record(@issue_id, [entry(%{key: "c1"})], tracker: FakeTracker, description: repaired)
-      refute_received {:description_written, _issue_id, _description}
-    end
-
-    test "writes nothing when the description read again already records it" do
-      {:ok, description} = Decisions.put("Fix it.", [entry()])
-      Process.put({FakeTracker, :description}, {:ok, description})
-
-      assert :ok = Decisions.record(@issue_id, [entry()], tracker: FakeTracker)
-      refute_received {:description_written, _issue_id, _description}
-    end
-
-    test "reports a failed read, a refused write and a broken section" do
-      Process.put({FakeTracker, :description}, {:error, :rate_limited})
-      assert capture_log(fn -> assert {:error, :rate_limited} = Decisions.record(@issue_id, [entry()], tracker: FakeTracker) end) =~ "Failed to record decisions on issue_id=#{@issue_id}"
-
-      Process.put({FakeTracker, :description}, {:ok, "Fix it."})
-      Process.put({FakeTracker, :update}, {:error, :boom})
-      assert capture_log(fn -> assert {:error, :boom} = Decisions.record(@issue_id, [entry()], tracker: FakeTracker) end) =~ ":boom"
-
-      Process.put({FakeTracker, :description}, {:ok, Decisions.start_marker()})
-      assert capture_log(fn -> assert {:error, :decisions_block_unterminated} = Decisions.record(@issue_id, [entry()], tracker: FakeTracker) end) =~ "unterminated"
-    end
-
-    test "goes through the configured tracker by default" do
-      other = %Issue{id: "other", identifier: "TP-2", description: "Other."}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [other, memory_issue()])
-      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
-
-      on_exit(fn ->
-        Application.delete_env(:symphony_elixir, :memory_tracker_issues)
-        Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
-      end)
-
-      assert :ok = Decisions.record(@issue_id, [entry()], tracker: Memory)
-      assert_received {:memory_tracker_description_update, @issue_id, description}
-      assert {:ok, ^description} = Memory.fetch_issue_description(@issue_id)
-      assert {:ok, "Other."} = Memory.fetch_issue_description("other")
-      assert {:error, :issue_not_found} = Memory.fetch_issue_description("missing")
+      assert :ok = Decisions.record(@issue_id, [ruling, ruling], tracker: FakeTracker, repo_key: @repo_key)
+      assert [%{key: "r0"}] = RunStore.get_ticket_state(@issue_id).decisions
     end
   end
 
@@ -469,95 +303,6 @@ defmodule SymphonyElixir.DecisionsTest do
     end
   end
 
-  describe "the section rendered from the record (TP-1243)" do
-    # TP-892's description as Linear stored it once its first decision was recorded: `*` bullets,
-    # the summary block after the section.
-    @stored """
-    Retire the two old review steps.
-
-    ## Acceptance criteria
-
-    * The old steps are gone.
-
-    <!-- symphony:decisions:start -->
-    ### Decisions
-
-    _Symphony records a person's answer to each decision request here. Reviews, QA and later runs follow them._
-
-    * **D1** · 2026-10-13 · Keep the legacy prompt partials <!-- symphony:decision:comment-1 -->
-      * **Question:** Remove the legacy partials here, or leave them for TP-891?
-      * **Answer:** Defer to TP-891: don't make that change here.
-      * **Scope:** Deferred to TP-891
-
-    <!-- symphony:decisions:end -->
-
-    <!-- symphony:summary:start -->
-    ## Symphony
-
-    PR open, waiting on Code Review
-    <!-- symphony:summary:end -->
-    """
-
-    # What the decision store wrote into it for the next two decisions and a ruling.
-    @expected """
-    Retire the two old review steps.
-
-    ## Acceptance criteria
-
-    * The old steps are gone.
-
-    <!-- symphony:decisions:start -->
-    ### Decisions
-
-    _Symphony records a person's answer to each decision request here. Reviews, QA and later runs follow them._
-
-    * **D1** · 2026-10-13 · Keep the legacy prompt partials <!-- symphony:decision:comment-1 -->
-      * **Question:** Remove the legacy partials here, or leave them for TP-891?
-      * **Answer:** Defer to TP-891: don't make that change here.
-      * **Scope:** Deferred to TP-891
-    - **D2** · 2026-10-14 · Let the ticket change the workflow file <!-- symphony:decision:comment-2 -->
-      - **Question:** Allow TP-892 to change the workflow file?
-      - **Answer:** Allow it
-      - **Scope:** As answered
-      <!-- symphony:unlocks WORKFLOW.md -->
-    - **D3** · 2026-10-15 · Keep the old states listed in the docs. <!-- symphony:decision:ruling-comment-3 -->
-      - **Question:** Ruling given in a comment.
-      - **Answer:** Keep the old states listed in the docs.
-      - **Scope:** As answered
-
-    <!-- symphony:decisions:end -->
-
-    <!-- symphony:summary:start -->
-    ## Symphony
-
-    PR open, waiting on Code Review
-    <!-- symphony:summary:end -->
-    """
-
-    test "the projector writes the section byte for byte as the decision store wrote it" do
-      decisions = [
-        Decisions.entry("comment-1", @date, "Keep the legacy prompt partials", "Remove the legacy partials here, or leave them for TP-891?", "Defer to TP-891: don't make that change here."),
-        Decisions.entry("comment-2", ~D[2026-10-14], "Let the ticket change the workflow file", "Allow TP-892 to change the workflow file?", "Allow it", ["WORKFLOW.md"]),
-        Decisions.entry("ruling-comment-3", ~D[2026-10-15], "Keep the old states listed in the docs.", "Ruling given in a comment.", "Keep the old states listed in the docs.")
-      ]
-
-      Process.put({FakeTracker, :description}, {:ok, @stored})
-      assert :ok = Decisions.record("issue-today", decisions, repo_key: @repo_key, tracker: FakeTracker)
-      assert_received {:description_written, "issue-today", today}
-
-      Application.put_env(:symphony_elixir, :pause_projector, true)
-      on_exit(fn -> Application.put_env(:symphony_elixir, :pause_projector, false) end)
-
-      assert :ok = Decisions.record("issue-projected", decisions, repo_key: @repo_key, tracker: FakeTracker)
-      assert_received {:description_written, "issue-projected", ^today}
-      assert today == @expected
-
-      rendered = RunStore.get_ticket_state("issue-projected") |> Decisions.render_from_questions()
-      assert Enum.map(rendered, & &1.key) == ["comment-1", "comment-2", "ruling-comment-3"]
-      assert {:ok, ^today} = Decisions.put(@stored, rendered)
-    end
-  end
-
   describe "the trackers' description calls" do
     test "the memory tracker reports a refused write and leaves a file-backed list alone" do
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_description_result, [{:error, :boom}])
@@ -567,7 +312,7 @@ defmodule SymphonyElixir.DecisionsTest do
       assert :ok = Memory.update_issue_description(@issue_id, "New")
     end
 
-    test "the Linear adapter reads and writes the description" do
+    test "the Linear adapter writes the description" do
       previous = Application.get_env(:symphony_elixir, :linear_client_module)
       Application.put_env(:symphony_elixir, :linear_client_module, FakeClient)
 
@@ -576,15 +321,6 @@ defmodule SymphonyElixir.DecisionsTest do
           do: Application.put_env(:symphony_elixir, :linear_client_module, previous),
           else: Application.delete_env(:symphony_elixir, :linear_client_module)
       end)
-
-      Process.put({FakeClient, :read}, {:ok, %{"data" => %{"issue" => %{"description" => "Fix it."}}}})
-      assert {:ok, "Fix it."} = Adapter.fetch_issue_description(@issue_id)
-
-      Process.put({FakeClient, :read}, {:ok, %{"data" => %{"issue" => nil}}})
-      assert {:error, :issue_not_found} = Adapter.fetch_issue_description(@issue_id)
-
-      Process.put({FakeClient, :read}, {:error, :timeout})
-      assert {:error, :timeout} = Adapter.fetch_issue_description(@issue_id)
 
       Process.put({FakeClient, :update}, {:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}})
       assert :ok = Adapter.update_issue_description(@issue_id, "New")
@@ -603,8 +339,11 @@ defmodule SymphonyElixir.DecisionsTest do
 
       write_workflow_file!(Workflow.workflow_file_path())
 
+      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_recipient) end)
+
       assert :ok = Tracker.update_issue_description(@issue_id, "New")
-      assert {:ok, "New"} = Tracker.fetch_issue_description(@issue_id)
+      assert_received {:memory_tracker_description_update, @issue_id, "New"}
     end
   end
 end

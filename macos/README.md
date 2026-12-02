@@ -346,10 +346,10 @@ reason and since when. If a Symphony the app didn't start (for example one start
 the app attaches to it as "running (external)": Start, Stop and Restart stay disabled, so the app neither
 starts a second Symphony nor stops one it doesn't own. Open Logs opens `menubar-child.log`.
 
-While something waits on you (`waiting_on_you` in `/api/v1/state`, the Inbox's list: plans in
-`Plan Review`, open decisions, tickets the quality gate
+While something waits on you (`waiting_on_you` in `/api/v1/state`, the Inbox's list: pull requests waiting on
+their merge confirmation, open decisions, tickets the quality gate
 holds or skipped, and tickets an access hold pauses in place), the icon shows an orange dot and the menu lists them under **Waiting on you**, oldest first,
-each with its kind's symbol, for example `TP-123 · Plan · Split the importer into four sub-tickets · 2h`: the
+each with its kind's symbol, for example `TP-123 · Decision · Keep the old importer or retire it? · 2h`: the
 ticket, what it waits for, its one-line ask (its title when it has none) and how long it has waited. Choosing a
 row opens the Symphony window on it in the Inbox. The menu lists five; **N more…** opens the Inbox for the rest.
 
@@ -1083,12 +1083,10 @@ page's own search instead (Shipped's is on its Learnings tab, which it shows), a
 Tickets or Audit is still reading, or asks for an update of Symphony, ⌘F is Find a ticket there too. The window opens on
 Home the first time, and on the page it showed last after that.
 
-- **Inbox** lists everything that waits on you (`/api/v1/inbox`), grouped as Plans, Pull requests, Final
+- **Inbox** lists everything that waits on you (`/api/v1/inbox`), grouped as Pull requests, Final
   verifications, Actions, Clarify and Blocked, oldest first in each group, each row with its ticket, title, one-line ask
   and age; its sidebar item counts them in orange, in every repo. ↑ and ↓ move through the list and Return
-  takes the review's first action. Beside the list, the review of the selected item: a plan's **What to
-  review** with its links, **Decisions needed** with the recommended option picked, and its sub-tickets in
-  landing order; a PR's checks (CI, and QA with its report), with **Open PR**; an action's why and numbered steps, with **Copy Steps**; what the quality gate found in a ticket it holds, its
+  takes the review's first action. Beside the list, the review of the selected item: a PR's checks (CI, and QA with its report), with **Open PR**; an action's why and numbered steps, with **Copy Steps**; what the quality gate found in a ticket it holds, its
   score and round, with **Edit in Linear**; and a blocked ticket's reason for the hold and what clears it. Last,
   **Where this ticket sits**: its parent with a strip of its sub-tickets and how many are done, its pull request's
   checks and how often Code Review sent it back, the tickets connected to it with their stage, what your answer
@@ -1098,27 +1096,26 @@ Home the first time, and on the page it showed last after that.
   browser), else in the browser. Every Linear link in the app opens the same way. The review's title, or a double-click on a row, opens its ticket page. With nothing left it says "Nothing waits on you." with **Open Home**, and a scope that hides
   items says how many ("2 more in other repos").
 
-  You answer from the review's actions, the default one prominent: a plan has **Approve Plan…**, **Send
-  Decisions** (on once a pick differs from the recommended option) and, under ⋯, **Send to Rework…**; a PR
+  You answer from the review's actions, the default one prominent: a PR
   waiting on its merge confirmation **Approve and Merge…** and **Send to Rework…** (with a red check, **Open PR** is the
   default), which answer that request like **Send Decision…**: Approve and Merge picks the option that moves the ticket
   to `Merging`, and a PR with no request to answer offers only its links; an action asking a decision **Send Decision…** (its options are the picks) and,
   under ⋯, **Send to Rework…** as the redirect; a blocked ticket **Unblock…**, which clears the access or
-  dispatch-loop hold and lets it continue in place, and **Restart…** under ⋯. Each opens a sheet first: the question, what happens in Linear ("Moves SHOP-330 to
-  Waiting on sub-tickets and promotes its 7 sub-tickets to Todo; SHOP-331 starts first."), what stays the same,
+  dispatch-loop hold and lets it continue in place, and **Restart…** under ⋯. Each opens a sheet first: the question, what happens in Linear ("Records your answer on BIL-206 as a reply to its
+  merge request, clears the Needs Decision label and moves BIL-206 to Merging…"), what stays the same,
   the picks it posts or the reason Send to Rework needs (its button stays off without one), and **Cancel** and the
   verb. Nothing changes in Linear until you press it; a spinner shows while Symphony makes the move
-  (`POST /api/v1/control/approve_plan`, `rework`, `decisions`, `decide`, `unblock`), and what went wrong
+  (`POST /api/v1/control/decide`, `restart`, `unblock`), and what went wrong
   shows in the sheet. After a move the selection moves to the next item (the moved one leaves the list once
   Symphony's next poll sees the move), and a banner at the foot says "Moved to Merging" with **Undo** for 10
   seconds, which moves the ticket back (`POST /api/v1/control/undo`). The banner and the selection follow
-  Symphony's answer (`moved`, `to_state`). Send Decisions posts its comment in place and leaves the plan in
-  `Plan Review`, so its banner just says "Sent your decisions" with no Undo. Unblock moves no ticket, so its banner
+  Symphony's answer (`moved`, `to_state`). Send Decision on an ordinary decision moves no ticket: the app holds the
+  answer for the banner's 10 seconds, whose Undo keeps it from being sent. Unblock moves no ticket, so its banner
   just says "Hold cleared" with no Undo.
 
-- **Initiatives** follows each plan you approved to done (`/api/v1/initiatives`), as designed in TP-1500: the
+- **Initiatives** follows each epic to done (`/api/v1/initiatives`), as designed in TP-1500: the
   epics at the left (340 pt, 400 pt from 1600 pt of content, where the two columns are centred and the story stops
-  at 1040 pt), the picked epic's story at the right. Each epic is a card under "Active" (including a plan in review)
+  at 1040 pt), the picked epic's story at the right. Each epic is a card under "Active" (including an epic in review)
   or "Done recently" (a label with none is not drawn): its identifier and "3 of 26 done", its title on at most two lines, its
   progress strip, and only what is not done ("1 working · 22 waiting"), or, once it landed, "Landed Mon 9 Nov". The
   picked card has the accent ring, grey while the window is behind another; Up and Down move through the epics, and
@@ -1169,8 +1166,9 @@ Home the first time, and on the page it showed last after that.
 
 - **Audit** (a tab of Insights) lists the local audit records newest first (`/api/v1/audit`, the newest 1,000
   under the filters): time, kind, ticket, repo, who acted (you, the agent or Symphony) and what happened. Your
-  moves from the app (approve, merge, rework, decisions, Backlog, Stop Run) are recorded like any
-  other; older records may still show a sign-off, a move retired with `Final verification:` tickets.
+  moves from the app (decisions, merge, rework, Backlog, Stop Run) are recorded like any
+  other; older records may still show a sign-off, a move retired with `Final verification:` tickets, or a plan
+  approval, retired with plan review.
   The kind and date pop-ups (the last 7 days, or one of them), the search (⌘F) and the scope pop-up filter
   it; a ticket page's **Show Audit Records** filters it to that ticket. Above the table each shown day says
   whether its hash chain verified (`/api/v1/audit/verify`): "Chain verified" with a seal, or the line and record
@@ -1436,10 +1434,10 @@ Ten more variables, read only in QA mode:
   held by the epic TP-1597, 7 of its 16 sub-tickets done, TP-1619 in work and eight to come, TP-1624 waiting on TP-1623
   and four more each waiting on the one before; a `queue/move` or a slot `start` of one of them moves it among them or
   swaps it with the one in work, and is refused in the engine's words as in the queue), of the Inbox: `inbox` (one item of each kind, plus the Initiatives: two active, BIL-200 with BIL-206 waiting on you, one in review and one done),
-  `inbox-empty`, `inbox-unasked-choices` (`inbox` with four choices SHOP-330's plan run could not ask, so its page and its Approve sheet carry the warning), `inbox-lane-yielded` (`inbox` with DOCS-20 holding no lane because its open sub-tickets are below the priority filter, so Initiatives says why) and `inbox-decision` (TP-892's decision, with three options, with every ticket and pull request it mentions resolved
+  `inbox-empty`, `inbox-lane-yielded` (`inbox` with DOCS-20 holding no lane because its open sub-tickets are below the priority filter, so Initiatives says why) and `inbox-decision` (TP-892's decision, with three options, with every ticket and pull request it mentions resolved
   and where TP-892 sits: 4 of its parent's 7 sub-tickets done, its pull request, two connected tickets and one
   earlier decision; TP-891's endpoint, watched in Code Review with its parent, a blocker, TP-892, and a ticket it
-  blocks; the plan TP-923, whose brief mentions TP-947; TP-895's pull request, TP-896's clarify and TP-897's
+  blocks; TP-895's pull request, TP-896's clarify and TP-897's
   block, whose texts mention tickets and pull requests for their chips), of the pull request page: `pull-request`
   (`inbox-decision`'s content plus PR #448's page: two Code Review verdicts, four areas and TP-891's PR #446
   overlapping it), of Tickets: `tickets` (tickets in every stage, a blocked one, a

@@ -617,6 +617,107 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       assert %{by: "design", head: ^head} = design
     end
 
+    test "a pass whose steps name only their number proves the checks its plan gave them, and goes to Merging (TP-1679)" do
+      {workspace, head} = named_workspace!()
+      prove_check!("c1", "test/check_test.exs")
+
+      # TP-1642's pass: "Step 5: ...", never the check's id.
+      steps = [
+        %{name: "Step 2: Open the dashboard", status: "pass", details: "It says passed.", evidence: []},
+        %{name: "Step 3: Compare it", status: "pass", details: "It matches.", evidence: []}
+      ]
+
+      Process.put(:qa_agent_result, {:ok, %{result: %{verdict: :pass, summary: "Both passed.", steps: steps, findings: []}, tokens: %{}}})
+      never = fn _issue, _repo_key -> flunk("nothing is open: the gate asks no turn") end
+      assert :ok = run(workspace, merge_conductor: never)
+
+      assert [_c1, c2, c3] = SymphonyElixir.TicketChecks.list(@issue_id)
+      assert %{id: "c2", state: :proved, proved_by: %{by: "qa", head: ^head}} = c2
+      assert %{id: "c3", state: :proved, proved_by: %{by: "design"}} = c3
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
+    end
+
+    test "a pass whose Design check passed proves the design checks it judged, and goes to Merging with no Rework (TP-1679)" do
+      {workspace, _head} = named_workspace!()
+      prove_check!("c1", "test/check_test.exs")
+
+      # TP-1688: the walk proved c2; c3 rests on the Design check alone, whose words name nothing.
+      steps = [%{name: "[c2] The dashboard shows the result", status: "pass", details: "It says passed.", evidence: []}]
+      design = %{status: "pass", checks: ["c3"], details: "The run-conversation components match the approved design."}
+      Process.put(:qa_agent_result, {:ok, %{result: %{verdict: :pass, summary: "Passed.", steps: steps, findings: [], design: design}, tokens: %{}}})
+
+      assert :ok = run(workspace, merge_conductor: fn _issue, _repo_key -> flunk("nothing is open") end)
+
+      assert %{state: :proved, proved_by: %{by: "design", details: "The run-conversation components match the approved design."}} =
+               Enum.find(SymphonyElixir.TicketChecks.list(@issue_id), &(&1.id == "c3"))
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
+    end
+
+    for {name, design} <- [failed: %{status: "fail", checks: ["c3"]}, unjudged: %{status: "pass", checks: []}] do
+      test "a Design check that #{name} proves no design check" do
+        {workspace, _head} = named_workspace!()
+        prove_check!("c1", "test/check_test.exs")
+        steps = [%{name: "[c2] The dashboard shows the result", status: "pass", details: "It says passed.", evidence: []}]
+        result = %{verdict: :pass, summary: "Passed.", steps: steps, findings: [], design: unquote(Macro.escape(design))}
+        Process.put(:qa_agent_result, {:ok, %{result: result, tokens: %{}}})
+
+        capture_log(fn -> assert :ok = run(workspace, merge_conductor: fn _issue, _repo_key -> {:none, nil} end) end)
+        assert %{state: :open} = Enum.find(SymphonyElixir.TicketChecks.list(@issue_id), &(&1.id == "c3"))
+        assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      end
+    end
+
+    test "a pass the gate holds on open checks asks the before_merge turn first, which may prove them so the ticket goes to Merging (TP-1679)" do
+      {workspace, head} = named_workspace!()
+      prove_check!("c1", "test/check_test.exs")
+      test = self()
+
+      conductor = fn issue, repo_key ->
+        send(test, {:merge_conductor, issue.id, repo_key})
+
+        for id <- ["c2", "c3"] do
+          {:ok, _proved} = SymphonyElixir.TicketChecks.prove(repo_key, issue.id, %{check_id: id, by: "qa"}, head_sha: head)
+        end
+
+        {:none, nil}
+      end
+
+      capture_log(fn -> assert :ok = run(workspace, merge_conductor: conductor) end)
+
+      assert_received {:merge_conductor, @issue_id, @repo_key}
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
+    end
+
+    test "checks the before_merge turn leaves open send the ticket to Rework with what it named as missing (TP-1679)" do
+      {workspace, _head} = git_workspace!()
+      conductor = fn _issue, _repo_key -> {:none, "c2 has no step of the pass behind it: walk the dashboard."} end
+
+      log = capture_log(fn -> assert :ok = run(workspace, merge_conductor: conductor) end)
+
+      assert log =~ "QA passed, but the plan's checks c1, c2, c3 are still open"
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+
+      assert [%{payload: %{via: "merge_held", reason: reason}} | _] =
+               @issue_id |> RunStore.list_ticket_events(types: ["phase.entered"]) |> Enum.filter(&(&1.payload[:via] == "merge_held"))
+
+      assert reason =~ "The Conductor: c2 has no step of the pass behind it: walk the dashboard."
+    end
+
+    test "a before_merge turn that moved the ticket or asked the person leaves it where it is (TP-1679)" do
+      {workspace, _head} = git_workspace!()
+
+      for routed <- [:moved, :held] do
+        capture_log(fn -> assert :ok = run(workspace, merge_conductor: fn _issue, _repo_key -> routed end) end)
+        refute_received {:memory_tracker_state_update, @issue_id, "Rework"}
+        refute_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      end
+    end
+
     test "a check that failed stays open, and the one that passed beside it is proved" do
       {workspace, _head} = git_workspace!()
 

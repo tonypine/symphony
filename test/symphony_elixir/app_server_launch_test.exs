@@ -655,9 +655,10 @@ defmodule SymphonyElixir.AppServerLaunchTest do
 
       assert :ok = SymphonyElixir.Notifications.subscribe()
 
+      :ok = put_ticket_record("issue-pr-gate")
+
       issue = %Issue{
         id: "issue-pr-gate",
-        repo_key: "default",
         identifier: "MT-PR-GATE",
         title: "PR gate",
         description: "Block risky dependency PR",
@@ -744,9 +745,10 @@ defmodule SymphonyElixir.AppServerLaunchTest do
 
       assert :ok = SymphonyElixir.Notifications.subscribe()
 
+      :ok = put_ticket_record("issue-audit-err")
+
       issue = %Issue{
         id: "issue-audit-err",
-        repo_key: "default",
         identifier: "MT-AUDIT-ERR",
         title: "Audit error",
         description: "Fail closed when audit errors",
@@ -836,9 +838,10 @@ defmodule SymphonyElixir.AppServerLaunchTest do
 
       assert :ok = SymphonyElixir.Notifications.subscribe()
 
+      :ok = put_ticket_record("issue-dynamic-pr-gate")
+
       issue = %Issue{
         id: "issue-dynamic-pr-gate",
-        repo_key: "default",
         identifier: "MT-DYN-PR-GATE",
         title: "Dynamic PR gate",
         description: "Block risky dependency PR from dynamic tool",

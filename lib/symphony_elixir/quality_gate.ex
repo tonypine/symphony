@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.QualityGate do
   @moduledoc """
-  Issue-scoping quality gate. Runs between `Tracker.fetch_candidate_issues/0`
+  Issue-scoping quality gate. Runs between `Tracker.fetch_candidate_issues_for_repo/1`
   and the orchestrator's dispatch loop, asking an LLM to score each candidate
   for agent-readiness on a 1–10 scale.
 
@@ -11,10 +11,13 @@ defmodule SymphonyElixir.QualityGate do
   ### Caching
 
   Scores are cached keyed by `{issue.id, issue.updated_at, comment activity}`.
-  The cache value also remembers whether a Linear comment has already been
+  The comments are the ones Symphony's record holds: the messages a person sent
+  to the ticket (`message.sent` events, `SymphonyElixir.Messages`) and the
+  Inbox answers to the gate's Questions; the gate reads none from Linear. The
+  cache value also remembers whether a Linear comment has already been
   posted for the current key, so subsequent poll cycles do not re-evaluate or
-  re-comment unchanged issues. Editing the issue description or adding a
-  non-quality-gate comment invalidates the cache and lets the gate re-score.
+  re-comment unchanged issues. Editing the issue description or sending the
+  ticket a message invalidates the cache and lets the gate re-score.
 
   ### Errors
 
@@ -27,14 +30,14 @@ defmodule SymphonyElixir.QualityGate do
 
   require Logger
 
-  alias SymphonyElixir.{AgentLabels, AuditLog, Config.Schema, Linear.Issue, Secret}
+  alias SymphonyElixir.{AuditLog, Config.Schema, Linear.Issue, Messages, RunStore, Secret}
   alias SymphonyElixir.QualityGate.Question
+  alias SymphonyElixir.TicketEvents.Event
 
   @anthropic_provider "anthropic"
   @openai_provider "openai"
   @clarification_comment_marker "Symphony quality gate: clarification requested"
   @skip_comment_marker "Symphony quality gate: skipped"
-  @workpad_comment_markers AgentLabels.known_workpad_markers()
   @fallback_questions [
     "What specific acceptance criteria should the agent satisfy before opening a PR?",
     "Which files, modules, or product areas should the agent focus on?",
@@ -140,6 +143,8 @@ defmodule SymphonyElixir.QualityGate do
       on and the provider reads it. The newest answer, when it is newer than
       the issue's last scoring and picks "Start it as it is", lets the issue
       through without scoring it.
+    * `:store` — the run store the ticket's messages are read from
+      (`SymphonyElixir.RunStore`).
   """
   def evaluate(issues, config, cache \\ %{}, opts \\ [])
 
@@ -148,6 +153,7 @@ defmodule SymphonyElixir.QualityGate do
     now = Keyword.get(opts, :now, DateTime.utc_now())
     provider_override = Keyword.get(opts, :provider_module)
     answers = Keyword.get(opts, :answers, %{})
+    store = Keyword.get(opts, :store, RunStore)
 
     {passed_rev, skipped_rev, awaiting_rev, new_cache} =
       Enum.reduce(issues, {[], [], [], cache}, fn issue, {passed, skipped, awaiting, cache_acc} ->
@@ -155,7 +161,9 @@ defmodule SymphonyElixir.QualityGate do
 
         provider = {provider_override, issue_answers}
 
-        case evaluate_issue(with_answers(issue, issue_answers), config, cache_acc, now, provider) do
+        recorded = issue |> with_recorded_comments(store) |> with_answers(issue_answers)
+
+        case evaluate_issue(recorded, config, cache_acc, now, provider) do
           {:pass, cache_next} ->
             {[issue | passed], skipped, awaiting, cache_next}
 
@@ -377,7 +385,7 @@ defmodule SymphonyElixir.QualityGate do
     Questions:
     #{formatted_questions}
 
-    Answer in the Symphony Inbox, or reply here with 1-2 sentences per question. Symphony scores this issue again once it reads an answer.
+    Answer in the Symphony Inbox, or send the ticket a message there, with 1-2 sentences per question. Symphony scores this issue again once it reads an answer.
     """
   end
 
@@ -450,6 +458,24 @@ defmodule SymphonyElixir.QualityGate do
 
   defp issue_answers(_answers, _issue), do: []
 
+  # The ticket's comments as Symphony's record holds them: the messages a person sent it, oldest
+  # first. A record that can't be read reads as none.
+  defp with_recorded_comments(%Issue{id: issue_id} = issue, store) when is_binary(issue_id) do
+    case store.list_ticket_events(issue_id, types: ["message.sent"]) do
+      events when is_list(events) ->
+        %{issue | comments: Enum.map(events, &recorded_comment/1)}
+
+      {:error, reason} ->
+        Logger.debug("QualityGate could not read the messages of issue=#{issue.identifier || issue_id}: #{inspect(reason)}")
+        %{issue | comments: []}
+    end
+  end
+
+  defp with_recorded_comments(issue, _store), do: issue
+
+  defp recorded_comment(%Event{actor: actor, payload: payload, at: at}),
+    do: %{author: Messages.writer(actor), body: Map.get(payload, :text), created_at: at}
+
   # Each answer reads as a comment, after the issue's own.
   defp with_answers(issue, []), do: issue
 
@@ -459,7 +485,7 @@ defmodule SymphonyElixir.QualityGate do
         %{author: Question.answer_author(), body: "Answer to the quality gate's questions: #{text}", created_at: at}
       end
 
-    %{issue | comments: if(is_list(comments), do: comments, else: []) ++ answer_comments}
+    %{issue | comments: comments ++ answer_comments}
   end
 
   defp score_and_record(%Issue{} = issue, config, cache, now, provider_override) do
@@ -755,14 +781,11 @@ defmodule SymphonyElixir.QualityGate do
     end
   end
 
-  defp comment_activity_signature(_issue), do: nil
-
   defp signature_excluded_comment?(%{body: body}) when is_binary(body) do
     trimmed = String.trim(body)
 
     String.starts_with?(trimmed, @clarification_comment_marker) or
-      String.starts_with?(trimmed, @skip_comment_marker) or
-      Enum.any?(@workpad_comment_markers, &String.starts_with?(trimmed, &1))
+      String.starts_with?(trimmed, @skip_comment_marker)
   end
 
   defp signature_excluded_comment?(_comment), do: false

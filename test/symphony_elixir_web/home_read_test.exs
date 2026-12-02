@@ -312,7 +312,7 @@ defmodule SymphonyElixirWeb.HomeReadTest do
             title: "Ticket #{identifier}",
             phase: state,
             priority: 2,
-            linear_updated_at: DateTime.utc_now()
+            source_updated_at: DateTime.utc_now()
           },
           attrs
         )

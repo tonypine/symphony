@@ -13,7 +13,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.{EventStream, ToolSession}
   alias SymphonyElixir.OpenRouter.Models, as: OpenRouterModels
+  alias SymphonyElixir.PhaseSteps.Transcript
   alias SymphonyElixir.ProjectGuidePrompt
+  alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.Secret
   alias SymphonyElixir.SharedSkills
   alias SymphonyElixir.UsageLimit
@@ -44,7 +46,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
           mcp_remote_socket_path: Path.t() | nil,
           mcp_remote_shim_path: Path.t() | nil,
           run_profile: SymphonyElixir.Config.Runs.Run.t() | nil,
-          extra_env: %{optional(String.t()) => String.t()}
+          extra_env: %{optional(String.t()) => String.t()},
+          builtin_tools: boolean()
         }
 
   # --- AgentBehaviour callbacks ---
@@ -71,7 +74,10 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
-      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{})})}
+      # A `builtin_tools: false` session is a turn that answers from its prompt (a Conductor turn at a
+      # junction): Claude starts with Symphony's own tools only, without its built-in tools or any
+      # skill, so no turn pays for their listings.
+      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{}), builtin_tools: Keyword.get(opts, :builtin_tools, true)})}
     end
   end
 
@@ -238,7 +244,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   @typep parsed_event ::
            {:session_started, String.t()}
            | {:tool_use, String.t()}
+           | {:tool_use, String.t(), map()}
            | {:tool_result, String.t()}
+           | {:tool_result, String.t(), :failed}
            | {:agent_text, String.t()}
            | {:notification, String.t()}
            | {:turn_completed, map()}
@@ -435,6 +443,29 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       payload: %{
         method: "item/tool/call",
         params: %{tool: name}
+      }
+    }
+  end
+
+  # The call's input as the fields its line carries: what it does in short and the file it names.
+  def event_to_update({:tool_use, name, input}) when is_binary(name) and is_map(input) do
+    %{
+      event: :tool_use,
+      timestamp: DateTime.utc_now(),
+      payload: %{
+        method: "item/tool/call",
+        params: Map.merge(%{tool: name}, Transcript.tool_fields(input))
+      }
+    }
+  end
+
+  def event_to_update({:tool_result, text, :failed}) when is_binary(text) do
+    %{
+      event: :tool_result,
+      timestamp: DateTime.utc_now(),
+      payload: %{
+        method: "item/tool/result",
+        params: %{text: text, failed: true}
       }
     }
   end
@@ -862,31 +893,39 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     end
   end
 
+  # The part of a prompt that is the same for every ticket (`PromptBuilder.split/1`) goes to
+  # `claude` as a system prompt file beside the message's. `claude` caches its system prompt apart
+  # from the conversation, and with its per-machine sections (the workspace path, the memory paths)
+  # moved out of it, the next ticket's session reads that text from the cache instead of paying
+  # for it again. A resumed session keeps the system prompt its first turn recorded.
   defp start_port(workspace, command, prompt, nil, session) do
+    {system, message} = PromptBuilder.split(prompt)
+
     with {:ok, provider_env} <- provider_env(Map.get(session, :run_profile)),
          {:ok, {executable, command_args}} <- local_command(workspace, command),
-         {:ok, prompt_path} <- write_local_prompt_file(workspace, prompt) do
-      base_args = command_args ++ claude_settings_args(session)
+         {:ok, prompt_path, system_paths} <- write_local_prompt_file(workspace, message, system) do
+      base_args = command_args ++ claude_settings_args(session) ++ ["--exclude-dynamic-system-prompt-sections"] ++ Enum.flat_map(system_paths, &["--append-system-prompt-file", &1])
       args = base_args ++ claude_stream_json_args(base_args) ++ run_profile_args(session) ++ resume_args(session)
 
-      env = background_wait_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env)
+      env = cli_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env)
 
       case open_local_prompt_port(executable, args, prompt_path, workspace, env) do
         {:ok, port, priority} ->
           :ok = AgentProcesses.track(port, workspace: workspace)
           :ok = AgentPriority.log_started(port, command, Map.get(session, :run_id), priority)
-          {:ok, port, [prompt_path]}
+          {:ok, port, system_paths ++ [prompt_path]}
 
         {:error, reason} ->
-          remove_local_prompt_files([prompt_path])
+          remove_local_prompt_files(system_paths ++ [prompt_path])
           {:error, reason}
       end
     end
   end
 
+  # A remote worker takes the prompt as one text on its standard input.
   defp start_port(workspace, command, prompt, worker_host, session) do
     with {:ok, command_words} <- command_words(command),
-         {:ok, prompt_path} <- write_local_prompt_file(workspace, prompt) do
+         {:ok, prompt_path, []} <- write_local_prompt_file(workspace, PromptBuilder.join(prompt), nil) do
       reverse_forwards = mcp_reverse_forwards(session)
 
       case ssh_module().start_port(
@@ -914,9 +953,19 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   # it (TP-1570).
   @background_wait_ceiling_env "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS"
 
+  # A run never forks itself. A fork is a copy of the session with its whole context, on the same
+  # model, so each of its calls reads that context again: three forks of a 258K-token session cost
+  # 38.5M tokens on TP-1729, 63% of the ticket. `CLAUDE_CODE_FORK_SUBAGENT=0` takes the fork out of
+  # what the Agent tool offers; a sub-agent started from a brief stays.
+  @fork_env "CLAUDE_CODE_FORK_SUBAGENT"
+  @fork_off "0"
+
   defp background_wait_ceiling_ms, do: Integer.to_string(EventStream.background_wait_ms() + 60_000)
-  defp background_wait_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms()}
-  defp background_wait_assignment, do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()}"
+
+  # What every `claude` run gets, on this host and on a worker: the background wait's ceiling and
+  # forks off.
+  defp cli_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms(), @fork_env => @fork_off}
+  defp cli_env_assignments, do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()} #{@fork_env}=#{@fork_off}"
 
   defp open_local_prompt_port(executable, args, prompt_path, workspace, env) do
     case System.find_executable("sh") do
@@ -1044,6 +1093,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
   defp remote_path_cleanup_command(_path), do: nil
 
+  defp claude_settings_args(%{settings_path: settings_path, mcp_config_path: mcp_config_path, builtin_tools: false})
+       when is_binary(settings_path) and is_binary(mcp_config_path) do
+    ["--setting-sources", "", "--settings", settings_path, "--mcp-config", mcp_config_path, "--strict-mcp-config"] ++
+      ["--tools", "", "--disable-slash-commands"]
+  end
+
   defp claude_settings_args(%{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir})
        when is_binary(settings_path) and is_binary(mcp_config_path) and is_binary(plugin_dir) do
     [
@@ -1054,7 +1109,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       "--mcp-config",
       mcp_config_path,
       "--strict-mcp-config",
-      # Session-only plugin carrying the Symphony shared skills (commit/pull/linear); discovered
+      # Session-only plugin carrying the Symphony shared skills (commit/pull); discovered
       # without writing SKILL.md files into the workspace worktree.
       "--plugin-dir",
       plugin_dir
@@ -1199,21 +1254,32 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       "cat > \"$prompt_file\"",
       "chmod 0600 \"$prompt_file\"",
       "cd #{shell_escape(workspace)}",
-      "#{@agent_runtime_env}=#{@agent_runtime_env_value} #{background_wait_assignment()} #{command} < \"$prompt_file\""
+      "#{@agent_runtime_env}=#{@agent_runtime_env_value} #{cli_env_assignments()} #{command} < \"$prompt_file\""
     ]
     |> Enum.join(" && ")
   end
 
-  defp write_local_prompt_file(workspace, prompt) when is_binary(prompt) do
+  defp write_local_prompt_file(workspace, prompt, system) when is_binary(prompt) do
     with {:ok, temp_root} <- prompt_temp_root(workspace),
          {:ok, prompt_dir} <- create_prompt_dir(temp_root),
          prompt_path <- Path.join(prompt_dir, "prompt"),
          :ok <- File.write(prompt_path, prompt, [:write, :exclusive]),
-         :ok <- File.chmod(prompt_path, 0o600) do
-      {:ok, prompt_path}
+         :ok <- File.chmod(prompt_path, 0o600),
+         {:ok, system_paths} <- write_local_system_file(prompt_dir, system) do
+      {:ok, prompt_path, system_paths}
     else
       {:error, reason} -> {:error, {:claude_prompt_write_failed, reason}}
     end
+  end
+
+  defp write_local_system_file(_prompt_dir, nil), do: {:ok, []}
+
+  defp write_local_system_file(prompt_dir, system) do
+    system_path = Path.join(prompt_dir, "system")
+
+    with :ok <- File.write(system_path, system, [:write, :exclusive]),
+         :ok <- File.chmod(system_path, 0o600),
+         do: {:ok, [system_path]}
   end
 
   defp create_prompt_dir(temp_root, attempts_remaining \\ 10)
@@ -1559,6 +1625,10 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   defp assistant_block_event(%{"type" => "text", "text" => text}) when is_binary(text),
     do: [{:agent_text, text}]
 
+  # A call's input goes with it, so the run's live lines say what the call does and name its file.
+  defp assistant_block_event(%{"type" => "tool_use", "name" => name, "input" => input}) when is_binary(name) and is_map(input),
+    do: [{:tool_use, name, input}]
+
   defp assistant_block_event(%{"type" => "tool_use", "name" => name}) when is_binary(name),
     do: [{:tool_use, name}]
 
@@ -1570,10 +1640,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
   defp extract_tool_result_events(_), do: []
 
+  # A result whose tool failed says so (`is_error`), so the live lines draw it as a failure.
   defp tool_result_block_event(%{"type" => "tool_result"} = block) do
-    case tool_result_text(block) do
-      nil -> []
-      text -> [{:tool_result, text}]
+    case {tool_result_text(block), Map.get(block, "is_error")} do
+      {nil, _error} -> []
+      {text, true} -> [{:tool_result, text, :failed}]
+      {text, _ok} -> [{:tool_result, text}]
     end
   end
 

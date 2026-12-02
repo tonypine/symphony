@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{GitHub, Linear, QaPictures, TicketLedger}
+  alias SymphonyElixir.AgentTools.{CodeLookup, GitHub, Linear, QaPictures, RunChecks, RunTests, TicketLedger}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
@@ -25,56 +25,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   @tool_schemas [
     %{
-      "name" => "linear_get_current_issue",
-      "description" => "Read full fields for the current Linear issue.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
-    },
-    %{
-      "name" => "linear_get_subissues",
-      "description" => "Read direct child issues of the current Linear issue.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
-    },
-    %{
-      "name" => "linear_get_parent_issue",
-      "description" => "Read the parent issue of the current Linear issue, if any.",
-      "inputSchema" => %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
-    },
-    %{
-      "name" => "linear_get_comments",
-      "description" => "Read comments on the current Linear issue, newest first. A reply carries its thread's first comment id in `parent.id`.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 100}
-        }
-      }
-    },
-    %{
-      "name" => "linear_get_related_issues",
-      "description" =>
-        "Without arguments, list the current Linear issue's family as summaries: the issues it blocks and is blocked by, its parent, its siblings (the parent's other sub-issues) and its sub-issues. Pass `identifier` to read one of them in full, with its description, state, labels and comments (newest first), such as a sibling's QA report or the parent's workpad. Any other issue is refused.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "properties" => %{
-          "identifier" => %{
-            "type" => "string",
-            "description" => "Identifier (e.g. TP-12) of the parent, a sibling, a sub-issue or a blocker (either direction) to read in full."
-          },
-          "comment_limit" => %{
-            "type" => "integer",
-            "minimum" => 1,
-            "maximum" => 100,
-            "description" => "How many of its latest comments to read with `identifier` (default 50)."
-          }
-        }
-      }
-    },
-    %{
       "name" => "linear_update_state",
       "description" =>
-        "Move the current Linear issue to a state in its team's workflow. Moving it to Merging is refused: only a human can approve a merge. A retired state (Auto Review, In Review, Human Review) is refused, and so are Code Review, QA and Epic Review, which only the machine enters. Plan Review is a plan parent's handoff. Asking for Backlog while the issue is In Progress or Rework sets a Blocked hold instead of moving it.",
+        "Move the current Linear issue to a state in its team's workflow. Moving it to Merging is refused: only a human can approve a merge. A retired state (Auto Review, In Review, Human Review, Plan Review) is refused, and so are Code Review, QA and Epic Review, which only the machine enters. Asking for Backlog while the issue is In Progress or Rework sets a Blocked hold instead of moving it.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -162,7 +115,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_create_subissue",
       "description" =>
-        "Create a child issue of the current Linear issue, in its team and project and assigned to its assignee. On a plan ticket the new issue lands in Backlog, where the plan's approval promotes it; on any other ticket it lands in Todo and the current issue is marked blocked by it, so the new issue lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency, and holds the new issue until they are done. A title this run already filed under the current issue is refused.",
+        "Create a child ticket of the current issue. Symphony creates it in its own record at once, with a Symphony identifier, and creates its Linear issue afterwards, in the current issue's team and project and assigned to its assignee: the answer names the new identifier, and its URL stays empty until the Linear issue exists. It lands in Todo whatever ticket files it. The current issue is marked blocked by it, so the new ticket lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency with the new ticket, and holds it until they are done. A title this run already filed under the current issue is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -180,30 +133,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "type" => "array",
             "items" => %{"type" => "string"},
             "description" => "Identifiers (e.g. TP-12) of sub-issues that block this one. Only the current issue's existing sub-issues and ones created earlier in this run are accepted."
-          }
-        }
-      }
-    },
-    %{
-      "name" => "linear_update_subissue",
-      "description" =>
-        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: replace its `title` and/or `description`, set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (promoted by the plan's approval, or filed in Todo by a run of a ticket that is not a plan) is refused.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["identifier"],
-        "properties" => %{
-          "identifier" => %{"type" => "string", "description" => "Identifier (e.g. TP-12) of a sub-issue of the current issue."},
-          "title" => %{"type" => "string"},
-          "description" => %{"type" => "string"},
-          "blocked_by" => %{
-            "type" => "array",
-            "items" => %{"type" => "string"},
-            "description" => "Every sibling sub-issue that blocks this one. Dependencies on siblings not listed are removed; those on other issues stay."
-          },
-          "cancel_reason" => %{
-            "type" => "string",
-            "description" => "Cancel the sub-issue, posting this on it as the reason. Cannot be combined with other changes."
           }
         }
       }
@@ -364,7 +293,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_request_human_action",
       "description" =>
-        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a plan's open choices and a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (the Decisions section of the description) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Update the workpad first: the hold ends your run shortly after. A run may raise at most 5 requests, a plan run 12, so a plan run raises all its choices in the same turn. " <>
+        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Record what a later run needs in a `note` with `ticket_record` first: the hold ends your run shortly after. A run may raise at most 5 requests. " <>
           @decision_writing_standard,
       "inputSchema" => %{
         "type" => "object",
@@ -587,6 +516,16 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @ticket_tool_schemas TicketLedger.tool_specs()
   @ticket_tools MapSet.new(@ticket_tool_schemas, & &1["name"])
   @tool_schemas @tool_schemas ++ @ticket_tool_schemas
+
+  # Runs the repository's tests (`SymphonyElixir.AgentTools.RunTests`) and formats and checks the
+  # changed files (`SymphonyElixir.AgentTools.RunChecks`): a coding run's tools, never the
+  # reviewer's or QA's.
+  @tool_schemas @tool_schemas ++ [RunTests.tool_spec(), RunChecks.tool_spec()]
+
+  # The Conductor's look at the code (`SymphonyElixir.AgentTools.CodeLookup`), listed and allowed
+  # only in the `:conductor` scope: every other run reads its workspace with its own tools.
+  @code_lookup_schemas CodeLookup.tool_specs()
+  @code_lookup_tools Enum.map(@code_lookup_schemas, & &1["name"])
 
   # Host-side macOS app tools (`SymphonyElixir.QaDriver`), listed and allowed only in
   # the `:qa` scope.
@@ -1405,11 +1344,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   @allowed_arguments %{
-    "linear_get_current_issue" => [],
-    "linear_get_subissues" => [],
-    "linear_get_parent_issue" => [],
-    "linear_get_comments" => ["limit"],
-    "linear_get_related_issues" => ["identifier", "comment_limit"],
     "linear_update_state" => ["state_name_or_id"],
     "linear_add_comment" => ["body", "parent_id"],
     "linear_update_comment" => ["comment_id", "body"],
@@ -1417,7 +1351,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "linear_attach_url" => ["url", "title"],
     "linear_attach_file" => ["local_path", "title", "make_public"],
     "linear_create_subissue" => ["title", "description", "priority", "blocked_by"],
-    "linear_update_subissue" => ["identifier", "title", "description", "blocked_by", "cancel_reason"],
     "linear_add_blocked_by" => ["blocked_by"],
     "linear_create_project_update" => ["body", "health"],
     "linear_create_document" => ["title", "content"],
@@ -1443,6 +1376,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_list_pr_reviews" => [],
     "github_get_failed_run_log" => [],
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
+    "run_tests" => ["files"],
+    "run_checks" => [],
     "qa_build" => [],
     "qa_launch_app" => [
       "api_fixtures",
@@ -1505,12 +1440,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "qa_verdict" => QaVerdict.tool_arguments()
   }
   @allowed_arguments Map.merge(@allowed_arguments, TicketLedger.tool_arguments())
+  @allowed_arguments Map.merge(@allowed_arguments, CodeLookup.tool_arguments())
   @legacy_tool_aliases %{
-    "linear.get_current_issue" => "linear_get_current_issue",
-    "linear.get_subissues" => "linear_get_subissues",
-    "linear.get_parent_issue" => "linear_get_parent_issue",
-    "linear.get_comments" => "linear_get_comments",
-    "linear.get_related_issues" => "linear_get_related_issues",
     "linear.update_state" => "linear_update_state",
     "linear.add_comment" => "linear_add_comment",
     "linear.update_comment" => "linear_update_comment",
@@ -1535,11 +1466,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github.get_failed_run_log" => "github_get_failed_run_log"
   }
   @read_only_tools MapSet.new([
-                     "linear_get_current_issue",
-                     "linear_get_subissues",
-                     "linear_get_parent_issue",
-                     "linear_get_comments",
-                     "linear_get_related_issues",
                      "linear_get_document",
                      "github_get_pull_request",
                      "github_get_pr_checks",
@@ -1566,7 +1492,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
     case Map.fetch(@allowed_arguments, tool) do
       {:ok, allowed_arguments} ->
-        with_issue_caller(context.issue, fn ->
+        with_issue_caller(context, tool, fn ->
           with_arguments(tool, arguments, allowed_arguments, &execute_authorized_tool(tool, context, &1, opts))
         end)
 
@@ -1575,16 +1501,36 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  # Linear requests from an agent's tool calls count against its issue.
-  defp with_issue_caller(%{identifier: identifier}, fun) when is_binary(identifier), do: LinearUsage.with_caller({:agent, identifier}, fun)
-  defp with_issue_caller(_issue, fun), do: fun.()
+  # Linear requests from an agent's tool calls count against its issue, and are audited with the
+  # tool, the run and the ticket (`SymphonyElixir.Linear.Audit`).
+  defp with_issue_caller(context, tool, fun) do
+    issue = context.issue || %{}
+
+    audit_context = %{
+      tool: tool,
+      run_id: context.run_id,
+      run_kind: context.run_kind,
+      issue_id: Map.get(issue, :id) || context.issue_id,
+      issue_identifier: Map.get(issue, :identifier),
+      repo_key: Map.get(issue, :repo_key)
+    }
+
+    LinearUsage.with_context(audit_context, fn -> with_agent_caller(Map.get(issue, :identifier), fun) end)
+  end
+
+  defp with_agent_caller(identifier, fun) when is_binary(identifier), do: LinearUsage.with_caller({:agent, identifier}, fun)
+  defp with_agent_caller(_identifier, fun), do: fun.()
 
   @spec tool_specs() :: [map()]
   def tool_specs, do: @tool_schemas
 
-  @spec tool_specs(:default | :read_only | :qa | nil) :: [map()]
+  @spec tool_specs(:default | :read_only | :conductor | :qa | nil) :: [map()]
   # The reviewer (`SymphonyElixir.ReviewAgent`) reads, and records its verdict with `review_verdict`.
   def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ [Verdict.tool_spec()]
+
+  # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
+  # Symphony (it has no file tool of its own).
+  def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -1605,7 +1551,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       issue: issue,
       issue_id: Keyword.get(opts, :issue_id),
-      repo_key: Keyword.get(opts, :repo_key) || (is_map(issue) && Map.get(issue, :repo_key)) || nil,
       run_id: Keyword.get(opts, :run_id),
       run_kind: run_kind(opts),
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
@@ -1629,6 +1574,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp profile_run_kind(_profile), do: nil
 
   defp scope_run_kind(:read_only), do: "code_review"
+  defp scope_run_kind(:conductor), do: "conductor"
   defp scope_run_kind(:qa), do: "qa"
   defp scope_run_kind(_scope), do: "implementation"
 
@@ -1660,6 +1606,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("ticket_events", context, args, _opts), do: TicketLedger.events(context, args)
   defp execute_tool("ticket_record", context, args, opts), do: TicketLedger.record(context, args, opts)
   defp execute_tool("ticket_plan", context, _args, _opts), do: TicketLedger.plan(context)
+  defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
+  defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
+  defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
+  defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
+  defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
   defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
 
   defp execute_authorized_tool(tool, context, args, opts) do
@@ -1683,31 +1634,25 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  defp authorize_tool_scope(tool, opts) do
+  defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools do
     case Keyword.get(opts, :tool_scope) do
-      :read_only ->
-        if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :read_only, tool}}
-
-      :qa ->
-        if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
-
-      _scope ->
-        :ok
+      :conductor -> :ok
+      scope -> {:error, {:tool_scope_rejected, scope, tool}}
     end
   end
 
-  defp execute_linear_tool("linear_get_current_issue", context, _args, opts), do: Linear.get_current_issue(context, opts)
-  defp execute_linear_tool("linear_get_subissues", context, _args, opts), do: Linear.get_subissues(context, opts)
-  defp execute_linear_tool("linear_get_parent_issue", context, _args, opts), do: Linear.get_parent_issue(context, opts)
-  defp execute_linear_tool("linear_get_related_issues", context, args, opts) when map_size(args) == 0, do: Linear.get_related_issues(context, opts)
+  defp authorize_tool_scope(tool, opts), do: scope_allows(Keyword.get(opts, :tool_scope), tool)
 
-  defp execute_linear_tool("linear_get_related_issues", context, args, opts) do
-    Linear.get_related_issue(context, Map.get(args, "identifier"), Map.get(args, "comment_limit"), opts)
+  # A scoped session calls its scope's tools and the ticket tools, nothing else.
+  defp scope_allows(scope, tool) when scope in [:read_only, :conductor] do
+    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, scope, tool}}
   end
 
-  defp execute_linear_tool("linear_get_comments", context, args, opts) do
-    Linear.get_comments(context, Map.get(args, "limit"), opts)
+  defp scope_allows(:qa, tool) do
+    if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
   end
+
+  defp scope_allows(_scope, _tool), do: :ok
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
     Linear.update_state(context, Map.get(args, "state_name_or_id"), opts)
@@ -1722,9 +1667,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp execute_linear_tool("linear_update_comment", context, args, opts) do
-    write = &Linear.update_comment(context, Map.get(args, "comment_id"), &1, opts)
-
-    with {:ok, response} <- TicketLedger.write_comment(context, Map.get(args, "body"), write, opts) do
+    with {:ok, response} <- Linear.update_comment(context, Map.get(args, "comment_id"), Map.get(args, "body"), opts) do
       {:ok, compact_comment_mutation_response(response, "commentUpdate", opts)}
     end
   end
@@ -1744,10 +1687,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp execute_linear_tool("linear_create_subissue", context, args, opts) do
     Linear.create_subissue(context, args, opts)
-  end
-
-  defp execute_linear_tool("linear_update_subissue", context, args, opts) do
-    Linear.update_subissue(context, args, opts)
   end
 
   defp execute_linear_tool("linear_add_blocked_by", context, args, opts) do
@@ -1995,6 +1934,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp encode_payload(payload), do: inspect(payload)
 
   defp tool_error_payload({:ticket_ledger, error}), do: %{"error" => error}
+  defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
+  defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
+  defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
     %{
@@ -2028,7 +1970,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "scope_argument_rejected",
         "message" =>
-          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Backlog for a plan ticket and in Todo otherwise; team, project, parent, assignee, and state arguments are not accepted."
+          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Todo; team, project, parent, assignee, and state arguments are not accepted."
       }
     }
   end
@@ -2063,6 +2005,16 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
+  defp tool_error_payload({:tool_scope_rejected, _scope, tool}) when tool in @code_lookup_tools do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "#{tool} is the Conductor's look at the code; a run reads its workspace with its own tools.",
+        "tool" => tool
+      }
+    }
+  end
+
   defp tool_error_payload({:tool_scope_rejected, :read_only, tool}) do
     %{
       "error" => %{
@@ -2091,6 +2043,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "tool_scope_rejected",
         "message" => "#{tool} drives an Android app on Symphony's emulator for QA and is only available to the QA agent.",
         "tool" => tool
+      }
+    }
+  end
+
+  defp tool_error_payload({:tool_scope_rejected, :conductor, tool}) do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "A Conductor turn reads the ticket, its pull request and the code; #{tool} is not available to it.",
+        "tool" => tool,
+        "scope" => "conductor"
       }
     }
   end
@@ -2203,7 +2166,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "duplicate_subissue",
-        "message" => "This run already filed #{identifier} with this title under the current issue. Nothing was created. Change #{identifier} with linear_update_subissue instead of filing it again.",
+        "message" => "This run already filed #{identifier} with this title under the current issue, so nothing was created.",
         "identifier" => identifier
       }
     }
@@ -2218,16 +2181,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:child_state_not_found, state_name, available_states}) do
-    %{
-      "error" => %{
-        "code" => "child_state_not_found",
-        "message" => "The current issue's team has no #{state_name} state, so no sub-issue was created. Available states: #{Enum.join(available_states, ", ")}.",
-        "available_states" => available_states
-      }
-    }
-  end
-
   defp tool_error_payload({:split_link_failed, identifier, current, reason}) do
     %{
       "error" => %{
@@ -2237,16 +2190,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "identifier" => identifier,
         "blocked" => current,
         "reason" => inspect(reason)
-      }
-    }
-  end
-
-  defp tool_error_payload({:backlog_state_not_found, available_states}) do
-    %{
-      "error" => %{
-        "code" => "backlog_state_not_found",
-        "message" => "The current issue's team has no Backlog state, so no sub-issue was created. Available states: #{Enum.join(available_states, ", ")}.",
-        "available_states" => available_states
       }
     }
   end
@@ -2283,7 +2226,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "human_action_cap_reached",
         "message" =>
-          "This run already requested #{cap} human actions, the per-run limit, so this one was not asked. Symphony recorded it on the ticket's history, and a plan's Inbox shows it as not asked. Say in the review brief or the blocker comment which ones were not asked and why.",
+          "This run already requested #{cap} human actions, the per-run limit, so this one was not asked. Symphony recorded it on the ticket's history. Say in the review brief or the blocker comment which ones were not asked and why.",
         "cap" => cap
       }
     }
@@ -2385,7 +2328,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "document_attach_failed",
         "message" =>
           "Created the document, but could not attach it to the issue, so later runs cannot find or edit it. " <>
-            "This run can still edit it; record its id and URL in the workpad, where later runs find it.",
+            "This run can still edit it; record its id and URL in a `note` with `ticket_record`, where later runs find it.",
         "document" => document,
         "reason" => inspect(reason)
       }
@@ -2436,7 +2379,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "summary_block_unterminated",
         "message" =>
           "The description has the summary's start marker but not its end marker, so Symphony can't tell its block from a person's text and changed nothing. " <>
-            "Note it in the workpad for a person to fix the description."
+            "Record it in a `note` with `ticket_record` for a person to fix the description."
       }
     }
   end
@@ -2472,91 +2415,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:blocked_by_relation_failed, identifier, blocker, reason}) do
-    %{
-      "error" => %{
-        "code" => "blocked_by_relation_failed",
-        "message" =>
-          "Created #{identifier}, but could not store that it depends on #{blocker}, so it and any later `blocked_by` dependencies are missing. Retry them with linear_update_subissue while it is in Backlog, or record them in the workpad: a person adds a blocker from the ticket page in the Director.",
-        "identifier" => identifier,
-        "blocker" => blocker,
-        "reason" => inspect(reason)
-      }
-    }
-  end
-
   defp tool_error_payload(:invalid_comment_parent) do
     %{"error" => %{"code" => "invalid_comment_parent", "message" => "linear_add_comment `parent_id` must be the non-blank id of a comment on the current issue."}}
-  end
-
-  defp tool_error_payload(:invalid_subissue_identifier) do
-    %{"error" => %{"code" => "invalid_subissue_identifier", "message" => "linear_update_subissue requires `identifier`, a sub-issue identifier such as TP-12."}}
-  end
-
-  defp tool_error_payload(:invalid_subissue_cancel_reason) do
-    %{"error" => %{"code" => "invalid_subissue_cancel_reason", "message" => "linear_update_subissue `cancel_reason` must be a non-blank string."}}
-  end
-
-  defp tool_error_payload(:invalid_subissue_update) do
-    %{
-      "error" => %{
-        "code" => "invalid_subissue_update",
-        "message" => "linear_update_subissue needs `title`, `description` or `blocked_by` to change, or `cancel_reason` alone to cancel. Nothing was changed."
-      }
-    }
-  end
-
-  defp tool_error_payload({:not_a_subissue, identifier, sub_issues}) do
-    %{
-      "error" => %{
-        "code" => "not_a_subissue",
-        "message" => "#{identifier} is not a sub-issue of the current issue. Nothing was changed.",
-        "sub_issues" => sub_issues
-      }
-    }
-  end
-
-  defp tool_error_payload({:subissue_not_in_backlog, identifier, state}) do
-    %{
-      "error" => %{
-        "code" => "subissue_not_in_backlog",
-        "message" => "#{identifier} is in #{state || "an unknown state"}, not Backlog: the plan's approval or a person's Move to… promoted it, so it is left as it is. Nothing was changed.",
-        "state" => state
-      }
-    }
-  end
-
-  defp tool_error_payload({:canceled_state_not_found, states}) do
-    %{
-      "error" => %{
-        "code" => "canceled_state_not_found",
-        "message" => "The team has no Canceled state to move the sub-issue to. Nothing was changed.",
-        "states" => states
-      }
-    }
-  end
-
-  defp tool_error_payload({:subissue_blocked_by_not_sibling, unknown, siblings}) do
-    %{
-      "error" => %{
-        "code" => "blocked_by_not_sibling",
-        "message" => "linear_update_subissue `blocked_by` only accepts other sub-issues of the current issue. Not one: #{Enum.join(unknown, ", ")}. Nothing was changed.",
-        "unknown" => unknown,
-        "sub_issues" => siblings
-      }
-    }
-  end
-
-  defp tool_error_payload({:subissue_blocked_by_failed, identifier, blocker, reason}) do
-    %{
-      "error" => %{
-        "code" => "blocked_by_relation_failed",
-        "message" => "Could not store that #{identifier} depends on #{blocker}; it and any later `blocked_by` changes are missing. Retry, or record them in the workpad for a human to make.",
-        "identifier" => identifier,
-        "blocker" => blocker,
-        "reason" => inspect(reason)
-      }
-    }
   end
 
   defp tool_error_payload(:invalid_add_blocked_by) do
@@ -2582,39 +2442,15 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "add_blocked_by_failed",
         "message" =>
-          "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in the workpad: a person adds a blocker from the ticket page in the Director.",
+          "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in a `note` with `ticket_record`: a person adds a blocker from the ticket page in the Director.",
         "blocker" => blocker,
         "reason" => inspect(reason)
       }
     }
   end
 
-  defp tool_error_payload(:invalid_related_issue_identifier) do
-    %{
-      "error" => %{
-        "code" => "invalid_related_issue_identifier",
-        "message" => "linear_get_related_issues `identifier` must be an issue identifier such as TP-12. Call it without arguments to list the issues it can read."
-      }
-    }
-  end
-
-  defp tool_error_payload(:invalid_limit) do
-    %{"error" => %{"code" => "invalid_limit", "message" => "The comment limit must be a positive integer."}}
-  end
-
-  defp tool_error_payload({:issue_outside_family, identifier, related_issues}) do
-    %{
-      "error" => %{
-        "code" => "issue_outside_family",
-        "message" =>
-          "#{identifier} is not the parent, a sibling, a sub-issue or a blocker of the current issue, so linear_get_related_issues does not read it. It reads only the issues listed in `related_issues`.",
-        "related_issues" => related_issues
-      }
-    }
-  end
-
-  defp tool_error_payload(:subissue_not_returned) do
-    %{"error" => %{"code" => "subissue_not_returned", "message" => "Linear did not return the created sub-issue."}}
+  defp tool_error_payload({:subissue_not_created, message}) do
+    %{"error" => %{"code" => "subissue_not_created", "message" => "Symphony did not create the sub-issue: #{message}"}}
   end
 
   defp tool_error_payload({:linear_mutation_failed, field, body}) do
@@ -2852,7 +2688,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "linear_update_state cannot move the issue to #{inspect(state_name)}. On this repo that phase's work " <>
             "is on a pull request, so entering `In Progress` means the Director app's Restart — which closes the " <>
-            "pull request, starts a fresh branch from main and supersedes the workpad. A human has to do it."
+            "pull request and starts a fresh branch from main. A human has to do it."
       }
     }
   end
@@ -2868,13 +2704,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:waiting_on_sub_issues_state_requires_human_approval, state_name}) do
+  defp tool_error_payload({:waiting_on_sub_issues_requires_machine_move, state_name}) do
     %{
       "error" => %{
-        "code" => "waiting_on_sub_issues_state_requires_human_approval",
+        "code" => "waiting_on_sub_issues_requires_machine_move",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Moving a plan parent there " <>
-            "approves its plan and promotes its sub-tickets, so a human does it; hand the plan over to `Plan Review` instead."
+          "linear_update_state cannot move the issue to #{inspect(state_name)}. Symphony moves a ticket there itself " <>
+            "when it waits on its sub-tickets; leave the state as it is."
       }
     }
   end
@@ -2890,23 +2726,37 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:plan_review_requires_handoff_signal, state_name}) do
-    %{
-      "error" => %{
-        "code" => "plan_review_requires_handoff_signal",
-        "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Only a plan parent's " <>
-            "handoff enters #{inspect(state_name)}: this issue is not a plan parent, so it hands its work over with " <>
-            "its pushed PR instead."
-      }
-    }
-  end
-
   defp tool_error_payload({:pull_request_not_open, state}) do
     %{
       "error" => %{
         "code" => "pull_request_not_open",
         "message" => "The pull request for the current workspace branch is #{inspect(state)}, so it cannot be merged."
+      }
+    }
+  end
+
+  defp tool_error_payload({:pull_request_not_recorded, pr_url, reason}) do
+    %{
+      "error" => %{
+        "code" => "pull_request_not_recorded",
+        "message" =>
+          "The pull request #{pr_url} is open on GitHub, but Symphony could not record it on the ticket (#{inspect(reason)}), " <>
+            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `ticket_record` that it was not recorded, with this reason.",
+        "url" => pr_url,
+        "reason" => inspect(reason)
+      }
+    }
+  end
+
+  defp tool_error_payload({:handoff_not_recorded, details, reason}) do
+    %{
+      "error" => %{
+        "code" => "handoff_not_recorded",
+        "message" =>
+          "The push or pull request went to GitHub, but Symphony could not store the handoff (#{inspect(reason)}), " <>
+            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `ticket_record` that it was not stored, with this reason.",
+        "details" => Map.new(details, fn {key, value} -> {to_string(key), value} end),
+        "reason" => inspect(reason)
       }
     }
   end
@@ -2976,7 +2826,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "ruling_comment_body",
         "message" =>
-          "A comment opening with `Decision:` or `Ruling:` is a person's ruling, which Symphony writes into the ticket's Decisions section, so an agent may not post one. Reword the opening, or ask the person with `linear_request_human_action`."
+          "A comment opening with `Decision:` or `Ruling:` is a person's ruling, which Symphony records among the ticket's decisions, so an agent may not post one. Reword the opening, or ask the person with `linear_request_human_action`."
       }
     }
   end
@@ -3006,7 +2856,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "truncated_comment_body",
         "message" =>
-          "The comment body contains Symphony's `[... truncated by Symphony: ... exceeded N characters ...]` marker, so it was copied from a cut read and would delete the text past the cut. Read the comment again with `linear_get_comments` and send its full text."
+          "The comment body contains Symphony's `[... truncated by Symphony: ... exceeded N characters ...]` marker, so it was copied from a cut read and would delete the text past the cut. Send the comment's full text."
       }
     }
   end

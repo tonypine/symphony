@@ -1,5 +1,14 @@
 {
   "repository": "symphony",
+  "issued": ["QA-125"],
+  "created": [
+    {
+      "title": "Show a ticket whose Linear copy is behind",
+      "ask": "Show on the ticket page that this ticket's Linear copy is behind.\n\nSeeded for the QA server: created in Symphony, its Linear issue is never created, so its copy stays behind.",
+      "priority": "medium",
+      "linear_id": "7d1f3b52-9a4e-4c6b-8f21-0e5a7c9b3d14"
+    }
+  ],
   "pauses": {
     "symphony": "Paused for the QA seed: resume to let tickets start again",
     "repository": "Paused while the release notes are written"
@@ -496,6 +505,60 @@
     {
       "issue": "QA-104",
       "run_id": "qa-seed-impl-QA-104",
+      "minutes_ago": 199,
+      "type": "step.started",
+      "payload": {
+        "step_id": "code",
+        "title": "Write the code",
+        "mode": "delegated"
+      },
+      "actor": "agent"
+    },
+    {
+      "issue": "QA-104",
+      "run_id": "qa-seed-impl-QA-104",
+      "minutes_ago": 173,
+      "type": "tests.ran",
+      "payload": {
+        "passed": 41,
+        "failed": 1,
+        "skipped": 2,
+        "duration_ms": 95000
+      },
+      "actor": "agent"
+    },
+    {
+      "issue": "QA-104",
+      "run_id": "qa-seed-impl-QA-104",
+      "minutes_ago": 173,
+      "type": "check.proved",
+      "payload": {
+        "check_id": "c1",
+        "by": "test",
+        "test": "macos/Tests/SymphonyBarCoreTests/ActivityFilterTests.swift: testTheFilterSurvivesARelaunch"
+      },
+      "actor": "agent"
+    },
+    {
+      "issue": "QA-104",
+      "run_id": "qa-seed-impl-QA-104",
+      "minutes_ago": 172,
+      "type": "step.completed",
+      "payload": {
+        "step_id": "code",
+        "title": "Write the code",
+        "mode": "delegated",
+        "outcome": "passed"
+      },
+      "actor": "agent",
+      "transcript": {
+        "file": "step_transcripts/QA-104-code.ndjson",
+        "label": "Write the code transcript"
+      }
+    },
+    {
+      "issue": "QA-104",
+      "run_id": "qa-seed-impl-QA-104",
       "minutes_ago": 170,
       "type": "run.ended",
       "payload": {
@@ -562,7 +625,7 @@
     {
       "issue": "QA-104",
       "run_id": "qa-seed-review-QA-104",
-      "minutes_ago": 150,
+      "minutes_ago": 151,
       "type": "verdict.recorded",
       "payload": {
         "kind": "code_review",
@@ -595,8 +658,12 @@
         "run_id": "qa-seed-review-QA-104",
         "run_kind": "code_review",
         "run_number": 1,
-        "exit": "ended normally",
+        "exit": "handoff",
         "duration_ms": 600000
+      },
+      "transcript": {
+        "file": "transcripts/QA-104-review.jsonl",
+        "label": "Code Review run 1 session"
       }
     },
     {
@@ -663,7 +730,7 @@
     {
       "issue": "QA-104",
       "run_id": "qa-seed-review2-QA-104",
-      "minutes_ago": 100,
+      "minutes_ago": 101,
       "type": "verdict.recorded",
       "payload": {
         "kind": "code_review",
@@ -693,8 +760,12 @@
         "run_id": "qa-seed-review2-QA-104",
         "run_kind": "code_review",
         "run_number": 2,
-        "exit": "ended normally",
+        "exit": "handoff",
         "duration_ms": 540000
+      },
+      "transcript": {
+        "file": "transcripts/QA-104-review2.jsonl",
+        "label": "Code Review run 2 session"
       }
     },
     {
@@ -725,7 +796,7 @@
     {
       "issue": "QA-104",
       "run_id": "qa-seed-qa-QA-104",
-      "minutes_ago": 52,
+      "minutes_ago": 53,
       "type": "evidence",
       "picture": {
         "file": "pictures/QA-104-activity-filter.png",
@@ -788,6 +859,10 @@
             }
           ]
         }
+      },
+      "transcript": {
+        "file": "step_transcripts/QA-104-qa-check_1.ndjson",
+        "label": "The filter survives a relaunch transcript"
       }
     },
     {
@@ -801,6 +876,24 @@
         "step_id": "walk_2_3",
         "title": "Walk steps 2 and 3",
         "mode": "delegated"
+      }
+    },
+    {
+      "issue": "QA-104",
+      "run_id": "qa-seed-qa-QA-104",
+      "minutes_ago": 41,
+      "type": "evidence",
+      "actor": "agent",
+      "run_kind": "qa",
+      "payload": {
+        "caption": "The filter menu's name at 2x: the crop was never written",
+        "step": "3",
+        "environment": "fixture",
+        "result": {
+          "status": "blocked",
+          "expected": "A 2x crop of the filter menu's name.",
+          "actual": "The crop command found no screenshot, so no crop was written."
+        }
       }
     },
     {
@@ -836,6 +929,10 @@
             ]
           }
         ]
+      },
+      "transcript": {
+        "file": "step_transcripts/QA-104-qa-walk_2_3.ndjson",
+        "label": "Walk steps 2 and 3 transcript"
       }
     },
     {

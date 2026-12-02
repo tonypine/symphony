@@ -133,7 +133,7 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
       inbox = FromRecord.items(records, %{}, settings_fun: fn @repo -> settings() end)
       inbox_titles = for %{kind: :action, review: review} <- inbox, do: review.title
       assert Enum.sort(Enum.map(listed, & &1.title)) == Enum.sort(inbox_titles)
-      assert Enum.map(listed, & &1.key) == ["question:q-merge", "question:q-plan", "question:q-signing"]
+      assert Enum.map(listed, & &1.key) == ["question:q-merge", "question:q-signing"]
 
       # Today's update read the same fields from the request comments the projector posted.
       parsed =
@@ -145,7 +145,7 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
     end
   end
 
-  # The issue node helpers the plan's brief capture still uses (`SymphonyElixir.Inbox.Item.plan_from_node/2`).
+  # The issue node helper the callers that still parse request comments use.
   describe "open_requests/2 on an issue node" do
     defp node(identifier, attrs) do
       Map.merge(
@@ -192,7 +192,7 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
           "comments" =>
             comments([
               request_comment("comment-old", "Add the old secret", "2026-10-01T10:00:00.000Z"),
-              %{"id" => "comment-workpad", "body" => "## Symphony Workpad", "createdAt" => "2026-10-02T10:00:00.000Z"},
+              %{"id" => "comment-other", "body" => "## Progress", "createdAt" => "2026-10-02T10:00:00.000Z"},
               request_comment("comment-new", "Add the release signing secrets", "2026-10-03T10:00:00.000Z")
             ]),
           "history" =>
@@ -233,97 +233,6 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
       answer = %{"id" => "reply-2", "body" => "Add it.", "createdAt" => "2026-10-04T19:01:00.000Z", "parent" => %{"id" => "comment-2"}}
       assert open_titles(%{partly | "comments" => comments(partly["comments"]["nodes"] ++ [answer])}) == []
       assert open_titles(node("MOT-31", %{})) == []
-    end
-  end
-
-  describe "read_more_pages/2 on an issue with more comments and history than its first read" do
-    defp filler_comments(count), do: for(i <- 1..count, do: %{"id" => "c-#{i}", "body" => "Note #{i}", "createdAt" => "2026-10-02T00:00:00Z"})
-    defp filler_history(count), do: for(_i <- 1..count, do: %{"createdAt" => "2026-09-01T00:00:00Z", "fromState" => nil, "toState" => nil})
-
-    defp long_lived_node do
-      node("MOT-9", %{
-        "comments" => %{"nodes" => filler_comments(30), "pageInfo" => %{"hasPreviousPage" => true, "startCursor" => "comments-1"}},
-        "history" => %{"nodes" => filler_history(50), "pageInfo" => %{"hasNextPage" => true, "endCursor" => "history-1"}}
-      })
-    end
-
-    defp connection(field, nodes, page_info), do: {:ok, %{"data" => %{"issue" => %{field => %{"nodes" => nodes, "pageInfo" => page_info}}}}}
-
-    defp read_long_lived(more) do
-      test_pid = self()
-
-      client = fn query, variables, _opts ->
-        field = if query =~ "SymphonyHumanActionsComments", do: :comments, else: :history
-        send(test_pid, {:more, field, variables})
-        more.(field, variables)
-      end
-
-      Collector.read_more_pages([long_lived_node()], client)
-    end
-
-    test "reads the rest of them: older comments first, later history last" do
-      brief = %{"id" => "brief", "body" => "## Review brief", "createdAt" => "2026-09-20T00:00:00Z"}
-      moved = %{"createdAt" => "2026-09-21T08:00:00Z", "fromState" => %{"name" => "In Progress"}, "toState" => %{"name" => "Plan Review"}}
-
-      more = fn
-        :comments, %{cursor: "comments-1"} -> connection("comments", [brief | filler_comments(5)], %{"hasPreviousPage" => false})
-        :history, %{cursor: "history-1"} -> connection("history", filler_history(100), %{"hasNextPage" => true, "endCursor" => "history-2"})
-        :history, %{cursor: "history-2"} -> connection("history", [moved], %{"hasNextPage" => false})
-      end
-
-      assert {:ok, [node]} = read_long_lived(more)
-      assert [^brief | _rest] = node["comments"]["nodes"]
-      assert length(node["comments"]["nodes"]) == 36
-      assert List.last(node["history"]["nodes"]) == moved
-      assert length(node["history"]["nodes"]) == 151
-
-      assert_received {:more, :comments, %{id: "id-MOT-9", size: 100, cursor: "comments-1"}}
-      assert_received {:more, :history, %{id: "id-MOT-9", size: 100, cursor: "history-1"}}
-      assert_received {:more, :history, %{cursor: "history-2"}}
-    end
-
-    test "stops after ten more pages and keeps what it read" do
-      more = fn
-        :comments, _variables -> connection("comments", [], %{"hasPreviousPage" => false})
-        :history, %{cursor: cursor} -> connection("history", filler_history(1), %{"hasNextPage" => true, "endCursor" => cursor <> "+"})
-      end
-
-      assert {:ok, [node]} = read_long_lived(more)
-      assert length(node["history"]["nodes"]) == 60
-
-      {:messages, messages} = Process.info(self(), :messages)
-      assert Enum.count(messages, &match?({:more, :history, _variables}, &1)) == 10
-    end
-
-    test "leaves a node with nothing more as it is" do
-      node = node("MOT-1", %{})
-      assert {:ok, [^node]} = Collector.read_more_pages([node], fn _query, _variables, _opts -> flunk("no read") end)
-    end
-
-    test "fails as a whole when the rest cannot be read" do
-      history_done = fn -> connection("history", [], %{"hasNextPage" => false}) end
-
-      assert {:error, :linear_down} = read_long_lived(fn _field, _variables -> {:error, :linear_down} end)
-
-      errors = %{"errors" => [%{"message" => "rate limited"}]}
-
-      assert {:error, {:human_actions_query_failed, ^errors}} =
-               read_long_lived(fn
-                 :comments, _variables -> {:ok, errors}
-                 :history, _variables -> history_done.()
-               end)
-
-      assert {:error, {:human_actions_query_failed, "comments"}} =
-               read_long_lived(fn
-                 :comments, _variables -> {:ok, %{"data" => %{"issue" => %{}}}}
-                 :history, _variables -> history_done.()
-               end)
-
-      assert {:error, :linear_missing_end_cursor} =
-               read_long_lived(fn
-                 :comments, _variables -> connection("comments", [], %{"hasPreviousPage" => true})
-                 :history, _variables -> history_done.()
-               end)
     end
   end
 end

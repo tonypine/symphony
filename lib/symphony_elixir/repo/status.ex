@@ -5,17 +5,26 @@ defmodule SymphonyElixir.Repo.Status do
   One entry per repo, in config order: its routing, where its code comes from (a
   local checkout, or the clone Symphony keeps of a `workspace.source` repo), its
   GitHub repository, whether its `WORKFLOW.md` loads, its last fetch before a
-  dispatch and the worktrees its running agents use.
+  dispatch, the worktrees its running agents use and its identifier prefix.
 
   Error messages are cut to a length and have tokens, API keys and the user part
   of URLs replaced, so a git error that echoes a remote URL leaks no credential.
   """
 
   alias SymphonyElixir.AgentTools.SecretScanner
-  alias SymphonyElixir.{Config, ManagedClone, Workflow, WorkflowSource, WorkflowStore, Workspace}
+  alias SymphonyElixir.Config
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
+  alias SymphonyElixir.ManagedClone
   alias SymphonyElixir.Repo.{FetchLog, Supervisor}
+  alias SymphonyElixir.RepoPrefix
+  alias SymphonyElixir.RepoTeams
+  alias SymphonyElixir.Setup
+  alias SymphonyElixir.Setup.TeamCache
+  alias SymphonyElixir.Workflow
+  alias SymphonyElixir.WorkflowSource
+  alias SymphonyElixir.WorkflowStore
+  alias SymphonyElixir.Workspace
 
   @max_message_chars 2_000
   @url_userinfo ~r{(://)[^/@\s]+@}
@@ -29,8 +38,14 @@ defmodule SymphonyElixir.Repo.Status do
     with {:ok, system_config} <- Config.system() do
       primary = SystemSchema.primary_repo(system_config)
       worktrees = Enum.group_by(running, &(Map.get(&1, :repo_key) || primary.name))
+      prefixes = prefixes(system_config)
 
-      {:ok, Enum.map(system_config.repos, &entry(&1, system_config, Map.get(worktrees, &1.name, [])))}
+      {:ok,
+       Enum.map(system_config.repos, fn repo ->
+         repo
+         |> entry(system_config, Map.get(worktrees, repo.name, []))
+         |> Map.merge(Map.fetch!(prefixes, repo.name))
+       end)}
     end
   end
 
@@ -53,6 +68,36 @@ defmodule SymphonyElixir.Repo.Status do
       last_fetch: last_fetch(repo.name),
       worktrees: Enum.map(running, &worktree/1)
     }
+  end
+
+  # Each repo's identifier prefix (`SymphonyElixir.RepoPrefix`), for the app's repo settings: the one
+  # set (`prefix`, nil when none), the one in use (`effective_prefix`), the one it has when none is
+  # set (`default_prefix`) and its Linear team keys (`team_keys`), which a prefix must not equal.
+  # Teams found through the repo's projects come from Setup's cache only, so a read never calls Linear.
+  defp prefixes(system_config) do
+    static = SystemSchema.static_team_keys(system_config)
+    opts = [projects: &cached_projects/0]
+    keys = Map.new(system_config.repos, &{&1.name, Enum.uniq(Map.get(static, &1.name, []) ++ RepoTeams.routed_teams(&1, opts))})
+    effective = RepoPrefix.effective(system_config.repos, keys)
+
+    Map.new(system_config.repos, fn repo ->
+      unset = Enum.map(system_config.repos, &if(&1.name == repo.name, do: %{&1 | prefix: nil}, else: &1))
+
+      {repo.name,
+       %{
+         prefix: repo.prefix,
+         effective_prefix: Map.fetch!(effective, repo.name),
+         default_prefix: unset |> RepoPrefix.effective(keys) |> Map.fetch!(repo.name),
+         team_keys: Map.fetch!(keys, repo.name)
+       }}
+    end)
+  end
+
+  defp cached_projects do
+    case Setup.team_cache() do
+      %TeamCache{} = cache -> RepoTeams.cached_projects(cache)
+      nil -> {:ok, []}
+    end
   end
 
   defp source(%SystemSchema.Repo{workspace: %{github: github, repo: clone}}, _system_config) when is_binary(github) do

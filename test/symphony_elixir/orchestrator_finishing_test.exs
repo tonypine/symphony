@@ -233,7 +233,7 @@ defmodule SymphonyElixir.OrchestratorFinishingTest do
 
   test "a retry deferred behind a dispatch readiness task waits for a slot without backoff", ctx do
     write_finishing_workflow!(ctx, poll_interval_ms: 600_000)
-    tracked([issue("wait-1", "MT-WAIT", "In Progress")])
+    "wait-1" |> issue("MT-WAIT", "In Progress") |> List.wrap() |> tracked() |> file_tickets!()
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :Readiness))
     on_exit(fn -> if Process.alive?(pid), do: stop_process(pid) end)
 
@@ -401,7 +401,10 @@ defmodule SymphonyElixir.OrchestratorFinishingTest do
     )
   end
 
-  defp tracked(issues), do: Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+  defp tracked(issues) do
+    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
+    issues
+  end
 
   # Each ticket's record, written in the order given: each joins the dispatch queue at its end.
   defp queued!(issues) do

@@ -6,15 +6,13 @@ defmodule SymphonyElixir.Inbox.FromRecord do
 
   Each record gives, in this order of precedence:
 
-  - a plan in `Plan Review` with its captured brief: one `:plan` item (`Item.from_plan_brief/2`),
-    whose open choices are its open Questions;
-  - otherwise one `:action` item per open Question (`Item.from_question/2`), oldest first;
+  - one `:action` item per open Question (`Item.from_question/2`), oldest first;
   - otherwise one `:blocked` item when its pause has a reason the Director may release
     (`Item.from_pause/2`);
   - otherwise one `:waiting` item when it waits in CI Fix on CI (`Item.from_ci_wait/1`), the one row
     that asks nothing of the Director;
   - otherwise one `:blocked` item when Symphony can't tell what it waits on
-    (`SymphonyElixir.Situation.not_known?/2`, with the snapshot's runs, retries and slot waits): the
+    (`SymphonyElixir.Situation.not_known?/3`, with the snapshot's runs, retries and slot waits): the
     ticket page's "Not known" status and this row are the same reading (`Item.from_not_known/1`).
 
   A record whose rows raise lists nothing and is logged with its ticket; the other records still
@@ -35,7 +33,7 @@ defmodule SymphonyElixir.Inbox.FromRecord do
 
   require Logger
 
-  alias SymphonyElixir.{Config, PlanReview, Situation, TicketState}
+  alias SymphonyElixir.{Config, Situation, TicketState}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Inbox.Item
 
@@ -55,11 +53,12 @@ defmodule SymphonyElixir.Inbox.FromRecord do
     working_ids = working_ids(snapshot)
     watched_states = snapshot |> Map.get(:watching, []) |> Map.new(&{&1.issue_id, &1.state})
 
+    records = Enum.map(records, &TicketState.normalize/1)
+
     records
-    |> Enum.map(&TicketState.normalize/1)
     |> Enum.filter(&is_binary(&1.issue_id))
-    |> Enum.flat_map(&record_items(&1, settings_fun, snapshot))
-    |> Enum.reject(&(MapSet.member?(working_ids, &1.issue_id) or left_review?(&1, watched_states, settings_fun)))
+    |> Enum.flat_map(&record_items(&1, settings_fun, {snapshot, records}))
+    |> Enum.reject(&(MapSet.member?(working_ids, &1.issue_id) or left_review?(&1, watched_states)))
     |> Enum.map(&%{&1 | state: Map.get(watched_states, &1.issue_id, &1.state)})
     |> with_clarify(snapshot)
     |> Enum.concat(opts |> Keyword.get(:subject_questions, []) |> Enum.map(fn {subject, question} -> Item.from_subject_question(subject, question) end))
@@ -81,13 +80,10 @@ defmodule SymphonyElixir.Inbox.FromRecord do
 
   # One ticket's record that cannot be read as rows lists nothing, and the others still list: the
   # failure is logged with the ticket, so one bad record never takes the whole Inbox down.
-  defp record_items(record, settings_fun, snapshot) do
+  defp record_items(record, settings_fun, {snapshot, records}) do
     settings = settings_fun.(record.repo_key)
 
-    case Item.from_plan_brief(record, settings) do
-      %{} = plan -> [plan]
-      nil -> questions_or_pause(record, fn -> Situation.live_facts(snapshot, DateTime.utc_now(), settings) end)
-    end
+    questions_or_pause(record, fn -> Situation.live_facts(snapshot, DateTime.utc_now(), settings) end, records)
   rescue
     error ->
       Logger.error("Inbox skipped a ticket whose record it could not read issue_id=#{record.issue_id} issue_identifier=#{record.issue_identifier}: #{Exception.format(:error, error, __STACKTRACE__)}")
@@ -96,14 +92,15 @@ defmodule SymphonyElixir.Inbox.FromRecord do
   end
 
   # `live` reads the snapshot's runs, retries and slot waits only for a ticket nothing else lists.
-  defp questions_or_pause(record, live) do
+  defp questions_or_pause(record, live, records) do
     case Enum.filter(record.questions, &(&1.state == :open)) do
-      [] -> List.wrap(Item.from_pause(record, record.pause) || Item.from_ci_wait(record) || not_known(record, live))
+      [] -> List.wrap(Item.from_pause(record, record.pause) || Item.from_ci_wait(record) || not_known(record, live, records))
       open -> Enum.map(open, &Item.from_question(record, &1))
     end
   end
 
-  defp not_known(record, live), do: if(Situation.not_known?(record, live.()), do: Item.from_not_known(record))
+  # The records the Inbox already read say the ticket's sub-tickets: no other read is made for them.
+  defp not_known(record, live, records), do: if(Situation.not_known?(record, live.(), records), do: Item.from_not_known(record))
 
   defp with_clarify(items, snapshot) do
     listed = MapSet.new(items, & &1.issue_id)
@@ -118,16 +115,15 @@ defmodule SymphonyElixir.Inbox.FromRecord do
     items ++ clarify
   end
 
-  # A pause is what waits on the Director, whatever the state; a plan waits in its repo's own plan
-  # review state, where the record lists it.
-  defp left_review?(%{kind: :blocked}, _watched_states, _settings_fun), do: false
+  # A pause is what waits on the Director, whatever the state.
+  defp left_review?(%{kind: :blocked}, _watched_states), do: false
 
   # A ticket the orchestrator watches in the state its item was listed in has not left it: a run
   # stopped because its record left the active states is watched in its new phase, such as an idle
   # park's Backlog, and the park's Question holds it there (TP-1351).
-  defp left_review?(item, watched_states, settings_fun) do
+  defp left_review?(item, watched_states) do
     case Map.fetch(watched_states, item.issue_id) do
-      {:ok, state} -> not (same_state?(state, item.state) or PlanReview.in_state?(state) or (item.kind == :plan and PlanReview.in_state?(state, settings_fun.(item.repo_key))))
+      {:ok, state} -> not same_state?(state, item.state)
       :error -> false
     end
   end

@@ -1,6 +1,10 @@
 defmodule SymphonyElixir.Learnings.Reflection do
   @moduledoc """
   Captures structured run-end learnings from a merged PR.
+
+  The source is the pull request (its title, description, comments and reviews, from GitHub), the
+  run's transcript and Symphony's record of the ticket (`SymphonyElixir.TicketEvents`): every ask a
+  person recorded, the current plan, the messages a person sent and the ticket's newest events.
   """
 
   require Logger
@@ -9,11 +13,12 @@ defmodule SymphonyElixir.Learnings.Reflection do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.GitHub.Hosts
   alias SymphonyElixir.Learnings.Store
-  alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{QualityGate, RunStore}
+  alias SymphonyElixir.{Messages, QualityGate, RunStore, TicketEvents, TicketPlan}
+  alias SymphonyElixir.TicketEvents.Event
 
   @max_tokens 1_024
   @default_transcript_event_limit 20
+  @ticket_event_limit 40
   @max_field_chars 8_000
   @tag_pattern ~r/^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
@@ -43,8 +48,10 @@ defmodule SymphonyElixir.Learnings.Reflection do
           required(:issue_identifier) => String.t() | nil,
           required(:issue_url) => String.t() | nil,
           required(:issue_title) => String.t(),
-          required(:issue_description) => String.t(),
-          required(:issue_comments) => [map()],
+          required(:ticket_ask) => [String.t()],
+          required(:ticket_plan) => String.t(),
+          required(:ticket_messages) => [String.t()],
+          required(:ticket_events) => [String.t()],
           required(:pr_url) => String.t(),
           required(:pr_number) => non_neg_integer() | nil,
           required(:pr_title) => String.t(),
@@ -107,23 +114,19 @@ defmodule SymphonyElixir.Learnings.Reflection do
   defp source_material(%{} = source, opts) do
     record = Map.get(source, :record, %{})
     activity = Map.get(source, :activity, %{})
-    issue = Map.get(source, :issue)
     pr_url = string_field(activity, :pr_url) || string_field(record, :pr_url)
-
-    issue_identifier =
-      present_optional(issue_field(issue, :identifier)) ||
-        present_optional(string_field(record, :issue_identifier))
-
-    issue_url = present_optional(issue_field(issue, :url)) || present_optional(string_field(record, :issue_url))
+    events = ticket_events(string_field(record, :issue_id))
 
     with {:ok, pr, pr_number} <- pr_coordinates(pr_url) do
       {:ok,
        %{
-         issue_identifier: issue_identifier,
-         issue_url: issue_url,
-         issue_title: present(issue_field(issue, :title) || string_field(record, :issue_title)),
-         issue_description: present(issue_field(issue, :description)),
-         issue_comments: issue_comments(issue),
+         issue_identifier: present_optional(string_field(record, :issue_identifier)),
+         issue_url: present_optional(string_field(record, :issue_url)),
+         issue_title: present(string_field(record, :issue_title)),
+         ticket_ask: Enum.map(TicketPlan.ask(events), & &1.text),
+         ticket_plan: plan_text(TicketPlan.current(events)),
+         ticket_messages: Enum.map(Messages.messages(events), &(&1.payload[:text] || "")),
+         ticket_events: events |> Enum.take(-@ticket_event_limit) |> Enum.map(&event_line/1),
          pr_url: pr_url,
          pr_number: integer_field(activity, :pr_number) || pr_number,
          pr_title: present(string_field(activity, :pr_title)),
@@ -167,11 +170,17 @@ defmodule SymphonyElixir.Learnings.Reflection do
     Issue title:
     #{blank_fallback(source.issue_title)}
 
-    Issue description:
-    #{blank_fallback(source.issue_description)}
+    What the person asked for:
+    #{format_texts(source.ticket_ask)}
 
-    Recent Linear comments:
-    #{format_comments(source.issue_comments)}
+    Plan:
+    #{blank_fallback(source.ticket_plan)}
+
+    Messages from the person:
+    #{format_texts(source.ticket_messages)}
+
+    Ticket history (newest events):
+    #{format_texts(source.ticket_events, "\n")}
 
     Pull request:
     #{source.pr_url}
@@ -321,11 +330,15 @@ defmodule SymphonyElixir.Learnings.Reflection do
     Regex.match?(~r/^[A-Za-z0-9._-]+$/, value)
   end
 
-  defp issue_field(%Issue{} = issue, field), do: Map.get(issue, field)
-  defp issue_field(_issue, _field), do: nil
+  # The ticket's events, oldest first; none when the record names no ticket or the store cannot be read.
+  defp ticket_events(issue_id), do: for(%Event{} = event <- List.wrap(issue_id && TicketEvents.query(issue_id, limit: :all)), do: event)
 
-  defp issue_comments(%Issue{comments: comments}) when is_list(comments), do: comments
-  defp issue_comments(_issue), do: []
+  defp plan_text(%{summary: summary, text: text}), do: "#{summary}\n\n#{text}"
+  defp plan_text(_plan), do: ""
+
+  defp event_line(%Event{type: type, summary: summary}) do
+    "- " <> Enum.join([type | Enum.reject([summary && summary.title, summary && summary.detail], &(&1 in [nil, ""]))], ": ")
+  end
 
   defp transcript_events(record, limit) when is_map(record) and is_integer(limit) and limit > 0 do
     record
@@ -377,6 +390,10 @@ defmodule SymphonyElixir.Learnings.Reflection do
 
   defp format_comments(_comments), do: "(none)"
 
+  defp format_texts(texts, joiner \\ "\n\n")
+  defp format_texts([], _joiner), do: "(none)"
+  defp format_texts(texts, joiner), do: texts |> Enum.map_join(joiner, &truncate/1) |> blank_fallback()
+
   defp format_transcript_events(events) when is_list(events) and events != [] do
     events
     |> Enum.map_join("\n", fn event -> "- " <> truncate(event_summary(event), 600) end)
@@ -413,7 +430,6 @@ defmodule SymphonyElixir.Learnings.Reflection do
 
   defp present(value) when is_binary(value), do: value
   defp present(nil), do: ""
-  defp present(value), do: to_string(value)
 
   defp present_optional(value) when is_binary(value) do
     case String.trim(value) do
@@ -423,7 +439,6 @@ defmodule SymphonyElixir.Learnings.Reflection do
   end
 
   defp present_optional(nil), do: nil
-  defp present_optional(value), do: value |> to_string() |> present_optional()
 
   defp string_field(map, key) when is_map(map) and is_atom(key) do
     case Map.get(map, key) || Map.get(map, to_string(key)) do

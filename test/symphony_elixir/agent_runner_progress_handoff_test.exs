@@ -97,6 +97,16 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       assert RunStore.get_rework_base("default", "issue-progress") == nil
     end
 
+    test "a stepped run's start and its step events create no comment" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
+
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"))
+
+      assert_received :machine_push
+      assert [_ | _] = SymphonyElixir.TicketEvents.query("issue-progress", types: ["step.started", "step.completed"], limit: 20)
+      refute_received {:memory_tracker_comment, "issue-progress", _body}
+    end
+
     test "a machine handoff step that left the PR on another head moves nothing" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
 
@@ -164,9 +174,9 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
 
     test "a ticket moved to another phase while the machine handoff step ran stays there" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
-      fetcher = refreshes([{:ok, [progress_issue("Rework")]}, {:ok, [progress_issue("Merging")]}])
+      moved = fn -> put_ticket_phase("default", "issue-progress", "Merging") end
 
-      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), issue_state_fetcher: fetcher)
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new", on_push: moved))
 
       assert_received :machine_push
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
@@ -174,26 +184,15 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       assert RunStore.get_rework_base("default", "issue-progress") == nil
     end
 
-    test "a ticket gone from the tracker while the machine handoff step ran moves nothing" do
+    test "a ticket whose record is gone once the machine handoff step ran moves nothing" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
-      fetcher = refreshes([{:ok, [progress_issue("Rework")]}, {:ok, []}])
+      gone = fn -> :ok = RunStore.delete_ticket_state("issue-progress") end
 
-      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), issue_state_fetcher: fetcher)
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new", on_push: gone))
 
       assert_received :machine_push
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
       refute Handoff.emitted?("default", "issue-progress", "sha-new")
-    end
-
-    test "a failed read of the ticket after the machine handoff step fails the run" do
-      Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
-      fetcher = refreshes([{:ok, [progress_issue("Rework")]}, {:error, :boom}])
-
-      assert_raise RuntimeError, ~r/issue_state_refresh_failed/, fn ->
-        run_machine_handoff!(step_runner(pushes: "sha-new"), issue_state_fetcher: fetcher)
-      end
-
-      refute_received {:memory_tracker_state_update, "issue-progress", _state}
     end
 
     test "going on past a machine handoff step that hung moves the ticket in the run that resumes it" do
@@ -366,12 +365,10 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
 
       run_issue!(
         Keyword.get(opts, :state, "Rework"),
-        [
-          heads: Keyword.get(opts, :heads, ["sha-old", "sha-new"]),
-          repos: designed_repos(),
-          symphony_steps: steps,
-          runner_opts: [step_command_runner: runner, run_id: "run-progress"]
-        ] ++ Keyword.take(opts, [:issue_state_fetcher])
+        heads: Keyword.get(opts, :heads, ["sha-old", "sha-new"]),
+        repos: designed_repos(),
+        symphony_steps: steps,
+        runner_opts: [step_command_runner: runner, run_id: "run-progress"]
       )
     end
 
@@ -405,20 +402,6 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       if on_push = opts[:on_push], do: on_push.()
       if pushed = opts[:pushes], do: Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status(pushed))
       if opts[:hangs], do: {:timeout, "hanging"}, else: {:ok, {"pushed", 0}}
-    end
-
-    # The ticket as each read in turn finds it (the last one repeating).
-    defp refreshes(results) do
-      calls = :counters.new(1, [])
-
-      fn _ids ->
-        :counters.add(calls, 1, 1)
-        Enum.at(results, :counters.get(calls, 1) - 1) || List.last(results)
-      end
-    end
-
-    defp progress_issue(state) do
-      %Issue{id: "issue-progress", identifier: "TP-337", title: "Leave Rework", description: "Fix the PR", state: state, repo_key: "default"}
     end
 
     defp put_pending_review do
@@ -777,6 +760,174 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       assert_raise RuntimeError, ~r/rework_handoff_failed/, fn ->
         run_issue!("Rework", heads: ["sha-rework"], max_turns: 5)
       end
+    end
+  end
+
+  describe "a Rework the merge gate sent back for open checks, proved with no code change (TP-1679)" do
+    @held_plan %{
+      reason: "Grooming",
+      by: "grooming",
+      shape: "single",
+      layers: ["engine"],
+      summary: "s",
+      text: "t",
+      checks: [
+        %{id: "c1", kind: "qa", statement: "The usage windows show.", proof: "qa", action: "Open it", expect: "They show"},
+        %{id: "c2", kind: "outcome", statement: "The usage is read.", proof: "ci"}
+      ],
+      size: %{tokens: 1, runs: 1}
+    }
+
+    # QA passed the head Code Review approved, and the gate held it on c1, still open.
+    setup do
+      :ok = put_verdict("default", "issue-progress", "code_review", "sha-rework", "approve", %{}, ~U[2026-11-25 14:40:00Z])
+      :ok = put_verdict("default", "issue-progress", "qa", "sha-rework", "pass", %{}, ~U[2026-11-25 14:53:04Z])
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", "issue-progress", @held_plan)
+      held_by_gate!()
+      :ok
+    end
+
+    defp held_by_gate! do
+      reason = "QA passed, but the plan's checks c1 are still open: the ticket does not merge until they are proved"
+      :ok = SymphonyElixir.TicketSignals.record("default", "issue-progress", "qa", %{signal: "merge_held", target: "Rework", reason: reason})
+    end
+
+    defp prove_c1! do
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove("default", "issue-progress", %{check_id: "c1", by: "qa"}, head_sha: "sha-rework")
+    end
+
+    test "goes to Merging on the same head, with no park and no question" do
+      prove_c1!()
+
+      assert :ok = run_issue!("Rework", heads: ["sha-rework"], max_turns: 5)
+
+      assert turns() == 1
+      assert_received {:memory_tracker_state_update, "issue-progress", "Merging"}
+      refute_received {:memory_tracker_state_update, _issue_id, "Code Review"}
+      assert_signal("rework answered", %{to: "Merging", head: "sha-rework", move: true})
+      refute idle_parked?()
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+
+    test "goes to Merging from the step list's machine handoff step too" do
+      prove_c1!()
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
+
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-rework"), heads: ["sha-rework"])
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Merging"}
+      refute_received {:memory_tracker_state_update, _issue_id, "Code Review"}
+    end
+
+    test "with the check still open, is not moved to Merging" do
+      run_issue!("Rework", heads: ["sha-rework"], max_turns: 5)
+      refute_received {:memory_tracker_state_update, _issue_id, "Merging"}
+    end
+
+    test "with a finding open, is not moved to Merging" do
+      prove_c1!()
+
+      {:ok, _finding} =
+        SymphonyElixir.TicketEvents.record("default", "issue-progress", "finding.recorded", %{class: "proof", severity: "major", description: "Broken."}, actor: {:agent, "run-qa", "qa"})
+
+      run_issue!("Rework", heads: ["sha-rework"], max_turns: 5)
+      refute_received {:memory_tracker_state_update, _issue_id, "Merging"}
+    end
+
+    test "when the plan held the merge for another reason, codes it as today" do
+      prove_c1!()
+      # The PR watcher's hold on a rewritten plan enters Rework under its own signal.
+      :ok = SymphonyElixir.TicketSignals.record("default", "issue-progress", "review verdict", %{outcome: "merge_held", to: "Rework", reason: "The plan changed."})
+
+      run_issue!("Rework", heads: ["sha-rework"], max_turns: 5)
+      refute_received {:memory_tracker_state_update, _issue_id, "Merging"}
+    end
+
+    test "a failed move to Merging fails the run" do
+      prove_c1!()
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+
+      assert_raise RuntimeError, ~r/rework_handoff_failed/, fn ->
+        run_issue!("Rework", heads: ["sha-rework"])
+      end
+    end
+  end
+
+  describe "a Rework Symphony's own QA state check sent back before QA, answered with no code change (TP-1679)" do
+    # Code Review approved the head; the QA state check found a path the plan said the change adds.
+    setup do
+      :ok = put_verdict("default", "issue-progress", "code_review", "sha-rework", "approve", %{}, ~U[2020-01-01 00:00:00Z])
+      :ok
+    end
+
+    defp qa_state_finding!(resolved?, head \\ "sha-rework") do
+      {:ok, finding} =
+        SymphonyElixir.TicketEvents.record(
+          "default",
+          "issue-progress",
+          "finding.recorded",
+          %{class: "qa_state", severity: "unrated", description: "QA check c14 is walked on state the head does not hold."},
+          head_sha: head
+        )
+
+      if resolved? do
+        {:ok, _resolution} =
+          SymphonyElixir.TicketEvents.record("default", "issue-progress", "finding.resolved", %{finding_id: finding.id, how: "No change needed: the plan names the wrong path."},
+            actor: {:agent, "run-rw", "rework"},
+            head_sha: "sha-rework"
+          )
+      end
+    end
+
+    test "goes on to QA on the same head, never parked for changing nothing" do
+      qa_state_finding!(true)
+
+      assert :ok = run_issue!("Rework", heads: ["sha-rework"], max_turns: 5)
+
+      assert turns() == 1
+      assert_received {:memory_tracker_state_update, "issue-progress", "QA"}
+      assert_signal("rework answered", %{to: "QA", head: "sha-rework", move: true})
+      refute idle_parked?()
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+
+    test "with a QA verdict since the approve, or the finding on another head, keeps today's rules" do
+      qa_state_finding!(true, "sha-other")
+      run_issue!("Rework", heads: ["sha-rework"], states: ["Rework", "Todo"])
+      refute_received {:memory_tracker_state_update, _issue_id, "QA"}
+
+      next_run()
+      qa_state_finding!(true)
+      :ok = put_verdict("default", "issue-progress", "qa", "sha-rework", "pass", %{}, ~U[2020-01-01 01:00:00Z])
+      run_issue!("Rework", heads: ["sha-rework"], states: ["Rework", "Todo"])
+      refute_received {:memory_tracker_state_update, _issue_id, "QA"}
+    end
+  end
+
+  describe "the idle park asks the Conductor first (TP-1679)" do
+    test "a Conductor turn that moved the ticket keeps it from being parked, and no question is asked" do
+      test = self()
+
+      park_conductor = fn issue, repo_key, parking ->
+        send(test, {:park_conductor, issue.id, repo_key, parking})
+        :moved
+      end
+
+      runner_opts = [park_conductor: park_conductor]
+      log = capture_log(fn -> assert :ok = run_issue!("Rework", heads: ["sha-rework"], max_turns: 5, runner_opts: runner_opts) end)
+
+      assert log =~ "the Conductor's turn before the park routed it"
+      assert_received {:park_conductor, "issue-progress", "default", %{stage: "Rework", head: "sha-rework", why: "its last 2 turns changed nothing"}}
+      refute idle_parked?()
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+
+    test "a Conductor turn that did not route it leaves the park as it was, with its question" do
+      leave = fn _issue, _repo_key, _parking -> {:none, "Leave it."} end
+      run_issue!("Rework", heads: ["sha-rework"], max_turns: 5, runner_opts: [park_conductor: leave])
+
+      assert idle_parked?()
+      assert [%{title: "TP-337 is paused in Rework: its last 2 turns changed nothing"}] = Questions.open({:ticket, "default", "issue-progress"})
     end
   end
 

@@ -4,8 +4,7 @@ defmodule SymphonyElixir.Inbox do
   state API's `waiting_on_you`.
 
   The rows are built on each read from the tickets' records (`SymphonyElixir.RunStore`) and the
-  orchestrator snapshot (`SymphonyElixir.Inbox.FromRecord`): a plan in `Plan Review` with its
-  captured brief, each open Question, each pause the Director may release, and the quality gate's
+  orchestrator snapshot (`SymphonyElixir.Inbox.FromRecord`): each open Question, each pause the Director may release, and the quality gate's
   holds and skips; then each open Question on Symphony itself or on a configured repository
   (`SymphonyElixir.Questions.open_on_subjects/0`), a row with no ticket. `listing/2`, which the Inbox
   page reads, adds the tickets waiting in CI Fix on CI: they show there and ask nothing, so `items/2`,

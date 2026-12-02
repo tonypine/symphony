@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.Dispatch.Settings do
   @moduledoc """
-  The settings a dispatch cycle reads, as one comparable value: the dispatch source, the configured
+  The settings a dispatch cycle reads, as one comparable value: the configured
   repositories and, for each, what makes a ticket a candidate (the tracker's active and terminal
   states, its labels and assignee, `tickets.priorities`) and how many may run (the agent slot limits
   and token budgets).
@@ -28,7 +28,7 @@ defmodule SymphonyElixir.Dispatch.Settings do
   @doc "The dispatch settings of every configured repository, read from the config cache."
   @spec read() :: t()
   def read do
-    {Config.dispatch_source(), Map.new(repo_keys(), &{&1, repo_settings(&1)})}
+    Map.new(repo_keys(), &{&1, repo_settings(&1)})
   end
 
   defp repo_keys do

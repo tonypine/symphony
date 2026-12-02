@@ -245,16 +245,16 @@ defmodule SymphonyElixirWeb.ControlApiControllerTest do
     assert calls(pid) == [{:try_usage_limit_now, "usage_limit:anthropic:all"}]
   end
 
-  test "POST /control/resume with a condition no hold waits on is 404, and a headroom hold's is 409" do
-    pid = start_stub([{:error, {:usage_limit_not_found, "usage_limit:openai:all"}}, {:error, {:usage_limit_headroom, "usage_limit:anthropic:all"}}])
+  test "POST /control/resume with a condition no hold waits on is 404, and a reserve hold's is lifted by the person" do
+    pid = start_stub([{:error, {:usage_limit_not_found, "usage_limit:openai:all"}}, {:ok, %{paused: false, usage_limit: nil, lifted_by: "person"}}])
 
     conn = send_to(build_conn(:post, "/api/v1/control/resume"), :resume, pid, %{"condition" => "usage_limit:openai:all"})
     assert conn.status == 404
     assert json_body(conn)["error"]["code"] == "usage_limit_not_found"
 
     conn = send_to(build_conn(:post, "/api/v1/control/resume"), :resume, pid, %{"condition" => " usage_limit:anthropic:all "})
-    assert conn.status == 409
-    assert json_body(conn)["error"]["code"] == "usage_limit_headroom"
+    assert conn.status == 200
+    assert json_body(conn) == %{"paused" => false, "usage_limit" => nil, "lifted_by" => "person"}
     assert calls(pid) == [{:try_usage_limit_now, "usage_limit:openai:all"}, {:try_usage_limit_now, "usage_limit:anthropic:all"}]
   end
 

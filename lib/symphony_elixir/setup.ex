@@ -19,6 +19,7 @@ defmodule SymphonyElixir.Setup do
 
   alias SymphonyElixir.{Config, Workflow}
   alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Linear.Usage
   alias SymphonyElixir.Setup.{Checks, Problem, TeamCache}
 
   @interval_ms 15 * 60 * 1000
@@ -34,6 +35,7 @@ defmodule SymphonyElixir.Setup do
     Checks.Routing,
     Checks.Secrets,
     Checks.Teams,
+    Checks.Prefixes,
     Checks.Labels,
     Checks.DeprecatedLabels,
     Checks.Statuses,
@@ -134,6 +136,8 @@ defmodule SymphonyElixir.Setup do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    # The checks' Linear reads (the team routing's states, labels and projects) are audited as setup's.
+    Usage.put_caller(:setup)
     handler = {__MODULE__, self()}
     :ok = :telemetry.attach(handler, Cache.reloaded_event(), &__MODULE__.handle_config_reloaded/4, self())
     interval_ms = Keyword.get(opts, :interval_ms, @interval_ms)

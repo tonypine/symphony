@@ -22,10 +22,6 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
     end
   end
 
-  defp no_op_issue_enricher do
-    fn issue -> {:ok, issue} end
-  end
-
   defp git!(repo, args) do
     case System.cmd("git", ["-C", repo | args], stderr_to_stdout: true) do
       {output, 0} -> String.trim(output)
@@ -97,7 +93,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
     %{workspace_root: workspace_root, pr_head_sha: pr_head_sha}
   end
 
-  test "agent runner falls back when issue enrichment raises and keeps workspace after successful codex run" do
+  test "agent runner keeps workspace after successful codex run" do
     test_root =
       Path.join(
         System.tmp_dir!(),
@@ -152,6 +148,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       )
 
       issue = %Issue{
+        id: "issue-S-99",
         identifier: "S-99",
         title: "Smoke test",
         description: "Run and keep workspace",
@@ -162,7 +159,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
 
       repo_workspace_root = Path.join(workspace_root, "default")
       before = if File.dir?(repo_workspace_root), do: MapSet.new(File.ls!(repo_workspace_root)), else: MapSet.new()
-      assert :ok = AgentRunner.run(issue, nil, issue_enricher: fn _issue -> raise "boom" end)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
       entries_after = MapSet.new(File.ls!(repo_workspace_root))
 
       created =
@@ -242,7 +239,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
 
       log =
         capture_log(fn ->
-          assert :ok = AgentRunner.run(issue, self(), issue_enricher: &{:ok, %{&1 | parent: %{identifier: "S-1", title: "Epic", done: 0, total: 1, children: ["started"]}}})
+          assert :ok = AgentRunner.run(on_ticket_record(issue), self())
         end)
 
       assert File.read!(hook_runs) == "run\nrun\n"
@@ -257,10 +254,6 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       end
 
       refute_received {:worker_runtime_info, "issue-s-373", %{workspace_hook: _hook}}
-      # As the run ends, the orchestrator hears which comments it posted.
-      assert_received {:worker_runtime_info, "issue-s-373", %{comment_ids: comment_ids}} when is_list(comment_ids)
-      # The ticket page reads the parent and links the enrichment found from the orchestrator.
-      assert_received {:worker_runtime_info, "issue-s-373", %{linked: %{parent: %{identifier: "S-1"}, linked_issues: []}}}
     after
       File.rm_rf(test_root)
     end
@@ -326,7 +319,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
 
       capture_log(fn ->
         assert_raise RuntimeError, ~r/workspace_hook_failed/, fn ->
-          AgentRunner.run(issue, self(), issue_enricher: &{:ok, &1})
+          AgentRunner.run(on_ticket_record(issue), self())
         end
       end)
 
@@ -337,7 +330,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
 
       log =
         capture_log(fn ->
-          assert :ok = AgentRunner.run(issue, self(), issue_enricher: &{:ok, &1})
+          assert :ok = AgentRunner.run(on_ticket_record(issue), self())
         end)
 
       # The kept workspace is set up before the agent starts in it.
@@ -385,7 +378,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
         Task.async(fn ->
           capture_log(fn ->
             assert_raise RuntimeError, ~r/workspace_hook_failed/, fn ->
-              AgentRunner.run(issue, test_pid, issue_enricher: &{:ok, &1})
+              AgentRunner.run(on_ticket_record(issue), test_pid)
             end
           end)
         end)
@@ -472,16 +465,11 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
         ]
       }
 
-      assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher()
-               )
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
 
       turn_start = File.read!(capture_path)
 
-      assert turn_start =~ "linear_get_current_issue"
-      assert turn_start =~ ~s(linear_get_comments` with `{\\"limit\\": 5})
+      assert turn_start =~ "`ticket_events` tool"
       refute turn_start =~ "workflow detail"
       refute turn_start =~ "issue detail"
       refute turn_start =~ "comment detail"
@@ -519,10 +507,10 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
     # Codex-only because Claude's transport doesn't share the Codex stdio soft limit.
     assert byte_size(claude_prompt) > 12_000
     assert claude_prompt =~ "workflow detail"
-    refute claude_prompt =~ "linear_get_current_issue"
+    refute claude_prompt =~ "`ticket_events` tool"
 
     # Codex still uses the compact bootstrap so the comparison locks in both branches of the gate.
-    assert codex_prompt =~ "linear_get_current_issue"
+    assert codex_prompt =~ "`ticket_events` tool"
     refute codex_prompt =~ "workflow detail"
   end
 
@@ -619,14 +607,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       assert :ok = SymphonyElixir.Notifications.subscribe()
 
       assert :ok =
-               AgentRunner.run(
-                 issue,
-                 test_pid,
-                 issue_state_fetcher: fn [_issue_id] ->
-                   {:ok, [%{issue | state: "Done"}]}
-                 end,
-                 issue_enricher: no_op_issue_enricher()
-               )
+               AgentRunner.run(on_ticket_record(issue), test_pid)
 
       assert_receive {:codex_worker_update, "issue-live-updates",
                       %{
@@ -677,11 +658,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.test/org/repo/pull/7", nil)
 
       assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher(),
-                 pr_conflict: %{head_ref: "feature-head", head_sha: pr_head_sha, base_ref: "main"}
-               )
+               AgentRunner.run(on_ticket_record(issue), nil, pr_conflict: %{head_ref: "feature-head", head_sha: pr_head_sha, base_ref: "main"})
 
       assert {:ok, workspace} =
                SymphonyElixir.PathSafety.canonicalize(Path.join([workspace_root, "default", "RSM-CONFLICT"]))
@@ -740,10 +717,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.test/org/repo/pull/8", nil)
 
       assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher()
-               )
+               AgentRunner.run(on_ticket_record(issue), nil)
 
       assert {:ok, workspace} =
                SymphonyElixir.PathSafety.canonicalize(Path.join([workspace_root, "default", "RSM-REWORK"]))
@@ -793,11 +767,8 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
 
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.test/org/repo/pull/10", nil)
 
-      assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher()
-               )
+      # The CI fix's record holds no phase, so the run would go on past its one fake turn.
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, max_turns: 1)
 
       assert {:ok, workspace} =
                SymphonyElixir.PathSafety.canonicalize(Path.join([workspace_root, "default", "RSM-CI"]))
@@ -851,10 +822,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.test/org/repo/pull/11", nil)
 
       assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher()
-               )
+               AgentRunner.run(on_ticket_record(issue), nil)
 
       assert {:ok, workspace} =
                SymphonyElixir.PathSafety.canonicalize(Path.join([workspace_root, "default", "RSM-CI-FORK"]))
@@ -898,11 +866,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.test/org/repo/pull/9", nil)
 
       assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher(),
-                 pr_conflict: %{head_ref: "feature-head", head_sha: pr_head_sha, base_ref: "main"}
-               )
+               AgentRunner.run(on_ticket_record(issue), nil, pr_conflict: %{head_ref: "feature-head", head_sha: pr_head_sha, base_ref: "main"})
 
       # The reused worktree was hard-reset onto origin/feature-head rather than
       # left on its stale trunk state.
@@ -954,11 +918,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, pr_url, nil)
 
       assert :ok =
-               AgentRunner.run(issue, nil,
-                 issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                 issue_enricher: no_op_issue_enricher(),
-                 github: AttachedPrGitHub
-               )
+               AgentRunner.run(on_ticket_record(issue), nil, github: AttachedPrGitHub)
 
       # The TP-218 workspace now sits on the PR's head branch, so the scoped
       # GitHub tools (which resolve the PR from the current branch) find it.
@@ -1008,11 +968,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       log =
         capture_log(fn ->
           assert :ok =
-                   AgentRunner.run(issue, nil,
-                     issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                     issue_enricher: no_op_issue_enricher(),
-                     github: AttachedPrGitHub
-                   )
+                   AgentRunner.run(on_ticket_record(issue), nil, github: AttachedPrGitHub)
         end)
 
       assert log =~ "Ignoring attached PR on another issue's branch"
@@ -1058,11 +1014,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
         :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, pr_url, nil)
 
         assert :ok =
-                 AgentRunner.run(issue, nil,
-                   issue_state_fetcher: fn [_issue_id] -> {:ok, [%{issue | state: "Done"}]} end,
-                   issue_enricher: no_op_issue_enricher(),
-                   github: AttachedPrGitHub
-                 )
+                 AgentRunner.run(on_ticket_record(issue), nil, github: AttachedPrGitHub)
 
         workspace = Path.join([workspace_root, "default", identifier])
         assert git!(workspace, ["branch", "--show-current"]) == "auto/#{identifier}"
@@ -1126,7 +1078,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       }
 
       assert_raise RuntimeError, ~r/workspace_prepare_failed/, fn ->
-        AgentRunner.run(issue, nil, worker_host: "worker-a")
+        AgentRunner.run(on_ticket_record(issue), nil, worker_host: "worker-a")
       end
 
       trace = File.read!(trace_file)
@@ -1180,7 +1132,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       log =
         capture_log(fn ->
           assert_raise RuntimeError, ~r/branch_already_checked_out_elsewhere/, fn ->
-            AgentRunner.run(issue, nil, issue_enricher: no_op_issue_enricher())
+            AgentRunner.run(on_ticket_record(issue), nil)
           end
         end)
 

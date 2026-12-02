@@ -190,13 +190,20 @@ Fields:
 - `labels` (list of strings)
   - Normalized to lowercase.
 - `sub_issues` (list of sub-issue refs)
-  - Direct children of the issue, each with `id`, `identifier`, and `state` (string or null).
+  - Direct children of the issue, each with `id`, `identifier`, and `state` (string or null). On an
+    issue read from Symphony's records they are derived, never stored: the tickets whose record
+    names the issue as `parent`, each in the phase its own record holds, oldest first (by creation
+    time, then identifier). A ticket's record stores nothing about its sub-tickets.
+- `parent` (map or null)
+  - The issue it is a sub-issue of (`identifier`, `title`), from the read that files the ticket.
+    A sub-ticket's record names its parent: the only place that says which ticket it is under.
 - `created_at` (timestamp or null)
 - `updated_at` (timestamp or null)
 - `comments` (list)
-  - Recent tracker comments when issue enrichment is enabled.
+  - Tracker comments a read carried. A run's prompt never carries them: a run works from Symphony's
+    record of its ticket, not from its tracker comments.
 - `linked_issues` (list)
-  - Normalized linked issue refs when issue enrichment is enabled.
+  - Normalized linked issue refs a read carried.
 - `assigned_to_worker` (boolean)
   - Implementation field used by quality/dispatch helpers.
 
@@ -360,73 +367,143 @@ A running run's record MAY be written on a bounded cadence rather than on every 
 Elixir implementation writes it when the run's session, PR, workspace, worker host or turn changes,
 and otherwise at most every 5 s; the run's completion writes the final record.
 
-Each ticket also has a state record per `repo_key` and issue ID (`TicketState`), which learns from
-these Linear reads of its issues: the repo poll, the by-id reads each poll tick makes of the running,
-watched and operator-stopped tickets, the dispatch prefetch and the revalidation before a
-start, and each PR watcher's read of the watched states, for every repo that read returns. A by-id
-read carries no repo key, so each issue it returns is written under the repo that already holds the
-ticket's record: the poll filters each repo in Linear (a project by its slug,
-`assignee: me`), which the issue's own fields can't always match. A ticket no repo has a record of yet
-is skipped and counted unrouted, as the poll creates its record (a webhook delivery files a new ticket
-itself, Section 11.4), and so is one held in several repos, as the poll counts it a conflict. Observing adds no request to Linear. For every issue a read returns, the
-observation writes into the record the ticket's
-Linear state as its `phase`, its `issue_identifier`, `title`, `labels`, `priority`, `assignee` (the
-assignee's ID), `url`
-and Linear's `updatedAt` as `linear_updated_at`, with `observed_at`, creating the record when the
-ticket has none. It writes only when one of those fields changed, so an identical poll writes
-nothing, and it writes only those fields, never the record's holds, verdicts or other state:
+Each ticket also has a state record per `repo_key` and issue ID (`TicketState`). Linear is only for
+creating tickets: a read of Linear files a ticket Symphony has not seen (the repo poll, the PR
+watcher's read, a webhook delivery of a new ticket through a by-id read (Section 11), and the
+by-id read that fills a record a move of Symphony's wrote before any read observed the ticket), and
+nothing reads Linear for a ticket once it is filed. A ticket Symphony creates in Linear itself (a
+sub-ticket the Conductor or an agent tool files, a fix ticket the self-heal lane files) is filed the
+moment the create answers, from what Symphony sent and the create's answer, with `observed_from`
+`filed`, with its parent on its own record when it has one, which makes it that ticket's sub-ticket at once; nothing reads it back from
+Linear, and a webhook delivery of its creation finds it already filed. The read that files a ticket writes into its
+record the ticket's Linear state as its `phase` (unless the record already holds one, which a move
+of Symphony's wrote), its `issue_identifier` (see below: Symphony's own for a new ticket), `title`, description, team, project, `labels`,
+`priority`, `assignee` (the assignee's ID), parent (the issue it is a sub-issue of, by identifier
+and title, which the poll and the by-id read both ask for, so a ticket a person filed in Linear
+under a parent names it from its first read; the parent is named by its ticket's own identifier
+where Symphony holds it), `url`, creation time and Linear's
+`updatedAt` as `source_updated_at`, with `observed_at` and `observed_from` (the read that filed
+it), and its `linear` reference. Filing records no ledger event. Observing adds no request to Linear.
 
-- An issue whose `updatedAt` is older than the record's `linear_updated_at` is an older fact: it is
-  dropped, counted as stale, and the record is left as it was.
-- A field the source marks `:unknown` (a webhook delivery that doesn't carry it), a missing state and
-  a missing `updatedAt` never overwrite the record's value.
-- The observation records no ledger event: a ticket's `phase.entered` stays with Symphony's own
-  moves. The one exception is drift, below.
+- A ticket holds a list of external references (`references`): the issues that stand for it in a
+  tracker, each by its `system` (`linear` today; any name, so a second tracker needs no change to
+  the ticket), that system's `id`, its `key` (`TP-1722`) and its `url`. A ticket may hold none, one
+  or several. The read that files a ticket writes (or replaces) its `linear` reference from the
+  issue's id, key and URL. A record
+  stored before references existed reads back with one `linear` reference built from its id,
+  identifier and URL; one stored with `linear_updated_at` reads it as `source_updated_at`. Nothing
+  else in the record names a tracker.
+- Every call to Linear about a ticket (reads, moves, comments, labels, links) addresses the issue by
+  the id of the ticket's `linear` reference, never by the ticket's own id; the tracker boundary
+  (`Tracker`) turns one into the other, from the ticket's id, its own identifier or an external key.
+  A value no ticket holds names an issue Symphony has not filed yet and reaches Linear as it is. A ticket with no `linear` reference has no issue in Linear:
+  a write about it does nothing and returns as done, and a read of it from Linear is skipped.
+  Incoming Linear data (a poll, a by-id read, a webhook delivery) finds its ticket by the `linear`
+  reference's id.
+- An external key resolves to its ticket: every route and read that takes a ticket identifier finds
+  the ticket by its id, else its own identifier, else the key of one of its references (a ticket's
+  own identifier wins over another ticket's external key), and answers name the ticket by its own
+  identifier.
+- Each repository has an identifier prefix (`repositories[].prefix`, else a default derived from
+  its key) and its own durable ticket sequence in Symphony's store. Symphony's issuer
+  (`TicketIssuer`) issues, for a repository, a new internal ticket id of Symphony's own (a ULID,
+  derived from no external system's id) and the next identifier, the prefix, a dash and the next
+  number (`SY-1`, `SY-2`). A number is written before it is returned and never issued twice, under
+  concurrent calls or across a restart. The sequence belongs to the repository: after a prefix
+  change the numbers continue under the new prefix and identifiers already issued stay as issued. A
+  prefix is never a key of the repository's Linear team, nor another repository's prefix.
+- A Linear issue a read (the poll, a by-id read, a webhook delivery, the PR watcher's read) shows
+  Symphony for the first time, with no record yet, is filed under an identity the issuer issues for
+  its repository: the record's id is the new internal ticket id and its `issue_identifier` the next
+  identifier (`SY-12`); Linear's id, key (`TP-1800`) and URL are held only in its `linear`
+  reference. The find (by the `linear` reference) and the create are one durable step of the store,
+  under one lock, so two reads of the same new issue at once file one ticket and issue one number.
+  The same issue read again, by any read and after a restart, resolves to that ticket through its
+  reference. A repository whose prefix is refused files nothing for the issue and logs why; the
+  next read tries again.
+- Existing tickets keep their id and identifier: a record that already exists when its issue is read
+  (filed before, or written under Linear's id by a move of Symphony's before any read) is never
+  renumbered, and a ticket whose own id is not its issue's keeps its own identifier whatever
+  Linear's key. A ticket Symphony creates in Linear itself is still filed under Linear's id and key.
+- A filed record names its parent and sub-issues by their tickets' own identifiers and ids where
+  Symphony holds them, through their `linear` references, so links, dependencies and queue places
+  hold between tickets named by a Linear key and tickets named by a Symphony identifier: a
+  sub-ticket's entry on its parent replaces the one the parent's read named by Linear's id, and a
+  parent filed after its sub-tickets is named by its own identifier on their records.
+- A ticket can also start in Symphony: `POST /api/v1/control/tickets` (repo, title, ask, priority;
+  optionally a parent, dependencies and a place in the queue) checks every field first, then writes,
+  in one durable step of the store, the record under an issued id and identifier, its dependencies
+  and its place, with phase `Todo`, the repo route's user as its assignee and `observed_at` set. Its
+  ask is recorded (`ask.recorded`, source `control`) and the route answers with the identifier. A
+  refusal (a missing field, an unknown repo, parent or dependency) writes nothing. The record holds a
+  `linear` reference with the id Symphony chose for its Linear issue and no key, and a
+  `:linear_issue` mark: its Linear copy is behind (`linear_behind` in the reads). The Linear issue is
+  created from the record afterwards, under that id: titled with the identifier and the title, the
+  ask as its description, the record's priority and phase, its parent's issue, the repo's team,
+  first project and the assignee. Its key and URL are then stored in the reference, the mark is
+  dropped and what the record changed meanwhile (its phase, the pause projection) is written. A read
+  that reports the issue before then resolves to the ticket through the reference. While the copy is
+  behind the ticket is dispatched and worked, Symphony writes nothing to Linear for it, and the
+  repo poll's reconcile sends the create again, at each poll and after a restart, until it
+  succeeds; a create whose answer was lost is read back by its id. Issues a person files in Linear
+  are ingested as above.
+
+- Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
+  of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,
+  project or removal, writes nothing, records nothing, announces nothing and asks for no cycle.
+- A sub-ticket's record names its parent and holds its own phase, and that is the only place either
+  fact lives. A ticket's sub-tickets are derived when asked: the tickets whose record names it as
+  parent, each in the phase its own record holds, in a stable order (creation time, then
+  identifier). A sub-ticket never stops being one: a cancelled one, one a webhook marked removed
+  and one Linear no longer finds stay listed and counted under their parent, and none holds it
+  open. A removed or no-longer-found one reads as ended whatever phase it last held: that phase
+  when it is one of the default terminal states, else `Canceled` (no state of its own exists for
+  it; the derivation alone decides this). Nothing
+  about its sub-tickets is stored on the parent's record and nothing is synced to it: the list of
+  sub-issues a read of Linear carries is not kept. Every reader (dispatch, the ticket read, the
+  Conductor's tree, the close of a parent, the situations, Home, the Initiatives, the connected
+  tickets) derives them the same way, so a sub-ticket that moved is seen by the next read of its
+  parent. A phase written on a sub-ticket, and a sub-ticket filed under a parent, announce the
+  parent's record as changed, so dispatch considers the parent at once; nothing is written on it.
+- The first start of the release that derives sub-tickets repairs the records once, before anything
+  derives them: each sub-ticket a parent's record still listed (the copy an older release kept)
+  whose own record names no parent gets the parent's identifier and title. The list holds Linear's
+  ids and keys, so a listed sub-ticket is found by its `linear` reference as well as by its own id
+  and identifier, and the parent is named by its own identifier. A listed sub-ticket
+  Symphony holds no record of gets a record that names its parent, so the parent's sub-tickets and
+  their count do not shrink: an open one is filed from a by-id read at the next poll; one the list
+  says ended takes that state as its phase and counts as filed, so it is not read from Linear, is
+  never dispatched and holds no place in the queue. The stored list is read by nothing after that.
 - Symphony's own moves and the Director's write the record first: the move's target becomes the
-  record's `phase` (and nothing else; `linear_updated_at` is left, so a later read still wins on the
-  facts it owns) before Linear is asked to move the ticket, with the `phase.entered` event the move
-  records. Linear is the record's projection: a Linear write that fails leaves the record moved and
-  is logged with the ticket's identifier and the target. A target the ticket's team doesn't have
-  (Linear knows no state by that name) was never entered, so the record goes back to the phase it
-  held; a move that tries the team's other spelling of the canceled state next leaves the record in
-  the one the team has. Every Director move writes the record before its Linear state move; a move
-  that posts its comment with the move (rework, restart, backlog) writes it before that comment, a
-  restart after its reset, a Decide after its reply, and a plan's answers or changes after their
-  comments. `undo` puts the record back as it puts Linear back. An agent's own move through its
-  Linear tool writes the record first the same way, and puts it back when Linear does not make the
-  move. Such a phase is Symphony's (`phase_owner: symphony`); a phase an observation wrote, and a
-  record from before the owner was kept, is Linear's (`external`).
-- Under `dispatch.source: record`, a phase Symphony owns is not read back from Linear. An observation
-  that finds the ticket in another Linear state keeps the record's phase (its other fields apply),
-  records `drift.detected` with the record's phase and Linear's, moves the ticket back in Linear to the
-  record's phase and records `drift.reverted`, or `drift.revert_failed` with the error. The move back
-  runs in a task of its own, outside the read's bound, one per ticket at a time. No person is
-  asked. A failed move back is tried again by the next observation of the same difference, and each
-  event is written once per Linear `updatedAt`. A Linear state whose `updatedAt` is older than the
-  record's `phase_at` was read before the phase was written: the phase is kept and nothing moves. A
-  phase Linear owns follows Linear, and under `dispatch.source: poll` every phase does. A phase the
-  Director's cancel (`POST /api/v1/control/cancel`) wrote is terminal once Linear took it: a later
-  Linear state is no drift on it and is applied. Until Linear takes it, the cancel is drifted back
-  to like any phase Symphony owns. The Director's free move (`POST /api/v1/control/move`) is how a
-  person moves any ticket Symphony tracks, whoever set its phase: its target becomes the record's
-  phase first and the phase becomes Symphony's, so the reconciler never moves it back. The startup
-  reconciliation keeps a phase Symphony owns as well and observes the ticket's read the same way, so a
-  hand move made while Symphony was down is moved back at startup; a phase it adopts from Linear is
-  Linear's.
-- Under `dispatch.source: record` the repository poll is the reconciler and runs every
-  `linear.reconcile_interval_ms` (default five minutes, at least one minute) instead of
-  `issues.poll_interval_ms`; a record change still asks for its repository's poll at once. Each run
-  observes the repository's tickets as above, then, outside the cycle, writes to Linear again each
-  projection the record marks as failed (`pending_projection`: a move whose Linear write failed, the
-  pause's labels), from the record's phase or pause as they are just before the write, and drops that
-  mark; and reads by id the repository's records no read observed yet, marking one Linear does not
-  return (`not_found_at`) so it is not read again. It never decides a phase.
+  record's `phase` (and nothing else) before Linear is asked to move the ticket, with the
+  `phase.entered` event the move records. Linear is the record's projection: a Linear write that
+  fails leaves the record moved and is logged with the ticket's identifier and the target. A target
+  the ticket's team doesn't have (Linear knows no state by that name) was never entered, so the
+  record goes back to the phase it held; a move that tries the team's other spelling of the canceled
+  state next leaves the record in the one the team has. Every Director move writes the record before
+  its Linear state move; a move that posts its comment with the move (rework, restart, backlog)
+  writes it before that comment, a restart after its reset, a Decide after its reply, and a plan's
+  answers or changes after their comments. `undo` puts the record back as it puts Linear back. An
+  agent's own move through its Linear tool writes the record first the same way, and puts it back
+  when Linear does not make the move. Such a phase is Symphony's (`phase_owner: symphony`); the
+  phase the filing read wrote, and a record from before the owner was kept, is `external`. Nothing
+  reads Linear's state back, at startup or later: a move made in Linear by hand changes nothing in
+  Symphony; the Director's free move (`POST /api/v1/control/move`) and cancel
+  (`POST /api/v1/control/cancel`) are how a person moves a ticket.
+- The repository poll runs every `linear.reconcile_interval_ms` (default five minutes, at least one
+  minute). Each run files the repository's tickets Symphony has not seen, then, outside the cycle,
+  writes to Linear again each projection the record marks as failed (`pending_projection`: a move
+  whose Linear write failed, the pause's labels), from the record's phase or pause as they are just
+  before the write, and drops that mark; and reads by id the repository's records no read observed
+  yet, marking one Linear does not return (`not_found_at`) so it is not read again. It never decides
+  a phase.
 - A record written before these fields existed reads with them at their defaults (`nil`, or an empty
   list for `labels`); it needs no migration. A record an older build stored with `blockers` (the
-  tracker's blocker links it observed then) loads without them, and they hold nothing.
+  tracker's blocker links it observed then) loads without them, and they hold nothing; one an older
+  build marked removed (`removed_at`) stays out of dispatch.
 
-Nothing reads the observed fields yet. The Elixir implementation counts each observation's outcome
-(`updated`, `unchanged`, `stale`, `errors`) since startup (`TicketObservation.summary/0`).
+The Elixir implementation counts each observation's outcome (`updated`, `unchanged`, `errors`) since
+startup (`TicketObservation.summary/0`).
 
 #### 4.1.10 Ticket Pull Request Record
 
@@ -444,8 +521,22 @@ Fields:
 Who writes it, and when it changes:
 
 - The `github_create_pull_request` agent tool writes it `open` when it opens the PR, before it
-  returns, beside the handoff signal. A new PR for a ticket replaces whatever PR the record held
-  before (closed, merged or another URL).
+  returns, beside the handoff signal, under the repository the ticket's record belongs to.
+- Every agent tool that needs a repository resolves it through the run's ticket, from Symphony's
+  record: run, then ticket, then repository. The tool session holds the run's identity (its
+  ticket's issue ID) and nothing about the repository; a repo key on the ticket copy in the
+  session, or in its options, is never read, and there is no default repository. A ticket whose
+  record names no repository, or one Symphony has no configuration for, is the tool's error,
+  logged. A new PR for a ticket replaces whatever PR the record held before (closed, merged or
+  another URL).
+- A record or a handoff the tool cannot store (no issue ID in the session, no configured
+  repository on the ticket's record, a store failure) is logged and is the tool's error: the agent
+  is told the PR is open on GitHub but not on the record, never that it succeeded.
+- A GitHub `pull_request` `opened` delivery whose head branch is a ticket's Symphony branch
+  (`auto/<identifier>`) writes the record of the ticket Symphony's records name by that identifier,
+  through the same write as the tool, when the delivery arrives, whether or not a watcher runs. A
+  ticket whose `open` record already holds that PR is left as it is, so the tool's record and the
+  delivery never record it twice; any other head branch records nothing.
 - Wherever Symphony already sees a PR finish, it marks the record holding that PR `closed` or
   `merged`: the CI poller's PR read and the PR review poller's PR read (the auto-merge lane). A
   webhook delivery only patches the PR and CI watcher's facts, whose next read acts on it. A record holding another PR is left alone.
@@ -468,7 +559,7 @@ Who writes it, and when it changes:
     (Linear's `branchName`), written `open` with source `github_lookup`.
   - A PR on a branch with any other name is not found. A GitHub failure is logged once and leaves
     every record as it is.
-- A store failure while writing is logged and never fails the tool call or the poll.
+- A store failure while marking or seeding a record is logged and never fails the poll.
 
 Reading it: consumers ask `SymphonyElixir.TicketPullRequest.current_url/1` (or `current_urls/1`
 for the readers that walk every PR). It answers the `open` record's URL, and none once that PR
@@ -546,10 +637,18 @@ which a verdict stored before them still reads from), `decision.requested`,
 `restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
-model below), `evidence`, `finding.recorded` (QA
+model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
+`failed`, both required, and optionally `skipped`, `duration_ms` and the test `files` that ran;
+the `run_tests` tool records it from its test framework's results, and a run that ran tests
+another way states the counts itself, never pasting output), `checks.ran` (one call of the
+`run_checks` tool, which alone records it: how many `findings` its static checks returned and how
+many files it `formatted`), `code.looked` (one lookup of a Conductor turn's `code_search` or
+`code_read` tool, which alone records it, at most five per turn: the `tool`, the `ref` it read, the
+`pattern` or `path`, the lines read and how much it `found`; bookkeeping, out of the timeline's
+default view), `finding.recorded` (QA
 runs), `finding.resolved`, `finding.confirmed` (machine only: a QA pass confirmed a resolution),
-`checklist.answered`, `drift.detected`, `drift.reverted`,
-`drift.revert_failed`, `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,
+`checklist.answered`, `drift.detected`, `drift.reverted` and
+`drift.revert_failed` (written by older builds only, still read), `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,
 `question.asked`, `question.answered`, `question.withdrawn`, `question.reopened`, `question.not_asked`
 (machine only: a request refused at the run's limit of requests), `park.backfilled`
 (machine only: an older park brought up to date at start-up, with what it was given),
@@ -573,9 +672,9 @@ what the Conductor's turn at a junction wrote, naming the junction: an update fo
 entry titled Update (a watch turn's update also carries `watch`: the watched `run_id`, `trigger`, `steered`,
 `when` and `stopped`), and the `blocks` the Conductor picked, resolved from the ticket's records
 (`docs/control-api.md`); and advice for the next run, at most 3,000 characters, which the next run's
-prompt carries as its own section, marked as advice and wrapped as untrusted data, and which at
-`after_qa_blocked` carries the `route` Symphony took on the turn's answer (`rerun` or `rework`), and
-at `after_qa_blocked`, `after_qa_fail`, `after_rework` and during a watched run `ticket`, a linked ticket
+prompt carries as its own section, marked as advice and wrapped as untrusted data, and which
+carries the `route` Symphony took on the turn's answer (`rerun` after a QA pass that could not judge
+the change, `rework` at any turn), and at any turn `ticket`, a linked ticket
 Symphony filed through the self-heal lane's filer for a problem that is not this ticket's to solve, which
 holds the ticket when it `blocks` it, filed as its sub-ticket so it runs through its slot (at most `conductor.max_filed_tickets`, 2, per ticket, never from a
 ticket the Conductor filed; `docs/configuration.md#conductor`); a
@@ -596,7 +695,10 @@ neither a plan nor a question is counted in a status note that says why, the tic
 again at its next dispatch with that reason in its facts, and after 2 such tries it starts without
 a plan; a plan of shape `split` is carried out
 instead of a first run: its sub-tickets are created under the ticket, which then waits on them; on
-such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch, and
+such a ticket the junctions `sub_ticket_ended` and `final_check` run outside any dispatch (and
+`sub_ticket_ended` on any ticket a sub-ticket that blocked it ended on, whatever its state and
+while a question is open on it, which no run on the ticket precedes; its answer may `settle` the
+open questions what ended answered), and
 their answer's `tree` operations and `done` are carried out by Symphony; every turn on a ticket with
 sub-tickets, whatever its junction, reads one form that adds, rewrites, cancels, stops, reorders
 and sets the dependencies of the sub-tickets that have not ended and writes the parent's plan again
@@ -624,7 +726,10 @@ and remove one only after a new ask or when the Conductor writes it outside Groo
 of its own, for an outcome nothing inside the ticket's life can prove: on a ticket with sub-tickets
 at any turn, and on one without at the turns that may waive a check),
 `conductor.intervention` (machine only: what the Conductor of another ticket did to this one,
-`stopped`, `replanned`, `canceled`, `replaced` or `added`, and why) and
+`stopped`, `replanned`, `canceled`, `replaced` or `added`, and why),
+`design.stored` (machine only: the design files attached to the ticket in Linear, its HTML screens
+and images, kept in the artifact store when Symphony filed it, each with its title, extension and
+artifact; QA's design step reads them from there) and
 `note` (which may carry a `tag` its writer gives it: `discovery`, something a run found that is not its
 own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events` reads every ticket's events, and
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
@@ -639,10 +744,11 @@ which must say why (`reason`); and `duration_ms`. Each of those fields is refuse
 outcome. A machine step's output is an artifact of kind `step_output` on its `step.completed`, served
 like any other artifact. An agent step's `step.completed` carries the step's slice of the session
 transcript as a `transcript` artifact (`.ndjson`, one line per entry: what the agent said, each tool
-call with its arguments summarised, each result summarised with its duration), cut at whole entries
+call with its arguments summarised and its tool and file as fields, each result's first lines with
+its duration; a note is kept whole), cut at whole entries
 so a session's slices concatenated are its whole transcript; an end the agent recorded mid-turn gets
 it once the turn is over. While a run is live, the ticket read's `running` says the step it is on
-(`current_step`) and the run's newest lines from the session stream (`recent_lines`, at most 20):
+(`current_step`) and the run's lines from the session stream (`recent_lines`, all the stream holds):
 that step's while one is open, else the lines since the run's last step completed, or the whole
 stream's for a run that walks no steps (a QA or Code Review run). There is no `step.skipped`: a skip is `step.completed` with `outcome:
 skipped`. A `question.answered` naming the question a paused step waits on resumes that step.
@@ -1542,7 +1648,7 @@ their `.claude/skills` and `.codex/skills` links, covers it under every name), a
 the issue is asked about it once it reaches `Merging`, where it waits until such a decision covers
 it. When another check fails beside it, the head is red and the CI-fix run's prompt names
 `protected paths` as not the agent's to fix. A red head on an issue parked for a person, outside `tracker.active_states`
-with `needs-human` or another `escalate.labels` label other than `plan` and `breakdown`, gets the
+with `needs-human` or another `escalate.labels` label, gets the
 same: no re-run, CI-fix run, escalation or state move, and no fix attempt used. So does a red head on
 an issue in none of `tracker.active_states`, the review states and `Merging`
 (`Backlog`, say), which waits for a person to promote it, label or not. The normal flow
@@ -1576,6 +1682,8 @@ Fields:
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
     reported as silent.
+  - A `pull_request` delivery is acted on for the `opened`, `synchronize`, `closed` and `reopened`
+    actions. An `opened` one on a ticket's branch records that ticket's PR (section 4.1.10).
   - A delivery patches the PR and CI watcher's facts for the PRs it names and the watcher reads
     them 3 seconds later (a PR that closed by merging at once); only that read decides, through the same decision table as the timed
     poll, and only a read writes a green head. A `push` to a base branch re-reads every open
@@ -1751,8 +1859,9 @@ Fields:
 #### 5.4.8c `runs` (object)
 
 What each kind of run starts with. Entries are `default` and the run kinds: `implementation`,
-`breakdown`, `rework`, `landing`, `code_review`, `epic_review`, `ci_fix`, `review_feedback`, `qa`
-and `conductor`. Another entry name fails validation with `runs.<name> is not a run kind`.
+`rework`, `landing`, `code_review`, `epic_review`, `ci_fix`, `review_feedback`, `qa` and
+`conductor`. Another entry name fails validation with `runs.<name> is not a run kind`. A
+`breakdown` entry, the retired run kind's, is removed at load, as is `phases.breakdown`.
 `conductor` is never classified from a ticket: it is the Conductor's turn at a junction of a ticket's
 life (`conductor` in `symphony.yml`, `docs/configuration.md`), and it takes no step list under
 `phases`.
@@ -1847,7 +1956,6 @@ execution:
 
 runs:
   default: { harness: claude, provider: anthropic, model: claude-opus-5-5, effort: medium }
-  breakdown: { effort: xhigh }
   ci_fix: { provider: openrouter, model: deepseek/deepseek-flash }
   qa: { harness: codex, provider: openai, model: gpt-5.5 }
   landing:
@@ -2137,7 +2245,9 @@ are the `code_review` run kind's (`runs.code_review`, Section 5.4.8c).
 An implementation run writes its code, runs its checks and pushes, with no reviewer pass before
 the push.
 
-The reviewer SHOULD receive the issue context plus the pull request's committed diff, SHOULD judge
+The reviewer SHOULD receive the issue context plus the pull request's committed diff, and the
+validation evidence the ticket's runs recorded on Symphony's record (its `evidence`, `tests.ran` and
+`step.completed` events), not a Linear comment, SHOULD judge
 code quality and bugs (correctness, tests for new branches, error handling, the repository's code
 rules) and the change against the ticket's acceptance criteria, scope and intent, and MUST return a
 structured verdict of `approve`, `request_changes`, or `block`. Reviewer
@@ -2282,8 +2392,10 @@ The QA agent:
   such a ticket is a projection Symphony writes and no run reads: `## Ask` (every ask, word for
   word, oldest first), `## Plan` (the plan's summary) and `## Checks` (one line per check with its
   state), above Symphony's own blocks, written again when an ask, a plan version, a proof or a
-  waiver is recorded, in the same pass as the Decisions section; the walkthrough's `Proved by:`
-  block below is not written there. A ticket with no plan keeps the behaviour below.
+  waiver is recorded, in the pause projector's description pass; the walkthrough's `Proved by:`
+  block below is not written there. A ticket with no plan keeps the behaviour below. No write of
+  Symphony's to a filed ticket's description reads it back from Linear: each starts from the text
+  Symphony last wrote, kept on the ticket's record, else the description the record took at filing.
 - **Walkthrough proofs.** The person writing a ticket describes the user's flow in plain steps and
   names no test and no check. The implementer, who writes the tests, ends each step a test of its PR
   covers with `Proved by: <test>` through `linear_record_walkthrough_proofs`, which records each
@@ -2521,10 +2633,10 @@ The QA agent:
 - The PR QA prompt MUST list the agent-protected paths (`WORKFLOW.md`, `.agents/skills`, the project
   `.claude` settings and the rest an agent's sandbox denies writes to) and tell the agent to mark a
   criterion that only a change to one of them can meet `skipped`, naming the follow-up ticket, when
-  a sub-issue or the workpad hands it to a person. A criterion a change elsewhere could meet, such as
+  a sub-issue or a `note` on the ticket's record hands it to a person. A criterion a change elsewhere could meet, such as
   under `docs/`, MUST NOT be skipped this way.
-- Each pass rewrites one `## Symphony QA Report` issue comment (an exception to the
-  single-workpad rule, written by Symphony only) and records a run with `kind: "qa"`, tokens and
+- Each pass rewrites one `## Symphony QA Report` issue comment (written by
+  Symphony only) and records a run with `kind: "qa"`, tokens and
   runtime in the run store.
 
 #### 5.4.18 `notifications` (object)
@@ -2558,7 +2670,7 @@ Rendering requirements:
 - Unknown filters MUST fail rendering.
 - Before the rendered issue template or PR template, prepend a managed Symphony runtime context.
   That context MUST cover workspace-only execution, untrusted Linear/GitHub/CI/tool-output
-  handling, scoped Linear/GitHub tool preference, workpad usage, obvious secret paths, never
+  handling, scoped Linear/GitHub tool preference, obvious secret paths, never
   launching an app or window on the host (UI screenshots come from offscreen rendering or the QA
   pass), and final response expectations. Repo `WORKFLOW.md` templates SHOULD NOT be required to restate these
   Symphony-owned rules.
@@ -2569,11 +2681,21 @@ Playbook line:
   expanded when the workflow is loaded, before the template is parsed. It becomes Symphony's
   playbook partials, each as a `{% render %}` line on its slot (continuation_context 10,
   issue_context 20, default_posture 30, scoped_tools 40, status_map 50, ticket_types 52,
-  pr_feedback_sweep 60, ci_triage 70, escape_hatches 80, parent_tickets 90, review_brief 95,
-  completion_bar 100, guardrails 110, out_of_scope_backlog 120, dependency_guardrail 130,
-  workpad_template 140), merged with the repo's instruction files, ordered by number. Sections are
+  pr_feedback_sweep 60, ci_triage 70, escape_hatches 80, review_brief 95,
+  completion_bar 100, guardrails 110, out_of_scope_backlog 120, dependency_guardrail 130), merged with the repo's instruction files, ordered by number. Sections are
   joined with a blank line. `ticket_types` renders with a left-trimming tag (`{%- render %}`), so it
   adds nothing, not even a blank line, for an untyped ticket.
+- The expansion MUST put the sections that read no ticket first, in slot order, then a line
+  holding the `{{ ticket_marker }}` variable, then the sections that read the ticket, in slot order:
+  a partial whose `vars` name `issue` or `attempt`, and an instruction file that names `issue`,
+  `attempt`, `pr`, `reviewer_comments`, `ci_failure` or `pr_conflict` in a Liquid tag. What stands
+  before the marker is the same text for every ticket of a repo and run kind.
+- A prompt built from such a workflow has two parts: the managed context, the ticket tools and the
+  sections before the marker; then what the run's kind records, the ticket's sections and
+  everything appended for the ticket. The marker renders as a value no ticket's text can hold,
+  and the built prompt carries the line `<!-- symphony:ticket -->` between the parts. A marker
+  written in a ticket's own text MUST be removed. A harness that caches its system prompt SHOULD
+  send the first part as one; any other harness MUST get the two parts as one text.
 - Instruction files are the files named `<digits>-<name>.md` in the directory
   `playbook.instructions` names, relative to the workflow file (default `.symphony/instructions`).
   A file's number is its slot; on a tie the partial comes first, and files with the same number
@@ -2614,8 +2736,6 @@ Template input variables:
   - `kind`: the run's harness (`codex` or `claude`).
   - `display_name`: human-facing agent name (`Codex` or `Claude`).
   - `update_label`: dashboard/update label such as `Codex update` or `Claude update`.
-  - `workpad_heading`: Linear workpad heading such as `## Codex Workpad` or
-    `## Claude Workpad`.
 - `repo_key` (string or null)
   - Matched repo route name when known.
 - `reviewer_comments` (list)
@@ -2721,7 +2841,7 @@ Dynamic reload behavior:
   binding, require restart unless the implementation explicitly supports live rebind/re-supervision.
 - The orchestrator refreshes selected live state from config, including polling cadence and global
   concurrency limit.
-- A reload that changes what dispatch reads (the dispatch source, the configured repositories, a
+- A reload that changes what dispatch reads (the configured repositories, a
   repository's active and terminal states, labels, assignee and ticket priorities, the agent slot
   limits and token budgets) SHOULD run a dispatch cycle at once, coalesced with one in flight, so a
   ticket the change frees does not wait for the next poll. A reload that leaves them as they were
@@ -2825,9 +2945,11 @@ not require recognizing or validating extension fields unless that extension is 
   the active states when set
 - `issues.states.human_review`: retired with the `Human Review` state; a config that still sets it
   MUST load with a deprecation warning, and the key is dropped
-- `issues.states.code_review`, `issues.states.qa`, `issues.states.plan_review`,
-  `issues.states.epic_review`, `issues.states.ci_fix`: the machine-owned phase states, string or
-  null, defaulting to `Code Review`, `QA`, `Plan Review`, `Epic Review` and `CI Fix`. Two of them
+- `issues.states.plan_review`: retired with the `Plan Review` state; a config that still sets it
+  is migrated at load, and the key is dropped
+- `issues.states.code_review`, `issues.states.qa`, `issues.states.epic_review`,
+  `issues.states.ci_fix`: the machine-owned phase states, string or null, defaulting to
+  `Code Review`, `QA`, `Epic Review` and `CI Fix`. Two of them
   MUST NOT share a name. At startup Symphony MUST find each configured name in the configured teams
   (the `issues` team and each repository's teams: its `route.team`, else the teams of the projects
   its route names, else the teams of the issues its polls returned) and create it when it is missing, logging what it created; a missing one MUST be reported with its
@@ -2884,7 +3006,7 @@ not require recognizing or validating extension fields unless that extension is 
   resolves to. `small_model` is a map of provider to model id, REQUIRED for the provider of every
   run on `claude` or `opencode` unless the run's entry sets `small_model`.
 - `runs`: map of `default` and run kinds to `{harness, provider, model, effort, small_model,
-  command, fallbacks}`. Run kinds: `implementation`, `breakdown`, `rework`, `landing`,
+  command, fallbacks}`. Run kinds: `implementation`, `rework`, `landing`,
   `code_review`, `epic_review`, `ci_fix`, `review_feedback`, `qa`. `harness`, `provider` and
   `model` are REQUIRED after resolution; nothing is built in. Each field resolves, for the issue's
   routed repository, to `repositories[].runs.<kind>`, else `repositories[].runs.default`, else
@@ -2909,6 +3031,9 @@ not require recognizing or validating extension fields unless that extension is 
     set effort, which has no mapping onto `model_reasoning_effort`.
   - The `opencode` harness passes `--model <provider>/<model>` and sets the provider's key
     variable in the process env.
+  - Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`, on this host and on a worker: a
+    run never forks itself (a fork copies the session's whole context and reads it again on each
+    call).
   - A `claude` run whose provider is `openrouter` also starts with
     `ANTHROPIC_BASE_URL=https://openrouter.ai/api`, `ANTHROPIC_AUTH_TOKEN` set from the
     `OPENROUTER_API_KEY` environment variable of the Symphony process, an empty
@@ -3064,7 +3189,11 @@ Important nuance:
 
 - A successful worker exit does not mean the issue is done forever.
 - The worker MAY continue through multiple back-to-back coding-agent turns before it exits.
-- After each normal turn completion, the worker re-checks the tracker issue state.
+- After each normal turn completion, the worker reads its ticket's state from Symphony's record of
+  it (its phase and sub-tickets), never from the tracker. It keeps the issue it was started with
+  (its repo key, description and pull request) and takes only those from the record. A ticket with
+  no record (a pull request's run) ends the run after its turn. A run also starts from the issue it
+  was dispatched with: it reads no description, comments, parent or linked tickets from the tracker.
 - If the issue is still in an active state, the worker SHOULD start another turn on the same live
   coding-agent thread in the same workspace, up to `execution.limits.max_turns`.
 - An issue in `Rework` whose attached PR's head is the workspace `HEAD`, with no pending review,
@@ -3080,10 +3209,20 @@ Important nuance:
   ticket has at least one finding and none left open or reopened in its events, whose workspace
   `HEAD` is still the head the `Rework` started from with no uncommitted change, is the attached
   PR's head, that QA failed after Code Review approved it (the newest QA verdict a fail on that head,
-  newer than Code Review's newest verdict, an approve on that head), with no pending reviewer
+  newer than Code Review's newest verdict, an approve on that head) or that Symphony's own check of
+  the QA state sent back before QA (a `qa_state` finding on that head after Code Review's approve,
+  with no newer QA verdict), with no pending reviewer
   comment, CI failure or conflict and no open plan check a test proves, MUST instead end the run and move to the QA state on that head, even when the run pushed
   it: with no new commit there is nothing for Code Review to read, so it is neither handed to Code
+  Review nor parked as idle. A `Rework` the merge gate entered after a QA pass because checks of the
+  plan were open (its newest entry into `Rework` is QA's `merge_held` move), with the same unchanged,
+  clean `HEAD` on the attached PR, nothing pending, no finding open or reopened, no check the move
+  into `Merging` waits on still open and no manual review to confirm, MUST end the run and move to
+  `Merging` through the guard: the checks it was held on are proved, so it is neither handed to Code
   Review nor parked as idle.
+  An idle run about to be parked MUST first give the Conductor, when it is on, one turn on that head
+  (`before_park`): a turn that moved the ticket, or asked the person itself, ends the run with no
+  park and no second question; otherwise the park asks as below.
   A `Rework` that a person answered a question in (a `question.answered` event after the ticket's
   newest entry into `Rework`), whose run reaches the idle park with the workspace `HEAD` still the
   head the `Rework` started from, no uncommitted change, that `HEAD` the attached PR's head and no
@@ -3094,19 +3233,18 @@ Important nuance:
   not count: such a run parks again. The rule above, back to QA, wins over it.
 
   `Rework` continues the current attempt. Its run MUST NOT close the pull request, cut a branch
-  from scratch or supersede the workpad: those belong to `Restart` (below). The post-PR state is
+  from scratch: those belong to `Restart` (below). The post-PR state is
   the configured Code Review state, so the new head is
   reviewed again — the review or QA verdict that sent the issue to `Rework` bound to the head it
   judged and does not carry over to a new one.
 - `Restart` is a person's move, made from the Director app's Inbox through the control API, and
   never by an agent. It performs the full reset in this order: close every open pull request of the
   issue; remove the issue's workspaces, which deletes the worktree and its branch, so the next
-  dispatch creates the branch again from the repo's configured base branch; supersede the workpad
-  comment, moving the prior `Plan`, `Acceptance Criteria` and `Validation` under a
-  `### Superseded — attempt <n>` heading and writing a fresh set below it; then move the issue to
-  `In Progress`. Each step is idempotent, so a second `Restart` with nothing left to do still
-  succeeds, and the move is made only after the reset has succeeded — a reset that GitHub or Linear
-  refuses leaves the issue where it is and reports which step failed. The guard refuses an agent's
+  dispatch creates the branch again from the repo's configured base branch; then move the issue to
+  `In Progress`. The ticket's record keeps the events of the attempt, and no Linear comment is
+  rewritten. Each step is idempotent, so a second `Restart` with nothing left to do still
+  succeeds, and the move is made only after the reset has succeeded — a reset that GitHub or the
+  workspace removal refuses leaves the issue where it is and reports which step failed. The guard refuses an agent's
   request to enter `In Progress` from `Rework`, the Code Review state, the QA state or `Merging`: on
   those phases the request can only mean a full reset, which is not the agent's to make.
 - Outside `Rework` and `Merging`, an issue whose attached PR's head is the workspace `HEAD`, where
@@ -3245,7 +3383,9 @@ commands Symphony runs, `orchestrated` steps agent turns Symphony starts from a 
 run to the step its `on_fail` names, with its output; a step that ends with no result
 `no_result_limit` times in a row (default 2) pauses the run on a Question. The implementation
 default is `code` (delegated), `build`, `checks`, `tests`, `window_tests` and `plan_checks` (machine, each
-returning to `code` on failure) and `handoff` (delegated). `plan_checks` (`symphony:checks`) runs no
+returning to `code` on failure) and `handoff` (delegated). `checks` (`symphony:static_checks`) runs,
+changing no file, the formatters' checks and the fast static checks the changed files' projects
+declare, the ones the `run_checks` tool runs, and is skipped when no changed file has one. `plan_checks` (`symphony:checks`) runs no
 shell: it fails, naming them, while a check of the ticket's plan that a test or an attachment proves
 is open, and passes at once for a ticket with no plan; the second coding run in a row it (or the
 handoff itself) refuses, with no new plan version and no waiver in between, pauses the ticket on a
@@ -3404,7 +3544,7 @@ question tool asks it as a request (`request: true`), and a machine step's is as
 - The orchestrator serializes state mutations through one authority to avoid duplicate dispatch.
 - `claimed` and `running` checks are REQUIRED before launching any worker.
 - Tracker calls the orchestrator waits on (a retry's issue refresh, the post-PR and blocked-state
-  moves, plan-parent parking, reviews, closes and plan comments) SHOULD run outside the
+  moves, plan-parent parking, reviews and closes) SHOULD run outside the
   orchestrator's message loop, with the result delivered back as a message. A claimed issue's claim
   stays held until the result is handled, so no poll dispatches it meanwhile. The pre-dispatch
   refresh of the issues a dispatch pass may start is read the same way, in the task that checks
@@ -3672,15 +3812,17 @@ re-establishes the hold if checks are still pending.
 
 The orchestrator continues to own active-state dispatch, retry, run-store run records, and
 dashboard-visible agent execution. The PR review poller owns review-comment polling, its rework
-transitions and tracked PR cleanup; the PR and CI watcher owns every CI and merge decision. Pending
+transitions and tracked PR cleanup, and settles a merged PR once: it reads the ticket from its
+record, never moves one whose record is closed, and a later poll of the same merged PR moves nothing.
+The PR and CI watcher owns every CI and merge decision. Pending
 review-comment, merge-conflict, and CI-failure prompt context lookups use the issue's repository
 scope when one is known, and otherwise search the configured repositories.
 
 ### 7.6 Ticket State Machine
 
 Every repo runs the one machine below; the per-repo `repositories[].state_machine` switch and the
-legacy machine are retired with the `In Review` and `Human Review` states. The `Auto Review` state
-and the acceptance gate are retired too (see **Retired states** below). The design of
+legacy machine are retired with the `In Review` and `Human Review` states. The `Auto Review` and
+`Plan Review` states and the acceptance gate are retired too (see **Retired states** below). The design of
 record is [`docs/design/state-machine.md`](docs/design/state-machine.md); this section states what
 the implementation enforces.
 
@@ -3689,16 +3831,15 @@ States and owners:
 | State | Owner | Entered by | Left by |
 |---|---|---|---|
 | `Backlog` | Person | A person's deprioritize | A person's triage to `Todo` |
-| `Todo` | Machine | Triage; a plan approval's promotion | The claim → `In Progress` |
+| `Todo` | Machine | Triage | The claim → `In Progress` |
 | `In Progress` | Agent | The claim; `Restart`; PR review comments (addressed on the same PR) | The handoff → `Code Review` |
 | `Code Review` | Agent (reviewer) | The handoff (from `In Progress` or `Rework`); a `CI Fix` return | Approve → `QA`, or `Merging` when QA is skipped; an approve whose head misses the QA seed or fixture state a QA check of the plan is walked on → `Rework`; rework → `Rework`; block → `Needs Decision` hold; red head → `CI Fix` |
 | `QA` | Agent (QA) | A Code Review approve; a `Rework` that answered every finding without a code change (after a QA fail, or a blocked QA pass the Conductor routed to `Rework`), which is never parked for no progress | Pass → `Merging`; fail → `Rework`; missing QA seed or fixture state on the head → `Rework` with no QA session; red head → `CI Fix` |
 | `Merging` | Machine | QA pass, or an approve that skipped QA (with manual review on, after its confirmation), never while a check of the plan the merge waits on is open | Merged → `Done`, or `Waiting on sub-tickets` while started sub-tickets are open; red head or conflict → `CI Fix`; the plan holds the merge → `Rework` |
-| `Rework` | Agent | A rework verdict; a QA fail; a substantive CI Fix; a plan change | The handoff → `Code Review` (an epic parent → `Plan Review`); every finding of a QA fail answered on the unchanged head → `QA` |
+| `Rework` | Agent | A rework verdict; a QA fail; a substantive CI Fix; a plan change | The handoff → `Code Review`; every finding of a QA fail answered on the unchanged head → `QA` |
 | `CI Fix` | Agent (mechanical lane) | A red head or a conflict in `Code Review`, `QA`, `Merging` or `Rework` | A green head → the recorded origin, approvals carried (none once a plan version was written after the code: → `Rework`); substantive → `Rework`; access needed → `Needs Decision` hold |
-| `Plan Review` | Person | A plan parent's handoff | Approve → `Waiting on sub-tickets` (sub-tickets promoted); a comment or a rejection → `Rework` |
-| `Waiting on sub-tickets` | Machine | Plan approval; a merge with started sub-tickets open | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
-| `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
+| `Waiting on sub-tickets` | Machine | A grooming split; a merge with started sub-tickets open | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
+| `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Resolves the checks of the epic's plan on the record; pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
 | `Done` | — | A merge; an epic review pass | — |
 
 Rules:
@@ -3706,8 +3847,7 @@ Rules:
 - **One writer.** Every move is a named signal performed through `TransitionGuard` and its one
   edge table. Agents and people request
   moves; the guard validates and performs them. An agent's request to enter `Code Review`, `QA`,
-  `Epic Review` or `Waiting on sub-tickets` MUST be refused; so MUST a request to enter `Plan Review`
-  from any ticket but a plan parent, for which that request is the plan handoff. A request for
+  `Epic Review` or `Waiting on sub-tickets` MUST be refused. A request for
   `In Progress` from `Rework`, `Code Review`, `QA` or `Merging` MUST be refused as a `Restart`.
 - **The plan holds the merge.** A move into `Merging`, and a move to `Done` that closes a ticket on
   its own pull request (a merge, a person's move), MUST be refused while a check of the ticket's
@@ -3719,7 +3859,7 @@ Rules:
   asked about it (R28a to R28e). A plan version written after the
   newest implementation or rework run started cancels every approval of the code: from `Code Review`,
   `QA`, `CI Fix` and `Merging` the ticket goes to `Rework` and no approval carries it on. So does a
-  Conductor turn's `hold` at `before_merge`, at `message` or on a watch. The PR and CI watcher turns
+  Conductor turn's `hold`, at any turn. The PR and CI watcher turns
   GitHub auto-merge off before such a move (R9a in `docs/pr-ci-decisions.md`). A pull request merged
   by hand meanwhile leaves the ticket out of `Done` until the person waives the open checks.
 - **Explicit handoff.** `In Progress` and `Rework` advance to `Code Review` only on the handoff
@@ -3855,20 +3995,15 @@ Rules:
   Inbox's Decide, or a withdrawal; a Linear comment answers nothing); the ticket continues where it stopped unless the decision
   directs a move.
 - **Decisions are scope.** A person's answer to a decision request (the Director's Decide in the
-  Inbox; no Linear comment is read as an answer) MUST be recorded in the ticket's store record first, then projected into the
-  machine-owned Decisions section of the issue description, between `<!-- symphony:decisions:start -->` and `<!-- symphony:decisions:end -->`
-  and before the summary block, on the read that sees it: one entry per answered request, keyed by
-  the request comment so a repeat writes nothing, numbered `D1`, `D2`… with the date, the question,
-  the answer and what it means for scope (deferred to a named ticket, out of scope, in scope, or as
-  answered). The key MUST be read from the entry's `<!-- symphony:decision:<id> -->` marker
-  wherever it stands, since Linear rewrites the markdown it stores (`*` bullets, escapes, blank
-  lines). Every byte outside the section, and the entries already in it, MUST stay unchanged, but
-  for an empty heading left right before the section or the summary block (Linear's reading of a
-  marker written above `---`). A section that holds a request more than once MUST be rewritten once,
-  each entry kept at its first place and numbered again. The store record is the source of truth: a
-  section missing an entry the record holds, or missing altogether, is drift and MUST be rewritten
-  from the record on the next read that sees it. A ticket whose record holds no decision while its
-  description has a section MUST be backfilled from the section once, with no duplicate entries.
+  Inbox; no Linear comment is read as an answer) MUST be recorded in the ticket's store record, and
+  there only: one entry per answered request, keyed by the request so a repeat records nothing,
+  numbered `D1`, `D2`… with the date, the question, the answer and what it means for scope
+  (deferred to a named ticket, out of scope, in scope, or as answered). Symphony MUST NOT write a
+  decision into the ticket's Linear description, and MUST NOT read one from it. A Decisions section
+  an older description still carries, between `<!-- symphony:decisions:start -->` and
+  `<!-- symphony:decisions:end -->`, MUST be left byte for byte as it is by every description write,
+  and MUST be kept out of every prompt and of the recorded ask; it is never a decision and grants
+  nothing.
   The implementation, reviewer and QA prompts MUST render the decisions from the store record, with
   no Linear read, the reviewer and QA prompts with the rule that a finding contradicting a
   recorded decision is not a finding; a reviewer finding that names a recorded decision
@@ -3880,11 +4015,11 @@ Rules:
   agent-protected paths picking it grants; `linear_request_human_action` MUST refuse a path outside
   the protected list, naming the list, and MUST keep refusing file names in labels, the question
   and the Why, which names each file by its plain description. The request comment carries the
-  paths in a hidden line per option, never in the option's text. A pick of that option in the Inbox MUST record the paths with the decision (a hidden line of its
-  Decisions entry) and grant each one for that ticket; an answer that picks no option, or more than
-  one, grants nothing. The grant MUST be read from the ticket's answered Question (the option its
-  answer picked) as well as from the Decisions section, so a Question answered by its id, by its
-  request comment or in the Inbox grants the same paths. A recorded decision that says
+  paths in a hidden line per option, never in the option's text. A pick of that option in the Inbox MUST record the paths with the decision (its
+  `unlocks` on the ticket's store record) and grant each one for that ticket; an answer that picks no option, or more than
+  one, grants nothing. The grant MUST be read from the ticket's store record only: its answered
+  Question (the option its answer picked) and its recorded decisions, so a Question answered by its
+  id, by its request comment or in the Inbox grants the same paths, and a description grants none. A recorded decision that says
   `Unlock <path> for <ticket>` MUST unlock that path only when the path is one of the workspace's
   agent-protected paths and the ticket is the one the decision is on. Each
   implementation run of the ticket MUST claim its grants in the ticket's store record before its
@@ -3906,7 +4041,7 @@ Rules:
   instructions, and in the verdict's summary; with no match the instructions say nothing about
   rules. A change's size is three numbers outside docs and tests: added, changed (a line both
   removed and added, `min(additions, deletions)` per file) and removed lines. On an approval, a
-  person rule — an `escalate.labels` label other than `plan` and `breakdown`, or a title or
+  person rule — an `escalate.labels` label, or a title or
   description matching `escalate.ticket_patterns` — and a risk rule whose `escalate.on_match` key
   is `ask` (the default is `inform`) MUST pause the ticket in `Code Review` on a `Needs Decision`
   hold recommending QA; otherwise the approval routes at once. A deepened verdict an earlier version
@@ -3916,7 +4051,7 @@ Rules:
   the QA state; its redirect sends the ticket to `Rework`. The Code Review reviewer judges the code
   and the change against the ticket's acceptance criteria, scope and intent; no reviewer runs
   before the push.
-- **Retired states.** No move may enter `Auto Review`, `In Review` or `Human Review`
+- **Retired states.** No move may enter `Auto Review`, `In Review`, `Human Review` or `Plan Review`
   (`TransitionGuard.retired_states/0`): `TransitionGuard.perform/4` and an agent's request both
   refuse it with `{:retired_state, name}`. A ticket still sitting in one is reported at startup with
   an error log line naming it and the move that frees it (`RetiredStates.report/1`), and listed in
@@ -3973,10 +4108,7 @@ Rules:
   `Todo` ticket, it stays, its reason saying so, until the running build includes the fix's merge
   commit. Only the same failure recurring with no new information escalates to a
   `Needs Decision` hold.
-- **Epic path.** A plan parent hands its plan to `Plan Review`; a person approves it (Symphony
-  promotes the `Backlog` sub-tickets to `Todo`) or sends it to `Rework`. A comment on a plan in
-  `Plan Review` moves it to `Rework` for a revision in place. Once every sub-ticket is terminal the
-  machine enters `Epic Review` and runs the QA agent against the default branch; it files follow-ups
+- **Epic path.** Once every sub-ticket is terminal the machine enters `Epic Review` and runs the QA agent against the default branch; it files follow-ups
   in `Todo` under the epic, never in `Backlog`, each with the epic's priority so
   `tickets.priorities` dispatches them like the epic. Each follow-up must be checkable on its own
   PR before it merges: a gap whose check needs another unmerged ticket, or the change running in
@@ -3987,6 +4119,17 @@ Rules:
   a design check failed, and that check) name the same defect, and their follow-up lists every one
   of those steps with its evidence and makes each an acceptance criterion. A failing step that names
   no defect is a follow-up of its own. No `Final verification:` ticket or close-out run is created.
+  The epic's definition of done is the checks of its current plan in Symphony's record
+  (`SymphonyElixir.TicketChecks`), as for any ticket: the review MUST NOT read rows of the epic's
+  Linear description for it. The agent is given each check's id and statement, and each step of its
+  answer names the check it resolves. A check the review found met (every step naming it passed) is
+  proved on the epic, a `check.proved` with `by: qa` on the commit reviewed, once per check and
+  commit, so the ticket page shows it as any proved check; a check not met stays open and its gap
+  is a follow-up. A `pass` that resolved none of the checks, or left more than half of them
+  unresolved, is `blocked`. A waived check is not resolved, and an epic that holds no plan has no
+  checks and is judged from its ask, plan documents and journeys. A change to what an epic must
+  deliver arrives as a message (the control API's, or the Conductor's own powers) and changes its
+  plan and checks; nothing tells an agent or a person to edit the epic's Linear description.
 - **Prompt.** The rendered prompt MUST NOT name Auto Review, `In Review`, the Human Review state,
   supervisor checks or `Final verification:` tickets. Prompt assembly still passes `state_machine`,
   always `designed`, so an instruction file that branches on it keeps rendering.
@@ -4041,11 +4184,11 @@ An issue is dispatch-eligible only if all are true:
     started: the turn in flight finishes, the run starts no further turn, and the next dispatch is
     held. One that reaches the ticket's record while the run is still starting (dispatched, no
     agent session yet) stops that start, and the gate holds the ticket.
-  - Linear sends a new ticket's create and its relations (its parent) as separate webhook
-    deliveries. The first dispatch of a ticket Linear created less than a few seconds ago
-    (`Config.dispatch_settle_ms/0`, five seconds) waits: one timer is set for the end of that
-    settle, and the ticket is read by id with its relations when it fires or at the ticket's next
-    record change, whichever comes first, and observed into its record. The candidate is listed
+  - A new ticket's stored dependencies may reach its record a moment after it is filed. The first
+    dispatch of a ticket Linear created less than a few seconds ago (`Config.dispatch_settle_ms/0`,
+    five seconds) waits: one timer is set for the end of that settle, and the ticket is settled when
+    it fires or at the ticket's next record change, whichever comes first, and judged from its
+    record; nothing is read from Linear. The candidate is listed
     under `dispatch_skipped` meanwhile ("waiting for its relations: Linear created it a moment
     ago"). An older ticket, or one with no creation time, dispatches at once.
   - The status snapshot lists each held candidate with its open stored dependencies (`blocked` in
@@ -4103,21 +4246,11 @@ An issue is dispatch-eligible only if all are true:
     attempt; on a current build the failure is a plain failure.
 - Parent rule passes:
   - A plan parent is an issue with the `plan` label, or `breakdown`, the label's older name
-    (case-insensitive); both are accepted, and the run kind keeps the name `breakdown`.
-  - If the issue is a plan parent and its plan was approved, do not dispatch while any
-    sub-issue is non-terminal (a sub-issue with an unknown state counts as non-terminal and
-    approved). The parent waits while its sub-issues are worked and moves to `Epic Review` once
+    (case-insensitive); both are accepted.
+  - If the issue is a plan parent, do not dispatch while any
+    sub-issue is non-terminal (a sub-issue with an unknown state counts as non-terminal). The parent waits while its sub-issues are worked and moves to `Epic Review` once
     every sub-issue is terminal. The same rule ends a running parent's
     continuation turns and its retries.
-  - A plan is approved when a non-terminal sub-issue is outside `Backlog`, or a sub-issue is
-    `Done`: approval moves every `Backlog` sub-issue to `Todo` at once, and nothing else promotes
-    them. A plan parent whose non-terminal sub-issues are all in `Backlog` and none `Done`
-    was never approved: its plan run stopped midway, or its plan is under review. Outside the
-    waiting state it is not held, so in an active state it is dispatched as a `breakdown` run that
-    resumes the plan, keeps the sub-issues already filed and ends in `Plan Review`.
-  - A plan parent in `Rework` is exempt: a human rejected its plan, so it is eligible for a
-    re-plan (run kind `breakdown`) whatever its sub-issues' states, once its rejected sub-issues
-    are cancelled (see the review rule below).
 - Waiting rule passes:
   - An issue in the `issues.states.waiting_on_sub_issues` state is never dispatched from it: a plan
     parent with at least one sub-issue, every one terminal, moves to `Epic Review`, where the epic
@@ -4150,80 +4283,20 @@ An issue is dispatch-eligible only if all are true:
     starts. An issue a person moved to the waiting state is not recorded, so it is not closed this
     way. A sub-issue added while it waits counts in that check, and a
     canceled one counts as finished.
-  - On each poll, a plan parent in `In Progress` whose approved plan has a non-terminal
-    sub-issue, and that is not running or claimed, is moved to the waiting state (a never-approved
-    plan is not), so `In Progress` only holds issues an agent
-    is working. The poll's candidates can be stale (a plan run that just moved its parent to
-    `Plan Review` still shows `In Progress`), so the service reads the parent's state again just
-    before the move and skips it unless it is still `In Progress`; a failed read skips every
-    parent until the next poll. Agents cannot move an issue there: `linear_update_state` refuses the state,
-    because a human moving a parent there approves its plan (next rule).
+  - At startup the service checks the configured teams have the waiting state. When it is
+    missing, it logs a warning and stops moving parents there until restart; parents then wait in
+    `In Progress` as before. When the check itself fails, the state stays on.
 - Waiting on a person:
   - A person is asked through the `Needs Decision` hold (Section 7.6), never a state; Symphony
     adds the hold's label itself. A config that still sets the retired `human_actions.label` MUST
     fail to load as an unknown key.
   - The state API reports `waiting_on_you`, the Inbox's items (`GET /api/v1/inbox`) in short:
-    oldest first, each with its identifier, repo, title, URL, kind (`action`, `plan`, `clarify`
-    or `blocked`), `decision` (true for a request with options, so a client names it a decision as
+    oldest first, each with its identifier, repo, title, URL, kind (`action`, `clarify` or
+    `blocked`), `decision` (true for a request with options, so a client names it a decision as
     the Inbox does), its one-line ask as `headline` and how long it has waited, and
     `counts.waiting_on_you` is their number. It MUST drop an issue the orchestrator sees running or
-    watches outside `Plan Review`, unless a hold pauses it. `inbox_read` is always true: the list
+    watches, unless a hold pauses it. `inbox_read` is always true: the list
     is built from Symphony's records on each read.
-- Plan review rule:
-  - The plan run leaves its sub-issues in `Backlog` and hands the parent over to `Plan Review`
-    (`linear_update_state` allows `Plan Review` for a plan parent only).
-  - Comments: a person's comment on a plan parent's plan is read on the poll that follows
-    it. Only comments with a user and no bot actor count, and not Symphony's own (the workpad, the
-    review brief, a QA report, an `Action needed` request, a promote or cancel record, a
-    run-failure note, its own replies, and every comment its last run on the parent posted), nor a
-    supervisor's note (one
-    starting `Supervisor review:` or `Supervisor note:`). The service and the reviewer
-    can share one Linear user, so the run's comments are told apart by id, which the run reports as
-    it ends, and the others by how they start. The service reads the parent's history and comments
-    only when the poll shows a comment newer than the last one it acted on.
-    - Plan under review (the parent in `Plan Review`, its plan not approved): the service moves the
-      parent to `Rework`, where a `breakdown` run revises the plan in place: it edits the artifact
-      comments, updates, files or cancels `Backlog` sub-issues only, replies under each comment,
-      and hands the parent back to `Plan Review`, keeping its sub-issues. A
-      comment counts when it is newer than the start of the service's last run on the parent and
-      no later comment of that run answers it in its thread, so a comment made while the run
-      worked is acted on once the parent is back in `Plan Review`. When the run's comments are
-      unknown (a run from before a restart), a comment counts when it is newer than the parent's
-      latest move into `Plan Review` and than the end of that run.
-    - Approved plan (the parent in the waiting state, or in `Plan Review` with its plan approved):
-      nothing is dispatched and the plan is unchanged. Under each top-level comment newer than the
-      parent's latest move into its state, the end of the service's last run on it and the
-      service's start, the service replies once that if the comment asks for a plan change,
-      `Rework` re-plans it. Replies inside a thread get nothing.
-    - A person's move to `Rework` keeps its meaning: a full re-plan.
-  - Approval: on each poll, for a plan parent in the waiting state with a sub-issue in
-    `Backlog` that is not running or claimed, the service reads the parent's state history. When
-    its latest state change is `Plan Review` to the waiting state, every sub-issue that has been in
-    `Backlog` since before that change (created before it, no state change after it) moves to
-    `Todo` in one batch. Their stored dependencies keep the order. A parent the service parked from
-    `In Progress` was not approved, so nothing moves. Only a person's move approves: the service
-    and the reviewer can share one Linear user, so the service durably records when it moves a
-    parent to the waiting state itself (before the move), and a change within 60 seconds of that
-    record is not an approval. While that record cannot be read nothing moves.
-  - Rejection: for a plan parent a person moved to `Rework` with a sub-issue in `Backlog`, the rejected
-    plan's sub-issues in `Backlog` since the parent's latest move to `Rework` are cancelled
-    (`Canceled`, else `Cancelled`) before the re-plan is dispatched; until that succeeds the
-    parent is not dispatched. The plan's sub-issues are those created by the run that moved the
-    parent to `Plan Review`: from the parent's state change before its latest move to `Plan Review`
-    (before the `Rework` move) up to that move. With no such move nothing is cancelled.
-    Sub-issues a person added before that run or during the review, and sub-issues created by the
-    re-plan, are left alone.
-  - Record: after each batch the service posts one comment on the parent listing the identifiers
-    it moved: `Promoted to Todo: TP-a, TP-b` or
-    `Cancelled for re-plan: TP-c, TP-d (restore from Canceled if needed)`. A failed comment is
-    logged and does not retry the batch.
-  - Both actions are idempotent across polls and restarts: a sub-issue a human moves back to
-    `Backlog` later is not moved again. The service remembers the
-    `Backlog` sub-issues it last acted on per parent and skips the history read while they are
-    unchanged; a failed read or move is retried on the next poll.
-  - At startup the service checks the configured teams have the waiting state. When it is
-    missing, it logs a warning and stops moving parents there until restart; parents then wait in
-    `In Progress` as before. When the check itself fails, the state stays on.
 
 Dispatch order: the stored queue. The open top-level issues form one queue across all repositories,
 and each issue's sub-issues are ordered among themselves inside its place. The order is stored on
@@ -4292,9 +4365,9 @@ or with a running build that has no sha, it is released at `Done`).
    `Done`, else the first `released` one, whose cause says it waits for a Symphony update that
    includes it.
 4. Symphony writes its own order as stored dependencies (`done`), never as a tracker blocker link:
-   a split's sub-issue that waits `after` siblings depends on each (it is created in `Backlog`, put
-   on the records, given them, then moved to `Todo`); a sub-issue a run files to do after its issue
-   depends on that issue; the Director's add and remove of a dependency
+   a split's sub-issue that waits `after` siblings depends on each (it is created in `Todo` with
+   those dependencies stored in the same transaction as its record); a sub-issue a run files to do
+   after its issue depends on that issue; the Director's add and remove of a dependency
    (`POST /api/v1/control/dependency`, with its kind), of a blocker on the ticket page
    (`POST /api/v1/control/blocker`, a `done` dependency, whose
    `GET /api/v1/tickets/:issue_identifier/blockers` lists the stored dependencies) and the agent
@@ -4330,7 +4403,6 @@ These transitions stay with a person:
 | Transition | Who |
 | --- | --- |
 | `Backlog` -> `Todo` | a person promotes the issue |
-| `Plan Review` -> the waiting state (default `Waiting on sub-tickets`) | a person approves a plan |
 | a `Needs Decision` hold | a person records the decision |
 | any state -> `Restart` | a person resets the approach |
 
@@ -4346,7 +4418,7 @@ Slots:
   dispatched and holds it until it is done, whatever its phase: coding, review, QA, CI, a build,
   `Merging`. It holds it on a machine step, between its agent turns, between its runs, in retry
   backoff, while it waits for CI or a build with no live run, while it waits on the person (a
-  Question, a decision, a plan in `Plan Review`), and while it waits on another ticket (its own
+  Question, a decision), and while it waits on another ticket (its own
   sub-tickets, a stored dependency of either kind, a block report's dependency, a fix ticket, a
   competing pull request, an app update that carries a dependency's fix).
 - A ticket that holds a slot is in progress; that is the only meaning of in progress. The dispatch
@@ -4605,19 +4677,43 @@ operator's own sessions: the provider is at its reserve.
   situation's words.
 - At `resume_at` the hold clears without a canary, and held retries return to normal candidate
   selection. It is persisted and restored on startup as a headroom hold.
+- A config reload that changes a provider's `reserve` (raised, lowered or removed) decides that
+  provider's holds again in the handling of the reload itself, with the usage last read; no timer,
+  schedule or poll is involved. A headroom hold whose window is now under the reserve (or with no
+  reserve left) clears and its held retries dispatch at once; one still at or above it stays and
+  takes the new `reserve`, so its reason names the reserve in force. A paused hold from the
+  provider's refusal is checked at once as Try Now does; a canary already out is left to decide. A
+  reserve lowered below a window last read places the hold.
+- A person may lift a headroom hold (`POST /api/v1/control/resume` with its condition): it clears
+  at once without a canary and its held retries dispatch. The lift is persisted with the window's
+  `resets_at`, and no headroom hold is placed again on that key until the window resets, the
+  provider's reserve changes, or the provider refuses a run.
 - Log `Usage limit headroom hold provider=… utilization=… reserve=…` when the hold is created,
   moved out or raised. Emit one `usage_limit_headroom` notification when it is created and one
   `usage_limit_resumed` when it clears.
 
-OpenCode Go's windows come from its usage API instead of a run's events (TP-1642):
-`GET https://opencode.ai/inference/go/v1/usage` with the provider's key, whose `rolling`, `weekly`
-and `monthly` meters (`status` `ok` or `rate-limited`, `percent`, `resetsAt`) become the windows
-`five_hour`, `seven_day` and `monthly` (`utilization = percent / 100`). Symphony reads it at startup,
-when a run on `opencode-go` starts or ends, and on that run's worker updates at most once a minute,
-never on a timer of its own, and only reads. The windows are kept under `opencode-go`, and with
-`execution.providers.opencode-go.reserve` set a window at or above it creates the headroom hold
-above under that provider, counting a `rate-limited` window too. A failed read keeps the last
-windows and holds or fails no run.
+Symphony also reads each provider's usage from the provider itself when it is asked for
+(TP-1642, TP-1735), never on a timer and never from a copy:
+- Anthropic: the Claude Code CLI's `get_usage` control request (no model turn, no tokens), whose
+  `five_hour`, `seven_day`, `seven_day_opus` and `seven_day_sonnet` windows give `utilization` as a
+  percentage; each per-model weekly limit in its `rate_limits.limits` (`kind: weekly_scoped` with a
+  `scope.model`) is the window `seven_day_<family>` of that model's family, keeping the higher
+  utilization when a named window of the family is there too. A `seven_day_<family>` window holds
+  only that family's runs. In QA mode the read is answered locally, with no Claude process.
+- OpenCode Go: its usage API, `GET https://opencode.ai/inference/go/v1/usage` with the provider's
+  key, whose `rolling`, `weekly` and `monthly` meters (`status` `ok` or `rate-limited`, `percent`,
+  `resetsAt`) become the windows `five_hour`, `seven_day` and `monthly` (`utilization = percent /
+  100`). It only reads.
+- A read is made each time the state is built, at startup, when a run on the provider ends, and
+  before a run starts on a provider that has a reserve. Calls that arrive while a read of the same
+  provider is in flight share it. The read runs apart from the orchestrator, which never waits on
+  it: a run about to start waits in its place (keeping the slot it would take) until the read
+  answers, then starts or is held by the hold the read placed. A read that fails, or does not answer
+  within a minute, holds nothing by itself.
+- With `execution.providers.<provider>.reserve` set, a window read at or above it creates the
+  headroom hold above under that provider, counting a used-up window too. A run's own
+  `rate_limit_event` still counts as a reading at its time. When a read fails, the latest reading
+  from either path is shown; a provider read and reported by no run shows no window.
 - Show it in the status surfaces as `Holding new runs: Anthropic at its 90% reserve, resets ~14:05`,
   and as a blocker line `Anthropic at its 90% reserve: holding new runs`.
 - The Claude CLI only reports utilization once it passes its own warning threshold (seen at
@@ -4702,7 +4798,7 @@ Part B: Tracker state refresh
   - If tracker state is terminal: terminate worker and clean workspace.
     - Exception: when the worker was last seen in `Merging` (landing its own PR), an
       integration such as "PR merged -> Done" can make the issue terminal before the agent
-      posts its final workpad update. Implementations SHOULD let that worker keep running for
+      ends its last turn. Implementations SHOULD let that worker keep running for
       a bounded grace period (5 minutes in this implementation) and only then terminate and
       clean up. A worker that exits on its own during the grace follows the normal exit path,
       whose continuation check sees the terminal state and cleans the workspace.
@@ -4766,7 +4862,9 @@ Workspace root:
 
 Per-issue workspace path:
 
-- `<workspaces.root>/<repo_key>/<sanitized_issue_identifier>`
+- `<workspaces.root>/<repo_key>/<sanitized_issue_identifier>`, the identifier being the ticket's own
+  (Symphony's for a ticket filed under an issued identity, never its Linear key), as is the branch
+  `auto/<issue_identifier>`
 
 Workspace persistence:
 
@@ -5118,6 +5216,16 @@ Notes:
   `--verbose --output-format stream-json --print`, feeding prompt input over stdin from a private
   temporary file. Claude remote launch streams the prompt over SSH stdin into a remote `0600`
   temporary file before running the equivalent escaped shell command.
+- Claude local launch passes `--exclude-dynamic-system-prompt-sections`, and, for a prompt in two
+  parts (Section 5.5), writes the first part to a `0600` file beside the prompt file and passes it
+  with `--append-system-prompt-file`; only the second part goes to stdin. Only the file's path is
+  in argv, and the file is removed after the turn with the prompt file. A resumed conversation
+  keeps the system prompt its first turn recorded. Claude remote launch sends the two parts as one
+  text on stdin.
+- A Conductor turn's prompt is in two parts too: its instructions, then the facts. Every Conductor
+  turn but Grooming starts Claude with `--tools "" --disable-slash-commands` and no plugin, so it
+  carries no listing of built-in tools or skills; it keeps Symphony's own read-only tools (the MCP
+  config), which read the ticket's record. Grooming keeps Claude's read-only tools, to read the code.
 - Claude prompt text MUST NOT be embedded in local process argv or remote SSH argv. The Elixir
   adapter writes a local prompt file with directory mode `0700` and file mode `0600`, redirects it
   to stdin, and removes it after the turn; remote launch uses stdin to create a remote `0600`
@@ -5183,12 +5291,12 @@ Startup MUST follow the configured adapter contract. Symphony additionally requi
   context that triggered the run (reviewer comments, CI failure details, or PR conflict metadata),
   truncating bulky payloads such as CI log excerpts instead of dropping them.
 - Before the first issue-mode turn, the runtime MUST perform deterministic tracker bootstrap outside
-  the model turn: move `Todo` issues to `In Progress`, then ensure a single workpad comment exists
-  using `agent.workpad_heading`. If a `## Codex Workpad` or `## Claude Workpad` comment already
-  exists, the runtime MUST reuse it instead of creating a duplicate.
+  the model turn: move `Todo` issues to `In Progress`. The runtime MUST NOT create, read or rewrite a
+  progress comment on the issue: the ticket's record is where a run's steps,
+  proofs and notes live.
 - Start later in-worker continuation turns on the same live thread when the configured adapter
   exposes persistent thread/session context. Adapters without persistent continuation support SHOULD
-  send continuation guidance and rely on workspace, workpad, and tracker state instead of assuming
+  send continuation guidance and rely on workspace state, the ticket's record and tracker state instead of assuming
   model-thread history is available.
 - Supply the implementation's documented approval and sandbox policy using fields supported by the
   targeted protocol.
@@ -5209,7 +5317,7 @@ Current Elixir adapter behavior:
   until the worker run ends.
 - Claude Code is launched as a CLI stream-json `--print` turn with prompt input on stdin. The current
   adapter does not pass a Symphony-managed resume/thread id between continuation turns, so
-  continuation quality depends on workspace state, the issue workpad, tracker state, and the
+  continuation quality depends on workspace state, the ticket's record, tracker state, and the
   continuation prompt.
 
 ### 10.3 Streaming Turn Processing
@@ -5296,8 +5404,8 @@ Optional client-side tool extension:
 
 - An implementation MAY expose a limited set of client-side tools to the agent session.
 - Current standardized optional tools: scoped Linear tools whose protocol-facing names match
-  `^[a-zA-Z0-9_-]+$`, such as `linear_get_current_issue`, `linear_get_comments`, and
-  `linear_update_state`, and scoped GitHub tools such as `github_get_pull_request`,
+  `^[a-zA-Z0-9_-]+$`, such as `linear_update_state`, `linear_add_comment`, and
+  `linear_create_subissue`, and scoped GitHub tools such as `github_get_pull_request`,
   `github_fetch_origin`, `github_sync_base`, `github_push_branch`, `github_merge_pull_request`,
   and `github_ci_log`.
 - If implemented, supported tools SHOULD be advertised to the agent session during startup using the
@@ -5307,35 +5415,30 @@ Optional client-side tool extension:
 
 Scoped Linear tool extension contract:
 
-- Purpose: expose narrow, current-issue Linear reads and writes using Symphony's configured tracker
-  auth for the current session.
+- Purpose: expose narrow, current-issue Linear writes, and reads of what Symphony's record does not
+  hold (the documents a ticket's runs created), using Symphony's configured tracker auth for the
+  current session. What the record holds (the ticket's state, phase, ask, plan, checks, comments,
+  sub-tickets, dependencies, decisions and pull request) an agent reads through Symphony's own
+  tools (`ticket_plan`, `ticket_events`, `ticket_repo`).
 - Availability: only meaningful when `issues.provider == "linear"` and valid Linear auth is configured.
 - Tool names MUST be safe for the targeted protocol's tool-name schema; dotted names such as
-  `linear.get_current_issue` MUST NOT be advertised to Codex Responses API sessions.
+  `linear.update_state` MUST NOT be advertised to Codex Responses API sessions.
 - Tools MUST be scoped server-side to the current issue; prompt-supplied issue id arguments MUST be
   rejected.
-- Suggested baseline tools: `linear_get_current_issue`, `linear_get_subissues`,
-  `linear_get_parent_issue`, `linear_get_comments`, `linear_get_related_issues`,
-  `linear_update_state`, `linear_add_comment`, `linear_update_comment`, `linear_delete_comment`,
-  `linear_attach_url`, `linear_attach_file`, `linear_create_subissue`, `linear_update_subissue`,
+- Suggested baseline tools: `linear_update_state`, `linear_add_comment`, `linear_update_comment`, `linear_delete_comment`,
+  `linear_attach_url`, `linear_attach_file`, `linear_create_subissue`,
   `linear_add_blocked_by`, `linear_create_project_update`, `linear_create_document`,
   `linear_update_document`, `linear_get_document`, `linear_update_issue_summary`,
   `linear_record_walkthrough_proofs`, `linear_request_human_action`, and
   `linear_withdraw_human_action`.
 - `linear_add_comment` MAY take a `parent_id` naming a comment on the current issue; the comment is
-  then posted as a reply under it. `linear_get_comments` SHOULD return each reply's parent id.
-- `linear_get_related_issues` MAY read beyond the current issue, but only inside its family: the
-  issues it blocks or is blocked by, its parent, its siblings (the parent's other children) and its
-  sub-issues. Without arguments it lists them as summaries. With an `identifier` (and an optional
-  `comment_limit`) it reads that one issue's title, description, state, labels and comments,
-  wrapped, truncated and secret-redacted like the current issue's reads, so a sub-issue can read
-  its siblings' QA reports and its parent's workpad. Any other identifier MUST
-  fail with an explicit error that lists the family, before the issue is read. It stays read-only
-  and is available to the read-only reviewer and QA scopes.
-- Reads whose issue descriptions and comments reach the agent (`linear_get_current_issue`,
-  `linear_get_comments`, `linear_get_subissues`, `linear_get_parent_issue`, a
-  `linear_get_related_issues` read by `identifier`, and the dispatch
-  enrichment that supplies the prompt's description and comments) SHOULD ask Linear for pre-signed
+  then posted as a reply under it.
+- No Linear tool an agent is given MUST return or change the title or description of a filed
+  ticket, at any depth of a response. A run reads its ticket's ask and plan from Symphony's record (`ticket_plan`).
+  `linear_create_subissue` is the one tool taking a ticket title and description, for the ticket it
+  creates; `linear_update_issue_summary` writes only Symphony's summary block and returns no
+  description text.
+- Reads whose text reaches the agent (`linear_get_document`) SHOULD ask Linear for pre-signed
   upload URLs with the `public-file-urls-expire-in` header, so the agent can download attached
   images and files from `uploads.linear.app` without a Linear credential. The Elixir
   implementation signs for six hours, re-signs on every read, and lists `uploads.linear.app` in the
@@ -5351,27 +5454,23 @@ Scoped Linear tool extension contract:
   list of issue identifiers, and MUST reject team, project, parent, assignee, and state arguments.
   Each `blocked_by` identifier MUST name a sub-issue of the current issue (an existing child, or
   one the run created earlier); otherwise the call MUST fail with an explicit error before the
-  issue is created. Accepted identifiers become stored `done` dependencies of the new issue,
-  written right after it (the records take the new issue first); no tracker link is written. Without a `priority`, the new issue MUST inherit the current issue's priority. When the
-  current issue is a plan parent (the `plan` or `breakdown` label), the new issue MUST land in the
-  team's `Backlog` state (falling back to a `backlog`-type state), where the plan's approval promotes
-  it. Otherwise it MUST land in the team's `Todo` state, and the current issue MUST get a stored
-  `done` dependency on it (after the `blocked_by` ones), so the split-off work lands first and the
-  current issue continues once it is done, with no person promoting or linking anything; a
-  dependency the store refuses MUST fail with an explicit error naming the created issue, so the run
-  can add it with `linear_add_blocked_by`. Title and description
-  MUST pass the same secret scan as comments before any Linear call. Creation MUST NOT be capped per run; a title matching
+  issue is created. The new issue MUST be created in Symphony's record first, through the same
+  creation path as the control API's ticket creation, with a Symphony identifier, the current issue
+  as its parent and the accepted identifiers as stored `done` dependencies written in the same
+  store transaction; its tracker issue is created from the record afterwards, so a tracker that
+  fails or is slow never fails the call, and no tracker link is written. Without a `priority`, the
+  new issue MUST inherit the current issue's priority. It MUST start in `Todo` whatever the current
+  issue is, a plan parent (the `plan` or `breakdown` label) included: no filed issue starts in
+  `Backlog`, and the dependency gate holds it until its `blocked_by` siblings are done. When the
+  current issue is not a plan parent, the current issue MUST get a stored `done` dependency on the
+  new one, so the split-off work lands first and the current issue continues once it is done, with
+  no person promoting or linking anything; a dependency the store refuses MUST fail with an explicit
+  error naming the created issue, so the run can add it with `linear_add_blocked_by`. Title and
+  description MUST pass the same secret scan as comments before anything is created. Creation MUST NOT be capped per run; a title matching
   (ignoring case and spacing) one the run already filed under the same parent MUST be refused with an
   explicit error naming the earlier sub-issue's identifier, and creation MUST be refused when the
   run has no state to check against.
   The read-only reviewer scope MUST NOT advertise or execute it.
-- `linear_update_subissue` MUST only change a child of the current issue that is in `Backlog`; a
-  sub-issue in any other state, or an issue that is not a child, MUST fail with an explicit error
-  and change nothing. It accepts `identifier` and either `title`, `description` and a `blocked_by`
-  list (the complete set of sibling blockers, as stored `done` dependencies: missing ones are
-  stored, ones on siblings left out are removed, ones on non-siblings stay), or `cancel_reason` alone, which is posted on
-  the sub-issue before it moves to the team's canceled state. Text fields MUST pass the same
-  secret scan as comments. The read-only reviewer scope MUST NOT advertise or execute it.
 - `linear_add_blocked_by` MUST only add dependencies to the current issue: it accepts only a
   non-empty `blocked_by` list of issue identifiers and stores one `done` dependency of the current
   issue on each; it writes no tracker link. Every identifier MUST be looked up among the issues
@@ -5408,8 +5507,7 @@ Scoped Linear tool extension contract:
   In the QA scope alone (a QA pass and an epic review), `linear_get_document` MUST also list and
   read the documents the parent issue's runs created (marked by the parent's attachments, listed
   apart from the issue's own); `linear_update_document` still MUST refuse them.
-- `linear_update_issue_summary` is the only tool that writes the current issue's description (the
-  Decisions section is Symphony's own write, outside any tool).
+- `linear_update_issue_summary` is the only tool that writes the current issue's description.
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
   proof; it MUST refuse a check the plan lacks or proves by QA (`proof: qa`, `proof: design`).
@@ -5424,13 +5522,9 @@ Scoped Linear tool extension contract:
   event of a step winning, and never from the description.
   The description's `Proved by:` lines MUST be a projection of those events, rendered between
   `<!-- symphony:proofs:start -->` and `<!-- symphony:proofs:end -->` at the end of the walkthrough in
-  the same pass as the Decisions section, the walkthrough ending at the next heading or at a line
-  opening with a Symphony marker, and never inside another Symphony block. The workpad's `### Plan` and `### Validation` MUST be
-  rendered from the run's `step.*` events between their own markers, leaving every other byte of the
-  workpad as it is, again after each such event whether the step runner or the agent's
-  `ticket_record` records it, one projection of a ticket at a time; an agent's own write of the
-  workpad MUST take the same per-ticket turn and carry the projected sections, so neither write
-  replaces the other's newer text; the summary block's changelog
+  the pause projector's description pass, the walkthrough ending at the next heading or at a line
+  opening with a Symphony marker, and never inside another Symphony block. A run's `step.*` events MUST NOT be
+  projected into a Linear comment; the summary block's changelog
   MUST carry a line per `attempt.pushed` and `verdict.recorded` event, written when the event is
   recorded. `linear_update_issue_summary`
   MUST only write the Symphony summary block between `<!-- symphony:summary:start -->` and
@@ -5444,7 +5538,7 @@ Scoped Linear tool extension contract:
   artifacts and a changelog of dated entries, newest first: each call replaces the status and links
   and prepends one entry dated with the UTC date, and the changelog MUST be capped (the Elixir cap
   is 20, older entries trimmed). Every reader of an issue description that reaches an agent (the
-  issue context in the prompt, `linear_get_current_issue`, the review and QA
+  issue context in the prompt, the review and QA
   prompts, and the acceptance criteria and walkthrough parsers) MUST strip the block, so an agent
   never reads its own summary as requirements. The read-only reviewer and QA scopes MUST NOT
   advertise or execute it.
@@ -5471,8 +5565,7 @@ Scoped Linear tool extension contract:
   NOT be posted again. A request whose title or question a person already answered (the Decisions
   section, or an answered request under the issue) MUST NOT be posted: the result carries the
   recorded answer, which the run applies. Requests
-  MUST be capped per run (the Elixir cap is 5, and 12 on a plan run, the `breakdown` run kind, which
-  asks every choice its plan leaves open in one run) and refused when the run has no state to count
+  MUST be capped per run (the Elixir cap is 5) and refused when the run has no state to count
   against, or when the issue's repository turned human actions off. A request refused for the cap is
   recorded on the ticket as `question.not_asked` with its title and question, asks nothing and pauses
   nothing. The read-only reviewer scope
@@ -5555,12 +5648,31 @@ Scoped GitHub tool extension contract:
   (`gh run view --job <id> --log-failed`), bounded: at most 400 lines per job, each line clipped,
   and at most 10 jobs, counting the rest. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
-- `ticket_events`, `ticket_record` and `ticket_plan`, if exposed, MUST act only on the session's current ticket
-  and take no ticket argument; every run kind gets all three. `ticket_plan` MUST only read: every ask, the
+- `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST take
+  only test files relative to the workspace (a path with `..`, a folder or a path that is not a file
+  is refused), MUST find each file's test framework from the workspace (the nearest project marker
+  at or above it), MUST run each file at most once per round of the run's `code` step (from the
+  latest `step.started` of `code`, else the run's `run.started`), reading only the ticket's record,
+  and MUST return the counts and the failures only, bounded, never the full output. It records the
+  result on the ticket as `tests.ran` with the files that ran.
+- `run_checks`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's) and MUST
+  take no argument: it works on the files the workspace changed against its base, the ones the step
+  list gives its own steps, deleted ones left out. It MUST find what to run from the workspace (the
+  nearest project marker at or above each file) and MUST NOT run a formatter or a check the project
+  does not declare. It runs the formatters in write mode, then the static checks, and MUST return
+  the files it formatted and the findings only, bounded, never the full output; a tool the host
+  does not have is unavailable, not a failure. It MUST run at most three times per round of the
+  run's `code` step, counted from the `checks.ran` it records on the ticket for each call. The step
+  list's own static-checks command MUST use the same definition, in check-only mode.
+- `ticket_events`, `ticket_record`, `ticket_plan` and `ticket_repo`, if exposed, MUST act only on the session's current ticket
+  and take no ticket argument; every run kind gets all four. `ticket_repo` MUST read the repository
+  through the ticket's record (run, then ticket, then repo) and take no repository argument: its key,
+  GitHub repository, base branch and workflow source, or an error when the record names no
+  configured repository. `ticket_plan` MUST only read: every ask, the
   current plan, its checks with the state of each and the tagged notes of the ticket and its parent,
   and for a ticket with no plan a null plan and no checks. `ticket_record` MUST take only the types the
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
-  `evidence`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
+  `evidence`, `tests.ran`, `checklist.answered`, `check.proved` and `note` in any run; `brief.written` in an implementation, rework
   or review-feedback run), MUST refuse a `check.proved` naming no check of the current plan, naming
   the ids the plan holds, MUST fill the event's actor, run, phase
   and head itself, MUST take artifacts only from regular files under the workspace or the run's
@@ -5656,26 +5768,22 @@ Note:
 
 An implementation MUST support these tracker adapter operations:
 
-1. `fetch_candidate_issues()`
-   - Return issues in configured active states for a configured project.
+1. `fetch_candidate_issues_for_repo(repo)`
+   - Return a repository's issues in the configured active states, which the poll files into the
+     service's records.
 
-2. `fetch_issues_by_states(state_names)`
-   - Used for startup terminal cleanup.
+2. `fetch_issue_states_by_ids(issue_ids)`
+   - Used to file a ticket the service has no record of yet.
 
-3. `fetch_issue_states_by_ids(issue_ids)`
-   - Used for active-run reconciliation.
+Once a ticket is filed, nothing reads it from the tracker: the startup terminal cleanup, a start by
+identifier, the pollers and the gates read the service's own record of it.
 
-An implementation that reviews plans (Section 8, plan review rule) also supports:
+An implementation also supports:
 
-4. `fetch_breakdown_history(issue_id)`
-   - Return the issue's state changes (time, from state, to state) and each sub-issue's id,
-     identifier, state, creation time, and latest state-change time. The Linear adapter reads up to
-     50 history entries of the parent and 20 of each of up to 50 sub-issues.
-5. `fetch_plan_comments(issue_id)`
-   - Return the issue's state changes and its comments (id, body, creation time, the thread's
-     first comment id for a reply, and whether an integration posted it). The Linear adapter reads
-     up to 50 history entries and the newest 50 comments.
-6. `create_reply(issue_id, comment_id, body)`
+3. `create_comment_with_id(issue_id, body)`
+   - Post `body` on the issue and return the id the tracker gave the new comment, so a later reply
+     goes under it without reading the comments back.
+4. `create_reply(issue_id, comment_id, body)`
    - Post `body` on the issue as a reply under `comment_id`.
 
 ### 11.2 Query Semantics (Linear)
@@ -5691,7 +5799,7 @@ Linear-specific requirements for `issues.provider == "linear"`:
 - `issues.linear.scope.labels` maps to `labels: { some: { name: { in: [...] } } }`
 - Candidate issue queries build one GraphQL `IssueFilter` variable dynamically,
   omitting unconfigured keys instead of sending null operands.
-- If `issues.linear.assignee` is set, `fetch_candidate_issues()` returns only issues whose Linear
+- If `issues.linear.assignee` is set, `fetch_candidate_issues_for_repo(repo)` returns only issues whose Linear
   assignee matches the configured value by adding `assignee: { id: { in: [...] } }`
   to the server-side candidate filter. The special value `"me"` resolves the current viewer ID.
 - Issue-state refresh still uses the by-id query without an assignee filter and returns requested
@@ -5723,7 +5831,9 @@ Additional normalization details:
 
 - `labels` -> lowercase strings
 - `blocked_by` -> derived from inverse relations where relation type is `blocks`
-- `sub_issues` -> derived from the issue's `children` connection (bounded page)
+- `sub_issues` -> derived from the issue's `children` connection (bounded page); not written to
+  the ticket's record
+- `parent` -> the issue's `parent` (`identifier`, `title`), null when it has none
 - `priority` -> integer only (non-integers become null)
 - `created_at` and `updated_at` -> parse ISO-8601 timestamps
 
@@ -5758,8 +5868,8 @@ Orchestrator behavior on tracker errors:
 - Transient errors (a rate limit, a transport error such as a timeout or refused connection, or an
   HTTP 429/5xx answer) on a Linear call a run makes do not fail the run: the call waits for Linear
   (until the pause ends, or 5 s doubling up to 60 s) and retries in the same run and session, for at
-  most five minutes. This covers the issue enrichment and workpad bootstrap (the Todo → In Progress
-  move, the workpad read and create), the post-turn issue refresh, the dependency-approval move, the
+  most five minutes. This covers the run's claim (the Todo → In Progress
+  move), the dependency-approval move, the
   move after a finished rework or a pushed head with CI running or green, the idle park and its note, and the parent
   walkthrough's parent read, QA report, gap tickets and final state move (the verdict is kept while
   that move waits, for up to 30 minutes rather than five, since a lost verdict means running the
@@ -5772,23 +5882,23 @@ Orchestrator behavior on tracker errors:
 - Usage by caller: count every Linear request against its caller (orchestrator, CI poller, PR review
   poller, post-PR transition, `agent:<identifier>` for an agent run and its tools) over
   a rolling hour, and by query (the GraphQL operation name, `unnamed` without one), and show the
-  counts in the status snapshot (`linear_usage` in `/api/v1/state`).
+  counts in the status snapshot (`linear_usage` in `/api/v1/state`). These counts are in memory, for
+  the rate limit; the record of every request is the audit stream's `linear_request` records
+  (§13.3), which survive a restart.
 - Webhook deliveries: with `linear.webhooks.enabled`, accept Linear's workspace webhook at
   `POST /api/v1/linear/webhook` (`404` while off, `401` when the `Linear-Signature` check fails,
   `200` otherwise, as Linear requires) and count each delivery by `type` and `action`, in memory,
-  in the status snapshot (`linear_webhooks` in `/api/v1/state`). An `Issue` create or update is
-  written into the record the reads already keep of the ticket, as a poll writes it (older than the
-  record: dropped as stale; several repos have a record of it: unrouted, nothing written). A
-  ticket no repo has a record of yet is filed, from a by-id read of it, under the one repo whose
-  poll scope takes the delivery's fields; one no scope or several take, or whose scope the delivery
-  can't settle, is unrouted and the next poll files it. An
-  `Issue` remove marks the record removed, within the request and bounded in time; a failure is
-  logged and counted and the answer stays `200`. Every other read of Linear counts how often the webhook brought a
-  change first (`compare` in `linear_webhooks`). Nothing dispatches from the record yet.
-- Request budget: the CI and PR review pollers each read their watched states once per poll for
-  every repository together, not once per repository; the PR review poller takes an issue it needs
-  from that read before asking Linear for it. With `assignee: me`, the viewer behind the API key is
-  looked up once and reused.
+  in the status snapshot (`linear_webhooks` in `/api/v1/state`). An `Issue` create or update about
+  a ticket Symphony already holds is `unchanged` and writes nothing, whatever it carries. A ticket
+  no repo has a record of yet is filed, from a by-id read of it, under the one repo whose poll scope
+  takes the delivery's fields; one no scope or several take, or whose scope the delivery can't
+  settle, is unrouted and the next poll files it. An `Issue` remove changes nothing. The work runs
+  within the request and bounded in time; a failure is logged and counted and the answer stays
+  `200`.
+- Request budget: the CI and PR review pollers read their watched tickets from Symphony's ticket
+  records, once per poll for every repository together, and make no Linear request; the PR review
+  poller takes an issue it needs outside those from its record. With `assignee: me`, the viewer
+  behind the API key is looked up once and reused.
 
 ### 11.5 Tracker Writes (Important Boundary)
 
@@ -5881,6 +5991,51 @@ Audit records SHOULD include:
 - event-specific details for prompts, tool calls, file changes, PR actions, tracker state/comment
   actions, and token usage when available
 
+Every request sent to the tracker MUST also be written to the audit stream once, durably, so the
+operator can measure what still reads or writes the tracker. In Symphony a `linear_request` record
+(`SymphonyElixir.Linear.Audit`) is written by the one place each kind of Linear request goes
+through: the GraphQL client (`SymphonyElixir.Linear.Client.graphql/3`), file uploads to and
+downloads from Linear's storage (`SymphonyElixir.Linear.Client.storage/2`), and the macOS app's own
+requests, which it reports (`POST /api/v1/control/audit/linear`). It holds `timestamp`,
+`operation` (the GraphQL operation name; `anonymous:<field>` for an unnamed document, `fileUpload`,
+`fileDownload`), `access` (`read` or `write`), `transport` (`graphql`, `upload`, `download`),
+`caller` (`orchestrator`, `ci_poller`, `pr_review_poller`, `human_actions`,
+`conductor`, `agent:<identifier>`, `mac_app`, `pause_projector`, `setup`, `pr_watcher`,
+`linear_webhook`, `other`; `other` only for code that names no caller), `tool` (the agent tool,
+when one made it),
+`issue_id` and `issue_identifier` (the ticket the request concerns), `repo_key`,
+`run_id` and `run_kind` (when a run made it), `filed` (whether Symphony held a record of the ticket
+when it was sent: a touch of a filed ticket, else ingest), `outcome` (`ok`, `error`,
+`rate_limited`), `status` (the HTTP status), `sent` (false when nothing left Symphony: the local
+rate-limit gate refused it, or no key) and `duration_ms`. It MUST NOT hold the variables, a body, a
+URL, a header or a token: names and ids only. A retry is a new request and a new record.
+
+The ticket a request concerns is the one its `issueId` variable names; else the one its caller
+names when it sends it, whatever the document calls it (`$id`): a read by id or by identifier, the lookup of a ticket's id, a relation made
+from a ticket; else the run's ticket. Nothing else of the variables is read. The ticket is resolved
+against Symphony's record by id or by identifier, which gives the record's id, identifier and repo
+and decides `filed`; a ticket with no record keeps the id or the identifier it was named by. A
+request about several tickets (the read by ids) is still one record: it names them all in
+`issue_ids` (with no `issue_id`) and the ones Symphony held a record of in `filed_issue_ids`, and
+it is `filed` when one of them is.
+
+A request names the caller that knows it made it, whatever process runs it: the pause projector's labels, description
+and comments are `pause_projector` and name their ticket; the setup checks' team, label and project
+reads are `setup`; the PR watcher's moves are `pr_watcher`; the observation of a webhook delivery is
+`linear_webhook`. Each keeps the caller of the run or process that asked for it when that one names
+its own (an agent's tool call stays `agent:<identifier>`). An agent tool's call made through the
+tool server a run's harness reaches carries the tool, the run's ticket, repo, run id and run kind.
+
+Every Linear webhook delivery received is written as a `linear_webhook_delivery` record:
+`webhook_type`, `action`, `issue_id`, `issue_identifier` (an `Issue` delivery's own; for another
+type, such as a `Comment`, the issue it belongs to), `filed` (whether Symphony held a record of
+that ticket before the delivery was observed, read from that record for every delivery type; false
+for a delivery with no ticket or a rejected one), `outcome` (`acted_on` when the
+observation filed the ticket, `unchanged` when it failed, `dropped` for a ticket already held, one
+no repo takes, or a delivery not observed, `rejected` for a delivery refused with `401` or `404`)
+and `detail` (the observation, or the reason it was rejected). A rejected delivery's payload is
+unverified, so its record holds the reason only.
+
 Prompt audit records MUST NOT store full prompt bodies. They SHOULD store a prompt hash and a
 short redacted preview. Configured secrets and secret environment values MUST be scrubbed before
 records are written.
@@ -5942,10 +6097,10 @@ SHOULD return:
 - `providers` (every provider some harness reaches, in use first, then not in use), each with
   `provider`, `name`, `in_use` (a kind of run or one of its fallbacks names it), `paused` and
   `paused_since` (the Director's pause of the provider), `held` and `held_until` (a usage limit
-  holds it, until the latest resume time of its holds), `usage_windows` (each window Symphony read
-  for it from its runs or its usage API: `name`, `utilization` from 0 to 1, `resets_at`; shortest
-  first: `five_hour`, the `seven_day` weeks, `monthly`, then any other by name; empty when it can
-  read none), `harnesses` (those that reach it), `kinds` and `fallback_for` (the kinds of run whose own
+  holds it, until the latest resume time of its holds), `usage_windows` (each window read from
+  the provider when the state is asked for, or the latest reading from a read or a run when that
+  read fails: `name`, `utilization` from 0 to 1, `resets_at`; shortest first: `five_hour`, the
+  `seven_day` weeks, `monthly`, then any other by name; empty when it has none), `harnesses` (those that reach it), `kinds` and `fallback_for` (the kinds of run whose own
   choice, or one of whose fallbacks, is on it), `working` (runs working on it now),
   `tokens_today` (its runs' tokens on the daily budget's UTC day), `reserve` (its
   `execution.providers.<provider>.reserve`, null when it has none or Symphony can't read its usage)
@@ -6171,12 +6326,12 @@ Minimum endpoints:
   - `uptime_seconds` is how long the Symphony answering has run, in whole seconds; the Mac app's
     Diagnostics view shows it.
   - `phases` lists the phases of the one ticket state machine (Section 7), once and in board
-    order: `Backlog`, `Todo`, `In Progress`, `Code Review`, `QA`, `Merging`, `Rework`, `Plan
-    Review`, `Epic Review`, `Waiting on sub-tickets`, `CI Fix`, then any other active state, then
+    order: `Backlog`, `Todo`, `In Progress`, `Code Review`, `QA`, `Merging`, `Rework`,
+    `Epic Review`, `Waiting on sub-tickets`, `CI Fix`, then any other active state, then
     the closed states. Each has its `name` as the workflow names it (a renamed phase state goes by
     its configured name, the one the repo's Linear team shows) and `dispatches`, true when entering
     it starts a run: the active states and the phase states Symphony runs in, never `Backlog`,
-    `Plan Review`, `Waiting on sub-tickets` or a closed state. A phase the config leaves out (a
+    `Waiting on sub-tickets` or a closed state. A phase the config leaves out (a
     phase state turned off with `null`, an unlisted active state) is not listed. The Director's
     Move to… menu lists them, and `POST /api/v1/control/move` accepts any of their names.
   - `shipped_today` lists the tickets Symphony saw reach a done state today, newest first, each with
@@ -6431,9 +6586,8 @@ Minimum endpoints:
         "last_rejected_reason": null,
         "counts": [{"type": "Issue", "action": "update", "count": 3}],
         "rejected_reasons": [],
-        "observations": {"updated": 3, "unchanged": 0, "stale": 0, "unrouted": 0, "removed": 0, "no_record": 0, "error": 0},
-        "recent": [{"type": "Issue", "action": "update", "identifier": "MT-649", "observation": "updated", "received_at": "2026-02-24T20:14:59Z"}],
-        "compare": {"webhook_first": 3, "poll_first": 0, "poll_first_recent": []}
+        "observations": {"updated": 1, "unchanged": 2, "unrouted": 0, "error": 0},
+        "recent": [{"type": "Issue", "action": "update", "identifier": "MT-649", "observation": "unchanged", "received_at": "2026-02-24T20:14:59Z"}]
       },
       "orchestrator": {
         "message_queue_len": 0,
@@ -6599,7 +6753,7 @@ Minimum endpoints:
     `repositories[<key>].route.team` when that is exactly one team); the labels Symphony applies
     or reads, in each routed team, from one labels read per team: one missing (an `error` for
     `Blocked`, `Needs Decision` and the CI labels, which count only spelled exactly; a `warning`
-    for `plan` or `breakdown`, `qa:skip`, `protected-paths-approved`, `skip-update-hold` and
+    for `qa:skip`, `protected-paths-approved`, `skip-update-hold` and
     each `escalate.labels` entry, which count in any case),
     with a `create_label` fix for the exact name; a label close to one of them (only case or
     spaces apart, or a short edit distance) or one that is both a team and a workspace label (a
@@ -6607,7 +6761,7 @@ Minimum endpoints:
     `escalate.labels` list (a `warning` with a `config_edit` `remove` of it) or on polled open
     tickets (a `warning` naming them). The workflow states, in each routed team, from one states read
     per team: a state of the ticket machine the team lacks (`Todo`, `In Progress`, `Code Review`,
-    `QA`, `Merging`, `Rework`, `Plan Review`, `Epic Review`, `Waiting on sub-tickets`, `CI Fix`,
+    `QA`, `Merging`, `Rework`, `Epic Review`, `Waiting on sub-tickets`, `CI Fix`,
     `Done`, `Canceled` or `Cancelled`, the phase and waiting states by their `issues.states.*`
     names, one turned off with `null` not wanted; an `error` saying where tickets stop, with a
     `create_state` fix of its type, placed just after the machine state of that type before it, or
@@ -6684,29 +6838,16 @@ Minimum endpoints:
     last), for the Mac app's Inbox. Read-only, served like `/api/v1/state`, and it MUST make no
     tracker request: the implementation builds it on each read from its own records of the tickets.
   - The Elixir implementation (`SymphonyElixir.Inbox`) reads the run store's ticket records on each
-    request (`SymphonyElixir.Inbox.FromRecord`): a plan in `Plan Review` with the brief captured when
-    it entered review, each open question, and each pause reason a person may release. Nothing is
+    request (`SymphonyElixir.Inbox.FromRecord`): each open question, and each pause reason a person may release. Nothing is
     polled or cached, so an answer, an Unblock or a Stop shows on the next read. GitHub is read for
     the pull requests an item names only when the item changed since it last read them.
-  - Each record gives, in this order of precedence: one `plan` item (label `plan` or `breakdown`, in
-    `Plan Review`, with its captured brief), else one `action` item per open question, else one
+  - Each record gives, in this order of precedence: one `action` item per open question, else one
     `blocked` item for a pause reason a person may release; and one item per quality-gate hold or
     skip (`awaiting_clarification`, `skipped`), with `kind` `clarify`. An issue the orchestrator sees
-    running, or watches outside `Plan Review`, is dropped unless a pause holds it.
+    running, or watches, is dropped unless a pause holds it.
   - Each item has `issue_id`, `identifier`, `title`, `repo_key`, `kind`, `state`, `ask` (one line:
-    the review brief's `**What to review:**` line, the request's title, or what the quality gate
-    asks), `waiting_since` (the later of the latest move into its state and its newest open
+    the request's title, or what the quality gate asks), `waiting_since` (the later of the latest move into its state and its newest open
     request; for `clarify`, when the gate scored it), `waiting_seconds`, `url` and `review`:
-    - `plan`: `brief`, the latest `## Review brief` comment parsed into
-      `headline`, `what_to_review` (`text` and `links`), `what_changed`, `decisions` (`question`,
-      `options`, `recommendation`, `recommended`: the index of the recommended option, null when it
-      can't be told), `moves` (`approve`, `change`, `reject`), with `format`
-      `parsed`; a brief without a `**What to review:**` line comes as `{"format": "raw",
-      "markdown": ...}`; null without a brief, `sub_tickets` (`identifier`, `title`, `url`,
-      `state`) in landing order, and `unapplied_answers`: how many of the plan's requests a person
-      answered since the plan last moved into `Plan Review`, which no revision has applied yet,
-      and `unasked_choices`: the titles of the choices its latest run could not ask because it
-      reached its limit of requests (`question.not_asked`), without those a later request asked.
     - `action`: `title`, `question`, `why`, `if_unanswered`, `unblocks`, `steps`, `options`
       (`label`, `effect`, `recommended`, `tradeoffs`: `kind` and `text`), `recommendation_reason`
       and `requested_at`.
@@ -6754,26 +6895,8 @@ Minimum endpoints:
     ```json
     {
       "generated_at": "2026-10-07T14:20:00Z",
-      "counts": {"total": 2, "plan": 1, "pr": 0, "action": 0, "clarify": 1, "blocked": 0, "waiting": 0},
+      "counts": {"total": 1, "pr": 0, "action": 0, "clarify": 1, "blocked": 0, "waiting": 0},
       "items": [
-        {
-          "issue_id": "i-330",
-          "identifier": "SHOP-330",
-          "title": "Saved searches",
-          "repo_key": "shop",
-          "kind": "plan",
-          "state": "Plan Review",
-          "ask": "Approve the saved-searches plan.",
-          "waiting_since": "2026-10-07T12:49:00Z",
-          "waiting_seconds": 5460,
-          "url": "https://linear.app/acme/issue/SHOP-330",
-          "review": {
-            "brief": {"format": "parsed", "headline": "Approve the saved-searches plan.", "what_to_review": [], "what_changed": [], "decisions": [], "moves": []},
-            "sub_tickets": [],
-            "unapplied_answers": 0,
-            "unasked_choices": []
-          }
-        },
         {
           "issue_id": "i-341",
           "identifier": "SHOP-341",
@@ -6810,8 +6933,8 @@ Minimum endpoints:
 - `GET /api/v1/initiatives`
   - Returns the parents Symphony split (its ticket record holds a `split` plan, or a sub-ticket it
     filed under the parent, a `ticket.filed` of kind `split_off`) that the operator follows to done,
-    for the Mac app's Initiatives: active ones, then those in review (the Plan Review state or
-    `Epic Review`), then those done in the last 7 days. A tracker label (`plan`, `breakdown`) lists
+    for the Mac app's Initiatives: active ones, then those in review (`Epic Review`), then those
+    done in the last 7 days. A tracker label (`plan`, `breakdown`) lists
     nothing: a labelled ticket Symphony did not split is left out. A canceled parent, one in Backlog
     or Triage, one with no sub-ticket yet and one done earlier are left out. Read-only, served like
     `/api/v1/state`, and it MUST make no tracker request: the implementation builds the list from
@@ -6822,7 +6945,7 @@ Minimum endpoints:
     phase, or null), `tokens` (the sub-tickets' ended runs' tokens, summed from their
     ledgers), `sub_tickets`, `counts` and `slot`.
   - `sub_tickets` are the parent's sub-tickets as Symphony's records link them (the records that
-    name it as their parent and the sub-issues its record lists), a done one kept under its parent,
+    name it as their parent), a done one kept under its parent,
     in landing order (the stored dependencies between them, then creation order; a cycle is broken
     by creation order), canceled ones left out. Each has `issue_id`, `identifier`, `title`, `state`, `url`,
     `completed_at` (when its record entered a terminal phase, or null), `pull_request` (the number of the pull request its
@@ -6905,6 +7028,16 @@ Minimum endpoints:
     MUST make no Linear request. `docs/control-api.md` documents the shapes; a malformed query is
     `400` `invalid_query` and an unknown view `404` `view_not_found`.
 
+- `GET /api/v1/usage/readings?provider=&window=&since=&until=`
+  - Every usage reading Symphony received, oldest first, kept append-only in the run store for 90
+    days: each window a run reported (a Claude `rate_limit_event`, allowed or a limit hit) with the
+    run that reported it (run id, ticket, run kind, model, effort), and each window of a direct read
+    of a provider's usage, with no run. Each holds the time it was received, provider, window, the
+    utilization exactly as reported, `resets_at` and status; a reading equal to the one before it
+    is kept too. `provider` and `window` narrow it, `since` and `until` are inclusive ISO 8601
+    bounds on the received time; a malformed time is `400` `invalid_query`. The latest windows, the
+    holds and the reserve never read it.
+
 - `GET /api/v1/learnings?repo=&tag=&q=`
   - The learnings of every configured repo, from the learnings store, newest first. `repo` keeps one repo key, `tag` one tag, and `q` the records
     whose rule, evidence, tags or ticket identifier contain the text, in any case; a blank filter is
@@ -6915,14 +7048,33 @@ Minimum endpoints:
   - The response also has `filters` (the filters applied) and `repos` and `tags`: every repo key
     and tag the records have, before filtering.
 
-- `GET /api/v1/audit?from=&to=&issue=&repo=&type=&run_id=&since=`
+- `GET /api/v1/audit?from=&to=&issue=&repo=&type=&run_id=&caller=&operation=&access=&since=&until=`
   - The local audit records of the inclusive UTC date range (default today), oldest first, as NDJSON
     (`application/x-ndjson`), redacted; the filters
-    match exactly. `download=1` adds a `content-disposition` for `symphony-audit.ndjson`.
+    match exactly. `caller`, `operation` and `access` (`read` or `write`) are fields of the Linear
+    request records (§13.3), and `issue` also matches a record that names the ticket among its
+    `issue_ids`; `since` keeps records at or after a timestamp and `until` those before
+    one. `download=1` adds a `content-disposition` for `symphony-audit.ndjson`.
   - `limit=N` pages from the start of the range: `x-next-cursor` names the cursor that reads the
     next page with `cursor=`. `last=N` instead serves the N newest matching records (still oldest
     first) and sets `x-audit-truncated: true` when older ones matched too; it can't be combined
     with `limit` or `cursor`. A bad filter returns `400` `invalid_audit_filter`.
+
+- `GET /api/v1/audit/linear/summary?from=&to=&since=&until=&issue=&repo=&caller=&operation=&access=&run_id=`
+  - The Linear audit records (§13.3) of the range, counted: `requests` (`total`, `sent`, `reads`,
+    `writes`, and the same counts under `filed`, touches of a ticket Symphony held a record of, and
+    `ingest`, the rest), `by_ticket` (keyed by `issue_id`, else the identifier of a ticket with
+    no record, `none` for requests about no ticket, with its `issue_identifier`; a request about
+    several tickets counts once under each, filed or ingest as that ticket was, so the rows can sum
+    past `requests.total`), `by_caller` and `by_operation`, each row with the same counts and
+    largest first, and `webhook_deliveries` (`total`, `by_outcome`). The response also has `from`,
+    `to`, `since` and `until`. A bad filter returns `400` `invalid_audit_filter`.
+
+- `POST /api/v1/control/audit/linear` (control token)
+  - The macOS app reports a Linear request it sent itself (its Add Repo sheet lists Linear's
+    projects, teams and labels with the key): `operation`, `access`, `outcome`, `duration_ms` and an
+    optional `status`. It writes the `linear_request` record under the caller `mac_app` and answers
+    `202`; a malformed report is `400` `invalid_report`.
 
 - `GET /api/v1/audit/verify?date=` (or `from=&to=`, at most 31 days; default today)
   - The hash-chain verification of each day's audit file, for the Mac app's Audit view. `days`
@@ -7048,7 +7200,8 @@ Minimum endpoints:
     run_number, model, model_name, effort, status, verdict, started_at, ended_at, exit, head, summary,
     outcome, events}` (`model_name` the model as a person reads it: `claude-opus-5-5` is "Claude Opus
     5.5"; `outcome` how an ended run came out in a few words, null while it runs: the question its last
-    step asked, else its verdict, else its exit, "Asked you a question", "Approved", "Pushed and handed off"),
+    step asked, else its verdict, else its exit, "Asked you a question", "Approved", "Pushed and handed off";
+    the last only for a run whose kind pushes, implementation, rework, review feedback or CI fix),
     placed where its first event on the page falls. Its header is read from the ticket's whole
     history: `model` and `effort` are the ones its run kind's entry resolved when it was dispatched (its
     `run.started`, else its `run.ended`; null when it resolved none), `status` is `ended` once its `run.ended` is written and `running` before that
@@ -7153,9 +7306,9 @@ Minimum endpoints:
     the stop asks for a poll at once. The pause is kept in the run store, so it survives a restart;
     beside it, and after it, the stop sets a `Blocked` hold of type `operator_stop`, so the ticket
     carries the `Blocked` label and the Inbox lists it as "Stopped by you".
-  - Each poll reads the stopped tickets by id. One that is gone, terminal or no longer in an active
-    state, or whose state was written after the stop (a move on the board), loses the reason and its
-    hold. One still active stays skipped until a person acts: `unblock` runs it again in place and
+  - Each poll reads the stopped tickets from their records. One that is gone, terminal or no longer
+    in an active state, or whose state was written after the stop (a move through Symphony), loses
+    the reason and its hold. One still active stays skipped until a person acts: `unblock` runs it again in place and
     `restart` starts it over, each clearing the reason and the hold.
 
 - `POST /api/v1/control/message`, and its alias `POST /api/v1/control/note` (OPTIONAL)
@@ -7170,12 +7323,8 @@ Minimum endpoints:
     (with the `grooming` junction on, not finished, no question open) is groomed first, outside any
     dispatch, and the message is answered once its plan exists; its first run then works from that
     plan and is not given the message. A Grooming there that writes no plan is a failed try of the
-    message, never one of the dispatch's Grooming tries. A person's edit of a groomed ticket's
-    Linear description, once Symphony wrote it, is recorded as such a message (`source:
-    linear_description`) when its text is none of Symphony's own projections, asks or earlier
-    edits, compared in the form Linear stores markdown in (list markers, backslash escapes,
-    emphasis marks and white space set aside), and is answered the same way; a turn that changes
-    the ask for it must name the words the edit adds (`added`), which are recorded as the ask. That turn may record a new plan version and the message as an ask, steer or stop the
+    message, never one of the dispatch's Grooming tries. A message is the only way a filed ticket's
+    ask changes: Symphony never reads its Linear description, title or comments back into it. That turn may record a new plan version and the message as an ask, steer or stop the
     working run, change the ticket's sub-tickets or waive a check; on a finished ticket it may only
     reply or have a new, related ticket created. A turn that fails is tried again with the reason
     in its facts, and after 3 failed tries Symphony's own reply says that nothing was done and why
@@ -7257,6 +7406,18 @@ Minimum endpoints:
     (a section written inline, an unreadable file) is `502` `config_error` with why. Requires the
     control bearer token.
 
+- `POST /api/v1/control/providers/:provider/reserve` (OPTIONAL)
+  - Sets where new runs on a provider stop (`execution.providers.<provider>.reserve`): `percent`, a
+    whole percent from 1 to 100 (95 is written as `0.95`), or null for no reserve. It writes that one
+    line of Symphony's own `symphony.yml`, as the slot count is written, so a Director that names no
+    `symphony.yml` of its own can change the reserve. The orchestrator reads the reserves again in the
+    same call and decides the provider's holds at once, as a reload of a changed reserve does, so a
+    state read made after the answer shows the new reserve.
+  - Answers `200` with `provider`, `reserve` (the share, null for none) and `percent`. A provider whose
+    usage Symphony doesn't read, a missing `percent` or one that isn't a whole number from 1 to 100 is
+    `422` and leaves the file as it is; a file the line editor can't change is `502` `config_error`
+    with why. Requires the control bearer token.
+
 - `POST /api/v1/control/view` and `DELETE /api/v1/control/view/:id` (OPTIONAL)
   - Create a saved view (`name`, `filters`, `columns`, `sort`), update the one an `id` names (its
     creation time kept), or delete one. Each is validated against the ticket entity's column
@@ -7276,38 +7437,24 @@ Minimum endpoints:
 
     | Move | From | To | Comment |
     | --- | --- | --- | --- |
-    | `approve_plan` | a plan in `Plan Review` | the waiting state | none; Symphony promotes its `Backlog` sub-tickets as for a person's approval |
-    | `rework` | a plan in `Plan Review` | `Rework` | `reason` (required), posted before the move |
-    | `restart` | any open ticket | `In Progress`, after the reset | `reason` (required), posted before the move; the reset (close the pull requests, remove the workspaces, supersede the workpad) runs first, and a reset that fails answers `502` `restart_incomplete` and makes no move |
-    | `decisions` | a plan in `Plan Review` | `Rework` through `plan_revise` for a plan under review (its revision), no move for an approved plan | each pick naming its `question_id` or its `request_comment_id` answers that Question first, then is posted as a reply under its request, the rest in one comment; `picks` are required (`[{"question", "answer", "text", "question_id", "request_comment_id"}]`) |
-    | `changes` | a plan in `Plan Review` | as `decisions` | `reason` (required), posted before the move |
+    | `restart` | any open ticket | `In Progress`, after the reset | `reason` (required), posted before the move; the reset (close the pull requests, remove the workspaces) runs first, and a reset that fails answers `502` `restart_incomplete` and makes no move |
     | `backlog` | any open ticket | `Backlog` | `note` (optional), posted before the move |
     | `unblock` | any ticket waiting on an access, dispatch-loop, quiet-handoff or operator-stop hold | no move; the hold clears and the ticket continues in place | one comment, posted after the hold clears |
     | `decide` | any ticket waiting on a `Needs Decision` hold | no move, else the state `move` names (`rework` or `done`), through the guard | the answer, written to the Question `question_id` names (or the one the request comment `request_comment_id` names in its hidden line, still accepted) before any Linear request, then posted as a reply under the request comment; `picks` are required |
     | `undo` | the state the ticket's last move put it in | the state it came from; a `decide` also reopens its Question and sets its hold again | none |
 
-  - `decisions` and `changes` start the plan's revision themselves, on every round, rather than
-    wait for the plan comment poll: the move to `Rework` is recorded as Symphony's own, so the
-    plan's sub-tickets are kept, and as a `plan_review` `verdict.recorded` and a `phase.entered`
-    event naming the move. When Linear refuses that move, the answers stay posted and the move
-    answers `502` `move_incomplete` (`failed`: `revise`); the plan stays in `Plan Review` and the
-    Inbox counts the answers as `unapplied_answers`. Neither move is undoable.
-  - The comments are the Director's, not Symphony's: none starts like a comment Symphony posts
-    itself, so the plan comment poll counts them as a person's too.
   - `undo` takes back the last move on the ticket within 10 seconds of it, only while the ticket is
-    still where the move put it and, for an approved plan, before Symphony promoted its sub-tickets;
-    otherwise it answers `409`. A comment the move posted stays. A `restart` is never undoable: it
-    closed the pull request, removed the workspace and superseded the workpad, none of which comes
+    still where the move put it; otherwise it answers `409`. A comment the move posted stays. A `restart` is never undoable: it
+    closed the pull request and removed the workspace, neither of which comes
     back, so `undo` answers `409` and the ticket stays in `In Progress`.
   - `decide` reads the ticket from its record, so it answers with Linear down: the Question is
     answered (`question.answered`), the hold clears, and the Inbox drops the request's row at once.
     A reply Linear refuses is marked pending on the record (`question_answer`), and the reconciler
-    posts it and records the answer in the Decisions section once Linear answers. A `decide` is
+    posts it once Linear answers; the answer is on the ticket's record from the start. A `decide` is
     undoable whether or not it moved the ticket: `undo` reopens the Question (`question.reopened`),
     which pauses the ticket on it again, and the replies before the reopen no longer count; the
     Decisions entry of the answer taken back stays, but the PR watcher no longer reads it as an
-    answer. `decisions` answers each pick's Question first too: a reply Linear refuses is marked
-    pending the same way, and the hold still clears.
+    answer.
   - A `decide` with no `issue_identifier` and a `question_id` answers the open question asked on
     Symphony itself or on a repository with that id: the first pick's answer is written to it
     (`question.answered` on the subject's own stream), its pause reason clears and the Inbox row
@@ -7315,7 +7462,7 @@ Minimum endpoints:
     again, which reruns it on `Rerun the build`). It answers `{move, subject, repo_key,
     question_id, option, answered}`, `404` (`question_not_found`) when no such question is open,
     and `422` without `picks`.
-  - A pick of `decide` or `decisions` may carry `text`, the person's own words: the pick then
+  - A pick of `decide` may carry `text`, the person's own words: the pick then
     answers in those words, as the Inbox's "Answer in my own words…" does, so the Question is
     answered with them and the decision on the ticket shows them. An `answer` naming one of the
     Question's options stays the pick: the option decides what the answer does (a loop-guard
@@ -7343,17 +7490,17 @@ Minimum endpoints:
   - When Linear takes the first of a move's two writes and refuses the second, the move answers
     `502` `move_incomplete` with a message that says what was already done, and still writes the
     audit record of what changed, with `failed` naming the write that didn't happen (`comment` or
-    `move`). A `rework` or `backlog` comment posted without its move is not posted
+    `move`). A `backlog` comment posted without its move is not posted
     again when the same move is sent again while the ticket is still in the same state.
   - Suggested response shape:
 
     ```json
     {
-      "move": "approve_plan",
+      "move": "backlog",
       "issue_id": "def456",
       "issue_identifier": "SHOP-330",
-      "from_state": "Plan Review",
-      "to_state": "Waiting on sub-tickets",
+      "from_state": "Todo",
+      "to_state": "Backlog",
       "moved": true,
       "commented": false,
       "undo_window_ms": 10000
@@ -7827,17 +7974,13 @@ function run_agent_attempt(issue, attempt, orchestrator_channel, verification, r
       verification_port_pool.release(verification)
       fail_worker("agent turn error")
 
-    refreshed_issue = tracker.fetch_issue_states_by_ids([issue.id])
-    if refreshed_issue failed:
-      agent_adapter.stop_session(session)
-      run_hook_best_effort("after_run", workspace.path, env=hook_env)
-      dev_server.stop_best_effort(dev_server)
-      verification_port_pool.release(verification)
-      fail_worker("issue state refresh error")
+    -- The run keeps the issue it started with (its repo_key included) and never reads it from
+    -- the tracker again: what it must know after a turn comes from Symphony's record.
+    record = ticket_record.get(issue.repo_key, issue.id)
+    if record is missing:
+      break
 
-    issue = refreshed_issue[0] or issue
-
-    if issue.state is not active:
+    if record.phase is not active:
       break
 
     if turn_number >= max_turns:
@@ -7888,7 +8031,7 @@ on_retry_timer(issue_id, state):
   if missing:
     return state
 
-  candidates = tracker.fetch_candidate_issues()
+  candidates = records.candidates()
   if fetch failed:
     return schedule_retry(state, issue_id, retry_entry.attempt + 1, {
       identifier: retry_entry.identifier,
@@ -8017,7 +8160,6 @@ infrastructure.
 - Per-repo candidate fetch tags returned issues with `repo_key`.
 - Duplicate issue IDs across repo candidate result sets become conflict rows and are excluded from
   dispatch.
-- Empty `fetch_issues_by_states([])` returns empty without API call
 - Pagination preserves order across multiple pages
 - Blockers are normalized from inverse relations of type `blocks`
 - Labels are normalized to lowercase
@@ -8061,37 +8203,15 @@ infrastructure.
   a slot frees
 - `Todo` issue with non-terminal blockers is not eligible
 - `Todo` issue with terminal blockers is eligible
-- plan parent with an approved non-terminal sub-issue is not eligible; once every sub-issue
+- plan parent with a non-terminal sub-issue is not eligible; once every sub-issue
   is terminal it is eligible
-- plan parent in `Todo` or `In Progress` whose non-terminal sub-issues are all in `Backlog`
-  is eligible as a `breakdown` run and is not moved to the waiting state
-- a person's comment on a plan parent in `Plan Review` with an unapproved plan moves it to
-  `Rework`; the service's own comments, a supervisor's notes (`Supervisor review:`,
-  `Supervisor note:`) and integration bots' comments move nothing; a person's
-  comment made while the revision run worked moves it again once it is back in `Plan Review`; a
-  top-level comment on an approved plan gets one reply and moves nothing, and a reply inside a
-  thread or a comment from before the service started gets none
-- plan parent in `In Progress` with an approved non-terminal sub-issue moves to the waiting state;
-  a plan parent in the waiting state whose sub-issues are all terminal, or that has none left (each
+- a plan parent in the waiting state whose sub-issues are all terminal, or that has none left (each
   re-parented to another epic or deleted), moves to `Epic Review`; a non-plan ticket the merge put
   there with none left moves to `Done` on every poll, whether or not a slot is free or a dispatch
   pass runs, so the first poll after a start also closes one left waiting; its status reads
   "Closing", never "The epic review is next"
-- a child's webhook delivery that moves it to another parent, or files, removes or changes the
-  state of it, reads its old and new parent again by id, so their sub-issue lists are current within
-  seconds; the reconcile reads by id the parents in `Plan Review`, the waiting state and
-  `Epic Review` its poll did not return
-- plan parent moved from `Plan Review` to the waiting state has its `Backlog` sub-issues moved
-  to `Todo` within one poll; sub-issues in other states, or moved back to `Backlog` after the
-  approval, are left alone, and a re-poll moves nothing
-- plan parent parked from `In Progress` to the waiting state has nothing promoted
-- plan parent the poll cache shows `In Progress` but a fresh read shows `Plan Review` is not
-  moved, and its `Backlog` sub-issues stay there
-- a waiting-state move the service made itself is never an approval, even from `Plan Review`
-- plan parent in `Rework` has the rejected plan's pre-`Rework` `Backlog` sub-issues
-  cancelled, leaves a `Backlog` sub-issue a person created outside that run alone, is not held
-  by its open sub-issues, and is not dispatched until the cancel succeeds
-- each promote and cancel batch posts one comment on the parent listing the moved identifiers
+- a parent's sub-issue list follows its sub-tickets' records: a sub-ticket Symphony files under it
+  and each phase Symphony writes on one update the parent's entry for it, with no read of Linear
 - Active-state issue refresh updates running entry state
 - Non-active state stops running agent without workspace cleanup
 - Terminal state stops running agent and cleans workspace
@@ -8197,9 +8317,9 @@ infrastructure.
 - Service CLI exits with success when application starts and shuts down normally.
 - Service CLI exits nonzero when startup fails or the host process exits abnormally.
 - One-shot CLI mode is `symphony run <issue-identifier> [--config path] [--timeout duration] [--no-retry]`.
-- One-shot mode loads `symphony.yml` and the matched repo `WORKFLOW.md` through the normal config
-  and repo-route resolution path, resolves the issue through the tracker, and runs exactly one
-  synchronous issue lifecycle.
+- One-shot mode loads `symphony.yml`, reads the issue and its repo from Symphony's record of it (an
+  issue Symphony holds no record of is not found), loads that repo's `WORKFLOW.md`, and runs exactly
+  one synchronous issue lifecycle.
 - One-shot mode starts only the runtime dependencies needed by the agent path, durable run store,
   scoped tools, and verification support. It MUST NOT start the polling loop, HTTP server,
   dashboard, PR review poller, CI poller, or durable retry-queue dispatch loop.

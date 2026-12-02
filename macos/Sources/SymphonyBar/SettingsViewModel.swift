@@ -109,9 +109,6 @@ final class SettingsViewModel: ObservableObject {
     @Published var dispatchLoopLongWindowMinutes = DispatchLoopLimits.minutes(DispatchLoopLimits.defaultLongWindowMs)
     /// Why `symphony check` rejected the changed dispatch-loop limits, shown in their section.
     @Published private(set) var dispatchLoopError: String?
-    /// `dispatch.source` in the configured symphony.yml: whether dispatch reads its candidates from the Linear poll or
-    /// from Symphony's record.
-    @Published var dispatchSource = DispatchSettings.defaultSource
     /// `dispatch.shadow_window`: how many poll cycles Setup's Dispatch shadow line counts its differences over.
     @Published var dispatchShadowWindow = DispatchSettings.defaultShadowWindow
     /// `linear.reconcile_interval_ms`, in whole minutes: how often the Linear poll reconciles the record while
@@ -178,7 +175,7 @@ final class SettingsViewModel: ObservableObject {
             edit($safetyNetCheckMinutes), edit($silenceAlertMinutes),
             edit($dispatchLoopRuns), edit($dispatchLoopWindowMinutes), edit($dispatchLoopLongRuns),
             edit($dispatchLoopLongWindowMinutes),
-            edit($dispatchSource), edit($dispatchShadowWindow), edit($dispatchReconcileMinutes),
+            edit($dispatchShadowWindow), edit($dispatchReconcileMinutes),
             edit($linearWebhooksEnabled), edit($linearWebhookSecretSource), edit($linearWebhookSecretName),
             edit($linearWebhookSecretLiteral),
             edit($artifactMaxMegabytes), edit($promptBriefEnabled), edit($promptBriefMaxTokens),
@@ -204,7 +201,7 @@ final class SettingsViewModel: ObservableObject {
             ("signInAskAfterMinutes", signInAskAfterMinutes), ("safetyNetCheckMinutes", safetyNetCheckMinutes),
             ("silenceAlertMinutes", silenceAlertMinutes), ("dispatchLoopRuns", dispatchLoopRuns),
             ("dispatchLoopWindowMinutes", dispatchLoopWindowMinutes), ("dispatchLoopLongRuns", dispatchLoopLongRuns),
-            ("dispatchLoopLongWindowMinutes", dispatchLoopLongWindowMinutes), ("dispatchSource", dispatchSource),
+            ("dispatchLoopLongWindowMinutes", dispatchLoopLongWindowMinutes),
             ("dispatchShadowWindow", dispatchShadowWindow), ("dispatchReconcileMinutes", dispatchReconcileMinutes),
             ("linearWebhooksEnabled", linearWebhooksEnabled), ("linearWebhookSecretSource", linearWebhookSecretSource),
             ("linearWebhookSecretName", linearWebhookSecretName), ("linearWebhookSecretLiteral", linearWebhookSecretLiteral),
@@ -600,7 +597,6 @@ final class SettingsViewModel: ObservableObject {
         guard !path.isEmpty else { return }
         do {
             let dispatch = try SymphonyConfigFile(path: path).readDispatchSettings()
-            dispatchSource = dispatch.source
             dispatchShadowWindow = dispatch.shadowWindow
             dispatchReconcileMinutes = DispatchSettings.reconcileMinutes(dispatch.reconcileIntervalMs)
             loadedDispatchSettings = dispatch
@@ -794,7 +790,7 @@ final class SettingsViewModel: ObservableObject {
             return
         }
         let dispatch = loadedDispatchSettings?.setting(
-            source: dispatchSource, shadowWindow: dispatchShadowWindow, reconcileMinutes: dispatchReconcileMinutes
+            shadowWindow: dispatchShadowWindow, reconcileMinutes: dispatchReconcileMinutes
         )
         let oldDispatch = loadedDispatchSettings.flatMap { $0 != dispatch ? $0 : nil }
         ledgerError = nil

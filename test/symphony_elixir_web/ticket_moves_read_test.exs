@@ -25,10 +25,6 @@ defmodule SymphonyElixirWeb.TicketMovesReadTest do
     :priority,
     :labels,
     :ruling,
-    :approve_plan,
-    :rework,
-    :decisions,
-    :changes,
     :backlog
   ]
 
@@ -124,10 +120,6 @@ defmodule SymphonyElixirWeb.TicketMovesReadTest do
       {:priority, :priority, %{"priority" => "low"}},
       {:labels, :label, %{"label" => "qa:skip", "action" => "add"}},
       {:ruling, :decision, %{"text" => "Keep it small"}},
-      {:approve_plan, :approve_plan, %{}},
-      {:rework, :rework, %{"reason" => "Split it"}},
-      {:decisions, :decisions, %{"picks" => [%{"question" => "Where?", "answer" => "B"}]}},
-      {:changes, :changes, %{"reason" => "Ask it plainly"}},
       {:backlog, :backlog, %{}}
     ]
   end

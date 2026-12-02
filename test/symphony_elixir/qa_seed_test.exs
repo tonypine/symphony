@@ -5,7 +5,7 @@ defmodule SymphonyElixir.QaSeedTest do
   import Plug.Test
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Orchestrator, Paths, Pauses}
-  alias SymphonyElixir.{PlanBrief, QaSeed}
+  alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.Workflow
   alias SymphonyElixirWeb.ControlApiController
@@ -41,6 +41,8 @@ defmodule SymphonyElixir.QaSeedTest do
     on_exit(fn -> File.rm_rf(Paths.artifacts_dir()) end)
     repo_key = Config.repo_key!()
     on_exit(fn -> Application.delete_env(:symphony_elixir, :qa_seed_dir) end)
+    # The seed's created ticket keeps its Linear copy behind through the memory tracker's refusal.
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_refused_issue_ids) end)
     %{repo_key: repo_key, dir: seed_copy(repo_key)}
   end
 
@@ -74,8 +76,6 @@ defmodule SymphonyElixir.QaSeedTest do
     {:ok, orchestrator} = Orchestrator.start_link(name: Module.concat(__MODULE__, :SeededOrchestrator))
     on_exit(fn -> stop_process(orchestrator) end)
     inbox = [name: {:qa_seed_inbox, make_ref()}, github_repos: %{}]
-    # The plan's move into Plan Review captures its brief, read from the issues file.
-    assert {:ok, _brief} = PlanBrief.capture({repo_key, "qa-seed-109"})
     moves_server = :"qa_seed_moves_#{System.unique_integer([:positive])}"
     start_supervised!({DirectorMoves, name: moves_server})
     moves = [server: moves_server, github: SeedGitHub, workspace: SeedWorkspace, inbox: inbox]
@@ -90,19 +90,17 @@ defmodule SymphonyElixir.QaSeedTest do
     picks = [%{"question" => "How long a paused repository stays paused", "answer" => "Stay paused until resumed"}]
     assert %{"move" => "decide"} = move.(:decide, %{"issue_identifier" => "QA-108", "question_id" => question_id, "picks" => picks})
     refute Questions.deciding({:ticket, repo_key, "qa-seed-108"})
-    assert [{"QA-102", :blocked, _hold}, {"QA-109", :plan, _plan}] = read_inbox.()
+    assert [{"QA-102", :blocked, _hold}] = read_inbox.()
     assert %{"move" => "undo", "undone" => "decide"} = move.(:undo, %{"issue_identifier" => "QA-108"})
     assert [%{id: ^question_id}] = Questions.open({:ticket, repo_key, "qa-seed-108"})
-    assert [{"QA-102", :blocked, _hold}, {"QA-108", :action, %{question_id: ^question_id}}, {"QA-109", :plan, _plan}] = read_inbox.()
+    assert [{"QA-102", :blocked, _hold}, {"QA-108", :action, %{question_id: ^question_id}}] = read_inbox.()
 
     # Unblock lifts the access pause in place, and its row goes.
     assert %{"move" => "unblock", "moved" => false} = move.(:unblock, %{"issue_identifier" => "QA-102"})
     refute Pauses.paused?({:ticket, repo_key, "qa-seed-102"})
-    assert [{"QA-108", :action, _request}, {"QA-109", :plan, _plan}] = read_inbox.()
+    assert [{"QA-108", :action, _request}] = read_inbox.()
 
-    # Rework, restart and backlog move the phased tickets in the tracker, and the next read sees them.
-    assert %{"to_state" => "Rework"} = move.(:rework, %{"issue_identifier" => "QA-109", "reason" => "Split it differently"})
-    assert {:ok, %{state: "Rework"}} = Tracker.fetch_issue_by_identifier("QA-109")
+    # Restart and backlog move the phased tickets in the tracker, and the next read sees them.
     assert %{"from_state" => "Rework", "to_state" => "In Progress"} = move.(:restart, %{"issue_identifier" => "QA-105", "reason" => "Start over"})
     assert {:ok, %{state: "In Progress"}} = Tracker.fetch_issue_by_identifier("QA-105")
     assert %{"to_state" => "Backlog"} = move.(:backlog, %{"issue_identifier" => "QA-101"})
@@ -173,7 +171,7 @@ defmodule SymphonyElixir.QaSeedTest do
       terminal_states: terminal_states
     }
 
-    status = Situation.compute(waiting, [], live)
+    status = Situation.compute(waiting, [], live, RunStore.list_all_ticket_states())
     assert %{kind: "waiting_on_sub_tickets", waits_on: %{sub_tickets: ["QA-115"]}} = status
     refute status.cause =~ "epic review"
 
@@ -224,37 +222,117 @@ defmodule SymphonyElixir.QaSeedTest do
     Jason.decode!(conn.resp_body)
   end
 
-  test "QA-104's history holds a fact of each kind the ticket page draws, its picture kept as a screenshot", %{repo_key: repo_key, dir: dir} do
+  test "an event keeps the output, picture and step transcript its entry names, each as an artifact of its kind", %{repo_key: repo_key} do
+    png = <<0x89, "PNG\r\n", 0x1A, "\n", 0, 0, 0, 13, "IHDR", 0, 0, 0, 1>>
+    lines = ~s({"kind":"say","text":"**Done.**"}\n{"kind":"tool","text":"Edit: lib/x.ex","tool":"Edit","file":"lib/x.ex"}\n)
+    step = %{"issue" => "QA-104", "type" => "step.completed", "run_id" => "run-1", "actor" => "agent"}
+    payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+
+    events = [
+      Map.merge(step, %{"payload" => payload, "transcript" => %{"file" => "own/code.ndjson", "label" => "Write the code transcript"}}),
+      %{"issue" => "QA-104", "type" => "evidence", "payload" => %{"caption" => "After"}, "picture" => %{"file" => "own/shot.png", "label" => "After"}},
+      %{"issue" => "QA-104", "type" => "note", "payload" => %{"text" => "x"}, "output" => %{"file" => "own/build.txt", "label" => "Build output"}}
+    ]
+
+    dir = seed_copy(repo_key, fn seed -> seed |> Map.take(["repository"]) |> Map.put("events", events) end)
+    File.mkdir_p!(Path.join(dir, "own"))
+    File.write!(Path.join(dir, "own/code.ndjson"), lines)
+    File.write!(Path.join(dir, "own/shot.png"), png)
+    File.write!(Path.join(dir, "own/build.txt"), "compiled\n")
+
     assert QaSeed.load(dir, now: @now) == :ok
+    kept = for event <- RunStore.list_ticket_events("qa-seed-104", []), id <- event.artifacts, do: {event.type, Artifacts.get(id), id}
 
-    events = RunStore.list_ticket_events("qa-seed-104", [])
-    by_type = fn type -> Enum.filter(events, &(&1.type == type)) end
+    assert [{"step.completed", {:ok, transcript}, transcript_id}, {"evidence", {:ok, shot}, _shot_id}, {"note", {:ok, output}, _output_id}] = kept
+    assert %{kind: "transcript", label: "Write the code transcript"} = transcript
+    assert {:ok, path} = Artifacts.path(transcript_id)
+    assert File.read!(path) == lines
+    assert %{kind: "screenshot", mime: "image/png", label: "After"} = shot
+    assert %{kind: "step_output", label: "Build output"} = output
+  end
 
-    # The files a run edited and the commits it made.
-    assert [first, second] = by_type.("run.changed")
-    assert %{start_head: "4e1d0c2", head: "9b7a3f1", commits: [%{sha: "6c2e9d4" <> _, subject: "Keep the Activity filter" <> _}, %{}]} = first.payload
-    assert Enum.map(first.payload.files, &{&1.status, Map.get(&1, :from)}) == [{"added", nil}, {"modified", nil}, {"renamed", "macos/Sources/SymphonyBar/ActivityPane.swift"}, {"deleted", nil}]
-    assert %{commits: [%{subject: "Read the Activity filter" <> _}], files: [%{status: "modified"}]} = second.payload
+  test "a step transcript's line times move so its last line falls at the time of the event that keeps it", %{repo_key: repo_key} do
+    lines =
+      ~s({"kind":"say","text":"Start","at":"2026-10-01T09:00:00Z"}\n) <>
+        ~s({"kind":"tool","text":"Bash: ls","tool":"Bash"}\n) <>
+        ~s({"kind":"say","text":"Done","at":"2026-10-01T09:05:30Z"}\n)
 
-    # A review's verdict with its findings, each with its file and line range.
-    assert [rework, approve] = by_type.("verdict.recorded")
-    assert %{kind: "code_review", outcome: "rework", findings: [%{file: "macos/Sources/SymphonyBar/ActivityTab.swift", line_range: %{start: 42, end: 47}}]} = rework.payload
-    assert %{outcome: "approve", findings: [%{since_last_review: "changed"}]} = approve.payload
+    step = %{"issue" => "QA-104", "type" => "step.completed", "run_id" => "run-1", "actor" => "agent", "minutes_ago" => 10}
+    payload = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated", "outcome" => "passed"}
+    events = [Map.merge(step, %{"payload" => payload, "transcript" => %{"file" => "own/code.ndjson", "label" => "Write the code transcript"}})]
 
-    # A picture with its artifact, a measured value, and a QA step's answer.
-    assert [picture, measured] = by_type.("evidence")
-    assert %{step: "1", environment: "fixture", result: %{status: "pass"}} = picture.payload
-    assert [artifact_id] = picture.artifacts
-    assert {:ok, %{kind: "screenshot", mime: "image/png", label: "Activity tab after a relaunch"}} = Artifacts.get(artifact_id)
-    assert {:ok, path} = Artifacts.path(artifact_id)
-    assert File.read!(path) == File.read!(Path.join(@seed, "pictures/QA-104-activity-filter.png"))
-    assert %{measures: [%{name: "Filter restored after launch", value: 0.42, unit: "s", expected: 1}]} = measured.payload
+    dir = seed_copy(repo_key, fn seed -> seed |> Map.take(["repository"]) |> Map.put("events", events) end)
+    File.mkdir_p!(Path.join(dir, "own"))
+    File.write!(Path.join(dir, "own/code.ndjson"), lines)
 
-    assert [checked, walked] = Enum.filter(by_type.("step.completed"), &(&1.run_id == "qa-seed-qa-QA-104"))
-    assert %{result: %{status: "pass", measures: [%{name: "Rows shown", value: 3, unit: "rows"}]}} = checked.payload
-    assert [%{step: 2, status: "pass"}, %{step: 3, status: "fail", measures: [label_width]}] = walked.payload.results
-    assert %{value: 0, unit: "pt", expected: 80} = label_width
-    assert Enum.all?(events, &(&1.repo_key == repo_key))
+    assert QaSeed.load(dir, now: @now) == :ok
+    assert [%{artifacts: [id]}] = RunStore.list_ticket_events("qa-seed-104", [])
+    assert {:ok, path} = Artifacts.path(id)
+
+    assert [first, untimed, last, ""] = path |> File.read!() |> String.split("\n")
+    assert %{"text" => "Start", "at" => "2026-10-30T11:44:30Z"} = Jason.decode!(first)
+    assert untimed == ~s({"kind":"tool","text":"Bash: ls","tool":"Bash"})
+    assert %{"text" => "Done", "at" => "2026-10-30T11:50:00Z"} = Jason.decode!(last)
+  end
+
+  test "a run's session moves its lines' timestamps so its last line falls at the time of the run's end", %{repo_key: repo_key} do
+    lines =
+      ~s({"type":"assistant","timestamp":"2026-10-01T09:00:00Z","message":{"role":"assistant","content":"Start"}}\n) <>
+        ~s({"type":"assistant","timestamp":"2026-10-01T09:02:00Z","message":{"role":"assistant","content":"Done"}}\n)
+
+    ended = %{"issue" => "QA-104", "type" => "run.ended", "run_id" => "run-1", "minutes_ago" => 10, "payload" => %{"run_id" => "run-1", "run_kind" => "code_review", "exit" => "handoff"}}
+    events = [Map.put(ended, "transcript", %{"file" => "own/session.jsonl", "label" => "Run session"})]
+
+    dir = seed_copy(repo_key, fn seed -> seed |> Map.take(["repository"]) |> Map.put("events", events) end)
+    File.mkdir_p!(Path.join(dir, "own"))
+    File.write!(Path.join(dir, "own/session.jsonl"), lines)
+
+    assert QaSeed.load(dir, now: @now) == :ok
+    assert [%{artifacts: [id]}] = RunStore.list_ticket_events("qa-seed-104", [])
+    assert {:ok, path} = Artifacts.path(id)
+
+    assert [first, last, ""] = path |> File.read!() |> String.split("\n")
+    assert %{"timestamp" => "2026-10-30T11:48:00Z", "message" => %{"content" => "Start"}} = Jason.decode!(first)
+    assert %{"timestamp" => "2026-10-30T11:50:00Z", "message" => %{"content" => "Done"}} = Jason.decode!(last)
+    refute Map.has_key?(Jason.decode!(last), "at")
+  end
+
+  # TP-1727: the seed's tickets stay as they were filed, under their tracker identifiers, and the one
+  # it names `issued` is filed as a new Linear issue is: under the repository's next Symphony
+  # identifier, with its tracker key and URL as its Linear reference.
+  test "an issued seed ticket gets a Symphony identifier with its tracker key as reference; the others keep theirs",
+       %{repo_key: repo_key, dir: dir} do
+    assert QaSeed.load(dir, now: @now) == :ok
+    {:ok, prefix} = SymphonyElixir.TicketIssuer.prefix(repo_key)
+
+    assert {:ok, %{id: ticket_id, identifier: identifier}} = SymphonyElixir.TicketRecord.fetch("QA-125")
+    assert identifier == "#{prefix}-1"
+    refute ticket_id == "qa-seed-125"
+    reference = %{system: "linear", id: "qa-seed-125", key: "QA-125", url: "https://linear.app/qa/issue/QA-125"}
+    assert SymphonyElixir.TicketState.normalize(record(repo_key, ticket_id)).references == [reference]
+    assert SymphonyElixir.TicketRecord.canonical_identifier("QA-125") == identifier
+
+    assert %{issue_identifier: "QA-101"} = record(repo_key, "qa-seed-101")
+    # The seed's ticket created in Symphony is numbered after it.
+    assert [%{identifier: ^identifier}, %{identifier: created}] = RunStore.list_issued_identifiers(repo_key)
+    assert created == "#{prefix}-2"
+  end
+
+  # TP-1728: the ticket the seed creates in Symphony keeps its Linear copy behind on the QA server:
+  # the memory tracker refuses its issue, so every reconcile leaves it behind.
+  test "a created seed ticket has a Symphony identifier and its Linear copy behind, and stays behind", %{repo_key: repo_key, dir: dir} do
+    assert QaSeed.load(dir, now: @now) == :ok
+    {:ok, prefix} = SymphonyElixir.TicketIssuer.prefix(repo_key)
+
+    assert {:ok, %{id: ticket_id, title: "Show a ticket whose Linear copy is behind", state: "Todo"}} =
+             SymphonyElixir.TicketRecord.fetch("#{prefix}-2")
+
+    stored = SymphonyElixir.TicketState.normalize(record(repo_key, ticket_id))
+    assert SymphonyElixir.TicketState.linear_behind?(stored)
+    assert [%{system: "linear", id: "7d1f3b52-9a4e-4c6b-8f21-0e5a7c9b3d14", key: nil}] = stored.references
+
+    assert {:error, {:issue_create_refused, _id}} = SymphonyElixir.LinearCopy.create(ticket_id)
+    assert SymphonyElixir.TicketState.linear_behind?(record(repo_key, ticket_id))
   end
 
   test "a seed with only its repository loads, and the ages count from now", %{repo_key: repo_key} do
@@ -326,7 +404,18 @@ defmodule SymphonyElixir.QaSeedTest do
     assert {:error, {:pause, {:repository, " "}, {:invalid_subject, {:repository, " "}}}} =
              QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{"repository" => "x"}})))
 
-    assert {:error, {{:observe, "QA-101"}, :invalid_repo_key}} = QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
+    # A ticket with no record yet is filed under the blank repository, which names no configured repository.
+    :ok = RunStore.clear()
+    assert {:error, {{:observe, "QA-101"}, {:unknown_repo_key, " "}}} = QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
+    :ok = RunStore.clear()
+    assert :ok = QaSeed.load(seed_copy(repo_key, & &1))
+
+    # The tickets an earlier load filed keep their records; the first write a blank repository makes is refused.
+    assert {:error, {{:created, "Show a ticket whose Linear copy is behind"}, {:invalid, "repo is required"}}} =
+             QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
+
+    assert {:error, {{:hold, "QA-102"}, {:invalid_subject, {:ticket, " ", _issue_id}}}} =
+             QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}, "created" => []})))
 
     long_hold = &Map.put(&1, "holds", [%{"issue" => "QA-102", "reason" => String.duplicate("x", 400), "clearing_condition" => "never"}])
     assert {:error, {{:hold, "QA-102"}, _reason}} = QaSeed.load(seed_copy(repo_key, long_hold))

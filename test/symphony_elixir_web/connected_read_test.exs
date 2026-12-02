@@ -49,15 +49,17 @@ defmodule SymphonyElixirWeb.ConnectedReadTest do
   end
 
   # Eight sub-tickets in a chain, the first four done and the fifth, MT-6, this ticket: the plan
-  # Symphony split, as its record lists them.
+  # Symphony split, each sub-ticket's record naming it as parent.
   defp read_the_plan do
-    sub_issues =
-      for number <- 2..9 do
-        %{id: "id-MT-#{number}", identifier: "MT-#{number}", state: if(number <= 5, do: "Done", else: "Todo")}
-      end
-
-    ticket("id-MT-1", "MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: sub_issues})
+    ticket("id-MT-1", "MT-1", "Waiting on sub-tickets", %{title: "The plan"})
+    for number <- 2..9, do: part(number, if(number <= 5, do: "Done", else: "Todo"))
     {:ok, _event} = TicketEvents.record(@repo, "id-MT-1", "ticket.filed", %{identifier: "MT-2", kind: "split_off"})
+  end
+
+  # The plan's sub-ticket `number`, filed in that order.
+  defp part(number, phase, fields \\ %{}) do
+    filed = %{parent: %{identifier: "MT-1"}, created_at: DateTime.add(~U[2026-11-01 08:00:00Z], number, :minute)}
+    ticket("id-MT-#{number}", "MT-#{number}", phase, Map.merge(filed, fields))
   end
 
   defp ticket(id, identifier, phase, fields \\ %{}) do
@@ -69,10 +71,10 @@ defmodule SymphonyElixirWeb.ConnectedReadTest do
   # MT-6 depends on MT-5, which landed, and on MT-20, still in progress; MT-7 on MT-6. A run's block
   # report paused each on the ticket it still waits on.
   defp ticket_in_a_chain do
-    ticket("id-MT-5", "MT-5", "Done", %{title: "Part 5", phase_at: @landed})
+    part(5, "Done", %{title: "Part 5", phase_at: @landed})
     ticket("id-MT-20", "MT-20", "In Progress", %{title: "Elsewhere"})
-    ticket("id-MT-6", "MT-6", "Todo", %{title: "Part 6"})
-    ticket("id-MT-7", "MT-7", "Todo", %{title: "Part 7"})
+    part(6, "Todo", %{title: "Part 6"})
+    part(7, "Todo", %{title: "Part 7"})
     :ok = RunStore.add_dependency("id-MT-6", "id-MT-5", :done)
     :ok = RunStore.add_dependency("id-MT-6", "id-MT-20", :done)
     :ok = RunStore.add_dependency("id-MT-7", "id-MT-6", :done)
@@ -141,7 +143,8 @@ defmodule SymphonyElixirWeb.ConnectedReadTest do
     assert [%{"identifier" => "MT-6", "title" => "Part 6"}] = Enum.filter(tickets, & &1["current"])
     assert %{"situation" => "done"} = Enum.find(tickets, &(&1["identifier"] == "MT-5"))
     assert %{"situation" => "blocked_by_ticket"} = Enum.find(tickets, &(&1["identifier"] == "MT-6"))
-    assert %{"situation" => nil} = Enum.find(tickets, &(&1["identifier"] == "MT-9"))
+    assert %{"situation" => situation} = Enum.find(tickets, &(&1["identifier"] == "MT-9"))
+    assert is_binary(situation)
 
     assert connected["blocked_by"] == [
              %{"identifier" => "MT-5", "title" => "Part 5", "state" => "Done", "status" => "resolved", "resolved_at" => "2026-11-05T15:22:00Z"},

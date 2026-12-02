@@ -4,7 +4,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
   alias SymphonyElixir.TicketEvents
@@ -28,6 +27,16 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       :ok
     end
   end
+
+  # A store that refuses to create a ticket.
+  defmodule RefusingStore do
+    def create_ticket(_repo_key, _identity, _build, _opts), do: {:error, :disk_full}
+  end
+
+  # A sub-issue is created in Symphony's record and its Linear issue left for later: no Linear call.
+  @record_only [creation: [linear: :later], linear_client: &__MODULE__.no_linear/3]
+
+  def no_linear(_query, _variables, _opts), do: raise("Linear should not be called")
 
   describe "review_verdict" do
     test "only the reviewer's read-only scope lists and runs it" do
@@ -149,7 +158,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   test "tool_specs advertises scoped Linear tools and not raw GraphQL" do
     tool_names = Enum.map(DynamicTool.tool_specs(), & &1["name"])
 
-    assert "linear_get_current_issue" in tool_names
     assert "linear_update_state" in tool_names
     assert "linear_attach_file" in tool_names
     assert "github_get_pull_request" in tool_names
@@ -222,6 +230,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state resolves against the current issue team and updates current issue only" do
+    :ok = put_ticket_record("issue-current")
     test_pid = self()
     issue = %Issue{id: "issue-current", identifier: "ACME-1"}
 
@@ -272,6 +281,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state returns state_not_found with available states when name is unknown" do
+    :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",
@@ -310,6 +321,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state resolves a UUID state id against the current issue team" do
+    :ok = put_ticket_record("issue-current")
     test_pid = self()
     state_uuid = "11111111-2222-3333-4444-555555555555"
 
@@ -329,6 +341,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state returns state_not_found for a UUID outside the current issue team" do
+    :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",
@@ -343,6 +357,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses to move the issue to Merging by name or by UUID" do
+    :ok = put_ticket_record("issue-current")
     merging_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
     states = [%{"id" => merging_uuid, "name" => "Merging", "type" => "started"}]
 
@@ -367,6 +382,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses In Progress from a phase past implementation" do
+    :ok = put_ticket_record("issue-current")
     assert {:ok, settings} = Schema.parse(%{"tracker" => %{"kind" => "memory"}})
     states = [%{"id" => "state-progress", "name" => "In Progress", "type" => "started"}]
 
@@ -403,6 +419,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses the retired Auto Review state and allows other states" do
+    :ok = put_ticket_record("issue-current")
+
     states = [
       %{"id" => "state-auto-review", "name" => "Auto Review", "type" => "started"},
       %{"id" => "state-progress", "name" => "In Progress", "type" => "started"}
@@ -433,23 +451,36 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert_received {:linear_client_called, _query, %{stateId: "state-progress"}}
   end
 
-  test "update_state lets a breakdown parent hand its plan to Plan Review" do
-    response =
-      DynamicTool.execute(
-        "linear_update_state",
-        %{"state_name_or_id" => "Plan Review"},
-        issue: %Issue{id: "issue-current"},
-        linear_client:
-          update_state_client(self(), [%{"id" => "state-plan-review", "name" => "Plan Review", "type" => "started"}], [
-            %{"name" => "Breakdown"}
-          ])
-      )
+  test "update_state refuses Plan Review as a retired state, a plan-labelled ticket's too" do
+    :ok = put_ticket_record("issue-current")
 
-    assert response["success"] == true
-    assert_received {:linear_client_called, _query, %{stateId: "state-plan-review"}}
+    for labels <- [nil, [%{"name" => "plan"}], [%{"name" => "Breakdown"}]] do
+      response =
+        DynamicTool.execute(
+          "linear_update_state",
+          %{"state_name_or_id" => "Plan Review"},
+          issue: %Issue{id: "issue-current"},
+          linear_client: update_state_client(self(), [%{"id" => "state-plan-review", "name" => "Plan Review", "type" => "started"}], labels)
+        )
+
+      assert response["success"] == false
+      assert %{"error" => %{"code" => "retired_state", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "cannot move the issue to \"Plan Review\": that state is retired"
+      refute_received {:linear_client_called, _query, %{stateId: _state_id}}
+    end
   end
 
-  test "update_state refuses Waiting on sub-tickets: moving a parent there approves its plan" do
+  test "linear_update_subissue is gone: no scope advertises it and a call is an unknown tool" do
+    for scope <- [:default, :read_only, :qa] do
+      refute "linear_update_subissue" in Enum.map(DynamicTool.tool_specs(scope), & &1["name"])
+    end
+
+    response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "x"}, issue: %Issue{id: "issue-current"})
+    assert %{"error" => %{"code" => "tool_not_found"}} = Jason.decode!(response["output"])
+  end
+
+  test "update_state refuses Waiting on sub-tickets: only Symphony moves a ticket there" do
+    :ok = put_ticket_record("issue-current")
     on_exit(fn -> SymphonyElixir.SubIssueWait.reset_for_test("Waiting on sub-tickets") end)
 
     states = [
@@ -468,11 +499,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert response["success"] == false
 
-      assert %{"error" => %{"code" => "waiting_on_sub_issues_state_requires_human_approval", "message" => message}} =
+      assert %{"error" => %{"code" => "waiting_on_sub_issues_requires_machine_move", "message" => message}} =
                Jason.decode!(response["output"])
 
-      assert message =~ "approves its plan and promotes its sub-tickets"
-      assert message =~ "hand the plan over to `Plan Review` instead"
+      assert message =~ "Symphony moves a ticket there itself when it waits on its sub-tickets"
       refute_received {:linear_client_called, _query, %{stateId: _state_id}}
     end
 
@@ -502,6 +532,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses Code Review: entering it is the handoff signal's job" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     designed = settings
 
@@ -526,6 +557,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "update_state refuses the retired In Review: the push hands the work to Code Review" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     designed = settings
 
@@ -548,31 +580,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     refute_received {:linear_client_called, _query, %{stateId: _state_id}}
   end
 
-  test "update_state refuses Plan Review from a ticket that is not a plan parent" do
-    settings = Config.settings!()
-    designed = settings
-
-    response =
-      DynamicTool.execute(
-        "linear_update_state",
-        %{"state_name_or_id" => "Plan Review"},
-        issue: %Issue{id: "issue-current"},
-        settings: designed,
-        linear_client: update_state_client(self(), [%{"id" => "state-plan-review", "name" => "Plan Review", "type" => "started"}])
-      )
-
-    assert response["success"] == false
-
-    assert %{"error" => %{"code" => "plan_review_requires_handoff_signal", "message" => message}} =
-             Jason.decode!(response["output"])
-
-    assert message =~ "cannot move the issue to \"Plan Review\""
-    assert message =~ "Only a plan parent's handoff enters \"Plan Review\""
-    assert message =~ "hands its work over with its pushed PR instead"
-    refute_received {:linear_client_called, _query, %{stateId: _state_id}}
-  end
-
   test "update_state allows Waiting on sub-tickets when the waiting state is turned off in config" do
+    :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
     settings = %{settings | tracker: %{settings.tracker | waiting_on_sub_issues_state: nil}}
 
@@ -615,32 +624,19 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     refute CommentRegistry.owned?(registry, "any-id")
   end
 
-  describe "replies and linear_update_subissue" do
-    test "linear_add_comment replies under a comment, and linear_get_comments shows the thread" do
+  describe "replies" do
+    test "linear_add_comment replies under a comment" do
       {:ok, registry} = CommentRegistry.start_link()
       test_pid = self()
 
       client = fn query, variables, _opts ->
         send(test_pid, {:linear_client_called, query, variables})
-
-        cond do
-          query =~ "SymphonyAgentIssueComments" ->
-            reply = %{"id" => "reply", "body" => "Done", "parent" => %{"id" => "c1"}}
-            {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [reply]}}}}}
-
-          query =~ "SymphonyAgentCommentBody" ->
-            {:ok, %{"data" => %{"comment" => %{"body" => "Can this be split?"}}}}
-
-          true ->
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
-        end
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply", "body" => variables.body}}}}}
       end
 
       opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, linear_client: client]
 
       assert DynamicTool.execute("linear_add_comment", %{"body" => "Done", "parent_id" => " c1 "}, opts)["success"] == true
-      assert_received {:linear_client_called, parent_query, %{id: "c1"}}
-      assert parent_query =~ "SymphonyAgentCommentBody"
       assert_received {:linear_client_called, query, %{issueId: "issue-current", parentId: "c1", body: "Done"}}
       assert query =~ "SymphonyAgentAddReply"
       assert CommentRegistry.owned?(registry, "reply")
@@ -649,199 +645,13 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         response = DynamicTool.execute("linear_add_comment", %{"body" => "Done", "parent_id" => parent_id}, opts)
         assert %{"error" => %{"code" => "invalid_comment_parent"}} = Jason.decode!(response["output"])
       end
-
-      response = DynamicTool.execute("linear_get_comments", %{}, opts)
-      assert [%{"id" => "reply", "parent" => %{"id" => "c1"}}] = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, query, _variables}
-      assert query =~ "parent { id }"
     end
-
-    test "is advertised outside the read-only scope" do
-      assert %{"inputSchema" => %{"properties" => properties, "required" => ["identifier"]}} =
-               Enum.find(DynamicTool.tool_specs(), &(&1["name"] == "linear_update_subissue"))
-
-      assert Enum.sort(Map.keys(properties)) == ["blocked_by", "cancel_reason", "description", "identifier", "title"]
-      refute "linear_update_subissue" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
-    end
-
-    test "edits a Backlog sub-issue and sets its sibling blockers as stored dependencies" do
-      opts = update_subissue_opts()
-      track_subissues!()
-      # TP-3 depends on TP-2 and TP-4, siblings, and on OPS-1, which is not one.
-      for on <- ["issue-2", "issue-4", "issue-ops"], do: :ok = RunStore.add_dependency("issue-3", on, :done)
-
-      response =
-        DynamicTool.execute(
-          "linear_update_subissue",
-          %{"identifier" => "tp-3", "title" => " History ", "description" => "New scope", "blocked_by" => ["TP-2", "TP-5"]},
-          opts
-        )
-
-      assert response["success"] == true
-      assert %{"identifier" => "TP-3", "updated" => ["description", "title"], "blockedBy" => ["TP-2", "TP-5"]} = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, _query, %{id: "issue-3", input: %{"title" => "History", "description" => "New scope"}}}
-      # TP-2 already blocks it; TP-5 is added; TP-4 is no longer listed and is removed;
-      # OPS-1 is not a sibling and stays. No Linear relation is written (the client knows none).
-      assert depends_on("issue-3") == ["issue-2", "issue-ops", "issue-5"]
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "description" => "Only this"}, opts)
-      assert %{"identifier" => "TP-3", "updated" => ["description"]} = decoded = Jason.decode!(response["output"])
-      refute Map.has_key?(decoded, "blockedBy")
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => []}, opts)
-      assert %{"updated" => [], "blockedBy" => []} = Jason.decode!(response["output"])
-      refute_received {:linear_client_called, _query, %{input: %{"title" => _title}}}
-      assert depends_on("issue-3") == ["issue-ops"]
-    end
-
-    test "cancels a Backlog sub-issue after posting the reason on it" do
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Merged into TP-2"}, update_subissue_opts())
-
-      assert %{"identifier" => "TP-3", "canceled" => true} = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, _query, %{issueId: "issue-3", body: "Merged into TP-2"}}
-      # The cancel goes through TransitionGuard, which writes through the tracker.
-      assert_received {:tracker_moved, "issue-3", "Canceled"}
-      refute_received {:linear_client_called, _query, %{input: %{"stateId" => _state_id}}}
-
-      no_canceled = update_subissue_opts(states: [%{"id" => "state-backlog", "name" => "Backlog"}])
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Dropped"}, no_canceled)
-      assert %{"error" => %{"code" => "canceled_state_not_found", "states" => ["Backlog"]}} = Jason.decode!(response["output"])
-      refute_received {:linear_client_called, _query, %{body: "Dropped"}}
-
-      by_type = update_subissue_opts(states: [%{"id" => "state-wontfix", "name" => "Won't do", "type" => "canceled"}])
-      DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Dropped"}, by_type)
-      assert_received {:tracker_moved, "issue-3", "Won't do"}
-
-      # The tracker's failure surfaces as-is when the guard's move fails.
-      Process.put(:linear_tool_tracker_result, {:error, :tracker_down})
-      failing = update_subissue_opts()
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Dropped"}, failing)
-      Process.delete(:linear_tool_tracker_result)
-
-      assert %{"error" => %{"reason" => ":tracker_down"}} = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, _query, %{body: "Dropped"}}
-    end
-
-    test "never changes a sub-issue a person promoted, or an issue that is not a sub-issue" do
-      opts = update_subissue_opts()
-
-      for args <- [%{"identifier" => "TP-4", "title" => "x"}, %{"identifier" => "TP-4", "cancel_reason" => "Dropped"}] do
-        response = DynamicTool.execute("linear_update_subissue", args, opts)
-
-        assert %{"error" => %{"code" => "subissue_not_in_backlog", "state" => "In Progress", "message" => message}} = Jason.decode!(response["output"])
-        assert message =~ "TP-4 is in In Progress, not Backlog: the plan's approval or a person's Move to… promoted it"
-      end
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-6", "title" => "x"}, opts)
-      assert %{"error" => %{"code" => "subissue_not_in_backlog", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "an unknown state"
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "OPS-1", "title" => "x"}, opts)
-      assert %{"error" => %{"code" => "not_a_subissue", "sub_issues" => ["TP-2", "TP-3", "TP-4", "TP-5", "TP-6"]}} = Jason.decode!(response["output"])
-
-      # Only mutations past the scope read would change anything; none ran.
-      refute_received {:linear_client_called, _query, %{input: _input}}
-      refute_received {:linear_client_called, _query, %{body: _body}}
-    end
-
-    test "returns explicit error payloads for invalid input and failed writes" do
-      no_linear = [issue: %Issue{id: "issue-current"}, linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
-
-      for {args, code} <- [
-            {%{"title" => "x"}, "invalid_subissue_identifier"},
-            {%{"identifier" => " ", "title" => "x"}, "invalid_subissue_identifier"},
-            {%{"identifier" => "TP-3"}, "invalid_subissue_update"},
-            {%{"identifier" => "TP-3", "title" => " "}, "invalid_subissue_title"},
-            {%{"identifier" => "TP-3", "description" => 1}, "invalid_subissue_description"},
-            {%{"identifier" => "TP-3", "blocked_by" => "TP-2"}, "invalid_subissue_blocked_by"},
-            {%{"identifier" => "TP-3", "cancel_reason" => ""}, "invalid_subissue_cancel_reason"},
-            {%{"identifier" => "TP-3", "cancel_reason" => "Dropped", "title" => "x"}, "invalid_subissue_update"}
-          ] do
-        response = DynamicTool.execute("linear_update_subissue", args, no_linear)
-        assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
-      end
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "state" => "Todo"}, no_linear)
-      assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
-
-      opts = update_subissue_opts()
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => ["TP-3", "OPS-1"]}, opts)
-
-      assert %{"error" => %{"code" => "blocked_by_not_sibling", "unknown" => ["TP-3", "OPS-1"], "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "Nothing was changed."
-
-      # TP-5 already depends on TP-3, so TP-3 can't depend on it: the store refuses the cycle.
-      track_subissues!()
-      :ok = RunStore.add_dependency("issue-5", "issue-3", :done)
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => ["TP-2", "TP-5"]}, opts)
-
-      assert %{"error" => %{"code" => "blocked_by_relation_failed", "identifier" => "TP-3", "blocker" => "TP-5", "message" => message}} =
-               Jason.decode!(response["output"])
-
-      assert message =~ "Could not store that TP-3 depends on TP-5"
-
-      failing = update_subissue_opts(fail: "SymphonyAgentUpdateSubissue")
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "title" => "x"}, failing)
-      assert %{"error" => %{"code" => "linear_mutation_failed", "field" => "issueUpdate"}} = Jason.decode!(response["output"])
-
-      empty = update_subissue_opts(scope: %{"data" => %{"issue" => nil}})
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "title" => "x"}, empty)
-      assert response["success"] == false
-    end
-  end
-
-  defp update_subissue_opts(overrides \\ []) do
-    test_pid = self()
-
-    states =
-      Keyword.get(overrides, :states, [
-        %{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"},
-        %{"id" => "state-canceled", "name" => "Canceled", "type" => "canceled"}
-      ])
-
-    child = fn id, identifier, state -> %{"id" => id, "identifier" => identifier, "state" => state} end
-
-    scope =
-      Keyword.get(overrides, :scope, %{
-        "data" => %{
-          "issue" => %{
-            "id" => "issue-current",
-            "team" => %{"states" => %{"nodes" => states}},
-            "children" => %{
-              "nodes" => [
-                child.("issue-2", "TP-2", %{"name" => "Backlog"}),
-                child.("issue-3", "TP-3", %{"name" => "Backlog"}),
-                child.("issue-4", "TP-4", %{"name" => "In Progress"}),
-                child.("issue-5", "TP-5", %{"name" => "Backlog"}),
-                %{"id" => "issue-6", "identifier" => "TP-6", "state" => nil}
-              ]
-            }
-          }
-        }
-      })
-
-    fail = Keyword.get(overrides, :fail)
-
-    client = fn query, variables, _opts ->
-      send(test_pid, {:linear_client_called, query, variables})
-
-      {field, name} =
-        cond do
-          query =~ "SymphonyAgentSubissueUpdateScope" -> {nil, nil}
-          query =~ "SymphonyAgentUpdateSubissue" -> {"issueUpdate", "SymphonyAgentUpdateSubissue"}
-          query =~ "SymphonyAgentAddComment" -> {"commentCreate", "SymphonyAgentAddComment"}
-        end
-
-      if field, do: {:ok, %{"data" => %{field => %{"success" => fail != name}}}}, else: {:ok, scope}
-    end
-
-    [issue: %Issue{id: "issue-current"}, linear_client: client, tracker: FakeTracker]
   end
 
   # The sub-issues of `update_subissue_opts/1`'s scope, and a ticket outside it, on Symphony's records.
   defp track_subissues! do
     for {id, identifier} <- [{"issue-current", "TP-1"}, {"issue-2", "TP-2"}, {"issue-3", "TP-3"}, {"issue-4", "TP-4"}, {"issue-5", "TP-5"}, {"issue-ops", "OPS-1"}] do
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
     end
 
     :ok
@@ -855,7 +665,27 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
+  # The current issue's record, which its sub-issues are scoped from.
+  defp current!(attrs \\ %{}) do
+    {subs, attrs} = Map.pop(attrs, :sub_issues, [])
+    attrs = Map.merge(%{issue_identifier: "TP-40", title: "The current issue"}, attrs)
+    :ok = "default" |> TicketState.new("issue-current", attrs) |> TicketState.put_phase("In Progress") |> RunStore.put_ticket_state()
+
+    # A sub-ticket is one whose record names the current issue as parent.
+    for sub <- subs do
+      child = %{issue_identifier: sub.identifier, parent: %{identifier: attrs.issue_identifier}}
+      :ok = "default" |> TicketState.new(sub.id, child) |> TicketState.put_phase(sub.state) |> RunStore.put_ticket_state()
+    end
+
+    :ok
+  end
+
   describe "linear_create_subissue" do
+    # The ticket's record names the repository its tools act under, as in production.
+    setup do
+      :ok = put_ticket_record("issue-current")
+    end
+
     test "is advertised with only title, description, priority and blocked_by, and hidden from the read-only scope" do
       assert %{"inputSchema" => %{"properties" => properties, "required" => ["title", "description"]}} =
                Enum.find(DynamicTool.tool_specs(), &(&1["name"] == "linear_create_subissue"))
@@ -877,7 +707,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       qa_tools = Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
 
       assert "linear_attach_file" in qa_tools
-      assert "linear_get_parent_issue" in qa_tools
+      assert "linear_get_document" in qa_tools
       assert "github_get_pr_checks" in qa_tools
       refute Enum.any?(~w(linear_update_state linear_add_comment linear_update_comment linear_create_subissue github_push_branch github_create_pull_request), &(&1 in qa_tools))
 
@@ -1197,38 +1027,23 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "creates the sub-issue through the legacy alias and refuses a duplicate title" do
       {:ok, registry} = CommentRegistry.start_link()
+      current!(%{labels: ["plan"]})
+      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry] ++ @record_only
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentSubissueScope" do
-          {:ok,
-           %{
-             "data" => %{
-               "issue" => %{
-                 "id" => "issue-current",
-                 "labels" => %{"nodes" => [%{"name" => "plan"}]},
-                 "team" => %{"id" => "team-1", "states" => %{"nodes" => [%{"id" => "state-backlog", "name" => "Backlog"}]}}
-               }
-             }
-           }}
-        else
-          {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "issue-new", "identifier" => "TP-1"}}}}}
-        end
-      end
-
-      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, linear_client: client]
-
+      # A `plan` label is a ticket like any other: the new sub-issue blocks it.
       response = DynamicTool.execute("linear.create_subissue", %{title: "Slice", description: "body", priority: 3}, opts)
       assert response["success"] == true
+      assert %{"issue" => %{"identifier" => identifier, "url" => nil, "state" => %{"name" => "Todo"}, "blocks" => [_current]}} = Jason.decode!(response["output"])
 
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Slice", "description" => "body"}, opts)
-      assert %{"error" => %{"code" => "duplicate_subissue", "identifier" => "TP-1", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "already filed TP-1"
+      assert %{"error" => %{"code" => "duplicate_subissue", "identifier" => ^identifier, "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "already filed #{identifier}"
     end
 
-    test "returns explicit error payloads for invalid input, no registry and no Backlog state" do
+    test "returns explicit error payloads for invalid input, no registry and a ticket the record refuses" do
       {:ok, registry} = CommentRegistry.start_link()
-      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
-      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, linear_client: no_linear]
+      current!()
+      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry] ++ @record_only
 
       for {args, code} <- [
             {%{"title" => " ", "description" => "body"}, "invalid_subissue_title"},
@@ -1245,139 +1060,60 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert %{"error" => %{"code" => "subissue_registry_unavailable"}} = Jason.decode!(response["output"])
 
-      response =
-        DynamicTool.execute(
-          "linear_create_subissue",
-          %{"title" => "Slice", "description" => "body"},
-          Keyword.put(opts, :linear_client, fn _query, _variables, _opts ->
-            plan = %{"nodes" => [%{"name" => "plan"}]}
-            {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "labels" => plan, "team" => %{"states" => %{"nodes" => [%{"id" => "s", "name" => "Todo"}]}}}}}}
-          end)
-        )
-
-      assert %{"error" => %{"code" => "backlog_state_not_found", "available_states" => ["Todo"]}} = Jason.decode!(response["output"])
+      refusing = Keyword.put(opts, :creation, linear: :later, store: RefusingStore)
+      response = DynamicTool.execute("linear_create_subissue", %{"title" => "Slice", "description" => "body"}, refusing)
+      assert %{"error" => %{"code" => "subissue_not_created", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "Symphony did not create the sub-issue: Symphony couldn't store the ticket: :disk_full"
     end
 
-    test "returns explicit error payloads for blocked_by refusals and failed links" do
+    test "returns explicit error payloads for blocked_by refusals" do
       {:ok, registry} = CommentRegistry.start_link()
-
-      client = fn create_result, relation_result ->
-        fn query, _variables, _opts ->
-          cond do
-            query =~ "SymphonyAgentSubissueScope" ->
-              {:ok,
-               %{
-                 "data" => %{
-                   "issue" => %{
-                     "id" => "issue-current",
-                     "labels" => %{"nodes" => [%{"name" => "plan"}]},
-                     "team" => %{"id" => "team-1", "states" => %{"nodes" => [%{"id" => "state-backlog", "name" => "Backlog"}]}},
-                     "children" => %{"nodes" => [%{"id" => "issue-a", "identifier" => "TP-2"}]}
-                   }
-                 }
-               }}
-
-            query =~ "SymphonyAgentCreateSubissue" ->
-              {:ok, %{"data" => %{"issueCreate" => create_result}}}
-
-            true ->
-              {:ok, %{"data" => %{"issueRelationCreate" => relation_result}}}
-          end
-        end
-      end
-
-      created = %{"success" => true, "issue" => %{"id" => "issue-new", "identifier" => "TP-3"}}
-      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, linear_client: client.(created, %{"success" => true})]
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-a", issue_identifier: "TP-2", phase: "Backlog"})
+      current!(%{labels: ["plan"], sub_issues: [%{id: "issue-a", identifier: "TP-2", state: "Backlog"}]})
+      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry] ++ @record_only
       args = %{"title" => "Slice", "description" => "body", "blocked_by" => ["tp-2"]}
-
-      for {id, identifier} <- [{"issue-a", "TP-2"}, {"issue-new", "TP-3"}] do
-        :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, phase: "Backlog"})
-      end
 
       response = DynamicTool.execute("linear_create_subissue", args, opts)
       assert response["success"] == true
-      assert %{"data" => %{"issueCreate" => %{"issue" => %{"blockedBy" => ["TP-2"]}}}} = Jason.decode!(response["output"])
-      assert depends_on("issue-new") == ["issue-a"]
+      assert %{"issue" => %{"id" => new_id, "identifier" => new, "blockedBy" => ["TP-2"]}} = Jason.decode!(response["output"])
+      assert depends_on(new_id) == ["issue-a"]
 
       response = DynamicTool.execute("linear_create_subissue", %{args | "title" => "Slice 2", "blocked_by" => ["TP-2", "OPS-9"]}, opts)
 
-      assert %{"error" => %{"code" => "blocked_by_not_sibling", "unknown" => ["OPS-9"], "sub_issues" => ["TP-2", "TP-3"], "message" => message}} =
+      assert %{"error" => %{"code" => "blocked_by_not_sibling", "unknown" => ["OPS-9"], "sub_issues" => siblings, "message" => message}} =
                Jason.decode!(response["output"])
 
+      assert siblings == Enum.sort(["TP-2", new])
       assert message =~ "Not a sub-issue: OPS-9. Nothing was created."
-
-      # The new issue has no record, so its dependency can't be stored.
-      :ok = RunStore.delete_ticket_state("issue-new")
-      response = DynamicTool.execute("linear_create_subissue", %{args | "title" => "Slice 2"}, opts)
-
-      assert %{"error" => %{"code" => "blocked_by_relation_failed", "identifier" => "TP-3", "blocker" => "TP-2", "message" => message}} =
-               Jason.decode!(response["output"])
-
-      assert message =~ "Created TP-3, but could not store that it depends on TP-2"
-      assert message =~ "a person adds a blocker from the ticket page in the Director"
-      refute message =~ "for a human"
-
-      response = DynamicTool.execute("linear_create_subissue", %{args | "title" => "Slice 3"}, Keyword.put(opts, :linear_client, client.(%{"success" => true}, nil)))
-      assert %{"error" => %{"code" => "subissue_not_returned"}} = Jason.decode!(response["output"])
     end
 
-    test "a ticket that is not a plan files in Todo, in front of itself, and names a failed link or a missing Todo state" do
+    test "a ticket files in Todo, in front of itself, and names a failed link" do
       {:ok, registry} = CommentRegistry.start_link()
-      test_pid = self()
-
-      client = fn states, relation_result ->
-        fn query, variables, _opts ->
-          send(test_pid, {:linear_called, query, variables})
-
-          cond do
-            query =~ "SymphonyAgentSubissueScope" ->
-              {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "identifier" => "TP-40", "team" => %{"id" => "team-1", "states" => %{"nodes" => states}}}}}}
-
-            query =~ "SymphonyAgentCreateSubissue" ->
-              {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "issue-new", "identifier" => "TP-41"}}}}}
-
-            true ->
-              {:ok, %{"data" => %{"issueRelationCreate" => relation_result}}}
-          end
-        end
-      end
-
-      states = [%{"id" => "state-backlog", "name" => "Backlog"}, %{"id" => "state-todo", "name" => "Todo"}]
-      :ok = RunStore.clear()
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-40", phase: "In Progress"})
-
-      opts = [
-        issue: %Issue{id: "issue-current", repo_key: "repo-a"},
-        comment_registry: registry,
-        linear_client: client.(states, %{"success" => true}),
-        run_id: "run-1"
-      ]
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-a", issue_identifier: "TP-2", phase: "Backlog"})
+      current!(%{sub_issues: [%{id: "issue-a", identifier: "TP-2", state: "Backlog"}]})
+      opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry, run_id: "run-1"] ++ @record_only
 
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Server first", "description" => "body"}, opts)
       assert response["success"] == true
+      assert %{"issue" => %{"id" => new_id, "identifier" => new, "blocks" => ["TP-40"], "state" => %{"name" => "Todo"}}} = Jason.decode!(response["output"])
 
       assert [filed] = TicketEvents.query("issue-current", types: ["ticket.filed"])
-      assert filed.payload == %{identifier: "TP-41", kind: "split_off", title: "Server first"}
-      assert filed.repo_key == "repo-a"
+      assert filed.payload == %{identifier: new, kind: "split_off", title: "Server first"}
+      assert filed.repo_key == "default"
       assert filed.run_id == "run-1"
-      assert %{"data" => %{"issueCreate" => %{"issue" => %{"identifier" => "TP-41", "blocks" => ["TP-40"]}}}} = Jason.decode!(response["output"])
-      assert_received {:linear_called, _mutation, %{input: %{"stateId" => "state-todo"}}}
       # The issue that split it off depends on it, in Symphony's records: no Linear relation.
-      assert depends_on("issue-current") == ["issue-new"]
+      assert depends_on("issue-current") == [new_id]
 
-      # Without the current issue's record, its dependency can't be stored.
-      :ok = RunStore.delete_ticket_state("issue-current")
-      response = DynamicTool.execute("linear_create_subissue", %{"title" => "Server second", "description" => "body"}, opts)
+      # TP-2 waits on the current issue, so the current issue can't wait on a child that waits on TP-2.
+      :ok = RunStore.add_dependency("issue-a", "issue-current", :done)
+      args = %{"title" => "Server second", "description" => "body", "blocked_by" => ["TP-2"]}
+      response = DynamicTool.execute("linear_create_subissue", args, opts)
 
-      assert %{"error" => %{"code" => "split_link_failed", "identifier" => "TP-41", "blocked" => "TP-40", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "Created TP-41 in Todo, but could not store that TP-40 depends on it"
+      assert %{"error" => %{"code" => "split_link_failed", "identifier" => second, "blocked" => "TP-40", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "Created #{second} in Todo, but could not store that TP-40 depends on it"
       assert message =~ "linear_add_blocked_by"
 
-      no_todo = client.([%{"id" => "state-backlog", "name" => "Backlog"}], %{"success" => true})
-      response = DynamicTool.execute("linear_create_subissue", %{"title" => "Server third", "description" => "body"}, Keyword.put(opts, :linear_client, no_todo))
-      assert %{"error" => %{"code" => "child_state_not_found", "available_states" => ["Backlog"], "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "no Todo state"
-
+      # A filing that answers with an error records no ticket.filed, as before.
       assert [_only_the_first] = TicketEvents.query("issue-current", types: ["ticket.filed"])
     end
   end
@@ -1421,61 +1157,43 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
   end
 
-  describe "linear_get_related_issues" do
-    setup do
-      # TP-10 depends on its sibling TP-2, as Symphony stores it; the parent and siblings are read from Linear.
-      for {id, identifier} <- [{"issue-fv", "TP-10"}, {"issue-2", "TP-2"}] do
-        :ok =
-          RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: id, issue_identifier: identifier, title: "Slice", phase: "Todo"})
+  describe "a filed ticket's title and description (TP-1701)" do
+    test "no scope is given a Linear read of a ticket: the documents read is the one Linear read" do
+      removed = ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_comments linear_get_related_issues)
+
+      for scope <- [:default, :read_only, :qa] do
+        reads = for %{"name" => "linear_get_" <> _rest = name} <- DynamicTool.tool_specs(scope), do: name
+        assert reads == ["linear_get_document"], "#{scope} lists #{inspect(reads)}"
       end
 
-      :ok = RunStore.add_dependency("issue-fv", "issue-2", :done)
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
 
-      family = %{
-        "id" => "issue-fv",
-        "parent" => %{"id" => "issue-1", "identifier" => "TP-1", "title" => "Parent", "children" => %{"nodes" => [%{"id" => "issue-2", "identifier" => "TP-2", "title" => "Slice"}]}}
-      }
-
-      client = fn query, variables, _opts ->
-        if query =~ "SymphonyAgentRelatedIssues",
-          do: {:ok, %{"data" => %{"issue" => family}}},
-          else: {:ok, %{"data" => %{"issue" => %{"id" => variables.id, "identifier" => "TP-2", "comments" => %{"nodes" => [%{"id" => "qa", "body" => "QA report"}]}}}}}
+      for tool <- removed ++ ["linear.get_current_issue", "linear.get_comments"], scope <- [:default, :read_only, :qa] do
+        response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: scope, linear_client: no_linear)
+        assert %{"error" => %{"code" => "tool_not_found", "supportedTools" => supported}} = Jason.decode!(response["output"])
+        refute Enum.any?(removed, &(&1 in supported))
       end
-
-      [opts: [issue: %Issue{id: "issue-fv"}, tool_scope: :read_only, linear_client: client]]
     end
 
-    test "lists the family, and reads a sibling's comments in the read-only scope", %{opts: opts} do
-      assert %{"inputSchema" => %{"properties" => properties}} = Enum.find(DynamicTool.tool_specs(:read_only), &(&1["name"] == "linear_get_related_issues"))
-      assert properties |> Map.keys() |> Enum.sort() == ["comment_limit", "identifier"]
-      assert "linear_get_related_issues" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
+    test "linear_create_subissue is the only Linear tool taking a ticket's title and description" do
+      takes =
+        for %{"name" => "linear_" <> _rest = name, "inputSchema" => schema} <- DynamicTool.tool_specs(),
+            key <- ["title", "description"],
+            Map.has_key?(schema["properties"] || %{}, key),
+            do: {name, key}
 
-      response = DynamicTool.execute("linear_get_related_issues", %{}, opts)
-      assert Enum.map(Jason.decode!(response["output"]), &{&1["relation"], &1["identifier"]}) == [{"inverse_relation", "TP-2"}, {"parent", "TP-1"}, {"sibling", "TP-2"}]
-
-      response = DynamicTool.execute("linear_get_related_issues", %{"identifier" => "TP-2", "comment_limit" => 10}, opts)
-      assert response["success"] == true
-      assert %{"relations" => ["blocked_by", "sibling"], "comments" => [%{"id" => "qa", "body" => body}]} = Jason.decode!(response["output"])
-      assert body == PromptSafety.linear_issue_comment_body("QA report")
-    end
-
-    test "returns explicit error payloads", %{opts: opts} do
-      for {args, code} <- [
-            {%{"identifier" => "TP-99"}, "issue_outside_family"},
-            {%{"comment_limit" => 5}, "invalid_related_issue_identifier"},
-            {%{"identifier" => "TP-2", "comment_limit" => 0}, "invalid_limit"}
-          ] do
-        response = DynamicTool.execute("linear_get_related_issues", args, opts)
-        refute response["success"]
-        assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
-      end
-
-      response = DynamicTool.execute("linear_get_related_issues", %{"identifier" => "TP-99"}, opts)
-      assert %{"error" => %{"message" => message, "related_issues" => ["TP-2", "TP-1"]}} = Jason.decode!(response["output"])
-      assert message =~ "TP-99 is not the parent, a sibling, a sub-issue or a blocker"
-
-      response = DynamicTool.execute("linear_get_related_issues", %{"issue_id" => "issue-other"}, opts)
-      assert %{"error" => %{"code" => "scope_argument_rejected"}} = Jason.decode!(response["output"])
+      # A new ticket's title and description; every other `title` names an attachment, a document or
+      # a request for a person, never a ticket.
+      assert Enum.sort(takes) == [
+               {"linear_attach_file", "title"},
+               {"linear_attach_url", "title"},
+               {"linear_create_document", "title"},
+               {"linear_create_subissue", "description"},
+               {"linear_create_subissue", "title"},
+               {"linear_request_human_action", "title"},
+               {"linear_update_document", "title"},
+               {"linear_withdraw_human_action", "title"}
+             ]
     end
   end
 
@@ -1571,17 +1289,15 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => ["description"]}} = Jason.decode!(response["output"])
     end
 
-    test "writes the block through AgentTools.Linear, while no other writer has the description" do
-      client = fn query, variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription" do
-          # Between the read and the write, another writer of the same description waits.
-          other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked("issue-current", fn -> :wrote_after end) end)
-          send(self(), {:other_writer, other, Task.yield(other, 100)})
-          {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => "Goal"}}}}
-        else
-          send(self(), {:description, variables.description})
-          {:ok, %{"data" => %{"issueUpdate" => %{"success" => true, "issue" => %{"id" => "issue-current", "url" => "https://linear.app/acme/issue/TP-7"}}}}}
-        end
+    test "writes the block through AgentTools.Linear, from the record, while no other writer has the description" do
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", description: "Goal"})
+
+      client = fn _query, variables, _opts ->
+        # While the write is in flight, another writer of the same description waits.
+        other = Task.async(fn -> SymphonyElixir.DescriptionLock.locked("issue-current", fn -> :wrote_after end) end)
+        send(self(), {:other_writer, other, Task.yield(other, 100)})
+        send(self(), {:description, variables.description})
+        {:ok, %{"data" => %{"issueUpdate" => %{"success" => true, "issue" => %{"id" => "issue-current", "url" => "https://linear.app/acme/issue/TP-7"}}}}}
       end
 
       args = %{
@@ -1615,17 +1331,19 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         assert is_binary(message)
       end
 
-      unterminated = fn _query, _variables, _opts ->
-        {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => "Goal <!-- symphony:summary:start -->"}}}}
-      end
-
-      response = DynamicTool.execute("linear_update_issue_summary", base, Keyword.put(opts, :linear_client, unterminated))
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", shown_description: "Goal <!-- symphony:summary:start -->"})
+      response = DynamicTool.execute("linear_update_issue_summary", base, opts)
       assert %{"error" => %{"code" => "summary_block_unterminated"}} = Jason.decode!(response["output"])
     end
   end
 
   describe "linear_record_walkthrough_proofs" do
     @walkthrough "## Goal\n\nShip it.\n\n## User walkthrough\n\n1. Write a ticket. Expected: saved.\n2. Look at it. Expected: it looks right.\n"
+
+    # The ticket's record, filed with `description`: its walkthrough is the one the proofs prove.
+    defp filed!(description) do
+      RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7", description: description})
+    end
 
     test "is advertised to both runners with its one field, and not to the read-only or QA scopes" do
       specs = Map.new(DynamicTool.tool_specs(), &{&1["name"], &1["inputSchema"]})
@@ -1648,18 +1366,16 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => ["description"]}} = Jason.decode!(response["output"])
     end
 
-    test "records each step's proof as an evidence event and leaves the description alone" do
+    test "checks the proofs against the walkthrough the ticket was filed with and records each as an evidence event" do
       :ok = RunStore.clear()
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("the proofs must not edit the description")
-      end
+      client = fn _query, _variables, _opts -> flunk("the proofs must not edit the description") end
 
       args = %{"proofs" => [%{"step" => 1, "test" => " test/symphony_elixir/walkthrough_test.exs "}, %{"step" => 2, "test" => "looks right"}]}
-      issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: issue, linear_client: client, run_id: "run-1", run_kind: "implementation")
+      :ok = filed!(@walkthrough)
+      issue = %Issue{id: "issue-current", identifier: "TP-7"}
+      opts = [issue: issue, linear_client: client, run_id: "run-1", run_kind: "implementation"]
+      response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
 
       assert %{"steps" => [1, 2], "events" => [%{"type" => "evidence"}, %{"type" => "evidence"}]} = Jason.decode!(response["output"])
 
@@ -1672,15 +1388,13 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     test "a step's test the run's checkout lacks is refused before any step's proof is recorded" do
       :ok = RunStore.clear()
 
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("the proofs must not edit the description")
-      end
+      client = fn _query, _variables, _opts -> flunk("the proofs must not edit the description") end
 
       args = %{"proofs" => [%{"step" => 1, "test" => "TimelineKeysTests testItWorks"}, %{"step" => 2, "test" => "Tests/Gone.swift"}]}
-      issue = %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}
-      opts = [issue: issue, workspace: proof_checkout!(), linear_client: client, run_id: "run-1", run_kind: "implementation"]
+      :ok = filed!(@walkthrough)
+      issue = %Issue{id: "issue-current", identifier: "TP-7"}
+      opts = [issue: issue, workspace: proof_checkout!(), linear_client: client, run_id: "run-1"]
+      opts = Keyword.put(opts, :run_kind, "implementation")
 
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, opts)
       assert %{"error" => %{"reason" => "test_not_found", "message" => message}} = Jason.decode!(response["output"])
@@ -1689,24 +1403,21 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     test "a refused event is the tool's error, after the proofs passed the walkthrough" do
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("the proofs must not edit the description")
-      end
+      client = fn _query, _variables, _opts -> flunk("the proofs must not edit the description") end
 
-      args = %{"proofs" => [%{"step" => 1, "test" => "test/x_test.exs"}]}
+      :ok = filed!(@walkthrough)
+      # A test name longer than the proof's payload holds: the walkthrough takes it, the ledger refuses it.
+      args = %{"proofs" => [%{"step" => 1, "test" => "test/" <> String.duplicate("x", 600) <> "_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
 
-      assert %{"error" => %{"reason" => "no_ticket"}} = Jason.decode!(response["output"])
+      assert response["success"] == false
+      assert %{"error" => %{"reason" => "invalid_payload", "fields" => ["proof"]}} = Jason.decode!(response["output"])
     end
 
     test "refuses a check name before writing, with the reason" do
-      client = fn query, _variables, _opts ->
-        if query =~ "SymphonyAgentIssueDescription",
-          do: {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "description" => @walkthrough}}}},
-          else: flunk("a refused proof must not be written")
-      end
+      :ok = filed!(@walkthrough)
+
+      client = fn _query, _variables, _opts -> flunk("a refused proof must not be written") end
 
       args = %{"proofs" => [%{"step" => 1, "test" => "ci › test/x_test.exs"}]}
       response = DynamicTool.execute("linear_record_walkthrough_proofs", args, issue: %Issue{id: "issue-current"}, linear_client: client)
@@ -1733,14 +1444,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     setup do
       :ok = RunStore.clear()
-      :ok = RunStore.put_ticket_state(%{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7"})
-      {:ok, _plan} = SymphonyElixir.TicketPlan.write("repo-a", "issue-current", @groomed_plan)
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-current", issue_identifier: "TP-7"})
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", "issue-current", @groomed_plan)
       :ok
     end
 
     defp record_check_proofs(proofs) do
       opts = [
-        issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"},
+        issue: %Issue{id: "issue-current", identifier: "TP-7"},
         linear_client: fn _query, _variables, _opts -> flunk("a groomed ticket's proofs read nothing from Linear") end,
         run_id: "run-1",
         run_kind: "implementation"
@@ -1778,7 +1489,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "a test the run's checkout lacks is refused before any proof is recorded, naming the forms a test name takes" do
       workspace = proof_checkout!()
-      opts = [issue: %Issue{id: "issue-current", identifier: "TP-7", repo_key: "repo-a"}, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
+      issue = %Issue{id: "issue-current", identifier: "TP-7"}
+      opts = [issue: issue, workspace: workspace, run_id: "run-1", run_kind: "implementation"]
       found = %{"step" => "c1", "test" => "TimelineKeysTests testItWorks"}
       missing = %{"step" => "c1", "test" => "TimelineKeysTests testNothing"}
 
@@ -1973,7 +1685,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("linear_create_document", args, Keyword.put(opts, :linear_client, client.(document, {:error, :linear_down})))
       assert %{"error" => %{"code" => "document_attach_failed", "document" => ^document, "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "record its id and URL in the workpad, where later runs find it"
+      assert message =~ "record its id and URL in a `note` with `ticket_record`, where later runs find it"
 
       response = DynamicTool.execute("linear_create_document", args, Keyword.put(opts, :linear_client, client.(nil, nil)))
       assert %{"error" => %{"code" => "document_not_returned"}} = Jason.decode!(response["output"])
@@ -2035,25 +1747,15 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       {:ok, registry} = CommentRegistry.start_link()
 
       client = fn query, _variables, _opts ->
-        cond do
-          query =~ "SymphonyAgentHumanActionScope" ->
-            {:ok,
-             %{
-               "data" => %{
-                 "issue" => %{
-                   "id" => "issue-current",
-                   "state" => %{"name" => "In Progress"}
-                 }
-               }
-             }}
-
-          query =~ "SymphonyAgentAddComment" ->
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
-        end
+        assert query =~ "SymphonyAgentAddComment"
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
       end
 
+      :ok = put_ticket_record("issue-current")
+      :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "In Progress"})
+
       opts = [
-        issue: %Issue{id: "issue-current", identifier: "MOT-24", repo_key: "default"},
+        issue: %Issue{id: "issue-current", identifier: "MOT-24"},
         comment_registry: registry,
         linear_client: client,
         tracker: FakeTracker
@@ -2093,18 +1795,16 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       test_pid = self()
 
       client = fn query, variables, _opts ->
-        cond do
-          query =~ "SymphonyAgentHumanActionScope" ->
-            {:ok, %{"data" => %{"issue" => %{"id" => "issue-current", "state" => %{"name" => "Rework"}}}}}
-
-          query =~ "SymphonyAgentAddComment" ->
-            send(test_pid, {:comment, variables.body})
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
-        end
+        assert query =~ "SymphonyAgentAddComment"
+        send(test_pid, {:comment, variables.body})
+        {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "comment-1"}}}}}
       end
 
+      :ok = put_ticket_record("issue-current")
+      :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "Rework"})
+
       opts = [
-        issue: %Issue{id: "issue-current", identifier: "TP-892", repo_key: "default"},
+        issue: %Issue{id: "issue-current", identifier: "TP-892"},
         comment_registry: registry,
         linear_client: client,
         tracker: FakeTracker
@@ -2180,37 +1880,30 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
     test "withdraws the request and returns explicit error payloads" do
       on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-current") end)
-      request = %{"id" => "comment-1", "body" => "## Action needed: Re-run CI", "createdAt" => "2026-10-04T18:57:00.000Z"}
+      :ok = put_ticket_record("issue-current")
+      :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{phase: "In Progress"})
 
-      client = fn query, _variables, _opts ->
-        cond do
-          query =~ "SymphonyAgentHumanActionScope" ->
-            {:ok,
-             %{
-               "data" => %{
-                 "issue" => %{
-                   "id" => "issue-current",
-                   "state" => %{"name" => "In Progress"},
-                   "comments" => %{"nodes" => [request]}
-                 }
-               }
-             }}
+      request = %{
+        title: "Re-run CI",
+        question: "Re-run CI?",
+        why: "w",
+        options: [%{label: "a", effect: "b", recommended: true}, %{label: "c", effect: "d"}],
+        if_unanswered: "u",
+        recommendation_reason: "r"
+      }
 
-          query =~ "SymphonyAgentAddReply" ->
-            {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "reply-1"}}}}}
-        end
-      end
+      {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
 
       opts = [
-        issue: %Issue{id: "issue-current", identifier: "MOT-24", repo_key: "default"},
-        linear_client: client,
+        issue: %Issue{id: "issue-current", identifier: "MOT-24"},
+        linear_client: fn _query, _variables, _opts -> flunk("a withdrawal posts nothing itself") end,
         tracker: FakeTracker,
         refresh_human_actions: fn -> :ok end
       ]
 
       response = DynamicTool.execute("linear_withdraw_human_action", %{"reason" => "The run had just started."}, opts)
       assert response["success"] == true
-      assert %{"withdrawn" => true, "replyCommentIds" => ["reply-1"], "remaining" => 0, "state" => "In Progress"} = Jason.decode!(response["output"])
+      assert %{"withdrawn" => true, "questionIds" => [^id], "remaining" => 0, "state" => "In Progress"} = Jason.decode!(response["output"])
 
       response = DynamicTool.execute("linear_withdraw_human_action", %{"reason" => " "}, opts)
 
@@ -2435,7 +2128,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     CommentRegistry.record(registry, "comment-owned")
 
     truncated_read =
-      "## Symphony Workpad\n" <>
+      "## Review brief\n" <>
         String.duplicate("a", 100) <>
         "\n[... truncated by Symphony: linear_issue_comment_body exceeded 5000 characters ...]"
 
@@ -2455,7 +2148,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert %{"error" => %{"code" => "truncated_comment_body", "message" => message}} =
              Jason.decode!(response["output"])
 
-    assert message =~ "linear_get_comments"
+    assert message =~ "Send the comment's full text."
   end
 
   test "add_comment refuses a body that reads as a person's ruling" do
@@ -2487,14 +2180,14 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   end
 
   test "add_comment refuses a reply under a request whose options unlock a protected path" do
-    options = [%{label: "Allow it", effect: "x", unlocks: ["WORKFLOW.md"]}, %{label: "Keep it", effect: "y"}]
-    request = Request.render_hold(%{title: "Change it", question: "q", why: "w", options: options}, "In Progress")
+    on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("issue-current") end)
+    :ok = put_ticket_record("issue-current")
+    options = [%{label: "Allow it", effect: "x", unlocks: ["WORKFLOW.md"], recommended: true}, %{label: "Keep it", effect: "y"}]
+    request = %{title: "Change it", question: "q", why: "w", options: options, if_unanswered: "u", recommendation_reason: "r"}
+    {:ok, %{id: id}} = SymphonyElixir.Questions.ask({:ticket, "default", "issue-current"}, request, request: true)
+    :ok = SymphonyElixir.RunStore.update_ticket_state("issue-current", %{projected: %{comments: %{id => %{comment: "request-1"}}}})
 
-    client = fn query, _variables, _opts ->
-      if query =~ "SymphonyAgentCommentBody",
-        do: {:ok, %{"data" => %{"comment" => %{"body" => request}}}},
-        else: flunk("an agent's answer to an unlocking request should not be posted")
-    end
+    client = fn _query, _variables, _opts -> flunk("an agent's answer to an unlocking request should not be posted") end
 
     response = DynamicTool.execute("linear_add_comment", %{"body" => "1", "parent_id" => "request-1"}, issue: %Issue{id: "issue-current"}, linear_client: client)
 
@@ -2937,6 +2630,52 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert response["success"] == true
       assert %{"remote" => "origin", "branch" => "auto/ACME-3051"} = Jason.decode!(response["output"])
+    after
+      File.rm_rf(workspace)
+    end
+  end
+
+  test "a pull request or a push Symphony cannot record is the tool's error to the agent, never a success (TP-1708)" do
+    workspace = tmp_workspace!("github-not-recorded")
+    pr_url = "https://github.com/acme/symphony/pull/1708"
+
+    try do
+      git_runner = fn
+        ["branch", "--show-current"], _opts -> {"auto/ACME-3051\n", 0}
+        ["remote" | _rest], _opts -> {"git@github.com:acme/symphony.git\n", 0}
+        ["ls-remote" | _rest], _opts -> {"", 0}
+        ["push" | _rest], _opts -> {"pushed\n", 0}
+        _args, _opts -> {"", 0}
+      end
+
+      gh_runner = fn _args, _opts -> {pr_url <> "\n", 0} end
+      # A session whose ticket has no record, so no repository to record under.
+      runners = [git_runner: git_runner, gh_runner: gh_runner]
+      opts = github_tool_opts(workspace, [issue_id: "issue-unrecorded", settings: %Schema{}] ++ runners)
+
+      {{created, pushed}, log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          created = DynamicTool.execute("github_create_pull_request", %{"title" => "Add tools", "body" => "Body"}, opts)
+          pushed = DynamicTool.execute("github_push_branch", %{}, opts)
+          {created, pushed}
+        end)
+
+      assert log =~ "could not resolve the repository of its ticket issue_id=\"issue-unrecorded\""
+      assert log =~ "Failed to store the handoff"
+
+      assert created["success"] == false
+
+      assert %{"error" => %{"code" => "pull_request_not_recorded", "url" => ^pr_url, "reason" => reason, "message" => message}} =
+               Jason.decode!(created["output"])
+
+      assert reason == inspect({:ticket_has_no_repo, "issue-unrecorded"})
+      assert message =~ "is open on GitHub, but Symphony could not record it on the ticket"
+      assert message =~ "Do not report a handoff"
+
+      assert pushed["success"] == false
+
+      assert %{"error" => %{"code" => "handoff_not_recorded", "reason" => ^reason, "details" => %{"branch" => "auto/ACME-3051"}}} =
+               Jason.decode!(pushed["output"])
     after
       File.rm_rf(workspace)
     end
@@ -3954,8 +3693,13 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   defp merge_status(:refused), do: {"local changes would be overwritten", 2}
   defp merge_status(_scenario), do: {"Already up to date.\n", 0}
 
+  # A session as the tool session builds it: the run's identity, its ticket's id, whose record
+  # belongs to the test's repository.
   defp github_tool_opts(workspace, opts) do
-    opts
+    :ok = put_ticket_record("issue-github-tools")
+
+    [issue_id: "issue-github-tools"]
+    |> Keyword.merge(opts)
     |> Keyword.put(:workspace, workspace)
     |> Keyword.put(:command_security, %{
       origin_repo: "acme/symphony",

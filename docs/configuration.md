@@ -80,7 +80,7 @@ that repository.
 Relative repository workflow paths resolve from the directory containing `symphony.yml`.
 
 Symphony reloads both files when they change. An edit that changes what dispatch reads (a slot
-limit, `tickets.priorities`, the active states, `dispatch.source`) runs a dispatch cycle at once, so
+limit, `tickets.priorities`, the active states) runs a dispatch cycle at once, so
 a ticket it frees starts within seconds instead of at the next poll. An edit it rejects (an unknown or removed key, an
 invalid value, YAML that doesn't parse) does not stop it: it keeps running the last settings that
 loaded, logs the reason, and lists the rejected file under `problems` in `GET /api/v1/setup`
@@ -92,7 +92,7 @@ id to `route.projects`), a route value Linear has no project or team for, two re
 tickets, and a route that has matched nothing for 24 hours. It flags each repository with no Linear
 team (an error), and one whose team is found only through its projects or tickets (a warning,
 with a fix that sets `route.team`). In each routed Linear team it checks the labels Symphony
-applies or reads (`Blocked`, `Needs Decision`, the CI labels, `plan`, `qa:skip`, each `escalate.labels` entry and the others), with a fix that
+applies or reads (`Blocked`, `Needs Decision`, the CI labels, `qa:skip`, each `escalate.labels` entry and the others), with a fix that
 creates a missing one; a label one typo away from one of them; the deprecated `human-action`
 label in `escalate.labels` (a fix removes it) or on open tickets; and tickets whose `Blocked` or
 `Needs Decision` label disagrees with the hold Symphony keeps, with a fix that re-syncs the label.
@@ -148,7 +148,8 @@ set (TP-1535). A row with nothing in its place drops a key that no longer does a
 `execution.concurrency.forced_stale_after_hours` are removed with the force feature (TP-1611), so a
 ticket carrying the old label is dispatched like any other; `execution.concurrency.finishing_max`,
 `execution.concurrency.max_by_issue_state` and `execution.concurrency.epic_lanes` are removed once a
-slot belongs to one ticket until it is done (TP-1616).
+slot belongs to one ticket until it is done (TP-1616); `issues.states.plan_review`, `runs.breakdown`
+and `phases.breakdown` are removed with the `Plan Review` state and the `breakdown` run kind.
 
 - Symphony migrates the file once when it starts (`symphony` and `symphony run`), and logs a note.
   `symphony config migrate --config <file>` does the same by hand.
@@ -255,7 +256,6 @@ issues:
     waiting_on_sub_issues: Waiting on sub-tickets
     code_review: Code Review
     qa: QA
-    plan_review: Plan Review
     epic_review: Epic Review
     ci_fix: CI Fix
 ```
@@ -269,9 +269,7 @@ issues:
   names a project by any of them polls its issues, as Linear does. A project's optional `"teams"`
   lists its team keys; without it, the project is in the teams of its issues. Symphony writes into
   the file as into Linear: a state move (with an entry in the issue's `"history"`), a label, a
-  comment and a reply (`"comments"`), each moving the issue's `"updatedAt"`. With an issues file a
-  plan's brief is read from the file instead of Linear when the plan enters `Plan Review`, so the
-  Inbox, built from the tickets' records, lists it there.
+  comment and a reply (`"comments"`), each moving the issue's `"updatedAt"`.
 - `poll_interval_ms`: issue candidate polling cadence. Each scheduler tick costs roughly one Linear
   request per running, watched, and due-repo lookup (about 3 per tick with work in flight), so the
   default `30000` spends about 360 of a personal key's 2,500 requests/hour before agent tool calls.
@@ -299,49 +297,24 @@ issues:
   goes to `Done` on merge as before. Tickets that went `Done` before this wait existed are not
   revisited: `mix symphony.done_with_open_subtickets --config /path/to/symphony.yml` lists every
   parent in a terminal state with sub-tickets still open, without changing anything. When it cannot
-  read a repository, it names that repository above the list and exits non-zero. The plan
-  run ends with the parent in `states.plan_review` and its sub-tickets in `Backlog`. A person
-  approves the plan with Approve Plan in the Director, which moves the parent
-  from `states.plan_review` to this state, and on the next poll Symphony moves every sub-ticket still in
-  `Backlog` to `Todo` (blocked-by links keep the order); Reject Plan, which moves the parent to
-  `Rework` instead, cancels the sub-tickets the rejected plan run created and re-plans. Each batch is listed
-  in one comment on the parent. Agents cannot move an issue here
-  (`linear_update_state` refuses it). On every poll Symphony also moves a plan ticket it
-  finds `In Progress` with open sub-tickets of an approved plan here (some sub-ticket left
-  `Backlog`), so `In Progress` only holds issues an agent is working, after a fresh read confirms it is still `In Progress`; that move is not an approval and
-  promotes nothing, even if Symphony and the reviewer share one Linear user. Create it in Linear as a started state just
+  read a repository, it names that repository above the list and exits non-zero. Agents cannot move an issue here
+  (`linear_update_state` refuses it). Create it in Linear as a started state just
   after In Progress. At startup Symphony checks the configured teams have it; when it is missing,
   Symphony logs a warning and parents keep waiting `In Progress` until restart.
 
-  Three ways a plan moves forward besides approval, and when each applies:
-  - **Resume:** a parent in `Todo` or `In Progress` whose open sub-tickets are all still in
-    `Backlog` (and none `Done`) was never approved, so it is neither held nor moved here: it gets
-    a plan run that picks the plan up from its workpad, keeps every artifact and sub-ticket
-    already made, files what is left and hands the parent over to `states.plan_review`. Use it after a plan run
-    stopped midway, for example on Linear's usage limit.
-  - **Revise:** a person's comment on a parent in `states.plan_review` whose plan is not approved
-    moves it to `Rework`, and the plan run edits the plan in place: it rewrites the artifact
-    comments, updates, files or cancels `Backlog` sub-tickets (`linear_update_subissue` refuses
-    any other), replies under each comment and hands the parent back to `states.plan_review`. Only
-    `states.plan_review` triggers it. Symphony's own comments (the review brief, headed
-    `## Review brief`, among them), a supervisor's notes
-    (starting `Supervisor review:` or `Supervisor note:`) and integration bots' comments start
-    nothing. A comment made while the run works
-    is picked up once the parent is back in `states.plan_review`, unless the run answered it. A comment on
-    an approved plan changes nothing: under a new top-level comment Symphony replies once that, if
-    it asks for a plan change, `Rework` re-plans it.
-  - **Re-plan:** moving the parent to `Rework` makes the plan again from scratch, as above.
-
 - `states.human_review`: retired with the `Human Review` state. A config that still sets it loads
   with a deprecation warning and the key is dropped: a decision request pauses the ticket in its
-  phase on a **Needs Decision** hold, and a plan waits in `states.plan_review`. `In Review` and
-  `Human Review` are retired states (`TransitionGuard.retired_states/0`): the guard refuses every
+  phase on a **Needs Decision** hold. `In Review`, `Human Review` and `Plan Review` are retired
+  states (`TransitionGuard.retired_states/0`): the guard refuses every
   move into them, and at startup Symphony logs each ticket still in one at error level and lists
   it in the dashboard's **Drain report** with the move that frees it.
 
-- `states.code_review`, `states.qa`, `states.plan_review`, `states.epic_review` and `states.ci_fix`:
+- `states.plan_review`: retired with the `Plan Review` state. A config that still sets it is
+  migrated at load and the key is dropped.
+
+- `states.code_review`, `states.qa`, `states.epic_review` and `states.ci_fix`:
   the machine-owned phase states — the board columns — defaulting to `Code Review`, `QA`,
-  `Plan Review`, `Epic Review` and `CI Fix`; `null` turns one off. At startup Symphony finds each
+  `Epic Review` and `CI Fix`; `null` turns one off. At startup Symphony finds each
   one in the configured teams (the `issues` team and each repository's: its `route.team`, else the
   teams of the projects its route names, else the teams of the tickets it polls) and creates it as a started state when it is missing, logging what
   it created; a second start finds them all and creates nothing. A state renamed or deleted in
@@ -352,9 +325,7 @@ issues:
   parent whose sub-issues are all terminal (pass -> `Done`; gaps -> each defect filed as a follow-up
   sub-ticket in `Todo` under the same epic with the epic's priority, with the parent back in
   `Waiting on sub-tickets`). They sit in Linear's `started` group, beside `In Progress`, so they
-  read as active columns;
-  `states.plan_review` is the one person-owned state of the five: it is never dispatched, and an
-  issue in it waits for the person reviewing the plan.
+  read as active columns.
 
 For Linear, configure at least one global scope under `issues.linear.scope` or repo-level route
 selector under `repositories[].route`.
@@ -386,6 +357,7 @@ Repository routing and repo workflow resolution. At least one repository is requ
 ```yaml
 repositories:
   - key: web
+    prefix: WB
     workflow: ./workflows/web.md
     default: true
     base_branch: main
@@ -400,11 +372,30 @@ repositories:
       fetch_before_dispatch: true
     runs:
       default: { provider: openrouter, model: anthropic/claude-sonnet-4.5 }
-      breakdown: { provider: anthropic, model: claude-opus-5-5, effort: xhigh }
 ```
 
 - `key`: unique repo key used in dashboards, run records, and prompt context. Keys must also remain
   unique after workspace path sanitization.
+- `prefix`: the repo's identifier prefix, the letters before the number of a ticket Symphony
+  numbers itself (`SY` in `SY-12`). 2 to 6 letters or digits, starting with a letter; it compares
+  without regard to case and is kept uppercase. Symphony refuses the config, naming the repo, the
+  prefix and the reason, when a prefix is not of that form, is a key of the repo's Linear team (its
+  `route.team`, else the `issues` team), or is another repo's prefix. A team Symphony finds only
+  through Linear, such as the team of the projects a repo is routed by, is checked once it is known:
+  the Setup check **Each repo's identifier prefix** reports such a prefix as an error whose fix
+  removes it, and no identifier is issued under it. Each repo keeps its own ticket sequence: a
+  prefix change continues the numbers under the new prefix (`SY-2`, then `NEW-3`), and identifiers
+  already issued stay as they are. The macOS Repos window's **Linear routing** sheet sets it in its
+  **Identifier prefix** field, refuses the same prefixes under the field, and shows the default
+  prefix as the empty field's placeholder.
+
+  A repo with no `prefix` has a default one, from its key: its letters and digits, uppercased, with
+  leading digits dropped (`my-app` gives `MYAPP`; a key that leaves fewer than two gets `REPO` after
+  them, so `x` gives `XREPO`). The default is the first two of them, else the first three and so on
+  up to six (`MY`, `MYA`, `MYAP`…), else the first two followed by 2, 3, 4… (`MY2`), whichever comes
+  first that is no repo's set prefix, no earlier repo's default (in the order of `repositories`) and
+  no Linear team key of any repo. Setting `prefix` keeps a repo's prefix fixed when repos or teams
+  change.
 - `workflow`: path to that repo's `WORKFLOW.md`; defaults to `WORKFLOW.md`.
 - `workflow_source`: where the workflow is read from; `ref` (default) or `local`.
   - `ref` reads the file committed on the fetched remote base branch of the git checkout that
@@ -443,9 +434,7 @@ repositories:
 - `state_machine`: retired. Every repo runs the one ticket state machine of
   [`docs/design/state-machine.md`](design/state-machine.md); a config that still sets the key loads
   with a deprecation warning and the key is dropped. Dispatch picks up `states.active` and the
-  phase states (`states.code_review`, `states.qa`, `states.epic_review`, `states.ci_fix`), never
-  `states.plan_review`: it is the epic path's person-owned plan review — where a plan parent's
-  handoff lands, and where the person reviewing the plan approves it or sends it back. Work is
+  phase states (`states.code_review`, `states.qa`, `states.epic_review`, `states.ci_fix`). Work is
   reviewed in the `Code Review` state, so the reviewer must be on: with `code_review.enabled`
   off, `Code Review` tickets are parked (a `code_review_reviewer_disabled` signal is recorded)
   instead of being dispatched. A
@@ -855,11 +844,14 @@ execution:
   `0.9`): where new runs on that provider stop, as a share of any of its usage windows, so the rest
   of the limit is left for your own sessions. Factory › Providers sets it ("Stop new runs at") and
   draws each usage meter's stop mark there. Only a provider whose usage Symphony reads takes a
-  reserve: `anthropic`, whose windows Claude Code reports, and `opencode-go`, whose windows its
-  usage API reports (below). Any other provider is refused, naming the key (`` `execution.providers.openai.reserve` is not accepted: Symphony can't
+  reserve: `anthropic`, whose windows the Claude Code CLI reports (its usage request, and its runs),
+  and `opencode-go`, whose windows its usage API reports (below). Any other provider is refused, naming the key (`` `execution.providers.openai.reserve` is not accepted: Symphony can't
   read OpenAI's usage ``), and so is a provider no harness reaches.
-  - When a running Claude agent reports a window at or above the reserve, Anthropic is at its
-    reserve until that window resets (plus `resume_margin_seconds`). It is unavailable for new runs
+  - Symphony reads Anthropic's usage from the Claude Code CLI's usage request (no model turn, no
+    tokens) each time the state is asked for, at start, and before a run starts on Anthropic, so a
+    run past the reserve is held even right after a restart. A per-model weekly limit counts as
+    that model family's week and holds only its runs. When that read, or a running Claude agent,
+    reports a window at or above the reserve, Anthropic is at its reserve until that window resets (plus `resume_margin_seconds`). It is unavailable for new runs
     the way a paused provider is: a new run starts on the first fallback of its kind of run that can
     take it, and a ticket with no free fallback reads `Waiting: Anthropic is at its 90% reserve`.
   - Runs in flight and their continuations keep going, and landing runs (`Merging`) still start.
@@ -872,15 +864,15 @@ execution:
   - The state's `providers` list gives each provider's `reserve` and `at_reserve`. Factory › Runs
     says `Anthropic is at its 90 % reserve` on a line on it, and the menu bar
     `Holding new runs: Claude at its 90% reserve, resets ~14:05`.
-  - Limitation: the Claude CLI only reports utilization once it passes its own warning threshold
-    (seen at `0.75`), so a lower reserve behaves as if it were set at that point.
+  - A running Claude agent only reports utilization once it passes its own warning threshold (seen
+    at `0.75`); the usage read above reports it at any level.
   - It replaces `usage_limit.headroom_utilization`, which v0.0.1.998 moves to
     `providers.anthropic.reserve` when Symphony starts (TP-1535).
   - OpenCode Go (TP-1642): Symphony reads its usage from its usage API,
     `GET https://opencode.ai/inference/go/v1/usage` with `OPENCODE_API_KEY` as a bearer token: the
     5-hour (`five_hour`), weekly (`seven_day`) and monthly (`monthly`) windows, each with the share
-    used and its reset. It reads at start, when a run on OpenCode Go starts and ends, and on that
-    run's updates while it works, at most once a minute; there is no poller, and it only reads.
+    used and its reset. It reads each time the state is asked for, at start, before a run on
+    OpenCode Go starts and when one ends; there is no poller, and it only reads.
     The windows show on OpenCode Go's Providers entry as Anthropic's do, and a window at or above
     `providers.opencode-go.reserve` holds it at its reserve the same way, a used-up window too. A
     read that fails (no key, a 401, a 403 for a key Go doesn't cover, no network) keeps the last
@@ -1082,7 +1074,6 @@ runs:
     fallbacks:
       - { model: claude-sonnet-5-5 }
       - { harness: codex, provider: openai, model: gpt-5.5 }
-  breakdown: { effort: xhigh }
   landing: { model: claude-sonnet-5-5, effort: low }
   ci_fix: { provider: openrouter, model: deepseek/deepseek-flash }
   qa: { harness: codex, provider: openai, model: gpt-5.5 }
@@ -1116,9 +1107,7 @@ Symphony classifies each run when it dispatches it. The first match wins:
 
 | Kind | The run |
 | --- | --- |
-| `breakdown` | A plan ticket in `Rework`: its rejected plan is made again. |
 | `epic_review` | A plan ticket whose sub-issues are all terminal: the epic review. |
-| `breakdown` | Any other plan ticket: a new, resumed or revised plan. |
 | `landing` | A ticket in `Merging`. |
 | `rework` | A ticket in `Rework`. |
 | `code_review` | A ticket in `Code Review`: the Code Review run and its reviewer. |
@@ -1169,6 +1158,9 @@ the harness signs in to it by itself, and Symphony passes no key. `openrouter` n
 environment. A provider that needs a key starts runs on the local host only, so it is a config
 error with `workers.ssh_hosts`.
 
+- Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`: a run never forks itself. A fork
+  is a copy of the session with its whole context, on the same model, so each of its calls reads
+  that context again. A sub-agent started from a brief stays available.
 - `claude` starts with `--model <model>` and, when an effort resolves, `--effort <effort>`,
   appended after Symphony's own flags. On `anthropic` Symphony sets no provider env. On
   `openrouter` it sets:
@@ -1264,7 +1256,7 @@ by its key (`repositories[web].runs.landing`).
 | Cause | Message |
 | --- | --- |
 | A run kind resolves no harness, provider or model | ``runs.implementation resolves no harness; set `harness` there or in runs.default`` |
-| An entry that is not `default` or a run kind | `runs.deploy is not a run kind; expected default or one of: implementation, breakdown, ...` |
+| An entry that is not `default` or a run kind | `runs.deploy is not a run kind; expected default or one of: implementation, rework, ...` |
 | An unknown key in an entry | ``runs.default has unknown key `runtime`; expected any of: harness, provider, model, effort, small_model, command, fallbacks`` |
 | An unknown harness, provider or effort | `repositories[web].runs.landing.effort must be one of: low, medium, high, xhigh, max` |
 | A provider the harness does not reach | `runs.qa runs the codex harness on anthropic, which it cannot reach; codex runs on: openai, opencode-go` |
@@ -1293,7 +1285,7 @@ set the model or effort (such as `runs.landing.model` or `repositories[api].runs
   `` execution.harnesses.claude.small_model.openrouter: OpenRouter has no model `acme/typo` ``. The
   small model needs no `tools`;
 - a warning when `effort` is set for a model that does not list `reasoning`:
-  `` runs.breakdown.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort xhigh ``.
+  `` runs.implementation.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort xhigh ``.
 
 When the API cannot be reached, `check` prints a warning and does not fail. Before an OpenRouter
 run starts, Symphony looks the model up the same way: a model without `tools` fails the run before
@@ -1681,8 +1673,8 @@ is refused naming the file it narrowed to (or the checkout) and the forms tried.
 Symphony shows the proofs in the description as a block it renders from the events, one
 `- Step 1 · Proved by: …` line per proved step between
 `<!-- symphony:proofs:start -->` and `<!-- symphony:proofs:end -->` at the end of the walkthrough,
-in the same pass as the Decisions section. The walkthrough ends at the next heading or at the
-summary block's or the Decisions section's marker, so a write of those blocks keeps the proofs; the rest of the description stays as the person wrote
+in the pause projector's description pass. The walkthrough ends at the next heading or at the
+summary block's marker (or the marker of a Decisions section an older description still carries), so a write of those blocks keeps the proofs; the rest of the description stays as the person wrote
 it. A `Proved by: QA` the author wrote stays in their step's text and keeps an implementer's proof
 off that step. `SymphonyElixir.Walkthrough` reads the walkthrough into steps, and the QA prompt
 lists the proved steps and the steps to walk when an event proves at least one. The `macos_app`
@@ -1696,14 +1688,14 @@ event): the newest of the workspace's head, the PR's head and a run's recorded u
 unpushed work is pushed first, the workspace is reset only when it holds no local change and no
 commit the PR lacks, and a workspace with either is `blocked` naming it.
 
-The instructions that write walkthroughs (the plan pipeline, the plan run, new issues filed during a
+The instructions that write walkthroughs (the plan pipeline, new issues filed during a
 run, and the ticket templates) ask for plain steps that name no test and no check. A step that needs
 an environment QA lacks (a signed build, a device, real credentials) is an acceptance criterion
 asking for an automated harness; a judgment by sight, or a step that needs a QA tool, ends with
 `Proved by: QA`. A plan never puts one journey both in a sub-ticket's walkthrough and in an
 end-to-end ticket: the end-to-end ticket owns it. The implementation instructions (the feature
 ticket type, the start, execution and rework steps) have the implementer plan a test for every step
-code can drive and record each with `linear_record_walkthrough_proofs` before the handoff push,
+code can drive and record each with `linear_record_walkthrough_proofs` before the code step ends, once its test passes,
 naming only tests in its PR.
 
 **OpenRouter in QA.** QA never uses a real, paid OpenRouter or OpenCode Go key. OpenRouter flows (Test
@@ -1738,14 +1730,13 @@ project `.claude` settings, hooks and skills, `mise.toml`, `.tool-versions`, `.g
 workflows and actions, `CODEOWNERS`, dependabot), `config/settings_ui_exempt.yml`): its sandbox denies the
 writes and the `protected-paths` CI job fails a PR whose own commits touch them. The executor hands
 a criterion that only such a change can meet to a person, in a sub-issue or a follow-up ticket
-named in its workpad. The PR QA prompt lists these paths, and the agent marks such a handed-off
+named in a `note` on the ticket's record. The PR QA prompt lists these paths, and the agent marks such a handed-off
 criterion `skipped` with the follow-up ticket's identifier instead of failing the PR on it. Without
 a hand-off it is still `fail`, and a criterion a change elsewhere could meet (under `docs/`, in
 `README.md`) is never skipped this way. The epic review still fails a missing change to these
 paths, since it tests the merged result.
 
-Every pass rewrites one `## Symphony QA Report` comment on the issue (Symphony's only comment
-besides the agent workpad) and records a run with `kind: "qa"`, its tokens and wall time in the
+Every pass rewrites one `## Symphony QA Report` comment on the issue and records a run with `kind: "qa"`, its tokens and wall time in the
 run store, which the dashboard's run history shows. The `QA` state applies the verdict; see
 [`design/state-machine.md`](design/state-machine.md):
 
@@ -1788,7 +1779,7 @@ back to Rework** is. **Send it back to Rework** moves the
 ticket to `Rework`. **Merge without a QA result** records a `qa` verdict `skip` (skipped by
 decision) on the change QA judged and moves the ticket to `Merging`, where it merges on its review
 and CI alone. The move is made before the hold clears, so QA never starts again in between, and
-under `dispatch.source: record` no hand move is needed or kept.
+no hand move is needed or kept.
 
 The QA policy gives a pass `scope: none` up front when a `macos_app` pass is selected (by a
 `qa:macos_app` label) although no changed path matches any selected playbook's `paths`, and the
@@ -1910,7 +1901,7 @@ still read, by Code Review, until the block is removed. Each rule's new home:
 
 | Rule | Home |
 | --- | --- |
-| `labels` (an escalation label other than `plan` / `breakdown`) | Needs Decision hold on an approved Code Review |
+| `labels` (an escalation label) | Needs Decision hold on an approved Code Review |
 | `ticket_patterns` | Needs Decision hold on an approved Code Review |
 | `paths` | informs the Code Review reviewer; asks a person on approval with `on_match.paths: ask` |
 | `diff_patterns` | informs the Code Review reviewer, or asks (`on_match.diff_patterns`) |
@@ -2302,7 +2293,11 @@ check of the plan is walked on. It reads the plan's data only: each QA check QA 
 `fixture` directory of its `setting`, and it reads those paths with git on the head, under the QA
 seed (`priv/qa_seed/`) and the committed fixtures (`macos/Tests/Fixtures/...`). A check's state is
 missing when a path does not exist on the head, is an empty file or a directory of empty files, or
-is marked `added` and the pull request does not change it against its merge base. The check runs
+is marked `added`, the pull request does not change it against its merge base and the head does
+not hold it. An `added` path the head already holds was named `added` by mistake: it is held,
+Symphony writes the plan's next version with that entry `present` (a version of its own, which
+never holds the merge as a rewrite would) and a note on the ticket's history, and the ticket goes
+on to QA with no `Rework`. The check runs
 where a Code Review approve would move the ticket into QA, and again when a QA pass would start on
 a head it has not passed on, for a ticket that reached QA another way. It is recorded on the
 ticket's history as a step (`qa_state`) bound to the head, with each check, each path and whether
@@ -2936,8 +2931,8 @@ started (`run_id`; its session id arrives with the run) or with the refusal, and
 timeline gets one `run.started_by_person` event with the note.
 
 **Cancel** (`POST /api/v1/control/cancel` with `issue_identifier` and an optional `note`) drops an
-open ticket for good. Under `dispatch.source: record` a hand move to Canceled on a phase Symphony
-owns is drift and is moved back, so this is the way to cancel one. The record's phase becomes the
+open ticket for good. A ticket cancelled or removed in Linear by hand stays as Symphony's record
+holds it, so this is the way to cancel one. The record's phase becomes the
 team's canceled state first (`Canceled`, else `Cancelled`), then Linear follows; a running turn is
 stopped as Stop stops it, without the stop's pause; the ticket's open pull request is closed with
 the note as its comment; its open questions are withdrawn and every hold and pause reason is
@@ -2949,10 +2944,10 @@ they are.
 
 **Move** (`POST /api/v1/control/move` with `issue_identifier`, `to` and an optional `note`) puts any
 ticket Symphony tracks in any phase the repo's workflow names, the `phases` `GET /api/v1/state`
-lists: Backlog, the active states, Code Review, QA, Plan Review, Epic Review, CI Fix, the waiting
+lists: Backlog, the active states, Code Review, QA, Epic Review, CI Fix, the waiting
 state and the closed states. Whoever set the ticket's phase, Symphony or Linear (a ticket a person
-just created in Todo), the move makes it Symphony's. Under `dispatch.source: record` a hand move in
-Linear on such a ticket is drift and is moved back, so this is the way to move one freely. The ticket keeps its workspace, branch and pull request; nothing is
+just created in Todo), the move makes it Symphony's. A move made in Linear by hand changes nothing in
+Symphony, so this is the way to move one freely. The ticket keeps its workspace, branch and pull request; nothing is
 reset. The record's phase is written first, then Linear, and a move Linear refuses stands on the
 record for the reconciler to project. A phase that dispatches starts a cycle at once; a move into
 Backlog or a closed state stops a running turn as Stop does, without the stop's pause. A pause from a
@@ -3229,7 +3224,7 @@ events (`events`) listed under Details; the two intervals there are the same as 
 
 ### `linear`
 
-Linear's workspace webhook, and how often the poll reconciles the ticket records with Linear.
+Linear's workspace webhook, and how often the poll of Linear runs.
 
 ```yaml
 linear:
@@ -3241,13 +3236,14 @@ linear:
 
 `webhooks` describes the one webhook the operator creates for the Linear workspace, so Linear can
 tell Symphony of every ticket change the moment it happens, as GitHub's webhooks do for pull
-requests. Symphony receives its deliveries at `POST /api/v1/linear/webhook`, counts them
-(`linear_webhooks` in `/api/v1/state`) and writes what an `Issue` delivery says into the ticket's
-record. A ticket no repository has a record of yet (a new one) is filed at once under the one
-repository whose poll would return it, decided from the delivery's team, project, labels and
-assignee as that repository's poll filters them, from a by-id read of the ticket (a delivery carries
-no blockers or sub-issues). Under `dispatch.source: record` the new record runs a dispatch cycle, so
-a new Todo ticket starts within seconds instead of at the next reconcile. A ticket two
+requests. Symphony receives its deliveries at `POST /api/v1/linear/webhook` and counts them
+(`linear_webhooks` in `/api/v1/state`). Linear is only for creating tickets: a delivery about a
+ticket Symphony already holds changes nothing, whatever it carries (a state, labels, priority,
+assignee or a removal). A ticket no repository has a record of yet (a new one) is filed at once under
+the one repository whose poll would return it, decided from the delivery's team, project, labels and
+assignee as that repository's poll filters them, from a by-id read of the ticket (a delivery does
+not carry the identifier and title of the ticket's parent, which its record keeps). The new record runs a dispatch cycle, so a new Todo ticket starts within seconds
+instead of at the next poll. A ticket two
 repositories' polls would both return, or one whose scope its delivery can't settle (`assignee: me`
 before a poll learned whose key it is, a team named by its id), is left to the poll.
 `enabled` defaults to `false`. `secret` is the signing secret Linear shows when the webhook
@@ -3259,43 +3255,36 @@ its `Linear-Signature` header is the HMAC-SHA256 of the raw body with the secret
 Neither key has a control in the macOS app yet.
 
 `reconcile_interval_ms` (default `300000`, five minutes) is how often each repository's poll of
-Linear runs while `dispatch.source` is `record`, in place of `issues.poll_interval_ms`. A whole
-number of at least `60000` (one minute); a lower value is refused, naming
-`linear.reconcile_interval_ms`. Under `poll` it does nothing. See the reconciler under
-[`dispatch`](#dispatch). It has no control in the macOS app yet (TP-1228).
+Linear runs, in place of `issues.poll_interval_ms` (a failed poll is still tried again after
+`issues.poll_interval_ms`). The poll only files the tickets Symphony has not seen and projects again
+Symphony's own writes that failed. A whole number of at least `60000` (one minute); a lower value is
+refused, naming `linear.reconcile_interval_ms`. See [`dispatch`](#dispatch). In the macOS app, Settings' Dispatch group holds its control.
 
 ### `dispatch`
 
-Where the dispatcher reads its candidates from, and the shadow report that proves the ticket
-records give the same answer as the poll before the dispatcher trusts them.
+The orchestrator, the PR and CI watcher and the two pollers read Symphony's ticket records: a filed
+ticket's state lives in its record, and nothing reads it back from Linear.
 
 ```yaml
 dispatch:
-  source: poll
   shadow_window: 20
 ```
 
-- `source` (default `poll`): `poll` dispatches from the poll cache, the tickets each repository's
-  last poll of Linear returned. `record` dispatches from Symphony's ticket records, which the polls,
-  the by-id reads, the PR and CI watcher, Linear's webhook and Symphony's own moves keep (see
-  below).
-- `shadow_window` (default `20`): how many poll cycles the report's window covers. A whole number
-  above 0.
+- `shadow_window` (default `20`): sized the window of a dispatch shadow report that no longer exists.
+  It is still accepted, so every `symphony.yml` loads, and changes nothing.
+- `source` is retired (TP-1713): it chose where the PR review poller, the CI poller and the PR and CI
+  watcher read their tickets, and they read the records only now. A `symphony.yml` that still sets it
+  (`poll` or `record`) loads with a warning that it has no effect.
 
-Symphony reads both on each poll cycle, so a change applies without a restart. In the macOS app,
-Settings' Dispatch group holds both: a "Dispatch from" picker (Linear poll, Symphony's record) and
-the window as a number of cycles, which Save refuses below 1. Setup's Dispatch shadow line shows the
-report below: the cycles compared, the differences in the window and when the last one appeared,
-with the last ten differences under a disclosure. Against a Symphony without the report the line
-says it is not available.
+In the macOS app, Settings' Dispatch group holds the shadow window's control.
 
-**Dispatching from the record.** With `source: record`, each poll cycle builds its candidates from
-every repository's ticket records instead of the poll cache: a record that says the ticket is in an
+**Dispatching from the record.** Each poll cycle builds its candidates from every repository's
+ticket records: a record that says the ticket is in an
 active state, assigned to the worker (the route's `assignee`, else `tracker.assignee`) and not
-terminal is a candidate, rebuilt with the record's state, priority, labels, assignee, open blockers,
-sub-issues and parent. The record keeps no comments, so a candidate the last poll also returned
+terminal is a candidate, rebuilt with the record's state, priority, labels, assignee, open blockers
+and parent, and with its sub-issues derived from the records that name it as parent. The record keeps no comments, so a candidate the last poll also returned
 takes its text from the poll, with its team, project, branch and the `updatedAt` they were read at:
-the dispatch gates (holds, the review flow, the slots), the plan-comment reader and the quality gate
+the dispatch gates (holds, the review flow, the slots) and the quality gate
 then run on it as on a polled ticket. Just before its run starts the ticket is checked against its
 record instead of being read again from Linear: it starts only while its record is still observed,
 assigned to the worker, not removed and in the phase it was chosen in, with a Linear `updatedAt` no
@@ -3303,59 +3292,56 @@ older than the candidate's, and its blockers and the other dispatch gates still 
 otherwise it is skipped as a stale dispatch, as a read from Linear would skip it. The run starts with
 the record's fields over the candidate's text. With `quality_gate.enabled`, a candidate only the
 record has waits for its repository's poll to read its text, which a change to its record asks for
-at once, rather than being scored without a description. The polls keep running and keep the
-records up to date; a ticket the record has and the last poll did not return is dispatched, and
-one the poll returned whose record is gone is not. Nothing dispatches
-after a start until every repository's first poll has answered, so a record left from before the
-restart is refreshed first. A repository whose records can't be read gives no candidates that cycle.
+at once, rather than being scored without a description. The polls keep running and file the
+tickets Symphony has not seen; a ticket the record has and the last poll did not return is
+dispatched, and one the poll returned whose record is gone is not. Nothing dispatches after a start
+until every repository's first poll has answered, so a ticket filed while Symphony was down has its
+record first. A repository whose records can't be read gives no candidates that cycle. A parent's
+sub-issues are derived from its sub-tickets' records: the tickets whose record names it as parent
+(in any repository), each in the phase its own record holds. Nothing about them is stored on the
+parent's record, so a parent waiting on its sub-tickets is parked, closed and tended without a read
+of the parent from Linear, and never from a copy that can go stale. A ticket a person files in
+Linear under a parent gets its parent on its record from the read that files it.
 
-A change to a record outside the poll cycle (a webhook delivery, the PR and CI watcher's read, a
-removal) asks for a cycle of the ticket's repository at once while `source` is `record`, as a move
-Symphony or the Director makes there always does, so a ticket the change frees starts within
-seconds instead of at the next timed poll. Under `poll` the change waits for the repository's poll.
+A change to a record outside the poll cycle (a new ticket filed by a webhook delivery or the PR and
+CI watcher, a move Symphony or the Director makes) asks for a cycle of the ticket's repository at
+once, so a ticket the change frees starts within seconds instead of at the next timed poll.
 
-**The poll cycle's own reads under `record`.** Each cycle also refreshes the tickets Symphony is
-running, watching after a run and holding for an operator's stop. Under `record` it takes
-them from their records in one store read instead of reading each group from Linear by id: a running
-ticket whose record left the active states stops its run and a stopped ticket stays skipped while its record is a candidate. A record a webhook marked
-removed reads as a ticket Linear no longer returns; a ticket with no observed record is not judged
-that cycle, as when a read fails. Each keeps the text Symphony already holds for it (the poll's, else
-its run's). A watched plan parent in Plan Review is taken from its record too: no poll reads that
-state, so its record keeps the newest comment's time, which each `Comment` webhook delivery writes
-(`docs/linear-webhooks.md`). The delivery runs the repo's cycle at once, and the plan-comment
-reader, which acts on watched tickets only, reads the plan's comments when that time is newer than
-the last it acted on, so a person's new comment sends the plan to Rework as under `poll`, with no
-by-id read of the parent on any cycle. A retry's own read
-of its ticket is written into the record, so the check before its start is never older than that
-read.
+**The poll cycle's own reads.** Each cycle also refreshes the tickets Symphony is running, watching
+after a run and holding for an operator's stop. It takes them from their records in one store read,
+never from Linear: a running ticket whose record left the active states stops its run and a stopped
+ticket stays skipped while its record is a candidate. A record marked removed reads as a ticket that
+is gone; a ticket with no observed record is not judged that cycle, as when a read fails. Each keeps
+the text Symphony already holds for it (the poll's, else its run's). A retry, a new ticket's settle, the
+parking and closing of a parent waiting on its sub-tickets, a Conductor turn on such a parent and the
+usage-limit canary read their tickets from the records as well.
 
-**The PR and CI watcher under `record`.** Each watcher's tick takes its watched tickets (those in
+**The PR and CI watcher.** Each watcher's tick takes its watched tickets (those in
 `In Progress`, the code-review state, the QA state, `Rework`, the CI-fix state and `Merging`) from
 its repository's records, by the same filter as dispatch with the watched states in place of the
-active ones, instead of reading those states from Linear: neither its tick nor the confirm read
-after a GitHub delivery makes a Linear request, and a ticket Symphony or the Director moved, which
+active ones: neither its tick nor the confirm read after a GitHub delivery makes a Linear request, and a ticket Symphony or the Director moved, which
 writes the record first, is watched from the next tick. Its GitHub reads are unchanged. Each
 watched ticket carries its record's description, team and project, and the decisions and rulings
 Symphony recorded on it, read from its store: the question about a PR that changes protected files
 ([rule R18](pr-ci-decisions.md)) recommends allowing a change the ticket asked for, a person's Allow
 lets the PR land, and a fix ticket the self-heal lane files goes to the ticket's own team and
-project, as under `poll`, with no Linear read. With `assignee: me`, the watcher waits for a poll to
-learn whose tickets are the worker's: until then its tick fails and keeps what it watched. Under
-`poll` it reads Linear each tick, as before.
+project, with no Linear read. With `assignee: me`, the watcher waits for a poll to learn whose
+tickets are the worker's: until then its tick fails and keeps what it watched.
 
-**The PR review poller and the CI poller under `record`.** Each poll takes its tickets (those in the
-code-review state, the QA state, `Rework` and, where it watches it, `Merging`) from every
-repository's records, by the same filter as dispatch with its states in place of the active ones,
-instead of reading those states from Linear: a poll makes no Linear request, and a record a webhook
-marked removed is never listed. Review comments and CI results still reach their tickets: the
-GitHub reads are unchanged. With `assignee: me` the pollers, like the watcher, wait for a poll to
-learn whose tickets are the worker's, and fail that poll until then. Under `poll` each poll reads
-those states from Linear, as before.
+**The PR review poller and the CI poller.** Each poll takes its tickets
+(those in the code-review state, the QA state, `Rework` and, where it watches it, `Merging`) from
+every repository's records, by the same filter as dispatch with its states in place of the active
+ones: a poll makes no Linear request, and a record a webhook marked removed is never listed. A
+ticket a poll needs outside those states (a merged PR's, say) is read from its record too. Review
+comments and CI results still reach their tickets: the GitHub reads are unchanged. With
+`assignee: me` the pollers, like the watcher, wait for a poll to learn whose tickets are the
+worker's, and fail that poll until then. A merged PR moves its ticket at most once: a ticket whose
+record is closed is never moved by it, and a later poll of the same merged PR moves nothing.
 
-**Hand moves under `record`.** The phase Symphony owns is not read back from Linear. A ticket's
+**Hand moves.** The phase Symphony owns is not read back from Linear. A ticket's
 phase is Symphony's once Symphony or the Director moved it (a claim, a handoff, a verdict, a move
 from the app, an agent's own move through its Linear tool, such as a CI Fix run sending its ticket
-to Rework or a plan run handing its plan to Plan Review); each of those writes the record before
+to Rework); each of those writes the record before
 Linear is asked. A phase only an observation wrote, such as a new ticket's Todo, is Linear's. When a
 read of Linear (the poll, a by-id read, the PR and CI watcher or a webhook delivery) finds a ticket
 whose phase is Symphony's in another state, someone moved it by hand: the record keeps its phase,
@@ -3380,7 +3366,7 @@ back when Symphony starts, with the same events. Under `poll` every hand move ap
 `revert_failed`, and `recent`, the last ten, newest first, each with `identifier`, `record_phase`,
 `linear_phase`, `outcome` (`reverted` or `revert_failed`) and `at`.
 
-**The poll becomes the reconciler under `record`.** Nothing waits on the repository poll any more:
+**The poll becomes the reconciler.** Nothing waits on the repository poll any more:
 webhooks and Symphony's own moves keep the records, dispatch and the watchers read them, and a
 record change asks for its repository's cycle at once. So the poll runs every
 `linear.reconcile_interval_ms` (five minutes by default) instead of `issues.poll_interval_ms`, one
@@ -3405,60 +3391,11 @@ slot over `issues.poll_interval_ms`, and a poll that fails is tried again after
   makes no request beyond the poll's.
 
 The second and third steps run on their own after the poll, so the cycle never waits on them. The
-reconciler never decides a phase: it only projects the record's own. Under `poll` the repository
-poll runs every `issues.poll_interval_ms` and only observes, as before.
+reconciler never decides a phase: it only projects the record's own.
 
 `/api/v1/state`'s `reconcile` also carries `last_run_at`, `interval_ms`, `applied` (changes made in
 Linear its observations applied), `reapplied` (failed writes it made again) and
 `unobserved_filled` (records it filled), counted since Symphony started.
-
-Setting `source` back to `poll` is the rollback: the next cycle dispatches from the poll cache
-again, and no run is stopped or restarted.
-
-**The shadow report.** Every poll cycle, whatever `source` says, Symphony also works out each
-repository's candidates from the side it doesn't dispatch from and compares the two sets: a ticket
-only the poll has, a ticket only the record has, and a ticket both have with a different state or
-priority. The report names the poll and the record sides the same way whichever is in use. A
-repository whose poll has not answered yet is left out of the cycle. The comparison reads
-Symphony's store, never Linear, and writes nothing. `/api/v1/state` returns the report as
-`dispatch_shadow`:
-
-- `source` and `window`: the two settings;
-- `cycles_compared` and `cycles_with_differences`: the cycles since Symphony started;
-- `window_cycles` and `window_differences`: the last `window` cycles, and how many differences
-  they found together (a difference that lasts three cycles counts three times);
-- `recent`: the last ten differences that appeared, newest first, each with `repo_key`,
-  `issue_id`, `identifier`, `side` (`poll` or `record` for a ticket only that side has, `both` for
-  a ticket both have), `field` (`candidate` for a ticket only one side has, else `state` or
-  `priority`), what each side has (`poll`, `record`: the state for `candidate`, nothing on the side
-  without the ticket) and `at`.
-
-- `record_newer`: the differences the record being newer explains, counted apart: `count` since
-  Symphony started, and `recent`, the last five, newest first, each with `identifier` and `side`.
-
-A difference means the two sides disagree and the record is not the fresher side, so one side is
-behind. A difference in a ticket's state, or in whether it is a candidate at all, is the record
-being the fresher side, not drift, in two cases:
-
-- the record changed after Linear was read for the poll cache: Symphony's own move, which writes
-  the record before Linear (a ticket the poll still lists in Merging that Symphony closed once its
-  PR merged, or one Symphony promoted that the poll doesn't list yet), a person's move or a removal
-  a webhook delivered, or a newer read of the ticket while the poll ran;
-- Symphony wrote the record's phase (`phase_owner: symphony`) after the ticket's last change in the
-  poll snapshot (its `updatedAt`), even when the read came later: the cycle Symphony's own move
-  forces can read Linear before Linear serves the move. A person's move leaves `updatedAt` after
-  Symphony's phase write, so it stays a difference.
-
-Either counts under `record_newer` instead, once while it lasts, and the repository's next poll
-compares the two again on a fresh snapshot, so a lag that is real still shows. A priority
-difference, a ticket the record has never observed, and a ticket whose record has no phase time yet
-(written before Symphony kept one) are always differences.
-
-A difference is logged at warning level once while it lasts (`Dispatch shadow difference:`), and
-once more if it comes back after it cleared. `window_differences` staying at zero across a window
-of tickets is the sign that `source: record` will dispatch what the poll would; `record_newer`
-ticking up meanwhile is Symphony's own moves landing between a poll and the comparison, or not yet
-served by Linear when the poll read it.
 
 ### `notifications`
 
@@ -3596,14 +3533,22 @@ conductor:
   anything, and prompts are unchanged.
 - `junctions` (default every one): `grooming` (before the first run of a ticket with no plan;
   below), `after_coding` (an implementation run handed off, before Code
-  Review or QA), `after_qa_fail` (QA failed, before rework), `after_qa_blocked` (a QA pass could
+  Review or QA), `after_qa_fail` (before every rework run, whatever sent the ticket to Rework: QA
+  failed, Code Review asked for changes, Symphony's own check before QA, a CI fix's substantive
+  repair, a person's move), `after_qa_blocked` (a QA pass could
   not judge the change, before Symphony retries it or asks the person; below), `after_rework` (a
   rework run handed off, before Code Review or QA again) and `before_merge` (QA passed or was
   skipped, before Merging). `after_coding`, `after_qa_fail` and `after_rework` run in the next
   run's own task before its agent starts, and that run's start is recorded once the turn is done, so
   the turn sits between the two runs on the timeline; `after_qa_blocked` runs inside the QA run, once
   its verdict is recorded and its report published; `before_merge` runs as the QA or Code Review run
-  that carried the ticket into Merging ends, on its own. `sub_ticket_ended` (a sub-ticket of a
+  that carried the ticket into Merging ends, on its own, and inside a QA run that passed when the
+  merge gate holds it on open checks of the plan, before any move to Rework: its answer may prove a
+  check from the pass's own record (`prove`), and what it says is missing becomes the reason of the
+  move to Rework, whose rework run then meets no second turn. Whenever the Conductor is on, a turn
+  also runs before the idle park asks the person (`before_park`, not a configured junction): one
+  that moves the ticket on keeps it from being paused, and the park asks only when the turn did
+  not route it. `sub_ticket_ended` (a sub-ticket of a
   groomed ticket reached Done or Canceled while others are open) and `final_check` (the last one
   ended) run on the parent, on a poll, outside any dispatch (**The tree**, below). `message` (a
   person sent a message on a groomed ticket) runs as the message is written, outside any dispatch:
@@ -3614,9 +3559,13 @@ conductor:
   the question: the ticket waits on the turn, which moves it, runs it again (`resume`), asks its own
   question, or replies and has the question asked again. With
   `message` off, a groomed ticket's messages are read by its next run, as before plans, and an
-  own-words answer to a held question keeps the ticket held. At
-  `message`, `after_coding`, `after_rework`, `before_merge`, `sub_ticket_ended`, `final_check` and on a watch turn
-  the answer may waive a check of the plan nobody can prove (`check.waived`, with its reason). A `symphony.yml` that lists its junctions gets `after_qa_blocked`, `grooming` and the other
+  own-words answer to a held question keeps the ticket held. The Conductor has the same powers at
+  every junction: its answer's `move`, `route`, `hold`, `waive`, `prove`, `plan`, sub-ticket
+  operations, `steer`, `stop` and question are read at each one, and what the ticket's state does
+  not allow (a `steer` with no run working, a `rerun` with no QA pass waiting, a proof that rests on
+  no QA event) is left out, said on the ticket in a status note and in the turn's update, and read
+  by the next turn (`earlier_tries`). Its `instructions` are optional: null when the next run needs
+  none. A `symphony.yml` that lists its junctions gets `after_qa_blocked`, `grooming` and the other
   new ones only when it adds them: a file that names no `junctions` runs every one.
 - `timeout_ms` (default `180000`): how long one turn may take. A turn that runs over, fails, answers
   outside its schema or whose provider is held with no free fallback is logged, records nothing for
@@ -3631,7 +3580,7 @@ conductor:
   files none.
 
 But for Grooming, the turn runs in an empty folder under the workspace root with read-only tools and
-no ticket, so it can neither change nor read the repository. Past Grooming it changes the ticket's plan only when a person's message, or the ticket's parent, changes what is asked (a new plan version, with its reason), and it moves the
+no ticket, so it can neither change nor read the repository; its only tools are Symphony's own, which read the ticket's record, without the harness's built-in tools or skills. Past Grooming it changes the ticket's plan only when a person's message, or the ticket's parent, changes what is asked (a new plan version, with its reason), and it moves the
 ticket through Symphony only: with its `move` at any junction and with its route at
 `after_qa_blocked` (below); a ticket it files that blocks this one
 holds it, as a question does. Its own
@@ -3643,13 +3592,13 @@ a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
 
 **Grooming** (`grooming`). The Conductor's first turn on a ticket, before any run works on it: it
 reads what was asked and writes the ticket's plan. It is due when a ticket's first run is about to
-start (an implementation run, or the plan run of a ticket labelled `plan` or `breakdown`), the
+start (an implementation run), the
 ticket has no plan, and no run other than the Conductor's ever started on it. A ticket that already
 has a run or a plan is never groomed, so a ticket in flight when the junction is turned on goes on
 exactly as before.
 
 - Before the turn, Symphony records the ask: the ticket's description, word for word, without
-  Symphony's own blocks (the Decisions section, the summary), as an `ask.recorded` event
+  Symphony's own blocks (the summary, and a Decisions section an older description still carries), as an `ask.recorded` event
   (`source: linear`), once. A ticket with no description asks its title. The words are never cut:
   an ask longer than 100,000 characters is not recorded, and the ticket starts without a plan,
   with one status note that says so. An ask the store refuses stops the turn: the try failed.
@@ -3676,7 +3625,7 @@ exactly as before.
 - A `split` is carried out once the plan is recorded, and the run does not start (**The tree**,
   below). Where the waiting state is off (`issues.states.waiting_on_sub_issues`), the plan is
   recorded as a `single` one, with a warning in the log, and the run starts.
-- A ticket labelled `plan` or `breakdown` is groomed like any other and gets no plan run. Once its
+- A ticket labelled `plan` or `breakdown` is groomed like any other. Once its
   plan is written Symphony takes the label off, in the tracker and on the ticket's record, says so
   in a status note, and the next dispatch starts its first coding run.
 - A question (`ask_person`) holds the ticket as any other question does, and no plan is written;
@@ -3693,23 +3642,25 @@ exactly as before.
 - Once a ticket has a plan, its description in Linear is Symphony's to write, and no run reads it:
   `## Ask` (every ask, word for word, oldest first), `## Plan` (the plan's summary) and `## Checks`
   (one line per check: `[open]`, `[proved]` or `[waived]`, its id and its statement), above
-  Symphony's own blocks (the summary block and the Decisions section), which stay. It is written
-  again each time an ask, a plan version, a proof or a waiver is recorded, by the same pass that
-  writes the Decisions section. Before the first such write Symphony reads the description once
-  more: words a person typed there since the ask was recorded are recorded as a further
-  `ask.recorded` (`source: linear`), and the description is written with them. After it, text a
-  person types into the description is overwritten at the next write: on such a ticket the ask
-  changes through a message. A ticket that holds no ask keeps its description as the person wrote
-  it. The walkthrough's `Proved by:` block is not written there.
+  Symphony's own blocks (the summary block, and a Decisions section an older description still
+  carries), which stay. It is written again each time an ask, a plan version, a proof or a waiver
+  is recorded, by the pause projector's description pass. Decisions live only on the ticket's
+  record: no write puts one into the description, and none is read from it. Symphony never reads the description back from Linear: every write
+  (this pass, and a run's summary block) starts from the description Symphony last wrote, kept on
+  the ticket's record, else the one the record took when the ticket was filed. Text a person types
+  into the description is overwritten at the next write: the ask changes through a message. The
+  walkthrough's `Proved by:` block is not written there.
 
 **The tree** (`sub_ticket_ended`, `final_check`). A groomed ticket and the sub-tickets under it.
 
 - **Split.** For each entry of a split plan's `sub_tickets` Symphony creates a sub-ticket under the
   ticket: Urgent, in the ticket's team and project, assigned as the ticket is (an entry with a
   `repo` of its own goes to that repo's first routed team and project). The entry's `ask` is its
-  description and its first `ask.recorded` (`source: parent`), so its own Grooming plans from it. A
-  sub-ticket that waits `after` siblings is created in `Backlog`, linked as blocked by them, then
-  moved to `Todo`; any other is created in `Todo`. An entry that names the `identifier` of a
+  description and its first `ask.recorded` (`source: parent`), so its own Grooming plans from it.
+  Every sub-ticket is created in Symphony's record first, in `Todo`, with a Symphony identifier, its
+  parent and its dependencies (one that waits `after` siblings depends on each from the start, and
+  the dispatch gate holds it until they are done); its Linear issue is created from the record
+  afterwards, so a Linear that is down or slow never stops a split. An entry that names the `identifier` of a
   sub-ticket the ticket already has (the Grooming facts list them under `sub_tickets`) adopts it
   instead. The identifiers are written back as a new version of the plan as they are made, so a
   split that stopped half way creates only what is missing when it runs again. Symphony's records
@@ -3752,7 +3703,17 @@ exactly as before.
 - **`sub_ticket_ended`.** Each sub-ticket that ends while others are open owes the parent one turn.
   Its facts are the tree (the parent's plan and checks; each sub-ticket's state, plan summary,
   checks, tagged notes, asks and whether its pull request merged; the rounds), and its answer is
-  the one form above.
+  the one form above. A sub-ticket that blocked its parent (one a run or the Conductor filed to split
+  off from it, or one the parent holds a stored dependency on) owes the parent this turn too when it
+  ends, whatever the parent's state, while a question is open on the parent, and when it was the
+  last one open and the parent's own pull request has not merged. Until that turn runs no run starts
+  on the parent. Its facts add `ended_sub_tickets` (each one the turn looks at: its state, whether it
+  `blocked` the parent, the phase it was filed in and the stage the parent goes on to,
+  `resumes_in`: the phase of QA's verdict when QA stopped on the fault, else the phase it was filed
+  in) and `open_questions` (each with its `id`). Its answer may `settle` the questions what ended
+  answered, each with a reason naming that ticket: the question is withdrawn as `settled` and holds
+  the parent no more. With its `move` and `instructions` the parent goes on to the named stage on the
+  same pull request, and its next run reads why.
 - **`final_check`.** Once the last sub-ticket ended and the close rule holds, the parent owes the
   final check. Its operations other than `add` are carried out first. `done: true` with nothing to
   add moves the ticket to `Done` (`final_check_pass`). `add` operations are a round: the plan's new version has a `reason` that starts with
@@ -3772,10 +3733,12 @@ exactly as before.
   "… are paused or at their usage limits" when a pause keeps one off). Symphony does not read the ticket from the tracker
   while it waits. A final check that has waited more than 30 minutes asks the person, once per
   wait: "Keep waiting" or "Close it on its sub-tickets".
-- **A sub-ticket left in Backlog.** A sub-ticket Symphony created in `Backlog` whose link or move
-  to `Todo` failed is said on its parent in a status note. While the parent waits, each poll tries
-  the link and the move again; after 3 failed tries in a row the person is asked ("Try again" or
-  cancel). One a person keeps in `Backlog`, or moved out of it, is left alone.
+- **A sub-ticket an older build left in Backlog.** Symphony now creates every sub-ticket in `Todo`
+  with its dependencies. An older build created one in `Backlog` and moved it once its dependencies
+  were stored; one whose link or move failed then is said on its parent in a status note. While the
+  parent waits, each poll tries the link and the move again; after 3 failed tries in a row the
+  person is asked ("Try again" or cancel). One a person keeps in `Backlog`, or moved out of it, is
+  left alone.
 - **The bounds.** They are fixed, not settings. A ticket gets at most 20 sub-tickets over its whole
   life, counted from every source (a split, a tree operation, a ticket a run's turn files), and a
   ticket 3 levels below its root gets none: its Grooming plan of shape `split` is recorded as
@@ -3822,13 +3785,15 @@ ended, and asks nothing. The facts list the stages it may name (`stages`). The t
 gets one `ticket.moved` whose actor is the Conductor's turn and whose note is its reason, and the
 `director_move` audit record names it (`by: Conductor`). A move the path refuses is dropped and
 logged, and the rest of the answer is kept; one to the stage the ticket is in moves nothing; one
-given with a question is dropped, and at `after_qa_blocked` a `rerun` or `rework` route given beside
-a move is dropped, so the move decides. A turn before a run that moved the ticket keeps that run
+given with a question is dropped, and a `rerun` or `rework` route given beside
+a move is dropped, so the move decides. A `rework` route at any turn but the one after a blocked QA
+pass, which follows it itself, records its finding as the turn's and moves the ticket to Rework, as
+a person's "Send it to Rework" does. The prompts tell the Conductor not to move a ticket past a
+review or QA it has not had; that is its guideline, and the move path's own guards are the limit. A turn before a run that moved the ticket keeps that run
 from starting, and the ticket is dispatched again at once in its new stage; a move into Backlog or a
 closed stage stops a running run, as a person's does. A malformed `move` refuses the answer.
 
-**Filing a linked ticket** (`file_tickets`). At `after_qa_blocked`, `after_qa_fail`,
-`after_rework` and during a watched run, the answer's `route` may be a ticket for a problem that is
+**Filing a linked ticket** (`file_tickets`). At any turn the answer's `route` may be a ticket for a problem that is
 not this ticket's to solve: it lives in another repo or in Symphony's own QA tooling, or solving it
 here would add a separate piece of work to review and QA. The prompts tell the Conductor to prefer
 it to Rework then, and to ask the person last.
@@ -3847,10 +3812,10 @@ it to Rework then, and to ask the person last.
   continues from the stage it was held in. `follow_up` links the two as related, and this ticket
   goes on at once. On a groomed ticket the new ticket is filed as a sub-ticket of this one, and the
   relation is `before` (this ticket is held on it, as `blocks` holds it) or `after` (this ticket
-  goes on, and the sub-ticket is linked as blocked by it, so it starts once this ticket's pull
-  request has merged; it is created in `Backlog`, linked, and only then moved to `Todo`, and when
-  the link fails it stays in `Backlog`, which a status note on this ticket says); its description
-  is recorded on it as its ask. A sub-ticket counts against what the ticket may get (**The
+  goes on, and the sub-ticket depends on this ticket, so it starts once this ticket is done; it is
+  created in `Todo` with that dependency stored with its record); its description is recorded on it
+  as its ask. Every ticket the Conductor files is created in Symphony's record first, with a Symphony
+  identifier, and its Linear issue is created from the record afterwards. A sub-ticket counts against what the ticket may get (**The
   bounds**, above). The facts name the relations
   a ticket takes (`filings.relations`).
 - `repo`: any repo Symphony manages; a ticket of one repo may file against Symphony.
@@ -3982,8 +3947,11 @@ ledger:
   where it stands (open, resolved awaiting QA with the head that fixes it, or reopened), its
   viewport, commit, when it was last seen and its whole description; every note, a person's shown
   as the Director's; one line per run, with the latest run's events in full; and every other event
-  outside a run, newest first. Nothing is left out to fit a size, and the same ledger renders the
-  same summary. The summary replaces the ticket state's "Recent signals" lines, and it is wrapped
+  outside a run, newest first. What the ticket waited on from moment to moment and its past pauses
+  are counted on a last line, not listed: the pauses that hold now are the first section's, and the
+  `ticket_events` tool reads the rest when its `types` name them. A groomed ticket's ask, plan and
+  checks are the prompt's plan text, so the summary names `ticket_plan` and does not write them
+  again. No section is cut to fit a size, and the same ledger renders the same summary. The summary replaces the ticket state's "Recent signals" lines, and it is wrapped
   as untrusted input, since it carries agents' and people's text. `false` leaves the prompt as it
   was before the summary existed. `symphony workflow preview` shows it for a sample ticket.
 - `prompt_brief_max_tokens` (default `50000`, about 200 decisions and open findings with their whole
@@ -4003,24 +3971,21 @@ the fix is to delete the line.
 
 **Waiting on you.** The list `/api/v1/state` returns as `waiting_on_you`, which the dashboard and
 the menu bar app show, is the Mac app's Inbox (`GET /api/v1/inbox`) in short. Symphony builds it on
-each read from its own records of the tickets, with no Linear request: a plan in
-`issues.states.plan_review` with the brief Symphony read when it entered review, each open
+each read from its own records of the tickets, with no Linear request: each open
 question, each pause a person may release, and the quality gate's holds and skips. An answer, an
 Unblock or a Stop shows on the very next read, and the list is served while Linear is
 unreachable. A ticket a run is working on lists nothing, but a run whose step paused on a question
 is waiting, not working, so its question lists the moment the step pauses.
 `polling.interval_ms` no longer paces it. Each entry has
-`issue_identifier`, `repo_key`, `title`, `url`, `state`, `kind` (`action` for an open request,
-`plan` for a `plan` or `breakdown` parent in `Plan Review`; `clarify` for a quality gate hold or
+`issue_identifier`, `repo_key`, `title`, `url`, `state`, `kind` (`action` for an open request;
+`clarify` for a quality gate hold or
 skip; `blocked` for a ticket an access hold pauses in place, with the reason the hold
 recorded and what clears it), `decision` (true for a request with options, which the app calls a
 Decision as the Inbox does; false for an older hand-written request with steps and every other
-kind), `headline` (its one-line ask: the text after `**What to review:**` in the latest
-`## Review brief` comment, the request's title, or what the quality gate asks), `waiting_since` and
+kind), `headline` (its one-line ask: the request's title, or what the quality gate asks), `waiting_since` and
 `waiting_seconds`; `counts.waiting_on_you` is their number. A ticket the orchestrator sees running,
-or watches outside `Plan Review`, is dropped — unless a hold pauses it, which is what waits on the
-Director. A plan that leaves `Plan Review` (approved, or sent to `Rework`) drops out on the next
-read. It doesn't depend on `human_actions.enabled`.
+or watches, is dropped — unless a hold pauses it, which is what waits on the
+Director. It doesn't depend on `human_actions.enabled`.
 `inbox_read` is always true, since the list is read from the records on each request; it stays in
 the payload for the Mac app, which waits for it before it remembers what already waits, so nothing
 that was there notifies.
@@ -4041,7 +4006,7 @@ lists:
   belongs to CI or a QA playbook. The update lists the question and the options, the recommended
   one marked. The tool leaves the issue in its phase and sets the **Needs Decision** hold; the hold
   ends the run shortly after, so the agent first pushes its committed work (and opens or updates
-  the PR when the rest of the ticket is done) and updates its workpad. A request whose title
+  the PR when the rest of the ticket is done) and records what a later run needs in a `note`. A request whose title
   matches one still open on the issue is not posted again. An agent that finds its request is not
   needed after all withdraws it with `linear_withdraw_human_action` (`reason`, optional `title`):
   Symphony replies `## Action withdrawn` with the reason under the request, which closes it. The
@@ -4164,7 +4129,7 @@ _Symphony posts a new update when this list changes · list `b1712c40`_
 The list of steps a run of each kind follows: for an implementation run, writing the code, building
 it, checking it, testing it, running its window tests in the QA VM and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
 `implementation`, `rework`, `ci_fix`, `review_feedback`, `qa`, `code_review`, `landing`,
-`breakdown`, `epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
+`epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
 its default list; a `symphony.yml` with no `phases` key follows every default. `symphony workflow
 preview` prints the list a run will follow above its prompt (`--kind` names the run kind, default
 `implementation`), so a change to the list shows in the next preview. The step runner
@@ -4221,10 +4186,9 @@ phases:
         timeout_ms: 900000
         on_fail: code
       - id: checks
-        title: Format, specs and credo
+        title: Format and static checks
         mode: machine
-        when: elixir_source_changed
-        command: mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)
+        command: symphony:static_checks
         timeout_ms: 600000
         on_fail: code
       - id: tests
@@ -4303,9 +4267,8 @@ It guards the handoff of a ticket with a plan: it fails back to the step's `on_f
 while a check of the plan that a test or an attachment proves (`proof: test`, `proof: attached`) is
 open, and passes at once when none is, or when the ticket has no plan. The failure says how each
 check is proved, and that a check nothing can prove this way is the Conductor's to waive: its
-answer's `waive` (each a `check_id` and a `reason`) is read at the junctions `conductor.junctions`
-names for it, above, and on a watch turn (a `plan_checks` step that fails again wakes one,
-`step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
+answer's `waive` (each a `check_id` and a `reason`) is read at every turn, a watch turn's too (a
+`plan_checks` step that fails again wakes one, `step_failed_twice`), and recorded as `check.waived`. Outcomes bind: Symphony refuses the
 Conductor's waiver of a check of kind `outcome`, which only the person's own pick waives, and it
 refuses a plan version that removes an outcome check or changes its statement unless the person
 asked for something new since the version before it (an `ask.recorded`). So that a check nobody
@@ -4322,6 +4285,21 @@ default `implementation` and `rework` lists run it as `plan_checks`, directly be
 
 Whatever the step list holds, Symphony does not move such a ticket to Code Review while one of
 those checks is open: the run ends with `checks_unproved` and a note on the ticket names them.
+
+`symphony:static_checks` is the command of the default lists' `checks` step, which Symphony runs
+itself: the formatters' checks and the fast static checks of the files the change touches that still
+exist, by the same adapters the [`run_checks` tool](#the-run_checks-tool) uses, changing no file. Each
+runs from its project's directory through the step's runner. The step fails back to its `on_fail`
+with the findings as its output (each tool, how it ended, and its `file:line: message` lines), ends
+with no result when its timeout stops a tool, and is skipped ("no changed file has a formatter or a
+static check") when no adapter has something to run for the changed files, or the workspace is on an
+SSH worker, whose project files Symphony cannot read. A tool the host does not have is reported as
+unavailable and fails nothing. It is not `symphony:checks`, which guards the plan's checks. A
+`symphony.yml` that lists its own steps is not changed: to use it, set the step's command:
+
+```yaml
+- {id: checks, title: Format and static checks, mode: machine, command: "symphony:static_checks", timeout_ms: 600000, on_fail: code}
+```
 
 `symphony:window_tests` is the Window tests step's command, which Symphony runs itself (TP-1554): it
 runs the tests that drive an app's window, which no run can launch on Symphony's host, in the QA VM
@@ -4410,7 +4388,7 @@ Each step has:
   files, `mix.lock` included; `elixir_source_changed`, when it touches an Elixir source or test
   file, `.ex` or `.exs`, and not for `mix.lock` alone). A step whose `when`, or every command's,
   does not hold is skipped with a plain reason that says what did not change ("no Elixir source or
-  test file changed"): the default list compiles a lock-only change and runs no credo and no
+  test file changed"): the default list compiles a lock-only change and runs no
   `mix cover.changed` for it, nor for a change to docs or workflow files only. The tests step is
   one pass: `mix cover.changed` runs the changed test files, the tests of the changed `lib/` files
   and the tests that name a changed module once, in several processes at once, and that one run
@@ -4421,9 +4399,8 @@ Each step has:
   dependency update is proved by CI's full suite; no step of the default list runs the whole suite. The step runner gives a machine step `SYMPHONY_CHANGED_ELIXIR_FILES`
   (the Elixir source files, `.ex` and `.exs`, the change touches that still exist; never a
   generated file such as `mix.lock`), `SYMPHONY_CHANGED_TEST_FILES` (the changed test files and the
-  tests of the changed `lib/` files; either may be empty, and the default steps then run no credo,
-  which would lint the whole project, and `mix cover.changed` runs the tests it selects itself,
-  never the whole suite) and `SYMPHONY_CHANGED_SWIFT_TEST_FILTER` (the Swift test
+  tests of the changed `lib/` files; either may be empty, and `mix cover.changed` then runs the
+  tests it selects itself, never the whole suite) and `SYMPHONY_CHANGED_SWIFT_TEST_FILTER` (the Swift test
   targets of what changed under `macos/`, `.` for all), read against the merge-base with the
   repository's base branch, uncommitted and untracked files included. The command runs in the
   ticket's workspace in a login shell with the environment an agent gets (its allow-list; Symphony's
@@ -4439,6 +4416,13 @@ Each step has:
   timeout for the others): how long the step may run before it ends with no result.
 - `on_fail` (a step id in the list; none ends the run): the step a failure returns to, with the
   failed step's output.
+
+When a command of a machine step fails, the tests its output names as failed are listed after it:
+each test adapter reads its own framework's output (today the Swift package one: XCTest's and Swift
+Testing's lines), and the list ends on one line that counts and names them. So the step's reason, the
+last bytes the next turn is given and the output the step keeps (its last 512 KB, from the failed
+command's own line) name what failed, even when the framework printed the failure early and
+thousands of lines after it.
 
 A machine step whose last run of the same commands passed on the commit the workspace holds now,
 with nothing uncommitted then and now, is not run again: a run restarted on that commit (an app
@@ -4697,7 +4681,7 @@ winning (see [`auto_review`](#auto_review) for playbooks).
 
 The body is the repo-specific issue prompt template. `prompts.pr` is used for explicit PR runs.
 Before either rendered template, Symphony injects a managed runtime context with workspace,
-untrusted-input, scoped-tool, workpad, secret-handling, and final-response rules. `WORKFLOW.md`
+untrusted-input, scoped-tool, secret-handling, and final-response rules. `WORKFLOW.md`
 should add repository commands, conventions, validation gates, and handoff policy rather than
 duplicating those Symphony-owned rules. The repo workflow front matter is intentionally small;
 operator/runtime settings belong in `symphony.yml`.
@@ -4789,6 +4773,71 @@ Every run kind, the reviewer and QA included, gets three tools on the current ti
 | `ticket_events` | Reads the ticket's events, oldest first, each with its id, seq, time, type, actor, summary, payload, head and artifacts (`{id, kind, label, url}`). `types`, `since` (ISO 8601, exclusive), `run_id`, `open_findings` (the findings QA has not confirmed fixed: open, resolved awaiting QA, reopened; each finding's `finding.recorded` carries `finding`, its `state`, resolution, the head it was resolved on, the event that reopened it and the resolution that event superseded) and `limit` (at most 200) narrow the read. |
 | `ticket_record` | Records one event: `finding.resolved`, a delegated step's `step.started` and `step.completed` (its `outcome`: `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, `skipped` with a `reason`; Symphony records machine and orchestrated steps, and refuses them from an agent), `evidence` (with an optional `proof`: the walkthrough step and its test; `measures`, each measured value as `name`, a number `value`, `unit` and an optional number `expected`; and for a QA step its `step` and its answer as `result`: `status` and optional `expected`, `actual` and `measures`), `checklist.answered`, `check.proved` (a check of the plan by its `check_id`, and how it was proved: `by` `test` with the `test`, `qa`, `design`, `attached` or `ci` (the pull request's own CI run); recorded once per check and head, and refused as `unknown_check`, with the ids the plan holds, for any other id) and `note` (with an optional `tag`: `discovery` or `base_fault`) in any run, `finding.recorded` in a QA run, and `brief.written` (the ticket's brief: `text` and `walkthrough`, prose with no backtick) in an implementation, rework or review-feedback run. Symphony fills the run, run kind, phase and head. `artifacts` are files under the workspace or the run's `$TMPDIR`, kept in the artifact store: a tool argument, never a payload field. Nothing is accepted and then dropped: a payload field the type lacks (`artifacts` inside the payload included) or a value out of shape is refused. The tool's description lists every type's payload shape, generated from the event catalog. A refusal (`unknown_type`, `not_allowed` with the types the run may record, `invalid_payload` naming the fields, `unknown_finding`, `already_resolved` naming the resolution, `no_head` for a resolution with no head that fixes it, `unknown_parent`, `invalid_artifact`) returns the type's schema and its one-line shape and writes nothing. |
 | `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
+| `ticket_repo` | Reads the repository the ticket belongs to, from its record, with no argument: `key`, `github_repository` (`owner/repo`, `null` when it has none), `base_branch` and `workflow` (the `WORKFLOW.md` Symphony reads: `file`, `source` `ref` or `local`, and `read_from`, the remote base branch or the file's path). A ticket whose record names no configured repository is the `no_repo` refusal, logged. An implementation or rework run's prompt carries the same attributes in its runtime context. |
+
+### The `run_tests` tool
+
+A coding run (not the reviewer, not QA) runs test files with `run_tests`, which takes `files`, the
+paths of test files relative to the workspace, and runs them on Symphony's host in the run's workspace
+(a workspace on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
+`excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why,
+plus `more_failures`) and, for a project whose tests reached no result (a build error, a timeout), its
+last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
+files that ran.
+
+Each file runs once per round of the run's `code` step: a round starts at the latest `step.started` of
+the step `code` the run recorded, else at its `run.started`, and a file a `tests.ran` of the run named
+since then is refused. A file must be a file in the workspace, with no `..`.
+
+Symphony finds the test framework itself, per file: the file's project is the nearest directory at or
+above it that holds a marker one adapter knows, and the files of each project run in one command from
+that project's directory, all within 10 minutes. A file under no known project, or that is not a test
+file of its project, is refused.
+
+| Adapter | Project marker | Test files | Command |
+| --- | --- | --- | --- |
+| ExUnit | `mix.exs` | `test/**/*_test.exs` | `mix test <files>`, its text output read |
+| Gradle | `settings.gradle(.kts)` and `gradlew` | `<module>/src/test/(kotlin\|java)/…` | `./gradlew --continue <task> --rerun --tests <class>…`: `testDebugUnitTest` for a module applying an Android plugin, else `test`; the JUnit XML of `<module>/build/test-results/<task>/` the run wrote |
+| Swift package | `Package.swift` | `Tests/<Target>/…/*.swift` | `swift test --disable-sandbox --build-system native --parallel --xunit-output <report> --filter <Target>.<File>` |
+| Go | `go.mod` | `*_test.go` | `go test -json <package dirs> -run '^(<the file's test functions>)$'` |
+| Vitest | `package.json` listing `vitest` | `*.test.*`, `*.spec.*`, `__tests__/…` | `vitest run <files> --reporter=junit --outputFile=<report>`, through the lockfile's package manager (`pnpm exec`, `yarn`, `bunx`, else `npx`) |
+| Jest | `package.json` listing `jest` | as Vitest | `jest <files> --json --outputFile=<report>`, through the lockfile's package manager |
+
+### The `run_checks` tool
+
+A coding run (not the reviewer, not QA) formats and checks its own change with `run_checks`, which
+takes no argument. It works on the files the step list gives its own steps: what the workspace
+changed against the merge-base with the repository's base branch, committed or not, the files nobody
+tracks yet included and the deleted ones left out. It runs on Symphony's host in the run's workspace
+(a workspace on an SSH worker is refused).
+
+Symphony finds what to run itself, per file, as `run_tests` finds a test framework: the file's
+project is the nearest directory at or above it that holds a marker an adapter knows. Each adapter
+has two lists. Its fixers are formatters, run in write mode on the changed files: the fix is
+mechanical, so the tool applies it. Its checks are fast static checks that only report. A fixer or a
+check runs only when the project declares the tool, and never otherwise. Per project the fixers run
+first, then the checks, all within 5 minutes.
+
+| Adapter | Project marker | Fixers | Checks |
+| --- | --- | --- | --- |
+| Elixir | `mix.exs` | `mix format` with no file argument, when a `.ex`, `.exs` or `.heex` file changed: the project's `.formatter.exs` says which files it formats (step: `mix format --check-formatted`) | `mix compile --warnings-as-errors`; `mix credo --strict --format oneline <changed .ex, .exs files>` when `mix.exs` names `:credo`; `mix specs.check` when the project has `lib/mix/tasks/specs.check.ex` and a `.ex` file changed |
+| Gradle | `settings.gradle(.kts)` and `gradlew` | `./gradlew ktlintFormat`, when a Kotlin file changed and a build file names ktlint (the root's build or settings file, `gradle/libs.versions.toml`, or the build file of a changed file's module) | `./gradlew ktlintCheck`, on the same condition |
+| Swift package | `Package.swift` | `swiftformat <changed .swift files>` when the package has `.swiftformat` (step: `--lint`) | `swiftlint lint --quiet <changed .swift files>` when it has `.swiftlint.yml`. No compile |
+| Go | `go.mod` | `gofmt -w <changed .go files>` (step: `gofmt -l`, which fails when it lists a file) | `go vet <the changed files' package dirs>` |
+| Node package | `package.json` | `prettier --write --ignore-unknown <changed files>` when the package lists `prettier` (step: `--check`) | `tsc --noEmit --pretty false` when it lists `typescript` and has `tsconfig.json`; `eslint <changed js, jsx, ts, tsx files>` when it lists `eslint`. All through the lockfile's package manager |
+
+It returns `formatted`, the files a fixer rewrote (the changed files whose contents differ afterwards,
+and any other file `git status --porcelain` lists only afterwards), which the run must commit, and `checks`: each check with its `project` and its `result`, `ok`, `findings` with
+its findings as `file:line: message` lines read from what the tool printed (its last 30 lines when
+nothing reads), `unavailable` when the host does not have the tool (exit status 127, or a package
+manager that finds no such command), which is not a failure, or `no_result` when the time ran out. At
+most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
+fixer is listed only when it failed or is unavailable.
+
+It runs at most 3 times per round of the run's `code` step (a round as `run_tests` counts it). Each
+call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
+counts, and the fourth call of a round is refused: the step list checks again after the step ends,
+with the `checks` step (`symphony:static_checks`), which runs the same adapters and changes no file.
 
 ### Push check
 

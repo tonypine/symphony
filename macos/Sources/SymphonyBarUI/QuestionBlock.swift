@@ -16,7 +16,7 @@ import SymphonyBarCore
 public struct QuestionBlock<Evidence: View>: View {
     let action: InboxReview.Action
     var picks: DecisionPicks
-    /// The Question's index in `picks`: 0 for a request, its place for a plan's or the sheet's Questions.
+    /// The Question's index in `picks`: 0 for a request, its place for the sheet's Questions.
     var index: Int
     var pick: (Int) -> Void
     var writeIn: (String) -> Void

@@ -16,7 +16,6 @@ defmodule SymphonyElixir.QaVerificationTest do
   alias SymphonyElixir.QaVerificationSupport.FailingTracker
   alias SymphonyElixir.QaVerificationSupport.FakeFixer
   alias SymphonyElixir.QaVerificationSupport.FakeQaAgent
-  alias SymphonyElixir.QaVerificationSupport.FixTicketTracker
   alias SymphonyElixir.QaVerificationSupport.LivePolicy
   alias SymphonyElixir.QaVerificationSupport.NoPlaybookPolicy
   alias SymphonyElixir.QaVerificationSupport.NothingToVerifyPolicy
@@ -69,11 +68,19 @@ defmodule SymphonyElixir.QaVerificationTest do
     port
   end
 
-  # The fix ticket lands: it goes terminal, so the pause on it lifts.
+  # The fix ticket lands: its record goes terminal, so the pause on it lifts.
   defp lift_fix_ticket_hold do
-    Process.put(:fix_ticket_issue, {:ok, %Issue{id: "fix-ticket-id", identifier: @fix_ticket, state: "Done"}})
-    assert {1, _cache} = Dependencies.sweep([issue()], ["Done", "Canceled"], repo_key: @repo_key, tracker: FixTicketTracker, build: %{sha: nil})
+    fix_ticket_record!("Done")
+    assert {1, _cache} = Dependencies.sweep([issue()], ["Done", "Canceled"], repo_key: @repo_key, build: %{sha: nil})
   end
+
+  # A fix ticket or a covering ticket is filed: Symphony holds its record.
+  defp ticket_record!(id, identifier, phase) do
+    record = %{repo_key: @repo_key, issue_id: id, issue_identifier: identifier, title: identifier, phase: phase}
+    :ok = RunStore.put_ticket_state(record)
+  end
+
+  defp fix_ticket_record!(phase), do: ticket_record!("fix-ticket-id", @fix_ticket, phase)
 
   describe "qa_run?/2" do
     test "is true only for the configured QA state" do
@@ -777,9 +784,7 @@ defmodule SymphonyElixir.QaVerificationTest do
     test "a block a QA answer says an open ticket already covers holds on that ticket and files nothing" do
       {workspace, _head} = git_workspace!()
 
-      covering = %Issue{id: "covering-id", identifier: "TP-716", title: "Fake gh on the QA host", state: "Merging"}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [covering])
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+      ticket_record!("covering-id", "TP-716", "Merging")
 
       blocked = %{verdict: :blocked, summary: "", steps: [], findings: [], reason: "the QA host has no fake gh", covered_by: "TP-716"}
       Process.put(:qa_agent_result, {:ok, %{result: blocked, tokens: %{input: 1, output: 1}}})
@@ -829,10 +834,8 @@ defmodule SymphonyElixir.QaVerificationTest do
     test "a second ticket hitting the same break reuses the one fix ticket" do
       {workspace, _head} = git_workspace!()
 
-      # Self-heal reuses a fix ticket only while it is open, so the tracker must read it.
-      fix = %Issue{id: "fix-id", identifier: @fix_ticket, title: "Self-heal: repair the qa_environment block", state: "Todo"}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [fix])
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+      # Self-heal reuses a fix ticket only while it is open, read from its record.
+      fix_ticket_record!("Todo")
 
       Process.put(:qa_agent_result, {:error, {:qa_host_tunnel_failed, "ssh exited with status 255"}, %{}})
 
@@ -962,9 +965,9 @@ defmodule SymphonyElixir.QaVerificationTest do
       # The fix lands: the fix ticket goes terminal, so the hold lifts and the ticket resumes with
       # nothing asked of a person. Only the stale fix-ticket pointer goes; the failure signature
       # stays, so the same break coming back is compared against it.
-      Process.put(:fix_ticket_issue, {:ok, %Issue{id: "fix-ticket-id", identifier: @fix_ticket, state: "Done"}})
+      fix_ticket_record!("Done")
 
-      assert {1, _cache} = Dependencies.sweep([issue()], ["Done", "Canceled"], repo_key: @repo_key, tracker: FixTicketTracker, build: %{sha: nil})
+      assert {1, _cache} = Dependencies.sweep([issue()], ["Done", "Canceled"], repo_key: @repo_key, build: %{sha: nil})
 
       refute blocked?(@issue_id)
 

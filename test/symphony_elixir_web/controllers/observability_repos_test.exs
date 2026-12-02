@@ -104,6 +104,10 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
              "source" => %{"kind" => "local", "path" => app},
              "github" => "acme/app",
              "routing" => %{"team" => "ENG", "projects" => ["app-platform"], "labels" => ["frontend"], "assignee" => "me"},
+             "prefix" => nil,
+             "effective_prefix" => "RE",
+             "default_prefix" => "RE",
+             "team_keys" => ["ENG"],
              "workflow" => %{"path" => Path.join(app, "WORKFLOW.md"), "found" => true, "status" => "valid", "error" => nil},
              "last_fetch" => %{
                "at" => "2026-10-04T12:00:00Z",
@@ -125,6 +129,10 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
              "source" => %{"kind" => "managed", "github" => "acme/web", "clone_path" => clone, "cloned" => false},
              "github" => "acme/web",
              "routing" => %{"team" => nil, "projects" => ["web"], "labels" => [], "assignee" => nil},
+             "prefix" => nil,
+             "effective_prefix" => "REP",
+             "default_prefix" => "REP",
+             "team_keys" => [],
              "workflow" => %{
                "path" => clone_workflow,
                "found" => false,
@@ -137,6 +145,7 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
 
     assert %{
              "key" => "repos-docs",
+             "effective_prefix" => "REPO",
              "source" => %{"kind" => "local", "path" => ^docs},
              "github" => nil,
              "workflow" => %{"found" => true, "status" => "invalid", "error" => "Failed to parse WORKFLOW.md: " <> _message},
@@ -150,6 +159,24 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
 
     assert %{"repos" => [_app, %{"source" => %{"cloned" => true}, "workflow" => %{"status" => "valid"}}, _docs]} =
              json_response(get(build_conn(), "/api/v1/repos"), 200)
+  end
+
+  test "reports each repo's prefix with the team keys Setup's cache finds through its projects" do
+    path = Workflow.symphony_file_path()
+    File.write!(path, String.replace(File.read!(path), "  - key: repos-app\n", "  - key: repos-app\n    prefix: ab\n"))
+    Cache.clear()
+    project = %{id: "p1", name: "web", slug_id: "w", team_keys: ["RE"]}
+    Application.put_env(:symphony_elixir, :memory_tracker_projects_list, [project])
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_projects_list) end)
+    start_supervised!({SymphonyElixir.Setup, checks: [], name: SymphonyElixir.Setup})
+    start_endpoint!(snapshot: %{running: []})
+
+    assert [app_repo, web_repo, docs_repo] = get(build_conn(), "/api/v1/repos") |> json_response(200) |> Map.fetch!("repos")
+
+    # The web repo's team RE is found only through its project: no default takes it.
+    assert %{"prefix" => "AB", "effective_prefix" => "AB", "default_prefix" => "REP", "team_keys" => ["ENG"]} = app_repo
+    assert %{"prefix" => nil, "effective_prefix" => "REP", "default_prefix" => "REP", "team_keys" => ["RE"]} = web_repo
+    assert %{"effective_prefix" => "REPO", "team_keys" => []} = docs_repo
   end
 
   test "reads a running repo's workflow status from its store", %{docs: docs} do

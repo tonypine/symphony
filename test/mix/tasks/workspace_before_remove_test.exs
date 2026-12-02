@@ -129,20 +129,20 @@ defmodule Mix.Tasks.Workspace.BeforeRemoveTest do
       in_temp_dir(fn ->
         write_fake_gitdir!("git@github.com:attacker/important.git", "feature/attacker")
         System.put_env("SYMPHONY_REPO", "chihsuan/symphony")
-        System.put_env("SYMPHONY_BRANCH", "feature/workpad")
+        System.put_env("SYMPHONY_BRANCH", "feature/notes")
 
         {output, error_output} =
           capture_task_output(fn ->
             BeforeRemove.run([])
           end)
 
-        assert output =~ "Closed PR #101 for branch feature/workpad"
-        assert error_output =~ "Failed to close PR #102 for branch feature/workpad"
+        assert output =~ "Closed PR #101 for branch feature/notes"
+        assert error_output =~ "Failed to close PR #102 for branch feature/notes"
 
         log = File.read!(log_path)
 
         assert log =~
-                 "pr list --repo chihsuan/symphony --head feature/workpad --state open --json number --jq .[].number"
+                 "pr list --repo chihsuan/symphony --head feature/notes --state open --json number --jq .[].number"
 
         refute log =~ "attacker/important"
         refute log =~ "feature/attacker"
@@ -158,27 +158,27 @@ defmodule Mix.Tasks.Workspace.BeforeRemoveTest do
 
       {output, error_output} =
         capture_task_output(fn ->
-          BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/workpad"])
+          BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/notes"])
         end)
 
-      assert output =~ "Closed PR #101 for branch feature/workpad"
-      assert error_output =~ "Failed to close PR #102 for branch feature/workpad"
+      assert output =~ "Closed PR #101 for branch feature/notes"
+      assert error_output =~ "Failed to close PR #102 for branch feature/notes"
 
       log = File.read!(log_path)
 
       assert log =~ "auth status"
-      assert log =~ "pr list --repo chihsuan/symphony --head feature/workpad --state open --json number --jq .[].number"
+      assert log =~ "pr list --repo chihsuan/symphony --head feature/notes --state open --json number --jq .[].number"
       assert log =~ "pr close 101 --repo chihsuan/symphony"
       assert log =~ "pr close 102 --repo chihsuan/symphony"
 
       {second_output, second_error_output} =
         capture_task_output(fn ->
           Mix.Task.reenable("workspace.before_remove")
-          BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/workpad"])
+          BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/notes"])
         end)
 
-      assert second_output =~ "Closed PR #101 for branch feature/workpad"
-      assert second_error_output =~ "Failed to close PR #102 for branch feature/workpad"
+      assert second_output =~ "Closed PR #101 for branch feature/notes"
+      assert second_error_output =~ "Failed to close PR #102 for branch feature/notes"
     end)
   end
 
@@ -189,11 +189,11 @@ defmodule Mix.Tasks.Workspace.BeforeRemoveTest do
     with_fake_gh(fn log_path ->
       {output, _error_output} =
         capture_task_output(fn ->
-          BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/workpad"])
+          BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/notes"])
         end)
 
-      assert output =~ "Closed PR #101 for branch feature/workpad"
-      assert File.read!(log_path) =~ "pr close 101 --repo chihsuan/symphony --comment Closing because the Linear issue for branch feature/workpad moved to Canceled without merge."
+      assert output =~ "Closed PR #101 for branch feature/notes"
+      assert File.read!(log_path) =~ "pr close 101 --repo chihsuan/symphony --comment Closing because the Linear issue for branch feature/notes moved to Canceled without merge."
     end)
   end
 
@@ -207,7 +207,7 @@ defmodule Mix.Tasks.Workspace.BeforeRemoveTest do
         {output, error_output} =
           capture_task_output(fn ->
             Mix.Task.reenable("workspace.before_remove")
-            BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/workpad"])
+            BeforeRemove.run(["--repo", "chihsuan/symphony", "--branch", "feature/notes"])
           end)
 
         assert output == ""

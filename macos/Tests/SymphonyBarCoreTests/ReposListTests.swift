@@ -72,6 +72,23 @@ final class ReposListTests: XCTestCase {
         )
     }
 
+    func testDecodesEachRepoPrefixWithItsTeamKeys() {
+        let data = Data(#"""
+            {"repos": [
+              {"key": "symphony", "prefix": "SY", "effective_prefix": "SY", "default_prefix": "SY2", "team_keys": ["TP"]},
+              {"key": "web", "prefix": null, "effective_prefix": "WE", "default_prefix": "WE", "team_keys": []},
+              {"key": "old"}
+            ]}
+            """#.utf8)
+
+        guard case let .repos(repos, _) = ReposAPI.poll(data: data, statusCode: 200) else { return XCTFail() }
+        XCTAssertEqual(repos.map(\.prefix), [
+            RepoStatus.Prefix(set: "SY", effective: "SY", defaultPrefix: "SY2", teamKeys: ["TP"]),
+            RepoStatus.Prefix(set: nil, effective: "WE", defaultPrefix: "WE", teamKeys: []),
+            nil,
+        ])
+    }
+
     func testKeepsTheReposWhenTheSnapshotTimedOut() {
         let data = Data(#"""
             {"repos": [{"key": "web"}], "error": {"code": "snapshot_timeout", "message": "Snapshot timed out"}}

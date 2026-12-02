@@ -134,6 +134,64 @@ final class ProviderReserveTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), config)
     }
 
+    // MARK: Saving a choice (TP-1719)
+
+    /// With no symphony.yml named, a choice goes to the connected Symphony, and the page keeps it once Symphony took it.
+    func testSaveWithNoFileSendsTheReserveToSymphony() async {
+        var sent: [ControlAction] = []
+        let outcome = await ProviderReserveSave.save(95, of: "anthropic", file: nil, checkingWith: { _ in
+            XCTFail("no file, no check")
+            return .passed
+        }) { action in
+            sent.append(action)
+            return .done
+        }
+
+        XCTAssertEqual(outcome, .saved(95))
+        XCTAssertEqual(sent, [.providerReserve("anthropic", name: "Anthropic", percent: 95)])
+    }
+
+    /// With no symphony.yml named, a save Symphony refuses or can't make says why; the choice is never dropped.
+    func testSaveWithNoFileSaysWhySymphonyRefused() async {
+        let reason = "Couldn't stop new runs on Anthropic at 95 %: Symphony couldn't change execution.providers.anthropic.reserve (HTTP 502)"
+        let refused = await ProviderReserveSave.save(95, of: "anthropic", file: nil, checkingWith: { _ in .passed }) { _ in .failed(reason) }
+        XCTAssertEqual(refused, .refused(reason))
+        XCTAssertEqual(ProvidersPage.reserveRefusedTitle, "Could not save the reserve")
+
+        // Through the fixtures' transport, as QA's server: Symphony takes it, and the request log holds the percent.
+        let directory = uniqueTemporaryDirectory("provider-reserve-fixtures")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let fixtures = APIFixtures(directory: directory, requestLog: directory.appendingPathComponent(APIFixtures.requestLogFileName))
+        let saved = await ProviderReserveSave.save(nil, of: "anthropic", file: nil, checkingWith: { _ in .passed }) { action in
+            let request = ControlAPI.request(action, base: APIFixtures.baseURL, token: APIFixtures.token)
+            let (data, response) = fixtures.answer(request)
+            return ControlAPI.result(action, statusCode: response.statusCode, data: data)
+        }
+        XCTAssertEqual(saved, .saved(nil))
+        XCTAssertEqual(fixtures.postedMoves(), ["reserve"])
+    }
+
+    /// With a symphony.yml named, the choice is written there once the check passes, as before, and nothing is sent.
+    func testSaveWithAFileWritesItAfterTheCheck() async throws {
+        let url = try writeConfig()
+        let send: (ControlAction) async -> ControlResult = { action in
+            XCTFail("a named file is written, not sent: \(action)")
+            return .done
+        }
+
+        let saved = await ProviderReserveSave.save(95, of: "anthropic", file: SymphonyConfigFile(path: url.path), checkingWith: { _ in .passed }, send: send)
+        XCTAssertEqual(saved, .saved(95))
+        XCTAssertEqual(try SymphonyConfigFile(path: url.path).readProviderReserve(of: "anthropic"), 95)
+
+        let refused = await ProviderReserveSave.save(80, of: "anthropic", file: SymphonyConfigFile(path: url.path), checkingWith: { _ in .failed("bad share") }, send: send)
+        XCTAssertEqual(refused, .refused("bad share"))
+        XCTAssertEqual(try SymphonyConfigFile(path: url.path).readProviderReserve(of: "anthropic"), 95)
+
+        let unwritable = await ProviderReserveSave.save(80, of: "openai", file: SymphonyConfigFile(path: url.path), checkingWith: { _ in .passed }, send: send)
+        XCTAssertEqual(unwritable, .refused(ProviderReserveError.notReadable("openai").localizedDescription))
+    }
+
     // MARK: Helpers
 
     private func writeConfig() throws -> URL {

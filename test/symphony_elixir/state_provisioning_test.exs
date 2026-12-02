@@ -9,7 +9,6 @@ defmodule SymphonyElixir.StateProvisioningTest do
   @machine_states [
     {"issues.states.code_review", "Code Review"},
     {"issues.states.qa", "QA"},
-    {"issues.states.plan_review", "Plan Review"},
     {"issues.states.epic_review", "Epic Review"},
     {"issues.states.ci_fix", "CI Fix"}
   ]
@@ -39,13 +38,13 @@ defmodule SymphonyElixir.StateProvisioningTest do
   end
 
   describe "issues.states machine-owned names config" do
-    test "defaults to the five phase states the design names" do
+    test "defaults to the four phase states the design names, and Plan Review is none of them" do
       settings = Config.settings!()
       tracker = settings.tracker
 
       assert tracker.code_review_state == "Code Review"
       assert tracker.qa_state == "QA"
-      assert tracker.plan_review_state == "Plan Review"
+      refute Map.has_key?(tracker, :plan_review_state)
       assert tracker.epic_review_state == "Epic Review"
       assert tracker.ci_fix_state == "CI Fix"
 
@@ -157,7 +156,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
   end
 
   describe "provision/3" do
-    test "creates the five states and five labels in a team, and a second run creates nothing" do
+    test "creates the four states and five labels in a team, and a second run creates nothing" do
       settings = Config.settings!()
 
       assert log =
@@ -170,7 +169,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
 
       assert log =~ "Created Linear workflow state \"QA\" in team \"TP\""
       assert log =~ "Created Linear label \"Blocked\" in team \"TP\""
-      assert log =~ "10 created, 0 already present, 0 failed"
+      assert log =~ "9 created, 0 already present, 0 failed"
 
       # A second startup finds every state and label it created, so it creates nothing.
       states = Enum.map(@machine_states, fn {_key, name} -> %{name: name, team_key: "TP"} end)
@@ -185,7 +184,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
 
       refute_received {:create_workflow_state, _name, _team}
       refute_received {:create_label, _name, _team}
-      assert log =~ "0 created, 10 already present, 0 failed"
+      assert log =~ "0 created, 9 already present, 0 failed"
     end
 
     test "creates each phase state with its own hex color, and a renamed one keeps its phase's color" do
@@ -282,7 +281,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
                end)
 
       assert log =~ "Could not create the Linear workflow state \"Code Review\" in team \"TP\": :forbidden"
-      assert log =~ "5 created, 0 already present, 5 failed"
+      assert log =~ "5 created, 0 already present, 4 failed"
     end
 
     test "logs a warning and carries on when a label create fails" do
@@ -295,7 +294,7 @@ defmodule SymphonyElixir.StateProvisioningTest do
                end)
 
       assert log =~ "Could not create the Linear label \"Blocked\" in team \"TP\": :forbidden"
-      assert log =~ "5 created, 0 already present, 5 failed"
+      assert log =~ "4 created, 0 already present, 5 failed"
     end
 
     test "labels/0 names the machine-owned labels" do
@@ -311,17 +310,17 @@ defmodule SymphonyElixir.StateProvisioningTest do
                ["CI green"],
                ["CI red"],
                ["CI running"],
-               ["plan", "breakdown"],
                ["qa:skip"],
                ["protected-paths-approved"],
                ["skip-update-hold"],
                ["needs-human"],
+               ["plan"],
                ["security"]
              ]
 
       assert %{severity: :error, exact?: true, shows: "Decisions you are asked for can't be marked on the ticket."} = Enum.at(labels, 1)
       assert %{severity: :warning, exact?: false} = List.last(labels)
-      assert length(StateProvisioning.machine_labels([])) == 9
+      assert length(StateProvisioning.machine_labels([])) == 8
       refute Enum.any?(StateProvisioning.machine_labels(["needs-human"]), &("expedite" in &1.names))
       refute Enum.any?(labels, &(&1.shows =~ "expedite"))
       assert StateProvisioning.deprecated_labels() == ["human-action"]

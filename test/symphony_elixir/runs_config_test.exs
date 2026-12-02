@@ -57,14 +57,14 @@ defmodule SymphonyElixir.RunsConfigTest do
         settings!(%{
           "runs" => %{
             "default" => Map.put(@default, "effort", "medium"),
-            "breakdown" => %{"effort" => "xhigh"},
+            "epic_review" => %{"effort" => "xhigh"},
             "ci_fix" => %{"provider" => "openrouter", "model" => " acme/flash "},
             "qa" => %{"harness" => "codex", "provider" => "openai", "model" => "gpt-5.5"},
             "code_review" => %{"command" => "claude --review"}
           }
         })
 
-      assert %Run{model: "claude-opus-5-5", effort: "xhigh"} = Config.run(settings, :breakdown)
+      assert %Run{model: "claude-opus-5-5", effort: "xhigh"} = Config.run(settings, :epic_review)
       assert %Run{provider: "openrouter", model: "acme/flash", effort: "medium", small_model: "acme/small"} = Config.run(settings, :ci_fix)
       assert %Run{harness: "codex", command: "codex app-server", provider: "openai", small_model: nil} = Config.run(settings, :qa)
       assert %Run{command: "claude --review", harness: "claude"} = Config.run(settings, :code_review)

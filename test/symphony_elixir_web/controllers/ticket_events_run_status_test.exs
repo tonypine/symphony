@@ -131,6 +131,25 @@ defmodule SymphonyElixirWeb.TicketEventsRunStatusTest do
     assert %{"status" => "ended", "exit" => "ended; no end was recorded"} = run(timeline, "run-review-1")
   end
 
+  test "the feed read by the ticket's external key is the feed read by its identifier", %{orchestrator: orchestrator} do
+    reference = %{system: "linear", id: "lin-1463", key: "LIN-1463"}
+
+    :ok =
+      RunStore.put_ticket_state(%{
+        repo_key: @repo_key,
+        issue_id: @issue_id,
+        issue_identifier: "TP-1463",
+        references: [reference]
+      })
+
+    :ok = GenServer.call(orchestrator, {:hold, ["run-review-1"]})
+
+    by_key = json_response(get(build_conn(), String.replace(@path, "TP-1463", "LIN-1463")), 200)["timeline"]
+
+    assert by_key == json_response(get(build_conn(), @path), 200)["timeline"]
+    assert %{"status" => "running"} = run(by_key, "run-review-1")
+  end
+
   defp run(timeline, run_id), do: Enum.find(timeline, &(&1["kind"] == "run" and &1["run_id"] == run_id))
 
   defp at(minute), do: DateTime.add(@base, minute * 60, :second)

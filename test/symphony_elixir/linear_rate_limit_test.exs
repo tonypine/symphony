@@ -274,28 +274,35 @@ defmodule SymphonyElixir.LinearRateLimitTest do
       fetcher_ok = fn %{name: "web"} -> {:ok, []} end
       fetcher_error = fn %{name: "web"} -> {:error, :linear_unavailable} end
       state = %Orchestrator.State{poll_interval_ms: 100}
+      # The repo poll runs every `linear.reconcile_interval_ms` (five minutes); a failed one is tried
+      # again after `issues.poll_interval_ms`. Both stretch with the multiplier.
+      interval = 300_000
 
       :ok = record_budget(2000, 2500)
       assert {:ok, _buckets, state} = Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_ok, 0)
-      assert state.repo_poll_due_at_ms["web"] == 100
+      assert state.repo_poll_due_at_ms["web"] == interval
 
       :ok = record_budget(200, 2500)
-      assert {:ok, _buckets, state} = Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_ok, 100)
-      assert state.repo_poll_due_at_ms["web"] == 300
+
+      assert {:ok, _buckets, state} =
+               Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_ok, interval)
+
+      assert state.repo_poll_due_at_ms["web"] == 3 * interval
 
       :ok = record_budget(100, 2500)
 
       capture_log(fn ->
         # A failed poll of a warmed repo serves the cache and retries after the stretched interval.
         assert {:ok, _buckets, state} =
-                 Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_error, 300)
+                 Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_error, 3 * interval)
 
-        assert state.repo_poll_due_at_ms["web"] == 700
+        assert state.repo_poll_due_at_ms["web"] == 3 * interval + 400
       end)
 
       :ok = record_budget(1500, 2500)
-      assert {:ok, _buckets, state} = Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_ok, 700)
-      assert state.repo_poll_due_at_ms["web"] == 800
+      at = 3 * interval + 400
+      assert {:ok, _buckets, state} = Orchestrator.poll_candidate_issue_buckets_for_test(state, repos, fetcher_ok, at)
+      assert state.repo_poll_due_at_ms["web"] == at + interval
     end
   end
 
@@ -353,113 +360,11 @@ defmodule SymphonyElixir.LinearRateLimitTest do
         Process.cancel_timer(timer_ref)
       end)
     end
-
-    test "a rate-limited dispatch refresh is skipped quietly with no Linear call" do
-      write_workflow_file!(
-        Workflow.workflow_file_path(),
-        linear_tracker(
-          max_concurrent_agents: 1,
-          quality_gate: %{enabled: false}
-        )
-      )
-
-      pause_linear_for(RateLimit.now_ms())
-      requests_before = RateLimit.requests_total()
-
-      issue_id = "issue-rate-limited-dispatch"
-      issue = %Issue{id: issue_id, identifier: "MT-225", title: "Dispatch", state: "Todo", assigned_to_worker: true}
-
-      state = %Orchestrator.State{
-        repo_key: "default",
-        max_concurrent_agents: 1,
-        claimed: MapSet.new([issue_id]),
-        codex_totals: @empty_codex_totals
-      }
-
-      log =
-        capture_log(fn ->
-          assert {:noreply, %Orchestrator.State{running: running} = updated_state} =
-                   Orchestrator.handle_retry_issue_for_test(state, issue_id, 1, %{identifier: "MT-225"}, fn [^issue_id] ->
-                     {:ok, [issue]}
-                   end)
-
-          assert running == %{}
-
-          # The retry stays queued for when the pause ends, at the same attempt.
-          assert %{attempt: 1, due_at_ms: due_at_ms, timer_ref: timer_ref, error: "waiting for Linear before dispatch: " <> _} =
-                   updated_state.retry_attempts[issue_id]
-
-          assert due_at_ms - System.monotonic_time(:millisecond) > 50_000
-          Process.cancel_timer(timer_ref)
-        end)
-
-      refute log =~ "issue refresh failed"
-      assert RateLimit.requests_total() == requests_before
-    end
-
-    test "a retry whose dispatch refresh times out stays queued at the same attempt" do
-      write_workflow_file!(
-        Workflow.workflow_file_path(),
-        linear_tracker(
-          max_concurrent_agents: 1,
-          quality_gate: %{enabled: false}
-        )
-      )
-
-      {state, issue_id, retry} = retry_after_dispatch_refresh(2)
-
-      assert %{attempt: 2, due_at_ms: due_at_ms, delay_type: :linear_wait, error: error} = retry
-      assert error =~ "waiting for Linear before dispatch: {:linear_api_request, %Req.TransportError{"
-      assert_in_delta due_at_ms - System.monotonic_time(:millisecond), 5_000, 1_000
-      assert MapSet.member?(state.claimed, issue_id)
-    end
-
-    test "a retry whose dispatch refresh fails for good is rescheduled with the next attempt" do
-      write_workflow_file!(
-        Workflow.workflow_file_path(),
-        linear_tracker(
-          tracker_api_token: nil,
-          max_concurrent_agents: 1,
-          quality_gate: %{enabled: false}
-        )
-      )
-
-      {_state, _issue_id, retry} = retry_after_dispatch_refresh(2)
-
-      assert %{attempt: 3, delay_type: nil, error: "retry issue refresh failed: " <> _} = retry
-    end
-  end
-
-  # Runs a retry whose first refresh sees an active issue; the dispatch refresh
-  # that follows goes to the (unreachable or unconfigured) Linear endpoint.
-  defp retry_after_dispatch_refresh(attempt) do
-    issue_id = "issue-dispatch-refresh-#{System.unique_integer([:positive])}"
-    issue = %Issue{id: issue_id, identifier: "MT-322", title: "Dispatch", state: "Todo", assigned_to_worker: true}
-
-    state = %Orchestrator.State{
-      repo_key: "default",
-      max_concurrent_agents: 1,
-      claimed: MapSet.new([issue_id]),
-      codex_totals: @empty_codex_totals
-    }
-
-    capture_log(fn ->
-      assert {:noreply, %Orchestrator.State{running: running} = updated_state} =
-               Orchestrator.handle_retry_issue_for_test(state, issue_id, attempt, %{identifier: "MT-322"}, fn [^issue_id] ->
-                 {:ok, [issue]}
-               end)
-
-      assert running == %{}
-      assert %{timer_ref: timer_ref} = retry = updated_state.retry_attempts[issue_id]
-      Process.cancel_timer(timer_ref)
-      send(self(), {:dispatch_refresh_result, updated_state, retry})
-    end)
-
-    assert_received {:dispatch_refresh_result, updated_state, retry}
-    {updated_state, issue_id, retry}
   end
 
   test "agent tools explain the pause and when to retry" do
+    :ok = put_ticket_record("issue-current")
+
     response =
       DynamicTool.execute(
         "linear_update_state",

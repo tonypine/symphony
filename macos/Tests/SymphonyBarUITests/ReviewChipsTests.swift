@@ -3,18 +3,12 @@ import SymphonyBarCore
 import XCTest
 @testable import SymphonyBarUI
 
-/// The chips (N1) in the plan, pull request, clarify and blocked reviews and on the ticket page (TP-988), read from
+/// The chips (N1) in the pull request, clarify and blocked reviews and on the ticket page (TP-988), read from
 /// the `inbox-decision` fixture as the views lay out each text.
 final class ReviewChipsTests: XCTestCase {
     private let font = NSFont.systemFont(ofSize: 13)
     /// A ticket identifier or a pull request number, as the Director reads them.
     private let mentionPattern = try! NSRegularExpression(pattern: #"[A-Z]+-\d+|#\d+"#)
-
-    func testEveryTicketAndPullRequestInThePlanReviewIsAChip() throws {
-        let item = try item("TP-923")
-        let brief = try parsedBrief(item)
-        XCTAssertEqual(try chips(in: [item.ask] + briefTexts(brief), of: item), ["TP-947", "TP-923", "TP-923"])
-    }
 
     func testEveryTicketAndPullRequestInThePullRequestReviewIsAChip() throws {
         let item = try item("TP-895")

@@ -2,8 +2,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.Dispatch.Shadow
-  alias SymphonyElixir.{QualityGate, SubIssueWait, TicketObservation}
+  alias SymphonyElixir.{QualityGate, TicketObservation}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   defmodule PassProvider do
@@ -23,8 +22,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
   @linear_at ~U[2026-10-29 09:00:00Z]
 
   setup do
-    Shadow.reset()
-    on_exit(&Shadow.reset/0)
+    write_workflow_file!(Workflow.workflow_file_path())
     repo_key = "source-#{System.unique_integer([:positive])}"
     %{repo_key: repo_key, repos: [%{name: repo_key, team: "ACME", labels: []}]}
   end
@@ -45,11 +43,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     )
   end
 
-  defp set_source(source, opts \\ []) do
-    write_workflow_file!(Workflow.workflow_file_path(), opts)
-    File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "dispatch:\n  source: #{source}\n")
-    Cache.clear()
-  end
+  # A change Symphony writes to a held ticket's record (a move, a run's transition): the record is
+  # where a filed ticket's state lives, so a Linear change never makes one.
+  defp change_record!(issue_id, attrs), do: :ok = RunStore.update_ticket_state(issue_id, attrs)
 
   defp fetcher(issues) do
     fn repo ->
@@ -78,15 +74,14 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     }
   end
 
-  describe "dispatch.source: record" do
+  describe "dispatch from the records" do
     test "a ticket only the record has is dispatched, and one only the poll cache has is not", ctx do
-      set_source("record")
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1), issue(ctx.repo_key, 2)], 0)
       assert_receive {:polled, _repo}
 
       # The poll cache keeps ACME-2, whose record is gone; ACME-3 reaches only the record.
       :ok = RunStore.delete_ticket_state("#{ctx.repo_key}-2")
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
+      {:ok, :updated} = observe_existing(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
 
       {%{dispatchable: dispatchable}, state} = capture_cycle(state, ctx.repos, 50)
       refute_receive {:polled, _repo}
@@ -99,28 +94,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert Orchestrator.should_dispatch_issue_for_test(only_record, state)
     end
 
-    test "the shadow still compares both sides every cycle, and finds no difference while they agree", ctx do
-      set_source("record")
-      issues = [issue(ctx.repo_key, 1), issue(ctx.repo_key, 2, state: "In Progress")]
-      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, issues, 0)
-
-      state =
-        Enum.reduce([50, 100, 150], state, fn now_ms, state ->
-          {%{dispatchable: dispatchable}, state} = cycle(state, ctx.repos, issues, now_ms)
-          assert identifiers(dispatchable) == ["ACME-1", "ACME-2"]
-          state
-        end)
-
-      assert %{cycles_compared: 4, cycles_with_differences: 0, window_differences: 0, recent: []} = Shadow.summary()
-
-      # A difference reads as it does with the poll in use: the side that has the ticket, by name.
-      :ok = RunStore.delete_ticket_state("#{ctx.repo_key}-2")
-      capture_cycle(state, ctx.repos, 160)
-      assert %{recent: [%{identifier: "ACME-2", side: :poll, field: :candidate, poll: "In Progress", record: nil}]} = Shadow.summary()
-    end
-
     test "a dependency stored on the record holds the ticket before its repo's next poll, with no pause", ctx do
-      set_source("record")
       upstream = issue(ctx.repo_key, 9, state: "In Progress")
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1), upstream], 0)
       :ok = RunStore.add_dependency("#{ctx.repo_key}-1", upstream.id, :done)
@@ -139,9 +113,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     end
 
     test "nothing dispatches before every cache is warm, and a repo whose records can't be read gives none", ctx do
-      set_source("record")
       cold_key = "#{ctx.repo_key}-cold"
-      {:ok, :updated} = TicketObservation.observe(cold_key, issue(cold_key, 4), source: :watcher)
+      {:ok, :updated} = observe_existing(cold_key, issue(cold_key, 4), source: :watcher)
       repos = ctx.repos ++ [%{name: cold_key, team: "ACME", labels: ["api"]}]
 
       # Only the first repo is due; the second's cache is cold, so after a start nothing dispatches
@@ -151,13 +124,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       # A blank repo key is one the store refuses: its cache is warm, its records give no candidate.
       blank = [%{name: " ", team: "ACME", labels: []}]
       {{%{dispatchable: []}, state}, _log} = with_log(fn -> cycle(orchestrator_state(), blank, [issue("blank", 5)], 0) end)
-
-      set_source("poll")
-      {%{dispatchable: [%{identifier: "ACME-5"}]}, _state} = capture_cycle(state, blank, 50)
+      {%{dispatchable: []}, _state} = capture_cycle(state, blank, 50)
     end
 
     test "a ticket the poll cache also has keeps what only the poll reads, under the record's fields", ctx do
-      set_source("record")
       comments = [%{author: "Tony", body: "Also cover the retry", created_at: @linear_at}]
 
       polled =
@@ -171,54 +141,18 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
 
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [polled], 0)
 
-      # A webhook raises its priority: the record has the new priority, the cache the text it read.
-      raised = issue(ctx.repo_key, 1, priority: 2, updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, raised, source: :webhook)
+      # Symphony raises its priority: the record has the new priority, the cache the text it read.
+      change_record!(polled.id, %{priority: 2, source_updated_at: DateTime.add(@linear_at, 60)})
 
       {%{dispatchable: [rebuilt]}, _state} = capture_cycle(state, ctx.repos, 50)
 
       assert %Issue{priority: 2, description: "Dispatch from the record", comments: ^comments, branch_name: "acme-1-dispatch"} = rebuilt
-      assert {rebuilt.team, rebuilt.project} == {polled.team, polled.project}
+      assert {rebuilt.team, rebuilt.project.id} == {polled.team, polled.project.id}
       # The text comes with the `updatedAt` it was read at, which the quality gate keys a verdict on.
       assert rebuilt.updated_at == @linear_at
     end
 
-    test "a person's new comment on an approved plan is read, from the comments the poll read", ctx do
-      waiting = "Waiting on sub-tickets"
-      set_source("record")
-      SubIssueWait.reset_for_test(waiting)
-      on_exit(fn -> SubIssueWait.reset_for_test(waiting) end)
-      Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
-      commented_at = ~U[2026-10-29 09:10:00Z]
-
-      parent =
-        issue(ctx.repo_key, 1,
-          state: waiting,
-          labels: ["breakdown"],
-          sub_issues: [%{id: "child-1", identifier: "ACME-2", state: "In Progress"}],
-          comments: [%{author: "Tony", body: "Can we drop the history screen?", created_at: commented_at}]
-        )
-
-      Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{
-        parent.id => %{
-          state_changes: [%{at: @linear_at, from: "Plan Review", to: waiting}],
-          comments: [%{id: "c1", body: "Can we drop the history screen?", created_at: commented_at, parent_id: nil, bot?: false}]
-        }
-      })
-
-      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [parent], 0)
-      {%{dispatchable: [rebuilt]}, state} = capture_cycle(state, ctx.repos, 50)
-      assert rebuilt.comments == parent.comments
-
-      {state, _log} = with_log(fn -> Orchestrator.act_on_plan_comments_for_test(state, [rebuilt]) end)
-      parent_id = parent.id
-      assert_received {:memory_tracker_plan_comments, ^parent_id}
-      assert_received {:memory_tracker_reply, ^parent_id, "c1", _reply}
-      assert state.plan_comment_checks == %{parent_id => commented_at}
-    end
-
-    test "with the quality gate on, a verdict on a ticket with comments stays current", ctx do
-      set_source("record")
+    test "with the quality gate on, a verdict stays current while the record moves on", ctx do
       # The stub providers never call out; the gate only needs a key to be configured.
       System.put_env("ANTHROPIC_API_KEY", "test-anthropic-key")
       on_exit(fn -> System.delete_env("ANTHROPIC_API_KEY") end)
@@ -228,42 +162,27 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
 
       score = fn -> QualityGate.evaluate([polled], config, %{}, provider_module: PassProvider) end
       {%{passed: [_polled], cache: cache}, _log} = with_log(score)
-      assert %{passed?: true, comment_signature: signature} = cache[polled.id]
-      assert is_binary(signature)
+      assert %{passed?: true} = cache[polled.id]
 
       # The record moves on after the gate scored the text; the text did not change, so neither does the verdict.
-      raised = issue(ctx.repo_key, 1, priority: 2, updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, raised, source: :webhook)
-      {%{dispatchable: [rebuilt]}, state} = capture_cycle(state, ctx.repos, 50)
-
-      assert Orchestrator.quality_gate_input_for_test(state, [rebuilt]) == [rebuilt]
+      change_record!(polled.id, %{priority: 2, source_updated_at: DateTime.add(@linear_at, 60)})
+      {%{dispatchable: [rebuilt]}, _state} = capture_cycle(state, ctx.repos, 50)
 
       assert %{passed: [^rebuilt], cache: ^cache} =
                QualityGate.evaluate([rebuilt], config, cache, provider_module: NoScoreProvider)
     end
 
-    test "with the quality gate on, a ticket only the record has waits for its repo's poll to read its text", ctx do
-      set_source("record")
+    test "a ticket only the record has is a candidate with its record's text", ctx do
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
+      only_record = issue(ctx.repo_key, 3, description: "Filed while the poll was away")
+      {:ok, :updated} = observe_existing(ctx.repo_key, only_record, source: :watcher)
 
-      {%{dispatchable: dispatchable}, state} = capture_cycle(state, ctx.repos, 50)
+      {%{dispatchable: dispatchable}, _state} = capture_cycle(state, ctx.repos, 50)
       assert identifiers(dispatchable) == ["ACME-1", "ACME-3"]
-      assert identifiers(Orchestrator.quality_gate_input_for_test(state, dispatchable)) == ["ACME-1"]
-
-      # A retry reads its own issue by id, text and all, so the gate scores it.
-      only_record = Enum.find(dispatchable, &(&1.identifier == "ACME-3"))
-      retry = {:active_retry, only_record, 1, %{}}
-      assert Orchestrator.quality_gate_input_for_test(state, [only_record], retry) == [only_record]
-
-      # Once its repo's poll has read it, the gate scores it.
-      {{:poll_at, 60}, state} = Orchestrator.force_repo_due_for_test(state, ctx.repo_key, 60)
-      {%{dispatchable: polled}, state} = cycle(state, ctx.repos, [issue(ctx.repo_key, 1), issue(ctx.repo_key, 3)], 60)
-      assert identifiers(Orchestrator.quality_gate_input_for_test(state, polled)) == ["ACME-1", "ACME-3"]
+      assert %Issue{description: "Filed while the poll was away"} = Enum.find(dispatchable, &(&1.identifier == "ACME-3"))
     end
 
     test "a record change outside the poll asks for a cycle of its repo at once", ctx do
-      set_source("record")
       :ok = ObservabilityPubSub.subscribe_ticket_records()
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
 
@@ -271,10 +190,11 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       issue_id = "#{ctx.repo_key}-1"
       refute_received {:ticket_record, _repo_key, ^issue_id, :changed, _fields}
 
-      # The PR and CI watcher reads a priority change: the record announces it.
-      changed = issue(ctx.repo_key, 1, priority: 2, updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, changed, source: :watcher)
-      assert_receive {:ticket_record, repo_key, ^issue_id, :changed, [:priority]} = message
+      # A ticket Symphony had not seen is filed outside the poll: the record announces it.
+      changed = issue(ctx.repo_key, 2)
+      new_id = changed.id
+      {:ok, :updated} = observe_existing(ctx.repo_key, changed, source: :watcher)
+      assert_receive {:ticket_record, repo_key, ^new_id, :changed, _fields} = message
       assert repo_key == ctx.repo_key
 
       state = %{state | poll_check_in_progress: false, next_poll_due_at_ms: nil}
@@ -282,15 +202,15 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert MapSet.member?(state.repo_poll_forced, ctx.repo_key)
       assert_receive {:tick, token} when token == state.tick_token
 
-      # The cycle the refresh runs polls the repo and dispatches from the record.
-      {%{dispatchable: [%{identifier: "ACME-1", priority: 2}]}, _state} = cycle(state, ctx.repos, [changed], 1)
+      # The cycle the refresh runs polls the repo and dispatches from the records.
+      {%{dispatchable: dispatchable}, _state} = cycle(state, ctx.repos, [issue(ctx.repo_key, 1), changed], 1)
+      assert identifiers(dispatchable) == ["ACME-1", "ACME-2"]
       assert_receive {:polled, _repo}
     end
   end
 
-  describe "the tick's by-id reads under dispatch.source: record" do
+  describe "the tick's reads of known tickets" do
     setup ctx do
-      set_source("record")
       Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
       ctx
     end
@@ -303,10 +223,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       gone = issue(ctx.repo_key, 5, state: "In Progress")
 
       observe!(ctx.repo_key, [running, watched, stopped, gone], :poll)
-      # A webhook raised the running ticket's priority, and said a watched one was removed.
+      # Symphony raised the running ticket's priority; a watched one's record is marked removed.
       later = DateTime.add(@linear_at, 60)
-      observe!(ctx.repo_key, [%{running | priority: 2, updated_at: later}], :webhook)
-      :ok = RunStore.update_ticket_state(gone.id, %{removed_at: later})
+      change_record!(running.id, %{priority: 2, source_updated_at: later})
+      change_record!(gone.id, %{removed_at: later})
 
       state = %{
         orchestrator_state()
@@ -325,7 +245,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       assert %Issue{state: "In Progress", priority: 2, description: "What the run read", comments: ^comments} = refreshed
 
       # A ticket no record observed is not judged this tick, as a failed read judges none; a removed
-      # record reads as a ticket Linear no longer returns.
+      # record reads as a ticket that is gone.
       assert Enum.sort(result.watching_ids) == Enum.sort([watched.id, gone.id])
       assert {:ok, [%Issue{identifier: "ACME-2", state: "Plan Review"}]} = result.watching_result
       refute Map.has_key?(result, :forced_ids)
@@ -338,7 +258,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       stopped = issue(ctx.repo_key, 1)
       moved = issue(ctx.repo_key, 2)
       observe!(ctx.repo_key, [stopped, moved], :poll)
-      observe!(ctx.repo_key, [%{moved | state: "Backlog", updated_at: DateTime.add(@linear_at, 60)}], :webhook)
+      change_record!(moved.id, %{phase: "Backlog", source_updated_at: DateTime.add(@linear_at, 60)})
 
       for issue <- [stopped, moved], do: :ok = SymphonyElixir.Pauses.stop({:ticket, ctx.repo_key, issue.id}, DateTime.utc_now())
 
@@ -354,52 +274,13 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       refute SymphonyElixir.Pauses.stopped?({:ticket, ctx.repo_key, moved.id})
     end
 
-    test "records the store can't read keep every ticket as it was, as a failed Linear read does", ctx do
+    test "records the store can't read keep every ticket as it was", ctx do
       running = issue(ctx.repo_key, 1, state: "In Progress")
       state = %{orchestrator_state() | running: %{running.id => %{issue: running, identifier: running.identifier}}}
 
       {result, _state} = Orchestrator.run_repo_poll_task_for_test(state, [], 0, fn -> {:error, :store_down} end)
       assert {[_running_id], {:error, :store_down}} = {result.running_ids, result.running_result}
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
-    end
-
-    test "a plan parent under review takes its newest comment from its record, and a delivered comment sends it to Rework", ctx do
-      commented_at = ~U[2026-10-29 09:10:00Z]
-      parent = issue(ctx.repo_key, 1, state: "Plan Review", labels: ["plan"])
-      other = issue(ctx.repo_key, 2, state: "Plan Review")
-      observe!(ctx.repo_key, [parent, other], :poll)
-      parent_id = parent.id
-
-      Application.put_env(:symphony_elixir, :memory_tracker_plan_comments, %{
-        parent_id => %{
-          state_changes: [%{at: @linear_at, from: "In Progress", to: "Plan Review"}],
-          comments: [%{id: "c1", body: "Split the history screen out", created_at: commented_at, parent_id: nil, bot?: false}]
-        }
-      })
-
-      state = %{orchestrator_state() | watching: %{parent_id => %{}, other.id => %{}}}
-
-      # No comment yet: the cycle reads nothing by id and has no comments to read.
-      {result, state} = Orchestrator.run_repo_poll_task_for_test(state, [], 0)
-      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
-      assert {:ok, watched} = result.watching_result
-      assert Orchestrator.act_on_plan_comments_for_test(state, watched) == state
-      refute_received {:memory_tracker_plan_comments, _issue_id}
-
-      # A person comments on the plan: the delivery writes the comment's time into its record.
-      comment = %{id: "c1", author: "Tony", body: "Split the history screen out", created_at: commented_at}
-      assert TicketObservation.observe_delivery({:comment, :create, parent_id, comment}, repos: ctx.repos) == :updated
-
-      {result, state} = Orchestrator.run_repo_poll_task_for_test(state, [], 50)
-      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
-      assert {:ok, watched} = result.watching_result
-      assert %Issue{last_comment_at: ^commented_at, comments: []} = Enum.find(watched, &(&1.id == parent_id))
-
-      # The newer comment starts the plan-comment read, and the plan goes to Rework as under poll.
-      {state, _log} = with_log(fn -> Orchestrator.act_on_plan_comments_for_test(state, watched) end)
-      assert_received {:memory_tracker_plan_comments, ^parent_id}
-      assert_received {:memory_tracker_state_update, ^parent_id, "Rework"}
-      assert state.plan_comment_checks == %{parent_id => commented_at}
     end
 
     test "a stopped or watched plan parent under review is taken from its record, with no by-id read", ctx do
@@ -417,9 +298,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     end
   end
 
-  describe "the revalidation before a start under dispatch.source: record" do
+  describe "the revalidation before a start" do
     setup ctx do
-      set_source("record")
       Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
       ctx
     end
@@ -429,8 +309,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [polled], 0)
       {%{dispatchable: [candidate]}, _state} = capture_cycle(state, ctx.repos, 50)
 
-      # A webhook raised its priority after the cycle: same phase, newer record, so it starts with it.
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, %{polled | priority: 2, updated_at: DateTime.add(@linear_at, 60)}, source: :webhook)
+      # Symphony raised its priority after the cycle: same phase, newer record, so it starts with it.
+      change_record!(polled.id, %{priority: 2, source_updated_at: DateTime.add(@linear_at, 60)})
 
       assert {:ok, started} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
       assert %Issue{priority: 2, description: "Dispatch from the record", comments: comments, repo_key: repo_key} = started
@@ -442,9 +322,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
       {%{dispatchable: [candidate]}, state} = capture_cycle(state, ctx.repos, 50)
 
-      # Another Symphony's run moved it on: still an active state, but not the phase it was chosen in.
-      moved = issue(ctx.repo_key, 1, state: "In Progress", updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, moved, source: :webhook)
+      # A run moved it on: still an active state, but not the phase it was chosen in.
+      change_record!(candidate.id, %{phase: "In Progress", source_updated_at: DateTime.add(@linear_at, 60)})
 
       assert {:skip, %Issue{state: "In Progress"}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
 
@@ -454,117 +333,95 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
     end
 
-    test "a record older than the candidate, or one the filter leaves out, starts nothing", ctx do
+    test "a record in the candidate's phase starts though Linear's updatedAt is newer than the record's", ctx do
+      # Symphony's own move rewrote the ticket in Linear after the record last took Linear's time.
       candidate = issue(ctx.repo_key, 1, updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 1), source: :poll)
-      assert {:skip, %Issue{}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
+      {:ok, :updated} = observe_existing(ctx.repo_key, issue(ctx.repo_key, 1), source: :poll)
+      assert {:ok, %Issue{id: id}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
+      assert id == candidate.id
+    end
 
+    test "a record the filter leaves out, or none, starts nothing", ctx do
       # Unassigned now, no record at all, or a store that refuses the read.
       observe!(ctx.repo_key, [issue(ctx.repo_key, 2, assignee_id: nil)], :poll)
-      set_source("record", tracker_assignee: "user-2")
+      write_workflow_file!(Workflow.workflow_file_path(), tracker_assignee: "user-2")
       revalidate = &Orchestrator.revalidate_issue_from_record_for_test/2
       assert {:skip, :missing} = revalidate.(issue(ctx.repo_key, 2), ctx.repo_key)
       assert {:skip, :missing} = revalidate.(issue(ctx.repo_key, 3), ctx.repo_key)
       assert {:error, _reason} = ticket_records_unreadable(fn -> revalidate.(issue(ctx.repo_key, 4), ctx.repo_key) end)
     end
 
-    test "a retry's own read is written into its record, so the check before its start is not older than that read" do
-      set_source("record", quality_gate: %{enabled: false})
+    test "a retry is judged from its record, with no read of Linear" do
+      write_workflow_file!(Workflow.workflow_file_path(), quality_gate: %{enabled: false})
       repo_key = Config.repo_key!()
       pid = start_orchestrator!(:RetryOrchestrator)
       polled = issue(repo_key, "retry", state: "In Progress")
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled, source: :poll)
+      {:ok, :updated} = observe_existing(repo_key, polled, source: :poll)
 
-      # The agent changed the ticket in Linear after the poll, and no webhook has landed yet: the
-      # record alone is older than what the retry reads, and would stop it.
-      read = %{polled | updated_at: DateTime.add(@linear_at, 60)}
-      assert {:skip, %Issue{}} = Orchestrator.revalidate_issue_from_record_for_test(read, repo_key, true)
+      # Linear says the ticket moved on, but the record still holds it In Progress.
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{polled | state: "Done", updated_at: DateTime.add(@linear_at, 60)}])
 
       # The retry fires through the orchestrator; no slot is free, so it waits for one after its read.
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [read])
       token = make_ref()
       not_due = System.monotonic_time(:millisecond) + 3_600_000
 
       :sys.replace_state(pid, fn state ->
-        retry = %{attempt: 1, retry_token: token, identifier: read.identifier, repo_key: repo_key}
+        retry = %{attempt: 1, retry_token: token, identifier: polled.identifier, repo_key: repo_key}
 
         %{
           state
           | max_concurrent_agents: 0,
-            retry_attempts: %{read.id => retry},
-            claimed: MapSet.new([read.id]),
+            retry_attempts: %{polled.id => retry},
+            claimed: MapSet.new([polled.id]),
             repo_poll_due_at_ms: %{repo_key => not_due}
         }
       end)
 
-      send(pid, {:retry_issue, read.id, token})
-      read_id = read.id
-      assert_receive {:memory_tracker_fetch_issue_states_by_ids, [^read_id]}
-      eventually(fn -> Map.has_key?(:sys.get_state(pid).slot_waiting, read_id) end)
+      send(pid, {:retry_issue, polled.id, token})
+      polled_id = polled.id
+      eventually(fn -> Map.has_key?(:sys.get_state(pid).slot_waiting, polled_id) end)
+      refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
+      assert %{phase: "In Progress"} = RunStore.get_ticket_state(polled_id)
 
-      record = RunStore.get_ticket_state(read_id)
-      assert {record.observed_from, record.linear_updated_at} == {:by_id, read.updated_at}
-      assert {:ok, %Issue{state: "In Progress"}} = Orchestrator.revalidate_issue_from_record_for_test(read, repo_key, true)
-
-      # A webhook moved it to another active phase after the read: the retry does not start.
-      moved = %{read | state: "Rework", updated_at: DateTime.add(@linear_at, 120)}
-      {:ok, :updated} = TicketObservation.observe(repo_key, moved, source: :webhook)
-      assert {:skip, %Issue{state: "Rework"}} = Orchestrator.revalidate_issue_from_record_for_test(read, repo_key, true)
-    end
-
-    test "the dispatch prefetch reads nothing from Linear, for a poll or a retry", ctx do
-      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
-      {%{dispatchable: [candidate]}, state} = capture_cycle(state, ctx.repos, 50)
-
-      assert Orchestrator.dispatch_refresh_ids_for_test(state, [candidate], :poll) == []
-      assert Orchestrator.dispatch_refresh_ids_for_test(state, [candidate], {:active_retry, candidate, 1, %{}}) == []
-
-      set_source("poll")
-      assert Orchestrator.dispatch_refresh_ids_for_test(state, [candidate], :poll) == [candidate.id]
-      assert Orchestrator.dispatch_refresh_ids_for_test(state, [candidate], {:active_retry, candidate, 1, %{}}) == [candidate.id]
+      # A run moved it to another active phase: the retry does not start.
+      change_record!(polled_id, %{phase: "Rework", source_updated_at: DateTime.add(@linear_at, 120)})
+      assert {:skip, %Issue{state: "Rework"}} = Orchestrator.revalidate_issue_from_record_for_test(polled, repo_key, true)
     end
   end
 
-  describe "dispatch.source: poll" do
-    test "dispatch reads the poll cache, and a record change waits for the repo's poll", ctx do
-      set_source("poll")
-      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1), issue(ctx.repo_key, 2)], 0)
+  describe "a start" do
+    test "leaves every stored ticket's phase as its record holds it" do
+      write_workflow_file!(Workflow.workflow_file_path(), quality_gate: %{enabled: false})
+      repo_key = Config.repo_key!()
+      held = issue(repo_key, "held", state: "Backlog")
+      {:ok, :updated} = observe_existing(repo_key, held, source: :poll)
 
-      :ok = RunStore.delete_ticket_state("#{ctx.repo_key}-2")
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
+      # Linear says it moved on while Symphony was down.
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{held | state: "Done", updated_at: DateTime.add(@linear_at, 60)}])
+      {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :StartOrchestrator))
 
-      {%{dispatchable: dispatchable}, state} = capture_cycle(state, ctx.repos, 50)
-      assert identifiers(dispatchable) == ["ACME-1", "ACME-2"]
+      on_exit(fn ->
+        try do
+          if Process.alive?(pid), do: GenServer.stop(pid)
+        catch
+          :exit, _reason -> :ok
+        end
+      end)
 
-      message = {:ticket_record, ctx.repo_key, "#{ctx.repo_key}-3", :changed, [:phase]}
-      assert {:noreply, ^state} = Orchestrator.handle_info(message, state)
-    end
+      eventually(fn ->
+        state = :sys.get_state(pid)
+        is_nil(state.repo_poll_task_ref) and not state.poll_check_in_progress and state.tracker_tasks == %{}
+      end)
 
-    test "switching the source applies at the next cycle, with no restart", ctx do
-      set_source("poll")
-      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
-
-      {%{dispatchable: from_poll}, state} = capture_cycle(state, ctx.repos, 50)
-      assert identifiers(from_poll) == ["ACME-1"]
-
-      set_source("record")
-      {%{dispatchable: from_record}, state} = capture_cycle(state, ctx.repos, 60)
-      assert identifiers(from_record) == ["ACME-1", "ACME-3"]
-
-      # Back to the poll: the next cycle reads the cache again, and the shadow kept comparing.
-      set_source("poll")
-      {%{dispatchable: back}, _state} = capture_cycle(state, ctx.repos, 70)
-      assert identifiers(back) == ["ACME-1"]
-      assert %{cycles_compared: 4} = Shadow.summary()
+      assert %{phase: "Backlog", source_updated_at: @linear_at} = RunStore.get_ticket_state(held.id)
     end
   end
 
   defp observe!(repo_key, tickets, source) do
-    for ticket <- tickets, do: {:ok, :updated} = TicketObservation.observe(repo_key, ticket, source: source)
+    for ticket <- tickets, do: {:ok, :updated} = observe_existing(repo_key, ticket, source: source)
   end
 
-  # A cycle with no repo due, whose shadow differences are logged.
+  # A cycle with no repo due.
   defp capture_cycle(state, repos, now_ms) do
     {result, _log} = with_log(fn -> cycle(state, repos, [], now_ms) end)
     result

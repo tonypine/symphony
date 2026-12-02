@@ -535,7 +535,7 @@ defmodule SymphonyElixir.CodeReviewTest do
           "Defer to TP-891: don't make that change."
         )
 
-      {:ok, description} = SymphonyElixir.Decisions.put("Remove the Final verification flow.", [decision])
+      {:ok, _decisions} = SymphonyElixir.RunStore.record_ticket_decisions("default", @issue_id, [decision])
 
       partials = %{
         summary: "The legacy prompt partials are still here.",
@@ -549,7 +549,7 @@ defmodule SymphonyElixir.CodeReviewTest do
       Process.put(:fake_review_result, {:ok, %{verdict: :request_changes, findings: [partials], comments: ["The legacy prompt partials are still here."], reason: nil}})
 
       assert :ok =
-               CodeReview.run(%{issue() | description: description}, workspace,
+               CodeReview.run(issue(), workspace,
                  review_agent: FakeReviewAgent,
                  tracker: FakeTracker,
                  qa_policy: FakeQaPolicy,

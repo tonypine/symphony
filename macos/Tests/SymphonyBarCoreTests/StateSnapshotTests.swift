@@ -267,7 +267,7 @@ final class StateSnapshotTests: XCTestCase {
                 .init(name: "seven_day", utilization: 0.64, resetsAt: SymphonyState.parseDate("2026-10-10T09:00:00Z")),
             ],
             harnesses: ["claude"],
-            kinds: ["implementation", "breakdown", "rework", "landing", "code_review", "epic_review", "ci_fix", "review_feedback"],
+            kinds: ["implementation", "rework", "landing", "code_review", "epic_review", "ci_fix", "review_feedback"],
             working: 2,
             tokensToday: 1_840_000,
             reserve: 0.9,
@@ -609,7 +609,7 @@ final class StateSnapshotTests: XCTestCase {
         let data = try recordedState(replacing: "waiting_on_you", with: [
             [
                 "issue_id": "id-1", "issue_identifier": "TP-1", "repo_key": "symphony", "title": "Research issue template",
-                "url": "https://linear.app/tonypine/issue/TP-1", "state": "Plan Review", "kind": "plan",
+                "url": "https://linear.app/tonypine/issue/TP-1", "state": "In Progress", "kind": "clarify",
                 "headline": "The split", "waiting_since": "2026-10-02T12:16:02Z", "waiting_seconds": 7_200,
             ],
             ["issue_id": "id-2", "kind": "final_verification", "headline": NSNull(), "waiting_seconds": NSNull()],
@@ -625,7 +625,7 @@ final class StateSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.waitingOnYou, [
             .init(
                 issueID: "id-1", identifier: "TP-1", repoKey: "symphony", title: "Research issue template",
-                url: URL(string: "https://linear.app/tonypine/issue/TP-1"), kind: .plan, headline: "The split", waitingSeconds: 7_200
+                url: URL(string: "https://linear.app/tonypine/issue/TP-1"), kind: .clarify, headline: "The split", waitingSeconds: 7_200
             ),
             .init(issueID: "id-2", identifier: "id-2", kind: .other("final_verification")),
             .init(identifier: "TP-3", kind: .action),

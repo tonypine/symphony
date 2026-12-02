@@ -9,9 +9,8 @@ defmodule SymphonyElixir.CiPoller do
   GitHub's webhook deliveries go to the PR and CI watcher (`SymphonyElixir.PrWatch.Ingest`), not
   here; `status/0` shows their health beside the poller's own.
 
-  Its watched tickets come from Linear under `dispatch.source: poll`, and from Symphony's ticket
-  records under `record` (`SymphonyElixir.Dispatch.Candidates.issues_in_phases/2`), with no Linear
-  request.
+  Its watched tickets come from Symphony's ticket records
+  (`SymphonyElixir.Dispatch.Candidates.issues_in_phases/2`), with no Linear request.
   """
 
   use GenServer
@@ -22,7 +21,7 @@ defmodule SymphonyElixir.CiPoller do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Linear.{Issue, Usage}
   alias SymphonyElixir.PrWatch.Ingest
-  alias SymphonyElixir.{RunStore, TicketPullRequest, Tracker}
+  alias SymphonyElixir.{RunStore, TicketPullRequest}
 
   @merging_state "Merging"
   @rework_state "Rework"
@@ -190,7 +189,7 @@ defmodule SymphonyElixir.CiPoller do
     end
   end
 
-  # The tracker's state query already spans every repository, so one read of the states any
+  # The records' read already spans every repository, so one read of the states any
   # repository watches serves them all this cycle; each repository keeps only the states its own
   # settings watch.
   defp prefetch_watched_issues(repo_keys, opts) do
@@ -313,14 +312,8 @@ defmodule SymphonyElixir.CiPoller do
     end
   end
 
-  # The tickets of every repository in `states`: from their records under `dispatch.source: record`,
-  # with no Linear request, else read from Linear.
-  defp issues_in_states(states, opts) do
-    case Config.dispatch_source() do
-      "record" -> Candidates.issues_in_phases(states, store: Keyword.get(opts, :run_store, RunStore))
-      _poll -> Keyword.get(opts, :tracker, Tracker).fetch_issues_by_states(states)
-    end
-  end
+  # The tickets of every repository in `states`, from their records.
+  defp issues_in_states(states, opts), do: Candidates.issues_in_phases(states, store: Keyword.get(opts, :run_store, RunStore))
 
   # The phases whose PR head's CI the rest of Symphony reads from this poller's records: a landing
   # agent in `Merging` waits on its head's checks (`observed_head/2`, `landing_ready_head/2`), and

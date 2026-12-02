@@ -698,7 +698,7 @@ final class SymphonyWindowModel: ObservableObject {
             switch result {
             case .done, .moved:
                 inboxSheet = nil
-                // The picks were sent: Send Decisions turns off again.
+                // The picks were sent: they are forgotten.
                 inboxPicks.clear(sheet.itemID)
                 answeredItems.insert(sheet.itemID)
                 let outcome = result.moveOutcome ?? sheet.expectedOutcome
@@ -1312,8 +1312,8 @@ struct OverviewContent: View {
 }
 
 extension SymphonyWindowModel {
-    /// The lines of a provider that refuses the agents' sign-in, above Home's sections.
-    var homeNotices: [String] {
+    /// The lines of what holds the whole factory, above Home's sections.
+    var homeNotices: [HomeHoldNotice] {
         guard let state = overviewState else { return [] }
         return HomeQueueModel.notices(state.snapshot, reference: state.generatedAt ?? Date())
     }
@@ -1337,6 +1337,7 @@ extension SymphonyWindowModel {
             toggleSlotDone: { [weak self] epic in self?.homeQueue.toggleSlotDone(epic: epic) },
             moveInSlot: { [weak self] slot, index, gap in self?.homeQueueTask { await $0.moveUpcoming(inSlot: slot, from: index, to: gap) } },
             dismissNotice: { [weak self] in self?.homeQueue.notice = nil },
+            hold: { [weak self] action in self?.performHomeHold(action) },
             pickDoneRange: { [weak self] range in self?.homeQueueTask { await $0.pick(doneRange: range) } },
             toggleRecentlyDone: { [weak self] in self?.homeQueue.toggleRecentlyDone() },
             showMoreDone: { [weak self] in self?.homeQueueTask { await $0.showMoreDone() } }
@@ -1348,6 +1349,16 @@ extension SymphonyWindowModel {
         case let .answer(issueID): reviewInDrawer(issueID)
         case let .openTicket(identifier): openTicket(identifier)
         case let .control(action): homeQueueTask { await $0.perform(action) }
+        }
+    }
+
+    /// Try Now or Lift Hold from a hold's line on Home: Home says why if Symphony refuses, and the state is read again
+    /// so a lifted hold's line leaves at once.
+    func performHomeHold(_ action: ControlAction) {
+        let client = client
+        homeQueueTask { home in
+            await home.perform(action)
+            client.refresh()
         }
     }
 

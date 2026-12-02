@@ -3,11 +3,8 @@ defmodule SymphonyElixir.SubIssueWait do
   The state a `breakdown` parent waits in while its sub-issues are worked
   (`issues.states.waiting_on_sub_issues`, default `Waiting on sub-tickets`).
 
-  A human approving the breakdown plan moves the parent there, and on every poll Symphony
-  moves a `breakdown` parent it finds `In Progress` with approved sub-issues open there too,
-  so `In Progress` only holds issues an agent is working. A parent whose open sub-issues are
-  all still in `Backlog` was never approved, so it is not moved: it gets a breakdown run that
-  picks the plan up where it stopped (see `Issue.unapproved_plan?/2`). The poll's candidates
+  On every poll Symphony moves a `breakdown` parent it finds `In Progress` with sub-issues open
+  there, so `In Progress` only holds issues an agent is working. The poll's candidates
   can be stale, so the parent's state is read again just before the move. The state is active but
   held: an issue in it is dispatched only to close its epic, once it is a `breakdown` parent whose
   sub-issues are all terminal — the epic review (`SymphonyElixir.EpicReview`), which moves the
@@ -115,7 +112,7 @@ defmodule SymphonyElixir.SubIssueWait do
   True when a `breakdown` parent is ready for its epic's close, the epic review: its sub-issues are
   all terminal (`Issue.close_out_ready?/2`), or it sits in the waiting state with none left, as when
   every child was re-parented to another epic or deleted. A parent with no sub-issues anywhere else
-  (`Todo`, `In Progress`) has no plan yet: it gets a plan run, not the close. A groomed ticket
+  (`Todo`, `In Progress`) is not ready for it. A groomed ticket
   (`SymphonyElixir.TicketPlan`) is never ready for it, even when its `plan` label survived: its
   close is the Conductor's final check.
   """
@@ -144,7 +141,7 @@ defmodule SymphonyElixir.SubIssueWait do
 
   @doc """
   True when Symphony should move `issue` from `In Progress` to the waiting state: a `breakdown`
-  parent whose approved sub-issues are open (see `Issue.waiting_on_sub_issues?/2`).
+  parent whose sub-issues are open (see `Issue.waiting_on_sub_issues?/2`).
   """
   @spec park?(Issue.t() | term(), Enumerable.t(String.t()), Schema.t() | term()) :: boolean()
   def park?(%Issue{} = issue, terminal_states, settings) do
@@ -155,8 +152,7 @@ defmodule SymphonyElixir.SubIssueWait do
 
   @doc """
   True when `issue` sits in the state Symphony parks parents from (`In Progress`). Symphony checks
-  it again on a fresh read just before parking: a parent in `Plan Review` waits there for a human's
-  review of its plan, and moving it on would read as that approval.
+  it again on a fresh read just before parking.
   """
   @spec parked_from?(Issue.t() | term()) :: boolean()
   def parked_from?(%Issue{state: issue_state}) when is_binary(issue_state), do: normalize(issue_state) == normalize(@parked_from_state)
@@ -164,17 +160,21 @@ defmodule SymphonyElixir.SubIssueWait do
 
   @doc """
   True when `issue`, whose pull request merged, waits in the waiting state instead of closing: the
-  state is on, the issue is not a `breakdown` parent (those wait from their plan's approval) and it
+  state is on, the issue is not a `breakdown` parent (those are parked, `park?/3`) and it
   has a sub-issue outside `terminal_states` and outside `Backlog`. A `Backlog` sub-issue waits for a
   person to promote it, so it does not hold the issue open.
 
   A groomed ticket (`groomed?/1`) waits on every sub-ticket it has: one in `Backlog` holds it too,
   and with all of them ended it still waits there, for the Conductor's final check of the whole
   ticket (`SymphonyElixir.Conductor.Tree`), which closes it.
+
+  `issue` is the ticket as Symphony's record holds it (`SymphonyElixir.TicketRecord`): its state is
+  the record's phase and its sub-issues the record's. A ticket whose record is closed (its phase is
+  one of `terminal_states`, as after the final check) never waits: nothing moves it back.
   """
   @spec wait_on_merge?(Issue.t() | term(), Enumerable.t(String.t()), Schema.t() | term()) :: boolean()
   def wait_on_merge?(%Issue{} = issue, terminal_states, settings) do
-    enabled?(settings) and holding_sub_issues(issue, terminal_states) != []
+    enabled?(settings) and not closed?(issue, terminal_states) and holding_sub_issues(issue, terminal_states) != []
   end
 
   def wait_on_merge?(_issue, _terminal_states, _settings), do: false
@@ -182,7 +182,7 @@ defmodule SymphonyElixir.SubIssueWait do
   @doc """
   Moves `issue`, whose pull request merged with sub-issues open outside `Backlog`, to the waiting
   state and comments on it. Its sub-issues are left as they are: promoting `Backlog` ones is a
-  person's call (or a plan's approval). It first records the merge in the RunStore, which `close?/3`
+  person's call. It first records the merge in the RunStore, which `close?/3`
   requires. It can run again: an issue already waiting is not moved or commented on again.
   """
   @spec wait_on_merge(Issue.t(), Schema.t(), module()) :: :ok | {:error, term()}
@@ -203,8 +203,7 @@ defmodule SymphonyElixir.SubIssueWait do
   (its epic review closes it), every one of its sub-issues is in `terminal_states` or `Backlog` (or
   it has none left: each was re-parented away or deleted), and its pull request merged: its merge put
   it there (`wait_on_merge/3`), or the ticket's pull request record says `merged`. The record covers a
-  ticket whose mark an earlier close deleted without moving the record, which the drift check then
-  moved back (MOT-93, TP-1565). One a person moved there with its pull request open waits for them.
+  ticket whose mark an earlier close deleted without moving the record (MOT-93, TP-1565). One a person moved there with its pull request open waits for them.
   Sub-issues a read did not carry (`:unknown`) never close it.
 
   A groomed ticket (`groomed?/1`) follows its own rule (`SymphonyElixir.Conductor.Tree.due/3`):
@@ -297,7 +296,7 @@ defmodule SymphonyElixir.SubIssueWait do
   sub-issues ended or waits. The merge's mark (`wait_on_merge/3`) is deleted only once the move went
   through and the record holds `Done`. An issue with no repo key has no record to move, so it is not
   moved at all and comes back `{:error, :no_repo_key}` with its mark kept: a move of Linear alone
-  would be drift, which the drift check moves back (MOT-93, TP-1565).
+  would leave the record behind, and nothing reads it back from Linear (MOT-93, TP-1565).
   """
   @spec close(Issue.t(), module()) :: :ok | {:error, term()}
   def close(%Issue{id: issue_id, repo_key: repo_key} = issue, tracker) when is_binary(repo_key) and repo_key != "" do
@@ -334,7 +333,7 @@ defmodule SymphonyElixir.SubIssueWait do
   end
 
   # The sub-issues that keep a merged issue from closing: a groomed ticket's, every one; any other
-  # issue's, the open ones a person or a plan's approval started, and none for a `breakdown` parent.
+  # issue's, the open ones a person started, and none for a `breakdown` parent.
   defp holding_sub_issues(%Issue{sub_issues: sub_issues} = issue, terminal_states) do
     cond do
       groomed?(issue) -> List.wrap(if(is_list(sub_issues), do: sub_issues))
@@ -343,6 +342,8 @@ defmodule SymphonyElixir.SubIssueWait do
     end
   end
 
+  defp closed?(%Issue{state: state}, terminal_states), do: is_binary(state) and Enum.any?(terminal_states, &(normalize(&1) == normalize(state)))
+
   defp merged?(%Issue{id: issue_id} = issue), do: RunStore.merged_wait?(issue_id) == true or merged_pull_request?(issue)
 
   defp merged_pull_request?(%Issue{id: issue_id, repo_key: repo_key}) when is_binary(issue_id) and is_binary(repo_key),
@@ -350,7 +351,7 @@ defmodule SymphonyElixir.SubIssueWait do
 
   defp merged_pull_request?(_issue), do: false
 
-  # Open sub-issues a person or a plan's approval started: outside `terminal_states` and `Backlog`.
+  # Open sub-issues a person started: outside `terminal_states` and `Backlog`.
   defp started_sub_issues(issue, terminal_states), do: issue |> Issue.open_sub_issues(terminal_states) |> Enum.reject(&backlog_sub_issue?/1)
 
   defp backlog_sub_issue?(%{state: state}) when is_binary(state), do: normalize(state) == normalize(@backlog_state)

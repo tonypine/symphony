@@ -11,40 +11,13 @@ defmodule SymphonyElixir.HumanActions.Collector do
 
   A ticket outside a project is skipped: there is no project to post the update to.
 
-  The issue node helpers (`open_requests/2` and `read_more_pages/2`) read a ticket's Linear
-  comments for the callers that still parse them.
+  The issue node helper `open_requests/2` parses a Linear issue node a caller read: its open
+  `## Action needed:` comments, for the callers that still parse them.
   """
 
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.HumanActions.{Action, Request}
   alias SymphonyElixir.{RunStore, SubIssueWait, TicketState}
-
-  # An issue's comments and history past the first read come in pages of this size, up to this
-  # many pages each.
-  @more_page_size 100
-  @more_pages_max 10
-
-  @comments_query """
-  query SymphonyHumanActionsComments($id: String!, $size: Int!, $cursor: String!) {
-    issue(id: $id) {
-      comments(last: $size, before: $cursor, orderBy: createdAt) {
-        nodes { id body createdAt parent { id } }
-        pageInfo { hasPreviousPage startCursor }
-      }
-    }
-  }
-  """
-
-  @history_query """
-  query SymphonyHumanActionsHistory($id: String!, $size: Int!, $cursor: String!) {
-    issue(id: $id) {
-      history(first: $size, after: $cursor) {
-        nodes { createdAt fromState { name } toState { name } }
-        pageInfo { hasNextPage endCursor }
-      }
-    }
-  }
-  """
 
   @typedoc "The open actions of one project."
   @type project_actions :: %{project: %{id: String.t(), name: String.t() | nil}, actions: [Action.t()]}
@@ -111,86 +84,6 @@ defmodule SymphonyElixir.HumanActions.Collector do
     |> Enum.group_by(& &1.project.id)
     |> Map.new(fn {project_id, [first | _] = project_actions} -> {project_id, %{project: first.project, actions: project_actions}} end)
   end
-
-  @doc """
-  Reads the rest of each issue node's comments and history past the first page, for a caller
-  (`SymphonyElixir.PlanBrief`) whose own query reads them with `id`, `body`, `createdAt` and
-  `parent` for a comment, and `createdAt`, `fromState` and `toState` for a history entry.
-  """
-  @spec read_more_pages([map()], (String.t(), map(), keyword() -> {:ok, map()} | {:error, term()})) ::
-          {:ok, [map()]} | {:error, term()}
-  def read_more_pages(nodes, linear_client), do: read_more(nodes, linear_client)
-
-  # A long-lived issue's review brief, requests and move into its state can sit past the comments
-  # and history its first read returns: read the rest of them.
-  defp read_more(nodes, linear_client) do
-    nodes
-    |> Enum.reduce_while({:ok, []}, fn node, {:ok, acc} ->
-      with {:ok, node} <- read_more(node, "comments", linear_client),
-           {:ok, node} <- read_more(node, "history", linear_client) do
-        {:cont, {:ok, [node | acc]}}
-      else
-        error -> {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, nodes} -> {:ok, Enum.reverse(nodes)}
-      error -> error
-    end
-  end
-
-  defp read_more(node, field, linear_client) do
-    case more_pages(node["id"], field, get_in(node, [field, "pageInfo"]), @more_pages_max, linear_client) do
-      {:ok, []} -> {:ok, node}
-      {:ok, pages} -> {:ok, update_in(node, [field, "nodes"], &merge_pages(field, List.wrap(&1), pages))}
-      error -> error
-    end
-  end
-
-  # Past the cap, the issue keeps what was read rather than failing the whole update.
-  defp more_pages(_issue_id, _field, _page_info, 0, _linear_client), do: {:ok, []}
-
-  defp more_pages(issue_id, field, page_info, pages_left, linear_client) do
-    case more_cursor(field, page_info) do
-      :done ->
-        {:ok, []}
-
-      {:next, cursor} ->
-        variables = %{id: issue_id, size: @more_page_size, cursor: cursor}
-
-        with {:ok, body} <- linear_client.(more_query(field), variables, []),
-             {:ok, nodes, page_info} <- connection_page(body, field),
-             {:ok, pages} <- more_pages(issue_id, field, page_info, pages_left - 1, linear_client) do
-          {:ok, [nodes | pages]}
-        end
-
-      error ->
-        error
-    end
-  end
-
-  defp more_query("comments"), do: @comments_query
-  defp more_query("history"), do: @history_query
-
-  # Comments are read newest last, so their further pages are older; history reads on forward.
-  defp more_cursor("comments", %{"hasPreviousPage" => true} = page_info), do: cursor(page_info["startCursor"])
-  defp more_cursor("history", %{"hasNextPage" => true} = page_info), do: cursor(page_info["endCursor"])
-  defp more_cursor(_field, _page_info), do: :done
-
-  defp cursor(cursor) when is_binary(cursor) and cursor != "", do: {:next, cursor}
-  defp cursor(_cursor), do: {:error, :linear_missing_end_cursor}
-
-  defp connection_page(%{"data" => %{"issue" => %{} = issue}}, field) do
-    case issue[field] do
-      %{"nodes" => nodes} = connection when is_list(nodes) -> {:ok, nodes, connection["pageInfo"]}
-      _connection -> {:error, {:human_actions_query_failed, field}}
-    end
-  end
-
-  defp connection_page(body, _field), do: {:error, {:human_actions_query_failed, body}}
-
-  defp merge_pages("comments", nodes, pages), do: pages |> Enum.reverse() |> Enum.concat() |> Enum.concat(nodes)
-  defp merge_pages("history", nodes, pages), do: Enum.concat([nodes | pages])
 
   @doc """
   The open `## Action needed:` comments of an issue as read from Linear (its `comments` with

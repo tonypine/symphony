@@ -141,6 +141,89 @@ final class TicketPageLayoutTests: XCTestCase {
         return TicketPage(identifier: "TP-1", sources: TicketPage.Sources(issue: Data(json.utf8)), timeZone: utc)
     }
 
+    // MARK: - The header's Linear reference (TP-1727)
+
+    func testATicketWithASymphonyIdentifierShowsItsLinearKeyBesideItAsALinkToLinear() throws {
+        let page = try page("SY-12")
+
+        XCTAssertEqual(page.identifier, "SY-12")
+        XCTAssertEqual(page.detailsRead?.ticket?.references, [
+            TicketRecordRead.Reference(system: "linear", key: "TP-1800", url: URL(string: "https://linear.app/tonypine/issue/TP-1800"))
+        ])
+        let linear = try XCTUnwrap(page.linearReference)
+        XCTAssertEqual(linear.key, "TP-1800")
+        XCTAssertEqual(linear.url, URL(string: "https://linear.app/tonypine/issue/TP-1800"))
+        XCTAssertEqual(linear.help, "Open TP-1800 in Linear")
+        XCTAssertEqual(linear.spoken, "Linear TP-1800")
+        // The state's external keys name it too, which Find a Ticket and the Tickets search match.
+        let state = try XCTUnwrap(OverviewState.decode(try data("state.json")))
+        XCTAssertEqual(state.externalKeys["SY-12"], ["TP-1800"])
+        // Find a Ticket, typed with nothing else done: the Linear key, in any case, opens the Symphony identifier.
+        // The page's state lists no rows, so the ticket is tracked here with the fixture's own external keys.
+        let tracked = OverviewState(
+            generatedAt: Date(), blocked: [.init(identifier: "SY-12", title: "Ingested ticket", state: "Todo")],
+            externalKeys: state.externalKeys
+        )
+        let list = TicketList(state: tracked, now: Date())
+        XCTAssertEqual(list.row("SY-12")?.externalKeys, ["TP-1800"])
+        XCTAssertEqual(TicketFinder.matches("tp-1800", in: list).map(\.identifier), ["SY-12"])
+        XCTAssertEqual(TicketFinder.target("TP-1800", in: list), "SY-12")
+    }
+
+    func testATicketNamedByItsLinearKeyOrWithoutReferencesShowsNoLinearKey() {
+        XCTAssertNil(header(#"{"title":"T","references":[{"system":"linear","key":"tp-1","url":"https://linear.app/x/issue/TP-1"}]}"#).linearReference)
+        XCTAssertNil(header(#"{"title":"T","references":[{"system":"jira","key":"J-1"}]}"#).linearReference)
+        XCTAssertNil(header(#"{"title":"T","references":[{"system":"linear","key":" "}]}"#).linearReference)
+        XCTAssertNil(header(#"{"title":"T"}"#).linearReference)
+        XCTAssertEqual(header(#"{"title":"T","references":"junk"}"#).detailsRead?.ticket?.references, [])
+        // A reference without a link falls back to the ticket's own Linear link, here none.
+        XCTAssertEqual(header(#"{"title":"T","references":[{"system":"linear","key":"LIN-7"}]}"#).linearReference, LinearReference(key: "LIN-7", url: nil))
+    }
+
+    // MARK: - The header's behind mark (TP-1728)
+
+    private func behindFixture(_ identifier: String) throws -> TicketPage {
+        let root = api.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ticket-page-linear-behind/api/v1", isDirectory: true)
+        let read = { (path: String) in try Data(contentsOf: root.appendingPathComponent(path)) }
+        return TicketPage(
+            identifier: identifier,
+            sources: TicketPage.Sources(
+                state: try read("state.json"),
+                issue: try read("\(identifier).json"),
+                events: TicketEventsPayload.decode(try read("repos/symphony/tickets/\(identifier)/events.json"))
+            ),
+            timeZone: utc
+        )
+    }
+
+    func testATicketWhoseLinearCopyIsBehindShowsTheBehindMarkAndNoLinearKey() throws {
+        let page = try behindFixture("SY-13")
+
+        XCTAssertEqual(page.identifier, "SY-13")
+        XCTAssertEqual(page.detailsRead?.ticket?.linearBehind, true)
+        XCTAssertNil(page.linearReference)
+        let behind = try XCTUnwrap(page.linearBehind)
+        XCTAssertEqual(behind.text, "Linear behind")
+        XCTAssertEqual(behind.spoken, "Linear copy behind")
+    }
+
+    func testATicketWithALinearReferenceShowsItsKeyAndNoBehindMark() throws {
+        let page = try behindFixture("SY-12")
+
+        XCTAssertEqual(page.detailsRead?.ticket?.linearBehind, false)
+        XCTAssertNil(page.linearBehind)
+        XCTAssertEqual(page.linearReference?.key, "TP-1800")
+    }
+
+    func testTheBehindMarkReadsOnlyTheField_AndAnOlderSymphonyShowsNone() {
+        XCTAssertNil(header(#"{"title":"T"}"#).linearBehind)
+        XCTAssertNil(header(#"{"title":"T","linear_behind":"yes"}"#).linearBehind)
+        let behind = header(#"{"title":"T","linear_behind":true,"references":[{"system":"linear","key":"LIN-7"}]}"#)
+        XCTAssertNotNil(behind.linearBehind)
+        XCTAssertNil(behind.linearReference)
+    }
+
     func testNoPriorityShowsNeitherTheHairlineNorASlot_AndNoLabelsShowsThePriorityAlone() {
         let alone = header(#"{"title":"T","priority":2,"labels":[]}"#)
         XCTAssertEqual(alone.headerPriority, "High")

@@ -32,6 +32,8 @@ defmodule SymphonyElixirWeb.TicketEventsController do
 
   use Phoenix.Controller, formats: [:json]
 
+  plug(SymphonyElixirWeb.Plugs.TicketKey)
+
   alias Plug.Conn
   alias SymphonyElixir.{Marks, Orchestrator, RunStore, TicketEvents, TicketState}
   alias SymphonyElixir.TicketEvents.Types

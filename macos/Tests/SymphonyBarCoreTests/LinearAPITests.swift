@@ -72,6 +72,37 @@ final class LinearAPITests: XCTestCase {
         XCTAssertEqual((try body(transport.requests.last)["variables"] as? [String: Any])?["after"] as? String, "c1")
     }
 
+    func testReportsEachRequestItSendsWithItsOperationAndOutcomeOnly() async {
+        let first = #"{"data":{"projects":{"nodes":[{"id":"p1","name":"A"}],"pageInfo":{"hasNextPage":true,"endCursor":"c1"}}}}"#
+        let transport = StubLinearTransport()
+        transport.responses = [(200, first), (429, "{}")]
+        var reports: [LinearRequestReport] = []
+        let client = LinearClient(apiKey: "lin_api_secret_key", transport: transport) { reports.append($0) }
+
+        _ = await client.projects()
+
+        XCTAssertEqual(reports.map(\.operation), ["SymphonyBarProjects", "SymphonyBarProjects"])
+        XCTAssertEqual(reports.map(\.outcome), ["ok", "rate_limited"])
+        XCTAssertEqual(reports.map(\.status), [200, 429])
+        XCTAssertEqual(reports.map(\.access), ["read", "read"])
+        let body = ControlAction.linearRequest(reports[0]).body
+        XCTAssertEqual(Set(body.keys), ["operation", "access", "outcome", "duration_ms", "status"])
+        XCTAssertEqual(ControlAction.linearRequest(reports[0]).path, "api/v1/control/audit/linear")
+        XCTAssertFalse("\(body)".contains("lin_api_secret_key"))
+    }
+
+    func testReportsARequestThatNeverReachedLinearAsAnError() async {
+        let transport = StubLinearTransport()
+        var reports: [LinearRequestReport] = []
+        let client = LinearClient(apiKey: "lin_api_abc", transport: transport) { reports.append($0) }
+
+        _ = await client.scope(forProject: "p1")
+
+        XCTAssertEqual(reports, [LinearRequestReport(operation: "SymphonyBarProjectTeams", outcome: "error", durationMs: reports.first?.durationMs ?? 0, status: nil)])
+        XCTAssertNil(ControlAction.linearRequest(reports[0]).body["status"])
+        XCTAssertEqual(LinearRequestReport.operationName("{ viewer { id } }"), "unnamed")
+    }
+
     func testStopsAfterTheMostPages() async {
         let page = #"{"data":{"projects":{"nodes":[{"id":"p","name":"A"}],"pageInfo":{"hasNextPage":true,"endCursor":"c"}}}}"#
         let (client, transport) = client(Array(repeating: (200, page), count: LinearClient.maxPages + 5))

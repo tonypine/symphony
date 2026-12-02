@@ -30,7 +30,7 @@ defmodule SymphonyElixir.Questions do
 
   Once a change to a question commits, it is announced as a change of the ticket's pause
   (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), so dispatch and the PR
-  watcher read it at once, and the ticket's labels and Decisions section are projected from the
+  watcher read it at once, and the ticket's labels and request comments are projected from the
   record (`SymphonyElixir.Pauses.Projector.project_now/2`).
 
   `answers/2` reads the ticket's answers the way the PR watcher reads them: each answered question
@@ -231,12 +231,13 @@ defmodule SymphonyElixir.Questions do
   Why a question was withdrawn, as its `question.withdrawn` event records it: the ticket moved on
   (Backlog, a merge, a terminal state), it was restarted, the hold it was asked with cleared, the
   one who asked withdrew it as not needed, the run that asked ended (only a question that holds
-  nothing, `withdraw_lapsed/3`), or the ticket's move to another project answered it
-  (`superseded_by_move`, the merge of its records in Symphony 0.0.1.792).
+  nothing, `withdraw_lapsed/3`), the ticket's move to another project answered it
+  (`superseded_by_move`, the merge of its records in Symphony 0.0.1.792), or something else
+  answered it, such as a blocking ticket that fixed the fault it stopped on (`settled`, `settle/4`).
   """
   @type cause :: String.t()
 
-  @causes ~w(ticket_moved restarted hold_cleared superseded superseded_by_move run_ended)
+  @causes ~w(ticket_moved restarted hold_cleared superseded superseded_by_move run_ended settled)
 
   @typedoc """
   What ended what a question belonged to (`lapsed?/2`): a Restart, a move to Backlog, a merge
@@ -343,6 +344,21 @@ defmodule SymphonyElixir.Questions do
          {:ok, by} <- actor(Keyword.get(opts, :by, @symphony)),
          {:ok, at} <- at(opts) do
       update(subject, at, &withdrawn(subject, &1, &2, id, {reason, cause}, by, at))
+    end
+  end
+
+  @doc """
+  Settles the open question `id` on `ticket` for `reason`: something else answered what it asked,
+  such as a blocking ticket that fixed the fault it stopped on (TP-1692), so nobody needs to answer
+  it. Withdraws it with the cause `settled` (`withdraw/4`), which clears its pause reason, and makes
+  the projections follow as `withdraw_lapsed/3` does. `opts`: `by` (who settled it, default
+  Symphony) and `replies` (`withdraw_lapsed/3`'s).
+  """
+  @spec settle(ticket(), String.t(), String.t(), keyword()) :: {:ok, question()} | {:error, term()}
+  def settle({:ticket, _repo_key, _issue_id} = ticket, id, reason, opts \\ []) do
+    with {:ok, settled} <- withdraw(ticket, id, reason, cause: "settled", by: Keyword.get(opts, :by, @symphony)) do
+      project_withdrawal(ticket, settled, String.trim(reason), opts)
+      {:ok, settled}
     end
   end
 
@@ -546,7 +562,7 @@ defmodule SymphonyElixir.Questions do
   # The answers taken back from a question, oldest first; none on a question stored before Undo.
   defp taken_back(question), do: Map.get(question, :taken_back, [])
 
-  # The decision section keeps an answer on one line, cut to its length.
+  # A recorded decision keeps an answer on one line, cut to its length.
   defp same_answer?(entry, decision) do
     recorded = title_key(Map.get(decision, :answer))
     title_key(entry.title) == title_key(Map.get(decision, :title)) and recorded != "" and String.starts_with?(title_key(entry.answer), recorded)

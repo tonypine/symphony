@@ -1,6 +1,6 @@
 # What a person does on a ticket, and how they do it through Symphony
 
-Under `dispatch.source: record`, a person who edits a fact Symphony owns by hand in Linear has made
+A person who edits a fact Symphony owns by hand in Linear has made
 drift, and Symphony undoes it. So every action a person used to take on a ticket in Linear needs a
 Director move. This table lists those actions. Each one was found from what the code reads of
 Linear for a ticket: the observation (`SymphonyElixir.TicketObservation`, `TicketState.observe/4`),
@@ -18,11 +18,8 @@ re-projected. *Linear* means Symphony follows what Linear says.
 | --- | --- | --- | --- | --- |
 | Move to a phase (any state) | the observation; `TicketStateReconciler.reconcile/4` | Symphony once Symphony or the Director wrote the phase (`phase_owner: :symphony`); Linear for a phase an observation wrote (`:external`) | Move to… (`/move`) | — |
 | Promote Backlog → Todo | the poll's active states; `Dispatch.Candidates` | Linear until Symphony moves it | Move to… (`/move`) to Todo; for a ticket of a configured repository Symphony has no record of yet (a Backlog ticket whose webhook delivery was missed), Move to… reads it from Linear and records it first (`DirectorMoves.require_tracked/2`), since [TP-1367](https://linear.app/tonypine/issue/TP-1367) | — |
-| Promote a split-off ticket from Backlog to Todo, and link it as a blocker | `linear_create_subissue` (`AgentTools.Linear.create_subissue/3`) | Symphony | none needed since [TP-1353](https://linear.app/tonypine/issue/TP-1353): a run of a ticket that is not a plan files its sub-ticket in Todo and marks the ticket blocked by it, so the sub-ticket lands first and the ticket continues on its own; a plan run's sub-tickets stay in Backlog until the plan's approval promotes them | — |
-| Approve a plan (Plan Review → Waiting on sub-tickets) | `SymphonyElixir.BreakdownReview` | Symphony | Approve Plan (`/approve_plan`) | — |
-| Reject a plan (→ Rework) | `BreakdownReview` | Symphony | Reject Plan (`/rework`) | — |
-| Comment on a plan under review | `SymphonyElixir.PlanComments` | Linear (a person's comment) | Ask for Changes (`/changes`) | — |
-| Reply under a `## Decision needed:` request | `Pauses.Projector` (the reply is the answer) | Symphony (the Question) | Decide (`/decide`); a plan's answers with Send Decisions (`/decisions`) | — |
+| Promote a split-off ticket from Backlog to Todo, and link it as a blocker | `linear_create_subissue` (`AgentTools.Linear.create_subissue/3`) | Symphony | none needed since [TP-1353](https://linear.app/tonypine/issue/TP-1353): a run of a ticket that is not a plan files its sub-ticket in Todo and marks the ticket blocked by it, so the sub-ticket lands first and the ticket continues on its own | — |
+| Reply under a `## Decision needed:` request | none since [TP-1704](https://linear.app/tonypine/issue/TP-1704): a reply in Linear is not read | Symphony (the Question) | Decide (`/decide`) | — |
 | Comment a ruling (`Decision:` / `Ruling:`) | `Linear.IssueNormalizer` rulings; `SymphonyElixir.Decisions` | Symphony (the record's decisions); a comment in Linear is left as it was | Record a decision (`/decision`) on the ticket page, since [TP-1357](https://linear.app/tonypine/issue/TP-1357) | — |
 | Answer the quality gate's clarification questions | `SymphonyElixir.QualityGate` (an answer, or a reply's comment activity, re-scores the ticket); `QualityGate.Question` | Symphony (the Question); a reply in Linear still re-scores | Decide (`/decide`) on the gate's Question, in an option (Start it as it is, Move it to Backlog) or in the person's own words, since [TP-1360](https://linear.app/tonypine/issue/TP-1360) | — |
 | Comment for the next run | the prompt's recent comments (`SymphonyElixir.PromptBuilder`) | Linear | Note (`/note`): it reaches the ticket history the prompt carries | — |
@@ -34,7 +31,6 @@ re-projected. *Linear* means Symphony follows what Linear says.
 | Approve a merge: answer the manual-review Question, or move to `Merging` by hand | `SymphonyElixir.MergeConfirmation`; the observation (a hand move to `Merging` of a phase Symphony owns is drift, moved back) | Symphony (the Question; the phase) | Decide (`/decide`, target `merging`); Move to… (`/move`) Merging | — |
 | Add or remove `Blocked`, `Needs Decision`, the CI labels | `Pauses.Projector.labels/0`; `SymphonyElixir.MachineLabels` | Symphony (projected; a hand edit is put back) | Unblock (`/unblock`), Decide (`/decide`) | — |
 | Add or remove the force label (`expedite`) | `Issue.forced?/2` | Linear | Force (`/force`, `clear` removes it); `symphony force` | — |
-| Add or remove `plan` / `breakdown` | `Issue.breakdown?/1` | Linear (a hand edit is followed, not drift) | the Labels card on the ticket page (`/control/label`, `SymphonyElixir.DirectorLabels`, [TP-1356](https://linear.app/tonypine/issue/TP-1356)): the Plan toggle adds `plan`; turning it off removes `plan` and `breakdown` | — |
 | Add or remove `type:bug` / `type:feature` | `priv/playbook/ticket_types.liquid` (`issue.labels`: the per-type steps and readiness check) | Linear (a hand edit is followed, not drift) | the Labels card on the ticket page (`/control/label`, `SymphonyElixir.DirectorLabels`, [TP-1356](https://linear.app/tonypine/issue/TP-1356)): the Bug and Feature toggles | — |
 | Add or remove `qa:skip` | `QaAgent.Selection` | Linear (a hand edit is followed, not drift) | the Labels card on the ticket page (`/control/label`, `SymphonyElixir.DirectorLabels`, [TP-1356](https://linear.app/tonypine/issue/TP-1356)): the Skip QA toggle | — |
 | Add or remove `skip-update-hold` | `SymphonyElixir.UpdateHold`; `Pauses.Dependencies` | Linear (a hand edit is followed, not drift) | the Labels card on the ticket page (`/control/label`, `SymphonyElixir.DirectorLabels`, [TP-1356](https://linear.app/tonypine/issue/TP-1356)): the Skip the app update wait toggle | — |
@@ -43,8 +39,8 @@ re-projected. *Linear* means Symphony follows what Linear says.
 | Add `protected-paths-approved` | the Setup labels check only (`SymphonyElixir.StateProvisioning`) | — | the Inbox pick that unlocks the paths (`SymphonyElixir.PathUnlock`, via Decide) | — |
 | Set priority | the observation; `Dispatch.Candidates` (the `tickets.priorities` filter and the order) | Linear (a hand edit is followed, not drift) | the Priority card on the ticket page (`/control/priority`, `SymphonyElixir.DirectorPriority`, [TP-1355](https://linear.app/tonypine/issue/TP-1355)): sets none, urgent, high, medium or low in Linear and on the record at once; it refuses a ticket Symphony doesn't track and a value that isn't one of Linear's | — |
 | Set or clear a blocker (blocked-by link) | the observation (open blockers); `Issue.blocked?/2`; `Pauses.Dependencies` | Linear (a hand edit is followed, not drift) | the Blocked by card on the ticket page (`/control/blocker`, `SymphonyElixir.DirectorBlockers`, [TP-1354](https://linear.app/tonypine/issue/TP-1354)): add or remove a blocker; it refuses a ticket blocking itself, a cycle and a ticket Symphony doesn't track. Unblock still removes the links Symphony added for competing PRs (`PrWatch.Competitors`) | — (since [TP-1352](https://linear.app/tonypine/issue/TP-1352), an open blocker holds the ticket in every active phase (In Progress, Rework, CI Fix, Code Review, QA, Merging and the other dispatching phases), not only in Todo; the pause lifts by itself once every blocker is terminal, and the ticket continues in its phase) |
-| Create a ticket, or a sub-ticket of another (parent) | the poll; the webhook (`observe_delivery/2`); the observation (parent, sub-issues) | Linear (decided: [TP-1359](https://linear.app/tonypine/issue/TP-1359)) | none needed: Symphony follows Linear | — |
-| Edit the title or description | the observation; the prompt; `Decisions` (its section is Symphony's, projected) | Linear (decided: TP-1359; the Decisions section: Symphony) | none needed: Symphony follows Linear | — |
+| Create a ticket, or a sub-ticket of another (parent) | the poll; the webhook (`observe_delivery/2`); the observation (the parent, on the sub-ticket's own record) | Linear (decided: [TP-1359](https://linear.app/tonypine/issue/TP-1359)) | none needed: Symphony follows Linear | — |
+| Edit the title or description | the observation; the prompt (decisions are read from the ticket's record, never from the description) | Linear (decided: TP-1359) | none needed: Symphony follows Linear | — |
 | Change team, project or a route label | `Routing.PollScope`; `Linear.Client.repo_scope_filter/1` | Linear (decided: TP-1359) | none needed: Symphony follows Linear | — |
 | Assign or unassign | `Dispatch.Candidates` (the assignee filter) | Linear (decided: TP-1359) | none needed: Symphony follows Linear | — |
 | Delete or archive | the webhook (`{:issue_removed, …}`) marks the record removed | Linear | Cancel (`/cancel`) | — |
@@ -98,14 +94,14 @@ rg -n -i -e 'in linear|by hand' \
   - `issue_not_in_merging_state` and `merging_requires_human_approval`: fixed. A person approves the
     merge in the Director: Decide on the merge Question (manual review), or Move to… Merging.
   - `blocked_by_relation_failed` and `add_blocked_by_failed` ("for a human to add"): fixed. The
-    agent adds the link with `linear_add_blocked_by`, or records it in the workpad for a person, who
+    agent adds the link with `linear_add_blocked_by`, or records it in a `note` for a person, who
     adds a blocker from the ticket page in the Director (TP-1354's move).
   - `remove_blocked_by_failed` ("for a human to remove"): fixed, a person removes a blocker from the
     ticket page in the Director (TP-1354's move).
   - `subissue_not_in_backlog` ("a person promoted it"): fixed, "the plan's approval or a person's Move
     to… promoted it".
   - `document_attach_failed` ("for a human to attach"): fixed. No person attaches it: the run records
-    the document's id and URL in the workpad, where later runs find it.
+    the document's id and URL in a `note`, where later runs find it.
   - `issue_has_no_project` ("ask a person to add the issue to a project"): stays. A ticket's project is
     Linear's (TP-1359), so a person sets it in Linear and it is not drift.
 - `director_rulings.ex` (`write_failure/2`, found by TP-1362's epic review), Record a decision's
@@ -128,12 +124,13 @@ rg -n -i -e 'in linear|by hand' \
     Director; a person who wants a plan outside `Plan Review` revised moves the parent to `Rework` with
     Move to….
   - "A person comments on the plan under review to ask for a change": fixed, Ask for Changes in the
-    Director (or a comment on the plan, which still works).
+    Director; a comment on the plan in Linear starts nothing since TP-1704.
   - "a person already promoted it" (twice): fixed, "the plan's approval or a person's Move to…
     already promoted it".
   - The reply to a comment on an approved plan, "moving the parent to `Rework`": fixed, names Move to….
-  - "so the person approving the plan can set it": stays. It edits the parent's description, which is
-    Linear's (TP-1359).
+  - "so the person approving the plan can set it": fixed (TP-1706). The epic's definition of done is
+    its plan's checks in Symphony's record; a change to it arrives as a message and changes the plan
+    and its checks, and nobody edits the parent's Linear description.
 - `ticket_types.liquid`:
   - "This ticket has the `plan` / `type:bug` / `type:feature` label": stays. It says what the ticket
     is and tells nobody to act.
@@ -180,8 +177,7 @@ Report what happened, or tell the agent rather than a person: `ticket_events/sum
 `codex/dynamic_tool.ex:1905` (the agent's blocker comment); `prompt_builder.ex:969`,
 `093-step-4-rework.md:10`, `:11`, `status_map.liquid:11` (the agent must not move it by hand;
 Restart is already a Director move); `escape_hatches.liquid:11`, `:16`; `review_brief.liquid:78`,
-`parent_tickets.liquid:58`, `:165`, `:178` (no person's move); `scoped_tools.liquid:27`;
-`workpad_template.liquid:8`.
+`parent_tickets.liquid:58`, `:165`, `:178` (no person's move); `scoped_tools.liquid:27`.
 
 Module and function docs whose text the filter can't tell from code (a `@moduledoc` or `@doc`
 body), describing behaviour to a developer: `agent_tools/github.ex:183`, `agent_tools/linear.ex:990`,
