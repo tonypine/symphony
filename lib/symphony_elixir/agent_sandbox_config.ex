@@ -57,7 +57,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   (`SymphonyElixir.PathUnlock`): each builder takes the run's `unlocked_paths` and leaves just
   those out. A path outside `workspace_protected_paths/0` is never lifted. In a folder whose files
   are granted one by one (`.github`, `file_grant_folders/0`) a grant may also name one path in it
-  (`.github/workflows/make-all.yml`), which lifts only that path: the folder leaves the plain list
+  (`.github/workflows/backend-ci.yml`), which lifts only that path: the folder leaves the plain list
   and, in a local workspace, everything else in it is denied by name (`workspace_deny_write_paths/2`),
   while the push tools and the merge gate accept a change to that path alone
   (`granted_sub_paths/1`).
@@ -239,7 +239,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   @doc """
   Whether a grant may name `path`: a workspace-protected path (`workspace_protected_paths/0`, an
   alias named by its real folder), or a path inside a folder whose files are granted one by one
-  (`file_grant_folders/0`), such as `.github/workflows/make-all.yml`. A path with an empty, `.` or
+  (`file_grant_folders/0`), such as `.github/workflows/backend-ci.yml`. A path with an empty, `.` or
   `..` segment, or a glob, names nothing.
   """
   @spec grantable?(String.t() | term()) :: boolean()
@@ -289,7 +289,7 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   The workspace paths a local run's sandbox denies on top of the plain list (`deny_write_paths/1`),
   relative to the workspace root: the files a symlink in a protected path points at
   (`workspace_link_targets/2`), and, for a folder only some paths of which `unlocked_paths` grants
-  (`granted_sub_paths/1`), everything else in it on disk: for `.github/workflows/make-all.yml`, the
+  (`granted_sub_paths/1`), everything else in it on disk: for `.github/workflows/backend-ci.yml`, the
   other files in `.github/workflows` and the other entries of `.github`. A granted path that doesn't
   exist yet may be created, and so may another new file beside it; the push tools still refuse
   that one.

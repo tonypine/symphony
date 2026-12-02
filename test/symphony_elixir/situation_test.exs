@@ -770,7 +770,7 @@ defmodule SymphonyElixir.SituationTest do
 
   describe "a wait for CI on a commit" do
     test "TP-1381: an epic review held for CI on main names the commit and the workflows still running" do
-      workflows = [%{workflow_name: "make-all"}, %{workflow_name: "macos"}]
+      workflows = [%{workflow_name: "backend-ci"}, %{workflow_name: "macos"}]
       reason = MainCi.reason("main", "b98572e58594deadbeef", workflows)
       held = record(%{phase: "Epic Review", pause: pause([reason])})
       skipped = live(%{skipped: %{@id => %{since: @later, reason: reason.text, rule: nil, gate: :paused}}})
@@ -778,7 +778,7 @@ defmodule SymphonyElixir.SituationTest do
       assert %{
                kind: "waiting_for_ci",
                word: "Waiting for CI",
-               cause: "Waiting for CI on main at b98572e58594: make-all, macos still running.",
+               cause: "Waiting for CI on main at b98572e58594: backend-ci, macos still running.",
                next: "The epic review starts when CI finishes.",
                since: @at,
                waits_on: %{condition: "ci_wait:b98572e58594", head: "b98572e58594deadbeef"},
@@ -794,11 +794,11 @@ defmodule SymphonyElixir.SituationTest do
     end
 
     test "TP-1381: a run that ended on CI still running waits for CI, and says when it starts again" do
-      error = "waiting for CI on b98572e58594: make-all still running"
+      error = "waiting for CI on b98572e58594: backend-ci still running"
       facts = live(%{retrying: %{@id => %{attempt: 1, error: error, delay_type: :ci_wait, due_at: @later}}})
       ended = event("run.ended", %{run_id: "run-3", exit: "waiting_for_ci"}, %{at: @later})
 
-      assert %{kind: "waiting_for_ci", word: "Waiting for CI", cause: "Waiting for CI on b98572e58594: make-all still running.", next: next, since: @later} =
+      assert %{kind: "waiting_for_ci", word: "Waiting for CI", cause: "Waiting for CI on b98572e58594: backend-ci still running.", next: next, since: @later} =
                compute(record(%{phase: "Epic Review"}), [ended], facts)
 
       assert next == "The epic review starts again at #{Situation.clock(@later)}."

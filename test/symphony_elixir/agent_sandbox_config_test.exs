@@ -167,7 +167,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
   test "a grant may name the .github folder or one clean path inside it, and nothing else outside the list" do
     assert AgentSandboxConfig.file_grant_folders() == [".github"]
 
-    for path <- [".github", "./.github/workflows/make-all.yml", ".github/workflows", "WORKFLOW.md", ".claude/skills"] do
+    for path <- [".github", "./.github/workflows/backend-ci.yml", ".github/workflows", "WORKFLOW.md", ".claude/skills"] do
       assert AgentSandboxConfig.grantable?(path), path
     end
 
@@ -177,12 +177,12 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
   end
 
   test "a grant of one path in .github lifts that path alone" do
-    grant = ["./.github/workflows/make-all.yml", ".github/workflows/make-all.yml", ".github/../WORKFLOW.md", "lib/app.ex"]
+    grant = ["./.github/workflows/backend-ci.yml", ".github/workflows/backend-ci.yml", ".github/../WORKFLOW.md", "lib/app.ex"]
 
-    assert AgentSandboxConfig.granted_sub_paths(grant) == [".github/workflows/make-all.yml"]
+    assert AgentSandboxConfig.granted_sub_paths(grant) == [".github/workflows/backend-ci.yml"]
     assert AgentSandboxConfig.granted_sub_paths(:none) == []
     # The whole folder unlocked too: no single path is left to single out.
-    assert AgentSandboxConfig.granted_sub_paths([".github", ".github/workflows/make-all.yml"]) == []
+    assert AgentSandboxConfig.granted_sub_paths([".github", ".github/workflows/backend-ci.yml"]) == []
 
     # The plain list leaves the folder out (the workspace's own list denies the rest of it) ...
     refute "./.github" in AgentSandboxConfig.deny_write_paths(grant)
@@ -191,7 +191,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
     assert ".github" in AgentSandboxConfig.workspace_protected_paths(grant)
     refute ".github" in AgentSandboxConfig.workspace_protected_paths([".github"])
 
-    assert AgentSandboxConfig.granted_sub_path?(".github/workflows/make-all.yml", [".github/workflows"])
+    assert AgentSandboxConfig.granted_sub_path?(".github/workflows/backend-ci.yml", [".github/workflows"])
     refute AgentSandboxConfig.granted_sub_path?(".github/workflows-old/x.yml", [".github/workflows"])
   end
 
@@ -199,7 +199,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
     workspace = Path.join(System.tmp_dir!(), "agent-sandbox-github-grant-#{System.unique_integer([:positive])}")
 
     try do
-      for file <- [".github/workflows/make-all.yml", ".github/workflows/release.yml", ".github/workflows/protected-paths.yml", ".github/CODEOWNERS", ".github/actions/setup/action.yml"] do
+      for file <- [".github/workflows/backend-ci.yml", ".github/workflows/release.yml", ".github/workflows/protected-paths.yml", ".github/CODEOWNERS", ".github/actions/setup/action.yml"] do
         path = Path.join(workspace, file)
         File.mkdir_p!(Path.dirname(path))
         File.write!(path, "x\n")
@@ -208,7 +208,7 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
       # No grant: the plain list's `.github` covers it, nothing more is named.
       assert AgentSandboxConfig.workspace_deny_write_paths(workspace) == []
 
-      assert AgentSandboxConfig.workspace_deny_write_paths(workspace, [".github/workflows/make-all.yml"]) == [
+      assert AgentSandboxConfig.workspace_deny_write_paths(workspace, [".github/workflows/backend-ci.yml"]) == [
                ".github/CODEOWNERS",
                ".github/actions",
                ".github/workflows/protected-paths.yml",
@@ -223,14 +223,14 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
              ]
 
       # A workspace without the folder has nothing more to name.
-      assert AgentSandboxConfig.workspace_deny_write_paths(Path.join(workspace, "missing"), [".github/workflows/make-all.yml"]) == []
+      assert AgentSandboxConfig.workspace_deny_write_paths(Path.join(workspace, "missing"), [".github/workflows/backend-ci.yml"]) == []
 
       # The run's Claude settings deny the rest and not the granted file.
-      deny = for path <- AgentSandboxConfig.workspace_deny_write_paths(workspace, [".github/workflows/make-all.yml"]), do: "./" <> path
-      settings = AgentSandboxConfig.claude_filesystem_settings([], [], deny, [".github/workflows/make-all.yml"])
+      deny = for path <- AgentSandboxConfig.workspace_deny_write_paths(workspace, [".github/workflows/backend-ci.yml"]), do: "./" <> path
+      settings = AgentSandboxConfig.claude_filesystem_settings([], [], deny, [".github/workflows/backend-ci.yml"])
       assert "./.github/workflows/release.yml" in settings["denyWrite"]
       refute "./.github" in settings["denyWrite"]
-      refute Enum.any?(settings["denyWrite"], &String.ends_with?(&1, "make-all.yml"))
+      refute Enum.any?(settings["denyWrite"], &String.ends_with?(&1, "backend-ci.yml"))
     after
       File.rm_rf(workspace)
     end

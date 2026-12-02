@@ -342,12 +342,12 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
 
     test "a check the pull request's own CI run proves is read with the CI check it names, and only such a check names one (TP-1592)" do
-      named = %{"kind" => "outcome", "statement" => "The make-all check passes.", "proof" => "ci", "ci_check" => " make-all "}
+      named = %{"kind" => "outcome", "statement" => "The backend-ci check passes.", "proof" => "ci", "ci_check" => " backend-ci "}
       timed = %{"kind" => "outcome", "statement" => "The test step is faster than on main.", "proof" => "ci"}
-      tested = %{"kind" => "outcome", "statement" => "It works.", "proof" => "test", "ci_check" => "make-all"}
+      tested = %{"kind" => "outcome", "statement" => "It works.", "proof" => "test", "ci_check" => "backend-ci"}
 
       assert {:ok, %{plan: %{checks: [read_named, read_timed, read_tested]}}} = plan(%{"checks" => [named, timed, tested]})
-      assert read_named == %{kind: "outcome", statement: "The make-all check passes.", proof: "ci", ci_check: "make-all"}
+      assert read_named == %{kind: "outcome", statement: "The backend-ci check passes.", proof: "ci", ci_check: "backend-ci"}
       assert read_timed == %{kind: "outcome", statement: "The test step is faster than on main.", proof: "ci"}
       assert read_tested == %{kind: "outcome", statement: "It works.", proof: "test"}
     end

@@ -197,7 +197,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
   test "agent runner ends a landing run on pending checks and reports the head to wait on" do
     pr_url = "https://github.com/example/repo/pull/232"
-    pending = {:ok, %{commit_sha: "sha-pending", checks: [%{name: "make-all", status: "IN_PROGRESS", conclusion: nil}]}}
+    pending = {:ok, %{commit_sha: "sha-pending", checks: [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]}}
 
     assert run_merging_landing_turns(pending) == 1
     assert_received {:merging_ci_status_fetched, ^pr_url, [cwd: _workspace, required_checks: true]}
@@ -205,7 +205,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
   end
 
   test "agent runner keeps a landing run going when checks are settled or unreadable" do
-    green = {:ok, %{commit_sha: "sha-green", checks: [%{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"}]}}
+    green = {:ok, %{commit_sha: "sha-green", checks: [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]}}
 
     assert run_merging_landing_turns(green) == 2
     refute_received {:merging_ci_wait, _issue_id, _wait}
@@ -216,11 +216,11 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
   test "agent runner keeps a landing run going once every check the base branch requires passed" do
     checks = [
-      %{name: "make-all", status: "COMPLETED", conclusion: "SUCCESS"},
+      %{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"},
       %{name: "deploy preview", status: "QUEUED", conclusion: nil}
     ]
 
-    assert run_merging_landing_turns({:ok, %{commit_sha: "sha-ready", checks: checks, required_checks: ["make-all"]}}) == 2
+    assert run_merging_landing_turns({:ok, %{commit_sha: "sha-ready", checks: checks, required_checks: ["backend-ci"]}}) == 2
     refute_received {:merging_ci_wait, _issue_id, _wait}
 
     # Without required checks, the queued check holds it until it finishes.

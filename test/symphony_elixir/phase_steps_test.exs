@@ -450,7 +450,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       ci = %{id: "c1", kind: "outcome", statement: "The tests run faster than on main.", proof: "ci"}
 
       {:ok, _plan} =
-        SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, %{@guarded_plan | checks: [ci, %{id: "c2", kind: "outcome", statement: "make-all passes.", proof: "ci", ci_check: "make-all"}]})
+        SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, %{@guarded_plan | checks: [ci, %{id: "c2", kind: "outcome", statement: "backend-ci passes.", proof: "ci", ci_check: "backend-ci"}]})
 
       for _run <- 1..2, do: assert({:turn, %Step{id: "handoff"}, nil} = run_guard(ctx))
 

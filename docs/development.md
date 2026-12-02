@@ -291,7 +291,7 @@ runner, weekly and on pull requests that change the probe, the test, the hook or
 
 ## Required checks
 
-`main` requires the `make-all`, `macos` and `validate-pr-description` checks. A required check
+`main` requires the `backend-ci`, `macos` and `validate-pr-description` checks. A required check
 must report on every pull request: a check that never runs blocks the PR, and GitHub auto-merge
 waits on it forever. Don't put a `paths` filter on the trigger of a workflow that holds a
 required check. Run it on every pull request, decide in a first job whether anything relevant

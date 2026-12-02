@@ -182,7 +182,7 @@ the ticket (In Progress, Rework, CI Fix) claims its grants before its session st
   rules, Codex's filesystem permissions and SRT's `denyWrite`. For a skill directory, the files its
   symlinks point at are left out too.
 - A grant may name one path inside `.github` rather than the whole folder
-  (`Unlock .github/workflows/make-all.yml for TP-1432`, or an option whose `unlocks` names that
+  (`Unlock .github/workflows/backend-ci.yml for TP-1432`, or an option whose `unlocks` names that
   file; Symphony's "Allow the change" names each changed file there). It lifts that path alone: in
   a local workspace the sandbox denies everything else in `.github` by name, and the push tools and
   the merge gate accept a change to that path and report a change to any other. An SSH worker's

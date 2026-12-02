@@ -529,7 +529,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       summary: "CI runs faster.",
       text: "Run the steps in parallel.",
       checks: [
-        %{id: "c1", kind: "outcome", statement: "The make-all check passes.", proof: "ci", ci_check: "make-all"},
+        %{id: "c1", kind: "outcome", statement: "The backend-ci check passes.", proof: "ci", ci_check: "backend-ci"},
         %{id: "c2", kind: "outcome", statement: "The tests run faster than on main.", proof: "ci"}
       ],
       size: %{tokens: 1_000, runs: 1}
@@ -540,7 +540,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       :ok
     end
 
-    defp ci_read, do: read(ci: :green, check_names: ["make-all"], running_checks: [], failed_checks: [])
+    defp ci_read, do: read(ci: :green, check_names: ["backend-ci"], running_checks: [], failed_checks: [])
     defp ci_ctx(attrs \\ []), do: ctx(:merging, Keyword.merge([read: ci_read(), facts: %{merge_guard: :ci_checks}], attrs))
 
     test "R28b records the check a passed CI check proves, with no run and no move, each time it is decided on the head" do
@@ -584,7 +584,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert_received {:move, @issue_id, "Rework"}
       assert_received {:comment, @issue_id, "Symphony moved this ticket to Rework: " <> rest}
       assert rest =~ "The run that read the pull request's checks on the head head-1 did not prove"
-      assert rest =~ "[c1] The make-all check passes.; [c2] The tests run faster than on main."
+      assert rest =~ "[c1] The backend-ci check passes.; [c2] The tests run faster than on main."
       assert rest =~ "The run said: The tests took as long as on main. A rework run works on it on the same pull request."
       signals = TicketState.recent_signals(RunStore.get_ticket_state(@issue_id))
       assert [%{name: "review verdict", details: %{outcome: "ci_checks_unproved"}} | _] = signals

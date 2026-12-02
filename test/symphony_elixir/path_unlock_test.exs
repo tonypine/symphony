@@ -218,13 +218,13 @@ defmodule SymphonyElixir.PathUnlockTest do
     end
 
     test "a grant may name one CI workflow, which unlocks that file and not the rest of .github" do
-      assert PathUnlock.granted_paths("Unlock `.github/workflows/make-all.yml` for TP-1432.", "TP-1432") == [".github/workflows/make-all.yml"]
+      assert PathUnlock.granted_paths("Unlock `.github/workflows/backend-ci.yml` for TP-1432.", "TP-1432") == [".github/workflows/backend-ci.yml"]
       assert PathUnlock.granted_paths("Unlock .github/../WORKFLOW.md for TP-1432", "TP-1432") == []
 
-      assert PathUnlock.protected([".github/workflows/make-all.yml", ".github", ".github/workflows/*.yml"]) == [".github/workflows/make-all.yml", ".github"]
-      assert PathUnlock.unprotected([".github/workflows/make-all.yml", ".github/../lib/app.ex"]) == [".github/../lib/app.ex"]
+      assert PathUnlock.protected([".github/workflows/backend-ci.yml", ".github", ".github/workflows/*.yml"]) == [".github/workflows/backend-ci.yml", ".github"]
+      assert PathUnlock.unprotected([".github/workflows/backend-ci.yml", ".github/../lib/app.ex"]) == [".github/../lib/app.ex"]
 
-      description = PathUnlock.describe(".github/workflows/make-all.yml")
+      description = PathUnlock.describe(".github/workflows/backend-ci.yml")
       assert description == "a CI workflow or GitHub setting, which decides what merges and how the app is built"
       assert PlainWords.tokens(description) == []
     end

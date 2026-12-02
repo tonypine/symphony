@@ -47,12 +47,12 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
 
   describe "a grant of one CI workflow" do
     setup %{repo: repo} do
-      base = commit!(repo, %{".github/workflows/make-all.yml" => "v1\n", ".github/workflows/protected-paths.yml" => "v1\n"})
-      %{base: base, grant: issue(["Unlock .github/workflows/make-all.yml for ACME-1049"])}
+      base = commit!(repo, %{".github/workflows/backend-ci.yml" => "v1\n", ".github/workflows/protected-paths.yml" => "v1\n"})
+      %{base: base, grant: issue(["Unlock .github/workflows/backend-ci.yml for ACME-1049"])}
     end
 
     test "lets exactly that file through", %{repo: repo, base: base, grant: grant} do
-      head = commit!(repo, %{".github/workflows/make-all.yml" => "v2\n", "lib/app.ex" => "v2\n"})
+      head = commit!(repo, %{".github/workflows/backend-ci.yml" => "v2\n", "lib/app.ex" => "v2\n"})
       assert ProtectedPathsGate.check(@failed, pr(repo, head, base), grant) == :ok
 
       both = commit!(repo, %{".github/workflows/protected-paths.yml" => "agent turns the check off\n", ".github/CODEOWNERS" => "* @agent\n"})
@@ -62,12 +62,12 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
     end
 
     test "a changed workflow is named by its own file, so the question about it unlocks no other", %{repo: repo, base: base} do
-      head = commit!(repo, %{".github/workflows/make-all.yml" => "v2\n", "WORKFLOW.md" => "v2\n"})
-      assert ProtectedPathsGate.changed_entries(pr(repo, head, base)) == {:ok, [".github/workflows/make-all.yml", "WORKFLOW.md"]}
+      head = commit!(repo, %{".github/workflows/backend-ci.yml" => "v2\n", "WORKFLOW.md" => "v2\n"})
+      assert ProtectedPathsGate.changed_entries(pr(repo, head, base)) == {:ok, [".github/workflows/backend-ci.yml", "WORKFLOW.md"]}
     end
 
     test "a grant of the whole folder lets every file in it through", %{repo: repo, base: base} do
-      head = commit!(repo, %{".github/workflows/make-all.yml" => "v2\n", ".github/workflows/protected-paths.yml" => "v2\n"})
+      head = commit!(repo, %{".github/workflows/backend-ci.yml" => "v2\n", ".github/workflows/protected-paths.yml" => "v2\n"})
       assert ProtectedPathsGate.check(@failed, pr(repo, head, base), issue(["Unlock .github for ACME-1049"])) == :ok
     end
   end

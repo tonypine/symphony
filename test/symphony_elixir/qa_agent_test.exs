@@ -1430,7 +1430,7 @@ defmodule SymphonyElixir.QaAgentTest do
 
       Nothing changes on screen.
 
-      1. Preview the workflow → it states the rule. Proved by: `make-all` › the workflow preview tests.
+      1. Preview the workflow → it states the rule. Proved by: `backend-ci` › the workflow preview tests.
       2. Open the window in light mode
          → it looks finished. Proved by: QA
       3. Click Save → saved.

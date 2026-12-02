@@ -5,7 +5,7 @@ name: seatbelt
 # egress proxy tunnels only to allowlisted hosts, no TCP listener opens on any address, and a dev
 # server serves from inside the sandbox on 127.0.0.1 only, through Symphony's loopback bridge, while
 # a connection to the runner's own non-loopback address is refused.
-# `test/test_helper.exs` excludes them where `sandbox-exec` can't run, which is `make-all`'s
+# `test/test_helper.exs` excludes them where `sandbox-exec` can't run, which is `backend-ci`'s
 # Ubuntu runners and every agent run (Seatbelt can't nest), so they run here, on a macOS runner.
 # `--only seatbelt` runs them even so, and fails when none is found.
 #

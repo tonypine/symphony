@@ -792,9 +792,9 @@ defmodule SymphonyElixir.TransitionGuardTest do
       ci = %{
         id: "c2",
         kind: "outcome",
-        statement: "The make-all check passes on the pull request.",
+        statement: "The backend-ci check passes on the pull request.",
         proof: "ci",
-        ci_check: "make-all"
+        ci_check: "backend-ci"
       }
 
       {:ok, _plan} =
@@ -830,7 +830,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
         TicketChecks.prove("repo-guard", "guarded-1", %{
           check_id: "c2",
           by: "ci",
-          details: "make-all passed."
+          details: "backend-ci passed."
         })
 
       assert :ok = TransitionGuard.perform("guarded-1", :landing_done, ctx, tracker: FakeTracker, on_moved: @quiet)

@@ -8,7 +8,7 @@ defmodule SymphonyElixir.PrWatch.CiProofTest do
   @issue_id "ci-proof-issue"
   @head "abcdef1234567890"
 
-  @named %{id: "c1", kind: "outcome", statement: "The make-all check passes on the pull request.", proof: "ci", ci_check: "make-all"}
+  @named %{id: "c1", kind: "outcome", statement: "The backend-ci check passes on the pull request.", proof: "ci", ci_check: "backend-ci"}
   @timed %{id: "c2", kind: "outcome", statement: "The test step runs faster\non the pull request than on main.", proof: "ci"}
   @tested %{id: "c3", kind: "outcome", statement: "It works.", proof: "test"}
   @plan %{
@@ -28,9 +28,9 @@ defmodule SymphonyElixir.PrWatch.CiProofTest do
     :ok
   end
 
-  # A finished head: make-all passed, nothing runs.
+  # A finished head: backend-ci passed, nothing runs.
   defp read(attrs \\ %{}) do
-    Map.merge(%{head_sha: @head, ci: :green, check_names: ["make-all", "macos"], running_checks: [], failed_checks: []}, Map.new(attrs))
+    Map.merge(%{head_sha: @head, ci: :green, check_names: ["backend-ci", "macos"], running_checks: [], failed_checks: []}, Map.new(attrs))
   end
 
   defp prove!(check_id), do: {:ok, _event} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: check_id, by: "ci", details: "Proved."})
@@ -43,7 +43,7 @@ defmodule SymphonyElixir.PrWatch.CiProofTest do
 
     test "nothing provable and checks still running, or none reported, waits" do
       # The named check failed, or still runs: not provable.
-      assert CiProof.fact(@issue_id, read(ci: :pending, running_checks: ["make-all"])) == :running
+      assert CiProof.fact(@issue_id, read(ci: :pending, running_checks: ["backend-ci"])) == :running
       assert CiProof.fact(@issue_id, read(ci: :pending, check_names: [])) == :running
       assert CiProof.fact(@issue_id, nil) == :running
 
@@ -65,7 +65,7 @@ defmodule SymphonyElixir.PrWatch.CiProofTest do
 
     test "a named check that failed on a finished head is left to the run" do
       prove!("c2")
-      assert CiProof.fact(@issue_id, read(failed_checks: [%{name: "make-all"}])) == :turn
+      assert CiProof.fact(@issue_id, read(failed_checks: [%{name: "backend-ci"}])) == :turn
     end
 
     test "with no open CI check there is nothing to prove" do
@@ -78,7 +78,7 @@ defmodule SymphonyElixir.PrWatch.CiProofTest do
 
   test "prove/3 records each provable check as proved by CI, once per check and head" do
     assert {:ok, 1} = CiProof.prove(@repo_key, @issue_id, read())
-    assert [%{id: "c1", state: :proved, proved_by: %{by: "ci", details: "The CI check `make-all` passed on the head abcdef12.", head: @head}}] = TicketChecks.list(@issue_id) |> Enum.take(1)
+    assert [%{id: "c1", state: :proved, proved_by: %{by: "ci", details: "The CI check `backend-ci` passed on the head abcdef12.", head: @head}}] = TicketChecks.list(@issue_id) |> Enum.take(1)
     assert {:ok, 0} = CiProof.prove(@repo_key, @issue_id, read())
     assert length(RunStore.list_ticket_events(@issue_id, types: ["check.proved"])) == 1
 
@@ -97,7 +97,7 @@ defmodule SymphonyElixir.PrWatch.CiProofTest do
     assert CiProof.turn_run(@issue_id, @head) == nil
 
     assert CiProof.reason(@issue_id, @head) =~
-             "did not prove these checks of the plan: [c1] The make-all check passes on the pull request.; [c2] The test step runs faster on the pull request than on main."
+             "did not prove these checks of the plan: [c1] The backend-ci check passes on the pull request.; [c2] The test step runs faster on the pull request than on main."
 
     refute CiProof.reason(@issue_id, nil) =~ "The run said"
     assert CiProof.reason(@issue_id, nil) =~ "on the head did not prove"

@@ -4355,7 +4355,7 @@ in Symphony (`Phases.ci_only_checks/0`), short, and shown in the Director's Sett
 CI fix list: `dialyzer` (its full run), `protected paths` and `validate-pr-description` (they read the
 pull request on GitHub), the `macos` gate (it sums up the Mac checks), and the Mac checks' QA signing
 identity and update tests (they change the machine they run on). A check that only adds up the
-results of other jobs, as make-all's "Summarize gate results" does, is not run either: Symphony reads
+results of other jobs, as backend-ci's "Summarize gate results" does, is not run either: Symphony reads
 the workspace's workflow files (`.github/workflows`), and a job that `needs` other jobs and whose
 steps are all `run` lines, with no `uses` (nothing checks the repository out or runs an action),
 reports on its `needs`. It counts as proved by them, and the step's output names them. The ones of

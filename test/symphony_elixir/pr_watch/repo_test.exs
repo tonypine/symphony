@@ -1922,7 +1922,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1592: in Merging, checks the PR's own CI run proves wait on their proof, never on Rework or a person", %{repo_key: repo_key} do
-      named = %{kind: "outcome", statement: "The make-all check passes.", proof: "ci", ci_check: "make-all"}
+      named = %{kind: "outcome", statement: "The backend-ci check passes.", proof: "ci", ci_check: "backend-ci"}
       timed = %{kind: "outcome", statement: "The tests run faster than on main.", proof: "ci"}
 
       for {id, check} <- [{"1", named}, {"2", timed}, {"3", timed}, {"4", timed}] do
@@ -1934,7 +1934,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       put_dispatch(repo_key, "4", kind: :landing, state: "Merging", head: "sha-4")
 
       issues!(for id <- ["1", "2", "3", "4"], do: with_pr(repo_key, issue(id, "Merging"), String.to_integer(id)))
-      finished = %{check_names: ["make-all"], running_checks: [], failed_checks: []}
+      finished = %{check_names: ["backend-ci"], running_checks: [], failed_checks: []}
 
       reads!(%{
         pr_url(1) => {:ok, read_of(pr_url(1), finished)},

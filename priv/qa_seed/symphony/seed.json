@@ -228,7 +228,7 @@
       "issue": "QA-105",
       "number": 450,
       "ci": "red",
-      "failing_check": "make-all"
+      "failing_check": "backend-ci"
     },
     {
       "issue": "QA-106",

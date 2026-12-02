@@ -11,7 +11,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   - a check, or a step of one, that only CI can prove (`Phases.ci_only_checks/0`): not run, and the
     output says so with the check's name and why; it does not hold the push back;
-  - a check that only adds up the results of other jobs (`summary/2`, as make-all's "Summarize gate
+  - a check that only adds up the results of other jobs (`summary/2`, as backend-ci's "Summarize gate
     results" does), read from the workspace's workflow files (`changes.workflows`), never from its
     log: not run. It counts as proved by the jobs it reports on, which the output names: those of
     them that failed are failed checks of the run too, planned and run as below, so one that fails
@@ -44,6 +44,11 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   alias SymphonyElixir.PhaseSteps.WindowTests
 
   @why_chars 600
+
+  # A check renamed on `main`, by its old name: a run from before the rename, on a pull request still
+  # open, reports it under the old name, which is read as the new one when the workspace's workflow
+  # files no longer have it. `make-all` became `backend-ci`; drop the entry one release after that.
+  @renamed_checks %{"make-all" => "backend-ci"}
   @test_file ~r{(?<![\w/.-])test/[\w./-]*_test\.exs}
   @coverage_annotation ~r{\Afailure (lib/[^\s:]+\.ex):\d+ Coverage }
 
@@ -148,13 +153,16 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   A job only adds up others when it `needs` them and its steps run nothing of the repository: it has
   steps, each a `run` line and none a `uses` (so nothing checks the repository out or runs an
   action). The jobs it reports on are its `needs`, each by its name in the same file (its id when it
-  has none). The rule reads the job's shape, never its script.
+  has none). The rule reads the job's shape, never its script. A check renamed on `main` is found
+  under its new name too (`make-all`, now `backend-ci`).
   """
   @spec summary(String.t(), [map()]) :: [String.t()] | nil
   def summary(check, workflows) do
     name = normalize(check)
 
-    Enum.find_value(List.wrap(workflows), &summary_in(&1, name))
+    Enum.find_value([name | List.wrap(Map.get(@renamed_checks, name))], fn name ->
+      Enum.find_value(List.wrap(workflows), &summary_in(&1, name))
+    end)
   end
 
   defp summary_in(workflow, name) do

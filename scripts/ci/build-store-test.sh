@@ -198,9 +198,9 @@ check "so does a change to the checks themselves" "any build unit sandbox helper
 check "and to the desktop lock" "any build unit sandbox helpers driver update smoke installer" "$(groups success scripts/ci/desktop-lock.sh)"
 check "but not to its test alone" "any helpers" "$(groups success scripts/ci/desktop-lock-test.sh)"
 
-# Whether make-all's jobs have anything to check.
+# Whether backend-ci's jobs have anything to check.
 code() { printf '%s\n' "$@" | sh "$here/map-only.sh"; }
-check "the architecture map alone skips make-all's jobs" "code=false" "$(code .symphony/architecture.md)"
+check "the architecture map alone skips backend-ci's jobs" "code=false" "$(code .symphony/architecture.md)"
 check "the map with any other path does not" "code=true" "$(code .symphony/architecture.md lib/symphony_elixir/orchestrator.ex)"
 check "nor in the other order" "code=true" "$(code README.md .symphony/architecture.md)"
 check "nor another file of that folder" "code=true" "$(code .symphony/instructions/005-ticket.md)"

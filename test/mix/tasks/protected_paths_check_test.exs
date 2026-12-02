@@ -67,14 +67,14 @@ defmodule Mix.Tasks.ProtectedPaths.CheckTest do
   end
 
   test "fails a branch whose own commits change a CI workflow, the protected-paths check included", %{repo: repo} do
-    commit_files!(repo, %{".github/workflows/make-all.yml" => "agent repair\n", ".github/workflows/protected-paths.yml" => "agent turns it off\n"}, "ci")
+    commit_files!(repo, %{".github/workflows/backend-ci.yml" => "agent repair\n", ".github/workflows/protected-paths.yml" => "agent turns it off\n"}, "ci")
 
     stderr =
       capture_io(:stderr, fn ->
         assert_raise Mix.Error, fn -> Check.run(["--base", "main", "--repo", repo]) end
       end)
 
-    assert stderr =~ "Changed: .github/workflows/make-all.yml"
+    assert stderr =~ "Changed: .github/workflows/backend-ci.yml"
     assert stderr =~ "Changed: .github/workflows/protected-paths.yml"
   end
 

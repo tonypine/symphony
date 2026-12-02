@@ -117,7 +117,7 @@ same check locally (cwd is `macos/`, after the commands above):
 ../scripts/release/smoke_test.sh build/Symphony.app/Contents/Resources/symphony "$PWD/../symphony.yml"
 ```
 
-The release workflow runs only on pushes to `main`, so pull request CI (`make-all`'s `build`
+The release workflow runs only on pushes to `main`, so pull request CI (`backend-ci`'s `build`
 job) runs the same script on the escript, without the service step only the release
 needs. Locally, `make smoke` does the same. A pull request that changes how the release is
 built or started (`rel/`, `mix.exs`, `mix.lock`, `mise.toml`, the `Makefile`, `config/`'s

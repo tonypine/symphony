@@ -105,7 +105,7 @@ defmodule SymphonyElixir.QaVerificationTest do
       description = """
       ## User walkthrough
 
-      1. Run `symphony check` → it passes. Proved by: `make-all` › `test/mix/tasks/check_test.exs`
+      1. Run `symphony check` → it passes. Proved by: `backend-ci` › `test/mix/tasks/check_test.exs`
       2. Read the output → it reads well. Proved by: `test/mix/tasks/check_test.exs`
 
       ## Acceptance criteria
@@ -116,7 +116,7 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert %{steps: [%{number: 1, proof: %{by: :qa}, text: first}, %{number: 2, proof: %{by: :qa}}]} =
                QaVerification.journey(issue("QA", %{description: description}))
 
-      assert first == "Run `symphony check` → it passes. Proved by: `make-all` › `test/mix/tasks/check_test.exs`"
+      assert first == "Run `symphony check` → it passes. Proved by: `backend-ci` › `test/mix/tasks/check_test.exs`"
 
       assert %{steps: []} = QaVerification.journey(issue("QA", %{description: "## Acceptance criteria\n\n- It works.\n"}))
       assert %{steps: []} = QaVerification.journey(issue("QA", %{description: nil}))

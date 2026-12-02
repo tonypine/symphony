@@ -101,7 +101,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 
 ### Build and delivery
 
-- **CI:** GitHub Actions. `make-all` (format, lint, tests at 100% line coverage, Dialyzer) and `macos`. `.github/workflows/`
+- **CI:** GitHub Actions. `backend-ci` (format, lint, tests at 100% line coverage, Dialyzer) and `macos`. `.github/workflows/`
 - **Release:** every merge to main builds, checks, signs and publishes the app. `.github/workflows/release.yml`
 - **Tests:** ExUnit; Swift unit and snapshot tests.
 

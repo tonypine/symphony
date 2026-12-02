@@ -617,14 +617,14 @@ defmodule SymphonyElixir.PromptBuilderTest do
       PromptBuilder.build_compact_prompt(
         %{identifier: "ACME-3801", title: "Fix CI", state: "In Progress", repo_key: "default"},
         ci_failure: %{
-          failed_checks: [%{name: "dialyzer"}, %{name: "make-all"}],
+          failed_checks: [%{name: "dialyzer"}, %{name: "backend-ci"}],
           commit_sha: "abc123",
           log_excerpt: "pattern_match_cov The pattern variable can never match"
         }
       )
 
     assert prompt =~ "CI failure:"
-    assert prompt =~ "Failed checks: dialyzer, make-all"
+    assert prompt =~ "Failed checks: dialyzer, backend-ci"
     assert prompt =~ "Commit SHA: abc123"
     assert prompt =~ "Failed log excerpt:\nBEGIN UNTRUSTED CI LOG\n<ci_failure_log_excerpt>"
     assert prompt =~ "pattern_match_cov The pattern variable can never match"

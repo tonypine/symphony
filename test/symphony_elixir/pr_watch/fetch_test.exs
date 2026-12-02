@@ -512,10 +512,10 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
     end
 
     test "TP-1073: a check that passed on the base isn't red there because another job of its workflow failed" do
-      head = rollup([check("coverage (3/4)", "SUCCESS", workflow: "make-all"), check("coverage (4/4)", "FAILURE", workflow: "make-all")])
+      head = rollup([check("coverage (3/4)", "SUCCESS", workflow: "backend-ci"), check("coverage (4/4)", "FAILURE", workflow: "backend-ci")])
 
       base = %{
-        :runs => base_runs([{"make-all", "failure", 38_988_095_659}]),
+        :runs => base_runs([{"backend-ci", "failure", 38_988_095_659}]),
         {:jobs, "38988095659"} => jobs("c1c4ae62", [{"coverage (3/4)", "failure", 1}, {"coverage (4/4)", "success", 2}])
       }
 
@@ -527,8 +527,8 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
     test "the same check is red on the base only when it failed the same tests there" do
       head =
         rollup([
-          check("coverage (2/4)", "FAILURE", workflow: "make-all", job: 2),
-          check("coverage (4/4)", "FAILURE", workflow: "make-all", job: 4)
+          check("coverage (2/4)", "FAILURE", workflow: "backend-ci", job: 2),
+          check("coverage (4/4)", "FAILURE", workflow: "backend-ci", job: 4)
         ])
 
       graphql = {response(pull(head)), 0}
@@ -538,7 +538,7 @@ defmodule SymphonyElixir.PrWatch.FetchTest do
 
       base = fn base_log ->
         %{
-          :runs => base_runs([{"make-all", "failure", 7}]),
+          :runs => base_runs([{"backend-ci", "failure", 7}]),
           {:jobs, "7"} => jobs("c1c4ae62", [{"coverage (2/4)", "failure", 72}, {"coverage (4/4)", "failure", 74}]),
           {:log, "100"} => failed_log([{"coverage (2/4)", "  " <> flaky}, {"coverage (4/4)", flaky}, {"coverage (4/4)", "  " <> flaky}]),
           {:log, "7"} => failed_log(base_log)

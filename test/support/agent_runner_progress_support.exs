@@ -186,7 +186,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   def put_pending_ci_failure(opts) do
     failure = %{
       commit_sha: Keyword.get(opts, :commit_sha, "sha-same"),
-      failed_checks: Keyword.get(opts, :failed_checks, [%{name: "make-all", status: "COMPLETED", conclusion: "FAILURE"}]),
+      failed_checks: Keyword.get(opts, :failed_checks, [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]),
       log_excerpt: "stub_test.exs:21 failed",
       approved: Keyword.fetch!(opts, :approved)
     }
