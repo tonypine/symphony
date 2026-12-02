@@ -400,8 +400,8 @@ it reads the records, the ledgers, what the orchestrator holds and the Initiativ
 | Field | What it holds |
 | --- | --- |
 | `epic` | The plan the ticket is part of, below; null when it has none, and on a plan ticket itself. |
-| `parent` | The ticket it is part of, from Symphony's own tree of its records (the tree the queue orders by: as the ticket's record names its parent, else as the parent's record lists it among its sub-issues), whether a split, a person or an adoption filed it and whether or not a run worked on it: `identifier`, `title`, `done`, `total` and `children` (`completed` for a done sub-ticket, else null). What a run's enrichment read from Linear does not decide it. Null when the tree names none. |
-| `sub_tickets` | The ticket's own sub-tickets in the same tree, with the sub-issues its poll lists that Symphony holds no record of: `identifier`, `title`, `state` and `situation` (null without a record), in their order inside it: the done ones first, oldest first, then the open ones in the stored queue order, then the unrecorded open ones. A cancelled one is left out. |
+| `parent` | The ticket it is part of, from Symphony's own tree of its records (the tree the queue orders by: as the ticket's record names its parent), whether a split, a person or an adoption filed it and whether or not a run worked on it: `identifier`, `title`, `done`, `total` and `children` (`completed` for a done sub-ticket, else null). What a run's enrichment read from Linear does not decide it. Null when the tree names none. |
+| `sub_tickets` | The ticket's own sub-tickets in the same tree (the tickets whose record names it as parent): `identifier`, `title`, `state` and `situation`, in their order inside it: the done ones first, oldest first, then the open ones in the stored queue order. A cancelled one is left out. |
 | `blocked_by` | Every blocker ever linked, below. |
 | `blocks` | The tickets it holds up, below. |
 | `related` | The related links of a tracked ticket: `identifier`, `title` and `state`. A ticket the orchestrator no longer tracks has none: its record does not keep them. |
@@ -767,7 +767,7 @@ An epic's node holds the tickets of the epic in progress (`tickets`, entries as 
 `issue_id` (null when Symphony holds no record of the epic), `identifier`, `title` and `repo_key`, with
 `counts` of the epic's tickets by state, which `total` sums: `done`, `in_progress`, `needs_person` (it
 waits on the Director), `needs_fix` (in Rework or CI Fix) and `not_started` (Backlog or Todo). The epic's
-tickets are the records naming it as their parent and the sub-issues its own record lists; a cancelled
+tickets are the records naming it as their parent; a cancelled
 one counts in none. An epic is a node only while one of its tickets is in progress; a ticket with no epic
 is an entry of its own.
 
@@ -832,8 +832,8 @@ yet.
 
 `queue.rows` is one page of the queue: every open ticket with a place in the stored queue that is not in
 work (it holds no slot, no run works on it, and no ancestor of it holds a slot or has a run), Backlog
-included, flat, in the stored order. A ticket's parent is its record's, else the ticket whose record
-lists it among its sub-issues, so a sub-ticket that never ran sits under its parent.
+included, flat, in the stored order. A ticket's parent is the one its own record names, which the
+read that files it writes, so a sub-ticket that never ran sits under its parent.
 
 | Field | What it holds |
 | --- | --- |

@@ -999,7 +999,7 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
   # The ticket's record, which joins the dispatch queue at its end (or at the end of its parent's
   # sub-tickets), in the order written.
   defp recorded(%Issue{} = issue) do
-    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, source_updated_at: DateTime.utc_now(), parent: issue.parent, sub_issues: issue.sub_issues}
+    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, source_updated_at: DateTime.utc_now(), parent: issue.parent}
     :ok = RunStore.put_ticket_state(TicketState.new("default", issue.id, attrs))
     issue
   end
@@ -1015,12 +1015,11 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
   defp sub(id, identifier, state, parent), do: issue(id, identifier, state, parent: %{identifier: parent, title: nil, done: 0, total: 1, children: []})
 
   # An epic, a sub-ticket of it that was split and waits on its own sub-tickets, and its leaves. A
-  # leaf that never ran names no parent on its record (Linear's parent is read when a run starts):
-  # only its parent's record lists it, among its sub-issues, as every poll reads them.
+  # leaf that never ran names its parent on its record too: the read that files it writes it.
   defp three_levels(leaves) do
     epic = recorded(epic("e", "MT-E", [{"m", "MT-M", "In Progress"}]))
     middle = recorded(%{epic("m", "MT-M", leaves) | parent: sub("m", "MT-M", "In Progress", "MT-E").parent})
-    {epic, middle, for({id, identifier, state} <- leaves, do: recorded(issue(id, identifier, state)))}
+    {epic, middle, for({id, identifier, state} <- leaves, do: recorded(sub(id, identifier, state, "MT-M")))}
   end
 
   defp holding(state, %Issue{} = issue) do

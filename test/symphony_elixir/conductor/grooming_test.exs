@@ -414,7 +414,8 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     setup ctx do
       SubIssueWait.reset_for_test("Waiting on sub-tickets")
       by_hand = [%{id: "h1", identifier: "MT-51", state: "Todo"}, %{id: "h2", identifier: "MT-52", state: "Done"}, %{id: "h3", identifier: "MT-53"}]
-      :ok = RunStore.update_ticket_state(ctx.issue_id, %{sub_issues: [%{id: "h4", identifier: "MT-54", state: "Backlog"}]})
+      # One more was filed under it since the issue was read: its record names the ticket as parent.
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "h4", issue_identifier: "MT-54", phase: "Backlog", parent: %{identifier: ctx.issue.identifier}})
       %{issue: %{ctx.issue | sub_issues: by_hand}}
     end
 

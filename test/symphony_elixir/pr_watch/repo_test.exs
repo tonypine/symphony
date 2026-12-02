@@ -133,6 +133,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     alias SymphonyElixir.PrWatch.RepoTest.FailingStore
 
     defdelegate list_ticket_states(repo_key), to: RunStore
+    defdelegate list_all_ticket_states(), to: RunStore
     defdelegate get_ticket_state(issue_id), to: RunStore
     defdelegate list_runs_with_status(status), to: FailingStore
     defdelegate put_ticket_pr_watch(repo_key, issue_id, identifier, watch), to: FailingStore
@@ -144,6 +145,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
   # The run store, failing every read and write the watcher makes.
   defmodule FailingStore do
     def list_ticket_states(_repo_key), do: {:error, :store_down}
+    def list_all_ticket_states, do: {:error, :store_down}
     def list_runs_with_status(_status), do: {:error, :store_down}
     def put_ticket_pr_watch(_repo_key, _issue_id, _identifier, _watch), do: {:error, :store_down}
     def get_github_updates(_key), do: {:error, :store_down}

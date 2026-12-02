@@ -865,8 +865,17 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
   # The current issue's record, which its sub-issues are scoped from.
   defp current!(attrs \\ %{}) do
+    {subs, attrs} = Map.pop(attrs, :sub_issues, [])
     attrs = Map.merge(%{issue_identifier: "TP-40", title: "The current issue"}, attrs)
     :ok = "default" |> TicketState.new("issue-current", attrs) |> TicketState.put_phase("In Progress") |> RunStore.put_ticket_state()
+
+    # A sub-ticket is one whose record names the current issue as parent.
+    for sub <- subs do
+      child = %{issue_identifier: sub.identifier, parent: %{identifier: attrs.issue_identifier}}
+      :ok = "default" |> TicketState.new(sub.id, child) |> TicketState.put_phase(sub.state) |> RunStore.put_ticket_state()
+    end
+
+    :ok
   end
 
   describe "linear_create_subissue" do

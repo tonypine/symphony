@@ -823,8 +823,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     end
 
     test "waiting on sub-tickets", ctx do
-      subs = [%{id: "msg-sub-#{ctx.n}", identifier: "MSG-SUB-#{ctx.n}", state: "Todo"}]
-      answered_in_state!(ctx, %{phase: "Waiting on sub-tickets", sub_issues: subs}, fn _record -> :ok end)
+      ticket!("MSG-SUB-#{ctx.n}", "msg-sub-#{ctx.n}", %{parent: %{identifier: ctx.record.issue_identifier}})
+      answered_in_state!(ctx, %{phase: "Waiting on sub-tickets"}, fn _record -> :ok end)
     end
   end
 
@@ -967,7 +967,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
   describe "a message on a sub-ticket" do
     setup ctx do
-      parent = ticket!("MSG-P#{ctx.n}", "msg-p-#{ctx.n}", %{phase: "Waiting on sub-tickets", sub_issues: [%{id: ctx.issue_id, identifier: ctx.record.issue_identifier, state: "In Progress"}]})
+      parent = ticket!("MSG-P#{ctx.n}", "msg-p-#{ctx.n}", %{phase: "Waiting on sub-tickets"})
       plan!(parent.issue_id)
       record = ticket!(ctx.record.issue_identifier, ctx.issue_id, %{phase: "In Progress", parent: %{id: parent.issue_id, identifier: parent.issue_identifier}})
       %{record: record, parent: parent}
@@ -999,8 +999,6 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     test "one turn of the parent reads every unread message of its sub-tickets, once each", ctx do
       other = ticket!("MSG-O#{ctx.n}", "msg-o-#{ctx.n}", %{phase: "In Progress", parent: %{id: ctx.parent.issue_id, identifier: ctx.parent.issue_identifier}})
       plan!(other.issue_id)
-      subs = for record <- [ctx.record, other], do: %{id: record.issue_id, identifier: record.issue_identifier, state: "In Progress"}
-      :ok = RunStore.update_ticket_state(ctx.parent.issue_id, %{sub_issues: subs})
       silent = {:ok, [Jason.encode!(%{"update" => nil, "tree" => []})], 100}
       replies = %{"message" => reply(), "child_message" => silent}
 

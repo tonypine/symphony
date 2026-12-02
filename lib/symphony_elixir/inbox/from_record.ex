@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Inbox.FromRecord do
   - otherwise one `:waiting` item when it waits in CI Fix on CI (`Item.from_ci_wait/1`), the one row
     that asks nothing of the Director;
   - otherwise one `:blocked` item when Symphony can't tell what it waits on
-    (`SymphonyElixir.Situation.not_known?/2`, with the snapshot's runs, retries and slot waits): the
+    (`SymphonyElixir.Situation.not_known?/3`, with the snapshot's runs, retries and slot waits): the
     ticket page's "Not known" status and this row are the same reading (`Item.from_not_known/1`).
 
   A record whose rows raise lists nothing and is logged with its ticket; the other records still
@@ -55,10 +55,11 @@ defmodule SymphonyElixir.Inbox.FromRecord do
     working_ids = working_ids(snapshot)
     watched_states = snapshot |> Map.get(:watching, []) |> Map.new(&{&1.issue_id, &1.state})
 
+    records = Enum.map(records, &TicketState.normalize/1)
+
     records
-    |> Enum.map(&TicketState.normalize/1)
     |> Enum.filter(&is_binary(&1.issue_id))
-    |> Enum.flat_map(&record_items(&1, settings_fun, snapshot))
+    |> Enum.flat_map(&record_items(&1, settings_fun, {snapshot, records}))
     |> Enum.reject(&(MapSet.member?(working_ids, &1.issue_id) or left_review?(&1, watched_states, settings_fun)))
     |> Enum.map(&%{&1 | state: Map.get(watched_states, &1.issue_id, &1.state)})
     |> with_clarify(snapshot)
@@ -81,12 +82,12 @@ defmodule SymphonyElixir.Inbox.FromRecord do
 
   # One ticket's record that cannot be read as rows lists nothing, and the others still list: the
   # failure is logged with the ticket, so one bad record never takes the whole Inbox down.
-  defp record_items(record, settings_fun, snapshot) do
+  defp record_items(record, settings_fun, {snapshot, records}) do
     settings = settings_fun.(record.repo_key)
 
     case Item.from_plan_brief(record, settings) do
       %{} = plan -> [plan]
-      nil -> questions_or_pause(record, fn -> Situation.live_facts(snapshot, DateTime.utc_now(), settings) end)
+      nil -> questions_or_pause(record, fn -> Situation.live_facts(snapshot, DateTime.utc_now(), settings) end, records)
     end
   rescue
     error ->
@@ -96,14 +97,15 @@ defmodule SymphonyElixir.Inbox.FromRecord do
   end
 
   # `live` reads the snapshot's runs, retries and slot waits only for a ticket nothing else lists.
-  defp questions_or_pause(record, live) do
+  defp questions_or_pause(record, live, records) do
     case Enum.filter(record.questions, &(&1.state == :open)) do
-      [] -> List.wrap(Item.from_pause(record, record.pause) || Item.from_ci_wait(record) || not_known(record, live))
+      [] -> List.wrap(Item.from_pause(record, record.pause) || Item.from_ci_wait(record) || not_known(record, live, records))
       open -> Enum.map(open, &Item.from_question(record, &1))
     end
   end
 
-  defp not_known(record, live), do: if(Situation.not_known?(record, live.()), do: Item.from_not_known(record))
+  # The records the Inbox already read say the ticket's sub-tickets: no other read is made for them.
+  defp not_known(record, live, records), do: if(Situation.not_known?(record, live.(), records), do: Item.from_not_known(record))
 
   defp with_clarify(items, snapshot) do
     listed = MapSet.new(items, & &1.issue_id)

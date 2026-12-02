@@ -1035,7 +1035,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert [%{text: "What the review found.", source: "parent", from: "TP-500"}] = TicketPlan.ask(child.issue_id)
 
       # The parent lists it, and waits on nothing: a follow-up holds no ticket back.
-      assert Enum.any?(record!("issue-parent").sub_issues, &(&1.id == child.issue_id))
+      assert Enum.any?(subs_of("TP-500"), &(&1.id == child.issue_id))
       assert depends_on("issue-parent") == []
 
       assert Linear.CommentRegistry.created_subissues(registry) == %{child.issue_identifier => child.issue_id}
@@ -1103,7 +1103,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert message =~ "disk_full"
       assert Linear.CommentRegistry.created_subissues(registry) == %{}
-      assert record!("issue-parent").sub_issues == []
+      assert subs_of("TP-500") == []
     end
   end
 
@@ -1120,7 +1120,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       child = record!(issue["id"])
       assert {child.repo_key, child.phase, child.parent.identifier, child.observed_from} == {"repo-a", "Todo", "TP-500", :created}
       assert TicketState.linear_behind?(child)
-      assert Enum.any?(record!("issue-parent").sub_issues, &(&1.id == child.issue_id))
+      assert Enum.any?(subs_of("TP-500"), &(&1.id == child.issue_id))
       assert depends_on(child.issue_id) == [{"issue-old", "TP-50"}]
       assert depends_on("issue-parent") == [{child.issue_id, child.issue_identifier}]
 
@@ -1190,7 +1190,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
         assert {:ok, _response} = Linear.create_subissue(context, %{"title" => "Slice #{n}", "description" => "body"}, @no_linear)
       end
 
-      assert record!("issue-parent").sub_issues |> length() == 12
+      assert subs_of("TP-500") |> length() == 12
       assert registry |> Linear.CommentRegistry.created_subissues() |> map_size() == 12
     end
 
@@ -2546,13 +2546,23 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   # team, project, assignee, priority, labels and the sub-tickets it lists. Returns a session for it,
   # with a fresh per-run registry.
   defp parent!(attrs \\ %{}) do
+    {subs, attrs} = Map.pop(attrs, :sub_issues, [])
     attrs = Map.merge(%{issue_identifier: "TP-500", title: "The parent", team: %{key: "RepoA"}, project: %{id: "project-1"}, assignee: "user-1", priority: 3}, attrs)
     :ok = "repo-a" |> TicketState.new("issue-parent", attrs) |> TicketState.put_phase("In Progress") |> RunStore.put_ticket_state()
+
+    # A sub-ticket is one whose record names the parent.
+    for sub <- subs do
+      child = %{issue_identifier: sub.identifier, parent: %{identifier: attrs.issue_identifier}}
+      :ok = "repo-a" |> TicketState.new(sub.id, child) |> TicketState.put_phase(sub.state) |> RunStore.put_ticket_state()
+    end
+
     {:ok, registry} = Linear.CommentRegistry.start_link()
     %{issue: %Issue{id: "issue-parent"}, comment_registry: registry}
   end
 
   defp record!(issue_id), do: issue_id |> RunStore.get_ticket_state() |> TicketState.normalize()
+
+  defp subs_of(identifier), do: TicketState.sub_tickets(RunStore.list_all_ticket_states(), identifier)
 
   defp successful_file_upload_linear_client(test_pid, upload_headers \\ []) do
     fn query, variables, _opts ->

@@ -1851,13 +1851,16 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp block_current_issue(response, _placement, _state_name, _created, _parent), do: {:ok, response}
 
-  # Only siblings may block the new sub-issue: the current issue's sub-tickets as its record lists
-  # them, plus the ones this run created.
+  # Only siblings may block the new sub-issue: the current issue's sub-tickets (the records that name
+  # it as parent), plus the ones this run created.
   defp resolve_blockers([], _parent, _registry), do: {:ok, []}
 
   defp resolve_blockers(identifiers, parent, registry) do
+    records = with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []) |> List.wrap() |> Enum.map(&TicketState.normalize/1)
+
     siblings =
-      parent.sub_issues
+      records
+      |> TicketState.sub_tickets(parent.issue_identifier)
       |> Enum.filter(&(is_binary(&1.identifier) and is_binary(&1.id)))
       |> Map.new(&{&1.identifier, &1.id})
       |> Map.merge(CommentRegistry.created_subissues(registry))

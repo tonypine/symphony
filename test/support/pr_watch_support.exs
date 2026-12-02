@@ -82,7 +82,9 @@ defmodule SymphonyElixir.PrWatchSupport do
   @doc """
   Writes Symphony's record of each of `issues` as the test's Linear holds it, which is what the
   watcher reads its tickets from: the issue's state as the record's phase, and its title,
-  description, labels, sub-issues and the rest. An issue with no repo key is filed under
+  description, labels and the rest. Each of its sub-issues is a record of its own that names it as
+  parent, which is the one place Symphony keeps that: a sub-issue with no record yet gets one, in
+  the state the issue lists it in. An issue with no repo key is filed under
   `repo_key`. A record already there keeps everything else (its PR watch, its pause). Each ticket
   of `gone` (ids) leaves the watched set as a ticket Linear removed: its record is marked removed.
   """
@@ -100,7 +102,6 @@ defmodule SymphonyElixir.PrWatchSupport do
         labels: issue.labels || [],
         priority: issue.priority,
         assignee: issue.assignee_id,
-        sub_issues: issue.sub_issues || [],
         parent: issue.parent,
         url: issue.url,
         created_at: issue.created_at,
@@ -115,10 +116,31 @@ defmodule SymphonyElixir.PrWatchSupport do
       end
     end
 
+    for %Issue{identifier: identifier, sub_issues: [_ | _] = sub_issues} = issue when is_binary(identifier) <- issues,
+        %{id: sub_id} = sub when is_binary(sub_id) <- sub_issues do
+      # One mirrored as an issue of its own keeps the state that issue has.
+      mirrored? = Enum.any?(issues, &match?(%Issue{id: ^sub_id}, &1))
+      mirror_sub_ticket!(issue.repo_key || repo_key, sub, %{identifier: identifier, title: issue.title}, mirrored?, now)
+    end
+
     for issue_id <- gone, RunStore.get_ticket_state(issue_id) != nil do
       :ok = RunStore.update_ticket_state(issue_id, %{removed_at: now})
     end
 
     :ok
+  end
+
+  defp mirror_sub_ticket!(repo_key, %{id: sub_id} = sub, parent, mirrored?, now) do
+    state = Map.get(sub, :state)
+
+    case RunStore.get_ticket_state(sub_id) do
+      nil ->
+        filed = %{repo_key: repo_key, issue_id: sub_id, issue_identifier: Map.get(sub, :identifier), phase: state, parent: parent}
+        :ok = RunStore.put_ticket_state(Map.put(filed, :observed_at, now))
+
+      _record ->
+        moved = if mirrored? or not is_binary(state), do: %{}, else: %{phase: state}
+        :ok = RunStore.update_ticket_state(sub_id, Map.put(moved, :parent, parent))
+    end
   end
 end

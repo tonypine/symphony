@@ -396,15 +396,16 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
     test "a ticket that already has sub-tickets lists them, for a split to adopt", ctx do
       family = family!(ctx)
-      known = %{id: family.sibling.issue_id, identifier: family.sibling.issue_identifier, state: "Done"}
-      parent = Map.put(family.parent, :sub_issues, [known, %{id: "untracked", identifier: "NEW-1", state: "Backlog"}])
+      # A list of sub-issues an older build stored on its record is not read: the tickets whose
+      # record names it as parent are.
+      parent = Map.put(family.parent, :sub_issues, [%{id: "untracked", identifier: "NEW-1", state: "Backlog"}])
 
-      assert Facts.build(parent, "grooming", token_cap: nil).sub_tickets == [
-               %{identifier: family.sibling.issue_identifier, title: "The API filter", state: "Done"},
-               %{identifier: "NEW-1", title: nil, state: "Backlog"}
-             ]
+      sub_tickets = Facts.build(parent, "grooming", token_cap: nil).sub_tickets
+      assert length(sub_tickets) == 3
+      assert %{identifier: family.sibling.issue_identifier, title: "The API filter", state: "Done"} in sub_tickets
+      assert %{identifier: ctx.identifier, title: ctx.record.title, state: ctx.record.phase} in sub_tickets
 
-      assert Facts.build(Map.put(family.parent, :sub_issues, :unknown), "grooming", token_cap: nil).sub_tickets == []
+      assert Facts.build(family.sibling, "grooming", token_cap: nil).sub_tickets == []
     end
 
     test "a parent Symphony does not track, or one with no plan yet, gives what there is", ctx do
@@ -431,8 +432,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       url = "https://github.com/acme/app/pull/77"
       :ok = SymphonyElixir.TicketPullRequest.put(ctx.repo, family.sibling.issue_id, %{pr_url: url})
       :ok = SymphonyElixir.TicketPullRequest.mark_finished(ctx.repo, url, "merged")
-      known = %{id: family.sibling.issue_id, identifier: family.sibling.issue_identifier, state: "Done"}
-      parent = Map.put(family.parent, :sub_issues, [known, %{id: "untracked", identifier: "NEW-1", state: "Canceled"}])
+      parent = family.parent
 
       facts = Facts.build(parent, "final_check", token_cap: nil)
 
@@ -445,23 +445,23 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert facts.checks == [%{id: "c1", kind: "outcome", statement: "The list is filtered.", proof: "test", state: "open"}]
       assert facts.rounds == %{made: 1, limit: 3, left: 2}
 
-      assert facts.sub_tickets == [
-               %{
-                 identifier: family.sibling.issue_identifier,
-                 title: "The API filter",
-                 phase: "Done",
-                 state: "Done",
-                 pull_request: "merged",
-                 plan: "The API takes a filter.",
-                 checks: [%{id: "c1", kind: "outcome", statement: "The list is filtered.", proof: "test", state: "open"}],
-                 notes: [%{event_id: found.id, tag: "discovery", text: "The endpoint pages by 50."}],
-                 asks: [%{event_id: child_ask.id, source: "parent", from: family.parent.issue_identifier, text: "Add it."}]
-               },
-               %{identifier: "NEW-1", state: "Canceled"}
-             ]
+      # Each ticket whose record names it as parent, with what its own record and events hold.
+      assert length(facts.sub_tickets) == 3
+
+      assert Enum.find(facts.sub_tickets, &(&1.identifier == family.sibling.issue_identifier)) == %{
+               identifier: family.sibling.issue_identifier,
+               title: "The API filter",
+               phase: "Done",
+               state: "Done",
+               pull_request: "merged",
+               plan: "The API takes a filter.",
+               checks: [%{id: "c1", kind: "outcome", statement: "The list is filtered.", proof: "test", state: "open"}],
+               notes: [%{event_id: found.id, tag: "discovery", text: "The endpoint pages by 50."}],
+               asks: [%{event_id: child_ask.id, source: "parent", from: family.parent.issue_identifier, text: "Add it."}]
+             }
 
       assert {:ok, _json} = Jason.encode(facts)
-      assert %{junction: "sub_ticket_ended", sub_tickets: [_tracked, _untracked]} = Facts.build(parent, "sub_ticket_ended", token_cap: nil)
+      assert %{junction: "sub_ticket_ended", sub_tickets: [_one, _two, _three]} = Facts.build(parent, "sub_ticket_ended", token_cap: nil)
       # A ticket with no plan reads as at any other junction.
       assert %{ticket: %{problem: _problem}} = Facts.build(ctx.record, "final_check", token_cap: nil)
     end
@@ -471,20 +471,13 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     test "the tree reaches every ticket under the parent: state, merge and each check's proof, at any depth", ctx do
       n = System.unique_integer([:positive])
       ticket = fn id, phase, parent -> %{repo_key: ctx.repo, issue_id: "#{id}-#{n}", issue_identifier: "#{id}-#{n}", phase: phase, title: id, parent: parent} end
-      root = ticket.("ROOT", "Waiting on sub-tickets", nil)
-      middle = ticket.("MID", "Done", %{identifier: root.issue_identifier})
+      middle = ticket.("MID", "Done", %{identifier: "ROOT-#{n}"})
       first = ticket.("ONE", "Done", %{identifier: middle.issue_identifier})
       second = ticket.("TWO", "Done", %{identifier: middle.issue_identifier})
-      link = &%{id: &1.issue_id, identifier: &1.issue_identifier, state: "Done"}
-      # TWO's record names MID back as its sub-ticket: the walk does not go round.
-      sub_issues = %{
-        root => [link.(middle)],
-        middle => [link.(first), link.(second)],
-        first => [],
-        second => [link.(middle)]
-      }
+      # ROOT's record names TWO as its parent: the records go round, and the walk does not.
+      root = ticket.("ROOT", "Waiting on sub-tickets", %{identifier: second.issue_identifier})
 
-      for {record, subs} <- sub_issues, do: :ok = RunStore.put_ticket_state(Map.put(record, :sub_issues, subs))
+      for record <- [root, middle, first, second], do: :ok = RunStore.put_ticket_state(record)
       for record <- [root, middle, first, second], do: {:ok, _plan} = TicketPlan.write(ctx.repo, record.issue_id, plan())
 
       for {record, pr} <- [{first, 1615}, {second, 1616}] do
@@ -498,7 +491,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       details = "The final check passed on its sub-tickets #{first.issue_identifier}, #{second.issue_identifier}, which ended Done."
       {:ok, by_subs} = SymphonyElixir.TicketChecks.prove(ctx.repo, middle.issue_id, %{check_id: "c1", by: "sub_tickets", details: details})
 
-      facts = Facts.build(TicketState.normalize(Map.put(root, :sub_issues, sub_issues[root])), "final_check", token_cap: nil)
+      facts = Facts.build(TicketState.normalize(root), "final_check", token_cap: nil)
       statement = "The list is filtered."
       check = &Map.merge(%{id: "c1", kind: "outcome", statement: statement, proof: "test", state: "proved"}, %{proved_by: &1})
 
@@ -526,9 +519,9 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       assert by_ci_id == by_ci.id
       refute Map.has_key?(two, :asks)
-      # MID is already on the path: it is listed under TWO, and not entered again.
-      assert [%{identifier: mid_identifier} = again] = two.sub_tickets
-      assert mid_identifier == middle.issue_identifier
+      # ROOT is already on the path: it is listed under TWO, and not entered again.
+      assert [%{identifier: root_identifier} = again] = two.sub_tickets
+      assert root_identifier == root.issue_identifier
       refute Map.has_key?(again, :sub_tickets)
       assert {:ok, _json} = Jason.encode(facts)
     end

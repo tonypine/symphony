@@ -193,11 +193,12 @@ defmodule SymphonyElixir.EpicReviewTest do
 
   # The epic's record lists `children` as its sub-tickets, each on Symphony's records too.
   defp children!(children) do
-    for %{id: id, identifier: identifier} <- children do
-      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: id, issue_identifier: identifier, phase: "Todo"})
-    end
+    # A sub-ticket is one whose record names the epic as parent.
+    parent = %{identifier: "TP-823"}
 
-    :ok = RunStore.update_ticket_state(@issue_id, %{sub_issues: children})
+    for %{id: id, identifier: identifier} <- children do
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: id, issue_identifier: identifier, phase: "Todo", parent: parent})
+    end
   end
 
   defp verdict_runs do

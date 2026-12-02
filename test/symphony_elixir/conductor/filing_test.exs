@@ -329,7 +329,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
       assert [%{source: "parent", from: ^from, text: "## Problem" <> _rest}] = TicketPlan.ask(id)
       # The parent lists it on its record; nothing read either back.
-      assert [%{id: ^id, identifier: ^identifier}] = RunStore.get_ticket_state(ctx.issue_id).sub_issues
+      assert [%{id: ^id, identifier: ^identifier}] = SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), from)
       assert [%{payload: %{kind: "split_off", identifier: ^identifier}}] = events(ctx.issue_id, "ticket.filed")
       assert [%{payload: %{from: ^from}}] = events(id, "ticket.filed_from")
 

@@ -227,7 +227,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     parent_identifier = issue.identifier
     assert %{shape: "split", sub_tickets: [%{identifier: first_identifier}, planned]} = TicketPlan.current(issue_id)
     second_identifier = planned.identifier
-    assert [%{id: first_id}, %{id: second_id}] = RunStore.get_ticket_state(issue_id).sub_issues
+    assert [%{id: first_id}, %{id: second_id}] = SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), RunStore.get_ticket_state(issue_id).issue_identifier)
     first = first_id |> RunStore.get_ticket_state() |> TicketState.normalize()
     second = second_id |> RunStore.get_ticket_state() |> TicketState.normalize()
     assert %{phase: "Todo", title: "The API", issue_identifier: ^first_identifier, parent: parent} = first
@@ -262,7 +262,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert grooming_prompt =~ "this turn is Grooming"
 
     # A dispatch that finds it again holds it: a groomed ticket in the waiting state gets no run.
-    waiting = %{issue | state: @waiting, sub_issues: Enum.map(RunStore.get_ticket_state(issue_id).sub_issues, &Map.put(&1, :state, "Todo"))}
+    waiting = %{issue | state: @waiting, sub_issues: Enum.map(SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), RunStore.get_ticket_state(issue_id).issue_identifier), &Map.put(&1, :state, "Todo"))}
     assert SubIssueWait.held?(waiting, ["Done", "Canceled"], Config.settings!())
     state = Orchestrator.dispatch_chosen_issues_for_test([waiting], orchestrator_state())
     assert state.running == %{}

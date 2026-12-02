@@ -214,8 +214,37 @@ defmodule SymphonyElixir.TicketCreationTest do
       siblings = ["sub-1", issue_id, "sub-2"] |> Enum.map(&stored/1) |> Enum.sort_by(& &1.sort_key)
       assert ["TP-2", identifier, "TP-3"] = Enum.map(siblings, & &1.issue_identifier)
       assert identifier == record.issue_identifier
-      assert Enum.any?(stored("parent-1").sub_issues, &(&1.id == issue_id))
+      # Its own record says it is under the parent: nothing is written on the parent's record.
+      assert stored("parent-1").sub_issues == []
+      assert {:ok, %Issue{sub_issues: sub_issues}} = TicketRecord.fetch("parent-1")
+      assert Enum.any?(sub_issues, &(&1.id == issue_id))
       refute_received {:fetch_issue_states_by_ids, _ids}
+    end
+
+    test "a ticket created under a parent is one of the parent's sub-tickets at once: the parent waits on it, and sees it end" do
+      put_record!("parent-1", "TP-1", %{title: "The epic", phase: "Waiting on sub-tickets", labels: ["plan"], observed_at: DateTime.utc_now()})
+      before = RunStore.get_ticket_state("parent-1")
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+      terminal = Config.settings!().tracker.terminal_states
+
+      issue_id = create!(%{parent: "TP-1"})
+      %{issue_identifier: identifier} = created = stored(issue_id)
+
+      # It has no Linear issue yet; its record names the parent by the parent's own identifier.
+      assert TicketState.linear_behind?(created)
+      assert created.parent.identifier == "TP-1"
+      assert_received {:ticket_record, _repo_key, "parent-1", :changed, [:sub_issues]}
+      assert RunStore.get_ticket_state("parent-1") == before
+
+      assert {:ok, %Issue{sub_issues: [%{id: ^issue_id, identifier: ^identifier, state: "Todo"}]} = parent} = TicketRecord.fetch("TP-1")
+      assert [%{id: ^issue_id}] = Issue.open_sub_issues(parent, terminal)
+      assert Issue.waiting_on_sub_issues?(parent, terminal)
+
+      :ok = SymphonyElixir.TicketSignals.record_phase(Config.repo_key!(), issue_id, "Done")
+      assert_received {:ticket_record, _repo_key, "parent-1", :changed, [:sub_issues]}
+      assert {:ok, %Issue{sub_issues: [%{id: ^issue_id, state: "Done"}]} = parent} = TicketRecord.fetch("TP-1")
+      assert Issue.open_sub_issues(parent, terminal) == []
+      refute Issue.waiting_on_sub_issues?(parent, terminal)
     end
 
     test "a top-level ticket goes to the top, before a ticket, or at the end" do
@@ -569,7 +598,8 @@ defmodule SymphonyElixir.TicketCreationTest do
       assert TicketState.linear_behind?(stored)
       assert [%{source: "parent", from: "TP-1", text: "The exporter drops rows."}] = TicketPlan.ask(record.issue_id)
       assert [%{payload: %{kind: "split_off", from: "TP-1"}}] = TicketEvents.query(record.issue_id, types: ["ticket.filed_from"])
-      assert Enum.any?(stored("parent-1").sub_issues, &(&1.id == record.issue_id))
+      assert {:ok, %Issue{sub_issues: sub_issues}} = TicketRecord.fetch("parent-1")
+      assert Enum.any?(sub_issues, &(&1.id == record.issue_id))
 
       assert %{candidates: [%Issue{id: id}]} = Candidates.from_records(repo_key, [stored], Config.settings!())
       assert id == record.issue_id

@@ -622,11 +622,13 @@ defmodule SymphonyElixir.SubIssueWaitTest do
         repo_key: "default"
       }
 
-      running = %{waiting | id: "waiting-running", identifier: "MT-1705"}
-      claimed = %{waiting | id: "waiting-claimed", identifier: "MT-1706"}
-      breakdown = %{waiting | id: "waiting-breakdown", identifier: "MT-1707", labels: ["breakdown"]}
+      # Each ticket has sub-tickets of its own: a sub-ticket's record names one parent.
+      own = fn tag -> Enum.map(sub_issues, &%{&1 | id: "#{&1.id}-#{tag}"}) end
+      running = %{waiting | id: "waiting-running", identifier: "MT-1705", sub_issues: own.("running")}
+      claimed = %{waiting | id: "waiting-claimed", identifier: "MT-1706", sub_issues: own.("claimed")}
+      breakdown = %{waiting | id: "waiting-breakdown", identifier: "MT-1707", labels: ["breakdown"], sub_issues: own.("breakdown")}
       state = %{state | running: %{"waiting-running" => %{}}, claimed: MapSet.new(["waiting-claimed"])}
-      moved_by_person = %{waiting | id: "waiting-moved", identifier: "MT-1709"}
+      moved_by_person = %{waiting | id: "waiting-moved", identifier: "MT-1709", sub_issues: own.("moved")}
       tracked = [waiting, running, claimed, breakdown, moved_by_person]
       Application.put_env(:symphony_elixir, :memory_tracker_issues, tracked)
       merged = ["waiting", "waiting-running", "waiting-claimed", "waiting-breakdown"]
@@ -652,9 +654,10 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       # A sub-ticket filed since the cached poll keeps it waiting; one whose record is marked removed is
       # left too. Each close reads the ticket's record again.
       put_ticket_phase("default", "waiting", @waiting)
-      :ok = RunStore.update_ticket_state("waiting", %{sub_issues: sub_issues ++ [%{id: "child-4", identifier: "MT-1708", state: "Todo"}]})
+      :ok = RunStore.put_ticket_state(TicketState.new("default", "child-4", %{issue_identifier: "MT-1708", phase: "Todo", parent: %{identifier: "MT-1701"}}))
       Orchestrator.close_finished_parents_for_test([waiting], state)
-      :ok = RunStore.update_ticket_state("waiting", %{sub_issues: sub_issues, removed_at: DateTime.utc_now()})
+      :ok = RunStore.delete_ticket_state("child-4")
+      :ok = RunStore.update_ticket_state("waiting", %{removed_at: DateTime.utc_now()})
       Orchestrator.close_finished_parents_for_test([waiting], state)
       refute_received {:memory_tracker_state_update, _issue_id, _state}
 
@@ -819,6 +822,10 @@ defmodule SymphonyElixir.SubIssueWaitTest do
           sub_issues: [%{id: "child-1", identifier: "MT-1502", state: "Todo"}]
         }
       ])
+
+      # Its sub-ticket's record names it as parent; the poll returns the parent alone.
+      child = %{issue_identifier: "MT-1502", phase: "Human Review", parent: %{identifier: "MT-1501"}, observed_at: DateTime.utc_now()}
+      :ok = RunStore.put_ticket_state(TicketState.new("default", "child-1", child))
 
       orchestrator_name = Module.concat(__MODULE__, :ParkingOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)

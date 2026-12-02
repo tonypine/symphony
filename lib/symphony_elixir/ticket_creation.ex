@@ -31,7 +31,9 @@ defmodule SymphonyElixir.TicketCreation do
   id Symphony chose for its Linear issue (no key yet) and the `:linear_issue` mark: its Linear copy
   is behind (`SymphonyElixir.TicketState.linear_behind?/1`). Its dependencies are stored and its
   place set in the same transaction. Then its ask is recorded (`ask.recorded`, source `control`),
-  its parent's record lists it (`SymphonyElixir.TicketSignals.sync_parent/1`), the new record is
+  its parent is announced as changed (`SymphonyElixir.TicketSignals.announce_parent/1`: the new
+  record names its parent, which is what makes it that ticket's sub-ticket, and nothing is written
+  on the parent), the new record is
   announced (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`) and the
   orchestrator walks its candidates again (`SymphonyElixir.Orchestrator.queue_changed/1`), so it
   can dispatch at once. Last, outside the request, the Linear issue is created
@@ -126,7 +128,7 @@ defmodule SymphonyElixir.TicketCreation do
       issue_id = record.issue_id
       recorded_ask(request, issue_id, opts)
       recorded_filed_from(request, issue_id)
-      :ok = TicketSignals.sync_parent(issue_id)
+      :ok = TicketSignals.announce_parent(issue_id)
       changed = [:phase, :title, :description, :priority, :parent]
       :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo, issue_id, changed)
       Orchestrator.queue_changed(Keyword.get(opts, :orchestrator, Orchestrator))
