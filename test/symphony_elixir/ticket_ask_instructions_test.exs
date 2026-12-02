@@ -61,7 +61,6 @@ defmodule SymphonyElixir.TicketAskInstructionsTest do
       flat = String.replace(prompt, ~r/\s+/, " ")
       assert flat =~ "The ticket's ask and plan are Symphony's record, read with `ticket_plan()`.", name
       assert flat =~ "the ticket's ask and plan (the `ticket_plan` tool) plus its comments give no unambiguous acceptance criteria", name
-      assert flat =~ "If the ticket's ask or plan (the `ticket_plan` tool) or its comments include `Validation`", name
     end
   end
 end

@@ -6,11 +6,10 @@ In this repository, a QA pass of the Director has two environments: the committe
 
 ## Step 2: Execution phase (Todo -> In Progress -> Code Review)
 
-1.  Determine current repo state (`branch`, `git status`, `HEAD`) and verify the kickoff `pull` sync result is already recorded in a `note` (`ticket_events`) before implementation continues.
+1.  Determine current repo state (`branch`, `git status`, `HEAD`).
 2.  If current issue state is `Todo`, move it to `In Progress`; otherwise leave the current state unchanged.
-3.  Load the plan you recorded (`ticket_events`) and treat it as the active execution checklist.
-    - Record a new `note` whenever reality changes (scope, risks, validation approach, discovered tasks).
-4.  Implement against the hierarchical TODOs:
+3.  Work from the ticket's plan and its checks (`ticket_plan`).
+4.  Implement against the plan:
     - For tickets that started as `Todo` with an attached PR, run the full PR feedback sweep protocol immediately after kickoff and before new feature work.
     - Write the ticket's brief before anything else you record: the first `ticket_record` of your first delegated step is a `brief.written`, with `text` (what the ticket does and why, in a person's words, under 1,200 characters: no module names, no endpoint paths, no backticks) and `walkthrough` (the steps a person takes to see it work, as prose). The newest brief is the one the Director shows first and every later run's prompt carries in the ticket's history; the Linear description stays as it is.
     - Record your work on the ticket's history as you go, with `ticket_record`: `step.completed` for each delegated step of the step list when you end it (its `outcome`: `passed`, `failed` with the step it `returns_to`, or `skipped` with a `reason`), `evidence` for every screenshot or output you attach (a `caption` saying what it shows, and the files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`, which refuses a field its type lacks; a measured value goes in the payload's `measures`, one object each with what was measured as `name`, the number as `value`, its `unit`, and `expected` when there is an expected number), and a `note` for a choice a later run should know. The tool's description lists every type's payload shape, and a refused call writes nothing and returns the valid shape. The Director's timeline shows these events as the run works.
@@ -34,7 +33,7 @@ In this repository, a QA pass of the Director has two environments: the committe
     - When the ticket has a `## User walkthrough`, record the proof of every step an automated test in this PR covers, before you end the code step, once its test passes: call `linear_record_walkthrough_proofs` with each step's number and its test. It records each proof as an `evidence` event with `proof` (the step and the test) on the ticket's history and leaves the description as it is. Name the test as the code has it: its file path (with the test name after it), a test or scenario name as written, a describe plus a test name as the ExUnit report prints it, or a Swift test's class plus method (`TimelineKeysTests testItWorks`). A test Symphony cannot find in your checkout is refused when you record it, and the refusal names these forms. Name only tests in this PR, and never a check name: the tool refuses a ` › ` separator. Leave a step no test covers as it is, for QA; the tool refuses a step its author marked `Proved by: QA`. A recorded proof is complete: QA does not walk the step and reads no CI for it, and CI runs the test on the pull request and gates the merge.
 {% if run.step_runner %}7.  The `handoff` step pushes. When the step list reaches it, the build, checks and tests passed on your changes.
     - `github_push_branch` skips repo hooks, so when the push changes an Elixir file it needs the result of `.githooks/pre-push --head` for the commit it pushes. Run that command in your shell after your last commit: it records the result in `tmp/push-check`. The tool refuses the push when the result is missing, is for another commit, or names a failed check; fix what it names, commit, run the command again and push. Never use `git push --no-verify`.
-    - After committing and before pushing, run `git diff origin/main..HEAD` and review it for stray debug statements, hardcoded test values, temporary proof edits, unintended files outside the ticket's scope, and incomplete hunks. Only push after this review is clean, and record `diff reviewed — clean` in a `note` with `ticket_record`.
+    - After committing and before pushing, run `git diff origin/main..HEAD` and review it for stray debug statements, hardcoded test values, temporary proof edits, unintended files outside the ticket's scope, and incomplete hunks. Only push after this review is clean.
 {% else %}7.  Before every `git push` attempt, confirm the push check passes; if it fails, address it and rerun until green.
     - `git push` runs the repo's `.githooks/pre-push` hook, which reruns the format, compile and credo checks on the Elixir files the push changes and rejects the push when one fails. Never use `git push --no-verify`. When the hook fails, fix the issue it names (it prints the fixing command), commit, and push again.
     - `github_push_branch` skips repo hooks, so when the push changes an Elixir file it needs the result of `.githooks/pre-push --head` for the commit it pushes. Run that command in your shell after your last commit: it runs the same checks in your sandbox and records the result in `tmp/push-check`. The tool refuses the push when the result is missing, is for another commit, or names a failed check; fix what it names, commit, run the command again and push. A push that changes no Elixir file needs no result.
@@ -44,7 +43,6 @@ In this repository, a QA pass of the Director has two environments: the committe
       - unintended file changes outside the ticket's scope,
       - incomplete hunks, half-finished removals, or reverted-only placeholders.
     - Only push after this review is clean.
-    - Record the push check's result and `diff reviewed — clean` in a `note` with `ticket_record` before each push.
 {% endif %}8.  Attach PR URL to the issue.
     - Ensure the GitHub PR has label `symphony` (add it if missing).
     - Ensure the PR body is reviewer-facing and follows `.github/pull_request_template.md`:
@@ -59,13 +57,11 @@ In this repository, a QA pass of the Director has two environments: the committe
       - Render SwiftUI views offscreen with `ImageRenderer` instead (no `NSApplication`, no window), write the PNG with ImageIO, and attach that. Compile it with plain `swiftc -module-cache-path <workspace dir>`.
       - When a view can't be rendered offscreen, or the ticket wants the running app, leave the screenshots to the QA pass, which runs the app on the QA VM, and say so in a `note` with `ticket_record`.
 9.  Merge latest `origin/main` into branch and resolve conflicts{% if run.step_runner %} during the `code` step, before you end it, so the step list's checks run on the merge{% else %}, and rerun checks{% endif %}.
-10. Record final handoff notes (commit + validation summary) in a `note` with `ticket_record`.
-    - Record in a `note` too what was unclear or confusing in task execution, with concise bullets.
+10. Record in a `note` with `ticket_record` what was unclear or confusing in the task.
     - Do not post any additional completion summary comment.
 11. Before the handoff push, sweep PR feedback and checks:
     - Read the PR `Manual QA Plan` comment (when present) and use it to sharpen UI/runtime test coverage for the current change.
     - Run the full PR feedback sweep protocol.
-    - Confirm every required ticket-provided validation/test-plan item is complete.
 12. Then hand off: push the branch and open the PR (or update it). That push is the handoff signal; Symphony moves the ticket to `Code Review` itself.
     - Before the push, when the work changed what the ticket does (a part dropped, added or reshaped), write a new `brief.written` that says what it does now; the newest one replaces the brief.
     - Do not ask for `Code Review` (or `QA`, `Merging`) with `linear_update_state`: it is refused, because those states are the handoff's and the verdicts' to enter.

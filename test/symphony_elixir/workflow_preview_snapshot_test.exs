@@ -33,7 +33,6 @@ defmodule SymphonyElixir.WorkflowPreviewSnapshotTest do
     flat = String.replace(prompt, ~r/\s+/, " ")
 
     assert flat =~ "Write the walkthrough end to end, in plain words from the user's seat, and name no test and no check in it."
-    assert flat =~ "copy its numbered steps and expected results into that criterion verbatim, with any `Proved by:` line a step has"
     assert flat =~ "Each walkthrough step is proved in one place, and you name it"
     assert flat =~ "record the proof of every step an automated test in this PR covers, before you end the code step, once its test passes: call `linear_record_walkthrough_proofs`"
     assert flat =~ "Name only tests in this PR, and never a check name: the tool refuses a ` › ` separator."
@@ -59,7 +58,7 @@ defmodule SymphonyElixir.WorkflowPreviewSnapshotTest do
     flat = String.replace(prompt, ~r/\s+/, " ")
 
     assert flat =~ "If the issue above has a `## Plan` and a `## Checks` section, the ticket has a plan: work from its checks."
-    assert flat =~ "Otherwise the two walkthrough bullets below apply."
+    assert flat =~ "Otherwise the walkthrough bullet below applies."
     assert flat =~ "call `linear_record_walkthrough_proofs` with the check's id as `step` and its test as the code names it"
     assert flat =~ "The handoff is refused while one of them is open."
     assert flat =~ "If the prompt has a `## Checks` section, record the proof for the check instead"

@@ -116,7 +116,7 @@ auth/permissions that cannot be resolved in-session.
   continues in place.
 - After a `linear_request_human_action` request, leave the review brief (see
   `Review brief`) pointing to the request, or edit the existing one in place.
-- Record the blocker comment URL in a `note` with `ticket_record` and stop. Do not move the ticket:
+- Stop. Do not move the ticket:
   the hold pauses it where it stands, and the person finds it, and its request, on
   the same ticket. The request stays open until the person answers it or you
   withdraw it; a reply that is not a withdrawal is the answer.
@@ -131,8 +131,7 @@ acceptance criteria.
    decision: one question in `decision`, 2 to 4 options, each with what it does,
    one of them recommended. Ask it as the specification call it is — "which of
    these readings is right?" is the decision; do not hand over a runbook.
-2. Record in a `note` with `ticket_record`: the unanswered questions, why planning could not proceed,
-   and the URL of the request comment from step 1.
+2. Record in a `note` with `ticket_record` why planning could not proceed.
 3. Stop. Do not guess or implement against a half-spec. The `Needs Decision` hold
    pauses the ticket in its phase, and the answer that picks a reading clears it, so
    the run continues from here.

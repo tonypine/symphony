@@ -25,4 +25,4 @@
    - `linear_update_state("In Progress")`
    - only then begin analysis/planning/implementation work.
 6. Add a short comment if state and issue content are inconsistent, then proceed with the safest flow.
-7. If the ticket has the `plan` label (or `breakdown`, its older name, still accepted), follow `Parent tickets` below in place of the implementation steps (Step 1 items 6-9 and Step 2). The `Todo` -> `In Progress` transition still applies.
+7. If the ticket has the `plan` label (or `breakdown`, its older name, still accepted), follow `Parent tickets` below in place of the implementation steps (Step 1 items 4-7 and Step 2). The `Todo` -> `In Progress` transition still applies.

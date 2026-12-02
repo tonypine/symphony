@@ -254,40 +254,30 @@ What a red head, a conflict or a closed PR does in each state is decided by one 
    - `linear_update_state("In Progress")`
    - only then begin analysis/planning/implementation work.
 6. Add a short comment if state and issue content are inconsistent, then proceed with the safest flow.
-7. If the ticket has the `plan` label (or `breakdown`, its older name, still accepted), follow `Parent tickets` below in place of the implementation steps (Step 1 items 6-9 and Step 2). The `Todo` -> `In Progress` transition still applies.
+7. If the ticket has the `plan` label (or `breakdown`, its older name, still accepted), follow `Parent tickets` below in place of the implementation steps (Step 1 items 4-7 and Step 2). The `Todo` -> `In Progress` transition still applies.
 
 ## Step 1: Start/continue execution (Todo or In Progress)
 
 1.  If arriving from `Todo`, do not delay on additional status transitions: the issue should already be `In Progress` before this step begins.
 2.  Read the ticket's plan and events (`ticket_plan`, `ticket_events`) before new edits.
-3.  Start work by recording your approach in a `note` with `ticket_record`: the parts of the change, the tests you plan and which walkthrough step each proves.
-    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) and record their identifiers in a `note` with `ticket_record`. They land as children of this issue: in `Backlog` for a plan ticket, otherwise in `Todo` with this issue blocked by them.
+3.  Plan the work before the first edit:
+    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) They land as children of this issue: in `Backlog` for a plan ticket, otherwise in `Todo` with this issue blocked by them.
     - If the work is clearly too large for one PR and the ticket has no `plan` label, say so in a `note` with `ticket_record` so a person can set the label from the ticket page in the Director; do not split it unasked.
-4.  Record explicit acceptance criteria and TODOs in checklist form in the same `note`.
-    - If the issue above has a `## Plan` and a `## Checks` section, the ticket has a plan: work from its checks. Plan a test in this PR for every `proof: test` check and say in the plan which test proves which check, leave the `proof: qa` and `proof: design` checks to QA, and the `proof: ci` checks to the pull request's own CI run, which Symphony reads in `Merging`. Otherwise the two walkthrough bullets below apply.
-    - If changes are user-facing, include a UI walkthrough acceptance criterion that describes the end-to-end user path to validate.
-      When the ticket has a `## User walkthrough` section, copy its numbered steps and expected results into that criterion verbatim, with any `Proved by:` line a step has.
-    - Each walkthrough step is proved in one place, and you name it: plan an automated test in this PR for every step code can drive, and write in the plan which test covers which step. Once the test exists, record it on the step (Step 2 says how). A step ending in `Proved by: <test>` (or the older `Proved by: <check> › <test>`) is proved by that named test once its proof is recorded: CI runs the test on the pull request and gates the merge. A step ending in `Proved by: QA`, or one no test covers, is walked by QA. When this run writes a walkthrough (a sub-ticket, a follow-up), write plain steps that name no test and no check, as `Splitting work and out-of-scope improvements` says.
-    - If changes touch app files or app behavior, add explicit app-specific flow checks to the acceptance criteria (for example: launch path, changed interaction path, and expected result path).
-    - If the ticket's ask or plan (the `ticket_plan` tool) or its comments include `Validation`, `Test Plan`, or `Testing` sections, copy those requirements into the acceptance criteria as required checkboxes (no optional downgrade).
+    - If the issue above has a `## Plan` and a `## Checks` section, the ticket has a plan: work from its checks. Plan a test in this PR for every `proof: test` check, leave the `proof: qa` and `proof: design` checks to QA, and the `proof: ci` checks to the pull request's own CI run, which Symphony reads in `Merging`. Otherwise the walkthrough bullet below applies.
+    - Each walkthrough step is proved in one place, and you name it: plan an automated test in this PR for every step code can drive. Once the test exists, record it on the step (Step 2 says how). A step ending in `Proved by: <test>` (or the older `Proved by: <check> › <test>`) is proved by that named test once its proof is recorded: CI runs the test on the pull request and gates the merge. A step ending in `Proved by: QA`, or one no test covers, is walked by QA. When this run writes a walkthrough (a sub-ticket, a follow-up), write plain steps that name no test and no check, as `Splitting work and out-of-scope improvements` says.
     - If the ticket adds a `symphony.yml` setting, the plan includes its control in the macOS app: in the same PR (add the control, list the key in `SettingsUIManifest.keyPaths`, extend the line editor and its tests), or in a sub-ticket filed with `linear_create_subissue` that the parent's epic review checks and has a `## User walkthrough` for the new control. `mix settings.ui_coverage` fails CI for a setting with neither a control nor an exemption. Never add an exemption yourself: `config/settings_ui_exempt.yml` is agent-protected. If the setting should have no control, say so in a `note` with `ticket_record` and leave the exemption to a person. See `docs/configuration.md#settings-in-the-macos-app`.
     - If the ticket renames or removes a `symphony.yml` key, the same PR adds its row to `SymphonyElixir.Config.Migration`'s table, or says in a `note` with `ticket_record` why the key can't migrate and stays refused: an update has to install itself. CI loads the previous release's `symphony.yml` on the new build. See `docs/configuration.md#renamed-keys-are-migrated`.
     - If the work needs a change to an agent-protected file (`WORKFLOW.md`, `symphony.yml`, `.agents/skills`, the CI workflows under `.github` and the other paths the sandbox write-protects), plan to ask for it before the handoff push: one `linear_request_human_action` with an option whose `unlocks` names the paths and whose label says in plain words what it allows (`Allow this ticket to change the workflow settings file`). The person's pick grants the paths for this ticket: the next run may write them, and the PR may land with them. The shared guides' real folder is `.agents/skills`, also reached as `.claude/skills` and `.codex/skills`: a grant on any of the three names covers all of them and the files their links point at (`priv/skills`). In `.github` an option may name just the files the change needs (`.github/workflows/make-all.yml`), and the rest of `.github` stays protected. Never ask the person to type a path or a grant, and never answer the request yourself.
-5.  Run a principal-style review of the plan and refine it.
-6.  Before implementing, capture a concrete reproduction signal and record it in a `note` with `ticket_record` (command/output, screenshot, or deterministic UI behavior).
-7.  Run the `pull` skill to sync with latest `origin/main` before any code edits, then record the pull/sync result in a `note` with `ticket_record`.
-    - Include a `pull skill evidence` note with:
-      - merge source(s),
-      - result (`clean` or `conflicts resolved`),
-      - resulting `HEAD` short SHA.
-8.  Before implementing, record a blast radius analysis in a `note` with `ticket_record`:
+4.  Before implementing, capture a concrete reproduction signal and record it in a `note` with `ticket_record` (command/output, screenshot, or deterministic UI behavior).
+5.  Run the `pull` skill to sync with latest `origin/main` before any code edits.
+6.  Before implementing, record a blast radius analysis in a `note` with `ticket_record`:
     - files and functions to be changed,
     - all known callers of those functions, using grep/search results where applicable,
     - existing test coverage for the affected code,
     - estimated blast radius (`narrow`, `moderate`, or `wide`) with justification.
     - new branches and error/edge paths introduced by the change, and the exact test that will exercise each. The repo enforces a 100% coverage threshold in CI; an unexercised branch will fail the CI `coverage report` job, so plan the test now (the step list's tests step checks the changed modules' coverage). If a path is genuinely unreachable from tests (boundary I/O shim), call it out here and plan to extend `mix.exs` `test_coverage` `ignore_modules` rather than skipping the gate.
     - Do not write the first code edit until this analysis is recorded.
-9.  Compact context and proceed to execution.
+7.  Compact context and proceed to execution.
 
 ## PR feedback sweep protocol (required)
 
@@ -308,9 +298,8 @@ When a ticket has an attached PR, run this before the push that hands it off to
    Top-level comments use `github_add_pr_comment` instead. Word replies naturally,
    e.g. `Symphony AI handled this in <commit>: <what changed>` or
    `Symphony AI is leaving this unchanged because <reason>`.
-4. Record each feedback item and its resolution in a `note` with `ticket_record`.
-5. Re-run validation after feedback-driven changes and push.
-6. Repeat until no actionable comments remain.
+4. Re-run validation after feedback-driven changes and push.
+5. Repeat until no actionable comments remain.
 
 
 ## CI failure triage protocol (required when checks are red)
@@ -485,7 +474,7 @@ auth/permissions that cannot be resolved in-session.
   continues in place.
 - After a `linear_request_human_action` request, leave the review brief (see
   `Review brief`) pointing to the request, or edit the existing one in place.
-- Record the blocker comment URL in a `note` with `ticket_record` and stop. Do not move the ticket:
+- Stop. Do not move the ticket:
   the hold pauses it where it stands, and the person finds it, and its request, on
   the same ticket. The request stays open until the person answers it or you
   withdraw it; a reply that is not a withdrawal is the answer.
@@ -500,8 +489,7 @@ acceptance criteria.
    decision: one question in `decision`, 2 to 4 options, each with what it does,
    one of them recommended. Ask it as the specification call it is — "which of
    these readings is right?" is the decision; do not hand over a runbook.
-2. Record in a `note` with `ticket_record`: the unanswered questions, why planning could not proceed,
-   and the URL of the request comment from step 1.
+2. Record in a `note` with `ticket_record` why planning could not proceed.
 3. Stop. Do not guess or implement against a half-spec. The `Needs Decision` hold
    pauses the ticket in its phase, and the answer that picks a reading clears it, so
    the run continues from here.
@@ -578,8 +566,7 @@ Which plan run this is:
 
 ### Plan run (a new plan: no `Sub-issues` in the issue context, or the parent is in `Rework` after a rejection)
 
-1. Read the ticket's ask (the `ticket_plan` tool) and its history (`ticket_events`),
-   and record the planned split in a `note` with `ticket_record`.
+1. Read the ticket's ask (the `ticket_plan` tool) and its history (`ticket_events`).
 2. Create each sub-ticket with `linear_create_subissue`, in the order they should
    land. Each one must be deliverable as a single PR, with its own acceptance
    criteria and a line naming any earlier sub-ticket it depends on. For every
@@ -605,8 +592,7 @@ Which plan run this is:
    runs', so that it can. When the tool still refuses one for the limit, Symphony
    records it and the Inbox shows the plan with that choice not asked; name each one
    under `Decisions needed` in the brief, with why it was not asked.
-5. Record the plan and the sub-ticket identifiers in a `note` with `ticket_record`. Leave the
-   review brief (see `Review brief`): one brief for the whole plan, linking every
+5. Leave the review brief (see `Review brief`): one brief for the whole plan, linking every
    artifact, listing every sub-ticket and linking each request step 4 raised, with the
    moves that approve, change or reject it. Then hand the parent over to `Plan Review` with
    `linear_update_state` and end the turn. The person reviewing the plan reads the brief.
@@ -615,8 +601,7 @@ When the parent is in `Rework` because a person rejected the plan (Symphony's
 `Cancelled for re-plan:` comment is on it):
 
 - Read why the plan was rejected: the `reason` of the Director's `rework` move, a
-  `person.action` event in the ticket's history (`ticket_events`). Record in a
-  `note` with `ticket_record` what the new plan changes.
+  `person.action` event in the ticket's history (`ticket_events`).
 - Symphony has cancelled the rejected plan's sub-tickets that were still in
   `Backlog`, and listed them in a comment on the parent. A `Backlog` sub-ticket a
   person added outside the plan run (a follow-up idea) stays; leave it alone and
@@ -643,9 +628,7 @@ What triggers it:
 1. Read what was asked since the plan was handed over for review: an Ask for
    Changes is the `reason` of the Director's `changes` move, a `person.action` event
    in the ticket's history (`ticket_events`); the answers Send Decisions gave to the
-   plan's questions are the ticket's Decisions; a message is in its Messages. List in
-   a `note` with `ticket_record` what each one asks. Apply each answer
-   to the plan, and ask any choice the revision leaves open with
+   plan's questions are the ticket's Decisions; a message is in its Messages. Apply each answer to the plan, and ask any choice the revision leaves open with
    `linear_request_human_action`, as the plan run's step 4 says.
 2. Edit the existing artifacts in place instead of posting new copies: documents
    with `linear_update_document`, the HTML screens as the `Plan pipeline` says, and
@@ -664,8 +647,7 @@ What triggers it:
    a person to change the parent's Linear description: Symphony does not read it once
    the ticket is filed. Name each check the change adds, drops or rewords in the review
    brief's `What changed since the last brief`.
-5. Record the changes in a `note` with `ticket_record`. Edit the existing review brief in place
-   with `linear_update_comment` (never post a second one): bring every part up to date
+5. Edit the existing review brief in place with `linear_update_comment` (never post a second one): bring every part up to date
    and list under `What changed since the last brief` one line per change and the
    ask it answers. Then hand the parent back to `Plan Review` with
    `linear_update_state` and end the turn. Never
@@ -718,11 +700,10 @@ In this repository, a QA pass of the Director has two environments: the committe
 
 ## Step 2: Execution phase (Todo -> In Progress -> Code Review)
 
-1.  Determine current repo state (`branch`, `git status`, `HEAD`) and verify the kickoff `pull` sync result is already recorded in a `note` (`ticket_events`) before implementation continues.
+1.  Determine current repo state (`branch`, `git status`, `HEAD`).
 2.  If current issue state is `Todo`, move it to `In Progress`; otherwise leave the current state unchanged.
-3.  Load the plan you recorded (`ticket_events`) and treat it as the active execution checklist.
-    - Record a new `note` whenever reality changes (scope, risks, validation approach, discovered tasks).
-4.  Implement against the hierarchical TODOs:
+3.  Work from the ticket's plan and its checks (`ticket_plan`).
+4.  Implement against the plan:
     - For tickets that started as `Todo` with an attached PR, run the full PR feedback sweep protocol immediately after kickoff and before new feature work.
     - Write the ticket's brief before anything else you record: the first `ticket_record` of your first delegated step is a `brief.written`, with `text` (what the ticket does and why, in a person's words, under 1,200 characters: no module names, no endpoint paths, no backticks) and `walkthrough` (the steps a person takes to see it work, as prose). The newest brief is the one the Director shows first and every later run's prompt carries in the ticket's history; the Linear description stays as it is.
     - Record your work on the ticket's history as you go, with `ticket_record`: `step.completed` for each delegated step of the step list when you end it (its `outcome`: `passed`, `failed` with the step it `returns_to`, or `skipped` with a `reason`), `evidence` for every screenshot or output you attach (a `caption` saying what it shows, and the files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`, which refuses a field its type lacks; a measured value goes in the payload's `measures`, one object each with what was measured as `name`, the number as `value`, its `unit`, and `expected` when there is an expected number), and a `note` for a choice a later run should know. The tool's description lists every type's payload shape, and a refused call writes nothing and returns the valid shape. The Director's timeline shows these events as the run works.
@@ -737,7 +718,7 @@ In this repository, a QA pass of the Director has two environments: the committe
     - When the ticket has a `## User walkthrough`, record the proof of every step an automated test in this PR covers, before you end the code step, once its test passes: call `linear_record_walkthrough_proofs` with each step's number and its test. It records each proof as an `evidence` event with `proof` (the step and the test) on the ticket's history and leaves the description as it is. Name the test as the code has it: its file path (with the test name after it), a test or scenario name as written, a describe plus a test name as the ExUnit report prints it, or a Swift test's class plus method (`TimelineKeysTests testItWorks`). A test Symphony cannot find in your checkout is refused when you record it, and the refusal names these forms. Name only tests in this PR, and never a check name: the tool refuses a ` › ` separator. Leave a step no test covers as it is, for QA; the tool refuses a step its author marked `Proved by: QA`. A recorded proof is complete: QA does not walk the step and reads no CI for it, and CI runs the test on the pull request and gates the merge.
 7.  The `handoff` step pushes. When the step list reaches it, the build, checks and tests passed on your changes.
     - `github_push_branch` skips repo hooks, so when the push changes an Elixir file it needs the result of `.githooks/pre-push --head` for the commit it pushes. Run that command in your shell after your last commit: it records the result in `tmp/push-check`. The tool refuses the push when the result is missing, is for another commit, or names a failed check; fix what it names, commit, run the command again and push. Never use `git push --no-verify`.
-    - After committing and before pushing, run `git diff origin/main..HEAD` and review it for stray debug statements, hardcoded test values, temporary proof edits, unintended files outside the ticket's scope, and incomplete hunks. Only push after this review is clean, and record `diff reviewed — clean` in a `note` with `ticket_record`.
+    - After committing and before pushing, run `git diff origin/main..HEAD` and review it for stray debug statements, hardcoded test values, temporary proof edits, unintended files outside the ticket's scope, and incomplete hunks. Only push after this review is clean.
 8.  Attach PR URL to the issue.
     - Ensure the GitHub PR has label `symphony` (add it if missing).
     - Ensure the PR body is reviewer-facing and follows `.github/pull_request_template.md`:
@@ -752,13 +733,11 @@ In this repository, a QA pass of the Director has two environments: the committe
       - Render SwiftUI views offscreen with `ImageRenderer` instead (no `NSApplication`, no window), write the PNG with ImageIO, and attach that. Compile it with plain `swiftc -module-cache-path <workspace dir>`.
       - When a view can't be rendered offscreen, or the ticket wants the running app, leave the screenshots to the QA pass, which runs the app on the QA VM, and say so in a `note` with `ticket_record`.
 9.  Merge latest `origin/main` into branch and resolve conflicts during the `code` step, before you end it, so the step list's checks run on the merge.
-10. Record final handoff notes (commit + validation summary) in a `note` with `ticket_record`.
-    - Record in a `note` too what was unclear or confusing in task execution, with concise bullets.
+10. Record in a `note` with `ticket_record` what was unclear or confusing in the task.
     - Do not post any additional completion summary comment.
 11. Before the handoff push, sweep PR feedback and checks:
     - Read the PR `Manual QA Plan` comment (when present) and use it to sharpen UI/runtime test coverage for the current change.
     - Run the full PR feedback sweep protocol.
-    - Confirm every required ticket-provided validation/test-plan item is complete.
 12. Then hand off: push the branch and open the PR (or update it). That push is the handoff signal; Symphony moves the ticket to `Code Review` itself.
     - Before the push, when the work changed what the ticket does (a part dropped, added or reshaped), write a new `brief.written` that says what it does now; the newest one replaces the brief.
     - Do not ask for `Code Review` (or `QA`, `Merging`) with `linear_update_state`: it is refused, because those states are the handoff's and the verdicts' to enter.
@@ -805,10 +784,9 @@ Apply this whenever a ticket adds or changes a screen or pane.
    - A finding that needs no code change (its check was waived, a person's decision answered it, or it asks for nothing the code lacks) is recorded the same way: `finding.resolved` with `how` saying why no change is needed. When every finding is answered and the head is unchanged and clean, Symphony sends the ticket back to QA on that head, without Code Review and without a park for no progress.
    - When you ask a person with `linear_request_human_action` and one of the answers would send the pull request back to review as it is (the code is right and only a reading of the ticket is in question), give that option `back_to_review: true`: picking it moves the ticket to `Code Review` on the same head and no rework run starts. If a person already answered a question in this Rework and you find nothing to change, commit nothing and end the turn: Symphony hands the unchanged head back to `Code Review` with the answer as its reason, without a park for no progress.
 3. The `findings` step ran before this turn: Symphony kept the open findings by class on the ticket's timeline, and when the same class failed twice it asked the person before any code. Read the open findings first with `ticket_events` and `open_findings: true`: each comes with its state (open, resolved awaiting QA, or reopened), its class and its screenshots, so the plan starts from what is still open.
-4. Record what the verdict adds to the plan in a `note` with `ticket_record`.
-5. Push the changes to the same branch when the step list reaches its `handoff` step. That push is the handoff: it moves the ticket to `Code Review` for a review of the new head. Do not ask for the state by hand.
+4. Push the changes to the same branch when the step list reaches its `handoff` step. That push is the handoff: it moves the ticket to `Code Review` for a review of the new head. Do not ask for the state by hand.
    - Before the push, when the change altered what the ticket does, or the ticket has no brief yet, write a new `brief.written` with `ticket_record`: `text` (what the ticket does and why, in a person's words, under 1,200 characters: no module names, no endpoint paths, no backticks) and `walkthrough` (the steps a person takes, as prose). The newest one replaces the brief.
-6. `Restart` is the full reset — close the pull request, a fresh branch from main. It is a person's move from the Director app; an agent can neither request nor perform it. If you judge that the approach itself is wrong, say so plainly in a `note` with `ticket_record` and ask for a person with `linear_request_human_action` rather than starting over on your own.
+5. `Restart` is the full reset — close the pull request, a fresh branch from main. It is a person's move from the Director app; an agent can neither request nor perform it. If you judge that the approach itself is wrong, say so plainly in a `note` with `ticket_record` and ask for a person with `linear_request_human_action` rather than starting over on your own.
 
 ## Review brief
 
@@ -902,7 +880,6 @@ Write `None.` under `Decisions needed` when nothing is open. Fill in
 The handoff to `Code Review` is the push that opens or updates the PR; meet this bar
 before it, because the push is what moves the ticket on.
 
-- Step 1/2 checklist is fully complete.
 - Acceptance criteria and required ticket-provided validation items are complete.
 - Validation/tests are green for the latest commit.
 - All PR review feedback has been addressed or explicitly answered, and no actionable comments remain.
@@ -913,7 +890,7 @@ before it, because the push is what moves the ticket on.
 ## Guardrails
 
 - If the branch PR is already closed/merged, do not reuse that branch or its prior state; create a new branch from the repo's default branch and restart from reproduction/planning as if fresh.
-- Do not edit the issue body/description except through `linear_update_issue_summary`, which writes only Symphony's summary block at its end; plan and track progress on the ticket's record (`ticket_record`).
+- Do not edit the issue body/description except through `linear_update_issue_summary`, which writes only Symphony's summary block at its end.
 - If comment editing is unavailable in-session, use the update script. Only report blocked if both MCP editing and script-based editing are unavailable.
 - Temporary proof edits are allowed only for local verification and must be reverted before commit.
 - Do not push the handoff unless the `Completion bar before the handoff` is satisfied.
@@ -982,9 +959,8 @@ Shape each step when you write it:
 - One journey sits in one walkthrough. When an end-to-end ticket covers it, that
   ticket owns the journey, and the other tickets leave it out.
 
-Record the new issue
-identifiers in a `note` with `ticket_record`. If the tool refuses, list the
-remaining issues in a `note` for a human to file.
+If the tool refuses, list the
+remaining issues in a `note` with `ticket_record` for a human to file.
 
 
 ## Priority

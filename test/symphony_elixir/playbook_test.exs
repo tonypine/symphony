@@ -697,7 +697,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assert prompt =~
              "When a required section is missing, do not guess: use the in-execution clarification escape hatch with one comment that names every missing section"
 
-    assert prompt =~ "move the ticket to `Backlog` and stop, without a branch, a commit or a PR."
+    assert prompt =~ "Move the ticket to `Backlog` and stop, without a branch, a commit or a PR."
     assert prompt =~ "Skip the check when a PR is already attached to the ticket."
   end
 
