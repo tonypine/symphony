@@ -17,7 +17,7 @@ defmodule SymphonyElixir.TicketList do
 
   @doc """
   The rows `spec` selects, each the ticket's `issue_id`, its external `references` (`system`, `key`,
-  `url`) and the spec's columns by name, times in ISO 8601. `opts` injects `:records` (the ticket records; default the store's) and `:live`
+  `url`), whether its Linear copy is behind (`linear_behind`) and the spec's columns by name, times in ISO 8601. `opts` injects `:records` (the ticket records; default the store's) and `:live`
   (`SymphonyElixir.Situation.live_facts/2`, for the situations; default none running).
   """
   @spec select(Views.spec(), keyword()) :: [%{String.t() => term()}]
@@ -120,12 +120,14 @@ defmodule SymphonyElixir.TicketList do
   # -- Rows ------------------------------------------------------------------------------------
 
   # Each row also carries the ticket's external references (system, key and URL), so the app's search
-  # and lookups find a ticket by an external key as well as by its identifier.
+  # and lookups find a ticket by an external key as well as by its identifier, and whether its Linear
+  # copy is behind (`TicketState.linear_behind?/1`).
   defp row(record, values, columns) do
     columns
     |> Map.new(&{&1, json(values[&1])})
     |> Map.put("issue_id", record.issue_id)
     |> Map.put("references", Enum.map(record.references, &%{"system" => &1.system, "key" => &1.key, "url" => &1.url}))
+    |> Map.put("linear_behind", TicketState.linear_behind?(record))
   end
 
   defp json(%DateTime{} = at), do: DateTime.to_iso8601(at)

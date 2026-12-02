@@ -41,6 +41,8 @@ defmodule SymphonyElixir.QaSeedTest do
     on_exit(fn -> File.rm_rf(Paths.artifacts_dir()) end)
     repo_key = Config.repo_key!()
     on_exit(fn -> Application.delete_env(:symphony_elixir, :qa_seed_dir) end)
+    # The seed's created ticket keeps its Linear copy behind through the memory tracker's refusal.
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_refused_issue_ids) end)
     %{repo_key: repo_key, dir: seed_copy(repo_key)}
   end
 
@@ -315,7 +317,26 @@ defmodule SymphonyElixir.QaSeedTest do
     assert SymphonyElixir.TicketRecord.canonical_identifier("QA-125") == identifier
 
     assert %{issue_identifier: "QA-101"} = record(repo_key, "qa-seed-101")
-    assert [%{identifier: ^identifier}] = RunStore.list_issued_identifiers(repo_key)
+    # The seed's ticket created in Symphony is numbered after it.
+    assert [%{identifier: ^identifier}, %{identifier: created}] = RunStore.list_issued_identifiers(repo_key)
+    assert created == "#{prefix}-2"
+  end
+
+  # TP-1728: the ticket the seed creates in Symphony keeps its Linear copy behind on the QA server:
+  # the memory tracker refuses its issue, so every reconcile leaves it behind.
+  test "a created seed ticket has a Symphony identifier and its Linear copy behind, and stays behind", %{repo_key: repo_key, dir: dir} do
+    assert QaSeed.load(dir, now: @now) == :ok
+    {:ok, prefix} = SymphonyElixir.TicketIssuer.prefix(repo_key)
+
+    assert {:ok, %{id: ticket_id, title: "Show a ticket whose Linear copy is behind", state: "Todo"}} =
+             SymphonyElixir.TicketRecord.fetch("#{prefix}-2")
+
+    stored = SymphonyElixir.TicketState.normalize(record(repo_key, ticket_id))
+    assert SymphonyElixir.TicketState.linear_behind?(stored)
+    assert [%{system: "linear", id: "7d1f3b52-9a4e-4c6b-8f21-0e5a7c9b3d14", key: nil}] = stored.references
+
+    assert {:error, {:issue_create_refused, _id}} = SymphonyElixir.LinearCopy.create(ticket_id)
+    assert SymphonyElixir.TicketState.linear_behind?(record(repo_key, ticket_id))
   end
 
   test "a seed with only its repository loads, and the ages count from now", %{repo_key: repo_key} do
@@ -394,8 +415,11 @@ defmodule SymphonyElixir.QaSeedTest do
     assert :ok = QaSeed.load(seed_copy(repo_key, & &1))
 
     # The tickets an earlier load filed keep their records; the first write a blank repository makes is refused.
-    assert {:error, {{:hold, "QA-102"}, {:invalid_subject, {:ticket, " ", _issue_id}}}} =
+    assert {:error, {{:created, "Show a ticket whose Linear copy is behind"}, {:invalid, "repo is required"}}} =
              QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
+
+    assert {:error, {{:hold, "QA-102"}, {:invalid_subject, {:ticket, " ", _issue_id}}}} =
+             QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}, "created" => []})))
 
     long_hold = &Map.put(&1, "holds", [%{"issue" => "QA-102", "reason" => String.duplicate("x", 400), "clearing_condition" => "never"}])
     assert {:error, {{:hold, "QA-102"}, _reason}} = QaSeed.load(seed_copy(repo_key, long_hold))

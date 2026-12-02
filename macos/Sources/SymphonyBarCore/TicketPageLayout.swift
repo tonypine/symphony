@@ -271,11 +271,19 @@ extension TicketPage {
     /// link, when the ticket's own identifier is Symphony's and not that key; nil for a ticket named by its Linear key,
     /// or from a Symphony that sends no references.
     public var linearReference: LinearReference? {
-        guard let reference = detailsRead?.ticket?.references.first(where: { $0.system == "linear" }),
+        guard detailsRead?.ticket?.linearBehind != true,
+              let reference = detailsRead?.ticket?.references.first(where: { $0.system == "linear" }),
               let key = reference.key?.trimmingWhitespace(), !key.isEmpty,
               key.caseInsensitiveCompare(identifier) != .orderedSame
         else { return nil }
         return LinearReference(key: key, url: reference.url ?? url)
+    }
+
+    /// The header's mark beside the identifier while the ticket's Linear copy is behind (TP-1728): the ticket was
+    /// created in Symphony and Linear has not created its issue yet. Nil once the issue exists, when the Linear key chip
+    /// takes its place.
+    public var linearBehind: LinearBehind? {
+        detailsRead?.ticket?.linearBehind == true ? LinearBehind() : nil
     }
 
     /// What the Action rail links to: the pull request, the ticket in Linear and the run's workspace while it exists.
@@ -314,6 +322,18 @@ public struct LinearReference: Equatable {
         self.key = key
         self.url = url
     }
+}
+
+/// The header's mark for a ticket whose Linear copy is behind (TP-1728): one short chip on the identifier's line.
+public struct LinearBehind: Equatable {
+    /// The chip's words.
+    public let text = "Linear behind"
+    /// The chip's tooltip.
+    public let help = "Linear has not created this ticket's issue yet; Symphony keeps trying"
+    /// What VoiceOver says of the chip.
+    public let spoken = "Linear copy behind"
+
+    public init() {}
 }
 
 /// The header's epic chip (TP-1485): the epic's short name on the chip, cut at a set width, and its whole title in the

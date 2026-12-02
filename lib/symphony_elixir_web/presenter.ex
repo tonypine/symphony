@@ -543,14 +543,17 @@ defmodule SymphonyElixirWeb.Presenter do
   # The ticket as its record holds it: the title, the phase, Linear's priority and the labels, the
   # values the ticket list's columns of the same names serve, the description as runs receive it
   # (without Symphony's summary block), and its external references (`system`, `key` and `url`: its
-  # Linear issue's key and link). A ticket with no record has none.
-  defp ticket_payload(nil), do: %{title: nil, phase: nil, priority: nil, labels: [], description: nil, references: []}
+  # Linear issue's key and link), and whether its Linear copy is behind (`linear_behind`: a ticket
+  # created in Symphony whose Linear issue is not created yet, `TicketState.linear_behind?/1`). A
+  # ticket with no record has none.
+  defp ticket_payload(nil), do: %{title: nil, phase: nil, priority: nil, labels: [], description: nil, references: [], linear_behind: false}
 
   defp ticket_payload(record) do
     record
     |> Map.take([:title, :phase, :priority, :labels])
     |> Map.put(:description, Map.get(record, :description))
     |> Map.put(:references, Enum.map(TicketState.normalize(record).references, &Map.take(&1, [:system, :key, :url])))
+    |> Map.put(:linear_behind, TicketState.linear_behind?(record))
   end
 
   # Every event of the ticket, oldest first; none for a ticket with no id or a store that can't be read.

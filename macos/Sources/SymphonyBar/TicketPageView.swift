@@ -1234,6 +1234,12 @@ struct TicketPageHeader: View {
                 .frame(height: Chip.height)
                 .qaPart("identifier")
             if let linear = page.linearReference { linearChip(linear) }
+            if let behind = page.linearBehind {
+                Chip(behind.text, kind: .status(.idle))
+                    .help(behind.help)
+                    .accessibilityLabel(behind.spoken)
+                    .qaPart("linear-behind")
+            }
             if let repo = page.repoKey { Chip(repo, kind: .repo).qaPart("repo") }
             if let epic = page.epicChip {
                 Chip(epic.shortName, kind: .epic, maxTextWidth: EpicChip.maxTextWidth, fullText: epic.fullTitle)

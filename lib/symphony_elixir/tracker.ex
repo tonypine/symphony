@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Tracker do
   Every call about a ticket addresses the tracker's issue by the id of the ticket's `linear`
   reference (`SymphonyElixir.TicketRecord.linear_id/2`), never by the ticket's own id: a caller
   passes the ticket's id and this boundary turns it into Linear's. A ticket whose record holds no
-  `linear` reference has no issue in Linear: a write about it returns as done without calling Linear,
+  `linear` reference, or one created in Symphony whose Linear issue is not created yet
+  (`SymphonyElixir.LinearCopy`), has no issue in Linear: a write about it returns as done without calling Linear,
   and a read by id leaves it out. An id no record holds is Linear's own (an issue just created, or
   not filed yet) and passes as it is. What a read answers carries Linear's ids;
   `SymphonyElixir.TicketRecord.ticket_id_for_linear/2` finds the ticket of each.
@@ -261,7 +262,8 @@ defmodule SymphonyElixir.Tracker do
   @doc """
   Creates an issue from `attrs`: `title`, `description`, `priority` (Linear's number), `team` (a key
   or an id), `state` (a state name, `Todo` by default), and optionally `project` (a name, slug id or
-  id), `assignee_id` and `parent_id` (the id of the issue it is a sub-issue of). Returns its id,
+  id), `assignee_id`, `parent_id` (the id of the issue it is a sub-issue of) and `id` (the issue's
+  id, chosen by the caller: `SymphonyElixir.LinearCopy`). Returns its id,
   identifier, URL and the new issue (`t:created_issue/0`). The split of a groomed ticket files its sub-tickets with it
   (`SymphonyElixir.Conductor.Grooming.split/4`).
   """

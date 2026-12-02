@@ -268,8 +268,8 @@ defmodule SymphonyElixir.TicketPlan do
 
   @doc """
   Records what a person asked for on `repo_key`'s ticket `issue_id`, word for word, as an
-  `ask.recorded`. `opts[:source]` says where it came from (`linear`, the default, `message` or
-  `parent`) and `opts[:from]` the parent ticket or the message event; the other `opts` are
+  `ask.recorded`. `opts[:source]` says where it came from (`linear`, the default, `message`,
+  `parent` or `control`) and `opts[:from]` the parent ticket or the message event; the other `opts` are
   `SymphonyElixir.TicketEvents.record/5`'s.
   """
   @spec record_ask(String.t() | nil, String.t(), String.t(), keyword()) :: {:ok, Event.t()} | {:error, term()}

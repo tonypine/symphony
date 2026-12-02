@@ -17,6 +17,11 @@ defmodule SymphonyElixir.QaSeed do
     in Linear: each is filed by the poll's path alone, under a Symphony-issued id and the
     repository's next identifier (`SY-1` on the QA server), with a `linear` reference holding the
     tracker's id, identifier (`QA-125`) and URL. Nothing else in the seed names them;
+  - `created`: tickets created in Symphony itself (`SymphonyElixir.TicketCreation`, as
+    `POST /api/v1/control/tickets` creates one: `title`, `ask`, `priority`, and the `linear_id` its
+    Linear issue is to be created under) whose Linear copy stays behind: the memory tracker refuses
+    that id (`:memory_tracker_refused_issue_ids`), so the ticket keeps its Symphony identifier, no
+    Linear key and `linear_behind` in its payload;
   - `pauses.symphony` and `pauses.repository`: the Director's Symphony-wide pause and the
     repository's pause, with their reasons (`SymphonyElixir.Pauses.set/3`);
   - `holds`: a ticket paused for access (`reason`), which only a person's Unblock lifts: the
@@ -81,6 +86,7 @@ defmodule SymphonyElixir.QaSeed do
     Pauses,
     RunStore,
     SelfHeal,
+    TicketCreation,
     TicketEvents,
     TicketObservation,
     UsageLimit
@@ -129,6 +135,7 @@ defmodule SymphonyElixir.QaSeed do
          :ok <- each(issues, &phase(repo_key, issued, &1)),
          :ok <- pauses(repo_key, Map.get(seed, "pauses", %{})),
          :ok <- each(issues, &observe(repo_key, tracker, now, &1)),
+         :ok <- each(Map.get(seed, "created", []), &created(repo_key, &1)),
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
          :ok <- usage_limits(Map.get(seed, "usage_limits", []), now),
          :ok <- each(Map.get(seed, "questions", []), &question(repo_key, tracker, &1)),
@@ -164,6 +171,18 @@ defmodule SymphonyElixir.QaSeed do
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
+  end
+
+  # A ticket created in Symphony whose Linear issue the memory tracker refuses, so its copy stays behind.
+  defp created(repo_key, %{"linear_id" => linear_id} = entry) do
+    refused = Application.get_env(:symphony_elixir, :memory_tracker_refused_issue_ids, [])
+    Application.put_env(:symphony_elixir, :memory_tracker_refused_issue_ids, Enum.uniq([linear_id | refused]))
+    params = entry |> Map.take(["title", "ask", "priority"]) |> Map.put("repo", repo_key)
+
+    case TicketCreation.create(params, linear_id: linear_id, linear: :later) do
+      {:ok, _created} -> :ok
+      {:error, reason} -> {:error, {{:created, entry["title"]}, reason}}
+    end
   end
 
   # An issue first seen under Symphony's numbering has no record before the read that files it.

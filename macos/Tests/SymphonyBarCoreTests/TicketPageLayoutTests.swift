@@ -180,6 +180,50 @@ final class TicketPageLayoutTests: XCTestCase {
         XCTAssertEqual(header(#"{"title":"T","references":[{"system":"linear","key":"LIN-7"}]}"#).linearReference, LinearReference(key: "LIN-7", url: nil))
     }
 
+    // MARK: - The header's behind mark (TP-1728)
+
+    private func behindFixture(_ identifier: String) throws -> TicketPage {
+        let root = api.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("ticket-page-linear-behind/api/v1", isDirectory: true)
+        let read = { (path: String) in try Data(contentsOf: root.appendingPathComponent(path)) }
+        return TicketPage(
+            identifier: identifier,
+            sources: TicketPage.Sources(
+                state: try read("state.json"),
+                issue: try read("\(identifier).json"),
+                events: TicketEventsPayload.decode(try read("repos/symphony/tickets/\(identifier)/events.json"))
+            ),
+            timeZone: utc
+        )
+    }
+
+    func testATicketWhoseLinearCopyIsBehindShowsTheBehindMarkAndNoLinearKey() throws {
+        let page = try behindFixture("SY-13")
+
+        XCTAssertEqual(page.identifier, "SY-13")
+        XCTAssertEqual(page.detailsRead?.ticket?.linearBehind, true)
+        XCTAssertNil(page.linearReference)
+        let behind = try XCTUnwrap(page.linearBehind)
+        XCTAssertEqual(behind.text, "Linear behind")
+        XCTAssertEqual(behind.spoken, "Linear copy behind")
+    }
+
+    func testATicketWithALinearReferenceShowsItsKeyAndNoBehindMark() throws {
+        let page = try behindFixture("SY-12")
+
+        XCTAssertEqual(page.detailsRead?.ticket?.linearBehind, false)
+        XCTAssertNil(page.linearBehind)
+        XCTAssertEqual(page.linearReference?.key, "TP-1800")
+    }
+
+    func testTheBehindMarkReadsOnlyTheField_AndAnOlderSymphonyShowsNone() {
+        XCTAssertNil(header(#"{"title":"T"}"#).linearBehind)
+        XCTAssertNil(header(#"{"title":"T","linear_behind":"yes"}"#).linearBehind)
+        let behind = header(#"{"title":"T","linear_behind":true,"references":[{"system":"linear","key":"LIN-7"}]}"#)
+        XCTAssertNotNil(behind.linearBehind)
+        XCTAssertNil(behind.linearReference)
+    }
+
     func testNoPriorityShowsNeitherTheHairlineNorASlot_AndNoLabelsShowsThePriorityAlone() {
         let alone = header(#"{"title":"T","priority":2,"labels":[]}"#)
         XCTAssertEqual(alone.headerPriority, "High")

@@ -1,0 +1,322 @@
+defmodule SymphonyElixir.TicketCreation do
+  @moduledoc """
+  Creates a ticket in Symphony's record (`POST /api/v1/control/tickets`): Symphony is where the
+  ticket starts, and its Linear issue is created from the record afterwards
+  (`SymphonyElixir.LinearCopy`).
+
+  `create/2` takes the request's fields: `repo` (a configured repository's key), `title`, `ask`
+  (what is asked, word for word, at most `SymphonyElixir.TicketPlan.ask_max/0` characters) and
+  `priority` (one of Linear's five, by name or number, as `/control/priority` takes it), and
+  optionally `parent` (a ticket, by its identifier, its id or an external key), `depends_on` (a list
+  of tickets named the same way, each stored as a `done` dependency, as `/control/dependency`
+  stores one by default) and one place in the queue: `position` (`top` or `end`), `after` or
+  `before` (a ticket of the same scope: the top level, or the parent's sub-tickets), as
+  `/control/queue/move` takes it. With no place the ticket joins the end of its scope, where a new
+  ticket joins.
+
+  Everything is checked before anything is written. A request missing a required field, naming an
+  unknown repo, parent, dependency or neighbour, with an ask too long, a priority that is not one,
+  or for a repo whose identifier prefix is refused (`SymphonyElixir.TicketIssuer`), is refused with
+  `{:error, {:invalid, message}}`, the message naming the problem; one whose place breaks the queue
+  (a neighbour in another scope, the ticket above one it depends on) with `{:error, {:conflict,
+  message}}`. A refusal writes no record, no event and no dependency.
+
+  Then, in one transaction of the store (`SymphonyElixir.RunStore.create_ticket/4`), the ticket is
+  given a Symphony-issued id and identifier (`SY-12`) and its record written: the repo, title,
+  description (the ask), priority, phase `Todo` (Symphony's), assignee (the user the repo's route
+  polls with, so dispatch takes it as it takes a polled ticket), parent, and a place in the queue;
+  `observed_at` is set, so no read of Linear rewrites it, and it holds a `linear` reference with the
+  id Symphony chose for its Linear issue (no key yet) and the `:linear_issue` mark: its Linear copy
+  is behind (`SymphonyElixir.TicketState.linear_behind?/1`). Its dependencies are stored and its
+  place set in the same transaction. Then its ask is recorded (`ask.recorded`, source `control`),
+  its parent's record lists it (`SymphonyElixir.TicketSignals.sync_parent/1`), the new record is
+  announced (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`) and the
+  orchestrator walks its candidates again (`SymphonyElixir.Orchestrator.queue_changed/1`), so it
+  can dispatch at once. Last, outside the request, the Linear issue is created
+  (`SymphonyElixir.LinearCopy.create/2`, in a task), so a slow Linear never delays the answer.
+
+  It answers `{:ok, %{action: "create_ticket", issue_id, issue_identifier, repo_key, linear_behind:
+  true}}`.
+
+  `opts`: `:orchestrator` (default `SymphonyElixir.Orchestrator`), `:team_keys` (passed to
+  `SymphonyElixir.TicketIssuer.prefix/2`), `:store` (the module whose `create_ticket/4` writes the
+  record, default `SymphonyElixir.RunStore`), `:linear_id` (the id the Linear issue is created under;
+  a new UUID by default) and `:linear` (`:async`, the default, runs the Linear create in a task;
+  `:sync` runs it in the call; `:later` leaves it to the reconcile), `:task_supervisor` (the async
+  create's, default `SymphonyElixir.TaskSupervisor`) and `:linear_opts`, passed to
+  `SymphonyElixir.LinearCopy.create/2`, and `:record_ask` (the function that records the ask, default
+  `SymphonyElixir.TicketPlan.record_ask/4`).
+  """
+
+  require Logger
+
+  alias SymphonyElixir.{
+    Config,
+    DirectorPriority,
+    LinearCopy,
+    Orchestrator,
+    RunStore,
+    TicketIssuer,
+    TicketPlan,
+    TicketRecord,
+    TicketSignals,
+    TicketState
+  }
+
+  alias SymphonyElixir.Dispatch.Queue
+  alias SymphonyElixir.Linear.Client
+  alias SymphonyElixirWeb.ObservabilityPubSub
+
+  @todo "Todo"
+
+  @type error :: {:invalid, String.t()} | {:conflict, String.t()} | {:store, String.t()}
+
+  @doc "Creates the ticket `params` describe (string keys, as the request sends them), as the moduledoc says."
+  @spec create(map(), keyword()) :: {:ok, map()} | {:error, error()}
+  def create(params, opts \\ []) when is_map(params) do
+    with {:ok, request} <- request(params),
+         {:ok, prefix} <- prefix(request.repo, opts),
+         {:ok, record} <- write(request, prefix, opts) do
+      issue_id = record.issue_id
+      recorded_ask(request.repo, issue_id, request.ask, opts)
+      :ok = TicketSignals.sync_parent(issue_id)
+      :ok = ObservabilityPubSub.broadcast_ticket_record_changed(request.repo, issue_id, [:phase, :title, :description, :priority, :parent])
+      Orchestrator.queue_changed(Keyword.get(opts, :orchestrator, Orchestrator))
+      Logger.info("Ticket created issue_id=#{issue_id} issue_identifier=#{record.issue_identifier} repo_key=#{request.repo}")
+      project(issue_id, opts)
+
+      {:ok, %{action: "create_ticket", issue_id: issue_id, issue_identifier: record.issue_identifier, repo_key: request.repo, linear_behind: true}}
+    end
+  end
+
+  # -- The request --------------------------------------------------------------------------------
+
+  defp request(params) do
+    records = records()
+
+    with {:ok, repo} <- required(params, "repo"),
+         :ok <- known_repo(repo),
+         {:ok, title} <- required(params, "title"),
+         {:ok, ask} <- required(params, "ask"),
+         :ok <- ask_fits(ask),
+         {:ok, priority} <- priority(params["priority"]),
+         {:ok, parent} <- parent(params["parent"], records),
+         {:ok, depends_on} <- depends_on(params["depends_on"], records),
+         {:ok, place} <- place(params, records, parent) do
+      {:ok,
+       %{
+         repo: repo,
+         title: title,
+         ask: ask,
+         priority: priority,
+         parent: parent,
+         depends_on: depends_on,
+         place: place
+       }}
+    end
+  end
+
+  defp required(params, name) do
+    case text(params[name]) do
+      nil -> invalid("#{name} is required")
+      value -> {:ok, value}
+    end
+  end
+
+  defp known_repo(repo) do
+    case Config.repo(repo) do
+      {:ok, _repo} -> :ok
+      {:error, _reason} -> invalid("Symphony has no repository #{repo}")
+    end
+  end
+
+  defp ask_fits(ask) do
+    if String.length(ask) > TicketPlan.ask_max(),
+      do: invalid("ask is longer than #{TicketPlan.ask_max()} characters"),
+      else: :ok
+  end
+
+  defp priority(nil), do: invalid("priority is required")
+  defp priority(priority), do: DirectorPriority.parse(priority)
+
+  defp parent(nil, _records), do: {:ok, nil}
+
+  defp parent(name, records) do
+    case find(records, name) do
+      {:ok, record} -> {:ok, record}
+      :error -> invalid("Symphony doesn't track the parent #{inspect(name)}")
+    end
+  end
+
+  defp depends_on(nil, _records), do: {:ok, []}
+
+  defp depends_on(names, records) when is_list(names) do
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
+      case find(records, name) do
+        {:ok, record} -> {:cont, {:ok, acc ++ [record]}}
+        :error -> {:halt, invalid("Symphony doesn't track the dependency #{inspect(name)}")}
+      end
+    end)
+    |> then(fn
+      {:ok, found} -> {:ok, Enum.uniq_by(found, & &1.issue_id)}
+      error -> error
+    end)
+  end
+
+  defp depends_on(_names, _records), do: invalid("depends_on must be a list of tickets")
+
+  # Exactly one of `position` (top or end), `after` and `before`, or none.
+  defp place(params, records, parent) do
+    case {text(params["position"]), text(params["after"]), text(params["before"])} do
+      {nil, nil, nil} -> {:ok, :end}
+      {"end", nil, nil} -> {:ok, :end}
+      {"top", nil, nil} -> {:ok, :top}
+      {nil, name, nil} when is_binary(name) -> neighbour(:after, name, records, parent)
+      {nil, nil, name} when is_binary(name) -> neighbour(:before, name, records, parent)
+      _other -> invalid("name one place: position (top or end), after or before")
+    end
+  end
+
+  defp neighbour(side, name, records, parent) do
+    scope = if parent, do: parent.issue_identifier
+
+    with {:ok, record} <- found_neighbour(records, name),
+         :ok <- same_scope(record, scope) do
+      {:ok, {side, record.issue_id}}
+    end
+  end
+
+  defp found_neighbour(records, name) do
+    case find(records, name) do
+      {:ok, record} -> {:ok, record}
+      :error -> invalid("Symphony doesn't track #{name}, so it can't place a ticket next to it")
+    end
+  end
+
+  defp same_scope(%{sort_key: key} = record, scope) when is_binary(key) do
+    if Queue.scope(record) == scope, do: :ok, else: not_in_scope(record, scope)
+  end
+
+  defp same_scope(record, scope), do: not_in_scope(record, scope)
+
+  defp not_in_scope(record, nil), do: conflict("#{label(record)} is not queued among the top-level tickets, where the new ticket goes")
+  defp not_in_scope(record, parent), do: conflict("#{label(record)} is not queued among the sub-tickets of #{parent}, where the new ticket goes")
+
+  # A ticket by its identifier, its id or an external key, as `TicketRecord.fetch/2` finds it.
+  defp find(records, name) when is_binary(name) do
+    name = String.trim(name)
+
+    with {:ok, %{id: id}} <- TicketRecord.fetch(name),
+         %{} = record <- Enum.find(records, &(&1.issue_id == id)) do
+      {:ok, record}
+    else
+      _none -> :error
+    end
+  end
+
+  defp find(_records, _name), do: :error
+
+  defp prefix(repo, opts) do
+    case TicketIssuer.prefix(repo, Keyword.take(opts, [:team_keys])) do
+      {:error, {:prefix_refused, reason}} -> invalid("Symphony can't number a ticket of #{repo}: #{reason}")
+      prefix_or_error -> prefix_or_error
+    end
+  end
+
+  # -- The record ---------------------------------------------------------------------------------
+
+  defp write(request, prefix, opts) do
+    now = DateTime.utc_now()
+    linear_id = Keyword.get_lazy(opts, :linear_id, &LinearCopy.new_issue_id/0)
+
+    build = fn issued ->
+      request.repo
+      |> TicketState.new(issued.ticket_id, %{
+        issue_identifier: issued.identifier,
+        references: [%{system: "linear", id: linear_id, key: nil, url: nil}],
+        title: request.title,
+        description: request.ask,
+        priority: request.priority,
+        assignee: worker(request.repo),
+        parent: parent_link(request.parent),
+        created_at: now,
+        observed_at: now,
+        observed_from: :created,
+        updated_at: now
+      })
+      |> TicketState.put_phase(@todo, now, :symphony)
+      |> TicketState.mark_projection(:linear_issue, nil, now)
+    end
+
+    store_opts = [dependencies: Enum.map(request.depends_on, &{&1.issue_id, :done}), place: request.place]
+
+    case Keyword.get(opts, :store, RunStore).create_ticket(request.repo, {TicketIssuer.new_ticket_id(), prefix}, build, store_opts) do
+      {:ok, record} -> {:ok, TicketState.normalize(record)}
+      {:error, reason} -> refused(reason, request)
+    end
+  end
+
+  # The user the repo's route polls with (its `assignee`, else the tracker's; `me` the API key's user
+  # once a Linear read learnt its id), so dispatch takes the ticket as the poll would have; nil when
+  # the route names none, which any assignee passes.
+  # The request named a configured repo, so its settings read.
+  defp worker(repo_key) do
+    {:ok, repo} = Config.repo(repo_key)
+    {:ok, settings} = Config.settings_for_repo(repo_key)
+
+    case String.trim(Map.get(repo, :assignee) || settings.tracker.assignee || "") do
+      "" -> nil
+      "me" -> Client.known_viewer_id()
+      id -> id
+    end
+  end
+
+  defp parent_link(nil), do: nil
+  defp parent_link(parent), do: %{identifier: parent.issue_identifier, title: parent.title}
+
+  defp refused({:dependency_order, _ticket, on}, request),
+    do: conflict("the new ticket depends on #{name_of(request.depends_on, on)} and must stay below it")
+
+  defp refused(reason, _request), do: {:error, {:store, "Symphony couldn't store the ticket: #{inspect(reason)}"}}
+
+  defp name_of(records, id), do: records |> Enum.find(&(&1.issue_id == id)) |> then(&if(&1, do: label(&1), else: id))
+
+  # The ask is on the record as its description too, which Grooming records when this fails.
+  defp recorded_ask(repo, issue_id, ask, opts) do
+    case Keyword.get(opts, :record_ask, &TicketPlan.record_ask/4).(repo, issue_id, ask, source: "control") do
+      {:ok, _event} -> :ok
+      {:error, reason} -> Logger.warning("Ticket created without its ask recorded issue_id=#{issue_id}: #{inspect(reason)}")
+    end
+  end
+
+  defp project(issue_id, opts) do
+    linear_opts = Keyword.get(opts, :linear_opts, [])
+
+    case Keyword.get(opts, :linear, :async) do
+      :sync -> LinearCopy.create(issue_id, linear_opts)
+      :later -> :ok
+      :async -> Task.Supervisor.start_child(Keyword.get(opts, :task_supervisor, SymphonyElixir.TaskSupervisor), fn -> LinearCopy.create(issue_id, linear_opts) end)
+    end
+  end
+
+  defp records do
+    with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])
+    |> List.wrap()
+    |> Enum.map(&TicketState.normalize/1)
+    |> Enum.filter(&(is_binary(&1.issue_id) and is_nil(&1.removed_at)))
+  end
+
+  defp label(record), do: record.issue_identifier || record.issue_id
+
+  defp text(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp text(_value), do: nil
+
+  defp invalid(message), do: {:error, {:invalid, message}}
+  defp conflict(message), do: {:error, {:conflict, message}}
+end

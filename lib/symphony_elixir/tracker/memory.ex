@@ -34,8 +34,10 @@ defmodule SymphonyElixir.Tracker.Memory do
   issue's URL, as Linear's link to it.
 
   An issue created (`create_issue/1`) joins the issues, in `:memory_tracker_issues` or the issues
-  file: its id is `memory-issue-<n>` and its identifier `<team>-<9000 + n>`, `n` being its place
-  among the issues. With a `parent_id` it is that issue's sub-issue, and in the issues file it takes
+  file: its id is the `id` the create names, else `memory-issue-<n>`, and its identifier
+  `<team>-<9000 + n>`, `n` being its place among the issues. A create naming an id an issue holds
+  is refused, as Linear refuses it, and so is one naming an id `:memory_tracker_refused_issue_ids`
+  lists, which a QA seed sets for a ticket whose Linear copy stays behind. With a `parent_id` it is that issue's sub-issue, and in the issues file it takes
   its parent's team and project. A related link (`add_related/2`) only reports its event.
 
   A priority (`update_issue_priority/2`, Linear's number) is the issue's `"priority"` in the
@@ -257,9 +259,11 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   @spec create_issue(map()) :: {:ok, Tracker.created_issue()} | {:error, term()}
   def create_issue(%{title: title} = attrs) when is_binary(title) do
-    with :ok <- next_result(:memory_tracker_create_issue_result) do
+    with :ok <- next_result(:memory_tracker_create_issue_result),
+         :ok <- accepted_id(Map.get(attrs, :id)) do
       number = length(issue_entries()) + 1
-      created = %{id: "memory-issue-#{number}", identifier: "#{Map.get(attrs, :team) || "MEM"}-#{9000 + number}", url: nil}
+      id = Map.get(attrs, :id) || "memory-issue-#{number}"
+      created = %{id: id, identifier: "#{Map.get(attrs, :team) || "MEM"}-#{9000 + number}", url: nil}
       issue = put_created_issue(created, attrs)
       send_event({:memory_tracker_issue_created, created.id, attrs})
       {:ok, Map.put(created, :issue, issue)}
@@ -267,6 +271,24 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   def create_issue(_attrs), do: {:error, :invalid_issue_create}
+
+  # An id the caller chose is the issue's, as Linear keeps it: one an issue already holds is refused,
+  # as Linear refuses it, and so is one `:memory_tracker_refused_issue_ids` lists (a QA seed's ticket
+  # whose Linear copy stays behind).
+  defp accepted_id(nil), do: :ok
+
+  defp accepted_id(id) do
+    cond do
+      id in Application.get_env(:symphony_elixir, :memory_tracker_refused_issue_ids, []) ->
+        {:error, {:issue_create_refused, id}}
+
+      Enum.any?(issue_entries(), &match?(%Issue{id: ^id}, &1)) ->
+        {:error, {:issue_id_taken, id}}
+
+      true ->
+        :ok
+    end
+  end
 
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
   def add_related(related, issue_id) do
