@@ -13,6 +13,7 @@ defmodule SymphonyElixir.PlaybookTest do
   @render_opts [strict_variables: true, file_system: {FileSystem, nil}]
 
   @expected_names ~w(
+    ci_conventions
     ci_triage
     completion_bar
     continuation_context

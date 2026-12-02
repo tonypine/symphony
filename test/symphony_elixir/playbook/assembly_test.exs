@@ -48,6 +48,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
                  ~s({% render "out_of_scope_backlog" %}),
                  "## Priority\n\nBody.",
                  ~s({% render "dependency_guardrail", lockfile: "mix.lock" %}),
+                 ~s({% render "ci_conventions" %}),
                  "{{ ticket_marker }}",
                  "You are working on `{{ issue.identifier }}`",
                  ~s({% render "continuation_context", attempt: attempt %}),

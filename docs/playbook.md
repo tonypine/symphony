@@ -76,6 +76,7 @@ The slots:
 | 110 | `guardrails` |
 | 120 | `out_of_scope_backlog` |
 | 130 | `dependency_guardrail` (only with `playbook.lockfile`) |
+| 140 | `ci_conventions` |
 
 The instruction files are the `NNN-name.md` files in `.symphony/instructions/`, next to
 `WORKFLOW.md`. `NNN` places the file: `041-command-and-output-hygiene.md` comes after
@@ -128,6 +129,7 @@ that still sets the key loads with a deprecation warning. Instruction files stil
 
 | Partial | Vars | Description |
 | --- | --- | --- |
+| `ci_conventions` | — | How to name a repository's GitHub Actions workflows and their required checks, so Symphony can watch every workflow on main. |
 | `ci_triage` | — | Triage protocol for red CI checks at any push gate, and the CI Fix lane. |
 | `completion_bar` | — | Baseline bar that must be satisfied before the handoff to Code Review; repos append their own criteria after the render. |
 | `continuation_context` | `attempt` | Retry-attempt guidance shown when Symphony re-activates an issue that is still in an active state. |
