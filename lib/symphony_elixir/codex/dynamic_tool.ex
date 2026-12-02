@@ -115,7 +115,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_create_subissue",
       "description" =>
-        "Create a child issue of the current Linear issue, in its team and project and assigned to its assignee. On a plan ticket the new issue lands in Backlog, where the plan's approval promotes it; on any other ticket it lands in Todo and the current issue is marked blocked by it, so the new issue lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency, and holds the new issue until they are done. A title this run already filed under the current issue is refused.",
+        "Create a child ticket of the current issue. Symphony creates it in its own record at once, with a Symphony identifier, and creates its Linear issue afterwards, in the current issue's team and project and assigned to its assignee: the answer names the new identifier, and its URL stays empty until the Linear issue exists. It lands in Todo whatever ticket files it, a plan ticket included. On any ticket but a plan ticket the current issue is marked blocked by it, so the new ticket lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency with the new ticket, and holds it until they are done. A title this run already filed under the current issue is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -140,7 +140,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_update_subissue",
       "description" =>
-        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (promoted by the plan's approval, or filed in Todo by a run of a ticket that is not a plan) is refused.",
+        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (every sub-issue Symphony files now starts in Todo) is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -1999,7 +1999,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "scope_argument_rejected",
         "message" =>
-          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Backlog for a plan ticket and in Todo otherwise; team, project, parent, assignee, and state arguments are not accepted."
+          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Todo; team, project, parent, assignee, and state arguments are not accepted."
       }
     }
   end
@@ -2210,16 +2210,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:child_state_not_found, state_name, available_states}) do
-    %{
-      "error" => %{
-        "code" => "child_state_not_found",
-        "message" => "The current issue's team has no #{state_name} state, so no sub-issue was created. Available states: #{Enum.join(available_states, ", ")}.",
-        "available_states" => available_states
-      }
-    }
-  end
-
   defp tool_error_payload({:split_link_failed, identifier, current, reason}) do
     %{
       "error" => %{
@@ -2229,16 +2219,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "identifier" => identifier,
         "blocked" => current,
         "reason" => inspect(reason)
-      }
-    }
-  end
-
-  defp tool_error_payload({:backlog_state_not_found, available_states}) do
-    %{
-      "error" => %{
-        "code" => "backlog_state_not_found",
-        "message" => "The current issue's team has no Backlog state, so no sub-issue was created. Available states: #{Enum.join(available_states, ", ")}.",
-        "available_states" => available_states
       }
     }
   end
@@ -2464,19 +2444,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:blocked_by_relation_failed, identifier, blocker, reason}) do
-    %{
-      "error" => %{
-        "code" => "blocked_by_relation_failed",
-        "message" =>
-          "Created #{identifier}, but could not store that it depends on #{blocker}, so it and any later `blocked_by` dependencies are missing. Retry them with linear_update_subissue while it is in Backlog, or record them in the workpad: a person adds a blocker from the ticket page in the Director.",
-        "identifier" => identifier,
-        "blocker" => blocker,
-        "reason" => inspect(reason)
-      }
-    }
-  end
-
   defp tool_error_payload(:invalid_comment_parent) do
     %{"error" => %{"code" => "invalid_comment_parent", "message" => "linear_add_comment `parent_id` must be the non-blank id of a comment on the current issue."}}
   end
@@ -2581,8 +2548,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload(:subissue_not_returned) do
-    %{"error" => %{"code" => "subissue_not_returned", "message" => "Linear did not return the created sub-issue."}}
+  defp tool_error_payload({:subissue_not_created, message}) do
+    %{"error" => %{"code" => "subissue_not_created", "message" => "Symphony did not create the sub-issue: #{message}"}}
   end
 
   defp tool_error_payload({:linear_mutation_failed, field, body}) do

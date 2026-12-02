@@ -382,9 +382,10 @@ defmodule SymphonyElixir.TicketState do
 
   @typedoc """
   Which read of Linear an observation came from: the repo poll, a by-id read, the PR and CI
-  watcher's read, or a webhook delivery; or `:filed`, Symphony's own filing of the ticket, from what
-  it sent and the create's answer, with no read; or `:created`, a ticket created in Symphony itself
-  (`SymphonyElixir.TicketCreation`), whose Linear issue is created from its record afterwards.
+  watcher's read, or a webhook delivery; or `:filed`, a ticket an older build filed in Linear
+  itself, from what it sent and the create's answer, and the QA seed's existing tickets; or
+  `:created`, a ticket created in Symphony itself (`SymphonyElixir.TicketCreation`), whose Linear
+  issue is created from its record afterwards.
   """
   @type observation_source :: :poll | :by_id | :watcher | :webhook | :filed | :created
 

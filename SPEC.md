@@ -4314,7 +4314,8 @@ An issue is dispatch-eligible only if all are true:
     watches outside `Plan Review`, unless a hold pauses it. `inbox_read` is always true: the list
     is built from Symphony's records on each read.
 - Plan review rule:
-  - The plan run leaves its sub-issues in `Backlog` and hands the parent over to `Plan Review`
+  - The plan run files its sub-issues (in `Todo`, held by their stored dependencies, like every
+    filed issue) and hands the parent over to `Plan Review`
     (`linear_update_state` allows `Plan Review` for a plan parent only).
   - Feedback: a person asks for changes to a plan under review (the parent in `Plan Review`, its
     plan not approved) through the Director (`changes`, or `decisions` answering its questions,
@@ -4424,9 +4425,9 @@ or with a running build that has no sha, it is released at `Done`).
    `Done`, else the first `released` one, whose cause says it waits for a Symphony update that
    includes it.
 4. Symphony writes its own order as stored dependencies (`done`), never as a tracker blocker link:
-   a split's sub-issue that waits `after` siblings depends on each (it is created in `Backlog`, put
-   on the records, given them, then moved to `Todo`); a sub-issue a run files to do after its issue
-   depends on that issue; the Director's add and remove of a dependency
+   a split's sub-issue that waits `after` siblings depends on each (it is created in `Todo` with
+   those dependencies stored in the same transaction as its record); a sub-issue a run files to do
+   after its issue depends on that issue; the Director's add and remove of a dependency
    (`POST /api/v1/control/dependency`, with its kind), of a blocker on the ticket page
    (`POST /api/v1/control/blocker`, a `done` dependency, whose
    `GET /api/v1/tickets/:issue_identifier/blockers` lists the stored dependencies) and the agent
@@ -5501,16 +5502,19 @@ Scoped Linear tool extension contract:
   list of issue identifiers, and MUST reject team, project, parent, assignee, and state arguments.
   Each `blocked_by` identifier MUST name a sub-issue of the current issue (an existing child, or
   one the run created earlier); otherwise the call MUST fail with an explicit error before the
-  issue is created. Accepted identifiers become stored `done` dependencies of the new issue,
-  written right after it (the records take the new issue first); no tracker link is written. Without a `priority`, the new issue MUST inherit the current issue's priority. When the
-  current issue is a plan parent (the `plan` or `breakdown` label), the new issue MUST land in the
-  team's `Backlog` state (falling back to a `backlog`-type state), where the plan's approval promotes
-  it. Otherwise it MUST land in the team's `Todo` state, and the current issue MUST get a stored
-  `done` dependency on it (after the `blocked_by` ones), so the split-off work lands first and the
-  current issue continues once it is done, with no person promoting or linking anything; a
-  dependency the store refuses MUST fail with an explicit error naming the created issue, so the run
-  can add it with `linear_add_blocked_by`. Title and description
-  MUST pass the same secret scan as comments before any Linear call. Creation MUST NOT be capped per run; a title matching
+  issue is created. The new issue MUST be created in Symphony's record first, through the same
+  creation path as the control API's ticket creation, with a Symphony identifier, the current issue
+  as its parent and the accepted identifiers as stored `done` dependencies written in the same
+  store transaction; its tracker issue is created from the record afterwards, so a tracker that
+  fails or is slow never fails the call, and no tracker link is written. Without a `priority`, the
+  new issue MUST inherit the current issue's priority. It MUST start in `Todo` whatever the current
+  issue is, a plan parent (the `plan` or `breakdown` label) included: no filed issue starts in
+  `Backlog`, and the dependency gate holds it until its `blocked_by` siblings are done. When the
+  current issue is not a plan parent, the current issue MUST get a stored `done` dependency on the
+  new one, so the split-off work lands first and the current issue continues once it is done, with
+  no person promoting or linking anything; a dependency the store refuses MUST fail with an explicit
+  error naming the created issue, so the run can add it with `linear_add_blocked_by`. Title and
+  description MUST pass the same secret scan as comments before anything is created. Creation MUST NOT be capped per run; a title matching
   (ignoring case and spacing) one the run already filed under the same parent MUST be refused with an
   explicit error naming the earlier sub-issue's identifier, and creation MUST be refused when the
   run has no state to check against.

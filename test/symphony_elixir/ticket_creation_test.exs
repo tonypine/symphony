@@ -11,6 +11,7 @@ defmodule SymphonyElixir.TicketCreationTest do
     ControlToken,
     LinearCopy,
     TicketCreation,
+    TicketEvents,
     TicketIssuer,
     TicketObservation,
     TicketPlan,
@@ -54,6 +55,16 @@ defmodule SymphonyElixir.TicketCreationTest do
       Application.get_env(:symphony_elixir, :ticket_creation_update, :ok)
     end
 
+    def add_issue_label(issue_id, label) do
+      notify({:add_issue_label, issue_id, label})
+      Application.get_env(:symphony_elixir, :ticket_creation_label, :ok)
+    end
+
+    def add_related(related, issue_id) do
+      notify({:add_related, related, issue_id})
+      :ok
+    end
+
     defp notify(message) do
       case Application.get_env(:symphony_elixir, :ticket_creation_test) do
         pid when is_pid(pid) -> send(pid, message)
@@ -87,7 +98,7 @@ defmodule SymphonyElixir.TicketCreationTest do
   def scope(_repo), do: Application.get_env(:symphony_elixir, :ticket_creation_scope, @scope)
 
   @env_keys [:ticket_creation_test, :ticket_creation_create, :ticket_creation_by_id, :ticket_creation_update] ++
-              [:ticket_creation_teams, :ticket_creation_scope, :ticket_creation_during]
+              [:ticket_creation_label, :ticket_creation_teams, :ticket_creation_scope, :ticket_creation_during]
 
   setup do
     :ok = RunStore.clear()
@@ -549,6 +560,106 @@ defmodule SymphonyElixir.TicketCreationTest do
       assert record.issue_identifier == "#{prefix}-2"
       assert TicketState.reference(record, "linear") == %{system: "linear", id: "lin-person", key: "ACME-5", url: filed.url}
       refute TicketState.linear_behind?(record)
+    end
+  end
+
+  # TP-1729: the tickets Symphony files itself (a Conductor's sub-ticket, a run's sub-ticket, a
+  # self-heal fix ticket) go through the same record-first path as the control route.
+  describe "Symphony's own filing (file/2)" do
+    defp filing(repo_key, attrs \\ %{}) do
+      Map.merge(%{repo: repo_key, title: "Fix the exporter", ask: "The exporter drops rows.", priority: 2}, attrs)
+    end
+
+    test "the ticket is on the record with what the filing chose, before any Linear call, and is dispatchable", %{repo_key: repo_key, prefix: prefix} do
+      put_record!("parent-1", "TP-1", %{title: "The epic"})
+      put_record!("sibling-1", "TP-2", %{parent: %{identifier: "TP-1", title: "The epic"}})
+
+      fields =
+        filing(repo_key, %{
+          parent: %{identifier: "TP-1", title: "The epic"},
+          depends_on: [{"sibling-1", :done}],
+          labels: ["Tech Debt"],
+          team: %{key: "OPS"},
+          project: %{slug_id: "ops-board"},
+          assignee: "user-9",
+          ask_opts: [source: "parent", from: "TP-1"],
+          filed_from: {%{from: "TP-1", by: "conductor", kind: "split_off"}, []}
+        })
+
+      assert {:ok, record} = TicketCreation.file(fields, linear: :later)
+      refute_received {:create_issue, _attrs}
+
+      assert record.issue_identifier =~ ~r/\A#{prefix}-\d+\z/
+      stored = stored(record.issue_id)
+      assert %{phase: "Todo", priority: 2, assignee: "user-9", labels: ["tech debt"], parent: %{identifier: "TP-1"}} = stored
+      assert %{key: "OPS"} = stored.team
+      assert %{slug_id: "ops-board"} = stored.project
+      assert [%{issue_id: "sibling-1", kind: :done}] = stored.depends_on
+      assert TicketState.linear_behind?(stored)
+      assert [%{source: "parent", from: "TP-1", text: "The exporter drops rows."}] = TicketPlan.ask(record.issue_id)
+      assert [%{payload: %{kind: "split_off", from: "TP-1"}}] = TicketEvents.query(record.issue_id, types: ["ticket.filed_from"])
+      assert {:ok, %Issue{sub_issues: sub_issues}} = TicketRecord.fetch("parent-1")
+      assert Enum.any?(sub_issues, &(&1.id == record.issue_id))
+
+      assert %{candidates: [%Issue{id: id}]} = Candidates.from_records(repo_key, [stored], Config.settings!())
+      assert id == record.issue_id
+    end
+
+    test "its Linear issue goes to the team, project and owner on the record, with its labels and state", %{repo_key: repo_key} do
+      scope = %{labels: ["tech debt", "infra"], team: %{key: "OPS"}, project: %{id: "proj-7"}, assignee: "user-9", ask_opts: nil}
+      {:ok, %{issue_id: issue_id}} = TicketCreation.file(filing(repo_key, scope), linear: :sync, linear_opts: @linear_opts)
+
+      assert_received {:create_issue, %{team: "OPS", project: "proj-7", assignee_id: "user-9", state: "Todo", priority: 2}}
+      assert_received {:add_issue_label, ^issue_id, "tech debt"}
+      assert_received {:add_issue_label, ^issue_id, "infra"}
+      assert TicketPlan.ask(issue_id) == []
+      refute TicketState.linear_behind?(stored(issue_id))
+
+      # A project on the record with no usable reference falls back to the repo's; a label Linear refuses is logged.
+      Application.put_env(:symphony_elixir, :ticket_creation_label, {:error, :no_such_label})
+      fields = filing(repo_key, %{labels: ["nope"], project: %{id: nil, name: nil, slug_id: nil}})
+      log = capture_log(fn -> {:ok, _record} = TicketCreation.file(fields, linear: :sync, linear_opts: @linear_opts) end)
+      assert log =~ "catch-up write failed"
+      assert_received {:create_issue, %{team: "ACME"}}
+    end
+
+    test "a follow-up is linked as related to the ticket it came from once both issues exist", %{repo_key: repo_key} do
+      from_id = create!(%{title: "The ticket that filed it"})
+      from = stored(from_id).issue_identifier
+      follow_up = {%{from: from, by: "conductor", kind: "follow_up"}, []}
+
+      # The filing ticket's copy is still behind: the follow-up's copy writes no link yet.
+      {:ok, %{issue_id: issue_id, issue_identifier: identifier}} = TicketCreation.file(filing(repo_key, %{filed_from: follow_up}), linear: :sync, linear_opts: @linear_opts)
+      assert_received {:add_related, ^issue_id, ^from}
+      {:ok, _event} = TicketEvents.record(repo_key, from_id, "ticket.filed", %{identifier: identifier, kind: "follow_up", by: "conductor", existing: false})
+      {:ok, _event} = TicketEvents.record(repo_key, from_id, "ticket.filed", %{identifier: "TP-77", kind: "follow_up", existing: false})
+      {:ok, _event} = TicketEvents.record(repo_key, from_id, "ticket.filed", %{identifier: "TP-78", kind: "split_off", by: "conductor"})
+
+      # Once the filing ticket's own copy is created, it writes the link from its side.
+      assert :ok = LinearCopy.create(from_id, @linear_opts)
+      assert_received {:add_related, ^identifier, ^from_id}
+      refute_received {:add_related, "TP-77", _id}
+      refute_received {:add_related, "TP-78", _id}
+
+      # A split-off is not linked as related.
+      split = {%{from: from, by: "conductor", kind: "split_off"}, []}
+      {:ok, %{issue_id: split_id}} = TicketCreation.file(filing(repo_key, %{filed_from: split}), linear: :sync, linear_opts: @linear_opts)
+      refute_received {:add_related, ^split_id, _from}
+    end
+
+    test "a refusal writes nothing, and an unreadable ledger or a filed_from it can't record never fails the filing", %{repo_key: repo_key} do
+      assert {:error, {:store, message}} = TicketCreation.file(filing(repo_key), store: RefusingStore)
+      assert message =~ "disk_full"
+      assert counts(repo_key) == {0, 0, 0}
+
+      # A prefix lookup that fails with a bare reason (settings that can't be read) is a plain error.
+      unavailable = fn _repo, _opts -> {:error, :unavailable} end
+      assert TicketCreation.file(filing(repo_key), prefix: unavailable) == {:error, {:store, "Symphony can't number a ticket of #{repo_key}: :unavailable"}}
+      assert counts(repo_key) == {0, 0, 0}
+
+      bad = {%{from: "TP-1"}, [idempotency: 42]}
+      log = capture_log(fn -> assert {:ok, _record} = TicketCreation.file(filing(repo_key, %{filed_from: bad}), linear: :later) end)
+      assert log =~ "Could not record ticket.filed_from"
     end
   end
 

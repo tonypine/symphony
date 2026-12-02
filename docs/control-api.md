@@ -522,6 +522,14 @@ worked (Symphony writes nothing to Linear for it meanwhile) and the repo poll cr
 at each poll, with no person, until it succeeds; a parent whose own Linear issue is behind holds its
 sub-ticket's create until it exists. Tickets a person files in Linear are still ingested as before.
 
+Every ticket Symphony files itself goes through the same creation, with no route: a Conductor's
+sub-ticket (a split, a tree `add`, a ticket a turn files), a run's sub-ticket
+(`linear_create_subissue`), an epic review's follow-up and a self-heal fix ticket. The filing writes
+the record at once, with the parent, the dependencies and the queue place it chose, its ask and its
+`ticket.filed_from`; its Linear issue is created from the record afterwards, in the team and project
+the filing chose (held on the record) with the labels it set, and a follow-up's issue is linked as
+related to the ticket it came from once both issues exist. No other code creates a Linear issue.
+
 ## Messages
 
 Writing to a ticket works like a prompt sent to it (`SymphonyElixir.Messages`).

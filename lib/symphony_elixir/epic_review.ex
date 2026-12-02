@@ -12,9 +12,9 @@ defmodule SymphonyElixir.EpicReview do
   than reviewing the same commit twice — and rather than filing its follow-ups a second time.
 
   The review is machine-owned, like the `QA` state's (`SymphonyElixir.QaVerification`): the machine runs the deterministic pre-checks,
-  the agent pass and the verdict, and the agent never moves the ticket. It cannot: an agent has no
-  tool that files a child in `Todo` (the Linear tool files in `Backlog`, where a follow-up would
-  freeze the epic unnoticed), none that enters the waiting state, and none that records a verdict.
+  the agent pass and the verdict, and the agent never moves the ticket. It cannot: the follow-ups
+  are filed by the machine, and an agent has no tool that enters the waiting state and none that
+  records a verdict.
 
   What runs, in order:
 
@@ -101,8 +101,8 @@ defmodule SymphonyElixir.EpicReview do
   alias SymphonyElixir.Repo.Fetcher
 
   @verdict_kind "epic_review"
-  # The state a follow-up the review files lands in. Never `Backlog`: a `Backlog` child does not
-  # hold its parent, so a person would have to promote it and the epic would sit unnoticed.
+  # The state a follow-up the review files lands in, like every ticket Symphony files
+  # (`SymphonyElixir.TicketCreation.file/2`): never `Backlog`.
   @gap_state "Todo"
   # The pre-checks that report what the review has to account for, after `:artifacts`.
   @evidence_checks [:artifacts, :comments, :pull_requests, :plan_checks]
@@ -546,11 +546,12 @@ defmodule SymphonyElixir.EpicReview do
   # Each gap the review found becomes one follow-up sub-issue of the epic, in `Todo`: the failing
   # steps when there are any, grouped by the defect they rest on, else the findings. They are filed
   # through the machine-side child creator
-  # (`SymphonyElixir.AgentTools.Linear.create_subissue_in_state/4`), the one the executor's
-  # `linear_create_subissue` tool is built on, so a follow-up is scoped exactly like any other
+  # (`SymphonyElixir.AgentTools.Linear.create_follow_up/3`), the one the executor's
+  # `linear_create_subissue` tool is built on, which creates it in Symphony's record
+  # (`SymphonyElixir.TicketCreation.file/2`), so a follow-up is scoped exactly like any other
   # sub-ticket of the epic — same team, project, assignee, parent and priority, so
-  # `tickets.priorities` dispatches it like the epic — and never lands in `Backlog`, where it would
-  # not hold the epic.
+  # `tickets.priorities` dispatches it like the epic — and lands in `Todo`, as every ticket Symphony
+  # files does.
   #
   # A failing step may name what it waits on (`blocked_by`): the `gap` label of another failing step
   # in the same answer, or a sub-ticket of the epic. A follow-up that can only be checked after
@@ -644,22 +645,15 @@ defmodule SymphonyElixir.EpicReview do
   defp create_follow_up(gap, blocked_by, %{issue: issue} = context, opts) do
     attrs = %{"title" => gap.title, "description" => gap.description, "blocked_by" => blocked_by}
     linear_context = %{issue: issue, comment_registry: context.comment_registry}
-    create = fn -> AgentTools.Linear.create_subissue_in_state(linear_context, @gap_state, attrs, linear_opts(opts)) end
-
-    case with_linear_retry(create, "filing an epic review follow-up for #{issue.identifier}", opts) do
+    # The follow-up is created in Symphony's record, which never waits on Linear, so no retry is needed.
+    case AgentTools.Linear.create_follow_up(linear_context, attrs, Keyword.take(opts, [:creation])) do
       {:ok, response} ->
-        {:ok, %{identifier: get_in(response, ["data", "issueCreate", "issue", "identifier"]), title: gap.title, blocked_by: blocked_by}}
+        {:ok, %{identifier: get_in(response, ["issue", "identifier"]), title: gap.title, blocked_by: blocked_by}}
 
-      # Linear no longer lists the blocker under the epic: the follow-up is still filed, without it.
+      # The epic's record no longer lists the blocker under it: the follow-up is still filed, without it.
       {:error, {:blocked_by_not_sibling, unknown, _siblings}} ->
-        unlinked(issue, gap, Enum.join(unknown, ", "), "Linear does not list it under #{issue.identifier}")
+        unlinked(issue, gap, Enum.join(unknown, ", "), "Symphony's record does not list it under #{issue.identifier}")
         create_follow_up(gap, blocked_by -- unknown, context, opts)
-
-      # The follow-up was filed; only its relation is missing, which a second filing would not mend.
-      {:error, {:blocked_by_relation_failed, identifier, blocker, reason}} ->
-        Logger.warning("Filed epic review follow-up #{identifier} for #{issue.identifier} without its blocker #{blocker}: #{inspect(reason)}")
-
-        {:ok, %{identifier: identifier, title: gap.title, blocked_by: Enum.take_while(blocked_by, &(&1 != blocker))}}
 
       {:error, reason} ->
         {:error, reason}
@@ -1184,8 +1178,6 @@ defmodule SymphonyElixir.EpicReview do
   defp git(opts), do: Keyword.get(opts, :git, &default_git/2)
 
   defp default_git(args, cwd), do: Workspace.safe_git(["-C", cwd | args], stderr_to_stdout: true)
-
-  defp linear_opts(opts), do: Keyword.take(opts, [:linear_client])
 
   # A caller's own `:max_wait_ms` still wins.
   defp verdict_move_opts(opts) do

@@ -13,10 +13,9 @@ defmodule SymphonyElixir.TransitionGuard do
   `{:error, reason}` tuples as before, so the existing `refused_agent_action` audit path is
   unchanged; the tool writes the record's phase before Linear is asked, as `perform/4` does.
 
-  One state write sits outside this module by design: sub-issue creation's initial state. The
-  Linear tool's `issueCreate` sets the state a brand-new issue starts in, which is not a move of an
-  existing issue — there is no from-state to guard — so `subissue_input/5` builds it directly. The
-  Linear tool's state-scanning test keeps it the only such site.
+  A brand-new ticket's first phase is not a move: there is no from-state to guard. It is written
+  with its record when Symphony creates it (`SymphonyElixir.TicketCreation.file/2`), and its Linear
+  issue is created in that state from the record (`SymphonyElixir.LinearCopy`).
 
   `edges/0` is the legal-edge table: one row per named signal, naming the origin states the signal
   may fire from and the target state it moves to. Flow tickets change behavior by editing this

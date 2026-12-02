@@ -55,11 +55,6 @@ defmodule SymphonyElixir.SelfHealTest do
       Process.put(:fixer_block, {issue.id, ticket.identifier})
       Process.get(:block_result, :ok)
     end
-
-    def relate(issue, ticket, _opts) do
-      Process.put(:fixer_relate, {issue.id, ticket.identifier})
-      Process.get(:relate_result, :ok)
-    end
   end
 
   # The tracker: the machine-label projection the holds go through.
@@ -77,60 +72,10 @@ defmodule SymphonyElixir.SelfHealTest do
     end
   end
 
-  # The Linear client the fixer's adapter calls, dispatched on the operation name in the query.
-  defmodule LinearClient do
-    def graphql(query, variables) do
-      Process.put(:graphql_calls, [{query, variables} | Process.get(:graphql_calls, [])])
-
-      cond do
-        query =~ "SymphonyTeams" -> Process.get(:teams_result, {:ok, %{"data" => %{"teams" => %{"nodes" => [%{"id" => "t1", "key" => "TP"}]}}}})
-        query =~ "SymphonyCreateIssueScope" -> Process.get(:scope_result, {:ok, scope_response()})
-        query =~ "SymphonyCreateIssueRelation" -> Process.get(:relation_result, {:ok, %{"data" => %{"issueRelationCreate" => %{"success" => true}}}})
-        query =~ "SymphonyCreateIssue" -> Process.get(:create_result, {:ok, create_response()})
-        query =~ "SymphonyIssueId" -> Process.get(:issue_id_result, {:ok, %{"data" => %{"issue" => %{"id" => "blocker-id"}}}})
-        true -> flunk("unexpected query: #{query}")
-      end
-    end
-
-    defp scope_response do
-      %{
-        "data" => %{
-          "team" => %{
-            "id" => "t1",
-            "states" => %{"nodes" => [%{"id" => "s-todo", "name" => "Todo"}]},
-            "projects" => %{"nodes" => [%{"id" => "p1", "name" => "Fix Project"}]}
-          }
-        }
-      }
-    end
-
-    defp create_response do
-      %{
-        "data" => %{
-          "issueCreate" => %{
-            "success" => true,
-            "issue" => %{"id" => "i1", "identifier" => "TP-900", "url" => "https://linear.app/acme/issue/TP-900"}
-          }
-        }
-      }
-    end
-  end
-
   setup do
     # The ticket's pause is written through the real run store.
     :ok = RunStore.clear()
     on_exit(fn -> RunStore.clear() end)
-    previous = Application.get_env(:symphony_elixir, :linear_client_module)
-    Application.put_env(:symphony_elixir, :linear_client_module, LinearClient)
-
-    on_exit(fn ->
-      if previous do
-        Application.put_env(:symphony_elixir, :linear_client_module, previous)
-      else
-        Application.delete_env(:symphony_elixir, :linear_client_module)
-      end
-    end)
-
     :ok
   end
 
@@ -528,32 +473,6 @@ defmodule SymphonyElixir.SelfHealTest do
       assert SelfHeal.environment_reason?(reason)
     end
 
-    test "a fix ticket it just filed is on the records at once: the next heal reuses it and attaches, with no webhook or poll between" do
-      on_exit(fn -> SymphonyElixir.RunStore.delete_ticket_state("i1") end)
-
-      opts =
-        heal_opts(outcome(:environment_unreachable),
-          fixer: SymphonyElixir.SelfHeal.Fixer,
-          repo: fn _scope -> {:ok, %{team: "TP", projects: ["Fix Project"]}} end,
-          scope_filter: fn _repo -> {:ok, %{}} end,
-          terminal_states: ["Done", "Canceled"]
-        )
-
-      assert :filed = SelfHeal.heal(issue(), opts)
-      # Its record, built from the filing with no read of Linear, is what the next heal reads.
-      filed = SymphonyElixir.RunStore.get_ticket_state("i1")
-      assert %{issue_identifier: @fix_ticket, repo_key: @symphony_repo_key} = filed
-      Process.put(:tickets, %{"i1" => filed})
-
-      # The ticket's bookkeeping, as the store keeps it, names the fix ticket the next heal finds.
-      Process.put(:ticket_states, [recorded(@repo_key, @issue_id, Process.get(:recorded_self_heal))])
-      assert :filed = SelfHeal.heal(issue(), opts)
-
-      assert [_one] = Enum.filter(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert {"i1", evidence} = Process.get(:comment)
-      assert evidence =~ ":environment_unreachable"
-    end
-
     test "reuses the open fix ticket another ticket already filed for the same failure, attaching the evidence" do
       Process.put(:ticket_states, [fix_record(":environment_unreachable")])
       put_ticket(@fix_ticket, "fix-id", "In Progress")
@@ -916,19 +835,18 @@ defmodule SymphonyElixir.SelfHealTest do
       assert {:error, {:file_ticket_failed, :rate_limited}} = SelfHeal.file_ticket(issue(), @ticket, fixer: Fixer)
     end
 
-    test "a follow-up is linked as related, and a failed link never undoes the filing" do
-      follow_up = %{@ticket | relation: "follow_up"}
+    test "a follow-up holds nothing, and its filing passes the record's dependencies, ask and origin through" do
+      follow_up = Map.merge(@ticket, %{relation: "follow_up", depends_on: [{"dep-id", :done}], ask_opts: [source: "parent"], filed_from: {%{kind: "follow_up"}, []}})
 
       capture_log(fn ->
-        assert {:ok, %{identifier: "TP-900"}} = SelfHeal.file_ticket(issue(), follow_up, fixer: Fixer, repo_key: "other")
+        assert {:ok, %{identifier: "TP-900", existing: false}} =
+                 SelfHeal.file_ticket(issue(), follow_up, fixer: Fixer, repo_key: "other", hold: fn _, _, _ -> flunk("a follow-up holds nothing") end)
       end)
 
-      assert Process.get(:fixer_relate) == {@issue_id, "TP-900"}
-      assert Process.get(:fixer_create).repo_key == "other"
+      assert %{repo_key: "other", depends_on: [{"dep-id", :done}], ask_opts: [source: "parent"], filed_from: {%{kind: "follow_up"}, []}} =
+               Process.get(:fixer_create)
 
-      Process.put(:relate_result, {:error, :nope})
-      log = capture_log(fn -> assert {:ok, _filed} = SelfHeal.file_ticket(issue(), follow_up, fixer: Fixer) end)
-      assert log =~ "as related"
+      refute Map.has_key?(Process.get(:fixer_create), :state)
     end
   end
 
