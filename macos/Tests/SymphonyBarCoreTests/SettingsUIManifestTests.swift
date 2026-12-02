@@ -53,6 +53,7 @@ final class SettingsUIManifestTests: XCTestCase {
         changed.workspace = RepositoryWorkspace(source: "acme/api", fetchBeforeDispatch: false)
         changed.manualReview = "on"
         changed.ticketPatternsBuiltIn = false
+        changed.prefix = "API"
         yaml = try record("updating a repository", { try RepositoriesConfig.updating("api", to: changed, in: $0) }, from: yaml)
 
         let every = RunProfile(model: "claude-opus-5-5", effort: "max", provider: "anthropic", harness: "claude", smallModel: "x/y")

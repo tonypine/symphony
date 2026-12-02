@@ -40,7 +40,7 @@ public enum EditRepo {
         public var sheetSize: CGSize {
             switch self {
             case .source: return CGSize(width: 480, height: 380)
-            case .routing: return CGSize(width: 480, height: 420)
+            case .routing: return CGSize(width: 480, height: 500)
             case .review: return CGSize(width: 440, height: 360)
             }
         }
@@ -59,7 +59,8 @@ public enum EditRepo {
             labels: entry.route.labels ?? [],
             isDefault: entry.isDefault == true,
             manualReview: ManualReviewChoice(override: entry.manualReview),
-            ticketPatternsBuiltIn: BuiltInTicketPatternsChoice(override: entry.ticketPatternsBuiltIn)
+            ticketPatternsBuiltIn: BuiltInTicketPatternsChoice(override: entry.ticketPatternsBuiltIn),
+            prefix: entry.prefix ?? ""
         )
     }
 
@@ -67,13 +68,20 @@ public enum EditRepo {
     /// the key, the route's team and assignee, `fetch_before_dispatch` and keys the app doesn't know stay. An
     /// unchanged source keeps the entry's workspace and workflow as they are. `default` only moves here: turning it
     /// on takes it from the current default, which `updating` does in the same write. `existing` is the
-    /// `repositories:` list now, with `original` in it.
+    /// `repositories:` list now, with `original` in it. `prefixes` is what Symphony reports of each repo's prefix, by
+    /// key, with the Linear team keys a prefix must not equal.
     public static func entry(
         for draft: AddRepoDraft,
         editing original: RepositoryEntry,
-        existing: [RepositoryEntry]
+        existing: [RepositoryEntry],
+        prefixes: [String: RepoStatus.Prefix] = [:]
     ) -> Result<RepositoryEntry, AddRepoProblem> {
+        if let problem = prefixProblem(draft.prefix, editing: original, existing: existing, prefixes: prefixes) {
+            return .failure(problem)
+        }
         var entry = original
+        let prefix = normalizedPrefix(draft.prefix)
+        entry.prefix = prefix.isEmpty ? nil : prefix
         let fetch = original.workspace.fetchBeforeDispatch
 
         switch draft.mode {
@@ -176,6 +184,47 @@ public enum EditRepo {
             guard case let .success(checkout)? = draft.folder else { return draft.folder == nil }
             return checkout.path == original.workspace.repo
         }
+    }
+
+    // MARK: Identifier prefix
+
+    public static let prefixTitle = "Identifier prefix"
+    public static let prefixExplanation = "The letters before the number of a ticket Symphony numbers itself, as SY in SY-12."
+
+    /// `text` trimmed and uppercased: a prefix compares without regard to case and is written uppercase.
+    public static func normalizedPrefix(_ text: String) -> String {
+        text.trimmingWhitespace().uppercased()
+    }
+
+    /// The prefix field's placeholder: the prefix the repo has with none set, as Symphony reports it.
+    public static func prefixPlaceholder(key: String, prefixes: [String: RepoStatus.Prefix]) -> String {
+        prefixes[key].map(\.defaultPrefix) ?? "Default from the repo's key"
+    }
+
+    /// Why the typed prefix can't be saved, nil when it can (an empty field gives the repo its default). Symphony
+    /// refuses the same prefixes when it loads `symphony.yml`: a prefix that isn't 2 to 6 letters or digits starting
+    /// with a letter, one equal to a key of the repo's Linear team, and one another repo has.
+    public static func prefixProblem(
+        _ text: String,
+        editing original: RepositoryEntry,
+        existing: [RepositoryEntry],
+        prefixes: [String: RepoStatus.Prefix]
+    ) -> AddRepoProblem? {
+        let prefix = normalizedPrefix(text)
+        guard !prefix.isEmpty else { return nil }
+        guard prefix.range(of: "^[A-Z][A-Z0-9]{1,5}$", options: .regularExpression) != nil else {
+            return AddRepoProblem("A prefix is 2 to 6 letters or digits, starting with a letter.")
+        }
+        let teamKeys = ([original.route.team].compactMap { $0 } + (prefixes[original.key]?.teamKeys ?? []))
+        if let team = teamKeys.first(where: { $0.uppercased() == prefix }) {
+            return AddRepoProblem(
+                "\(prefix) is the key of this repo's Linear team \(team). A Symphony number must never read as a Linear one: pick another prefix."
+            )
+        }
+        if let twin = existing.first(where: { $0.key != original.key && normalizedPrefix($0.prefix ?? "") == prefix }) {
+            return AddRepoProblem("\(prefix) is already the prefix of \(twin.key). Each repo needs its own prefix.")
+        }
+        return nil
     }
 
     // MARK: Source

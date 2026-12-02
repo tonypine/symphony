@@ -33,6 +33,10 @@ defmodule SymphonyElixir.RunStore do
   @learnings_table :symphony_run_store_learnings
   # The saved views of the Tickets page, by id (`SymphonyElixir.Views`).
   @views_table :symphony_run_store_views
+  # Each repo's ticket sequence (`SymphonyElixir.TicketIssuer`): repo key -> the last number issued,
+  # and every identifier issued, by the internal ticket id it was issued with.
+  @ticket_sequence_table :symphony_run_store_ticket_sequences
+  @issued_identifier_table :symphony_run_store_issued_identifiers
   @eval_log_attributes [:key, :repo_key, :eval_id, :outcome, :agent_kind, :issue_label, :date, :record]
   @eval_log_indexes [:repo_key, :outcome, :agent_kind, :issue_label, :date]
   @learning_attributes [:key, :repo_key, :created_at, :record]
@@ -53,7 +57,9 @@ defmodule SymphonyElixir.RunStore do
     {@learnings_table, @learning_attributes, [index: @learning_indexes]},
     {@ticket_events_table, @ticket_event_attributes, [type: :bag, index: @ticket_event_indexes]},
     {@artifacts_table, [:key, :repo_key, :issue_id, :record], [index: [:repo_key]]},
-    {@views_table, [:id, :record], []}
+    {@views_table, [:id, :record], []},
+    {@ticket_sequence_table, [:repo_key, :last_number], []},
+    {@issued_identifier_table, [:ticket_id, :repo_key, :record], [index: [:repo_key]]}
   ]
   @data_tables Enum.map(@tables, fn {table, _attributes, _opts} -> table end)
   @codex_totals_key :codex_totals
@@ -1653,6 +1659,53 @@ defmodule SymphonyElixir.RunStore do
     with :ok <- ensure_started() do
       transaction(fn -> read_pause_entry(@headroom_lifts_key) end)
     end
+  end
+
+  @doc """
+  Issues the next number of `repo_key`'s ticket sequence to `ticket_id`, with the identifier
+  `prefix`, a dash and the number (`SY-3`). The number and the issued identifier are written in one
+  durable transaction before they are returned: two calls at once never get the same number, and a
+  restart continues after the last one issued. The sequence belongs to the repo, so a new prefix
+  continues its numbers, and an identifier already issued is never written again.
+  """
+  @spec issue_ticket_number(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def issue_ticket_number(repo_key, ticket_id, prefix) when is_binary(ticket_id) and is_binary(prefix) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      issued_at = DateTime.utc_now()
+      durable_transaction(fn -> write_next_ticket_number(repo_key, ticket_id, prefix, issued_at) end)
+    end
+  end
+
+  # Inside the transaction: the sequence's row is read with a write lock, so a call at the same time
+  # waits for this one and reads the number it wrote.
+  defp write_next_ticket_number(repo_key, ticket_id, prefix, issued_at) do
+    number =
+      case :mnesia.read(@ticket_sequence_table, repo_key, :write) do
+        [{@ticket_sequence_table, ^repo_key, last}] -> last + 1
+        [] -> 1
+      end
+
+    issued = %{ticket_id: ticket_id, repo_key: repo_key, number: number, identifier: "#{prefix}-#{number}", issued_at: issued_at}
+    :mnesia.write({@ticket_sequence_table, repo_key, number})
+    :mnesia.write({@issued_identifier_table, ticket_id, repo_key, issued})
+    {:ok, issued}
+  end
+
+  @doc "Every identifier `issue_ticket_number/3` issued for `repo_key`, by number."
+  @spec list_issued_identifiers(String.t()) :: [map()] | {:error, term()}
+  def list_issued_identifiers(repo_key) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      transaction(fn -> read_issued_identifiers(repo_key) end)
+    end
+  end
+
+  defp read_issued_identifiers(repo_key) do
+    @issued_identifier_table
+    |> :mnesia.index_read(repo_key, :repo_key)
+    |> Enum.map(fn {@issued_identifier_table, _ticket_id, _repo_key, issued} -> issued end)
+    |> Enum.sort_by(& &1.number)
   end
 
   @doc "Writes a saved view (`SymphonyElixir.Views`) under its id, replacing the one it had."

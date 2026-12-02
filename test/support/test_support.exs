@@ -1528,6 +1528,7 @@ defmodule SymphonyElixir.TestSupport do
     |> maybe_put(:runs, repo_runs(repo_field(repo, :agent)))
     |> maybe_put(:acceptance_gate, repo_field(repo, :acceptance_gate))
     |> maybe_put(:manual_review, repo_field(repo, :manual_review))
+    |> maybe_put(:prefix, repo_field(repo, :prefix))
   end
 
   # A repository's `agent` option (`model`, `effort`, `provider`, `run_profiles`) as its `runs:`.

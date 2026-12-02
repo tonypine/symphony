@@ -346,7 +346,7 @@ defmodule SymphonyElixir.SetupTest do
       end)
     end
 
-    test "every check names itself, and only the routing, teams, labels and statuses checks read Linear" do
+    test "every check names itself, and only the routing, teams, prefixes, labels and statuses checks read Linear" do
       # Each check's id starts each of its problems' ids.
       assert Enum.map(Setup.checks(), & &1.id()) == [
                "deprecated_key",
@@ -357,6 +357,7 @@ defmodule SymphonyElixir.SetupTest do
                "routing",
                "secret",
                "teams",
+               "prefixes",
                "labels",
                "deprecated_label",
                "statuses",
@@ -366,7 +367,8 @@ defmodule SymphonyElixir.SetupTest do
 
       for check <- Setup.checks() do
         assert is_binary(check.id()) and is_binary(check.title())
-        assert check.needs_linear?() == check in [Checks.Routing, Checks.Teams, Checks.Labels, Checks.Statuses]
+        linear_checks = [Checks.Routing, Checks.Teams, Checks.Prefixes, Checks.Labels, Checks.Statuses]
+        assert check.needs_linear?() == check in linear_checks
       end
     end
 
@@ -410,7 +412,7 @@ defmodule SymphonyElixir.SetupTest do
       on_exit(fn -> restore_env("LINEAR_API_KEY", previous) end)
       write_workflow_file!(Workflow.workflow_file_path(), tracker_kind: "linear")
 
-      assert %{problems: [%{id: "secret:LINEAR_API_KEY"}], not_checked: [not_checked, routing, %{id: "teams"}, %{id: "labels"}, %{id: "statuses"}]} =
+      assert %{problems: [%{id: "secret:LINEAR_API_KEY"}], not_checked: [not_checked, routing, %{id: "teams"}, %{id: "prefixes"}, %{id: "labels"}, %{id: "statuses"}]} =
                Setup.check(checks: [LinearStub | Setup.checks()])
 
       assert not_checked.id == "linear_stub"

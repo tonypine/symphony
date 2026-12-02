@@ -395,6 +395,15 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   the ticket by its id, else its own identifier, else the key of one of its references (a ticket's
   own identifier wins over another ticket's external key), and answers name the ticket by its own
   identifier.
+- Each repository has an identifier prefix (`repositories[].prefix`, else a default derived from
+  its key) and its own durable ticket sequence in Symphony's store. Symphony's issuer
+  (`TicketIssuer`) issues, for a repository, a new internal ticket id of Symphony's own (a ULID,
+  derived from no external system's id) and the next identifier, the prefix, a dash and the next
+  number (`SY-1`, `SY-2`). A number is written before it is returned and never issued twice, under
+  concurrent calls or across a restart. The sequence belongs to the repository: after a prefix
+  change the numbers continue under the new prefix and identifiers already issued stay as issued. A
+  prefix is never a key of the repository's Linear team, nor another repository's prefix. Existing
+  tickets keep the identifiers they have; nothing yet files a ticket under an issued identifier.
 
 - Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
   of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,
