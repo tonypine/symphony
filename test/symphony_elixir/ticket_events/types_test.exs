@@ -543,6 +543,13 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert %{source: "fixture", window: %{width: 2560, height: 1440}, appearance: "dark"} = setting
       assert walked_on == [%{path: "priv/qa_seed/symphony/seed.json", holds: "added"}]
 
+      # Where the walk starts is data (TP-1695); a plan from before it held free text, which still reads.
+      started = put_in(placed, ["setting", "page"], %{"ticket" => "SHOP-410", "view" => "tickets"})
+      assert {:ok, %{checks: [%{setting: started}]}} = Types.validate("plan.written", %{@plan | checks: [started]}, :machine, nil)
+      assert started.page == %{ticket: "SHOP-410", view: "tickets"}
+      assert {:ok, %{checks: [%{setting: text}]}} = Types.validate("plan.written", %{@plan | checks: [placed]}, :machine, nil)
+      assert text.page == "Tickets"
+
       assert {:ok, %{checks: [old]}} = Types.validate("plan.written", %{@plan | checks: [qa]}, :machine, nil)
       refute Map.has_key?(old, :setting) or Map.has_key?(old, :walked_on)
 
@@ -550,6 +557,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
             put_in(placed, ["setting", "source"], "staging"),
             put_in(placed, ["setting", "appearance"], "sepia"),
             Map.update!(placed, "setting", &Map.delete(&1, "page")),
+            put_in(placed, ["setting", "page"], %{"tab" => "runs"}),
             Map.put(placed, "walked_on", [%{"path" => "priv/qa_seed", "holds" => "maybe"}])
           ] do
         assert {:error, {:invalid_payload, _fields}} = Types.validate("plan.written", %{@plan | checks: [bad]}, :machine, nil)

@@ -79,9 +79,14 @@ How to groom, in order:
    - `setting`: `source` is `fixture` (the app draws a committed state fixture) or `live`
      (Symphony's own server runs over the QA seed, for what happens after a move). With `fixture`,
      `fixture` is the repo-relative path of the fixture directory; with `live`, leave `fixture`
-     out. `page` is the page or window the check is walked on. `window` is its `width` and
-     `height` in whole points, from 320 to 8192 (the QA target is 2560 by 1440). `appearance` is
-     `light` or `dark`: dark unless the check is about light mode.
+     out. `page` is where the walk starts, as data, never words: `{"view": "<a page of the
+     window>"}` (`overview` for Home, `tickets`, `inbox`, `initiatives`, `settings`…), or
+     `{"ticket": "<identifier>"}` for a ticket's page, or both, `{"ticket": "SHOP-410", "view":
+     "tickets"}`, for a ticket's page opened over that page. A check about a ticket's page names
+     that ticket, one its state holds (with a fixture, one the fixture serves): Symphony opens the
+     app right there, and the walk starts with no navigation to get there. `window` is its `width`
+     and `height` in whole points, from 320 to 8192 (the QA target is 2560 by 1440). `appearance`
+     is `light` or `dark`: dark unless the check is about light mode.
    - `walked_on`: one or more entries, each the repo-relative `path` of a seed file or directory
      (under `priv/qa_seed/`) or a fixture file or directory that holds the state, and `holds`:
      `present` when it holds that state already, `added` when this change must add it.
@@ -150,7 +155,7 @@ Write your answer as one JSON object and nothing else:
       {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached" or "ci", "ci_check": "<only for proof ci: the one CI check that proves it, when one does>"},
       {"kind": "qa", "statement": "<what is checked>", "proof": "qa" or "design", "state": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide", "story": "<optional Gallery story id>",
-       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": "<the page it is walked on>",
+       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}]}
     ],
@@ -169,6 +174,16 @@ Write your answer as one JSON object and nothing else:
 order you list them, and the checks `c1`, `c2`, ...; `after` refers to those names. A plan holds at
 most 30 checks and 12 sub-tickets: Symphony refuses a longer one.
 
+A QA check about a ticket's page names that ticket where its walk starts. For a check on SHOP-410's
+steps, walked on the fixture that serves SHOP-410:
+
+{"kind": "qa", "statement": "A run's steps read as a conversation on the ticket page.", "proof": "qa",
+ "state": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
+ "expect": "Each step reads as one line, its notes folded", "size": "normal",
+ "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
+             "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+ "walked_on": [{"path": "macos/Tests/Fixtures/director-app/ticket-steps", "holds": "present"}]}
+
 A small example, for the ask "The ticket list forgets my filter when I reload. Keep it.":
 
 {"plan": {"shape": "single", "layers": ["screen"],
@@ -179,7 +194,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
     {"kind": "qa", "statement": "The list shows the same filtered tickets after a reload.", "proof": "qa",
      "state": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
-     "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": "Tickets",
+     "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},
                  "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
      "walked_on": [{"path": "macos/Tests/Fixtures/director-app", "holds": "present"}]}],
   "size": {"tokens": 3000000, "runs": 3}},

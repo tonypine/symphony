@@ -440,7 +440,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "the plan is given each walked step's setting from its plan check as facts, and told to use them", ctx do
       live = %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
-      fixture = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Inbox", window: %{width: 2560, height: 1440}, appearance: "dark"}
+      fixture = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: %{ticket: "SHOP-410"}, window: %{width: 2560, height: 1440}, appearance: "dark"}
       [one, two, three] = walkthrough([1, 2, 3])
       steps = [Map.merge(one, %{check_id: "c2", setting: live}), Map.merge(two, %{check_id: "c3", setting: fixture}), three]
       answers(%{"plan" => [{:write, plan([1, 2, 3])}], "review" => [{:verdict, @pass}]})
@@ -460,7 +460,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert plan_turn.prompt =~
                "- Step 2: Step 2: open page 2.\n  Setting (from the plan; use it as given): source: fixture `macos/Tests/Fixtures/director-app` " <>
-                 "(`environment: fixture`, `api_fixtures: macos/Tests/Fixtures/director-app`); page: Inbox; window: 2560×1440; appearance: dark"
+                 "(`environment: fixture`, `api_fixtures: macos/Tests/Fixtures/director-app`); page: SHOP-410's page; window: 2560×1440; appearance: dark"
 
       assert plan_turn.prompt =~ "- Step 3: Step 3: open page 3.\n  Setting: none in the plan; work out where and how to launch, on fixtures."
       # The plan's own prompt tells it to use the facts and never work them out.
@@ -1481,8 +1481,17 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "c1: launches each walk session in its step's setting: source, page, appearance and window size", ctx do
-      live = %{source: "live", fixture: nil, page: "Tickets", window: %{width: 1440, height: 900}, appearance: "light"}
-      fixture = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app/running", page: "TP-9001's page", window: %{width: 2000, height: 1200}, appearance: "dark"}
+      # Where the walk starts is data (TP-1695): a page of the window, or a ticket's page over a page.
+      live = %{source: "live", fixture: nil, page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+
+      fixture = %{
+        source: "fixture",
+        fixture: "macos/Tests/Fixtures/director-app/running",
+        page: %{ticket: "SHOP-410", view: "tickets"},
+        window: %{width: 2000, height: 1200},
+        appearance: "dark"
+      }
+
       [one, two, three] = walkthrough([1, 2, 3])
       steps = [Map.merge(one, %{check_id: "c1", setting: live}), Map.merge(two, %{check_id: "c2", setting: fixture}), three]
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
@@ -1496,7 +1505,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert session_launches(calls) == [
                %{},
                %{"environment" => "live", "appearance" => "light", "page" => "tickets"},
-               %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/director-app/running", "appearance" => "dark", "ticket" => "TP-9001"},
+               %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/director-app/running", "appearance" => "dark", "ticket" => "SHOP-410", "page" => "tickets"},
                %{},
                %{}
              ]
@@ -1521,7 +1530,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                "Symphony launched it for this session as PID 4242 (QA root 1), running now, in this step's setting: on the live server " <>
                  "(`environment: live`), open on its Tickets page, light appearance, its window at 1440×900 pt."
 
-      assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on TP-9001's page, dark appearance, its window at 2000×1200 pt."
+      assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 2000×1200 pt."
       assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony launched it as it launches by default"
       assert turns["design_check"] =~ "Symphony launched it for this session as PID 4242"
 
@@ -1574,6 +1583,30 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       assert turns["walk_1_2"] =~ ~s[on its first page: the setting's page ("The board of cards") is not one Symphony can open at launch, so navigate there yourself]
       assert turns["walk_1_2"] =~ "Use it as it is: do not quit and relaunch it to reach this setting."
+    end
+
+    test "a stored plan's free-text page opens the ticket it names, and a setting with no page opens the first page (TP-1695)", ctx do
+      old = %{source: "fixture", fixture: "running", page: "SHOP-410's page", window: %{width: 1440, height: 900}, appearance: "dark"}
+      bare = Map.delete(old, :page)
+      [one, two] = walkthrough([1, 2])
+      steps = [Map.merge(one, %{check_id: "c1", setting: old}), Map.merge(two, %{check_id: "c2", setting: bare})]
+      File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+
+      assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
+
+      assert session_launches(tool_calls()) == [
+               %{},
+               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "ticket" => "SHOP-410"},
+               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark"},
+               %{}
+             ]
+
+      turns = Map.new(turns(), &{&1.id, &1.prompt})
+      assert turns["plan"] =~ "page: SHOP-410's page; window"
+      assert turns["plan"] =~ "page: none named; window"
+      assert turns["walk_1"] =~ "open on SHOP-410's page, dark appearance"
+      assert turns["walk_2"] =~ "on its first page: the setting names no page to open at launch, so navigate there yourself"
     end
 
     test "c2: a session is handed only a PID that is running; after an app quit, the next gets a new one or none", ctx do

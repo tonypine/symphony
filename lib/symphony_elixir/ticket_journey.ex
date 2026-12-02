@@ -27,6 +27,7 @@ defmodule SymphonyElixir.TicketJourney do
   """
 
   alias SymphonyElixir.{PromptSafety, RunStore, TicketChecks, TicketPlan, Walkthrough}
+  alias SymphonyElixir.QaDriver.Pages
   alias SymphonyElixir.TicketEvents.Event
 
   @screen_layers ["screen", "gallery"]
@@ -503,13 +504,14 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   # A check's setting with atom keys, as the plan validated it; a stored record may have kept strings.
+  # Its page is where the walk starts, as data; a plan's free text from before it is read into it.
   defp setting(%{} = setting) do
     window = field(setting, :window)
 
     %{
       source: field(setting, :source),
       fixture: field(setting, :fixture),
-      page: field(setting, :page),
+      page: Pages.start(field(setting, :page)),
       window: if(is_map(window), do: %{width: field(window, :width), height: field(window, :height)}),
       appearance: field(setting, :appearance)
     }
