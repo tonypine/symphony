@@ -112,5 +112,13 @@ defmodule SymphonyElixir.RepoPrefixTest do
       assert RepoPrefix.normalize(nil) == nil
       assert RepoPrefix.normalize("  ") == nil
     end
+
+    test "without team keys, only a prefix two repos share is refused" do
+      repos = [%{name: "symphony", prefix: "SY"}, %{name: "app", prefix: "TP"}]
+
+      assert RepoPrefix.refusals(repos) == []
+      assert RepoPrefix.refusal("app", "TP", repos) == nil
+      assert RepoPrefix.refusal("app", "sy", repos) =~ "app"
+    end
   end
 end

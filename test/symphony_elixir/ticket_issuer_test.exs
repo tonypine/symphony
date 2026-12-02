@@ -76,6 +76,14 @@ defmodule SymphonyElixir.TicketIssuerTest do
     assert {:error, {:prefix_refused, _reason}} = TicketIssuer.issue("symphony", team_keys: fn repo -> if repo.name == "symphony", do: ["TP"], else: [] end)
   end
 
+  test "team_keys reads each repo's routed teams by default" do
+    repos!("SY")
+    routed_through_project!()
+
+    assert {:ok, %{"symphony" => symphony_keys, "app" => _app_keys}} = TicketIssuer.team_keys()
+    assert "TP" in symphony_keys
+  end
+
   test "an unknown repo is refused" do
     repos!("SY")
     assert {:error, {:unknown_repo_key, "nope"}} = TicketIssuer.issue("nope")
