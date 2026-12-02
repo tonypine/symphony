@@ -138,6 +138,7 @@ defmodule SymphonyElixirWeb.Presenter do
           landing_waits: snapshot |> Map.get(:landing_waits, []) |> Enum.map(&landing_wait_payload/1),
           red_bases: PrWatch.red_bases() ++ ReleaseGate.red_bases(Map.get(snapshot, :dispatch_skipped, []), []),
           issues: watched_issues_payload(records, snapshot),
+          external_keys: external_keys_payload(records),
           silent_waits: Enum.map(PrWatch.silent_waits(), &WatchPayload.silent_wait/1),
           rate_limit: WatchPayload.rate_limit(PrWatch.rate_limit()),
           slot_waiting: snapshot |> Map.get(:slot_waiting, []) |> Enum.map(&(&1 |> slot_waiting_payload() |> status.())),
@@ -748,6 +749,16 @@ defmodule SymphonyElixirWeb.Presenter do
   # no record.
   defp ticket_state_records do
     RunStore.list_all_ticket_states() |> List.wrap() |> Enum.map(&TicketState.normalize/1) |> Map.new(&{&1.issue_id, &1})
+  end
+
+  # The keys of each ticket's external references that differ from its own identifier (its Linear key,
+  # say), so the app's Find a ticket finds the ticket by them and opens it under its own identifier.
+  defp external_keys_payload(records) do
+    for {_issue_id, %{issue_identifier: identifier, references: references}} <- records,
+        is_binary(identifier),
+        %{key: key} <- references,
+        is_binary(key) and key != identifier,
+        do: %{identifier: identifier, key: key}
   end
 
   # The issues the PR and CI watcher watches, with the facts it last read of each one's PR, read

@@ -45,7 +45,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
 
     record = RunStore.get_ticket_state(issue.id)
 
-    assert Map.take(record, [:issue_identifier, :phase, :title, :labels, :priority, :assignee, :url, :linear_updated_at]) == %{
+    assert Map.take(record, [:issue_identifier, :phase, :title, :labels, :priority, :assignee, :url, :source_updated_at]) == %{
              issue_identifier: "ACME-71",
              phase: "In Progress",
              title: "Observed by the poll",
@@ -53,7 +53,7 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
              priority: 1,
              assignee: "user-1",
              url: "https://linear.app/acme/issue/ACME-71",
-             linear_updated_at: ~U[2026-10-29 09:00:00Z]
+             source_updated_at: ~U[2026-10-29 09:00:00Z]
            }
 
     assert {:ok, _buckets, _state} =

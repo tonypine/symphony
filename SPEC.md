@@ -369,8 +369,28 @@ nothing reads Linear for a ticket once it is filed. The read that files a ticket
 record the ticket's Linear state as its `phase` (unless the record already holds one, which a move
 of Symphony's wrote), its `issue_identifier`, `title`, description, team, project, `labels`,
 `priority`, `assignee` (the assignee's ID), sub-issues, parent, `url`, creation time and Linear's
-`updatedAt` as `linear_updated_at`, with `observed_at` and `observed_from` (the read that filed
-it). Filing records no ledger event. Observing adds no request to Linear.
+`updatedAt` as `source_updated_at`, with `observed_at` and `observed_from` (the read that filed
+it), and its `linear` reference. Filing records no ledger event. Observing adds no request to Linear.
+
+- A ticket holds a list of external references (`references`): the issues that stand for it in a
+  tracker, each by its `system` (`linear` today; any name, so a second tracker needs no change to
+  the ticket), that system's `id`, its `key` (`TP-1722`) and its `url`. A ticket may hold none, one
+  or several. The read that files a ticket writes (or replaces) its `linear` reference from the
+  issue's id, identifier and URL, and the ticket keeps the identifier Linear gave it. A record
+  stored before references existed reads back with one `linear` reference built from its id,
+  identifier and URL; one stored with `linear_updated_at` reads it as `source_updated_at`. Nothing
+  else in the record names a tracker.
+- Every call to Linear about a ticket (reads, moves, comments, labels, links) addresses the issue by
+  the id of the ticket's `linear` reference, never by the ticket's own id; the tracker boundary
+  (`Tracker`) turns one into the other, from the ticket's id, its own identifier or an external key.
+  A value no ticket holds names an issue Symphony has not filed yet and reaches Linear as it is. A ticket with no `linear` reference has no issue in Linear:
+  a write about it does nothing and returns as done, and a read of it from Linear is skipped.
+  Incoming Linear data (a poll, a by-id read, a webhook delivery) finds its ticket by the `linear`
+  reference's id.
+- An external key resolves to its ticket: every route and read that takes a ticket identifier finds
+  the ticket by its id, else its own identifier, else the key of one of its references (a ticket's
+  own identifier wins over another ticket's external key), and answers name the ticket by its own
+  identifier.
 
 - Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
   of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,

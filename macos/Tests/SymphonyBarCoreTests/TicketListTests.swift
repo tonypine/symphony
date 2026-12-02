@@ -82,6 +82,15 @@ final class TicketListTests: XCTestCase {
         XCTAssertFalse(list.row("SHOP-311")?.facts.contains { $0.label == "Failed attempts" } ?? true)
     }
 
+    func testARowCarriesTheExternalKeysTheStateNamesForIt() throws {
+        let state = try XCTUnwrap(OverviewState.decode(Data(contentsOf: fixture("tickets").appendingPathComponent("state.json"))))
+        XCTAssertEqual(state.externalKeys, ["DOCS-41": ["LIN-7"]])
+        let list = TicketList(state: state, now: Date(), timeZone: utc)
+        XCTAssertEqual(list.row("DOCS-41")?.externalKeys, ["LIN-7"])
+        XCTAssertEqual(list.row("API-140")?.externalKeys, [])
+        XCTAssertEqual(TicketFinder.target("lin-7", in: list), "DOCS-41")
+    }
+
     func testAPassedOverTicketWaitsOnItsDispatchGate() throws {
         let state = try XCTUnwrap(OverviewState.decode(Data(contentsOf: fixture("tickets").appendingPathComponent("state.json"))))
         XCTAssertEqual(state.dispatchSkipped, [OverviewState.Waiting(

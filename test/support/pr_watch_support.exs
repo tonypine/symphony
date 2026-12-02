@@ -104,7 +104,7 @@ defmodule SymphonyElixir.PrWatchSupport do
         parent: issue.parent,
         url: issue.url,
         created_at: issue.created_at,
-        linear_updated_at: issue.updated_at,
+        source_updated_at: issue.updated_at,
         observed_at: now,
         removed_at: nil
       }

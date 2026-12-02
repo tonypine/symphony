@@ -123,7 +123,7 @@ defmodule SymphonyElixir.TicketMerge do
   defp route(entries) do
     case Enum.find(entries, & &1.indexed) do
       %{repo_key: repo_key} -> repo_key
-      nil -> entries |> Enum.max_by(&{stamp(&1.record.linear_updated_at), stamp(&1.record.observed_at), stamp(&1.record.updated_at)}) |> Map.fetch!(:repo_key)
+      nil -> entries |> Enum.max_by(&{stamp(&1.record.source_updated_at), stamp(&1.record.observed_at), stamp(&1.record.updated_at)}) |> Map.fetch!(:repo_key)
     end
   end
 
@@ -131,10 +131,10 @@ defmodule SymphonyElixir.TicketMerge do
   # tell them apart the route's record speaks: the repository the ticket is on now.
   defp phased(entries, route), do: Enum.max_by(entries, &{stamp(&1.record.phase_at), &1.repo_key == route}).record
 
-  defp observed(records), do: Enum.max_by(records, &{stamp(&1.linear_updated_at), stamp(&1.observed_at)})
+  defp observed(records), do: Enum.max_by(records, &{stamp(&1.source_updated_at), stamp(&1.observed_at)})
 
   defp observed_fields do
-    ~w(issue_identifier title description team project labels priority assignee blockers sub_issues parent url created_at linear_updated_at observed_at observed_from removed_at not_found_at)a
+    ~w(issue_identifier references title description team project labels priority assignee blockers sub_issues parent url created_at source_updated_at observed_at observed_from removed_at not_found_at)a
   end
 
   # Every record's questions, each once: a question several records hold keeps its ended copy, else

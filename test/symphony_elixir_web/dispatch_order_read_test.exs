@@ -135,7 +135,7 @@ defmodule SymphonyElixirWeb.DispatchOrderReadTest do
         issue_identifier: identifier,
         title: "Ticket #{identifier}",
         phase: "Todo",
-        linear_updated_at: DateTime.utc_now()
+        source_updated_at: DateTime.utc_now()
       })
 
     %Issue{

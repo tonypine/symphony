@@ -123,6 +123,12 @@
       "used": 2
     }
   },
+  "external_keys": [
+    {
+      "identifier": "DOCS-41",
+      "key": "LIN-7"
+    }
+  ],
   "finishing": {
     "running": [
       {

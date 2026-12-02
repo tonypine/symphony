@@ -179,6 +179,20 @@ defmodule SymphonyElixir.PlanBriefTest do
       assert %{plan_brief: %{brief: %{format: "parsed"}}, plan_brief_error: nil} = record()
     end
 
+    test "the plan is read from Linear by the ticket's linear reference, and not at all without one" do
+      put_record("Plan Review", %{references: [%{system: "linear", id: "lin-plan", key: "LIN-90"}]})
+      assert {:ok, _brief} = PlanBrief.capture(@ticket, opts())
+      assert_received {:linear_read, _query, %{id: "lin-plan"}}
+
+      :ok = RunStore.update_ticket_state(@issue_id, %{references: []})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :no_linear_reference} = PlanBrief.capture(@ticket, opts())
+      end)
+
+      refute_received {:linear_read, _query, _variables}
+    end
+
     test "an issue Linear doesn't return, an answer it can't read and a record that is no plan are failures" do
       put_record("Plan Review")
       no_issue = failing(fn -> {:ok, %{"data" => %{"issue" => nil}}} end)

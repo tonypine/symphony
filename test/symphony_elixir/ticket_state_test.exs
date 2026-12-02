@@ -15,6 +15,7 @@ defmodule SymphonyElixir.TicketStateTest do
                repo_key: "repo-a",
                issue_id: "issue-1",
                issue_identifier: nil,
+               references: [%{system: "linear", id: "issue-1", key: nil, url: nil}],
                phase: nil,
                phase_at: nil,
                phase_owner: :external,
@@ -38,7 +39,7 @@ defmodule SymphonyElixir.TicketStateTest do
                parent: nil,
                url: nil,
                created_at: nil,
-               linear_updated_at: nil,
+               source_updated_at: nil,
                observed_at: nil,
                observed_from: nil,
                removed_at: nil,
@@ -207,6 +208,7 @@ defmodule SymphonyElixir.TicketStateTest do
                repo_key: nil,
                issue_id: nil,
                issue_identifier: nil,
+               references: [],
                phase: nil,
                phase_at: nil,
                phase_owner: :external,
@@ -230,7 +232,7 @@ defmodule SymphonyElixir.TicketStateTest do
                parent: nil,
                url: nil,
                created_at: nil,
-               linear_updated_at: nil,
+               source_updated_at: nil,
                observed_at: nil,
                observed_from: nil,
                removed_at: nil,
@@ -304,7 +306,7 @@ defmodule SymphonyElixir.TicketStateTest do
 
       record = TicketState.normalize(stored)
 
-      assert Map.take(record, [:title, :description, :team, :project, :labels, :priority, :assignee, :sub_issues, :parent, :url, :created_at, :linear_updated_at, :observed_at]) == %{
+      assert Map.take(record, [:title, :description, :team, :project, :labels, :priority, :assignee, :sub_issues, :parent, :url, :created_at, :source_updated_at, :observed_at]) == %{
                title: nil,
                description: nil,
                team: nil,
@@ -316,7 +318,7 @@ defmodule SymphonyElixir.TicketStateTest do
                parent: nil,
                url: nil,
                created_at: nil,
-               linear_updated_at: nil,
+               source_updated_at: nil,
                observed_at: nil
              }
 
@@ -337,14 +339,14 @@ defmodule SymphonyElixir.TicketStateTest do
           parent: %{title: "No identifier"},
           url: "",
           created_at: "2026-10-01",
-          linear_updated_at: "yesterday",
+          source_updated_at: "yesterday",
           observed_at: 1
         })
 
       assert {record.title, record.labels, record.priority, record.assignee} == {nil, ["bug", "ui"], nil, nil}
       assert {record.description, record.team, record.project} == {nil, nil, nil}
       assert {record.sub_issues, record.parent} == {[], nil}
-      assert {record.url, record.created_at, record.linear_updated_at, record.observed_at} == {nil, nil, nil, nil}
+      assert {record.url, record.created_at, record.source_updated_at, record.observed_at} == {nil, nil, nil, nil}
     end
 
     test "keeps each sub-issue's id, identifier and state, and reads a stored identifier as a link with neither id nor state" do
@@ -1066,13 +1068,84 @@ defmodule SymphonyElixir.TicketStateTest do
     end
   end
 
+  describe "external references" do
+    @linear_ref %{system: "linear", id: "lin-uuid-7", key: "LIN-7", url: "https://linear.app/acme/issue/LIN-7"}
+    @jira_ref %{system: "jira", id: "10007", key: "JIRA-7", url: "https://jira.example/browse/JIRA-7"}
+
+    test "a record holds none, one or several references, each with its system, id, key and URL" do
+      for references <- [[], [@linear_ref], [@linear_ref, @jira_ref]] do
+        record = TicketState.new("repo-a", "QA-104-id", %{issue_identifier: "QA-104", references: references})
+
+        assert record.references == references
+        assert TicketState.normalize(record) == record
+      end
+    end
+
+    test "a malformed reference is dropped and missing fields read as nil" do
+      record = TicketState.normalize(%{issue_id: "t-1", references: [%{system: " "}, "LIN-7", %{system: "jira", key: "J-1"}]})
+
+      assert record.references == [%{system: "jira", id: nil, key: "J-1", url: nil}]
+    end
+
+    test "a record stored before references existed reads back with a linear reference built from its id, identifier and URL" do
+      stored = %{repo_key: "repo-a", issue_id: "lin-uuid-1", issue_identifier: "TP-1722", url: "https://linear.app/t/issue/TP-1722"}
+      record = TicketState.normalize(stored)
+
+      assert record.issue_id == "lin-uuid-1"
+      assert record.issue_identifier == "TP-1722"
+      assert record.references == [%{system: "linear", id: "lin-uuid-1", key: "TP-1722", url: "https://linear.app/t/issue/TP-1722"}]
+      assert TicketState.normalize(%{}).references == []
+      assert TicketState.normalize(nil).references == []
+    end
+
+    test "a record stored with linear_updated_at reads it as source_updated_at, and no field names Linear" do
+      record = TicketState.normalize(%{issue_id: "t-1", linear_updated_at: @at})
+
+      assert record.source_updated_at == @at
+      refute Map.has_key?(record, :linear_updated_at)
+      both = %{issue_id: "t-1", linear_updated_at: ~U[2020-01-01 00:00:00Z], source_updated_at: @at}
+      assert TicketState.normalize(both).source_updated_at == @at
+      assert [] == record |> Map.keys() |> Enum.filter(&(&1 |> Atom.to_string() |> String.contains?("linear")))
+    end
+
+    test "the linear id is the linear reference's, not the ticket's own id" do
+      record = TicketState.new("repo-a", "sym-1", %{issue_identifier: "QA-104", references: [@jira_ref, @linear_ref]})
+
+      assert TicketState.linear_id(record) == "lin-uuid-7"
+      assert TicketState.reference(record, "jira") == @jira_ref
+      assert TicketState.references(record, "linear") == [@linear_ref]
+      assert TicketState.reference(record, "github") == nil
+      assert TicketState.linear_id(TicketState.new("repo-a", "sym-2", %{references: [@jira_ref]})) == nil
+    end
+
+    test "a key names a ticket by its own identifier or one of its references' keys" do
+      record = TicketState.new("repo-a", "sym-1", %{issue_identifier: "QA-104", references: [@linear_ref]})
+
+      assert TicketState.known_as?(record, "QA-104")
+      assert TicketState.known_as?(record, "LIN-7")
+      refute TicketState.known_as?(record, "LIN-8")
+      refute TicketState.known_as?(record, nil)
+    end
+
+    test "an observation writes the linear reference, keeps other systems' and the ticket's own id" do
+      record = TicketState.new("repo-a", "sym-1", %{references: [@jira_ref, %{@linear_ref | key: "OLD-1"}]})
+      issue = %Issue{id: "lin-uuid-7", identifier: "LIN-7", url: "https://linear.app/acme/issue/LIN-7", state: "Todo"}
+      observed = TicketState.observe(record, issue, @at, :webhook)
+
+      assert observed.issue_id == "sym-1"
+      assert observed.issue_identifier == "LIN-7"
+      assert observed.references == [@jira_ref, @linear_ref]
+      assert TicketState.observation(observed).references == [@jira_ref, @linear_ref]
+    end
+  end
+
   describe "observe/4" do
     @linear_at ~U[2026-10-29 09:00:00Z]
     @observed_at ~U[2026-10-29 09:05:00Z]
     @created_at ~U[2026-10-01 08:00:00Z]
     @team %{key: "ACME", name: "Acme"}
     @project %{id: "project-1", name: "Symphony", slug_id: "symphony-1a2b"}
-    @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at)a
+    @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee sub_issues parent url created_at source_updated_at)a
 
     defp linear_issue(attrs \\ %{}) do
       struct!(
@@ -1102,6 +1175,7 @@ defmodule SymphonyElixir.TicketStateTest do
       assert Map.take(record, @observed_fields ++ [:observed_at, :updated_at, :phase_at, :phase_owner]) ==
                %{
                  issue_identifier: "ACME-1",
+                 references: [%{system: "linear", id: "issue-1", key: "ACME-1", url: "https://linear.app/acme/issue/ACME-1"}],
                  phase: "In Progress",
                  phase_at: @observed_at,
                  phase_owner: :external,
@@ -1116,7 +1190,7 @@ defmodule SymphonyElixir.TicketStateTest do
                  parent: nil,
                  url: "https://linear.app/acme/issue/ACME-1",
                  created_at: @created_at,
-                 linear_updated_at: @linear_at,
+                 source_updated_at: @linear_at,
                  observed_at: @observed_at,
                  updated_at: @observed_at
                }
@@ -1136,7 +1210,7 @@ defmodule SymphonyElixir.TicketStateTest do
         issue_identifier: "ACME-1",
         parent: parent,
         created_at: @created_at,
-        linear_updated_at: @linear_at,
+        source_updated_at: @linear_at,
         sub_issues: [%{id: "issue-2", identifier: "ACME-2"}]
       }
 
@@ -1146,7 +1220,7 @@ defmodule SymphonyElixir.TicketStateTest do
       delivery = linear_issue(Map.put(unknown, :priority, 3))
 
       observed = TicketState.observe(record, delivery, @observed_at)
-      assert {observed.issue_identifier, observed.parent, observed.created_at, observed.linear_updated_at} == {"ACME-1", parent, @created_at, @linear_at}
+      assert {observed.issue_identifier, observed.parent, observed.created_at, observed.source_updated_at} == {"ACME-1", parent, @created_at, @linear_at}
       assert {observed.sub_issues, observed.phase, observed.priority} == {[%{id: "issue-2", identifier: "ACME-2", state: nil}], nil, 3}
     end
 

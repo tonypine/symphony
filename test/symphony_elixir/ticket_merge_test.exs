@@ -24,7 +24,7 @@ defmodule SymphonyElixir.TicketMergeTest do
             phase: "In Progress",
             phase_at: @asked_old,
             observed_at: @asked_old,
-            linear_updated_at: @asked_old,
+            source_updated_at: @asked_old,
             updated_at: @asked_old,
             questions: [old],
             pause: pause("symphony", ["q-old"], @asked_old)
@@ -34,7 +34,7 @@ defmodule SymphonyElixir.TicketMergeTest do
             phase: "Rework",
             phase_at: @asked_new,
             observed_at: @asked_new,
-            linear_updated_at: @asked_new,
+            source_updated_at: @asked_new,
             updated_at: @asked_new,
             questions: [new],
             pause: pause("job-search-hub", ["q-new"], @asked_new)

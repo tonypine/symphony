@@ -168,6 +168,8 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   use Phoenix.Controller, formats: [:json]
 
+  plug(SymphonyElixirWeb.Plugs.TicketKey)
+
   require Logger
 
   alias Plug.Conn

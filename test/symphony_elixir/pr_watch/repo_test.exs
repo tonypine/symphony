@@ -654,7 +654,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
     assert {:ok, %{watched: 1}} = Repo.poll(pid)
 
-    assert %{phase: "Code Review", issue_identifier: "TP-1", linear_updated_at: ~U[2026-10-16 11:00:00Z]} = RunStore.get_ticket_state("1")
+    assert %{phase: "Code Review", issue_identifier: "TP-1", source_updated_at: ~U[2026-10-16 11:00:00Z]} = RunStore.get_ticket_state("1")
     assert %{phase: "QA", url: "https://linear.app/acme/issue/TP-2", pr_watch: nil} = RunStore.get_ticket_state("2")
   end
 

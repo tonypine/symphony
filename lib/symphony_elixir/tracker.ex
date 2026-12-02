@@ -1,9 +1,17 @@
 defmodule SymphonyElixir.Tracker do
   @moduledoc """
   Adapter boundary for issue tracker reads and writes.
+
+  Every call about a ticket addresses the tracker's issue by the id of the ticket's `linear`
+  reference (`SymphonyElixir.TicketRecord.linear_id/2`), never by the ticket's own id: a caller
+  passes the ticket's id and this boundary turns it into Linear's. A ticket whose record holds no
+  `linear` reference has no issue in Linear: a write about it returns as done without calling Linear,
+  and a read by id leaves it out. An id no record holds is Linear's own (an issue just created, or
+  not filed yet) and passes as it is. What a read answers carries Linear's ids;
+  `SymphonyElixir.TicketRecord.ticket_id_for_linear/2` finds the ticket of each.
   """
 
-  alias SymphonyElixir.{Config, Linear.Issue, MachineLabels}
+  alias SymphonyElixir.{Config, Linear.Issue, MachineLabels, TicketRecord}
 
   @typedoc """
   A workflow state as `SymphonyElixir.StateProvisioning` and the Setup checks read it: its name, the
@@ -100,17 +108,23 @@ defmodule SymphonyElixir.Tracker do
 
   @spec fetch_issue_states_by_ids([String.t()]) :: {:ok, [term()]} | {:error, term()}
   def fetch_issue_states_by_ids(issue_ids) do
-    adapter().fetch_issue_states_by_ids(issue_ids)
+    issue_ids
+    |> Enum.flat_map(&linear_ids/1)
+    |> Enum.uniq()
+    |> case do
+      [] when issue_ids != [] -> {:ok, []}
+      ids -> adapter().fetch_issue_states_by_ids(ids)
+    end
   end
 
   @spec create_comment(String.t(), String.t()) :: :ok | {:error, term()}
   def create_comment(issue_id, body) do
-    adapter().create_comment(issue_id, body)
+    on_linear(issue_id, :ok, &adapter().create_comment(&1, body))
   end
 
   @spec update_issue_state(String.t(), String.t()) :: :ok | {:error, term()}
   def update_issue_state(issue_id, state_name) do
-    adapter().update_issue_state(issue_id, state_name)
+    on_linear(issue_id, :ok, &adapter().update_issue_state(&1, state_name))
   end
 
   @doc """
@@ -123,7 +137,7 @@ defmodule SymphonyElixir.Tracker do
     if MachineLabels.owned?(label_name) do
       {:error, :machine_owned_label}
     else
-      adapter().add_issue_label(issue_id, label_name)
+      on_linear(issue_id, :ok, &adapter().add_issue_label(&1, label_name))
     end
   end
 
@@ -136,7 +150,7 @@ defmodule SymphonyElixir.Tracker do
     if MachineLabels.owned?(label_name) do
       {:error, :machine_owned_label}
     else
-      adapter().remove_issue_label(issue_id, label_name)
+      on_linear(issue_id, :ok, &adapter().remove_issue_label(&1, label_name))
     end
   end
 
@@ -148,7 +162,7 @@ defmodule SymphonyElixir.Tracker do
   @spec set_machine_label(String.t(), String.t()) :: :ok | {:error, term()}
   def set_machine_label(issue_id, label_name) when is_binary(issue_id) and is_binary(label_name) do
     if MachineLabels.owned?(label_name) do
-      adapter().add_issue_label(issue_id, label_name)
+      on_linear(issue_id, :ok, &adapter().add_issue_label(&1, label_name))
     else
       {:error, :not_machine_owned_label}
     end
@@ -158,7 +172,7 @@ defmodule SymphonyElixir.Tracker do
   @spec clear_machine_label(String.t(), String.t()) :: :ok | {:error, term()}
   def clear_machine_label(issue_id, label_name) when is_binary(issue_id) and is_binary(label_name) do
     if MachineLabels.owned?(label_name) do
-      adapter().remove_issue_label(issue_id, label_name)
+      on_linear(issue_id, :ok, &adapter().remove_issue_label(&1, label_name))
     else
       {:error, :not_machine_owned_label}
     end
@@ -166,21 +180,22 @@ defmodule SymphonyElixir.Tracker do
 
   @doc """
   Posts `body` on the issue and answers the id Linear gave the new comment, so a writer that needs
-  it later (a reply under it) keeps it from the write rather than reading the comments back.
+  it later (a reply under it) keeps it from the write rather than reading the comments back. A ticket
+  with no `linear` reference has no comment posted: `{:ok, nil}`.
   """
-  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  @spec create_comment_with_id(String.t(), String.t()) :: {:ok, String.t() | nil} | {:error, term()}
   def create_comment_with_id(issue_id, body) when is_binary(issue_id) and is_binary(body),
-    do: adapter().create_comment_with_id(issue_id, body)
+    do: on_linear(issue_id, {:ok, nil}, &adapter().create_comment_with_id(&1, body))
 
   @doc "Replaces the issue's description with `description`."
   @spec update_issue_description(String.t(), String.t()) :: :ok | {:error, term()}
   def update_issue_description(issue_id, description) when is_binary(issue_id) and is_binary(description),
-    do: adapter().update_issue_description(issue_id, description)
+    do: on_linear(issue_id, :ok, &adapter().update_issue_description(&1, description))
 
   @doc "Posts `body` on the issue as a reply under the comment `parent_comment_id`."
   @spec create_reply(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   def create_reply(issue_id, parent_comment_id, body) when is_binary(issue_id) and is_binary(parent_comment_id) and is_binary(body) do
-    adapter().create_reply(issue_id, parent_comment_id, body)
+    on_linear(issue_id, :ok, &adapter().create_reply(&1, parent_comment_id, body))
   end
 
   @doc """
@@ -238,7 +253,7 @@ defmodule SymphonyElixir.Tracker do
   """
   @spec update_issue_priority(String.t(), 0..4) :: :ok | {:error, term()}
   def update_issue_priority(issue_id, priority) when is_binary(issue_id) and priority in 0..4,
-    do: adapter().update_issue_priority(issue_id, priority)
+    do: on_linear(issue_id, :ok, &adapter().update_issue_priority(&1, priority))
 
   @doc """
   Creates an issue from `attrs`: `title`, `description`, `priority` (Linear's number), `team` (a key
@@ -250,10 +265,43 @@ defmodule SymphonyElixir.Tracker do
   @spec create_issue(map()) :: {:ok, created_issue()} | {:error, term()}
   def create_issue(attrs) when is_map(attrs), do: adapter().create_issue(attrs)
 
-  @doc "Records that the issue `related` (an id or an identifier) and the issue `issue_id` are related: a link that holds neither."
+  @doc """
+  Records that the ticket `related` and the ticket `issue_id` are related: a link that holds neither.
+  Each is named by its id, its own identifier or an external key and reaches Linear as its `linear`
+  reference's id (`SymphonyElixir.TicketRecord.linear_id/2`); with either side holding no `linear`
+  reference, no link is made.
+  """
   @spec add_related(String.t(), String.t()) :: :ok | {:error, term()}
-  def add_related(related, issue_id) when is_binary(related) and is_binary(issue_id), do: adapter().add_related(related, issue_id)
+  def add_related(related, issue_id) when is_binary(related) and is_binary(issue_id) do
+    on_linear(related, :ok, fn linear_related ->
+      on_linear(issue_id, :ok, &adapter().add_related(linear_related, &1))
+    end)
+  end
 
+  # Calls `write` with the Linear id of the ticket `issue_id`, or answers `none` without calling
+  # Linear when the ticket holds no `linear` reference.
+  defp on_linear(issue_id, _none, write) when not is_binary(issue_id), do: write.(issue_id)
+
+  defp on_linear(issue_id, none, write) do
+    case TicketRecord.linear_id(issue_id) do
+      {:ok, linear_id} -> write.(linear_id)
+      :none -> none
+    end
+  end
+
+  defp linear_ids(issue_id) when not is_binary(issue_id), do: [issue_id]
+
+  defp linear_ids(issue_id) do
+    case TicketRecord.linear_id(issue_id) do
+      {:ok, linear_id} -> [linear_id]
+      :none -> []
+    end
+  end
+
+  @doc """
+  The module this boundary delegates to. A caller about a ticket is handed `SymphonyElixir.Tracker`
+  itself, never this module: the adapter takes Linear's ids and would receive the ticket's own.
+  """
   @spec adapter() :: module()
   def adapter do
     case Config.settings!().tracker.kind do
