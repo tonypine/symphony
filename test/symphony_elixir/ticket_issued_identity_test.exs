@@ -325,7 +325,7 @@ defmodule SymphonyElixir.TicketIssuedIdentityTest do
       assert :ok = RunStore.add_dependency("lin-old", new_id, :done)
       assert [%{issue_id: ^new_id, identifier: ^new_identifier}] = stored("lin-old").depends_on
 
-      move = fn identifier, target -> DirectorQueue.move(identifier, target, orchestrator: self()) end
+      move = fn identifier, target -> DirectorQueue.move(identifier, target, orchestrator: :no_orchestrator) end
       assert {:ok, %{order: [^new_identifier, "ACME-3"]}} = move.(new_identifier, {:before, "ACME-3"})
       assert {:ok, %{order: ["ACME-3", ^new_identifier]}} = move.("ACME-3", {:before, new_identifier})
       # The control API resolves a Linear key to the ticket's own identifier before the move.
