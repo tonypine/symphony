@@ -1192,7 +1192,7 @@ defmodule SymphonyElixir.Codex.AppServer do
     end
   end
 
-  defp opt_out_notification_methods(%{tool_scope: :read_only}), do: @base_opt_out_notification_methods
+  defp opt_out_notification_methods(%{tool_scope: scope}) when scope in [:read_only, :conductor], do: @base_opt_out_notification_methods
   defp opt_out_notification_methods(_session_policies), do: @executor_opt_out_notification_methods
 
   defp session_policies(workspace, nil, settings, tool_scope) do

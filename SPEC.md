@@ -642,7 +642,10 @@ model below), `evidence`, `tests.ran` (a run's test result as data: how many `pa
 the `run_tests` tool records it from its test framework's results, and a run that ran tests
 another way states the counts itself, never pasting output), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
-many files it `formatted`), `finding.recorded` (QA
+many files it `formatted`), `code.looked` (one lookup of a Conductor turn's `code_search` or
+`code_read` tool, which alone records it, at most five per turn: the `tool`, the `ref` it read, the
+`pattern` or `path`, the lines read and how much it `found`; bookkeeping, out of the timeline's
+default view), `finding.recorded` (QA
 runs), `finding.resolved`, `finding.confirmed` (machine only: a QA pass confirmed a resolution),
 `checklist.answered`, `drift.detected`, `drift.reverted` and
 `drift.revert_failed` (written by older builds only, still read), `pause.set`, `pause.reason_added`, `pause.reason_cleared`, `pause.cleared`,

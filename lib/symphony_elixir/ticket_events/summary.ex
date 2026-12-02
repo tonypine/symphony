@@ -285,6 +285,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {title, [formatted_count(count(payload, :formatted))]}
   end
 
+  # One lookup of the Conductor's code tools: what it looked for, and where.
+  defp summary("code.looked", payload, _event) do
+    case text(payload, :tool) do
+      "code_search" -> {"The Conductor searched the code for `#{text(payload, :pattern)}`", [text(payload, :path), text(payload, :ref)]}
+      _read -> {"The Conductor read `#{text(payload, :path) || ""}`", [text(payload, :ref)]}
+    end
+  end
+
   defp summary("finding.recorded", payload, event) do
     class = finding_class(words(text(payload, :class)))
     found = if is_binary(Map.get(event, :supersedes)), do: "QA reopened #{class}", else: "QA found #{class}"
@@ -538,7 +546,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   @doc """
   Whether `event` only records Symphony's bookkeeping: a review waiting on the PR watcher, GitHub
-  showing a stale check, a workspace already on the PR head, what a run changed. The timeline leaves it out of its
+  showing a stale check, a workspace already on the PR head, what a run changed, the Conductor's
+  lookups of the code. The timeline leaves it out of its
   default view; the feed keeps it for Diagnostics.
   """
   @spec bookkeeping?(Event.t()) :: boolean()
@@ -546,6 +555,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   def bookkeeping?(%Event{type: "workspace.synced", payload: %{} = payload}), do: text(payload, :action) in [nil, "none"]
   # What a run changed is the run view's to draw (its own ticket), not a line of the default timeline.
   def bookkeeping?(%Event{type: "run.changed"}), do: true
+  # The Conductor's lookups of the code back its answers; the turn's own update says what it found.
+  def bookkeeping?(%Event{type: "code.looked"}), do: true
   def bookkeeping?(%Event{}), do: false
 
   # What each of Symphony's rules does, as a person names it: "Rule: blockers first".

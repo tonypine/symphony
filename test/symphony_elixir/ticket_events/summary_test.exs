@@ -55,6 +55,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"finding.confirmed", %{finding_id: "01FINDING", resolution: "01RESOLUTION", head: "f00ba12abcdef"}, [], %{title: "QA confirmed a finding fixed", detail: "on f00ba12"}},
     {"tests.ran", %{passed: 41, failed: 1, skipped: 2, duration_ms: 95_000}, [], %{title: "Tests ran: 1 failed, 41 passed, 2 skipped", detail: "2 min"}},
     {"checks.ran", %{findings: 2, formatted: 1}, [], %{title: "Checks ran: 2 findings", detail: "1 file formatted"}},
+    {"code.looked", %{tool: "code_search", pattern: "job queue", path: "lib", ref: "origin/main", found: 0}, [],
+     %{title: "The Conductor searched the code for `job queue`", detail: "lib · origin/main"}},
     {"checklist.answered", %{item: "Dark mode checked?", answer: "Yes, both themes"}, [], %{title: "Checklist item answered", detail: "Dark mode checked?: Yes, both themes"}},
     {"ticket.cancelled", %{from: "Backlog", to: "Canceled", note: "superseded"}, [], %{title: "Cancelled from Backlog", detail: "superseded"}},
     {"ticket.moved", %{from: "Backlog", to: "In Progress", note: "its work is committed"}, [], %{title: "Moved to In Progress from Backlog", detail: "its work is committed"}},
@@ -599,6 +601,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"finding.confirmed", %{finding_id: "f_1", resolution: "r_1", head: @sha}},
       {"tests.ran", %{passed: 12, failed: 0}},
       {"checks.ran", %{findings: 0, formatted: 0}},
+      {"code.looked", %{tool: "code_read", ref: "origin/main", found: 0}},
       {"checklist.answered", %{item: "Dark mode", answer: "Yes"}},
       {"ticket.cancelled", %{from: "Backlog", to: "Canceled"}},
       {"ticket.moved", %{from: "Backlog", to: "Todo"}},
@@ -694,6 +697,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("step.completed", %{step_id: "b", title: "Build", mode: "machine", outcome: "failed", returns_to: "write_code"}).title == "Build failed: back to step write code"
     end
 
+    test "a Conductor lookup that read a file names the file and the ref" do
+      assert Summary.render(event("code.looked", %{tool: "code_read", path: "lib/queue.ex", ref: "tp-1-work", found: 40})) ==
+               %{title: "The Conductor read `lib/queue.ex`", detail: "tp-1-work"}
+    end
+
     test "only Symphony's bookkeeping is bookkeeping" do
       bookkeeping? = fn type, payload -> Summary.bookkeeping?(event(type, payload)) end
 
@@ -705,6 +713,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert bookkeeping?.("workspace.synced", %{action: "none"})
       assert bookkeeping?.("workspace.synced", %{})
       assert bookkeeping?.("run.changed", %{run_id: "r", start_head: "a", head: "b"})
+      assert bookkeeping?.("code.looked", %{tool: "code_read", ref: "origin/main", found: 1})
       refute bookkeeping?.("workspace.synced", %{action: "reset"})
       refute bookkeeping?.("phase.entered", %{to: "QA"})
     end

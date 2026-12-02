@@ -43,7 +43,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Scheduler:** reports only, on a clock cadence and on some ticket events. No general cron. `lib/symphony_elixir/reports/scheduler.ex`
 - **Agent runs:** yes. One OS process per run, through a harness (claude, codex, opencode), in a sandbox. `lib/symphony_elixir/agent_runner.ex`
 - **Step runner:** yes. Machine steps run between agent turns, with no model. `lib/symphony_elixir/phase_steps.ex`
-- **Conductor:** yes. A short model turn at each junction of a ticket's life: before the first run, between runs, on a person's message. `lib/symphony_elixir/conductor.ex`
+- **Conductor:** yes. A short model turn at each junction of a ticket's life: before the first run, between runs, on a person's message. It reads this map, and the code through two tools, at most 5 lookups a turn. `lib/symphony_elixir/conductor.ex`, `lib/symphony_elixir/agent_tools/code_lookup.ex`
 - **PR and CI watcher:** yes. A decision table picks one action per pull request, such as CI Fix for a red head. `lib/symphony_elixir/pr_decision.ex`
 - **QA:** yes. Builds a managed repository's app and drives it on the QA VM; its Android app on an emulator. `lib/symphony_elixir/qa_driver.ex`
 - **Self-heal:** yes. A block caused by tooling files its own fix ticket. `lib/symphony_elixir/self_heal.ex`
