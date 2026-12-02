@@ -661,8 +661,9 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp start(%{} = page, where) when map_size(page) > 0 do
     with [] <- Map.keys(page) -- ["view", "ticket"],
          {:ok, view} <- start_view(Map.get(page, "view")),
-         {:ok, ticket} <- start_ticket(Map.get(page, "ticket")) do
-      {:ok, %{} |> put_present(:view, view) |> put_present(:ticket, ticket)}
+         {:ok, ticket} <- start_ticket(Map.get(page, "ticket")),
+         start when map_size(start) > 0 <- %{} |> put_present(:view, view) |> put_present(:ticket, ticket) do
+      {:ok, start}
     else
       _other -> start(nil, where)
     end

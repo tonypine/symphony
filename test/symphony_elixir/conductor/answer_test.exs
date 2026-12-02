@@ -853,7 +853,11 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
 
     test "a start place in free text or outside the fixed shape is refused with the field's path (TP-1695)" do
-      for page <- ["Ticket page", "SHOP-410's page", " ", nil, %{}, %{"view" => "board"}, %{"view" => 3}, %{"ticket" => "SHOP 410"}, %{"ticket" => 410}, %{"ticket" => "SHOP-410", "tab" => "runs"}] do
+      # A page object whose parts are all null names no start place either.
+      empty = [%{"view" => nil}, %{"ticket" => nil}, %{"view" => nil, "ticket" => nil}]
+      outside = [%{"view" => "board"}, %{"view" => 3}, %{"ticket" => "SHOP 410"}, %{"ticket" => 410}, %{"ticket" => "SHOP-410", "tab" => "runs"}]
+
+      for page <- ["Ticket page", "SHOP-410's page", " ", nil, %{}] ++ outside ++ empty do
         assert {:error, refused} = placed_plan(in_setting(%{"page" => page}))
         assert String.starts_with?(refused, ~s(`plan.checks[2].setting.page` must name where the walk starts, as data: {"view": )), "#{inspect(page)}: #{refused}"
         assert refused =~ ~s[`tickets` (Tickets)]
