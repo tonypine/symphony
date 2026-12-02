@@ -320,10 +320,10 @@ defmodule SymphonyElixir.TicketIssuedIdentityTest do
       %{issue_id: new_id, issue_identifier: new_identifier} = record_for("lin-7")
 
       assert :ok = RunStore.add_dependency(new_id, "lin-old", :done)
-      assert [%{issue_id: "lin-old", issue_identifier: "ACME-3"}] = stored(new_id).depends_on
+      assert [%{issue_id: "lin-old", identifier: "ACME-3"}] = stored(new_id).depends_on
       assert :ok = RunStore.remove_dependency(new_id, "lin-old")
       assert :ok = RunStore.add_dependency("lin-old", new_id, :done)
-      assert [%{issue_id: ^new_id, issue_identifier: ^new_identifier}] = stored("lin-old").depends_on
+      assert [%{issue_id: ^new_id, identifier: ^new_identifier}] = stored("lin-old").depends_on
 
       move = fn identifier, target -> DirectorQueue.move(identifier, target, orchestrator: self()) end
       assert {:ok, %{order: [^new_identifier, "ACME-3"]}} = move.(new_identifier, {:before, "ACME-3"})

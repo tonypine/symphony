@@ -4523,6 +4523,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
     :ok = RunStore.clear()
+    file_tickets!([issue])
 
     orchestrator_name = Module.concat(__MODULE__, :InterruptedRunRecoveryOrchestrator)
     {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
