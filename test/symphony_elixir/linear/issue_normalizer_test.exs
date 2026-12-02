@@ -144,7 +144,7 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
     test "keeps the newest three, whatever their heading, without empty bodies" do
       nodes =
         [
-          %{"body" => "## Symphony Workpad\n\nplan", "user" => %{"name" => "Symphony"}},
+          %{"body" => "## Progress\n\nplan", "user" => %{"name" => "Symphony"}},
           %{"body" => "one", "user" => %{"name" => " "}},
           %{"body" => "   "},
           %{"body" => "two"},

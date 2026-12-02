@@ -3484,7 +3484,7 @@ defmodule SymphonyElixir.QaAgentTest do
         end
       end
 
-      assert :ok = Report.publish(issue(), "## Symphony QA Report\n\nnew", linear_client: client.([%{"id" => "w", "body" => "## Symphony Workpad"}, %{"body" => nil}]))
+      assert :ok = Report.publish(issue(), "## Symphony QA Report\n\nnew", linear_client: client.([%{"id" => "w", "body" => "## Progress"}, %{"body" => nil}]))
       assert_receive {:linear, create, %{body: "## Symphony QA Report\n\nnew"}}
       assert create =~ "commentCreate"
 

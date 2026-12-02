@@ -6703,7 +6703,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
         "method" => "codex/event/agent_message_delta",
         "params" => %{
           "msg" => %{
-            "payload" => %{"delta" => "writing workpad reconciliation update"}
+            "payload" => %{"delta" => "writing reconciliation update"}
           }
         }
       }
@@ -6721,7 +6721,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              "reasoning update: compare retry paths for Linear polling"
 
     assert MessageHumanizer.humanize(message_delta) =~
-             "agent message streaming: writing workpad reconciliation update"
+             "agent message streaming: writing reconciliation update"
 
     assert MessageHumanizer.humanize(fallback_reasoning) == "reasoning update"
   end

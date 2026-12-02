@@ -48,7 +48,7 @@ defmodule SymphonyElixir.PromptSafetyTest do
   end
 
   test "cuts a comment past the comment limit, whatever its heading" do
-    comment = "## Symphony Workpad\n" <> String.duplicate("a", 8_000) <> "\nTAIL-NOTE"
+    comment = "## Progress\n" <> String.duplicate("a", 8_000) <> "\nTAIL-NOTE"
 
     assert PromptSafety.truncated?(PromptSafety.linear_issue_comment_body(comment))
     refute PromptSafety.truncated?("Notes: the `[... truncated by Symphony` marker cut the read.")

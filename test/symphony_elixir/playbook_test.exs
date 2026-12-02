@@ -259,7 +259,6 @@ defmodule SymphonyElixir.PlaybookTest do
 
     refute flat =~ "flaky/retryable"
     refute flat =~ "rerun of a flaky check"
-    refute flat =~ "document it in the workpad"
 
     assert {:ok, status_map} = Playbook.fetch("status_map")
     assert status_map =~ "every red check is fixed, never rerun"

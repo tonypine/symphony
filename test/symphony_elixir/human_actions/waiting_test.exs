@@ -169,9 +169,9 @@ defmodule SymphonyElixir.HumanActions.WaitingTest do
   test "reads the headline of the latest brief, ignoring other comments" do
     old = brief("**What to review:** Old headline", "2026-10-01T10:00:00Z")
     new = brief("**What to review:** New headline", "2026-10-03T10:00:00Z")
-    workpad = %{"id" => "workpad", "body" => "## Symphony Workpad\n\n**What to review:** not a brief", "createdAt" => "2026-10-04T10:00:00Z"}
+    other = %{"id" => "other", "body" => "## Progress\n\n**What to review:** not a brief", "createdAt" => "2026-10-04T10:00:00Z"}
 
-    assert [%{headline: "New headline"}] = entries([node("TP-9", %{"comments" => comments([new, old, workpad, %{"id" => "x"}])})])
+    assert [%{headline: "New headline"}] = entries([node("TP-9", %{"comments" => comments([new, old, other, %{"id" => "x"}])})])
   end
 
   test "brief_headline/1 reads the line after the label, else the first line under it" do

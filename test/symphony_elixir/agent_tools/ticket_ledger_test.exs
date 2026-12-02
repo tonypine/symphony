@@ -349,7 +349,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
       opts = session(ctx, linear_client: linear, comment_registry: registry)
 
-      for {id, body} <- [{"comment-1", "A plain note"}, {"comment-2", "## Symphony Workpad\n\n### Plan\n\n- [ ] mine\n\n### Notes\n"}] do
+      for {id, body} <- [{"comment-1", "A plain note"}, {"comment-2", "## Progress\n\n### Plan\n\n- [ ] mine\n\n### Notes\n"}] do
         assert %{"success" => true} = DynamicTool.execute("linear_update_comment", %{"comment_id" => id, "body" => body}, opts)
         assert_receive {:linear_request, query, %{id: ^id, body: ^body}}
         assert query =~ "SymphonyAgentUpdateComment"

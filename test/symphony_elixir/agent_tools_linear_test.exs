@@ -214,7 +214,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "reads every comment past the comment limit cut, whatever its heading" do
       context = %{issue_id: "issue-current"}
-      long = "## Symphony Workpad\n\n### Notes\n\n" <> String.duplicate("note ", 1_600)
+      long = "## Progress\n\n### Notes\n\n" <> String.duplicate("note ", 1_600)
 
       assert {:ok, [read]} =
                Linear.get_comments(context, 1,
