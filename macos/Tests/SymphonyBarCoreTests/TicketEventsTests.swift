@@ -223,6 +223,20 @@ final class TicketEventsTests: XCTestCase {
         XCTAssertEqual(TicketEventsPayload.exitState("handoff").0, .done)
     }
 
+    // SY-3: a run that paused on a question is never drawn done: no green chip with a check beside "Paused".
+    func testARunThatPausedOnAQuestionReadsStoppedNeverDone() {
+        XCTAssertEqual(TicketEventsPayload.exitState("paused").0, .stopped)
+        let run = TicketEventsPayload.Run(
+            runID: "run-1", runKind: "implementation", runNumber: 1, status: "ended", exit: "paused",
+            startedAt: "2026-10-18T10:02:00Z", endedAt: "2026-10-18T10:21:00Z", outcome: "Asked you a question"
+        )
+        let group = RunGroupModel.group(run, events: [], reference: Date())
+        XCTAssertEqual(group.state, .stopped)
+        XCTAssertNotEqual(group.state.status, .done)
+        XCTAssertEqual(group.word, "Paused")
+        XCTAssertEqual(group.outcome, "Asked you a question")
+    }
+
     func testAnEventsResultComesFromItsTypeAndPayload() throws {
         let payload = try XCTUnwrap(TicketEventsPayload.decode(Data(Self.page(entries: [
             Self.event("e-1", seq: 1, type: "hold.set", at: "2026-10-18T09:00:00Z", title: "Blocked"),
@@ -472,7 +486,9 @@ final class TicketEventsTests: XCTestCase {
         reader.follow(identifier: "SHOP-410", repoKey: "web-shop")
         await reader.settle()
         let events = try XCTUnwrap(reader.events)
-        XCTAssertEqual(events, try Self.stepsPayload())
+        // The fixture tells its times from the launch (its clock), so the feed is the file as served from it.
+        let feed = Self.director("ticket-steps").appendingPathComponent("api/v1/repos/web-shop/tickets/SHOP-410/events.json")
+        XCTAssertEqual(events, TicketEventsPayload.decode(fixtures.shifted(try Data(contentsOf: feed), launch: APIFixtures.clockStart)))
 
         let texts = ArtifactTexts(get: { await client.answer($0) })
         let outputs = steps(events).flatMap(\.children).flatMap(\.outputs)
