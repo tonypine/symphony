@@ -99,7 +99,7 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
     end
 
     test "with no request function, the app env's (offline in tests) is used" do
-      assert Usage.read() == {:error, :network_disabled_in_tests}
+      assert Usage.read() == {:error, :rate_limits_unavailable}
     end
   end
 
@@ -134,8 +134,69 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
       assert Map.keys(windows) == ["seven_day"]
     end
 
+    # The live answer names its model by a placeholder; these give it a real model id.
+    defp scoped_to(answer, model_id) do
+      update_in(answer, ["rate_limits", "limits"], fn limits ->
+        Enum.map(limits, fn
+          %{"kind" => "weekly_scoped"} = limit -> put_in(limit, ["scope", "model", "id"], model_id)
+          limit -> limit
+        end)
+      end)
+    end
+
+    test "a per-model weekly limit is read as its family's weekly window, beside the all-models week" do
+      scoped = %{status: "allowed", utilization: 0.71, resets_at: ~U[2026-12-07 16:00:00.404794Z]}
+
+      assert Usage.parse(scoped_to(signed_in_answer(), "claude-opus-4-5")) == {:ok, Map.put(@captured_windows, "seven_day_opus", scoped)}
+      assert Usage.parse(scoped_to(signed_in_answer(), "claude-fable-5-2")) == {:ok, Map.put(@captured_windows, "seven_day_fable", scoped)}
+
+      # A model that names no family (the capture's placeholder) adds no window.
+      for model_id <- ["<model id>", "claude", "4-5", nil] do
+        assert Usage.parse(scoped_to(signed_in_answer(), model_id)) == {:ok, @captured_windows}
+      end
+    end
+
+    test "a family named by both a window and a scoped limit keeps the higher utilization" do
+      answer =
+        four_window_answer()
+        |> update_in(["rate_limits", "limits"], fn limits ->
+          limits ++
+            [
+              %{"kind" => "weekly_scoped", "percent" => 71, "resets_at" => "2026-12-07T16:00:00Z", "scope" => %{"model" => %{"id" => "claude-opus-4-5"}}},
+              %{"kind" => "weekly_scoped", "percent" => 50, "resets_at" => "2026-12-06T12:00:00Z", "scope" => %{"model" => %{"id" => "claude-sonnet-4-5"}}},
+              %{"kind" => "weekly_scoped", "percent" => 140, "resets_at" => "2026-12-06T12:00:00Z", "scope" => %{"model" => %{"id" => "claude-haiku-4-5"}}}
+            ]
+        end)
+
+      assert {:ok, windows} = Usage.parse(answer)
+      assert windows["seven_day_opus"] == @four_windows["seven_day_opus"]
+      assert windows["seven_day_sonnet"] == %{status: "allowed", utilization: 0.5, resets_at: ~U[2026-12-06 12:00:00Z]}
+      refute Map.has_key?(windows, "seven_day_haiku")
+    end
+
+    test "a limits list that isn't a list is ignored" do
+      assert Usage.parse(put_in(signed_in_answer(), ["rate_limits", "limits"], %{})) == {:ok, @captured_windows}
+    end
+
     test "an answer without a plan login says so" do
       assert Usage.parse(%{"rate_limits_available" => false, "rate_limits" => nil}) == {:error, :rate_limits_unavailable}
+    end
+  end
+
+  describe "default_request/1" do
+    @qa_env %{"SYMPHONY_BAR_QA_ROOT" => "/tmp/qa-root", "SYMPHONY_QA_OPENROUTER_URL" => "http://127.0.0.1:4999/api"}
+
+    test "in QA mode the read is answered locally, without starting a Claude process" do
+      request = Usage.default_request(@qa_env)
+      # A command that does not exist: the answer comes without running anything.
+      assert {:ok, answer} = request.("/no/such/claude", Usage.control_request("r1"), [])
+      assert {:ok, %{"five_hour" => %{utilization: 0.3}, "seven_day" => %{utilization: 0.61}} = windows} = Usage.parse(answer)
+      assert Map.keys(windows) == ["five_hour", "seven_day"]
+      assert Usage.read(request_fun: request, command: "/no/such/claude") == {:ok, windows}
+    end
+
+    test "outside QA mode it is the CLI call" do
+      assert Usage.default_request(%{}) == (&Usage.request/3)
     end
   end
 

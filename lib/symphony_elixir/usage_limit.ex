@@ -295,10 +295,12 @@ defmodule SymphonyElixir.UsageLimit do
     end
   end
 
-  @doc "The hold scope a usage window limits: the weekly model windows hold only that model family."
+  @doc """
+  The hold scope a usage window limits: a weekly model window (`seven_day_<family>`, such as
+  `seven_day_opus`) holds only that model family; every other window holds all models.
+  """
   @spec scope_for_window(String.t() | nil) :: String.t() | :all
-  def scope_for_window("seven_day_opus"), do: "opus"
-  def scope_for_window("seven_day_sonnet"), do: "sonnet"
+  def scope_for_window("seven_day_" <> family) when family != "", do: family
   def scope_for_window(_window), do: :all
 
   @doc "Whether `entry` is a headroom hold; `phase` may be an atom or, from the state API, a string."
@@ -463,8 +465,7 @@ defmodule SymphonyElixir.UsageLimit do
 
   defp window_label("five_hour"), do: "5-hour limit"
   defp window_label("seven_day"), do: "weekly limit"
-  defp window_label("seven_day_opus"), do: "weekly Opus limit"
-  defp window_label("seven_day_sonnet"), do: "weekly Sonnet limit"
+  defp window_label("seven_day_" <> family) when family != "", do: "weekly #{String.capitalize(family)} limit"
   defp window_label(nil), do: "usage limit"
   defp window_label(window), do: "#{window} limit"
 

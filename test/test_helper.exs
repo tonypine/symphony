@@ -106,9 +106,11 @@ Application.put_env(:symphony_elixir, :opencode_go_usage_request, fn _url, _opts
 end)
 
 # Tests never start the real claude CLI to read Anthropic's plan usage: a test that needs it
-# passes `:request_fun` or stubs this.
+# passes `:request_fun` or stubs this. Every state and every orchestrator's boot reads it
+# (`SymphonyElixir.ProviderUsage`), so the stand-in answers as a CLI with no plan login does, which
+# is logged at debug, not as a failure.
 Application.put_env(:symphony_elixir, :claude_code_usage_request, fn _command, _request, _opts ->
-  {:error, :network_disabled_in_tests}
+  {:ok, %{"rate_limits_available" => false, "rate_limits" => nil}}
 end)
 
 # The ticket pull request lookup a repo poll starts never reaches GitHub in tests: a test that

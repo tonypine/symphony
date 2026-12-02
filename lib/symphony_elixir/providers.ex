@@ -15,8 +15,10 @@ defmodule SymphonyElixir.Providers do
     * `held` and `held_until`: a usage limit holds new runs on it (`SymphonyElixir.UsageLimit`),
       until the latest of its holds' resume times;
     * `usage_windows`: the windows Symphony read for it (name, `utilization` from 0 to 1,
-      `resets_at`), by name: Anthropic's from its runs, OpenCode Go's from its usage API; empty when
-      Symphony can read none;
+      `resets_at`), by name. The state reads them from the provider when it is asked for
+      (`SymphonyElixir.ProviderUsage`, `put_usage_windows/2`): Anthropic's from the Claude Code
+      CLI's usage request, OpenCode Go's from its usage API, the latest reading (a read's or a run's)
+      when a read fails; empty when Symphony has none;
     * `harnesses`: the harnesses that reach it;
     * `kinds` and `fallback_for`: the kinds of run whose own choice is on it, and those one of
       whose fallbacks is, in `SymphonyElixir.RunKind`'s order;
@@ -77,8 +79,8 @@ defmodule SymphonyElixir.Providers do
           optional(:reserves) => %{optional(String.t()) => float() | nil}
         }
 
-  # The providers whose usage Symphony reads: Claude Code reports Anthropic's windows from its runs,
-  # and OpenCode Go's usage API reports its own (`SymphonyElixir.ProviderUsage`).
+  # The providers whose usage Symphony reads (`SymphonyElixir.ProviderUsage`): Anthropic's from the
+  # Claude Code CLI and its runs, OpenCode Go's from its usage API.
   @usage_readable ["anthropic", "opencode-go"]
 
   @doc "Every provider and its state, in use first (see the module doc)."
@@ -118,6 +120,15 @@ defmodule SymphonyElixir.Providers do
       }
     end)
     |> Enum.sort_by(&if(&1.in_use, do: 0, else: 1))
+  end
+
+  @doc """
+  `entry` with its `usage_windows` from `windows`, a read's windows by name
+  (`SymphonyElixir.ProviderUsage.windows/2`), in the list's order.
+  """
+  @spec put_usage_windows(entry(), map()) :: entry()
+  def put_usage_windows(%{provider: provider} = entry, windows) when is_map(windows) do
+    %{entry | usage_windows: windows |> Map.new(fn {name, seen} -> {{provider, name}, seen} end) |> usage_windows(provider)}
   end
 
   @doc "The providers whose usage Symphony reads, so they take a reserve (`execution.providers`)."

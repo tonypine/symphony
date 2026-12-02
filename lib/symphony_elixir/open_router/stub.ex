@@ -16,6 +16,9 @@ defmodule SymphonyElixir.OpenRouter.Stub do
     with the same valid key, the 5 hours at 30 %, the week at 92 % (above the reserve the QA seed
     sets for OpenCode Go) and the month at 55 %, each resetting ahead of the request; any other key
     or none a 401;
+  - Anthropic's plan usage (`claude_code_usage/1`) is not served over HTTP: Symphony reads it
+    from the Claude Code CLI, and in QA mode answers that read with it instead
+    (`SymphonyElixir.ClaudeCode.Usage.default_request/1`);
   - `POST /api/v1/messages` (and `/messages/count_tokens`): with the valid key, a canned
     Anthropic Messages answer that names the model it was asked for, as JSON or as an SSE stream
     when the request asks for one. That is enough to show a `claude` run's env and model id
@@ -102,6 +105,28 @@ defmodule SymphonyElixir.OpenRouter.Stub do
         "rolling" => meter.(30, 2 * 3600),
         "weekly" => meter.(92, 3 * 86_400),
         "monthly" => meter.(55, 20 * 86_400)
+      }
+    }
+  end
+
+  @doc """
+  Anthropic's plan usage at `now`, as the Claude Code CLI answers its `get_usage` control request
+  (the `response` map `SymphonyElixir.ClaudeCode.Usage.parse/1` reads), which Symphony answers
+  itself in QA mode instead of starting the CLI: the 5 hours at 30 % resetting in 2 hours, the
+  week at 61 % resetting in 5 days, as the live capture's plan, each reset on the minute.
+  """
+  @spec claude_code_usage(DateTime.t()) :: map()
+  def claude_code_usage(%DateTime{} = now) do
+    now = %{DateTime.truncate(now, :second) | second: 0}
+    window = fn utilization, seconds -> %{"utilization" => utilization, "resets_at" => now |> DateTime.add(seconds) |> DateTime.to_iso8601()} end
+
+    %{
+      "rate_limits_available" => true,
+      "rate_limits" => %{
+        "five_hour" => window.(30, 2 * 3600),
+        "seven_day" => window.(61, 5 * 86_400),
+        "seven_day_opus" => nil,
+        "seven_day_sonnet" => nil
       }
     }
   end
