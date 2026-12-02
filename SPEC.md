@@ -7025,6 +7025,16 @@ Minimum endpoints:
     MUST make no Linear request. `docs/control-api.md` documents the shapes; a malformed query is
     `400` `invalid_query` and an unknown view `404` `view_not_found`.
 
+- `GET /api/v1/usage/readings?provider=&window=&since=&until=`
+  - Every usage reading Symphony received, oldest first, kept append-only in the run store for 90
+    days: each window a run reported (a Claude `rate_limit_event`, allowed or a limit hit) with the
+    run that reported it (run id, ticket, run kind, model, effort), and each window of a direct read
+    of a provider's usage, with no run. Each holds the time it was received, provider, window, the
+    utilization exactly as reported, `resets_at` and status; a reading equal to the one before it
+    is kept too. `provider` and `window` narrow it, `since` and `until` are inclusive ISO 8601
+    bounds on the received time; a malformed time is `400` `invalid_query`. The latest windows, the
+    holds and the reserve never read it.
+
 - `GET /api/v1/learnings?repo=&tag=&q=`
   - The learnings of every configured repo, from the learnings store, newest first. `repo` keeps one repo key, `tag` one tag, and `q` the records
     whose rule, evidence, tags or ticket identifier contain the text, in any case; a blank filter is

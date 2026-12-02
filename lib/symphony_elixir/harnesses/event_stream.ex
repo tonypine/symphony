@@ -13,7 +13,9 @@ defmodule SymphonyElixir.Harnesses.EventStream do
       on the line of each of its content blocks;
     * `{:turn_completed, result}` and `{:turn_failed, reason}`, which end the turn, as do
       `{:usage_limited, info}`, `{:api_unreachable, info}` and `{:rate_limited, info, reason}`;
-    * `{:usage_window, message, window}` and `{:rate_limit_info, info}`;
+    * `{:usage_window, message, window}` and `{:rate_limit_info, info}`, each also sent on as a
+      `{:usage_reading, reading}` when it is a reading of a usage window
+      (`SymphonyElixir.UsageReadings`);
     * `{:background_command_started, id}` and `{:background_command_ended, id}`: a command
       the agent started in the background, and the notice that it ended;
     * `{:multi, events}` for a line that holds several, and `{:malformed, line}` for a line
@@ -36,6 +38,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   require Logger
 
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.UsageReadings
 
   @type event :: tuple()
 
@@ -546,14 +549,23 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     %{acc | api_unreachable: info, turn_failed: reason}
   end
 
+  # Each window the run reports is also one usage reading for the history
+  # (`SymphonyElixir.UsageReadings`), sent as it arrived: the turn's windows above keep only the latest.
   defp apply_event({:usage_window, message, %{window: window} = usage_window}, on_message, acc) do
     windows = Map.put(acc.usage_windows, window, Map.take(usage_window, [:status, :resets_at, :utilization]))
     on_message.({:usage_window, message, windows})
+    on_message.({:usage_reading, UsageReadings.from_window(usage_window, DateTime.utc_now())})
     %{acc | usage_windows: windows}
   end
 
-  defp apply_event({:rate_limit_info, info}, _on_message, acc) do
+  # A limit hit that names a usage window is a reading too, with its status.
+  defp apply_event({:rate_limit_info, info}, on_message, acc) do
     Logger.warning("#{acc.label} rate_limit_event not allowed #{issue_log_context(acc.issue)} session_id=#{inspect(acc.session_id)} rate_limit_info=#{inspect(info)}")
+
+    case UsageReadings.from_rate_limit_info(info, DateTime.utc_now()) do
+      nil -> :ok
+      reading -> on_message.({:usage_reading, reading})
+    end
 
     acc
   end
