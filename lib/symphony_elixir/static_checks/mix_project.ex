@@ -20,7 +20,11 @@ defmodule SymphonyElixir.StaticChecks.MixProject do
   @specs_task "lib/mix/tasks/specs.check.ex"
   @unformatted ~r/^\s*(?:\* )?(\S+\.(?:exs?|heex))\s*$/
   @diagnostic ~r/^\s*(?:warning|error): (.+)$/
-  @diagnostic_location ~r/└─ (\S+?):(\d+)/
+  # The compiler draws the location with box characters, and writes them as `\x{2514}\x{2500}` when
+  # its output is not UTF-8.
+  @diagnostic_location ~r/(?:└─|\\x\{2514\}\\x\{2500\}) (\S+?):(\d+)/
+  # What the build prints while it works, which says nothing of a failure.
+  @progress ~r/^(?:==> \S+|Compiling \d+ files? \(\.\w+\)|Generated \S+ app)$/
   @credo_issue ~r/^\[\w\] \S+ (\S+?):(\d+)(?::\d+)? (.+)$/
   @missing_spec ~r/^(\S+):(\d+) (missing @spec .+)$/
 
@@ -51,7 +55,7 @@ defmodule SymphonyElixir.StaticChecks.MixProject do
   @impl true
   def checks(files, %{project_dir: project_dir}) do
     source = Adapter.with_extension(files, @source)
-    compile = %{name: "mix compile", command: ["mix", "compile", "--warnings-as-errors"], parse: &diagnostics/1}
+    compile = %{name: "mix compile", command: ["mix", "compile", "--warnings-as-errors"], parse: &diagnostics/1, progress: @progress}
     credo_command = ["mix", "credo", "--strict", "--format", "oneline" | source]
     credo = %{name: "credo", command: credo_command, parse: &Adapter.located(&1, @credo_issue)}
     specs = %{name: "specs.check", command: ["mix", "specs.check"], parse: &Adapter.located(&1, @missing_spec)}

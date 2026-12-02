@@ -89,5 +89,9 @@ defmodule SymphonyElixir.StaticChecks.MixProjectTest do
            ]
 
     assert MixProject.diagnostics("** (CompileError) boom\n") == []
+
+    # A compiler whose output is not UTF-8 writes the location's box characters as escapes.
+    escaped = "      error: undefined function on_record/2\n      \\x{2502}\n      \\x{2514}\\x{2500} lib/app.ex:1218:81: App.tracked/2\n"
+    assert MixProject.diagnostics(escaped) == [%{file: "lib/app.ex", line: 1218, message: "undefined function on_record/2"}]
   end
 end
