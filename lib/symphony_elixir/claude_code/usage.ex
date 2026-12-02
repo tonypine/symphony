@@ -1,0 +1,216 @@
+defmodule SymphonyElixir.ClaudeCode.Usage do
+  @moduledoc """
+  Anthropic plan usage windows, read from the Claude Code CLI without a model turn (TP-1734).
+
+  ## The source
+
+  Claude Code's own `/usage` screen draws its plan windows from the CLI's structured usage data,
+  which the CLI also serves on its SDK control protocol: a `control_request` with subtype
+  `get_usage` sent to `claude -p --input-format stream-json --output-format stream-json --verbose`
+  is answered by a `control_response` carrying `rate_limits`, with `five_hour`, `seven_day`,
+  `seven_day_opus` and `seven_day_sonnet`, each `{"utilization": 0-100, "resets_at": ISO 8601}`
+  (seen in Claude Code 2.1.334). With `skip_behaviors: true` the CLI skips its scan of local
+  transcripts, which only the dialog's breakdown needs. Without a plan login (an API key, Bedrock,
+  Vertex, or no login at all) it answers `rate_limits_available: false` and `rate_limits: null`.
+
+  Behind it the CLI calls `GET /api/oauth/usage` on Anthropic's API with its claude.ai OAuth token.
+
+  ## Why this way
+
+  - The control request is the CLI's published SDK surface (the subtype is part of its control
+    schema, not marked internal; its answer is marked experimental, so `parse/1` reads it
+    defensively and an answer it can't read is an error, never a guess). The HTTP endpoint behind
+    it is undocumented and needs the OAuth token from the CLI's login, which Symphony's engine does
+    not hold: a harness signs in with its own login files (`SymphonyElixir.AgentEnv`). Running the
+    CLI with the agent environment reads with exactly the login the Claude runs use, and the CLI
+    refreshes the token itself.
+  - It costs no tokens: the request answers before any prompt, so no model turn runs. The read
+    captured for this ticket reported `total_cost_usd: 0` and empty `model_usage`, and the CLI sent
+    no assistant or result message. The fallback the ticket allowed, a one-turn `claude -p` probe
+    returning the turn's `rate_limit_event`, would spend a model turn per read; it is not needed.
+  - A read costs one CLI start (about a second, most of it the CLI's own startup and session
+    hooks) and one call to Anthropic's usage endpoint. The process runs in the system temp
+    directory, never in a repository, and is closed as soon as the answer arrives.
+
+  ## The result
+
+  `read/1` returns the windows in the shape `SymphonyElixir.OpencodeGo.Usage.read/1` returns, which
+  `SymphonyElixir.UsageLimit.remember_windows/3` and `headroom_crossings/4` take: a map of window
+  name to `%{status:, utilization:, resets_at:}`, `utilization` from 0 to 1 and `status` `allowed`,
+  or `rejected` once the window is used up. A window the answer lacks, or holds as `null`, is left
+  out; an answer with no readable window is `{:error, :invalid_body}`, and one without a plan login
+  `{:error, :rate_limits_unavailable}`.
+
+  Tests swap the outside call with the `:claude_code_usage_request` app env or the `:request_fun`
+  option, a `(command, request, opts) -> {:ok, answer} | {:error, reason}` function given the CLI
+  command, the control request and the read's options, answering the control response's
+  `response` map. `request/3` is the real call.
+  """
+
+  alias SymphonyElixir.AgentEnv
+
+  @command "claude"
+  @args ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+  @timeout_ms 30_000
+  @window_names ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"]
+
+  @type window :: %{status: String.t(), utilization: float(), resets_at: DateTime.t()}
+  @type windows :: %{optional(String.t()) => window()}
+  @type request_fun :: (String.t(), map(), keyword() -> {:ok, map()} | {:error, term()})
+
+  @doc "The provider whose usage this reads."
+  @spec provider() :: String.t()
+  def provider, do: "anthropic"
+
+  @doc "The control request that asks the CLI for its usage data."
+  @spec control_request(String.t()) :: map()
+  def control_request(request_id) do
+    %{"type" => "control_request", "request_id" => request_id, "request" => %{"subtype" => "get_usage", "skip_behaviors" => true}}
+  end
+
+  @doc """
+  Reads Anthropic's plan usage windows. Options: `:command` (default `claude`), `:request_fun`,
+  `:timeout_ms` (default 30 seconds).
+  """
+  @spec read(keyword()) :: {:ok, windows()} | {:error, term()}
+  def read(opts \\ []) do
+    request_fun = Keyword.get(opts, :request_fun) || Application.get_env(:symphony_elixir, :claude_code_usage_request, &request/3)
+    request_id = "symphony-usage-" <> Integer.to_string(System.unique_integer([:positive]))
+
+    case safe_request(request_fun, Keyword.get(opts, :command, @command), control_request(request_id), opts) do
+      {:ok, answer} -> parse(answer)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Runs the CLI, sends it the control request and answers the matching control response's
+  `response` map. The CLI runs with the agent environment, in the system temp directory, and is
+  closed once it answers.
+  """
+  @spec request(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def request(command, %{"request_id" => request_id} = control_request, opts) do
+    case System.find_executable(command) do
+      nil ->
+        {:error, {:command_not_found, command}}
+
+      executable ->
+        port =
+          Port.open({:spawn_executable, executable}, [
+            :binary,
+            :exit_status,
+            args: @args,
+            cd: System.tmp_dir!(),
+            env: AgentEnv.build()
+          ])
+
+        Port.command(port, Jason.encode!(control_request) <> "\n")
+        deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
+        result = await_answer(port, request_id, "", deadline)
+        close(port)
+        result
+    end
+  end
+
+  @doc "The windows in a `get_usage` answer (decoded or as JSON text)."
+  @spec parse(term()) :: {:ok, windows()} | {:error, :invalid_body | :rate_limits_unavailable}
+  def parse(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, decoded} -> parse(decoded)
+      {:error, _reason} -> {:error, :invalid_body}
+    end
+  end
+
+  def parse(%{"rate_limits" => %{} = rate_limits}) do
+    windows = for name <- @window_names, window = window(Map.get(rate_limits, name)), into: %{}, do: {name, window}
+    if windows == %{}, do: {:error, :invalid_body}, else: {:ok, windows}
+  end
+
+  def parse(%{"rate_limits_available" => false}), do: {:error, :rate_limits_unavailable}
+  def parse(_body), do: {:error, :invalid_body}
+
+  @doc "A short reason for a failed read, for the log."
+  @spec format_reason(term()) :: String.t()
+  def format_reason(:rate_limits_unavailable), do: "Claude Code is not signed in to a Claude plan"
+  def format_reason(:invalid_body), do: "unexpected usage answer"
+  def format_reason(:timeout), do: "Claude Code did not answer in time"
+  def format_reason({:command_not_found, command}), do: "#{command} was not found"
+  def format_reason({:exit_status, status}), do: "Claude Code exited with status #{status} before answering"
+  def format_reason({:control_error, message}), do: "Claude Code refused the usage request: #{message}"
+  def format_reason(%{__exception__: true} = exception), do: Exception.message(exception)
+  def format_reason(reason), do: inspect(reason)
+
+  defp await_answer(port, request_id, buffer, deadline) do
+    receive do
+      {^port, {:data, data}} ->
+        {lines, rest} = split_lines(buffer <> data)
+
+        case Enum.find_value(lines, &answer(&1, request_id)) do
+          nil -> await_answer(port, request_id, rest, deadline)
+          result -> result
+        end
+
+      {^port, {:exit_status, status}} ->
+        {:error, {:exit_status, status}}
+    after
+      max(deadline - System.monotonic_time(:millisecond), 0) -> {:error, :timeout}
+    end
+  end
+
+  defp split_lines(text) do
+    [rest | lines] = text |> String.split("\n") |> Enum.reverse()
+    {Enum.reverse(lines), rest}
+  end
+
+  # Other lines (session hooks, system messages, text that isn't JSON) are not the answer.
+  defp answer(line, request_id) do
+    case Jason.decode(line) do
+      {:ok, %{"type" => "control_response", "response" => %{"request_id" => ^request_id} = response}} -> control_result(response)
+      _other -> nil
+    end
+  end
+
+  defp control_result(%{"subtype" => "success", "response" => %{} = answer}), do: {:ok, answer}
+  defp control_result(%{"subtype" => "error", "error" => message}) when is_binary(message), do: {:error, {:control_error, message}}
+  defp control_result(_response), do: {:error, :invalid_body}
+
+  defp close(port) do
+    Port.close(port)
+  rescue
+    ArgumentError -> :ok
+  after
+    flush(port)
+  end
+
+  defp flush(port) do
+    receive do
+      {^port, _message} -> flush(port)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp window(%{"utilization" => utilization, "resets_at" => resets_at}) when is_number(utilization) and is_binary(resets_at) do
+    case DateTime.from_iso8601(resets_at) do
+      {:ok, resets_at, _offset} ->
+        %{status: status(utilization), utilization: min(max(utilization / 100, 0.0), 1.0), resets_at: resets_at}
+
+      {:error, _reason} ->
+        nil
+    end
+  end
+
+  defp window(_window), do: nil
+
+  # The answer gives no status: a window is spent once it reaches 100%.
+  defp status(utilization) when utilization >= 100, do: "rejected"
+  defp status(_utilization), do: "allowed"
+
+  defp safe_request(request_fun, command, control_request, opts) do
+    request_fun.(command, control_request, opts)
+  rescue
+    exception -> {:error, exception}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+end
