@@ -1535,11 +1535,8 @@ change does not skip it, and every enabled playbook runs. QA walks each such che
 is not of kind `qa` from its statement.
 
 The built-in `cli` playbook triggers on `bin/**`, `lib/symphony_elixir/cli.ex` and
-`lib/mix/tasks/**`. Every built-in playbook also triggers on its own instructions,
-`priv/qa_playbooks/<kind>.md`, and the `macos_app` and `android_app` playbooks on the host driver
-behind their tools (`lib/symphony_elixir/qa_driver.ex`, `lib/symphony_elixir/qa_driver/**` and
-`priv/qa_driver/**`; `lib/symphony_elixir/qa_android/**`), so a change to how QA drives the app
-gets a pass that drives it. The `cli` playbook builds the CLI, runs the walkthrough commands with
+`lib/mix/tasks/**`. Symphony's own QA machinery (the playbooks' instructions, the host drivers) triggers no
+playbook: the installed Symphony runs the pass, so it cannot show a change to itself. The `cli` playbook builds the CLI, runs the walkthrough commands with
 throwaway config and state under `$TMPDIR`, and attaches a command transcript. A CLI pass
 typically costs 1–4 minutes and 50–150k tokens.
 
