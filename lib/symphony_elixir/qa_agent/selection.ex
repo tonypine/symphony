@@ -99,9 +99,8 @@ defmodule SymphonyElixir.QaAgent.Selection do
                          else: {kind, text}
                      end)
 
-  # A built-in also triggers on its own instructions (`priv/qa_playbooks/<kind>.md`) and on the
-  # host driver behind its tools: only a pass that runs the playbook can check a change to either
-  # (TP-1068).
+  # Symphony's own QA machinery (the playbooks' instructions, the host drivers) is not a trigger:
+  # the installed Symphony runs the pass, so it cannot show a change to itself.
   @built_in_paths %{
     "cli" => ["bin/**", "lib/symphony_elixir/cli.ex", "lib/mix/tasks/**"],
     "macos_app" => [
@@ -109,10 +108,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
       "**/Info.plist",
       "**/*.xib",
       "**/*.storyboard",
-      "**/*.xcassets/**",
-      "lib/symphony_elixir/qa_driver.ex",
-      "lib/symphony_elixir/qa_driver/**",
-      "priv/qa_driver/**"
+      "**/*.xcassets/**"
     ],
     "android_app" => [
       "**/*.kt",
@@ -120,8 +116,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
       "**/AndroidManifest.xml",
       "**/src/main/res/**",
       "**/*.gradle.kts",
-      "**/*.gradle",
-      "lib/symphony_elixir/qa_android/**"
+      "**/*.gradle"
     ],
     "web" => [
       "lib/*_web/**",
@@ -332,7 +327,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp prompt(kind, override), do: string_value(Map.get(override, "prompt")) || Map.get(@built_in_prompts, kind)
   defp paths(kind, override), do: string_list(Map.get(override, "paths")) || built_in_paths(kind)
 
-  defp built_in_paths(kind) when kind in @built_in_kinds, do: ["priv/qa_playbooks/#{kind}.md" | Map.fetch!(@built_in_paths, kind)]
+  defp built_in_paths(kind) when kind in @built_in_kinds, do: Map.fetch!(@built_in_paths, kind)
   defp built_in_paths(_kind), do: []
 
   defp off_reason(kind, override, host) do
