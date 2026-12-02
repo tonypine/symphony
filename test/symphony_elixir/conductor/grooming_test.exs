@@ -93,7 +93,13 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
             "state" => "2 states",
             "action" => "Reload",
             "expect" => "Filtered",
-            "setting" => %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => "Tickets", "window" => %{"width" => 2560, "height" => 1440}, "appearance" => "dark"},
+            "setting" => %{
+              "source" => "fixture",
+              "fixture" => "macos/Tests/Fixtures/director-app",
+              "page" => %{"view" => "tickets"},
+              "window" => %{"width" => 2560, "height" => 1440},
+              "appearance" => "dark"
+            },
             "walked_on" => [%{"path" => "macos/Tests/Fixtures/director-app", "holds" => "present"}]
           }
         ],
@@ -214,7 +220,15 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
       # Where the QA check is walked and on what state, stored as data on the check.
       assert [_outcome, %{setting: setting, walked_on: walked_on}] = current.checks
-      assert setting == %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Tickets", window: %{width: 2560, height: 1440}, appearance: "dark"}
+
+      assert setting == %{
+               source: "fixture",
+               fixture: "macos/Tests/Fixtures/director-app",
+               page: %{view: "tickets"},
+               window: %{width: 2560, height: 1440},
+               appearance: "dark"
+             }
+
       assert walked_on == [%{path: "macos/Tests/Fixtures/director-app", holds: "present"}]
       assert [%{payload: %{junction: "grooming", text: "I read this as one small change." <> _rest}}] = events(ctx.issue_id, "conductor.update")
       assert events(ctx.issue_id, "conductor.instructions") == []

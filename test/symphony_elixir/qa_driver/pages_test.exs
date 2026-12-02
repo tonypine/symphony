@@ -46,4 +46,39 @@ defmodule SymphonyElixir.QaDriver.PagesTest do
     refute Pages.ticket?("Tickets")
     refute Pages.ticket?(12)
   end
+
+  describe "where a QA walk starts (TP-1695)" do
+    test "reads the data a plan's setting holds, by name or title, with atom or string keys" do
+      assert Pages.start(%{view: "tickets"}) == %{view: "tickets"}
+      assert Pages.start(%{"view" => "Home"}) == %{view: "overview"}
+      assert Pages.start(%{"ticket" => " shop-410 "}) == %{ticket: "SHOP-410"}
+      assert Pages.start(%{ticket: "SHOP-410", view: "Tickets"}) == %{ticket: "SHOP-410", view: "tickets"}
+      # A part that names nothing is left out, and data that names nowhere is no start place.
+      assert Pages.start(%{ticket: "SHOP-410", view: "board"}) == %{ticket: "SHOP-410"}
+      assert Pages.start(%{"ticket" => "SHOP 410", "view" => 3}) == nil
+      assert Pages.start(%{}) == nil
+      assert Pages.start(nil) == nil
+    end
+
+    test "reads a stored plan's free text once into the same data" do
+      assert Pages.start("SHOP-410's page") == %{ticket: "SHOP-410"}
+      assert Pages.start("the Home page") == %{view: "overview"}
+      assert Pages.start("Tickets") == %{view: "tickets"}
+      assert Pages.start("Ticket page") == nil
+    end
+
+    test "carries a stored setting's page as data, and leaves one that names nowhere as it is" do
+      assert Pages.started(%{source: "live", page: "SHOP-410's page"}) == %{source: "live", page: %{ticket: "SHOP-410"}}
+      assert Pages.started(%{"source" => "live", "page" => "Tickets"}) == %{"source" => "live", "page" => %{view: "tickets"}}
+      assert Pages.started(%{source: "live", page: %{view: "tickets"}}) == %{source: "live", page: %{view: "tickets"}}
+      assert Pages.started(%{source: "live", page: "Ticket page"}) == %{source: "live", page: "Ticket page"}
+      assert Pages.started(nil) == nil
+    end
+
+    test "says a start place as a person reads it" do
+      assert Pages.start_text(%{view: "overview"}) == "Home"
+      assert Pages.start_text(%{ticket: "SHOP-410"}) == "SHOP-410's page"
+      assert Pages.start_text(%{ticket: "SHOP-410", view: "tickets"}) == "SHOP-410's page over Tickets"
+    end
+  end
 end

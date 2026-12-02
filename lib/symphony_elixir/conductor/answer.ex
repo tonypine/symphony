@@ -49,7 +49,10 @@ defmodule SymphonyElixir.Conductor.Answer do
       say the app `state` it needs (each cut to 400), the `size` it is walked at (`normal`, `wide`)
       and a Gallery `story`. A `qa` check also says, in fixed shapes read as data, where it is
       walked, `setting`: `{"source": "fixture" | "live", "fixture": <the repo-relative path of the
-      fixture directory, only with "fixture">, "page": <non-blank, cut to 200>, "window":
+      fixture directory, only with "fixture">, "page": <where the walk starts: `{"view": <a page of
+      the window, by the name or title `SymphonyElixir.QaDriver.Pages.named/1` reads, stored as
+      its name>}`, `{"ticket": <a ticket's identifier, stored upper case>}`, or both, a ticket's
+      page over a page; free text is refused>, "window":
       {"width": .., "height": ..} (whole points within `SymphonyElixir.PlaybookSettings`' window
       limits), "appearance": <one of `PlaybookSettings.appearances/0`>}`, and the state it is walked
       on, `walked_on`: 1 to 20 `{"path": <repo-relative path of a seed or fixture file or
@@ -143,6 +146,7 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   alias SymphonyElixir.Conductor.Facts
   alias SymphonyElixir.PlaybookSettings
+  alias SymphonyElixir.QaDriver.Pages
   alias SymphonyElixir.ReviewAgent
   alias SymphonyElixir.TicketPlan
 
@@ -174,7 +178,6 @@ defmodule SymphonyElixir.Conductor.Answer do
   @check_walk_max 400
   # A QA check's `setting`: a committed fixture directory or Symphony's live server.
   @setting_sources ~w(fixture live)
-  @setting_page_max 200
   # Whether the seed and fixtures hold a state a QA check is walked on (`present`), or the change adds it (`added`).
   @walked_on_holds ~w(present added)
   @walked_on_max 20
@@ -643,7 +646,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp setting(%{} = setting, where) do
     with {:ok, source} <- one_of(setting, "source", @setting_sources, where),
          {:ok, fixture} <- fixture(source, Map.get(setting, "fixture"), where),
-         {:ok, page} <- required_text(setting, "page", @setting_page_max, where),
+         {:ok, page} <- start(Map.get(setting, "page"), "#{where}.page"),
          {:ok, window} <- window(Map.get(setting, "window"), "#{where}.window"),
          {:ok, appearance} <- one_of(setting, "appearance", PlaybookSettings.appearances(), where) do
       {:ok, put_present(%{source: source, page: page, window: window, appearance: appearance}, :fixture, fixture)}
@@ -651,6 +654,45 @@ defmodule SymphonyElixir.Conductor.Answer do
   end
 
   defp setting(_setting, where), do: {:error, "`#{where}` must be an object: its `source`, `page`, `window` and `appearance`"}
+
+  # Where the walk starts, as data: a page of the window (`view`), a ticket's page (`ticket`), or
+  # a ticket's page over a page (both). Free text is not read here: a stored plan's is
+  # (`SymphonyElixir.QaDriver.Pages.start/1`).
+  defp start(%{} = page, where) when map_size(page) > 0 do
+    with [] <- Map.keys(page) -- ["view", "ticket"],
+         {:ok, view} <- start_view(Map.get(page, "view")),
+         {:ok, ticket} <- start_ticket(Map.get(page, "ticket")),
+         start when map_size(start) > 0 <- %{} |> put_present(:view, view) |> put_present(:ticket, ticket) do
+      {:ok, start}
+    else
+      _other -> start(nil, where)
+    end
+  end
+
+  defp start(_page, where) do
+    {:error,
+     ~s[`#{where}` must name where the walk starts, as data: {"view": <a page of the window: #{Pages.listing()}>}, ] <>
+       ~s[{"ticket": <the identifier of the ticket whose page the check is about, such as "SHOP-410">}, or both for a ticket's page over a page]}
+  end
+
+  defp start_view(nil), do: {:ok, nil}
+
+  defp start_view(view) when is_binary(view) do
+    case Pages.named(view) do
+      {:ok, %{name: name}} -> {:ok, name}
+      :error -> :error
+    end
+  end
+
+  defp start_view(_view), do: :error
+
+  defp start_ticket(nil), do: {:ok, nil}
+
+  defp start_ticket(ticket) when is_binary(ticket) do
+    if Pages.ticket?(String.trim(ticket)), do: {:ok, ticket |> String.trim() |> String.upcase()}, else: :error
+  end
+
+  defp start_ticket(_ticket), do: :error
 
   defp fixture("live", nil, _where), do: {:ok, nil}
   defp fixture("live", _fixture, where), do: {:error, ~s[`#{where}.fixture` must be left out: the `source` is "live", a server and no fixture]}

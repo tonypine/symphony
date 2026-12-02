@@ -131,7 +131,13 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
             "state" => "2 states",
             "action" => "Reload",
             "expect" => "Filtered",
-            "setting" => %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => "Tickets", "window" => %{"width" => 2560, "height" => 1440}, "appearance" => "dark"},
+            "setting" => %{
+              "source" => "fixture",
+              "fixture" => "macos/Tests/Fixtures/director-app",
+              "page" => %{"view" => "tickets"},
+              "window" => %{"width" => 2560, "height" => 1440},
+              "appearance" => "dark"
+            },
             "walked_on" => [%{"path" => "macos/Tests/Fixtures/director-app", "holds" => "present"}]
           }
         ],

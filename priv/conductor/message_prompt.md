@@ -131,7 +131,7 @@ Write your answer as one JSON object and nothing else:
        "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached" or "ci", "ci_check": "<only for proof ci: the one CI check that proves it, when one does>"},
       {"id": "<as above>", "kind": "qa", "statement": "<what is checked>", "proof": "qa" or "design",
        "state": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
-       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": "<the page it is walked on>",
+       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}]}
     ],
@@ -144,7 +144,9 @@ Write your answer as one JSON object and nothing else:
 
 A QA check you keep by its `id` keeps the `setting` and `walked_on` the facts show on it when you
 leave them out; a new QA check gives both, in the shapes above (a repo-relative path is never
-absolute and holds no `~`, `./` or `..`), or Symphony refuses the plan.
+absolute and holds no `~`, `./` or `..`), or Symphony refuses the plan. Its `page` is where the walk starts, as
+data: a check about a ticket's page names that ticket (`{"ticket": "SHOP-410"}`), and Symphony
+opens the app on it, so the walk needs no navigation to get there.
 
 `new_ticket` is read only on a finished ticket, when `rules` says so. Leave out, or set to null,
 every field you do not use.

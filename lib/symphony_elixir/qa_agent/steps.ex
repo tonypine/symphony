@@ -86,8 +86,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alone, so one session's leftovers never reach the next and the three-app limit is never Symphony's
   own doing. A walk step whose plan check has a `setting` (for a group, its first step's: the group
   shares one screen and state) is launched in it: `environment: live`, or `environment: fixture`
-  with the fixture as `api_fixtures`; its `appearance`; its `page`, opened at launch when it names a
-  page of the window or a ticket (`SymphonyElixir.QaDriver.Pages.place/1`), else said not opened;
+  with the fixture as `api_fixtures`; its `appearance`; its `page`, the start place as data
+  (`SymphonyElixir.QaDriver.Pages.start/1`: a page of the window as `page`, a ticket as `ticket`,
+  both for a ticket's page over a page), opened at launch, and a plan's free text from before it
+  read into it, else said not opened;
   then `qa_resize_window` to its window size. Any other session gets the default launch at the QA
   target, and its prompt says to relaunch with its brief's `launch` when that names another state. Then `qa_check_app`, and the session's prompt names the app's PID only when the driver
   reports it running at that moment (`QaDriver.running_pids/1`), with the setting it is in; a launch
@@ -207,7 +209,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                         "{{health}}{{relaunch}}",
                     launch_failed:
                       "The app: Symphony could not launch it for this session ({{why}}), so no app is running for you. " <>
-                        "Launch it with `qa_launch_app` in the step's setting, with its page as `page`, when the step needs it.",
+                        "Launch it with `qa_launch_app` in the step's setting, with its page as `page` and its ticket as `ticket`, when the step needs it.",
                     not_launched: "The app: Symphony has not launched it for this step; launch it with `qa_launch_app` when the step needs it.",
                     relaunch_by_brief:
                       "When your brief's `launch` (in the design check, the briefs' fixtures and stand-ins) names another state " <>
@@ -860,7 +862,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp launch_args(nil), do: {%{}, nil}
 
   defp launch_args(%{} = setting) do
-    page = Pages.place(Map.get(setting, :page))
+    page = Pages.start(Map.get(setting, :page))
 
     args =
       case setting do
@@ -873,9 +875,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
     {args, page}
   end
 
-  defp page_args({:page, %{name: name}}), do: %{"page" => name}
-  defp page_args({:ticket, identifier}), do: %{"ticket" => identifier}
-  defp page_args(:unknown), do: %{}
+  # The start place, as data: a page of the window opens that page, a ticket its page, both the
+  # ticket's page over that page.
+  defp page_args(%{} = start),
+    do:
+      Map.new(start, fn
+        {:view, view} -> {"page", view}
+        {:ticket, ticket} -> {"ticket", ticket}
+      end)
+
+  defp page_args(nil), do: %{}
 
   defp resize_args(pid, %{window: %{width: width, height: height}}), do: %{"pid" => pid, "width" => width, "height" => height}
   defp resize_args(pid, nil), do: %{"pid" => pid}
@@ -1741,7 +1750,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp where_text(%{setting: %{window: %{width: width, height: height}} = setting, page: page}) do
-    "in this step's setting: #{source_text(setting)}, #{page_text(page, setting.page)}, #{setting.appearance} appearance, " <>
+    "in this step's setting: #{source_text(setting)}, #{page_text(page, Map.get(setting, :page))}, #{setting.appearance} appearance, " <>
       "its window at #{width}×#{height} pt."
   end
 
@@ -1753,11 +1762,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp source_text(%{source: "live"}), do: "on the live server (`environment: live`)"
   defp source_text(%{source: "fixture", fixture: fixture}), do: "on the fixture `#{fixture}`"
 
-  defp page_text({:page, %{title: title}}, _page), do: "open on its #{title} page"
-  defp page_text({:ticket, identifier}, _page), do: "open on #{identifier}'s page"
+  defp page_text(%{view: _view} = start, _page) when not is_map_key(start, :ticket), do: "open on its #{Pages.start_text(start)} page"
+  defp page_text(%{} = start, _page), do: "open on #{Pages.start_text(start)}"
 
-  defp page_text(:unknown, page),
+  defp page_text(nil, page) when is_binary(page),
     do: "on its first page: the setting's page (#{inspect(page)}) is not one Symphony can open at launch, so navigate there yourself"
+
+  defp page_text(nil, _page), do: "on its first page: the setting names no page to open at launch, so navigate there yourself"
 
   defp health_text(%{"healthy" => true}), do: ""
   defp health_text(health), do: around_text(:unhealthy, health: Jason.encode!(health))
@@ -1822,12 +1833,23 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
   # validates), given as facts the plan's briefs use as they are.
-  defp setting_fact(%{setting: %{source: _source, page: page, window: %{width: width, height: height}, appearance: appearance} = setting}) do
+  defp setting_fact(%{setting: %{source: _source, window: %{width: width, height: height}, appearance: appearance} = setting}) do
+    page = Map.get(setting, :page)
+
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(setting), "page: #{page}", "window: #{width}×#{height}", "appearance: #{appearance}"], "; ")
+      Enum.join([source_fact(setting), "page: #{page_fact(page)}", "window: #{width}×#{height}", "appearance: #{appearance}"], "; ")
   end
 
   defp setting_fact(_step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
+
+  # Where the walk starts, as a person reads it; a plan's free text that names nowhere, as written.
+  defp page_fact(page) do
+    case Pages.start(page) do
+      nil when is_binary(page) -> page
+      nil -> "none named"
+      start -> Pages.start_text(start)
+    end
+  end
 
   defp source_fact(%{source: "live"}), do: "source: live (the live server, `environment: live`)"
   defp source_fact(%{source: "fixture", fixture: fixture}), do: "source: fixture `#{fixture}` (`environment: fixture`, `api_fixtures: #{fixture}`)"

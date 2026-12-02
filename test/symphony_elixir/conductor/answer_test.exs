@@ -812,7 +812,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
   describe "a QA check's setting and walked-on state (TP-1673)" do
     @outcome %{"kind" => "outcome", "statement" => "The filter is kept after a reload.", "proof" => "test"}
-    @setting %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => "Tickets", "window" => %{"width" => 1440, "height" => 900}, "appearance" => "light"}
+    @setting %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => %{"view" => "Tickets"}, "window" => %{"width" => 1440, "height" => 900}, "appearance" => "light"}
     @walked_on [%{"path" => "priv/qa_seed/symphony/seed.json", "holds" => "present"}, %{"path" => "macos/Tests/Fixtures/director-app/filtered", "holds" => "added"}]
     @qa %{"kind" => "qa", "statement" => "The list is filtered.", "proof" => "qa", "action" => "Reload", "expect" => "Filtered", "setting" => @setting, "walked_on" => @walked_on}
 
@@ -825,12 +825,44 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
     test "Grooming's QA check holds both as data: closed values, points and repo-relative paths" do
       assert {:ok, %{plan: %{checks: [_outcome, qa]}}} = placed_plan(@qa)
-      assert qa.setting == %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Tickets", window: %{width: 1440, height: 900}, appearance: "light"}
+
+      assert qa.setting == %{
+               source: "fixture",
+               fixture: "macos/Tests/Fixtures/director-app",
+               page: %{view: "tickets"},
+               window: %{width: 1440, height: 900},
+               appearance: "light"
+             }
+
       assert qa.walked_on == [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}, %{path: "macos/Tests/Fixtures/director-app/filtered", holds: "added"}]
 
-      live = @setting |> Map.delete("fixture") |> Map.merge(%{"source" => "live", "page" => " Home ", "unknown" => 1})
+      live = @setting |> Map.delete("fixture") |> Map.merge(%{"source" => "live", "page" => %{"view" => " home "}, "unknown" => 1})
       assert {:ok, %{plan: %{checks: [_outcome, %{setting: setting}]}}} = placed_plan(Map.put(@qa, "setting", live))
-      assert setting == %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
+      assert setting == %{source: "live", page: %{view: "overview"}, window: %{width: 1440, height: 900}, appearance: "light"}
+    end
+
+    test "a QA check about a ticket's page names the ticket as data, alone or over a page of the window (TP-1695)" do
+      for {page, read} <- [
+            {%{"ticket" => "SHOP-410"}, %{ticket: "SHOP-410"}},
+            {%{"ticket" => " shop-410 "}, %{ticket: "SHOP-410"}},
+            {%{"ticket" => "SHOP-410", "view" => "tickets"}, %{ticket: "SHOP-410", view: "tickets"}}
+          ] do
+        assert {:ok, %{plan: %{checks: [_outcome, %{setting: setting}]}}} = placed_plan(in_setting(%{"page" => page}))
+        assert setting.page == read
+      end
+    end
+
+    test "a start place in free text or outside the fixed shape is refused with the field's path (TP-1695)" do
+      # A page object whose parts are all null names no start place either.
+      empty = [%{"view" => nil}, %{"ticket" => nil}, %{"view" => nil, "ticket" => nil}]
+      outside = [%{"view" => "board"}, %{"view" => 3}, %{"ticket" => "SHOP 410"}, %{"ticket" => 410}, %{"ticket" => "SHOP-410", "tab" => "runs"}]
+
+      for page <- ["Ticket page", "SHOP-410's page", " ", nil, %{}] ++ outside ++ empty do
+        assert {:error, refused} = placed_plan(in_setting(%{"page" => page}))
+        assert String.starts_with?(refused, ~s(`plan.checks[2].setting.page` must name where the walk starts, as data: {"view": )), "#{inspect(page)}: #{refused}"
+        assert refused =~ ~s[`tickets` (Tickets)]
+        assert refused =~ ~s[{"ticket": <the identifier of the ticket whose page the check is about, such as "SHOP-410">}]
+      end
     end
 
     test "Grooming's QA check with no setting, or a malformed one, is refused with the field it misses" do
@@ -848,7 +880,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
             {in_setting(%{"fixture" => "macos\\Tests"}), "`plan.checks[2].setting.fixture` must be the repo-relative path"},
             {in_setting(%{"fixture" => " "}), "`plan.checks[2].setting.fixture` must be the repo-relative path"},
             {in_setting(%{"source" => "live"}), "`plan.checks[2].setting.fixture` must be left out: the `source` is \"live\""},
-            {in_setting(%{"page" => " "}), "`plan.checks[2].setting.page` must be a non-blank string"},
+            {in_setting(%{"page" => " "}), "`plan.checks[2].setting.page` must name where the walk starts"},
             {in_setting(%{"window" => nil}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`, in points"},
             {in_setting(%{"window" => %{"width" => 1440}}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`"},
             {in_setting(%{"window" => %{"width" => 100, "height" => 900}}), "`plan.checks[2].setting.window.width` must be a whole number of points from 320 to #{max}"},
@@ -904,7 +936,14 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       [_ask, example] = String.split(example, "\n\n", parts: 2)
 
       assert {:ok, %{plan: %{checks: checks}}} = Answer.parse(example, plan: true, qa_setting: true)
-      assert [%{kind: "qa", setting: %{source: "fixture", appearance: "dark"}, walked_on: [%{holds: "present"}]}] = Enum.filter(checks, &(&1.kind == "qa"))
+      assert [%{kind: "qa", setting: %{source: "fixture", appearance: "dark", page: %{view: "tickets"}}, walked_on: [%{holds: "present"}]}] = Enum.filter(checks, &(&1.kind == "qa"))
+
+      # The example of a check about a ticket's page names that ticket, and Grooming's own reader takes it.
+      [_before, ticket_example] = String.split(rules, "walked on the fixture that serves SHOP-410:\n\n", parts: 2)
+      [ticket_check, _rest] = String.split(ticket_example, "\n\n", parts: 2)
+      plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [@outcome, Jason.decode!(ticket_check)], "size" => %{"tokens" => 1, "runs" => 1}}
+      assert {:ok, %{plan: %{checks: [_outcome, %{setting: %{page: %{ticket: "SHOP-410"}}}]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
+      assert rules =~ "A check about a ticket's page names\n     that ticket"
 
       for words <- [~s("setting": {"source": "fixture" or "live"), ~s("walked_on": [{"path"), ~s("holds": "present" or "added"), "`priv/qa_seed/`) and to the fixtures in the same pull request"] do
         assert rules =~ words

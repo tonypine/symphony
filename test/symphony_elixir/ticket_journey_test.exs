@@ -196,8 +196,16 @@ defmodule SymphonyElixir.TicketJourneyTest do
     end
 
     test "a QA check's setting rides on its step, and the live ones QA still walks are what ask for the server" do
-      live = %{source: "live", page: "Home", window: %{width: 1440, height: 900}, appearance: "light"}
-      fixture = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Inbox", window: %{width: 2560, height: 1440}, appearance: "dark"}
+      live = %{source: "live", page: %{view: "overview"}, window: %{width: 1440, height: 900}, appearance: "light"}
+
+      fixture = %{
+        source: "fixture",
+        fixture: "macos/Tests/Fixtures/director-app",
+        page: %{ticket: "SHOP-410", view: "tickets"},
+        window: %{width: 2560, height: 1440},
+        appearance: "dark"
+      }
+
       # A plan written before settings, and a ticket with no plan, ask for nothing.
       refute Enum.any?(TicketJourney.steps(issue()), &Map.has_key?(&1, :setting))
       assert TicketJourney.live_checks(issue()) == []
@@ -210,6 +218,20 @@ defmodule SymphonyElixir.TicketJourneyTest do
 
       prove!(%{check_id: "c2", by: "test", test: "test/home_test.exs"})
       assert TicketJourney.live_checks(issue()) == []
+    end
+
+    test "a stored plan's free-text page is read once into where the walk starts, and nothing is refused (TP-1695)" do
+      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app/ticket-steps", window: %{width: 2560, height: 1440}, appearance: "dark"}
+      at = &Map.put(setting, :page, &1)
+
+      plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.("SHOP-410's page")), @attached, Map.put(@design, :setting, at.("the Home page"))]})
+      assert [%{check_id: "c2", setting: %{page: %{ticket: "SHOP-410"}}}, %{check_id: "c4", setting: %{page: %{view: "overview"}}}] = TicketJourney.steps(issue())
+
+      # Text that names neither a page nor a ticket gives no start place, and is kept as written so the
+      # walk's brief still names it: the walk opens as before.
+      plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.("Ticket page")), @attached, @design]})
+      assert [%{check_id: "c2", setting: walked}, %{check_id: "c4"}] = TicketJourney.steps(issue())
+      assert walked == at.("Ticket page")
     end
 
     test "the checks QA still walks carry the state they are walked on, as the plan holds them" do

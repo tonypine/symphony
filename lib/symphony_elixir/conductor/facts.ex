@@ -93,6 +93,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents}
+  alias SymphonyElixir.QaDriver.Pages
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
 
@@ -387,8 +388,9 @@ defmodule SymphonyElixir.Conductor.Facts do
         kind: check.kind,
         statement: check.statement,
         proof: check.proof,
-        # Where a QA check is walked and on what state, so a turn writing the checks again keeps them.
-        setting: Map.get(check, :setting),
+        # Where a QA check is walked and on what state, so a turn writing the checks again keeps them;
+        # a page from a plan written before it, free text, is given as the data it reads as.
+        setting: Pages.started(Map.get(check, :setting)),
         walked_on: Map.get(check, :walked_on),
         state: Atom.to_string(check.state),
         proved_by: proved_by(check.proved_by),

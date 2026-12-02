@@ -4515,9 +4515,14 @@ model, through the QA driver the pass holds:
 Before each agent step that drives the app, Symphony quits every app the pass launched and launches
 one for that session alone. A walk step whose plan check has a `setting` (a group: its first
 step's) is launched in it: `environment: live`, or `environment: fixture` with the fixture as
-`api_fixtures`, its `appearance`, and its `page` as `qa_launch_app`'s `page` (a page of the window
-by name or title) or `ticket` (a ticket identifier in the text), then `qa_resize_window` to its
-window size; a page Symphony cannot map is left to the session, which the prompt says. Any other
+`api_fixtures`, its `appearance`, and its `page`, where the walk starts, then `qa_resize_window` to
+its window size. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
+that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
+(`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it
+with no navigation. Grooming writes it that way, and an answer that gives free text is refused with
+the field's path. A plan written before it, whose `page` is free text, is read into the same data
+and never refused: a ticket identifier in the text is that ticket's page, a page's name or title
+that page, and text that names neither leaves the page to the session, which the prompt says. Any other
 session gets the default launch at the QA target. After `qa_check_app`, the session's prompt names
 the app's PID only when the driver reports it running then, with the setting it is in; a launch
 that failed, or an app no longer running, is said with why and no PID, so no session is handed the

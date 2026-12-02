@@ -8,9 +8,13 @@ defmodule SymphonyElixir.QaDriver.Pages do
   Swift enum, so the two cannot drift apart. A page is named by its name (`overview`) or its title
   (`Home`), whatever the case.
 
-  `place/1` reads a QA plan's free-text setting `page` ("Tickets", "the Home page", "TP-12's
-  page"): a ticket identifier in it is that ticket's page, else a page's name or title, with a
-  leading "the" and a trailing "page" or "tab" left out. Text that names neither is `:unknown`.
+  A QA plan's check names where its walk starts as data, its setting's `page` (`t:start/0`): a
+  page of the window (`%{view: "tickets"}`), a ticket's page (`%{ticket: "SHOP-410"}`), or a
+  ticket's page over a page (both). `start/1` reads it, and reads a plan written before it, whose
+  `page` was free text ("Tickets", "the Home page", "TP-12's page"), into the same shape with
+  `place/1`: a ticket identifier in the text is that ticket's page, else a page's name or title,
+  with a leading "the" and a trailing "page" or "tab" left out. Text that names neither is
+  `:unknown`, no start place: that walk opens the app on its first page.
   """
 
   @pages [
@@ -33,6 +37,9 @@ defmodule SymphonyElixir.QaDriver.Pages do
 
   @ticket ~r/\b([A-Za-z][A-Za-z0-9]*-[0-9]+)\b/
   @ticket_only ~r/^[A-Za-z][A-Za-z0-9]*-[0-9]+$/
+
+  @typedoc "Where a QA walk starts: a page of the window by its name (`view`), a ticket's page by its identifier (`ticket`), or both."
+  @type start :: %{optional(:view) => String.t(), optional(:ticket) => String.t()}
 
   @typedoc "A page of the window: its name, as the app reads it, and its title, as its sidebar shows it."
   @type page :: %{name: String.t(), title: String.t()}
@@ -77,6 +84,72 @@ defmodule SymphonyElixir.QaDriver.Pages do
   end
 
   def place(_text), do: :unknown
+
+  @doc """
+  Where a plan's setting `page` starts the walk (`t:start/0`), or nil when it names nowhere
+  Symphony can open: the data (`view` and `ticket`, atom or string keys; a `view` by its name or
+  title, stored as its name, a `ticket` upper case, anything else left out), or the free text of a
+  plan written before it, read with `place/1`.
+  """
+  @spec start(term()) :: start() | nil
+  def start(text) when is_binary(text) do
+    case place(text) do
+      {:ticket, identifier} -> %{ticket: identifier}
+      {:page, %{name: name}} -> %{view: name}
+      :unknown -> nil
+    end
+  end
+
+  def start(%{} = page) do
+    view =
+      with text when is_binary(text) <- value(page, :view),
+           {:ok, %{name: name}} <- named(text),
+           do: name,
+           else: (_none -> nil)
+
+    ticket =
+      with text when is_binary(text) <- value(page, :ticket),
+           true <- ticket?(String.trim(text)),
+           do: text |> String.trim() |> String.upcase(),
+           else: (_none -> nil)
+
+    case Map.reject(%{view: view, ticket: ticket}, fn {_key, value} -> is_nil(value) end) do
+      empty when map_size(empty) == 0 -> nil
+      start -> start
+    end
+  end
+
+  def start(_page), do: nil
+
+  @doc """
+  A plan check's `setting` with its `page` read into a start place (`start/1`): a stored setting
+  whose page is free text gives the data. A page that names nowhere, and anything not a setting,
+  is left as it is.
+  """
+  @spec started(term()) :: term()
+  def started(%{} = setting) do
+    key = if Map.has_key?(setting, "page"), do: "page", else: :page
+
+    case start(Map.get(setting, key)) do
+      nil -> setting
+      start -> Map.put(setting, key, start)
+    end
+  end
+
+  def started(setting), do: setting
+
+  @doc "How a start place reads to a person: `Tickets`, `SHOP-410's page`, `SHOP-410's page over Tickets`."
+  @spec start_text(start()) :: String.t()
+  def start_text(%{ticket: ticket, view: view}), do: "#{ticket}'s page over #{title(view)}"
+  def start_text(%{ticket: ticket}), do: "#{ticket}'s page"
+  def start_text(%{view: view}), do: title(view)
+
+  defp title(view) do
+    {:ok, %{title: title}} = named(view)
+    title
+  end
+
+  defp value(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
 
   defp bare(text) do
     text

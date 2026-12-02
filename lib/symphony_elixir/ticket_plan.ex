@@ -23,6 +23,7 @@ defmodule SymphonyElixir.TicketPlan do
   """
 
   alias SymphonyElixir.{PrWatch, RunStore, TicketEvents, TicketProjection}
+  alias SymphonyElixir.QaDriver.Pages
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
   @machine_fields [:signal, :signal_details]
@@ -76,7 +77,9 @@ defmodule SymphonyElixir.TicketPlan do
   new id that no version of the ticket ever used (`c1`, `c2`, and on from the highest ever used).
   A `qa` check that keeps an id and leaves out its `setting` or `walked_on` keeps the ones the
   newest version holding that id recorded, so a later turn that writes the checks again never
-  drops them. Neither is required: a plan written before them stays valid.
+  drops them. Neither is required: a plan written before them stays valid. A kept setting whose
+  `page` is free text, from a plan written before the start place was data, is carried as the data
+  it reads as (`SymphonyElixir.QaDriver.Pages.started/1`).
 
   Besides what the type's schema refuses (`{:invalid_payload, fields}`), a plan is refused, with
   what is wrong in plain words (`{:invalid_plan, reasons}`), when it holds more than
@@ -175,9 +178,13 @@ defmodule SymphonyElixir.TicketPlan do
 
   defp keep_stored(check, before, name) do
     if is_nil(field(check, name)) and not is_nil(field(before, name)),
-      do: put_field(check, name, field(before, name)),
+      do: put_field(check, name, stored(name, field(before, name))),
       else: check
   end
+
+  # A stored setting whose page is a plan's free text from before it is carried as data.
+  defp stored(:setting, setting), do: Pages.started(setting)
+  defp stored(_name, value), do: value
 
   # With `qa_setting: true` a `qa` check new to the plan says where it is walked and on what state;
   # one kept from a version that had neither may still go without (a plan from before them).

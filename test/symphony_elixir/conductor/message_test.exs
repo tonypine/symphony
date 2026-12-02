@@ -206,7 +206,15 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
     test "a plan written again keeps each kept QA check's setting and walked-on state; a new QA check must give them (TP-1673)", ctx do
       record = ticket!("MSG-QA-#{ctx.n}", "msg-qa-#{ctx.n}", %{phase: "In Progress"})
-      setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", page: "Tickets", window: %{width: 2560, height: 1440}, appearance: "dark"}
+
+      setting = %{
+        source: "fixture",
+        fixture: "macos/Tests/Fixtures/director-app",
+        page: %{view: "tickets"},
+        window: %{width: 2560, height: 1440},
+        appearance: "dark"
+      }
+
       walked_on = [%{path: "macos/Tests/Fixtures/director-app", holds: "present"}]
       qa = %{id: "c2", kind: "qa", statement: "The list is filtered.", proof: "qa", action: "Reload", expect: "Filtered", setting: setting, walked_on: walked_on}
       plan!(record.issue_id, %{checks: [%{id: "c1", kind: "outcome", statement: "The filter survives a reload.", proof: "test"}, qa]})
