@@ -289,6 +289,23 @@ defmodule SymphonyElixir.QuestionsTest do
     end
   end
 
+  describe "settle/4" do
+    test "a question something else answered is withdrawn as settled, by Symphony, and holds nothing" do
+      question = ask!()
+
+      assert {:ok, %{state: :withdrawn, withdrawn: %{reason: "TP-13 fixed the fault QA stopped on"}}} =
+               Questions.settle(@ticket, question.id, "TP-13 fixed the fault QA stopped on")
+
+      refute Pauses.paused?(@ticket)
+      assert Questions.open(@ticket) == []
+
+      assert [{"question.withdrawn", %{reason: "TP-13 fixed the fault QA stopped on", cause: "settled", by: @symphony}}] =
+               ticket_events(@repo_key, @issue_id, "question.withdrawn")
+
+      assert Questions.settle(@ticket, question.id, "Again") == {:error, {:question_not_open, :withdrawn}}
+    end
+  end
+
   describe "lapsed?/2 and withdraw_lapsed/3" do
     defmodule Replies do
       def create_reply(issue_id, comment_id, body) do

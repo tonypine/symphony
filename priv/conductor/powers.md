@@ -6,6 +6,7 @@ out, or set to null or an empty list, the ones you do not use:
   "hold": {"reason": "<why the merge must not happen now, at most 1000 characters>"},
   "waive": [{"check_id": "<a check's id>", "reason": "<why nobody can prove it the way the plan says>"}],
   "prove": [{"check_id": "<an open check's id>", "evidence": "<the event_id of the QA event it rests on>", "details": "<what that event shows>"}],
+  "settle": [{"question_id": "<an id from open_questions>", "reason": "<what answered it, naming the ticket or event>"}],
   "plan": {<this ticket's whole plan written again, with the "reason" it changes for>},
   "tree": [<operations on this ticket's sub-tickets, when it has any>],
   "steer": {"message": "<what the working run should do now, at most 1500 characters>", "when": "next_turn" or "now"},
@@ -100,6 +101,14 @@ check the plan proves by QA or against a design (`proof`: `qa` or `design`), bec
 pass walked it and passed or its Design check passed on what the check names, record it: the
 `evidence` is the id of that step's event. Symphony records the check as proved, resting on that
 event. Only an event of a QA run proves a check; a waiver is never a proof.
+
+Settling a question (`settle`). When the facts hold `open_questions` and something else has
+answered one of them since it was asked (a blocking ticket that ended Done fixed the fault QA
+stopped on, so "QA could not finish its check" needs no answer now), settle it with a reason that
+names what answered it. Symphony closes it with your reason, it no longer holds the ticket, and
+nobody is asked to answer it. Settle only what the record shows was answered; a question about
+something else (a plan decision, a merge confirmation) stays open for the person. A settlement
+naming a question that is not open is left out.
 
 Changing the plan (`plan`). You can write this ticket's plan again whenever the state of the work
 shows the plan is wrong: an outcome nobody can prove inside the ticket's life, a check that no

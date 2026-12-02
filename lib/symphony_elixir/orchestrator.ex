@@ -4002,7 +4002,11 @@ defmodule SymphonyElixir.Orchestrator do
   # check, which closes it or adds what is missing, once the last one ended; and, with no turn, one
   # more try to start a sub-ticket Symphony created and left in Backlog. Like the close
   # above it takes no slot and runs on every poll, one at a time per ticket, on a fresh read of the
-  # ticket. A paused ticket (a question the check asked) waits for its pause to lift.
+  # ticket. A paused ticket (a question the check asked) waits for its pause to lift. A ticket in any
+  # other state but a terminal one is owed the turn on a sub-ticket that ended when that sub-ticket
+  # blocked it (`Conductor.Tree.blocker_ended?/3`, TP-1692): a ticket a run or the Conductor filed to
+  # split off from it. That turn runs whatever holds the ticket, a question included: what ended may
+  # have answered it, and the turn settles it and moves the ticket on.
   defp tend_groomed_parents(%State{} = state, issues) do
     settings = Config.settings!()
     terminal_states = terminal_state_set()
@@ -4012,17 +4016,31 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp tend_groomed_parent(%State{} = state, issue, settings, terminal_states) do
     with %Issue{id: issue_id} <- issue,
-         true <- SubIssueWait.in_state?(issue, settings) and SubIssueWait.groomed?(issue),
-         false <- parent_busy?(state, :tree_turn, issue_id) or hold?(issue),
-         junction when is_binary(junction) <- tree_junction(issue, terminal_states) do
+         false <- parent_busy?(state, :tree_turn, issue_id),
+         junction when is_binary(junction) <- tree_junction(issue, settings, terminal_states),
+         false <- junction != "sub_ticket_ended" and hold?(issue) do
       conducting = conductor_opts(state, issue)
       repo_key = hold_repo_key(issue)
 
       turn = tree_turn(issue, junction, repo_key, terminal_states, conducting)
-      start_tracker_task(state, %{kind: :tree_turn, issue_ids: [issue_id]}, turn)
+      start_tracker_task(state, %{kind: :tree_turn, issue_ids: [issue_id], junction: junction}, turn)
     else
       _not_owed -> state
     end
+  end
+
+  # A ticket held on its stored dependencies, or on the Conductor's turn on a blocker of it that ended.
+  defp blocker_gate(%Issue{} = issue, %State{} = state, terminal_states) do
+    open_gate(depends_on_reason(issue, state.update_hold_cache), :depends_on) ||
+      open_gate(blocker_turn_reason(issue, state, terminal_states), :conductor_turn)
+  end
+
+  # A ticket owed the Conductor's turn on a blocker of it that ended (`Conductor.Tree.blocker_ended?/3`),
+  # or whose such turn runs now, starts no run until that turn decided where it goes on (TP-1692):
+  # the blocker's end lifts its other holds at the same poll.
+  defp blocker_turn_reason(%Issue{id: issue_id} = issue, %State{tracker_tasks: tasks}, terminal_states) do
+    in_flight? = Enum.any?(tasks, fn {_ref, context} -> context.kind == :tree_turn and context[:junction] == "sub_ticket_ended" and issue_id in context.issue_ids end)
+    if in_flight? or ConductorTree.blocker_ended?(issue, terminal_states, []), do: "the Conductor reads the sub-ticket that ended before it runs again"
   end
 
   # A groomed ticket is also owed a turn for a person's message with no reply and for a new ask of
@@ -4066,19 +4084,26 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp tree_junction(issue, terminal_states) do
-    case ConductorTree.due(issue, terminal_states) do
-      :final_check -> "final_check"
-      :sub_ticket_ended -> "sub_ticket_ended"
-      :start -> "start"
-      _close_or_none -> nil
+  # The turn a ticket is owed on its sub-tickets: a groomed one in the waiting state's (`Tree.due/2`),
+  # else, outside a terminal state, the look at a blocker of it that ended.
+  defp tree_junction(issue, settings, terminal_states) do
+    cond do
+      SubIssueWait.in_state?(issue, settings) and SubIssueWait.groomed?(issue) -> due_junction(ConductorTree.due(issue, terminal_states))
+      terminal_issue_state?(issue.state, terminal_states) -> nil
+      ConductorTree.blocker_ended?(issue, terminal_states, []) -> "sub_ticket_ended"
+      true -> nil
     end
   end
+
+  defp due_junction(:final_check), do: "final_check"
+  defp due_junction(:sub_ticket_ended), do: "sub_ticket_ended"
+  defp due_junction(:start), do: "start"
+  defp due_junction(_close_or_none), do: nil
 
   defp tend_fresh(%Issue{id: issue_id} = issue, junction, repo_key, terminal_states, conducting) do
     with {:ok, [%Issue{} = fresh | _rest]} <- recorded_issues_by_ids([issue_id]),
          fresh = %{fresh | repo_key: fresh.repo_key || repo_key},
-         ^junction <- tree_junction(fresh, terminal_states) do
+         ^junction <- tree_junction(fresh, Config.settings!(), terminal_states) do
       Conductor.tend(fresh, junction, repo_key, conducting)
     else
       {:error, reason} -> Logger.warning("Failed to refresh a ticket before its Conductor turn; retrying next poll: #{issue_context(issue)} reason=#{inspect(reason)}")
@@ -4807,7 +4832,7 @@ defmodule SymphonyElixir.Orchestrator do
     cond do
       paused?(repo_key, issue) -> open_gate(pause_reason(repo_key, issue), :paused)
       waiting_on_sub_issues?(issue, terminal_states) -> open_gate("waiting on its sub-tickets", :sub_tickets)
-      reason = depends_on_reason(issue, state.update_hold_cache) -> open_gate(reason, :depends_on)
+      gate = blocker_gate(issue, state, terminal_states) -> gate
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
       reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
@@ -5484,8 +5509,18 @@ defmodule SymphonyElixir.Orchestrator do
   # `SymphonyElixir.Pauses.Dependencies`). A `plan` parent waits while its sub-issues are
   # worked, in the waiting state or, when that
   # is off, in its active state; it is dispatched again for close-out once every sub-issue is terminal.
+  #
+  # A ticket that waits on a blocker is held the same way on every path that starts a run, as the
+  # poll's gate holds it (TP-1692): its open stored dependencies (a ticket its own run filed to block
+  # it, `SymphonyElixir.Dispatch.DependsOn.open_for/1`), and a blocker of it that ended and that the
+  # Conductor has not read yet (`Conductor.Tree.blocker_ended?/3`). So a retry or a continuation of
+  # the run that filed it starts no run, and the claim goes: the poll starts it once the wait is over.
   defp issue_held?(issue, terminal_states) do
-    hold?(issue) or waiting_on_sub_issues?(issue, terminal_states)
+    hold?(issue) or waiting_on_sub_issues?(issue, terminal_states) or waits_on_blocker?(issue, terminal_states)
+  end
+
+  defp waits_on_blocker?(%Issue{} = issue, terminal_states) do
+    open_dependencies(issue, terminal_states) != [] or ConductorTree.blocker_ended?(issue, terminal_states, [])
   end
 
   defp waiting_on_sub_issues?(issue, terminal_states) do
@@ -6704,7 +6739,7 @@ defmodule SymphonyElixir.Orchestrator do
   # counted, and the claim is released below so the hold alone says when it runs again.
   defp quiet_continuation?(%Issue{} = issue, %State{} = state, metadata) do
     metadata[:continuation] == true and Handoff.origin?(issue.state) and quiet_post_pr_issue?(issue, state) and
-      not hold?(issue)
+      not hold?(issue) and not waits_on_blocker?(issue, terminal_state_set())
   end
 
   defp handle_quiet_handoff(%State{} = state, %Issue{id: issue_id} = issue, attempt, metadata) do

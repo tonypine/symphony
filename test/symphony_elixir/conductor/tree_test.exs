@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
   alias SymphonyElixir.{
     Conductor,
     LinearCopy,
+    Pauses,
     Questions,
     SubIssueWait,
     TicketChecks,
@@ -15,7 +16,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     UsageLimit
   }
 
-  alias SymphonyElixir.Conductor.{Facts, Filing, Grooming, Tree}
+  alias SymphonyElixir.Conductor.{Answer, Facts, Filing, Grooming, Tree}
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.{Candidates, DependsOn}
   alias SymphonyElixir.TicketPullRequest
@@ -568,6 +569,10 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     test "with a pull request of its own, closes only once that merged", ctx do
       parent = waiting!(ctx, ended())
       merged!(ctx.issue_id, "open")
+      # What ended is looked at once, and the ticket never closes on it (TP-1692).
+      assert Tree.due(parent, @terminal, conductor: @on) == :sub_ticket_ended
+      assert Tree.due(parent, @terminal, conductor: @on, read: fn _id -> {:error, :store_down} end) == nil
+      assert Tree.seen("default", parent, @terminal) == :ok
       assert Tree.due(parent, @terminal, conductor: @on) == nil
       assert Tree.due(parent, @terminal, conductor: @off) == nil
 
@@ -1358,6 +1363,149 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       follow_up = {%{from: from, by: "conductor", kind: "follow_up"}, []}
       assert {:ok, named} = Tree.create("default", ctx.issue, hd(two()), [standalone: true, filed_from: follow_up] ++ @later)
       assert [%{payload: %{from: ^from, kind: "follow_up"}}] = events(named.id, "ticket.filed_from")
+    end
+  end
+
+  describe "a blocker filed from the ticket ended (TP-1692)" do
+    @blocker %{id: "b1", identifier: "MT-93", state: "Done"}
+
+    setup ctx do
+      parent = waiting!(ctx, [@blocker])
+      merged!(ctx.issue_id, "open")
+      # QA stopped on a harness fault; the Conductor filed it as a blocker and parked the ticket.
+      {:ok, _verdict} = TicketEvents.record("default", ctx.issue_id, "verdict.recorded", %{kind: "qa", outcome: "blocked"}, phase: "QA")
+      filed = %{identifier: "MT-93", kind: "split_off", by: "conductor", title: "The QA harness fault"}
+      {:ok, _filed} = TicketEvents.record("default", ctx.issue_id, "ticket.filed", filed, phase: "QA")
+      {:ok, question} = Questions.ask({:ticket, "default", ctx.issue_id}, qa_question())
+      %{parent: parent, question: question}
+    end
+
+    defp qa_question do
+      %{
+        title: "QA could not finish its check",
+        question: "QA could not finish its check of this ticket. What should happen next?",
+        why: "A fault in QA's own tools stopped the check twice.",
+        if_unanswered: "The ticket waits and nothing is checked.",
+        recommendation_reason: "The fault is QA's, not the change's.",
+        options: [
+          %{label: "Run QA again", effect: "QA checks the change again.", recommended: true},
+          %{label: "Send it back to Rework", effect: "A rework run changes the code.", recommended: false}
+        ]
+      }
+    end
+
+    defp went_on(question, more \\ %{}) do
+      Map.merge(
+        %{
+          "tree" => [],
+          "update" => nil,
+          "settle" => [%{"question_id" => question.id, "reason" => "MT-93 fixed the fault QA stopped on."}],
+          "move" => %{"stage" => "QA", "reason" => "MT-93 fixed the QA harness fault; QA checks the same change again."},
+          "instructions" => "MT-93 fixed the QA harness fault this ticket stopped on. Walk every check again on the same head."
+        },
+        more
+      )
+    end
+
+    test "the turn is owed whatever holds the ticket and wherever it is, and no run starts before it", ctx do
+      terminal = ["Done", "Canceled"]
+      assert Tree.blocker_ended?(ctx.parent, terminal, conductor: @on)
+      # Its own pull request has not merged: the last sub-ticket's end owes the look, never the close.
+      assert Tree.due(ctx.parent, terminal, conductor: @on) == :sub_ticket_ended
+      refute SubIssueWait.close?(ctx.parent, terminal, Config.settings!())
+
+      in_rework = %{ctx.parent | state: "Rework"}
+      assert Tree.blocker_ended?(in_rework, terminal, conductor: @on)
+      refute Tree.blocker_ended?(in_rework, terminal, conductor: @off)
+      refute Tree.blocker_ended?(in_rework, terminal, conductor: @on, read: fn _id -> {:error, :store_down} end)
+      refute Tree.blocker_ended?(%{in_rework | sub_issues: [%{@blocker | state: "In Progress"}]}, terminal, conductor: @on)
+      refute Tree.blocker_ended?(%{in_rework | sub_issues: :unknown}, terminal, conductor: @on)
+      refute Tree.blocker_ended?(nil, terminal, [])
+
+      # A sub-ticket that is no blocker owes nothing outside the waiting state.
+      other = %{in_rework | sub_issues: [%{id: "o1", identifier: "MT-94", state: "Done"}]}
+      refute Tree.blocker_ended?(other, terminal, conductor: @on)
+
+      # The orchestrator takes the turn while the question holds the ticket, in Rework as in the
+      # waiting state: with no provider free, the ticket says that it waits for the Conductor.
+      append_symphony_yml!("conductor:\n  enabled: true\n")
+      providers = for profile <- Config.runs(Config.settings!(), :conductor), into: MapSet.new(), do: profile.provider
+      state = %Orchestrator.State{max_concurrent_agents: 1, running: %{}, claimed: MapSet.new(), retry_attempts: %{}, paused_providers: providers}
+      :ok = TicketSignals.record_phase("default", ctx.issue_id, "Rework")
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [in_rework])
+
+      Orchestrator.tend_groomed_parents_for_test([in_rework, %{in_rework | id: nil}, %{in_rework | state: "Done"}], state)
+      assert ["Waiting for the Conductor: " <> _provider] = status_notes(ctx.issue_id)
+      refute Orchestrator.should_dispatch_issue_for_test(in_rework, state)
+    end
+
+    test "the turn settles the question it answered, moves the ticket to the stage its wait named and tells the next run why", ctx do
+      test = self()
+
+      turn = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:prompt, prompt})
+        {:ok, [Jason.encode!(went_on(ctx.question))], 5}
+      end
+
+      log = capture_log(fn -> assert Conductor.tend(ctx.parent, "sub_ticket_ended", "default", turn: turn, settings: @on) == :ok end)
+
+      # The facts named what ended, the stage the ticket goes on to and the question to settle.
+      assert_received {:prompt, prompt}
+      assert prompt =~ ~s("ended_sub_tickets": [)
+      assert prompt =~ ~s("resumes_in": "QA")
+      assert prompt =~ ~s("filed_in": "QA")
+      assert prompt =~ ctx.question.id
+
+      # Nobody answers the question: it was settled with the reason, and holds the ticket no more.
+      assert log =~ "Conductor settled question #{ctx.question.id}"
+      assert Questions.open({:ticket, "default", ctx.issue_id}) == []
+      assert [%{payload: %{cause: "settled", reason: "MT-93 fixed the fault QA stopped on."}}] = events(ctx.issue_id, "question.withdrawn")
+      assert Pauses.why({:ticket, "default", ctx.issue_id}) == []
+
+      # The ticket went on to QA on the same pull request, never to Done.
+      assert_received {:memory_tracker_state_update, _id, "QA"}
+      refute_received {:memory_tracker_state_update, _id, "Done"}
+      assert %{phase: "QA"} = RunStore.get_ticket_state(ctx.issue_id)
+      assert SubIssueWait.pull_request(ctx.issue_id) == :unmerged
+
+      # The next run reads why, and the blocker owes no second turn.
+      assert Conductor.prompt_section(ctx.issue_id, settings: @on) =~ "MT-93 fixed the QA harness fault this ticket stopped on."
+      refute Tree.blocker_ended?(%{ctx.parent | state: "QA"}, ["Done", "Canceled"], conductor: @on)
+    end
+
+    test "a settlement that misses its shape or names no open question is dropped, and the rest of the answer stands", ctx do
+      settle = [%{"question_id" => "no-such-question", "reason" => "It was fixed."}, %{"reason" => "No id."}, "nope"]
+      turn = fn _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(went_on(ctx.question, %{"settle" => settle, "move" => nil}))], 5} end
+
+      log = capture_log(fn -> assert Conductor.tend(ctx.parent, "sub_ticket_ended", "default", turn: turn, settings: @on) == :ok end)
+
+      assert log =~ "Conductor's settlement of question no-such-question was dropped"
+      assert log =~ "Conductor answer's `settle[2]` was dropped"
+      assert [%{id: id}] = Questions.open({:ticket, "default", ctx.issue_id})
+      assert id == ctx.question.id
+      assert Answer.parse(Jason.encode!(%{"instructions" => "Go.", "settle" => "all"}), settle: true) |> elem(1) |> Map.get(:settle) == []
+      assert {:ok, %{settle: []}} = Answer.parse(Jason.encode!(%{"instructions" => "Go.", "settle" => settle}))
+    end
+
+    test "the stage the wait names is QA's when QA stopped on the fault, else the phase the blocker was filed in", ctx do
+      events = Facts.events(ctx.issue_id)
+      filed = Enum.find(events, &(&1.type == "ticket.filed"))
+      assert Tree.resume_stage(filed, events) == "QA"
+
+      # Filed in Rework after QA failed: the rework hand-off names QA.
+      assert Tree.resume_stage(%{filed | phase: "Rework"}, events) == "QA"
+      # Filed after a review's verdict, or with no verdict at all: the phase it was filed in.
+      {:ok, review} = TicketEvents.record("default", ctx.issue_id, "verdict.recorded", %{kind: "code_review", outcome: "rework"}, phase: "Code Review")
+      later = %{filed | id: "zzzz", phase: "Rework"}
+      assert Tree.resume_stage(later, Facts.events(ctx.issue_id) ++ [later]) == "Rework"
+      assert Tree.resume_stage(%{filed | phase: "In Progress"}, [filed]) == "In Progress"
+      assert review.type == "verdict.recorded"
+
+      # A sub-ticket that is no blocker names neither.
+      other = %{ctx.parent | sub_issues: [@blocker, %{id: "o1", identifier: "MT-94", state: "Canceled"}]}
+      assert [%{identifier: "MT-93", blocked: true, resumes_in: "QA"}, %{identifier: "MT-94", blocked: false} = plain] = Tree.ended(other, ["Done", "Canceled"])
+      refute Map.has_key?(plain, :resumes_in)
+      assert Tree.ended(nil, ["Done"]) == []
     end
   end
 
