@@ -166,9 +166,11 @@ public struct QAMode: Equatable {
     }
 
     /// What the window opens on at launch, in order: the page, then the ticket's page over it, so Back returns to the
-    /// page. Empty when the launch names neither.
+    /// page. A ticket opens over Tickets when the launch names no page, as a person opens it from the Tickets list,
+    /// never over whatever page the window was on (Settings at a first launch). Empty when the launch names neither.
     public var openings: [Opening] {
-        let page: [Opening] = openView.map { [$0 == .inbox ? .inbox : .page($0)] } ?? []
+        let view = openView ?? (openTicket == nil ? nil : .tickets)
+        let page: [Opening] = view.map { [$0 == .inbox ? .inbox : .page($0)] } ?? []
         return page + (openTicket.map { [.ticket($0)] } ?? [])
     }
 

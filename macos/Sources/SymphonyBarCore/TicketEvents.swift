@@ -612,12 +612,13 @@ public struct TicketEventsPayload: Equatable {
         }
     }
 
-    /// How a run ended, in the run's own word: "handoff", "ended normally", "failed".
+    /// How a run ended, in the run's own word: "handoff", "ended normally", "failed". A run that paused on a question
+    /// reads stopped, as its paused step does, never done (SY-3).
     static func exitState(_ exit: String?) -> (TicketPage.Step.Result, String) {
         guard let exit = exit?.trimmedNonEmpty else { return (.done, "ended") }
         let word = exit.replacingOccurrences(of: "_", with: " ")
         let lower = word.lowercased()
-        if ["stopped", "canceled", "cancelled"].contains(where: lower.hasPrefix) { return (.stopped, word) }
+        if ["stopped", "canceled", "cancelled", "paused"].contains(where: lower.hasPrefix) { return (.stopped, word) }
         if lower.contains("fail") || lower.contains("error") || lower.contains("crash") { return (.failed, word) }
         return (.done, word)
     }

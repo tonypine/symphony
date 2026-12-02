@@ -13,7 +13,8 @@ final class APIFixturesTests: XCTestCase {
         fixtures = APIFixtures(
             directory: root.appendingPathComponent("fixtures"),
             requestLog: root.appendingPathComponent("qa/api-requests.jsonl"),
-            bundledBase: nil
+            bundledBase: nil,
+            appBuild: nil
         )
     }
 
@@ -191,6 +192,74 @@ final class APIFixturesTests: XCTestCase {
         filtered.query = "limit=1"
         XCTAssertEqual(String(decoding: fixtures.answer(URLRequest(url: filtered.url!)).0, as: UTF8.self), #"{"page":1}"#)
         XCTAssertEqual(String(decoding: fixtures.answer(request("api/v1/events")).0, as: UTF8.self), #"{"base":true}"#)
+    }
+
+    // SY-3 c2: a directory tells its story from its clock: each time it serves is as far from the launch as it was
+    // from the story's `now`, its fraction kept; the base reads its own clock, and a directory without one serves its
+    // times as written.
+    func testTimesAreServedRelativeToTheLaunchFromEachDirectorysClock() throws {
+        let api = root.appendingPathComponent("fixtures/api/v1")
+        try Data(#"{"now":"2026-10-30T09:08:00Z"}"#.utf8).write(to: fixtures.directory.appendingPathComponent(APIFixtures.clockFileName))
+        try Data(#"{"started_at":"2026-10-30T09:00:00Z","at":"2026-10-30T09:06:03.000000Z","day":"2026-10-30","n":1}"#.utf8)
+            .write(to: api.appendingPathComponent("SHOP-410.json"))
+        try writeBase([
+            APIFixtures.clockFileName: #"{"now":"2026-11-01T12:00:00Z"}"#,
+            "api/v1/inbox.json": #"{"since":"2026-11-01T11:00:00Z"}"#,
+        ])
+        let launch = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-02T15:30:00Z"))
+        func get(_ path: String) -> String { String(decoding: fixtures.answer(request(path), launch: launch).0, as: UTF8.self) }
+
+        XCTAssertEqual(get("api/v1/SHOP-410"), #"{"started_at":"2026-12-02T15:22:00Z","at":"2026-12-02T15:28:03.000000Z","day":"2026-10-30","n":1}"#)
+        XCTAssertEqual(get("api/v1/inbox"), #"{"since":"2026-12-02T14:30:00Z"}"#)
+        // A POST's answer from the directory is told from the same clock.
+        try Data(#"{"event":{"at":"2026-10-30T09:08:00Z"}}"#.utf8).write(to: api.appendingPathComponent("note.json"))
+        XCTAssertEqual(String(decoding: fixtures.answer(request("api/v1/note", method: "POST"), launch: launch).0, as: UTF8.self), #"{"event":{"at":"2026-12-02T15:30:00Z"}}"#)
+
+        try FileManager.default.removeItem(at: fixtures.directory.appendingPathComponent(APIFixtures.clockFileName))
+        XCTAssertNil(fixtures.storyNow)
+        XCTAssertEqual(get("api/v1/SHOP-410"), #"{"started_at":"2026-10-30T09:00:00Z","at":"2026-10-30T09:06:03.000000Z","day":"2026-10-30","n":1}"#)
+    }
+
+    // SY-3 c3: the state read names the running app's build, never the one a fixture captured; without one it names none.
+    func testTheStateCarriesTheRunningAppsOwnBuild() throws {
+        let api = root.appendingPathComponent("fixtures/api/v1")
+        try Data(#"{"build":{"sha":"9f54098","version":"0.0.1.412"},"counts":{"running":2}}"#.utf8).write(to: api.appendingPathComponent("state.json"))
+        let app = APIFixtures(
+            directory: fixtures.directory, requestLog: fixtures.requestLog, bundledBase: nil,
+            appBuild: DiagnosticsPayload.Build(version: "0.0.1.900", sha: nil)
+        )
+        let served = app.answer(request("api/v1/state")).0
+        XCTAssertEqual(try XCTUnwrap(DiagnosticsPayload.decode(served)).build, DiagnosticsPayload.Build(version: "0.0.1.900", sha: nil))
+        let counts = (try JSONSerialization.jsonObject(with: served) as? [String: Any])?["counts"] as? [String: Int]
+        XCTAssertEqual(counts?["running"], 2)
+        // Another read keeps what it says.
+        try Data(#"{"build":{"version":"0.0.1.412"}}"#.utf8).write(to: api.appendingPathComponent("inbox.json"))
+        XCTAssertEqual(String(decoding: app.answer(request("api/v1/inbox")).0, as: UTF8.self), #"{"build":{"version":"0.0.1.412"}}"#)
+        // An app that names no build serves none, rather than the captured one.
+        XCTAssertNil(try XCTUnwrap(DiagnosticsPayload.decode(fixtures.answer(request("api/v1/state")).0)).build)
+    }
+
+    // SY-3 c4: a per-ticket read the fixture has no file for, the decisions read included, is answered from the base's
+    // default for any ticket; the fixture's own file wins, and a page's own read of a ticket stays a 404.
+    @MainActor
+    func testAPerTicketReadTheFixtureLacksIsAnsweredFromTheBasesDefault() throws {
+        try writeBase([
+            "api/v1/tickets/\(APIFixtures.perTicketSegment)/decisions.json": #"{"decisions":[]}"#,
+            "api/v1/tickets/\(APIFixtures.perTicketSegment)/labels.json": #"{"labels":[]}"#,
+        ])
+        let (data, response) = fixtures.answer(request(TicketDecisionsEditor.path("SHOP-410")))
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"decisions":[]}"#)
+        XCTAssertEqual(String(decoding: fixtures.answer(request(TicketLabelsEditor.path("TP-9"))).0, as: UTF8.self), #"{"labels":[]}"#)
+
+        let own = root.appendingPathComponent("fixtures/api/v1/tickets/SHOP-410")
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        try Data(#"{"decisions":[{"id":"D1"}]}"#.utf8).write(to: own.appendingPathComponent("decisions.json"))
+        XCTAssertEqual(String(decoding: fixtures.answer(request(TicketDecisionsEditor.path("SHOP-410"))).0, as: UTF8.self), #"{"decisions":[{"id":"D1"}]}"#)
+
+        XCTAssertEqual(fixtures.answer(request(TicketPage.issuePath("SHOP-999"))).1.statusCode, 404)
+        XCTAssertEqual(fixtures.answer(request(TicketPriorityEditor.path("SHOP-999"))).1.statusCode, 404)
+        XCTAssertNil(fixtures.perTicketDefault(path: "/api/v1/state", query: nil, launch: Date()))
     }
 
     func testTheBaseItselfHasNoBase() throws {

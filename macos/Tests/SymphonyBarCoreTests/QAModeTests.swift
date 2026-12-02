@@ -108,8 +108,17 @@ final class QAModeTests: XCTestCase {
     func testTheWindowOpensOnThePageThenTheTicketsPageOverIt() {
         let both: [QAMode.Opening] = [.page(.tickets), .ticket("TP-9001")]
         XCTAssertEqual(qaStores().qaMode?.openings, [QAMode.Opening]())
-        XCTAssertEqual(qaStores([QAMode.openTicketKey: "TP-9001"]).qaMode?.openings, [QAMode.Opening.ticket("TP-9001")])
         XCTAssertEqual(qaStores([QAMode.openTicketKey: "TP-9001", QAMode.openViewKey: "Tickets"]).qaMode?.openings, both)
+        XCTAssertEqual(
+            qaStores([QAMode.openTicketKey: "TP-9001", QAMode.openViewKey: "Journal"]).qaMode?.openings,
+            [.page(.journal), .ticket("TP-9001")]
+        )
+    }
+
+    // SY-3 c1: a launch that opens a ticket opens it over Tickets, as a person does from the Tickets list, never over
+    // the page the window happened to be on (Settings at a first launch).
+    func testALaunchThatOpensATicketOpensItOverTickets() {
+        XCTAssertEqual(qaStores([QAMode.openTicketKey: "TP-9001"]).qaMode?.openings, [.page(.tickets), .ticket("TP-9001")])
     }
 
     func testALiveControlURLIsIgnoredOutsideQAMode() {

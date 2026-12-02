@@ -347,22 +347,282 @@
     "state": "In Progress",
     "turn_count": 1,
     "tokens": {
-      "total_tokens": 640000
-    }
+      "total_tokens": 410000
+    },
+    "run_kind": "implementation"
   },
   "status": "running",
   "tracked": {},
-  "verdicts": [
-    {
-      "head_sha": "bbb2222aa41",
-      "kind": "qa",
-      "outcome": "fail",
-      "recorded_at": "2026-10-18T10:45:00Z"
-    }
-  ],
+  "verdicts": [],
   "watching": null,
   "workspace": {
     "host": null,
     "path": "/Users/director/symphony-workspaces/web-shop/SHOP-410"
+  },
+  "ticket": {
+    "title": "Keep the run header visible",
+    "phase": "In Progress",
+    "priority": 2,
+    "labels": [],
+    "description": "## Problem\n\nThe run header scrolls away with the activity list, so you lose which run you are reading.\n\n## Acceptance\n\n- The run header stays visible at both widths while the list scrolls."
+  },
+  "brief": {
+    "id": "brief-410",
+    "text": "Keeps the run header pinned above the activity list, so the run you are reading stays named while the list scrolls.",
+    "walkthrough": "Open a ticket with a long run and scroll its activity: the run header stays at the top.",
+    "at": "2026-10-30T08:54:00Z",
+    "by": {
+      "kind": "agent",
+      "run_kind": "implementation",
+      "run_id": "run-impl-2"
+    }
+  },
+  "connected": {
+    "epic": null,
+    "parent": null,
+    "sub_tickets": [],
+    "blocked_by": [
+      {
+        "identifier": "SHOP-402",
+        "title": "Activity list keeps its scroll position",
+        "state": "Done",
+        "status": "resolved",
+        "resolved_at": "2026-10-17T16:00:00Z"
+      }
+    ],
+    "blocks": [
+      {
+        "identifier": "SHOP-415",
+        "title": "Run header shows the run's model",
+        "state": "Todo",
+        "situation": "blocked_by_ticket"
+      }
+    ],
+    "related": [
+      {
+        "identifier": "SHOP-388",
+        "title": "Activity filters remember their choice",
+        "state": "Done"
+      }
+    ]
+  },
+  "open_questions": [],
+  "pause": null,
+  "situation": {
+    "kind": "working",
+    "word": "Working on the code step",
+    "cause": "Implementation run 3 is answering the review comments on PR #512.",
+    "next": "It hands off to Code Review when it pushes.",
+    "since": "2026-10-30T09:00:30Z",
+    "waits_on": {
+      "step": "code",
+      "run_id": "run-impl-3"
+    },
+    "and_more": 0,
+    "step": {
+      "id": "code",
+      "title": "Write the code"
+    },
+    "run": {
+      "id": "run-impl-3",
+      "kind": "implementation",
+      "number": 3,
+      "label": "Implementation run 3"
+    },
+    "retry": null
+  },
+  "moves": {
+    "answer": {
+      "allowed": false,
+      "reason": "SHOP-410 is not waiting on a decision"
+    },
+    "start": {
+      "allowed": false,
+      "reason": "A run is already working on it."
+    },
+    "stop": {
+      "allowed": true,
+      "reason": null
+    },
+    "restart": {
+      "allowed": true,
+      "reason": null
+    },
+    "cancel": {
+      "allowed": true,
+      "reason": null
+    },
+    "move_to": {
+      "allowed": true,
+      "reason": null,
+      "states": [
+        "Backlog",
+        "Todo",
+        "Code Review",
+        "Rework",
+        "Done"
+      ]
+    },
+    "unblock": {
+      "allowed": false,
+      "reason": "SHOP-410 has nothing a person can unblock"
+    },
+    "note": {
+      "allowed": true,
+      "reason": null
+    }
+  },
+  "pull_request": {
+    "number": 512,
+    "url": "https://github.com/acme/web-shop/pull/512",
+    "title": "SHOP-410 Keep the run header visible",
+    "state": "open",
+    "draft": false,
+    "head_sha": "bbb2222aa41f00d1e2c3b4a5968778695a4b3c2d",
+    "head_short": "bbb2222",
+    "base": "main",
+    "mergeable": "clean",
+    "behind_base": false,
+    "review_state": "changes_requested",
+    "review_rounds": 1,
+    "files_changed": 4,
+    "additions": 132,
+    "deletions": 18,
+    "checks": [
+      {
+        "workflow": "Web",
+        "checks": [
+          {
+            "name": "Lint",
+            "state": "passed",
+            "started_at": "2026-10-30T08:55:10Z",
+            "duration_ms": 38000,
+            "url": "https://github.com/acme/web-shop/actions/runs/512/job/1",
+            "required": true
+          },
+          {
+            "name": "Unit tests",
+            "state": "passed",
+            "started_at": "2026-10-30T08:55:10Z",
+            "duration_ms": 214000,
+            "url": "https://github.com/acme/web-shop/actions/runs/512/job/2",
+            "required": true
+          },
+          {
+            "name": "Build",
+            "state": "passed",
+            "started_at": "2026-10-30T08:55:10Z",
+            "duration_ms": 96000,
+            "url": "https://github.com/acme/web-shop/actions/runs/512/job/3",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "read_at": "2026-10-30T09:07:00Z"
+  },
+  "lifecycle": {
+    "current": "coding",
+    "stages": [
+      {
+        "id": "coding",
+        "name": "Coding",
+        "state": "current",
+        "visits": 2,
+        "time_ms": 2580000,
+        "agent_time_ms": 2520000,
+        "tokens": 1210000,
+        "runs": 3
+      },
+      {
+        "id": "code_review",
+        "name": "Code Review",
+        "state": "sent_back",
+        "visits": 1,
+        "time_ms": 210000,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "qa",
+        "name": "QA",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "merging",
+        "name": "Merging",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "done",
+        "name": "Done",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      }
+    ],
+    "tokens": {
+      "total": 1210000,
+      "cap": 2000000
+    }
+  },
+  "phase_path": {
+    "current": "In Progress",
+    "phases": [
+      {
+        "phase": "Todo",
+        "count": 1,
+        "time_ms": 60000,
+        "first_entered_at": "2026-10-18T10:00:00Z"
+      },
+      {
+        "phase": "In Progress",
+        "count": 2,
+        "time_ms": 1036290000,
+        "first_entered_at": "2026-10-18T10:01:00Z"
+      },
+      {
+        "phase": "Code Review",
+        "count": 1,
+        "time_ms": 210000,
+        "first_entered_at": "2026-10-30T08:55:30Z"
+      }
+    ],
+    "moves": [
+      {
+        "from": "Backlog",
+        "to": "Todo",
+        "at": "2026-10-18T10:00:00Z"
+      },
+      {
+        "from": "Todo",
+        "to": "In Progress",
+        "at": "2026-10-18T10:01:00Z"
+      },
+      {
+        "from": "In Progress",
+        "to": "Code Review",
+        "at": "2026-10-30T08:55:30Z"
+      },
+      {
+        "from": "Code Review",
+        "to": "In Progress",
+        "at": "2026-10-30T08:59:00Z"
+      }
+    ]
   }
 }
