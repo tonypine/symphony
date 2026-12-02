@@ -935,6 +935,30 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert {:ok, _summary} = Repo.poll(pid)
       assert %{silent: %{ticks: 1}} = watch(repo_key, "1")
     end
+
+    test "a run held because its provider is at its reserve is never listed, however long the hold lasts; listed before, it leaves on the first tick that sees the hold (TP-1675)",
+         %{repo_key: repo_key, clock: clock, published: published, pid: pid} do
+      issues!([repo_key |> with_pr(issue("1", "Code Review"), 1)])
+      publish!(published, [])
+
+      # The reviewer run is decided (R27), a slot is free, and no run starts: listed on the second tick.
+      assert {:ok, _summary} = Repo.poll(pid)
+      Agent.update(clock, &DateTime.add(&1, 30_000, :millisecond))
+      assert {:ok, _summary} = Repo.poll(pid)
+      assert [%{issue_identifier: "TP-1", rule: "R27"}] = PrWatch.silent_waits(repo_key: repo_key)
+
+      # Anthropic reaches its reserve: the dispatch pass holds the run, as the situation reads it.
+      reserve = %{issue_id: "1", since: @now, reason: "Anthropic at its 70% reserve", rule: :usage_limit, provider: "anthropic", reserve: 70}
+      snapshot = %{running: [], concurrency: %{max_total: 1}, dispatch_skipped: [reserve]}
+      Agent.update(published, fn _ -> {:ok, %{snapshot: snapshot}} end)
+
+      for _tick <- 1..5 do
+        Agent.update(clock, &DateTime.add(&1, 30_000, :millisecond))
+        assert {:ok, _summary} = Repo.poll(pid)
+        assert %{decision: %{rule: "R27", kind: :dispatch}, silent: nil} = watch(repo_key, "1")
+        assert PrWatch.silent_waits(repo_key: repo_key) == []
+      end
+    end
   end
 
   describe "silent waits (TP-945)" do
