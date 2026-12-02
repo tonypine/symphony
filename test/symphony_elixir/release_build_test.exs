@@ -33,12 +33,12 @@ defmodule SymphonyElixir.ReleaseBuildTest do
   defmodule Gate do
     @moduledoc false
     def failed(build, _opts) do
-      send(Process.get(:release_gate_test), {:gate_failed, build})
-      Process.get(:release_gate_reply, {:filed, "TP-1520"})
+      send(Process.get(:main_workflows_test), {:gate_failed, build})
+      Process.get(:main_workflows_reply, {:filed, "TP-1520"})
     end
 
     def passed(build, _opts) do
-      send(Process.get(:release_gate_test), {:gate_passed, build})
+      send(Process.get(:main_workflows_test), {:gate_passed, build})
       :green
     end
   end
@@ -260,13 +260,13 @@ defmodule SymphonyElixir.ReleaseBuildTest do
     end
 
     test "a failed release gate files a fix ticket once per attempt, asks nobody and pauses nothing", %{github: github, opts: opts} do
-      Process.put(:release_gate_test, self())
-      opts = Keyword.put(opts, :release_gate, __MODULE__.Gate)
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
       set(github, :started, [%{"name" => "release gate", "conclusion" => "failure", "steps" => [%{"name" => "Test the update", "conclusion" => "failure"}]}])
       runs(github, [run(1, "completed", "failure")])
 
       assert {:ok, %{state: :failed, question: nil, fix: %{identifier: "TP-1520", attempt: 1}}} = check(opts)
-      assert_received {:gate_failed, %{sha: @sha, run_id: "41086214847", failure: %{job: "release gate", step: "Test the update"}} = build}
+      assert_received {:gate_failed, %{sha: @sha, workflow: "release", run_id: "41086214847", failure: %{job: "release gate", step: "Test the update"}} = build}
       refute Map.has_key?(build, :opts)
       refute_received {:asked, _ticket, _request}
       assert symphony_conditions() == []
@@ -275,19 +275,36 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       assert {:ok, %{state: :failed, fix: %{attempt: 1}}} = check(opts)
       refute_received {:gate_failed, _build}
 
-      Process.put(:release_gate_reply, {:error, :linear_down})
+      Process.put(:main_workflows_reply, {:error, :linear_down})
       runs(github, [run(2, "completed", "failure")])
       assert {:ok, %{state: :failed, fix: %{attempt: 1}}} = check(opts)
       assert_received {:gate_failed, _build}
 
-      Process.put(:release_gate_reply, {:attached, "TP-1520"})
+      Process.put(:main_workflows_reply, {:attached, "TP-1520"})
       assert {:ok, %{state: :failed, fix: %{identifier: "TP-1520", attempt: 2}}} = check(opts)
       assert_received {:gate_failed, %{attempt: 2}}
     end
 
+    test "the gate's job, which failures are the gate's, and the release workflow has that job" do
+      assert ReleaseBuild.workflow() == "release"
+      assert ReleaseBuild.gate_job() == "release gate"
+      gate = fn job -> %{failure: %{job: job, step: "Run tests"}} end
+      assert ReleaseBuild.gate_failure?(gate.("release gate"))
+      # The gate's jobs (TP-1591): the scripts on Linux and the two Mac jobs, one per runner.
+      for job <- ["release gate / mac checks (scripts)", "release gate / mac checks (app)", "release gate / mac checks (tests)"],
+          do: assert(ReleaseBuild.gate_failure?(gate.(job)))
+
+      refute ReleaseBuild.gate_failure?(gate.("release"))
+      refute ReleaseBuild.gate_failure?(%{failure: nil})
+      refute ReleaseBuild.gate_failure?(nil)
+
+      workflow = File.read!(Path.join(File.cwd!(), ".github/workflows/release.yml"))
+      assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())}$/m
+    end
+
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do
-      Process.put(:release_gate_test, self())
-      opts = Keyword.put(opts, :release_gate, __MODULE__.Gate)
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
 
       set(github, :started, [
         %{"name" => "release gate / mac checks (scripts)", "conclusion" => "success", "steps" => [%{"name" => "Test the shared test helpers", "conclusion" => "success"}]},
@@ -305,12 +322,12 @@ defmodule SymphonyElixir.ReleaseBuildTest do
     end
 
     test "a build that passes tells the release gate once (TP-1528)", %{github: github, opts: opts} do
-      Process.put(:release_gate_test, self())
-      opts = Keyword.put(opts, :release_gate, __MODULE__.Gate)
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
       runs(github, [run(1, "completed", "success")])
 
       assert {:ok, %{state: :built}} = check(opts)
-      assert_received {:gate_passed, %{sha: @sha, state: :built, number: 750} = build}
+      assert_received {:gate_passed, %{sha: @sha, workflow: "release", state: :built, number: 750} = build}
       refute Map.has_key?(build, :opts)
 
       assert {:ok, %{state: :built}} = check(opts)
@@ -318,8 +335,8 @@ defmodule SymphonyElixir.ReleaseBuildTest do
     end
 
     test "a rerun that passes on the commit whose gate failed tells the release gate (TP-1583)", %{github: github, opts: opts} do
-      Process.put(:release_gate_test, self())
-      opts = Keyword.put(opts, :release_gate, __MODULE__.Gate)
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
       set(github, :started, [%{"name" => "release gate", "conclusion" => "failure", "steps" => [%{"name" => "Test the update", "conclusion" => "failure"}]}])
       runs(github, [run(1, "completed", "failure")])
       assert {:ok, %{state: :failed, fix: %{attempt: 1}}} = check(opts)

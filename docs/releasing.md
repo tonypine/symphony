@@ -150,26 +150,30 @@ The `release` job needs all three, so a red gate publishes nothing. It takes the
 and the smoke-tested release from the build store (building either from nothing when the store has
 none), signs, smoke-tests the signed app, packages and publishes.
 
-## When the release gate fails
+## When a workflow fails on main
 
-A merge to `main` whose release gate fails publishes nothing. Symphony files one Urgent fix ticket
-in Todo with the failure (a later failure is added to it while it is open), and moves it back to
-Todo itself if it ever sits in Backlog. While the gate is red:
+Symphony reads every workflow's runs on `main` from GitHub's `workflow_run` delivery
+(`SymphonyElixir.MainWorkflows`): the release gate, `backend-ci` on every merge, `seatbelt` on the
+merges that touch its paths, and the scheduled ones such as `agent-profile` and `appkit-dialog`.
+A run that fails there, whatever started it, files one Urgent fix ticket for that workflow, in
+Todo, through Symphony's record, with the commit, the workflow, job and step that failed, the first
+error line and the end of the step's log, and what done means. A later failure of the same
+workflow is added to that ticket while it is open; another workflow's failure files its own. A
+cancelled run, a run no machine took, and a pull request's run file nothing.
 
-- the fix ticket is the only ticket of the repository Symphony dispatches; every other one reads
-  "Holding while the release gate on main is red: TP-… is fixing it";
-- no app-update hold waits on the fix ticket, since the build it would wait for publishes only once
-  its fix lands;
-- a ticket held for a build whose gate failed waits for the later build that carries its commit,
-  and its line names that build, never the failed one.
+A fix ticket holds nothing back: every other ticket is dispatched as usual. It is filed at the top
+of the dispatch queue, and moved back there when a later failure reuses it, so it starts first.
+No app-update hold waits on it, since the build it would wait for publishes only once its fix lands.
 
-The hold follows the gate, not the fix ticket. It lifts as soon as a `release` run on `main` passes
-the gate: a later build, or a rerun of the run that failed on the same commit. Symphony then starts
-a dispatch pass at once, so held tickets do not wait for the next poll, and every poll compares the
-gate with the builds it keeps in case GitHub's delivery was missed. It also lifts when the fix
-ticket is closed. While the gate is red, `/api/v1/state` lists it under `red_bases` with the tickets
-it holds.
+A merge to `main` whose release gate fails publishes nothing, and a ticket held for a build whose
+gate failed waits for the later build that carries its commit; its line names that build, never
+the failed one.
 
-A build that passes with the fix ticket still open (the check passed with no fix merged) adds a
+A workflow is red from its failure until a later run of it passes on `main` (for the release gate,
+a later build or a rerun of the run that failed; every poll also compares the gate with the builds
+Symphony keeps, in case GitHub's delivery was missed), or until its fix ticket is closed. While it
+is red, `/api/v1/state` lists it under `red_workflows` with its fix ticket.
+
+A run that passes with the fix ticket still open (the check passed with no fix merged) adds a
 comment to the ticket: a check that fails at random is a defect in the check, and the ticket still
 asks for it. The fix ticket is not closed or moved; it runs on as an ordinary ticket.

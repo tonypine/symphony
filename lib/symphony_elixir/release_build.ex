@@ -23,11 +23,12 @@ defmodule SymphonyElixir.ReleaseBuild do
       Symphony's pause with the failure (`waits_on: %{condition: "release_build:<repo key>:<sha>"}`).
       The reason clears once the build is rerun, a person chose to wait, or no held ticket waits on
       the commit any more.
-    * a run whose failed step is in the release gate's job (`SymphonyElixir.ReleaseGate`) asks nobody
-      and pauses nothing: Symphony files one Urgent fix ticket with the failure, or adds the failure
-      to the fix ticket still open, once per attempt of the run. A pause would hold the very ticket
-      that repairs it.
-    * a run that publishes tells the release gate (`SymphonyElixir.ReleaseGate.passed/2`) once,
+    * a run whose failed step is in the release gate's job (`gate_failure?/1`) asks nobody and pauses
+      nothing: Symphony files one Urgent fix ticket with the failure, or adds the failure to the fix
+      ticket still open, once per attempt of the run (`SymphonyElixir.MainWorkflows.failed/2`, which
+      does the same for every other workflow's failed run on `main`). A pause would hold the very
+      ticket that repairs it.
+    * a run that publishes tells `SymphonyElixir.MainWorkflows.passed/2` once,
       when the check first finds it built: a later build passing the gate, or a rerun of the failed
       run passing on the same commit (the record goes from `:failed` to `:built` on the rerun's
       `workflow_run` delivery), turns a red gate green. The gate also reads the kept records on every
@@ -63,10 +64,10 @@ defmodule SymphonyElixir.ReleaseBuild do
     BuildInfo,
     CiWait,
     DecisionRequest,
+    MainWorkflows,
     MergeConfirmation,
     Pauses,
     Questions,
-    ReleaseGate,
     RunStore,
     TicketState,
     UpdateHold
@@ -77,6 +78,7 @@ defmodule SymphonyElixir.ReleaseBuild do
   alias SymphonyElixir.PrDecision.Apply
 
   @workflow "release"
+  @gate_job "release gate"
   @branch "main"
   @latest {:release_build, :latest}
   @latest_every_seconds 60
@@ -148,6 +150,21 @@ defmodule SymphonyElixir.ReleaseBuild do
           answer: %{kind: :cancelled | :failed, attempt: pos_integer()} | nil,
           fix: %{identifier: String.t(), attempt: pos_integer()} | nil
         }
+
+  @doc "The name of the workflow whose runs on `main` publish the app's builds."
+  @spec workflow() :: String.t()
+  def workflow, do: @workflow
+
+  @doc "The name of the release gate's job in the `release` workflow."
+  @spec gate_job() :: String.t()
+  def gate_job, do: @gate_job
+
+  @doc "Whether the step that failed `build`'s run is in the release gate's job."
+  @spec gate_failure?(t() | term()) :: boolean()
+  def gate_failure?(%{failure: %{job: @gate_job}}), do: true
+  # The gate calls a reusable workflow, whose jobs GitHub names `<calling job> / <job>`.
+  def gate_failure?(%{failure: %{job: @gate_job <> " / " <> _called}}), do: true
+  def gate_failure?(_build), do: false
 
   @doc """
   Checks the build of every merge commit a ticket among `issues` waits on (the `UpdateHold` reasons
@@ -307,7 +324,7 @@ defmodule SymphonyElixir.ReleaseBuild do
 
   @doc """
   What the last check found of the newest watched merge to `main` (`{:release_build, :latest}`),
-  or nil until one was watched. `SymphonyElixir.ReleaseGate.reconcile/3` reads it to turn a red gate
+  or nil until one was watched. `SymphonyElixir.MainWorkflows.reconcile/3` reads it to turn a red gate
   green when its delivery was missed. `opts`: `:run_store`.
   """
   @spec latest(keyword()) :: t() | nil
@@ -362,7 +379,7 @@ defmodule SymphonyElixir.ReleaseBuild do
         stored = put(record, opts)
         sync_pause(stored, opts)
         if unfinished?, do: ci_finished(sha, run)
-        if stored.state == :built and not built?, do: Keyword.get(opts, :release_gate, ReleaseGate).passed(stored, opts)
+        if stored.state == :built and not built?, do: tell_passed(stored, opts)
         {:ok, stored}
 
       {:error, reason} ->
@@ -546,20 +563,11 @@ defmodule SymphonyElixir.ReleaseBuild do
       {:ok, jobs} ->
         if run.conclusion in @starved_conclusions and not Enum.any?(jobs, &(&1.steps != [])),
           do: starved(record, run),
-          else: failed(Map.put(record, :failure, failure_of(jobs)), run)
+          else: failed(Map.put(record, :failure, MainWorkflows.failure(jobs)), run)
 
       {:error, _reason} ->
         record
     end
-  end
-
-  defp failure_of(jobs) do
-    Enum.find_value(jobs, fn job ->
-      case Enum.find(job.steps, &(&1.conclusion == "FAILURE")) do
-        %{name: step} -> %{job: job.name, step: step}
-        nil -> nil
-      end
-    end) || Enum.find_value(jobs, &if(&1.conclusion == "FAILURE", do: %{job: &1.name, step: nil}))
   end
 
   defp starved(record, run) do
@@ -599,7 +607,7 @@ defmodule SymphonyElixir.ReleaseBuild do
 
   defp failed(record, run) do
     cond do
-      ReleaseGate.gate_failure?(record) -> gate_failed(record, run)
+      gate_failure?(record) -> gate_failed(record, run)
       asked?(record, :failed, run.attempt) or answered?(record, :failed, run.attempt) -> %{record | state: :failed}
       true -> ask(record, run, :failed)
     end
@@ -617,7 +625,7 @@ defmodule SymphonyElixir.ReleaseBuild do
       _not_filed_for_this_attempt ->
         opts = Map.get(record, :opts, [])
 
-        case Keyword.get(opts, :release_gate, ReleaseGate).failed(Map.drop(record, [:opts, :now]), opts) do
+        case main_workflows(opts).failed(record |> Map.drop([:opts, :now]) |> Map.put(:workflow, @workflow), opts) do
           {filed, identifier} when filed in [:filed, :attached] -> Map.merge(record, %{state: :failed, fix: %{identifier: identifier, attempt: attempt}})
           {:error, _reason} -> %{record | state: :failed}
         end
@@ -958,6 +966,13 @@ defmodule SymphonyElixir.ReleaseBuild do
 
   defp gh_opts(%{opts: opts, repo: repo}), do: [repo: repo] ++ gh_opts(opts)
   defp gh_opts(opts) when is_list(opts), do: Keyword.take(opts, [:gh_runner])
+
+  defp tell_passed(build, opts) do
+    passed = Map.put(build, :workflow, @workflow)
+    main_workflows(opts).passed(passed, opts)
+  end
+
+  defp main_workflows(opts), do: Keyword.get(opts, :main_workflows, MainWorkflows)
 
   defp github(%{opts: opts}), do: github(opts)
   defp github(opts) when is_list(opts), do: Keyword.get(opts, :github, PullRequest)

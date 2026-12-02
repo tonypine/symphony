@@ -3819,6 +3819,32 @@ The PR and CI watcher owns every CI and merge decision. Pending
 review-comment, merge-conflict, and CI-failure prompt context lookups use the issue's repository
 scope when one is known, and otherwise search the configured repositories.
 
+#### 7.5.2 Workflows on main
+
+Symphony reads every workflow's finished runs on `main` of a configured repo from GitHub's
+`workflow_run` delivery, with no polling of its own (`SymphonyElixir.MainWorkflows`): whatever
+started the run (a merge, a schedule, a person), unless a pull request did. The workflow's name comes
+from the delivery; no list of workflow names is kept. The `release` workflow is read by the release
+build watch (`SymphonyElixir.ReleaseBuild`), which hands it a failure of its release gate's job and
+every published build.
+
+- A failed run (`failure`, `timed_out`) whose jobs ran a step files one Urgent fix ticket for its
+  workflow under the configured repo whose GitHub repository sent the delivery, through Symphony's
+  record, in Todo, at the top of the dispatch queue. It carries the commit, the workflow, job and step
+  that failed, the first error line and the end of the step's log, and what done means. A run whose
+  jobs ran no step (no machine took it), a cancelled run, and a run of a repository no repo is
+  configured for file nothing.
+- One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
+  evidence to it as a comment and moves it back to the top of the queue (the same move as
+  `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
+  after the ticket is terminal files a new one.
+- A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
+  the rest is dispatched as usual. No update hold waits on it (Section 8.2).
+- A run of the workflow that passes on `main` while its fix ticket is open adds a comment saying so
+  and what the ticket still asks for (a check that fails at random is a defect in the check); the
+  ticket is neither closed nor moved. The workflow is red from its failure until a later run passes
+  or its fix ticket is terminal; the state payload lists the red ones under `red_workflows`.
+
 ### 7.6 Ticket State Machine
 
 Every repo runs the one machine below; the per-repo `repositories[].state_machine` switch and the
@@ -4245,6 +4271,9 @@ An issue is dispatch-eligible only if all are true:
     the issue dispatches in that poll. A compare that fails changes nothing. A run whose first
     prompt fails to render while the build is behind ends in that hold, with no retry and no failed
     attempt; on a current build the failure is a plain failure.
+  - Neither hold waits on a fix ticket of a workflow that failed on `main` (Section 7.5.2): the
+    build it would wait for cannot publish until its own fix lands. A reason it already holds is
+    cleared.
 - Parent rule passes:
   - A plan parent is an issue with the `plan` label, or `breakdown`, the label's older name
     (case-insensitive); both are accepted.
@@ -6349,10 +6378,11 @@ Minimum endpoints:
     MT-1 to land (shares 2 files)`.
   - `red_bases` lists each check that is red on a base branch and holds watched PRs (rule R23 of
     `docs/pr-ci-decisions.md`), once per base and check: `base`, `check` and the
-    `issue_identifiers` waiting for it to go green. A row leaves once the base is green. A repo whose
-    release gate is red on `main` (`SymphonyElixir.ReleaseGate`) has a row too: `base` `main`,
-    `check` the gate's job (`release gate`) and the `issue_identifiers` its hold keeps from
-    dispatch; it leaves once the gate is green.
+    `issue_identifiers` waiting for it to go green. A row leaves once the base is green.
+  - `red_workflows` lists each workflow whose last run on `main` of a configured repo failed
+    (`SymphonyElixir.MainWorkflows`, Section 7.5): `repo_key`, `workflow`, the commit (`sha`), the
+    `job` and `step` that failed and its `fix_ticket`. A row leaves once a later run of the workflow
+    passes on `main` or its fix ticket is terminal. A red workflow holds no ticket back.
   - `issues` lists the tickets the PR and CI watcher watches, each with `issue_id`, `identifier`,
     `repo_key` and `watch`: `facts`, the facts the decision table reads (`docs/pr-ci-decisions.md`)
     plus `pr_url`, `head_sha`, `source` (`poll`), `read_at`, `github` (`ok` or `rate_limited`, with

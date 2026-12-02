@@ -121,7 +121,7 @@ reads "Starting" until it starts. Some tickets have no kind of their own in the 
 closest one:
 
 - A ticket `dispatch_skipped` lists never reads `waiting_for_slot`. One a rule passed over (Symphony's
-  or its repository's pause, the release gate, the usage limit, a spent token budget, the priority
+  or its repository's pause, the usage limit, a spent token budget, the priority
   filter, a reviewer turned off) reads `paused_by_rule`, unless a run works on it. Any other skip is
   told by its `gate`, what closed: a run on it (`working`), a claim in flight (`working`,
   "Starting"), its sub-tickets (`waiting_on_sub_tickets`), Linear's relations or a plan being

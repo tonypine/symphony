@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.OrchestratorFinishingTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.TicketState
+  alias SymphonyElixir.{DirectorQueue, TicketState}
 
   @active_states ["Todo", "In Progress", "Merging", "Rework", "Waiting on sub-tickets"]
 
@@ -306,6 +306,29 @@ defmodule SymphonyElixir.OrchestratorFinishingTest do
     assert_received {:state, state}
     assert dispatch_order(log) == ["sub-2"]
     assert %{reason: "work slots full"} = state.slot_waiting["later-1"]
+  end
+
+  test "a fix ticket of a workflow red on main holds no other ticket back, and starts first from the top of the queue", ctx do
+    write_finishing_workflow!(ctx, max_concurrent_agents: 2)
+    other = issue("other-1", "MT-OTHER", "Todo", priority: 1)
+    fix = issue("fix-1", "MT-FIX", "Todo", priority: 1)
+    tracked([other, fix])
+    # The other ticket joined the queue first; the fix ticket is filed for the red `backend-ci` and
+    # moved to the top, as a failure that files or reuses it puts it there.
+    queued!([other, fix])
+    fix_ticket = %{identifier: "MT-FIX", sha: "9f54098b", job: "coverage report", step: "Report coverage", red: true}
+    :ok = RunStore.put_github_updates({:main_workflow_fixes, Config.repo_key!()}, %{"backend-ci" => fix_ticket})
+    assert {:ok, %{order: ["MT-FIX", "MT-OTHER"]}} = DirectorQueue.move("MT-FIX", :top, [])
+
+    state = orchestrator_state(2)
+    assert Orchestrator.should_dispatch_issue_for_test(other, state)
+    assert Orchestrator.should_dispatch_issue_for_test(fix, state)
+
+    log = capture_log(fn -> send(self(), {:state, dispatch(state, [other, fix])}) end)
+    assert_received {:state, state}
+    assert dispatch_order(log) == ["fix-1", "other-1"]
+    assert Enum.sort(Map.keys(state.running)) == ["fix-1", "other-1"]
+    assert state.dispatch_skipped == %{}
   end
 
   test "TP-1615: a landing run takes a plain slot, and the lane and finishing snapshot keys stay, empty" do

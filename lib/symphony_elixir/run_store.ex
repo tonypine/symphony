@@ -1918,6 +1918,21 @@ defmodule SymphonyElixir.RunStore do
 
   def put_github_updates(_key, _value), do: {:error, :invalid_github_updates}
 
+  @doc """
+  Changes what `put_github_updates/2` kept under `key` to what `fun` makes of it (`fun` is given
+  nil when nothing is kept), read and written in one transaction, so two changes at once never lose
+  one of them.
+  """
+  @spec update_github_updates(term(), (map() | nil -> map())) :: :ok | {:error, term()}
+  def update_github_updates(key, fun) when is_function(fun, 1) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.lock({:record, @totals_table, {:github_updates, key}}, :write)
+        :mnesia.write({@totals_table, {:github_updates, key}, fun.(read_github_updates(key))})
+      end)
+    end
+  end
+
   @doc "Forgets what `put_github_updates/2` kept under `key`."
   @spec delete_github_updates(term()) :: :ok | {:error, term()}
   def delete_github_updates(key) do

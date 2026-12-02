@@ -20,6 +20,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `push` to a branch | every open PR on that base | `mergeable: :unknown`, each read 1 second apart; a read that finds it behind updates it (upkeep U1) |
   | `release` `published` | none | the app repository's newest release (`SymphonyElixir.PrWatch.Release`) |
   | `workflow_run` completed on a watched commit, or a `release` run on `main` of Symphony's own repository | none | its release build is checked at once, held ticket or not (`SymphonyElixir.ReleaseBuild.delivered/2`) |
+  | `workflow_run` completed on `main` of a configured repo, any other workflow, not a pull request's | none | a failed run files its workflow's fix ticket, or adds to the open one; a passed run turns its workflow green (`SymphonyElixir.MainWorkflows.delivered/2`) |
   | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`) |
   | `ping` | none | none: every watched PR is read now, catching up on what the relay missed |
 
@@ -33,8 +34,8 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.CiWait
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
+  alias SymphonyElixir.{MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
-  alias SymphonyElixir.{ReleaseBuild, RunStore, TicketPullRequest}
 
   @registry SymphonyElixir.Repo.Registry
   @failure_conclusions ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]
@@ -50,6 +51,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     released? = match?({:release, _release}, delivery)
     if released?, do: Release.record_published(elem(delivery, 1), opts)
     release_build(delivery, opts)
+    main_workflow(delivery, opts)
     ci_finished(delivery)
     opened? = opened(delivery) == :ok
 
@@ -123,6 +125,10 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   # release build at once (`SymphonyElixir.ReleaseBuild`), whether or not a watcher runs.
   defp release_build({:ci, %{event: "workflow_run", head_sha: sha} = event}, opts) when is_binary(sha), do: ReleaseBuild.delivered(event, opts)
   defp release_build(_delivery, _opts), do: :ignored
+
+  # A finished run on `main` of any other workflow: its fix ticket (`SymphonyElixir.MainWorkflows`).
+  defp main_workflow({:ci, %{event: "workflow_run"} = event}, opts), do: MainWorkflows.delivered(event, opts)
+  defp main_workflow(_delivery, _opts), do: :ignored
 
   # A finished workflow run or check suite on a commit lifts the CI wait of every ticket paused on
   # that commit (`SymphonyElixir.CiWait`): the completion is the trigger, whether or not a watcher runs.

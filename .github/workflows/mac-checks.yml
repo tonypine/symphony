@@ -19,8 +19,8 @@ name: mac-checks
 #   release.yml  on a merge to main, as the release gate: every group, from a clean build, before
 #                anything is published.
 # A group a pull request skips still runs on main, in the gate. A failed gate publishes nothing,
-# and Symphony files a fix ticket for it (lib/symphony_elixir/release_gate.ex: every job here is
-# `release gate / mac checks (...)` there).
+# and Symphony files a fix ticket for it (lib/symphony_elixir/main_workflows.ex; every job here is
+# `release gate / mac checks (...)` there, which lib/symphony_elixir/release_build.ex reads).
 #
 # A pull request stops each job at its first step that fails (`fail_fast`), so the runner is free
 # for the next job. The gate runs every group whatever fails: its fix ticket names everything broken.

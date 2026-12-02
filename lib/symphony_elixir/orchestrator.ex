@@ -27,6 +27,7 @@ defmodule SymphonyElixir.Orchestrator do
     IdlePark,
     Initiatives,
     InstructionsHold,
+    MainWorkflows,
     Notifications,
     Pauses,
     Providers,
@@ -39,7 +40,6 @@ defmodule SymphonyElixir.Orchestrator do
     QualityGate,
     Questions,
     ReleaseBuild,
-    ReleaseGate,
     RetiredStates,
     RuleActions,
     RunKind,
@@ -1874,9 +1874,9 @@ defmodule SymphonyElixir.Orchestrator do
     # Every ticket of the build's repository waits while the build is behind its base branch on the
     # files the prompt rendering must agree with, `skip-update-hold` or not.
     _behind = InstructionsHold.resolve(issues, repo_name, build: build)
-    # A red release gate's fix ticket: moved to Todo when it sits in Backlog, and the gate's hold on
-    # every other ticket lifted once the fix ticket is terminal.
-    :ok = ReleaseGate.reconcile(issues, repo_name)
+    # A red workflow on main turns green once its fix ticket is terminal, or the release build kept
+    # since passed the gate.
+    :ok = MainWorkflows.reconcile(issues, repo_name)
     # The release build of each fix a held ticket waits on: rerun when GitHub had no machine for it.
     :ok = ReleaseBuild.watch(issues, build, cache, repo_name, [])
     resolve_released_dependencies(build, cache)
@@ -4794,8 +4794,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp pause_gate(%Issue{} = issue, %State{} = state, terminal_states) do
     closed_gate(repository_pause_reason(issue), :repository_pause) ||
       closed_gate(no_repo_key_reason(issue), :no_repo_key) ||
-      hold_reason(issue, state, terminal_states) ||
-      closed_gate(ReleaseGate.hold_reason(hold_repo_key(issue), issue.identifier), :release_gate)
+      hold_reason(issue, state, terminal_states)
   end
 
   defp flow_gate(%Issue{} = issue, %State{} = state) do

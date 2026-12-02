@@ -52,8 +52,8 @@ jobs:
   # requests run only the groups their paths feed, so this is where the rest run. Nothing is
   # published from a commit that fails it: `release` needs every job of it, so the app stays on its
   # current version, and Symphony, which reads this run on its `workflow_run` delivery, files an
-  # Urgent fix ticket (lib/symphony_elixir/release_gate.ex; the jobs' names, `release gate / ...`,
-  # are how it tells the gate from the build). The gate's smoke test builds and files the release
+  # Urgent fix ticket (lib/symphony_elixir/main_workflows.ex; the jobs' names, `release gate / ...`,
+  # are how lib/symphony_elixir/release_build.ex tells the gate from the build). The gate's smoke test builds and files the release
   # this job publishes (docs/releasing.md, The release run).
   gate:
     name: release gate

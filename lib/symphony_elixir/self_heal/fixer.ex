@@ -44,7 +44,8 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   @doc """
   Files the fix ticket `attrs` (a `scope`, a `component`, a `title` and a `description`), under the
   ticket `parent_id` names when it has one (the affected `issue`), with the `labels`, `depends_on`,
-  `ask_opts` and `filed_from` it names. `{:ok, %{id, identifier, url}}`: the new ticket's Symphony id
+  `ask_opts`, `filed_from` and place in the queue (`place`, `:end` by default, as
+  `SymphonyElixir.TicketCreation.file/2` takes it) it names. `{:ok, %{id, identifier, url}}`: the new ticket's Symphony id
   and identifier, and no URL while its Linear copy is behind.
   """
   @spec create(map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -63,7 +64,8 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
         parent: parent(attrs),
         depends_on: Map.get(attrs, :depends_on, []),
         ask_opts: Map.get(attrs, :ask_opts),
-        filed_from: Map.get(attrs, :filed_from)
+        filed_from: Map.get(attrs, :filed_from),
+        place: Map.get(attrs, :place, :end)
       }
 
       case TicketCreation.file(fields, Keyword.get(opts, :creation, [])) do

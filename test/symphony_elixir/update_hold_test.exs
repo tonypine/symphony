@@ -103,12 +103,12 @@ defmodule SymphonyElixir.UpdateHoldTest do
       assert UpdateHold.hold(issue, @build, cache, @terminal) == nil
     end
 
-    test "the release gate's fix ticket is never held for an app update (TP-1528)" do
+    test "a fix ticket of a workflow red on main is never held for an app update (TP-1528)" do
       issue = %Issue{todo_blocked_by(blocker("TP-419", "Done")) | repo_key: @repo_key}
       cache = %{blockers: %{"id-TP-419" => {:merged, @fix_pr, @merge_sha}}, included: %{{@merge_sha, @build_sha} => false}}
       assert %{blockers: [_blocker]} = UpdateHold.hold(issue, @build, cache, @terminal)
 
-      :ok = RunStore.put_github_updates({:release_gate_fix, @repo_key}, %{identifier: "TP-332", red: true})
+      :ok = RunStore.put_github_updates({:main_workflow_fixes, @repo_key}, %{"backend-ci" => %{identifier: "TP-332", red: true}})
       assert UpdateHold.hold(issue, @build, cache, @terminal) == nil
     end
 

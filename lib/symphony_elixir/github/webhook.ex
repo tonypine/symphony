@@ -165,14 +165,22 @@ defmodule SymphonyElixir.GitHub.Webhook do
      }}
   end
 
-  # A workflow run also names its workflow, the branch it ran on and its repository (`owner/name`),
-  # so a release run on the default branch is told apart (`SymphonyElixir.ReleaseBuild.delivered/2`).
+  # A workflow run also names its workflow (and its file), the branch it ran on, its repository
+  # (`owner/name`), what started it (`trigger`: `push`, `schedule`, `pull_request`...), and its id,
+  # number, attempt and page, so a run on the default branch is told apart and read
+  # (`SymphonyElixir.ReleaseBuild.delivered/2`, `SymphonyElixir.MainWorkflows.delivered/2`).
   defp with_workflow({:ci, ci}, "workflow_run", subject, payload) do
     {:ci,
      Map.merge(ci, %{
        workflow: string(Map.get(subject, "name")),
+       workflow_path: string(Map.get(subject, "path")),
        head_branch: string(Map.get(subject, "head_branch")),
-       repo: string(get_in(payload, ["repository", "full_name"]))
+       repo: string(get_in(payload, ["repository", "full_name"])),
+       trigger: string(Map.get(subject, "event")),
+       run_id: run_id(Map.get(subject, "id")),
+       run_number: positive(Map.get(subject, "run_number")),
+       run_attempt: positive(Map.get(subject, "run_attempt")),
+       url: string(Map.get(subject, "html_url"))
      })}
   end
 
@@ -220,6 +228,12 @@ defmodule SymphonyElixir.GitHub.Webhook do
   @spec repository_url(term()) :: String.t() | nil
   def repository_url(%{"repository" => %{"html_url" => url}}) when is_binary(url) and url != "", do: url
   def repository_url(_payload), do: nil
+
+  defp run_id(id) when is_integer(id), do: Integer.to_string(id)
+  defp run_id(id), do: string(id)
+
+  defp positive(value) when is_integer(value) and value > 0, do: value
+  defp positive(_value), do: nil
 
   defp string(value) when is_binary(value) and value != "", do: value
   defp string(_value), do: nil
