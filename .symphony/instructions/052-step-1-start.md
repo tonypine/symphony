@@ -17,7 +17,7 @@
 {% else %}    - Expand/fix the plan so it is comprehensive for current scope.
     - Ensure `Acceptance Criteria` and `Validation` are current and still make sense for the task.
 4.  Start work by writing/updating a hierarchical plan in the workpad comment.
-{% endif %}    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) and record their identifiers in the workpad `Notes`. They land as children of this issue: in `Backlog` for a plan ticket, otherwise in `Todo` with this issue blocked by them.
+{% endif %}    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) and record their identifiers in the workpad `Notes`. They land as children of this issue in Symphony's record at once, each with the Symphony identifier the tool answers with (their Linear issues follow), in `Todo` with the siblings they name in `blocked_by` stored as their dependencies; on any ticket but a plan ticket, this issue is blocked by them.
     - If the work is clearly too large for one PR and the ticket has no `plan` label, say so in the workpad `Confusions` so a person can set the label from the ticket page in the Director; do not split it unasked.
 5.  Ensure the workpad includes a compact environment stamp at the top as a code fence line:
     - Format: `<host>:<abs-workdir>@<short-sha>`

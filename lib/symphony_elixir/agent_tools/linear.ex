@@ -26,7 +26,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.HumanActions
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.IssueSummary
-  alias SymphonyElixir.Linear.{Client, Issue, IssueNormalizer, TransientRetry}
+  alias SymphonyElixir.Linear.{Client, Issue, TransientRetry}
   alias SymphonyElixir.PathSafety
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.Pauses.Projector
@@ -35,10 +35,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.RunKind
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SensitivePath
+  alias SymphonyElixir.TicketCreation
   alias SymphonyElixir.TicketDescription
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketJourney
-  alias SymphonyElixir.TicketObservation
   alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketSignals
   alias SymphonyElixir.TicketState
@@ -56,9 +56,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @private_file_upload_max_bytes 50 * 1024 * 1024
   @default_attachment_allowed_hosts ["github.com"]
   # Moving an issue to `Merging` is how a human approves a merge, so agents may not do it.
-  # A plan run's sub-issues land in Backlog and wait for the plan's approval, which promotes them.
+  # `update_subissue/3` changes only a sub-issue still in Backlog (one an older build filed there).
   @backlog_state "Backlog"
-  # Any other run's sub-issue lands in Todo, in front of the ticket that split it off.
+  # Every sub-issue Symphony files lands in Todo; a sibling it waits on holds it through its stored
+  # dependency.
   @todo_state "Todo"
   # Where a withdrawn request's issue goes back to when its history doesn't say.
   # A filed sub-issue's title and description are not an agent's to change: Symphony's record holds
@@ -257,47 +258,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     }
   }
   """
-
-  @subissue_scope_query """
-  query SymphonyAgentSubissueScope($id: String!, $first: Int!) {
-    issue(id: $id) {
-      id
-      identifier
-      title
-      priority
-      labels { nodes { name } }
-      team {
-        id
-        states {
-          nodes {
-            id
-            name
-            type
-          }
-        }
-      }
-      project { id }
-      assignee { id }
-      children(first: $first) {
-        nodes { id identifier }
-      }
-    }
-  }
-  """
-
-  @create_subissue_mutation """
-  mutation SymphonyAgentCreateSubissue($input: IssueCreateInput!) {
-    issueCreate(input: $input) {
-      success
-      issue {
-        #{IssueNormalizer.created_issue_fields()}
-        state { id name type }
-      }
-    }
-  }
-  """
-  # What the tool answers of the new sub-issue; the rest of the create's answer builds its record.
-  @created_subissue_keys ["id", "identifier", "url", "state"]
 
   @subissue_update_scope_query """
   query SymphonyAgentSubissueUpdateScope($id: String!, $first: Int!) {
@@ -732,17 +692,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp report_upload(_sink, _path, _urls), do: :ok
 
   @doc """
-  Creates a child of the current issue in the same team and project, assigned to the same
-  assignee. Where it lands depends on the current issue:
-
-    * a `plan` (or `breakdown`) parent's sub-issue lands in `Backlog`, where it waits for the plan's
-      approval, which promotes it (`SymphonyElixir.BreakdownReview`);
-    * any other issue's sub-issue lands in `Todo`, and the current issue gets a stored dependency on
-      it (`:done`, `SymphonyElixir.RunStore.add_dependency/3`), so the split-off work lands first
-      and the current issue continues once it is done, with no person promoting or linking
-      anything. A dependency the store refuses is reported as
-      `{:split_link_failed, identifier, current, reason}` after the child exists, so the run can
-      retry it with `add_blocked_by/3`.
+  Creates a child of the current issue in Symphony's record (`SymphonyElixir.TicketCreation.file/2`),
+  with a Symphony identifier, the current issue as its parent and its dependencies from the start,
+  scoped from the current issue's record: its Linear issue is created from the record afterwards
+  (`SymphonyElixir.LinearCopy`), in the same team and project, assigned to the same assignee, and no
+  Linear call is made here. The answer, `%{"issue" => %{"id", "identifier", "url", "state",
+  "blockedBy", "blocks"}}`, names the Symphony id and identifier and no URL while the copy is behind.
+  Its description is recorded as its ask (`source: parent`). It lands in `Todo` whatever issue files
+  it, a `plan` (or `breakdown`) parent included: no sub-issue starts in `Backlog`. The current issue
+  then gets a stored dependency on it (`:done`, `SymphonyElixir.RunStore.add_dependency/3`), so the
+  split-off work lands first and the current issue continues once it is done, with no person
+  promoting or linking anything; a plan parent gets none, as it waits on its sub-tickets anyway. A
+  dependency the store refuses is reported as `{:split_link_failed, identifier, current, reason}`
+  after the child exists, so the run can retry it with `add_blocked_by/3`.
 
   Only `title`, `description`, `priority`, and `blocked_by` come from the caller;
   everything that scopes the new issue is read from the current issue. Without a `priority`, the
@@ -750,12 +712,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   title this run already filed under the current issue is refused with the earlier sub-issue's
   identifier, so a looping run can't file the same sub-issue again and again.
 
-  `blocked_by` lists identifiers of sibling sub-issues (the current issue's existing children, or
-  sub-issues this run created) that block the new one. Unknown identifiers are refused before
-  anything is created; right after the issue, Symphony's records take the new one, under the current
-  issue, from what was sent and the create's answer (`SymphonyElixir.TicketObservation.file_created/4`,
-  no read of Linear), and it gets a stored `:done` dependency on each. No Linear blocker link is
-  written.
+  `blocked_by` lists identifiers of sibling sub-issues (the current issue's sub-tickets as its record
+  lists them, or sub-issues this run created) that block the new one. Unknown identifiers are refused
+  before anything is created; the new ticket is created with a stored `:done` dependency on each. No
+  Linear blocker link is written.
   """
   @spec create_subissue(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def create_subissue(context, attrs, opts \\ []) when is_map(attrs) do
@@ -763,21 +723,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   @doc """
-  Creates a child of the current issue in the state named `state_name`, scoped exactly like
-  `create_subissue/3`'s child (same team, project, assignee and parent, and the parent's
-  priority unless `attrs` names one) and with the same validation, secret scan and per-run title
-  deduplication.
+  Creates a follow-up child of the current issue, scoped exactly like `create_subissue/3`'s child
+  (same team, project, assignee and parent, the parent's priority unless `attrs` names one, in
+  `Todo`) and with the same validation, secret scan and per-run title deduplication.
 
   This is the machine-side filing path, for a flow that files a child an agent must not: an epic
-  review files each gap it found as a follow-up in `Todo` (`SymphonyElixir.EpicReview`), because a
-  `Backlog` child does not hold its parent and the epic would sit unnoticed until a person promoted
-  it. Unlike `create_subissue/3`'s `Todo` child, it marks no issue blocked by the new one. No tool is
-  registered for this function.
+  review files each gap it found as a follow-up (`SymphonyElixir.EpicReview`). Unlike
+  `create_subissue/3`'s child, it makes no issue depend on the new one, and its `ticket.filed` kind
+  is `follow_up`. No tool is registered for this function.
   """
-  @spec create_subissue_in_state(context(), String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def create_subissue_in_state(context, state_name, attrs, opts \\ [])
-      when is_binary(state_name) and is_map(attrs) do
-    create_child(context, attrs, state_name, opts)
+  @spec create_follow_up(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def create_follow_up(context, attrs, opts \\ []) when is_map(attrs) do
+    create_child(context, attrs, :follow_up, opts)
   end
 
   defp create_child(context, attrs, placement, opts) do
@@ -809,7 +766,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # The child filed is the ticket's `ticket.filed`: a run's split-off, or an epic review's follow-up.
   # Best-effort, as the ledger's other writes from a tool are.
   defp record_filed({:ok, response} = created, {context, repo_key}, issue_id, title, placement) do
-    identifier = get_in(response, ["data", "issueCreate", "issue", "identifier"])
+    identifier = get_in(response, ["issue", "identifier"])
     kind = if placement == :by_current_issue, do: "split_off", else: "follow_up"
     _ = TicketEvents.record(repo_key, issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
     created
@@ -945,16 +902,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       %{} = record -> TicketState.normalize(record).depends_on
       _none -> []
     end
-  end
-
-  # The new sub-issue goes on Symphony's records under `repo_key` the moment it exists, from what was
-  # sent and the create's answer, with the current issue as its parent, which then lists it.
-  defp on_records(repo_key, node, sent, parent) do
-    created = %{id: node["id"], identifier: node["identifier"], url: node["url"], issue: IssueNormalizer.from_graphql_node(node, nil)}
-    parent = if is_binary(parent["identifier"]), do: %{identifier: parent["identifier"], title: parent["title"]}
-
-    with {:error, reason} <- TicketObservation.file_created(repo_key, created, sent, parent),
-         do: Logger.warning("Could not put the sub-issue #{node["identifier"]} on Symphony's records: #{inspect(reason)}")
   end
 
   # Stores that the ticket `issue_id` depends on each of `blockers` (identifier and id) being done.
@@ -1834,135 +1781,85 @@ defmodule SymphonyElixir.AgentTools.Linear do
     identifiers |> Enum.map(&(&1 |> String.trim() |> String.upcase())) |> Enum.uniq()
   end
 
+  # The child is created in Symphony's record (`SymphonyElixir.TicketCreation.file/2`), scoped from
+  # the current issue's record: its team, project, assignee and priority, under it, with its sibling
+  # dependencies stored with it. Its Linear issue is created from the record afterwards, so the
+  # answer names the Symphony identifier and no URL while that copy is behind.
   defp create_child_issue(issue_id, {title, description, priority, blocked_by}, placement, {registry, repo_key}, opts) do
-    with {:ok, linear_id} <- linear_issue(issue_id),
-         {:ok, body} <- graphql(@subissue_scope_query, %{id: linear_id, first: @related_issue_first}, opts),
-         {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, states} <- fetch_path(parent, ["team", "states", "nodes"], []),
-         state_name = child_state_name(placement, parent),
-         {:ok, state_id} <- child_state_id(states, state_name),
+    with {:ok, parent} <- current_record(issue_id),
          {:ok, blockers} <- resolve_blockers(blocked_by, parent, registry),
-         input = subissue_input(parent, state_id, title, description, priority || parent["priority"]),
-         {:ok, response} <- graphql(@create_subissue_mutation, %{input: input}, opts),
-         {:ok, response} <- check_mutation_success(response, "issueCreate"),
-         {:ok, identifier, new_id} <- created_subissue(response) do
-      CommentRegistry.record_subissue(registry, issue_id, title, identifier, new_id)
-      node = get_in(response, ["data", "issueCreate", "issue"])
-      sent = %{title: title, description: description, priority: input["priority"], state: state_name, assignee_id: input["assigneeId"]}
-      on_records(repo_key, node, sent, parent)
-      response = put_in(response, ["data", "issueCreate", "issue"], Map.take(node, @created_subissue_keys))
+         from = parent.issue_identifier || parent.issue_id,
+         fields = %{
+           repo: repo_key,
+           title: title,
+           ask: description,
+           priority: priority || parent.priority,
+           team: parent.team,
+           project: parent.project,
+           assignee: parent.assignee,
+           parent: %{identifier: from, title: parent.title},
+           depends_on: Enum.map(blockers, &{elem(&1, 1), :done}),
+           ask_opts: [source: "parent", from: from, idempotency: "ask.recorded:parent"]
+         },
+         {:ok, record} <- filed_child(fields, opts) do
+      identifier = record.issue_identifier
+      CommentRegistry.record_subissue(registry, issue_id, title, identifier, record.issue_id)
+      issue = %{"id" => record.issue_id, "identifier" => identifier, "url" => nil, "state" => %{"name" => @todo_state}, "blockedBy" => Enum.map(blockers, &elem(&1, 0))}
+      block_current_issue(%{"issue" => issue}, placement, {identifier, record.issue_id}, parent)
+    end
+  end
 
-      with {:ok, response} <- link_blockers(response, {identifier, new_id}, blockers) do
-        block_current_issue(response, placement, state_name, {identifier, new_id}, parent)
+  defp current_record(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record -> {:ok, TicketState.normalize(record)}
+      _none -> {:error, :issue_not_found}
+    end
+  end
+
+  defp filed_child(fields, opts) do
+    case TicketCreation.file(fields, Keyword.get(opts, :creation, [])) do
+      {:ok, record} -> {:ok, record}
+      {:error, {_kind, message}} -> {:error, {:subissue_not_created, message}}
+    end
+  end
+
+  # A split-off child holds the issue that filed it: the issue depends on the child, so the
+  # `:depends_on` dispatch gate holds it until the child is done and then lets it continue. A plan
+  # parent gets no dependency: it waits on its sub-tickets anyway (`SymphonyElixir.SubIssueWait`), as
+  # it did when its sub-tickets started in `Backlog`. An epic review's follow-up holds nothing here.
+  defp block_current_issue(response, :by_current_issue, {identifier, new_id}, parent) do
+    if Enum.any?(parent.labels, &Issue.breakdown_label?/1) do
+      {:ok, response}
+    else
+      current = parent.issue_identifier || parent.issue_id
+
+      case depend_on(parent.issue_id, [{identifier, new_id}]) do
+        :ok -> {:ok, put_in(response, ["issue", "blocks"], [current])}
+        {:error, {:add_blocked_by_failed, _blocker, why}} -> {:error, {:split_link_failed, identifier, current, why}}
       end
     end
   end
 
-  # `create_subissue/3`'s child: a plan parent's waits in Backlog for the plan's approval; any other
-  # issue's goes straight to Todo, in front of the issue that split it off.
-  defp child_state_name(:by_current_issue, parent) do
-    if plan_parent?(parent), do: @backlog_state, else: @todo_state
-  end
+  defp block_current_issue(response, :follow_up, _created, _parent), do: {:ok, response}
 
-  defp child_state_name(state_name, _parent) when is_binary(state_name), do: state_name
-
-  # A split-off `Todo` child holds the issue that filed it: the issue depends on the child, so the
-  # `:depends_on` dispatch gate holds it until the child is done and then lets it continue.
-  defp block_current_issue(response, :by_current_issue, @todo_state, {identifier, new_id}, parent) do
-    current = parent["identifier"] || parent["id"]
-
-    case depend_on(parent["id"], [{identifier, new_id}]) do
-      :ok -> {:ok, put_in(response, ["data", "issueCreate", "issue", "blocks"], [current])}
-      {:error, {:add_blocked_by_failed, _blocker, why}} -> {:error, {:split_link_failed, identifier, current, why}}
-    end
-  end
-
-  defp block_current_issue(response, _placement, _state_name, _created, _parent), do: {:ok, response}
-
-  defp created_subissue(response) do
-    case get_in(response, ["data", "issueCreate", "issue"]) do
-      %{"id" => id, "identifier" => identifier} when is_binary(id) and is_binary(identifier) -> {:ok, identifier, id}
-      _ -> {:error, :subissue_not_returned}
-    end
-  end
-
-  # Only siblings may block the new sub-issue: the parent's children, plus the ones this run created
-  # in case Linear has not listed them yet.
+  # Only siblings may block the new sub-issue: the current issue's sub-tickets (the records that name
+  # it as parent), plus the ones this run created.
   defp resolve_blockers([], _parent, _registry), do: {:ok, []}
 
   defp resolve_blockers(identifiers, parent, registry) do
+    records = with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []) |> List.wrap() |> Enum.map(&TicketState.normalize/1)
+
     siblings =
-      parent
-      |> get_in(["children", "nodes"])
-      |> List.wrap()
-      |> Map.new(&{&1["identifier"], &1["id"]})
+      records
+      |> TicketState.sub_tickets(parent.issue_identifier)
+      |> Enum.filter(&(is_binary(&1.identifier) and is_binary(&1.id)))
+      |> Map.new(&{&1.identifier, &1.id})
       |> Map.merge(CommentRegistry.created_subissues(registry))
 
     case Enum.reject(identifiers, &Map.has_key?(siblings, &1)) do
       [] -> {:ok, Enum.map(identifiers, &{&1, Map.fetch!(siblings, &1)})}
       unknown -> {:error, {:blocked_by_not_sibling, unknown, siblings |> Map.keys() |> Enum.sort()}}
     end
-  end
-
-  defp link_blockers(response, {identifier, new_id}, blockers) do
-    case depend_on(new_id, blockers) do
-      :ok ->
-        {:ok, put_in(response, ["data", "issueCreate", "issue", "blockedBy"], Enum.map(blockers, &elem(&1, 0)))}
-
-      {:error, {:add_blocked_by_failed, blocker, reason}} ->
-        {:error, {:blocked_by_relation_failed, identifier, blocker, reason}}
-    end
-  end
-
-  # The new child's initial state, by name (case-insensitively), the way the team names it. `Backlog`
-  # also matches the team's backlog-type state, so a plan run's sub-issue lands in the column the
-  # tracker shows as Backlog even when the team renamed it. Any other `state_name` — another run's
-  # split-off `Todo` sub-issue, an epic review's `Todo` follow-up (`SymphonyElixir.EpicReview`) — is
-  # matched by name alone.
-  defp child_state_id(states, state_name) do
-    state =
-      Enum.find(states, &state_name_matches?(&1, state_name)) ||
-        if(state_name_matches?(%{"name" => @backlog_state}, state_name),
-          do: Enum.find(states, &(&1["type"] == "backlog"))
-        )
-
-    case state do
-      %{"id" => state_id} -> {:ok, state_id}
-      _ -> {:error, child_state_error(state_name, states)}
-    end
-  end
-
-  # A team with no `Backlog` keeps the error the agent tool's mapping knows
-  # (`SymphonyElixir.Codex.DynamicTool`), and a machine-side filing names the state it asked for.
-  defp child_state_error(state_name, states) do
-    available = states |> Enum.map(& &1["name"]) |> Enum.reject(&is_nil/1)
-
-    if state_name_matches?(%{"name" => @backlog_state}, state_name) do
-      {:backlog_state_not_found, available}
-    else
-      {:child_state_not_found, state_name, available}
-    end
-  end
-
-  # The one state write outside the guard is sub-issue creation's initial state: the guard resolves
-  # a move of an existing issue (from-state to target), and an `issueCreate` has no from-state to
-  # move from. So sub-issue creation's initial state is outside TransitionGuard's scope: `create_subissue/3`'s
-  # Backlog or Todo child and `create_subissue_in_state/4`'s named one (an epic review's `Todo` follow-up)
-  # both come through here, and this is the only stateId the Linear tool hands Linear without
-  # `TransitionGuard.resolve_request/2`; the state-scanning test in `agent_tools_linear_test.exs`
-  # keeps that list to the two known sites.
-  defp subissue_input(parent, state_id, title, description, priority) do
-    %{
-      "teamId" => get_in(parent, ["team", "id"]),
-      "parentId" => parent["id"],
-      "stateId" => state_id,
-      "title" => title,
-      "description" => description,
-      "projectId" => get_in(parent, ["project", "id"]),
-      "assigneeId" => get_in(parent, ["assignee", "id"]),
-      "priority" => priority
-    }
-    |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
   defp resolve_state_id(context, repo_key, issue_id, state_name_or_id, opts) do

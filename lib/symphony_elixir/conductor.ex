@@ -868,7 +868,7 @@ defmodule SymphonyElixir.Conductor do
   # The ticket waits on its sub-tickets once the split is done, so its run does not start. A split
   # that failed is tried again at the next dispatch, and after a few failures the person is asked.
   defp split(plan, issue, opts) do
-    case Grooming.split(plan.repo_key, issue, Keyword.take(opts, [:tracker, :repo, :routed_teams])) do
+    case Grooming.split(plan.repo_key, issue, Keyword.take(opts, [:tracker, :repo, :routed_teams, :creation])) do
       :ok -> :again
       {:error, why} -> split_failed(plan, issue, why)
     end
@@ -1488,7 +1488,7 @@ defmodule SymphonyElixir.Conductor do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
     ctx = %{issue: issue, repo_key: plan.repo_key, run_id: run_id, junction: junction, conductor: settings}
 
-    with {:ask, kind, request} <- Tree.apply(answer, ctx, Keyword.take(opts, [:tracker, :repo, :routed_teams, :cancel, :stop, :reorder, :recalibrate])),
+    with {:ask, kind, request} <- Tree.apply(answer, ctx, Keyword.take(opts, [:tracker, :repo, :routed_teams, :cancel, :stop, :reorder, :recalibrate, :creation])),
          :held <- ask_person(request, plan, issue, run_id) do
       Tree.asked(plan.repo_key, plan.issue_id, kind)
       :held

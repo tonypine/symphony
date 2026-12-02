@@ -32,9 +32,8 @@ arguments from prompts.
   intentionally safe to expose through a world-readable Linear CDN URL.
 - `linear_create_subissue` with `{"title": "...", "description": "...", "priority": 3, "blocked_by": ["TP-12"]}`:
   creates a child of the current issue in its team and project, assigned to its
-  assignee. On a plan ticket the sub-issue lands in `Backlog`, where the plan's
-  approval promotes it to `Todo`. On any other ticket it lands in `Todo`, and the
-  current issue is marked blocked by it: the new ticket lands first, and the
+  assignee. It lands in `Todo` whatever ticket files it, a plan ticket included.
+  On any ticket but a plan ticket the current issue is marked blocked by it: the new ticket lands first, and the
   current issue waits for it. If Linear refuses that link, the tool returns
   `split_link_failed` after the new issue exists: mark the current issue blocked
   by it with `linear_add_blocked_by`. `priority` is optional (0 none, 1 urgent, 2 high,

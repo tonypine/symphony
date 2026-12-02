@@ -30,11 +30,8 @@ defmodule SymphonyElixir.ConductorTest do
     @moduledoc false
     def create(attrs, _opts) do
       Process.put(:conductor_filed, attrs)
-      {:ok, %{id: "filed-#{System.unique_integer([:positive])}", identifier: "TP-2000", url: "https://linear.app/t/TP-2000"}}
+      {:ok, %{id: "filed-#{System.unique_integer([:positive])}", identifier: "TP-2000", url: nil}}
     end
-
-    def block(_issue, _ticket, _opts), do: :ok
-    def relate(_issue, _ticket, _opts), do: :ok
   end
 
   setup do
