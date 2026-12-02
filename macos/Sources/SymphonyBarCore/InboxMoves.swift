@@ -3,13 +3,6 @@ import Foundation
 /// A move the Director makes on an Inbox item (US2). Each opens its consequence sheet first (C17, P5, D12d); nothing
 /// changes Linear until the sheet's button is pressed.
 public enum InboxMove: String, CaseIterable, Equatable, Identifiable {
-    case approvePlan
-    /// Answers a plan's questions: each answer goes under its question, and Symphony revises the plan from them.
-    case sendDecisions
-    /// Asks for changes to a plan: Symphony revises it in place and keeps its sub-tickets.
-    case askForChanges
-    /// Rejects a plan: Symphony cancels its sub-tickets still in Backlog and plans again.
-    case rejectPlan
     case approveAndMerge
     case sendToRework
     case restart
@@ -24,10 +17,6 @@ public enum InboxMove: String, CaseIterable, Equatable, Identifiable {
     /// The toolbar button: "…" where a sheet asks more.
     public var buttonTitle: String {
         switch self {
-        case .approvePlan: "Approve Plan…"
-        case .sendDecisions: "Send Decisions"
-        case .askForChanges: "Ask for Changes…"
-        case .rejectPlan: "Reject Plan…"
         case .approveAndMerge: "Approve and Merge…"
         case .sendToRework: "Send to Rework…"
         case .restart: "Restart…"
@@ -40,10 +29,6 @@ public enum InboxMove: String, CaseIterable, Equatable, Identifiable {
     /// The sheet's action button, named with its verb.
     public var verb: String {
         switch self {
-        case .approvePlan: "Approve Plan"
-        case .sendDecisions: "Send Decisions"
-        case .askForChanges: "Ask for Changes"
-        case .rejectPlan: "Reject Plan"
         case .approveAndMerge: "Approve and Merge"
         case .sendToRework: "Send to Rework"
         case .restart: "Restart"
@@ -76,7 +61,7 @@ public struct InboxToolbar: Equatable {
         /// Why the button is off, in plain words; nil while it is on.
         public var reason: String? {
             guard !enabled else { return nil }
-            return command == .move(.sendDecisions) ? "Answer every question first." : "Write your answer first."
+            return "Write your answer first."
         }
     }
 
@@ -87,15 +72,12 @@ public struct InboxToolbar: Equatable {
     /// What Return in the list takes: the default button, while it is enabled.
     public var defaultCommand: InboxCommand? { buttons.first.flatMap { $0.enabled ? $0.command : nil } }
 
-    /// The toolbar of `item`: a plan with open questions offers Send Decisions first (on once every question has an
-    /// answer), then Approve Plan… and Ask for Changes…, with ⋯ Reject Plan… and Restart…; one without questions
-    /// Approve Plan… first. Answering and asking for changes keep the plan's sub-tickets; only Reject Plan cancels
-    /// them. A PR waiting on its merge confirmation Approve and Merge…
+    /// The toolbar of `item`: a PR waiting on its merge confirmation offers Approve and Merge…
     /// and Send to Rework…, which answer the request, with Open PR the default while a check is red (D2b), and
     /// ⋯ Restart…; a PR with no request to answer only its links and ⋯ Restart…; a blocked ticket
     /// Unblock… and ⋯ Restart…, which also lifts a dispatch-loop hold, or Release… in place of Unblock… when its
     /// pause has a reason the Director may release and no stop of theirs. Actions and clarify items keep their links.
-    /// Restart (the human-only full reset) sits under ⋯ on all three, so it takes a deliberate trip through the menu
+    /// Restart (the human-only full reset) sits under ⋯ on both, so it takes a deliberate trip through the menu
     /// and its consequence sheet. An action carrying an
     /// answerable decision offers Send Decision…, with ⋯ Send to Rework… answering it as a redirect; another action,
     /// and a clarify item, keep their links, but an action whose options are listed in its card drops the Copy Steps
@@ -105,12 +87,6 @@ public struct InboxToolbar: Equatable {
         func move(_ move: InboxMove, enabled: Bool = true) -> Button { Button(command: .move(move), enabled: enabled) }
         let restart: [InboxCommand] = [.move(.restart)]
         switch item.kind {
-        case .plan:
-            let questions = item.review.questions
-            let moves = questions.isEmpty
-                ? [move(.approvePlan), move(.askForChanges)]
-                : [move(.sendDecisions, enabled: picks.answersAll(questions)), move(.approvePlan), move(.askForChanges)]
-            return InboxToolbar(buttons: moves + links, overflow: [.move(.rejectPlan)] + restart)
         case .pr:
             // Symphony has no move of its own for a PR: it reaches the Inbox on its merge confirmation, a decision
             // request, and both moves answer that request through `decide`.
@@ -157,7 +133,7 @@ extension InboxReview.Action {
 
     /// The index of the option Send Decision sends: the Director's pick, else the recommended one; `writeInIndex`
     /// for the write-in; nil when none is picked. `decision` is the request's index in `picks`: 0 for a request, a
-    /// plan's or a decision sheet's Question by its place.
+    /// decision sheet's Question by its place.
     public func pickedIndex(_ picks: DecisionPicks, decision index: Int = 0) -> Int? {
         guard let decision, let index = picks.pick(index, in: decision), options.indices.contains(index) || index == writeInIndex else {
             return nil
@@ -196,15 +172,8 @@ extension InboxItem {
     }
 }
 
-extension InboxReview {
-    /// A plan's questions as decisions (C16), in the same order, so the picks answer them by index.
-    public var decisions: [Decision] {
-        questions.map { $0.decision ?? Decision(question: $0.question ?? "", options: [], recommendation: nil, recommended: nil) }
-    }
-}
-
-/// The Director's picks in a request's or a plan's decisions (C16), by decision index; a decision not picked keeps its
-/// recommended option.
+/// The Director's picks in a request's decisions (C16), by decision index; a decision not picked keeps its recommended
+/// option.
 public struct DecisionPicks: Equatable {
     public var picks: [Int: Int]
     /// What the Director wrote in each decision's write-in (N11), by decision index, kept with the picks while they
@@ -226,25 +195,6 @@ public struct DecisionPicks: Equatable {
     /// The option shown picked in decision `index`: the Director's pick, else the recommended one.
     public func pick(_ index: Int, in decision: InboxReview.Decision) -> Int? {
         picks[index] ?? decision.initialPick
-    }
-
-    /// The answer to a plan's question `index`: its picked option's label, or the Director's own words when its
-    /// write-in is picked, with the request it answers; nil when nothing is picked or the write-in is blank.
-    public func answer(_ index: Int, of question: InboxReview.Action) -> ControlAction.DecisionPick? {
-        guard let decision = question.decision, let pick = pick(index, in: decision) else { return nil }
-        let text = pick == question.writeInIndex ? (writeIns[index] ?? "").trimmingWhitespace() : (question.options.indices.contains(pick) ? question.options[pick].label : "")
-        return text.isEmpty ? nil : ControlAction.DecisionPick(question: decision.question, answer: text, requestCommentID: question.commentID)
-    }
-
-    /// Each of a plan's questions with its answer, as Send Decisions posts them; a question with no answer is left
-    /// out.
-    public func answers(_ questions: [InboxReview.Action]) -> [ControlAction.DecisionPick] {
-        questions.enumerated().compactMap { answer($0.offset, of: $0.element) }
-    }
-
-    /// True when every one of a plan's questions has an answer: Send Decisions turns on.
-    public func answersAll(_ questions: [InboxReview.Action]) -> Bool {
-        !questions.isEmpty && answers(questions).count == questions.count
     }
 }
 
@@ -301,8 +251,6 @@ public struct InboxScrollOffsets: Equatable {
 /// The consequence sheet of a move (C17, P5, D12d): the question as its title, what happens in Linear, what stays
 /// the same, the options (Rework's required reason), and Cancel with the verb.
 public struct ConsequenceSheet: Equatable, Identifiable {
-    public static let waitingState = "Waiting on sub-tickets"
-
     public var move: InboxMove
     /// The Inbox item's issue id.
     public var itemID: String
@@ -310,7 +258,7 @@ public struct ConsequenceSheet: Equatable, Identifiable {
     public var title: String
     public var happens: String
     public var stays: String
-    /// The picks a decisions sheet posts, listed in it.
+    /// The picks a decision sheet posts.
     public var picks: [ControlAction.DecisionPick]
     /// True when Send Decision sends the Director's own words (N11) instead of an option.
     public var isWriteIn: Bool
@@ -323,7 +271,7 @@ public struct ConsequenceSheet: Equatable, Identifiable {
     /// The request the answer names (its Question, else its request comment), nil for the moves that don't answer
     /// one.
     public var answeredRequest: ControlAction.AnsweredRequest?
-    /// The state the move is expected to put the ticket in, nil when it stays (decisions on a plan in Plan Review).
+    /// The state the move is expected to put the ticket in, nil when it stays (an answer to an ordinary decision).
     /// The banner follows Symphony's answer instead, which knows the workflow's states.
     public var targetState: String?
     /// True for a Question on Symphony itself or a repository (TP-1462): its answer names the Question and no ticket.
@@ -333,16 +281,14 @@ public struct ConsequenceSheet: Equatable, Identifiable {
     public var verb: String { move.verb }
     /// Whether the sheet lists the picks it posts: Send Decision names its one pick in the title instead.
     public var listsPicks: Bool { !picks.isEmpty && move != .decide }
-    /// Send to Rework, Reject Plan and Restart use the destructive style.
-    public var isDestructive: Bool { [.sendToRework, .rejectPlan, .restart].contains(move) }
-    /// Send to Rework, Ask for Changes, Reject Plan and Restart can't be sent without a reason.
-    public var needsReason: Bool { [.sendToRework, .askForChanges, .rejectPlan, .restart].contains(move) }
-    /// Why the ticket goes back (Rework), starts over (Restart), what should change in a plan, or why it is rejected.
+    /// Send to Rework and Restart use the destructive style.
+    public var isDestructive: Bool { [.sendToRework, .restart].contains(move) }
+    /// Send to Rework and Restart can't be sent without a reason.
+    public var needsReason: Bool { [.sendToRework, .restart].contains(move) }
+    /// Why the ticket goes back (Rework) or starts over (Restart).
     public var reasonPrompt: String {
         switch move {
         case .restart: "Why does \(identifier) start over?"
-        case .askForChanges: "What should change in the plan of \(identifier)?"
-        case .rejectPlan: "Why is the plan of \(identifier) rejected?"
         default: "Why does \(identifier) go back?"
         }
     }
@@ -364,38 +310,6 @@ public struct ConsequenceSheet: Equatable, Identifiable {
         isWriteIn = false
         quote = nil
         switch move {
-        case .approvePlan:
-            title = "Approve the plan of \(id)?"
-            targetState = Self.waitingState
-            happens = "Moves \(id) to \(Self.waitingState)" + Self.promotion(item.review.subTickets) + "."
-            let open = item.review.questions.count
-            let written: String
-            if let unapplied = item.review.unappliedAnswersWarning {
-                written = "\(unapplied) Approving now approves the plan as written, without \(item.review.unappliedAnswers == 1 ? "it" : "them")."
-            } else {
-                written = open == 0
-                    ? "The plan stays as written. To change it, ask for changes instead."
-                    : "The plan stays as written: \(open == 1 ? "its open question is" : "its \(open) open questions are") not answered. To have Symphony apply your answers first, choose Send Decisions instead."
-            }
-            stays = item.review.unaskedChoicesWarning.map { "\($0) \(written)" } ?? written
-        case .sendDecisions:
-            title = "Send your answers on \(id)?"
-            // Symphony moves a plan under review to Rework to revise it, and an approved plan stays: its answer says
-            // which, so the sheet guesses no state and the app holds the answers for Undo before sending them.
-            targetState = nil
-            self.picks = picks.answers(item.review.questions)
-            happens = "Records each answer under its question on \(id) and moves it to Rework, where Symphony revises the plan from them. The plan keeps its sub-tickets."
-            stays = "The plan isn't approved: it comes back to \(item.state ?? "Plan Review") once Symphony has revised it, and you approve it then."
-        case .askForChanges:
-            title = "Ask for changes to the plan of \(id)?"
-            targetState = nil
-            happens = "Posts your request on \(id) and moves it to Rework, where Symphony revises the plan from it. The plan keeps its sub-tickets."
-            stays = "The plan isn't approved: it comes back to \(item.state ?? "Plan Review") once Symphony has revised it."
-        case .rejectPlan:
-            title = "Reject the plan of \(id)?"
-            targetState = "Rework"
-            happens = "Posts your reason on \(id) and moves it to Rework: Symphony cancels " + Self.cancellation(item.review.subTickets) + " and plans again."
-            stays = "Sub-tickets already started are kept. Your reason stays on the ticket as your comment, even after Undo."
         case .approveAndMerge:
             // Confirming picks the request's option that moves the ticket to the state its hold carries, so
             // Symphony continues it there exactly as with manual review off.
@@ -410,13 +324,9 @@ public struct ConsequenceSheet: Equatable, Identifiable {
         case .sendToRework:
             title = "Send \(id) to Rework?"
             targetState = "Rework"
-            if isDecision {
-                happens = "Records your answer on \(id) and moves it to Rework through the guard."
-                stays = "Your answer stays on the ticket as the recorded decision, even after Undo."
-            } else {
-                happens = "Posts your reason on \(id) and moves it to Rework: Symphony continues on the same pull request. Restart instead closes the pull request and starts over from main."
-                stays = "Your reason stays on the ticket as your comment, even after Undo."
-            }
+            // Offered only on an item carrying a request: it answers that request with a move to Rework.
+            happens = "Records your answer on \(id) and moves it to Rework through the guard."
+            stays = "Your answer stays on the ticket as the recorded decision, even after Undo."
         case .restart:
             title = "Restart \(id) from main?"
             targetState = "In Progress"
@@ -470,24 +380,6 @@ public struct ConsequenceSheet: Equatable, Identifiable {
         }
     }
 
-    /// " and promotes its 7 sub-tickets to Todo; SHOP-331 starts first", or nothing when no sub-ticket waits in
-    /// Backlog.
-    private static func promotion(_ tickets: [InboxReview.SubTicket]) -> String {
-        let backlog = tickets.filter { ($0.state ?? "Backlog").caseInsensitiveCompare("Backlog") == .orderedSame }
-        guard let first = backlog.first else { return "" }
-        let count = backlog.count == 1 ? "its sub-ticket" : "its \(backlog.count) sub-tickets"
-        return " and promotes \(count) to Todo; \(first.identifier) starts first"
-    }
-
-    /// "its 3 sub-tickets still in Backlog (SHOP-331, SHOP-332, SHOP-333)", or "no sub-ticket, since none is still in
-    /// Backlog".
-    static func cancellation(_ tickets: [InboxReview.SubTicket]) -> String {
-        let backlog = tickets.filter { ($0.state ?? "Backlog").caseInsensitiveCompare("Backlog") == .orderedSame }
-        guard !backlog.isEmpty else { return "no sub-ticket, since none is still in Backlog," }
-        let count = backlog.count == 1 ? "its sub-ticket" : "its \(backlog.count) sub-tickets"
-        return "\(count) still in Backlog (\(backlog.map(\.identifier).joined(separator: ", ")))"
-    }
-
     /// Whether the sheet's button is on for `reason`; a blank write-in has nothing to send.
     public func canSend(reason: String) -> Bool { sendReason(reason: reason) == nil }
 
@@ -503,15 +395,12 @@ public struct ConsequenceSheet: Equatable, Identifiable {
         guard canSend(reason: reason) else { return nil }
         let answer = reason.trimmingWhitespace()
         switch move {
-        case .approvePlan: return .approvePlan(identifier)
-        case .sendDecisions: return .decisions(identifier, picks: picks)
-        case .askForChanges: return .changes(identifier, reason: answer)
-        case .rejectPlan: return .rework(identifier, reason: answer)
         case .approveAndMerge:
             guard let answeredRequest, !picks.isEmpty else { return nil }
             return .decide(identifier, request: answeredRequest, picks: picks, move: nil)
         case .sendToRework:
-            guard isDecision, let answeredRequest else { return .rework(identifier, reason: answer) }
+            // Send to Rework is offered only on an item carrying a request, and it answers that request.
+            guard isDecision, let answeredRequest else { return nil }
             return .decide(
                 identifier,
                 request: answeredRequest,
@@ -539,16 +428,10 @@ public struct ConsequenceSheet: Equatable, Identifiable {
     /// Symphony posted it and cleared the hold the next run is on its way, so the answer waits in the app and Undo
     /// keeps it from ever reaching Linear. An answer that moves the ticket (a merge confirmation) is sent at once:
     /// its move is undone as any other.
-    public var holdsForUndo: Bool { [.decide, .sendDecisions, .askForChanges].contains(move) && targetState == nil }
+    public var holdsForUndo: Bool { move == .decide && targetState == nil }
 
     /// What the banners call what an in-place move sends.
-    private var sent: String {
-        switch move {
-        case .decide: "your decision"
-        case .askForChanges: "your changes"
-        default: "your decisions"
-        }
-    }
+    private var sent: String { "your decision" }
 
     /// The banner while the app holds the answer (`holdsForUndo`): its Undo takes the answer back before it is sent.
     public var heldBanner: InboxBanner {
@@ -560,11 +443,6 @@ public struct ConsequenceSheet: Equatable, Identifiable {
     /// and Symphony can't take any of that back. Unblock moves nothing, so it says what it did
     /// instead of where the ticket went.
     public func banner(after outcome: MoveOutcome) -> InboxBanner {
-        // Answers or changes that started the plan's revision were held for Undo before they were sent: once Symphony
-        // moved the plan to revise it, there is nothing left to take back.
-        if outcome.moved, [.sendDecisions, .askForChanges].contains(move) {
-            return InboxBanner(itemID: itemID, identifier: identifier, text: "Sent \(sent): revising the plan in \(outcome.toState ?? "Rework")", undo: false)
-        }
         if outcome.moved {
             return InboxBanner(
                 itemID: itemID,

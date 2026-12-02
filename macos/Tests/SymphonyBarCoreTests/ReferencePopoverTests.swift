@@ -77,7 +77,6 @@ final class ReferencePopoverTests: XCTestCase {
         XCTAssertEqual(ReferencePopover.status(state: "Done", waitingOn: nil), .done)
         XCTAssertEqual(ReferencePopover.status(state: "Backlog", waitingOn: nil), .idle)
         XCTAssertEqual(ReferencePopover.status(state: "Canceled", waitingOn: nil), .idle)
-        XCTAssertEqual(ReferencePopover.status(state: "Plan Review", waitingOn: nil), .you)
         XCTAssertEqual(ReferencePopover.status(state: "In Progress", waitingOn: nil), .working)
         XCTAssertEqual(ReferencePopover.status(state: "Rework", waitingOn: "you"), .you)
         XCTAssertEqual([Reference.Checks.passed, .failed, .pending].map(\.status), [.done, .problem, .working])

@@ -698,7 +698,7 @@ final class SymphonyWindowModel: ObservableObject {
             switch result {
             case .done, .moved:
                 inboxSheet = nil
-                // The picks were sent: Send Decisions turns off again.
+                // The picks were sent: they are forgotten.
                 inboxPicks.clear(sheet.itemID)
                 answeredItems.insert(sheet.itemID)
                 let outcome = result.moveOutcome ?? sheet.expectedOutcome

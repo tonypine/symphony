@@ -58,7 +58,6 @@ public struct InboxPayload: Equatable {
 public struct InboxItem: Equatable, Identifiable {
     /// What waits, in the order the Inbox groups them.
     public enum Kind: String, CaseIterable, Equatable {
-        case plan
         case pr
         case action
         case clarify
@@ -70,7 +69,6 @@ public struct InboxItem: Equatable, Identifiable {
         /// The group's heading in the list.
         public var groupTitle: String {
             switch self {
-            case .plan: "Plans"
             case .pr: "Pull requests"
             case .action: "Actions"
             case .clarify: "Clarify"
@@ -82,7 +80,6 @@ public struct InboxItem: Equatable, Identifiable {
         /// The kind in a row's VoiceOver label and the review's header.
         public var word: String {
             switch self {
-            case .plan: "Plan"
             case .pr: "Pull request"
             case .action: "Action"
             case .clarify: "Clarify"
@@ -94,7 +91,6 @@ public struct InboxItem: Equatable, Identifiable {
         /// The SF Symbol of the kind (design system §3.9).
         public var symbol: String {
             switch self {
-            case .plan: "doc.text.magnifyingglass"
             case .pr: "arrow.triangle.pull"
             case .action: "hand.raised"
             case .clarify: "questionmark.bubble"
@@ -108,7 +104,7 @@ public struct InboxItem: Equatable, Identifiable {
         public var status: DesignTokens.Status {
             switch self {
             case .waiting: .working
-            case .plan, .pr, .action, .clarify, .blocked: .you
+            case .pr, .action, .clarify, .blocked: .you
             }
         }
     }
@@ -181,7 +177,7 @@ public struct InboxItem: Equatable, Identifiable {
     /// The kind in the review's badge and the row's VoiceOver label: "Decision" for a request with options.
     public var kindWord: String { isDecision ? "Decision" : kind.word }
 
-    /// What VoiceOver reads for the row, as one element: "SHOP-330, Gift card checkout, plan, 3 hours 12 minutes".
+    /// What VoiceOver reads for the row, as one element: "SHOP-330, Gift card checkout, pull request, 3 hours 12 minutes".
     public var accessibilityLabel: String {
         [identifier, title, kindWord.lowercased(), waitingSeconds.map(Overview.spokenDuration)]
             .compactMap { $0 }
@@ -234,53 +230,21 @@ public struct InboxItem: Equatable, Identifiable {
 
 /// The review of an item (C15): which parts it has depends on its kind.
 public struct InboxReview: Equatable {
-    /// A plan's or PR's `## Review brief`; nil when the ticket has none.
+    /// A PR's `## Review brief`; nil when the ticket has none.
     public var brief: Brief?
-    /// A plan's sub-tickets, in landing order.
-    public var subTickets: [SubTicket]
     public var pullRequest: PullRequest?
     public var action: Action?
-    /// A plan's open questions: the requests its plan run raised, each answered in the Inbox like an action's, oldest
-    /// first. The brief links to them; it never restates them.
-    public var questions: [Action]
-    /// A plan's answers given since it last came back to review: no revision has applied them yet.
-    public var unappliedAnswers: Int
-    /// The titles of the choices a plan's latest run could not ask because it reached its limit of questions.
-    public var unaskedChoices: [String]
     public var clarify: Clarify?
     public var blocked: Blocked?
 
     public init(
-        brief: Brief? = nil, subTickets: [SubTicket] = [], pullRequest: PullRequest? = nil, action: Action? = nil, questions: [Action] = [],
-        unappliedAnswers: Int = 0, unaskedChoices: [String] = [], clarify: Clarify? = nil, blocked: Blocked? = nil
+        brief: Brief? = nil, pullRequest: PullRequest? = nil, action: Action? = nil, clarify: Clarify? = nil, blocked: Blocked? = nil
     ) {
         self.brief = brief
-        self.subTickets = subTickets
         self.pullRequest = pullRequest
         self.action = action
-        self.questions = questions
-        self.unappliedAnswers = unappliedAnswers
-        self.unaskedChoices = unaskedChoices
         self.clarify = clarify
         self.blocked = blocked
-    }
-
-    /// The warning a plan with unapplied answers carries: approving it now approves it without them. Nil when every
-    /// answer was applied.
-    public var unappliedAnswersWarning: String? {
-        switch unappliedAnswers {
-        case ..<1: nil
-        case 1: "1 answer not yet applied: Symphony hasn't revised the plan from it yet."
-        default: "\(unappliedAnswers) answers not yet applied: Symphony hasn't revised the plan from them yet."
-        }
-    }
-
-    /// The warning a plan with unasked choices carries, so it never reads as fully asked. Nil when every choice was
-    /// asked.
-    public var unaskedChoicesWarning: String? {
-        guard !unaskedChoices.isEmpty else { return nil }
-        let count = unaskedChoices.count == 1 ? "1 choice" : "\(unaskedChoices.count) choices"
-        return "\(count) not asked: the planning run reached its limit of questions. Not asked: \(unaskedChoices.joined(separator: "; "))."
     }
 
     /// The brief in its parts, or as text when it didn't parse.
@@ -320,13 +284,6 @@ public struct InboxReview: Equatable {
         public var whatToReview: [ReviewLine]
         public var whatChanged: [String]
         public var moves: [Move]
-    }
-
-    public struct SubTicket: Equatable {
-        public var identifier: String
-        public var title: String?
-        public var state: String?
-        public var url: URL?
     }
 
     public struct PullRequest: Equatable {
@@ -594,13 +551,6 @@ public struct InboxReview: Equatable {
             let moves: [MovePayload]?
         }
 
-        struct SubTicketPayload: Decodable {
-            let identifier: String?
-            let title: String?
-            let state: String?
-            let url: String?
-        }
-
         struct PullRequestPayload: Decodable {
             struct QA: Decodable {
                 let verdict: String?
@@ -624,28 +574,9 @@ public struct InboxReview: Equatable {
             let tradeoffs: [TradeoffPayload]?
         }
 
-        /// One of a plan's questions: a request, as an action's fields carry one.
-        struct RequestPayload: Decodable {
-            let title: String?
-            let question: String?
-            let why: String?
-            let ifUnanswered: String?
-            let unblocks: String?
-            let steps: [String]?
-            let options: [OptionPayload]?
-            let recommendationReason: String?
-            let commentId: String?
-            let questionId: String?
-        }
-
-        // A plan or PR.
+        // A PR.
         let brief: BriefPayload?
-        let subTickets: [SubTicketPayload]?
         let pullRequest: PullRequestPayload?
-        /// A plan's questions.
-        let decisions: [RequestPayload]?
-        let unappliedAnswers: Int?
-        let unaskedChoices: [String]?
         // An action.
         let title: String?
         let question: String?
@@ -677,11 +608,6 @@ public struct InboxReview: Equatable {
     init(_ payload: Payload) {
         self.init(
             brief: payload.brief.flatMap(Self.brief),
-            subTickets: (payload.subTickets ?? []).compactMap { ticket in
-                ticket.identifier.map {
-                    SubTicket(identifier: $0, title: ticket.title, state: ticket.state, url: ticket.url.flatMap(URL.init(string:)))
-                }
-            },
             pullRequest: payload.pullRequest.map { pr in
                 PullRequest(
                     url: pr.url.flatMap(URL.init(string:)),
@@ -703,23 +629,6 @@ public struct InboxReview: Equatable {
                 questionID: payload.questionId,
                 confirm: payload.confirm
             ),
-            questions: (payload.decisions ?? []).map { request in
-                Action(
-                    title: request.title,
-                    question: request.question,
-                    why: request.why,
-                    ifUnanswered: request.ifUnanswered,
-                    unblocks: request.unblocks,
-                    steps: request.steps ?? [],
-                    options: Self.options(request.options),
-                    recommendationReason: request.recommendationReason,
-                    commentID: request.commentId,
-                    questionID: request.questionId,
-                    confirm: nil
-                )
-            },
-            unappliedAnswers: payload.unappliedAnswers ?? 0,
-            unaskedChoices: payload.unaskedChoices ?? [],
             clarify: payload.held.map { held in
                 Clarify(
                     held: held,
@@ -861,8 +770,6 @@ public enum InboxAction: Equatable {
     public static func actions(for item: InboxItem) -> [InboxAction] {
         let linear = item.url.map(InboxAction.openInLinear)
         switch item.kind {
-        case .plan:
-            return [linear].compactMap { $0 }
         case .pr:
             let pr = item.review.pullRequest?.url.map(InboxAction.openPR)
             return [pr, linear].compactMap { $0 }

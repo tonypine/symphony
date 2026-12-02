@@ -18,7 +18,6 @@ public enum WorkflowStatesError: LocalizedError, Equatable {
 public struct WorkflowStates: Equatable {
     public var codeReview: String
     public var qa: String
-    public var planReview: String
     public var epicReview: String
     public var ciFix: String
 
@@ -26,7 +25,7 @@ public struct WorkflowStates: Equatable {
     public static let defaults = WorkflowStates()
 
     /// The keys of the phase states, in board order.
-    public static let keys = ["code_review", "qa", "plan_review", "epic_review", "ci_fix"]
+    public static let keys = ["code_review", "qa", "epic_review", "ci_fix"]
 
     /// The values YAML reads as null, which leave a phase without a state. An empty value is null too.
     static let nullValues: Set<String> = ["", "~", "null", "Null", "NULL"]
@@ -34,28 +33,26 @@ public struct WorkflowStates: Equatable {
     public init(
         codeReview: String = "Code Review",
         qa: String = "QA",
-        planReview: String = "Plan Review",
         epicReview: String = "Epic Review",
         ciFix: String = "CI Fix"
     ) {
         self.codeReview = codeReview
         self.qa = qa
-        self.planReview = planReview
         self.epicReview = epicReview
         self.ciFix = ciFix
     }
 
-    /// The five names, in board order, matching `keys`.
+    /// The four names, in board order, matching `keys`.
     public var values: [String] {
-        [codeReview, qa, planReview, epicReview, ciFix]
+        [codeReview, qa, epicReview, ciFix]
     }
 
-    /// The five names, with Symphony's default for a missing key and an empty string for one turned off.
+    /// The four names, with Symphony's default for a missing key and an empty string for one turned off.
     public static func values(in yaml: String) throws -> WorkflowStates {
         let names = try keys.enumerated().map { index, key in
             try name(key, default: defaults.values[index], in: yaml)
         }
-        return WorkflowStates(codeReview: names[0], qa: names[1], planReview: names[2], epicReview: names[3], ciFix: names[4])
+        return WorkflowStates(codeReview: names[0], qa: names[1], epicReview: names[2], ciFix: names[3])
     }
 
     /// The same text with the phase states that differ between `old` and `new` set to their `new` values.

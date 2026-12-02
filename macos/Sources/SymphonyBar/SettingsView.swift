@@ -383,7 +383,7 @@ struct SettingsView: View {
     private var boardStatesBlock: some View {
         SettingsGroup(
             "Board states (saved in symphony.yml)",
-            footer: "issues.states.code_review, .qa, .plan_review, .epic_review and .ci_fix. At startup Symphony "
+            footer: "issues.states.code_review, .qa, .epic_review and .ci_fix. At startup Symphony "
                 + "creates a Linear state with each name in your team, and reports the exact name loudly "
                 + "when one is missing or renamed instead of creating a duplicate. Renamed a state in "
                 + "Linear? Point its field here at the new name. Save checks symphony.yml with symphony "
@@ -392,7 +392,6 @@ struct SettingsView: View {
             SettingsLine("The Linear workflow states Symphony creates for the board's phases. Nothing moves tickets into them yet.")
             WorkflowStateRow(title: "Code review", name: $model.workflowStates.codeReview)
             WorkflowStateRow(title: "QA", name: $model.workflowStates.qa)
-            WorkflowStateRow(title: "Plan review", name: $model.workflowStates.planReview)
             WorkflowStateRow(title: "Epic review", name: $model.workflowStates.epicReview)
             WorkflowStateRow(title: "CI fix", name: $model.workflowStates.ciFix)
             if model.workflowStatesError != nil {

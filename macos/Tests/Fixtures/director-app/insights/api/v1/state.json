@@ -827,7 +827,6 @@
       "in_use": true,
       "kinds": [
         "implementation",
-        "breakdown",
         "rework",
         "landing",
         "code_review",

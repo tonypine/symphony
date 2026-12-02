@@ -28,16 +28,9 @@ public enum ControlAction: Equatable {
     /// Stops the agent running on the ticket.
     case stop(String)
     /// The Director's moves from the Inbox (DD4): each names the ticket; Symphony checks its state.
-    case approvePlan(String)
-    case rework(String, reason: String)
     /// The full reset (design doc D7): close the pull request, branch fresh from main,
     /// back to In Progress. A person's move; agents cannot ask for it.
     case restart(String, reason: String)
-    /// Answers a plan's questions: each pick goes under the request it names.
-    case decisions(String, picks: [DecisionPick])
-    /// Asks for changes to a plan under review: the reason goes on it as a comment, and Symphony revises the plan
-    /// in place, keeping its sub-tickets. `rework` is the rejection that cancels them.
-    case changes(String, reason: String)
     case backlog(String, note: String?)
     /// Drops an open ticket for good (TP-1440's Cancel Ticket…): Symphony moves it to the team's canceled state, ends
     /// its run and closes its pull request; the note goes on its timeline.
@@ -128,23 +121,14 @@ public enum ControlAction: Equatable {
         }
     }
 
-    /// A decision's question and the option the Director picked, or their own words, as `decisions` posts them; a
-    /// plan's pick also names the request comment it answers, so the answer goes under it.
+    /// A decision's question and the option the Director picked, or their own words, as `decide` posts them.
     public struct DecisionPick: Equatable {
         public var question: String
         public var answer: String
-        public var requestCommentID: String?
 
-        public init(question: String, answer: String, requestCommentID: String? = nil) {
+        public init(question: String, answer: String) {
             self.question = question
             self.answer = answer
-            self.requestCommentID = requestCommentID
-        }
-
-        var body: [String: String] {
-            var body = ["question": question, "answer": answer]
-            if let requestCommentID { body["request_comment_id"] = requestCommentID }
-            return body
         }
     }
 
@@ -164,16 +148,8 @@ public enum ControlAction: Equatable {
             return "api/v1/control/handover"
         case .stop:
             return "api/v1/control/stop"
-        case .approvePlan:
-            return "api/v1/control/approve_plan"
-        case .rework:
-            return "api/v1/control/rework"
         case .restart:
             return "api/v1/control/restart"
-        case .decisions:
-            return "api/v1/control/decisions"
-        case .changes:
-            return "api/v1/control/changes"
         case .backlog:
             return "api/v1/control/backlog"
         case .cancel:
@@ -239,9 +215,7 @@ public enum ControlAction: Equatable {
     /// The ticket a Director's move names, nil for the other controls.
     public var moveIdentifier: String? {
         switch self {
-        case let .approvePlan(identifier), let .rework(identifier, _),
-             let .restart(identifier, _),
-             let .decisions(identifier, _), let .changes(identifier, _), let .backlog(identifier, _),
+        case let .restart(identifier, _), let .backlog(identifier, _),
              let .cancel(identifier, _),
              let .move(identifier, _, _),
              let .decide(identifier, _, _, _), let .unblock(identifier), let .undo(identifier):
@@ -283,14 +257,10 @@ public enum ControlAction: Equatable {
             // Without one, Symphony gives the pause its own line.
             let reason = reason.trimmingWhitespace()
             return reason.isEmpty ? [:] : ["reason": reason]
-        case let .stop(identifier), let .approvePlan(identifier), let .unblock(identifier), let .undo(identifier):
+        case let .stop(identifier), let .unblock(identifier), let .undo(identifier):
             return ["issue_identifier": identifier]
-        case let .rework(identifier, reason):
+        case let .restart(identifier, reason):
             return ["issue_identifier": identifier, "reason": reason]
-        case let .restart(identifier, reason), let .changes(identifier, reason):
-            return ["issue_identifier": identifier, "reason": reason]
-        case let .decisions(identifier, picks):
-            return ["issue_identifier": identifier, "picks": picks.map(\.body)]
         case let .backlog(identifier, note), let .cancel(identifier, note):
             return note.map { ["issue_identifier": identifier, "note": $0] } ?? ["issue_identifier": identifier]
         case let .start(identifier, note, slot):
@@ -347,16 +317,8 @@ public enum ControlAction: Equatable {
             return "Couldn't lift the hold"
         case let .stop(identifier):
             return "Couldn't stop \(identifier)"
-        case let .approvePlan(identifier):
-            return "Couldn't approve the plan of \(identifier)"
-        case let .rework(identifier, _):
-            return "Couldn't send \(identifier) to Rework"
         case let .restart(identifier, _):
             return "Couldn't restart \(identifier)"
-        case let .decisions(identifier, _):
-            return "Couldn't send the decisions on \(identifier)"
-        case let .changes(identifier, _):
-            return "Couldn't ask for changes to the plan of \(identifier)"
         case let .backlog(identifier, _):
             return "Couldn't move \(identifier) to Backlog"
         case let .cancel(identifier, _):

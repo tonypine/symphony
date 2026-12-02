@@ -18,7 +18,7 @@ runs:
       # When Anthropic is held.
       - { provider: openrouter, model: acme/chat }  # cheap
   # Plans think hard.
-  breakdown: { effort: xhigh }  # big tickets
+  epic_review: { effort: xhigh }  # big tickets
   qa:
     model: claude-sonnet-5-5
 

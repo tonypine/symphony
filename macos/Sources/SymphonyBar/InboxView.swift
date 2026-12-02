@@ -82,12 +82,6 @@ struct InboxReviewBody: View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.s4) {
             ReviewHeader(item: item, toolbar: InboxToolbar.toolbar(for: item, picks: picks), perform: perform, openTicket: openTicket)
             switch item.kind {
-            case .plan:
-                if let warning = item.review.unappliedAnswersWarning { PlanWarning(text: warning) }
-                if let warning = item.review.unaskedChoicesWarning { PlanWarning(text: warning) }
-                PlanQuestions(questions: item.review.questions, picks: picks, pick: pick, writeIn: writeIn, narrow: narrow)
-                BriefSections(brief: item.review.brief)
-                if !item.review.subTickets.isEmpty { SubTicketsCard(tickets: item.review.subTickets) }
             case .pr:
                 if let pullRequest = item.review.pullRequest { ChecksCard(pullRequest: pullRequest) }
                 BriefSections(brief: item.review.brief)
@@ -223,8 +217,7 @@ private struct ActionButtons: View {
     }
 }
 
-/// A brief in its parts, or as text when it didn't parse. A plan's questions are not the brief's: they are its requests
-/// (`PlanQuestions`).
+/// A brief in its parts, or as text when it didn't parse.
 private struct BriefSections: View {
     let brief: InboxReview.Brief?
 
@@ -302,126 +295,6 @@ private struct ReviewLineView: View {
             }
         }
         .font(DesignTokens.TypeStyle.body.font)
-    }
-}
-
-/// A warning on a plan under review, above its questions.
-private struct PlanWarning: View {
-    let text: String
-
-    var body: some View {
-        // Only the triangle takes status.you: orange text on white is below 4.5:1 in light.
-        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(DesignTokens.Status.you.tint)
-                .accessibilityHidden(true)
-            Text(text)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .font(DesignTokens.TypeStyle.secondary.font)
-    }
-}
-
-/// C16: a plan's open questions, each a request its plan run raised: what it asks, what happened and what waits if
-/// nobody answers, then its options as N7 cards with the recommended one picked to start with, and the write-in
-/// (N11) for an answer in the Director's own words. Send Decisions sends every answer.
-private struct PlanQuestions: View {
-    let questions: [InboxReview.Action]
-    var picks = DecisionPicks()
-    var pick: (Int, Int) -> Void = { _, _ in }
-    var writeIn: (String, Int) -> Void = { _, _ in }
-    var narrow = false
-
-    var body: some View {
-        ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
-            PlanQuestionCard(
-                index: index,
-                count: questions.count,
-                question: question,
-                picks: picks,
-                pick: { pick($0, index) },
-                writeIn: { writeIn($0, index) },
-                narrow: narrow
-            )
-        }
-    }
-}
-
-private struct PlanQuestionCard: View {
-    let index: Int
-    let count: Int
-    let question: InboxReview.Action
-    let picks: DecisionPicks
-    let pick: (Int) -> Void
-    let writeIn: (String) -> Void
-    var narrow = false
-    @FocusState private var writeInFocused: Bool
-
-    private var picked: Int? { question.decision.flatMap { picks.pick(index, in: $0) } }
-    private var writeInPicked: Bool { picked == question.writeInIndex }
-
-    var body: some View {
-        Card(title: count == 1 ? "Your decision" : "Your decision \(index + 1) of \(count)") {
-            VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
-                if let text = question.question {
-                    ChipText(text: text, font: DecisionType.questionFont)
-                        .accessibilityAddTraits(.isHeader)
-                        .qaPart("question")
-                }
-                ForEach(Array(question.whyParagraphs.enumerated()), id: \.offset) { _, paragraph in
-                    ChipText(text: paragraph)
-                }
-                if let ifUnanswered = question.ifUnanswered {
-                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                        Image(systemName: "exclamationmark.triangle")
-                            .foregroundStyle(DesignTokens.Status.you.tint)
-                            .accessibilityHidden(true)
-                        ChipText(text: ifUnanswered, lead: "If you don't answer:")
-                    }
-                }
-                OptionCardList(
-                    title: "Decision \(index + 1), \(question.question ?? "")",
-                    cards: OptionCard.cards(for: question, writeIn: true),
-                    selected: picked,
-                    selectable: true,
-                    narrow: narrow,
-                    choose: pick
-                )
-                .qaPart("options")
-                if writeInPicked {
-                    WriteInField(initialText: picks.writeIns[index] ?? "", commit: writeIn, focused: $writeInFocused)
-                        .qaPart("write-in")
-                }
-            }
-            .font(DesignTokens.TypeStyle.body.font)
-        }
-        .qaSection(QAElementNames.decision(index + 1))
-        // Picking the write-in puts the keyboard in its field.
-        .onChange(of: writeInPicked) { _, picked in writeInFocused = picked }
-    }
-}
-
-private struct SubTicketsCard: View {
-    let tickets: [InboxReview.SubTicket]
-
-    var body: some View {
-        Card(title: "Sub-tickets") {
-            VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-                ForEach(Array(tickets.enumerated()), id: \.offset) { index, ticket in
-                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                        Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                        Text(ticket.identifier).font(DesignTokens.TypeStyle.rowTitle.font)
-                        Text(ticket.title ?? "").lineLimit(1)
-                        Spacer(minLength: DesignTokens.Space.s2)
-                        if let state = ticket.state {
-                            Text(state).font(DesignTokens.TypeStyle.secondary.font).foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
     }
 }
 

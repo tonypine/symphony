@@ -116,7 +116,7 @@ public enum PeekPresentation {
 }
 
 /// What the peek reads beside the entry's own reference: the Inbox (a ticket waiting on the Director brings where it
-/// sits and its review brief), the Initiatives (a plan's sub-tickets, a sub-ticket's parent), Symphony's state and the
+/// sits and its review brief), the Initiatives (an epic's sub-tickets, a sub-ticket's parent), Symphony's state and the
 /// ticket page's endpoint, `/api/v1/:issue_identifier`.
 public struct PeekSources: Equatable {
     public var inbox: [InboxItem]
@@ -319,9 +319,7 @@ public struct TicketPeek: Equatable {
             parent = Parent(text: row(known.identifier, title: known.title, state: nil).text, children: [])
         }
 
-        let subTickets: [Row] = if let plan = item?.review.subTickets, !plan.isEmpty {
-            plan.map { row($0.identifier, title: $0.title, state: $0.state, url: $0.url) }
-        } else if let known = endpoint?.subTickets, !known.isEmpty {
+        let subTickets: [Row] = if let known = endpoint?.subTickets, !known.isEmpty {
             known.map { row($0) }
         } else {
             (initiative?.subTickets ?? []).map { row($0.identifier, title: $0.title, state: $0.state, url: $0.url) }

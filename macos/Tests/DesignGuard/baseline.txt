@@ -50,7 +50,7 @@ SymphonyBar/GitHubUpdatesSetupView.swift field 1
 SymphonyBar/InboxMoveViews.swift color 5
 SymphonyBar/InboxMoveViews.swift button 2
 SymphonyBar/InboxMoveViews.swift field 1
-SymphonyBar/InboxView.swift color 13
+SymphonyBar/InboxView.swift color 10
 SymphonyBar/InboxView.swift number 2
 SymphonyBar/InboxView.swift button 1
 SymphonyBar/InsightsView.swift color 3
