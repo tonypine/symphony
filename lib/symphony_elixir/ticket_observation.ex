@@ -58,7 +58,6 @@ defmodule SymphonyElixir.TicketObservation do
 
   alias SymphonyElixir.Linear.{Issue, Usage, Webhook}
   alias SymphonyElixir.Pauses.Projector
-  alias SymphonyElixir.PlanBrief
   alias SymphonyElixir.Routing.{PollScope, Resolver}
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
@@ -198,8 +197,6 @@ defmodule SymphonyElixir.TicketObservation do
     missing) and the poll did not return are read by id, at most 50 a run, and filed (counted
     under `unobserved_filled`). One Linear does not return (archived or deleted) is marked
     `not_found_at` and not read again.
-  - each record in `Plan Review` whose capture of the plan's brief failed (`plan_brief_error`) is
-    captured again (`SymphonyElixir.PlanBrief.retry_failed/3`).
 
   `opts`: `:tracker` (default `SymphonyElixir.Tracker`), `:task_supervisor` (default
   `SymphonyElixir.TaskSupervisor`), and those of `observe/3`.
@@ -320,7 +317,6 @@ defmodule SymphonyElixir.TicketObservation do
             do: reproject(repo_key, record.issue_id, TicketState.projection_of(mark), Map.get(polled, record.issue_id), tracker)
 
         fill_unobserved(repo_key, records, polled, tracker, opts)
-        PlanBrief.retry_failed(repo_key, records, [])
 
       {:error, reason} ->
         Logger.warning("Ticket reconcile: the records could not be read repo_key=#{repo_key}: #{inspect(reason)}")

@@ -4,8 +4,6 @@ defmodule SymphonyElixir.DirectorLabelsTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{AuditLog, DirectorLabels, RunStore, TicketState}
-  alias SymphonyElixir.Dispatch.Candidates
-  alias SymphonyElixir.Linear.Issue
 
   @moduletag :tmp_dir
 
@@ -32,7 +30,7 @@ defmodule SymphonyElixir.DirectorLabelsTest do
       orchestrator: self(),
       audit_log: [dir: tmp_dir],
       records: records,
-      escalate_labels: ["needs-human", "plan", "breakdown", "security"]
+      escalate_labels: ["needs-human", "security"]
     ]
 
     %{repo: repo, ticket: ticket, opts: opts}
@@ -49,38 +47,40 @@ defmodule SymphonyElixir.DirectorLabelsTest do
   test "lists the toggles: the labels Symphony reads, then the escalate labels they don't name" do
     toggles = DirectorLabels.toggles(escalate_labels: ["needs-human", "Plan", " security ", "Security", "Blocked", "", nil])
 
+    # `plan` is no label Symphony reads: named in the escalate labels, it is one of those.
     assert Enum.map(toggles, & &1.label) ==
-             ~w(plan type:bug type:feature qa:skip skip-update-hold qa:live qa:fixture needs-human security)
+             ~w(type:bug type:feature qa:skip skip-update-hold qa:live qa:fixture needs-human Plan security)
 
-    assert %{title: "Plan", aliases: ["breakdown"], effect: "Groom into sub-tickets before any work starts"} = hd(toggles)
+    assert %{title: "Plan", aliases: [], effect: "Code Review asks you before approving"} = Enum.find(toggles, &(&1.label == "Plan"))
     assert %{title: "Skip QA", effect: "Once approved, it goes on without a QA pass"} = Enum.find(toggles, &(&1.label == "qa:skip"))
     assert %{title: "security", effect: "Code Review asks you before approving"} = List.last(toggles)
-    assert Enum.map(DirectorLabels.toggles(), & &1.label) == ~w(plan type:bug type:feature qa:skip skip-update-hold qa:live qa:fixture)
+    assert Enum.map(DirectorLabels.toggles(), & &1.label) == ~w(type:bug type:feature qa:skip skip-update-hold qa:live qa:fixture)
   end
 
-  test "adds Plan: Linear first, then the record, the event, the audit and a refresh at once", ctx do
+  test "adds Bug: Linear first, then the record, the event, the audit and a refresh at once", ctx do
     %{ticket: ticket, repo: repo} = ctx
-    refute Issue.breakdown?(Candidates.issue_from_record(record(ticket)))
 
-    assert {:ok, payload} = DirectorLabels.set(ticket.issue_identifier, "Plan", :add, ctx.opts)
+    assert {:ok, payload} = DirectorLabels.set(ticket.issue_identifier, "Type:Bug", :add, ctx.opts)
     assert payload.action == "add_label"
     assert payload.issue_identifier == ticket.issue_identifier
-    assert on(payload) == ["plan"]
-    assert %{label: "plan", title: "Plan", on: true} = hd(payload.labels)
+    assert on(payload) == ["type:bug"]
+    assert %{label: "type:bug", title: "Bug", on: true} = hd(payload.labels)
 
     issue_id = ticket.issue_id
-    assert_received {:tracker, :add, ^issue_id, "plan"}
+    assert_received {:tracker, :add, ^issue_id, "type:bug"}
     assert_received {:"$gen_cast", {:request_refresh, ^repo, :now}}
-    assert record(ticket).labels == ["frontend", "plan"]
-    assert Issue.breakdown?(Candidates.issue_from_record(record(ticket)))
+    assert record(ticket).labels == ["frontend", "type:bug"]
 
-    assert [%{payload: %{action: "add_label", label: "plan"}, summary: %{title: "The Director added the plan label"}}] = actions(ticket)
+    assert [%{payload: %{action: "add_label", label: "type:bug"}, summary: %{title: "The Director added the type:bug label"}}] = actions(ticket)
 
     {:ok, stream} = AuditLog.query(dir: ctx.tmp_dir, event_type: "director_move")
-    assert [%{"move" => "add_label", "label" => "plan", "label_title" => "Plan"}] = Enum.to_list(stream)
+    assert [%{"move" => "add_label", "label" => "type:bug", "label_title" => "Bug"}] = Enum.to_list(stream)
+
+    # The plan label is no toggle any more: a ticket is planned by the Conductor whatever its labels.
+    assert {:error, {:conflict, _message}} = DirectorLabels.set(ticket.issue_identifier, "Plan", :add, ctx.opts)
   end
 
-  test "removes a label, and Plan off removes the older breakdown name too", ctx do
+  test "removes a label", ctx do
     assert {:ok, _payload} = DirectorLabels.set(ctx.ticket.issue_id, "qa:skip", :add, ctx.opts)
     assert {:ok, payload} = DirectorLabels.set(ctx.ticket.issue_identifier, "QA:SKIP", :remove, refresh_opts(ctx))
     assert payload.action == "remove_label"
@@ -88,17 +88,8 @@ defmodule SymphonyElixir.DirectorLabelsTest do
     assert record(ctx.ticket).labels == ["frontend"]
     assert_received {:tracker, :remove, _issue_id, "qa:skip"}
 
-    old = %{ctx.ticket | labels: ["Breakdown", "plan", "frontend"]}
-    assert {:ok, %{labels: [%{label: "plan", on: true} | _rest]}} = DirectorLabels.labels(old.issue_id, Keyword.put(ctx.opts, :records, [old]))
-    assert {:ok, payload} = DirectorLabels.set(old.issue_identifier, "breakdown", :remove, Keyword.put(ctx.opts, :records, [old]))
-    assert on(payload) == []
-    assert_received {:tracker, :remove, _issue_id, "Breakdown"}
-    assert_received {:tracker, :remove, _issue_id, "plan"}
-    assert record(ctx.ticket).labels == ["frontend"]
-
     assert ctx.ticket |> actions() |> Enum.map(&{&1.payload.action, &1.summary.title}) |> Enum.sort() == [
              {"add_label", "The Director added the qa:skip label"},
-             {"remove_label", "The Director removed the plan label"},
              {"remove_label", "The Director removed the qa:skip label"}
            ]
   end

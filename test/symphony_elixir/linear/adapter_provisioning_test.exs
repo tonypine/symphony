@@ -398,13 +398,13 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
           name
         end
 
-      assert length(sent) == 5
-      assert log =~ "10 created, 0 already present, 0 failed"
+      assert length(sent) == 4
+      assert log =~ "9 created, 0 already present, 0 failed"
     end
 
     test "creates a missing CI Fix in a team that lacks it, against a Linear that requires the color" do
       put(:teams, {:ok, @teams_response})
-      present = ["Code Review", "QA", "Plan Review", "Epic Review"]
+      present = ["Code Review", "QA", "Epic Review"]
       put(:workflow_states, {:ok, %{"data" => %{"workflowStates" => %{"nodes" => Enum.map(present, &state_node/1)}}}})
 
       labels = Enum.map(StateProvisioning.labels(), &%{"id" => "l-#{&1}", "name" => &1, "team" => @team})
@@ -417,7 +417,7 @@ defmodule SymphonyElixir.Linear.AdapterProvisioningTest do
       assert_received {:create_workflow_state_variables, %{name: "CI Fix", teamId: "t1", color: "#" <> _hex}}
       refute_received {:create_workflow_state_variables, _variables}
       assert log =~ "Created Linear workflow state \"CI Fix\" in team \"TP\""
-      assert log =~ "State provisioning: 1 created, 9 already present, 0 failed"
+      assert log =~ "State provisioning: 1 created, 8 already present, 0 failed"
     end
   end
 

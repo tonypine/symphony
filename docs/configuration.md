@@ -92,7 +92,7 @@ id to `route.projects`), a route value Linear has no project or team for, two re
 tickets, and a route that has matched nothing for 24 hours. It flags each repository with no Linear
 team (an error), and one whose team is found only through its projects or tickets (a warning,
 with a fix that sets `route.team`). In each routed Linear team it checks the labels Symphony
-applies or reads (`Blocked`, `Needs Decision`, the CI labels, `plan`, `qa:skip`, each `escalate.labels` entry and the others), with a fix that
+applies or reads (`Blocked`, `Needs Decision`, the CI labels, `qa:skip`, each `escalate.labels` entry and the others), with a fix that
 creates a missing one; a label one typo away from one of them; the deprecated `human-action`
 label in `escalate.labels` (a fix removes it) or on open tickets; and tickets whose `Blocked` or
 `Needs Decision` label disagrees with the hold Symphony keeps, with a fix that re-syncs the label.
@@ -148,7 +148,8 @@ set (TP-1535). A row with nothing in its place drops a key that no longer does a
 `execution.concurrency.forced_stale_after_hours` are removed with the force feature (TP-1611), so a
 ticket carrying the old label is dispatched like any other; `execution.concurrency.finishing_max`,
 `execution.concurrency.max_by_issue_state` and `execution.concurrency.epic_lanes` are removed once a
-slot belongs to one ticket until it is done (TP-1616).
+slot belongs to one ticket until it is done (TP-1616); `issues.states.plan_review`, `runs.breakdown`
+and `phases.breakdown` are removed with the `Plan Review` state and the `breakdown` run kind.
 
 - Symphony migrates the file once when it starts (`symphony` and `symphony run`), and logs a note.
   `symphony config migrate --config <file>` does the same by hand.
@@ -255,7 +256,6 @@ issues:
     waiting_on_sub_issues: Waiting on sub-tickets
     code_review: Code Review
     qa: QA
-    plan_review: Plan Review
     epic_review: Epic Review
     ci_fix: CI Fix
 ```
@@ -269,10 +269,7 @@ issues:
   names a project by any of them polls its issues, as Linear does. A project's optional `"teams"`
   lists its team keys; without it, the project is in the teams of its issues. Symphony writes into
   the file as into Linear: a state move (with an entry in the issue's `"history"`), a label, a
-  comment and a reply (`"comments"`), each moving the issue's `"updatedAt"`. With an issues file a
-  plan's review brief comment is read from the file instead of Linear when the plan enters
-  `Plan Review` (the rest of its brief comes from the tickets' records), so the Inbox, built from
-  the records, lists it there.
+  comment and a reply (`"comments"`), each moving the issue's `"updatedAt"`.
 - `poll_interval_ms`: issue candidate polling cadence. Each scheduler tick costs roughly one Linear
   request per running, watched, and due-repo lookup (about 3 per tick with work in flight), so the
   default `30000` spends about 360 of a personal key's 2,500 requests/hour before agent tool calls.
@@ -300,49 +297,24 @@ issues:
   goes to `Done` on merge as before. Tickets that went `Done` before this wait existed are not
   revisited: `mix symphony.done_with_open_subtickets --config /path/to/symphony.yml` lists every
   parent in a terminal state with sub-tickets still open, without changing anything. When it cannot
-  read a repository, it names that repository above the list and exits non-zero. The plan
-  run ends with the parent in `states.plan_review` and its sub-tickets in `Backlog`. A person
-  approves the plan with Approve Plan in the Director, which moves the parent
-  from `states.plan_review` to this state, and on the next poll Symphony moves every sub-ticket still in
-  `Backlog` to `Todo` (blocked-by links keep the order); Reject Plan, which moves the parent to
-  `Rework` instead, cancels the sub-tickets the rejected plan run created and re-plans. Each batch is listed
-  in one comment on the parent. Agents cannot move an issue here
-  (`linear_update_state` refuses it). On every poll Symphony also moves a plan ticket it
-  finds `In Progress` with open sub-tickets of an approved plan here (some sub-ticket left
-  `Backlog`), so `In Progress` only holds issues an agent is working, after a fresh read confirms it is still `In Progress`; that move is not an approval and
-  promotes nothing, even if Symphony and the reviewer share one Linear user. Create it in Linear as a started state just
+  read a repository, it names that repository above the list and exits non-zero. Agents cannot move an issue here
+  (`linear_update_state` refuses it). Create it in Linear as a started state just
   after In Progress. At startup Symphony checks the configured teams have it; when it is missing,
   Symphony logs a warning and parents keep waiting `In Progress` until restart.
 
-  Three ways a plan moves forward besides approval, and when each applies:
-  - **Resume:** a parent in `Todo` or `In Progress` whose open sub-tickets are all still in
-    `Backlog` (and none `Done`) was never approved, so it is neither held nor moved here: it gets
-    a plan run that picks the plan up from the ticket's record, keeps every artifact and sub-ticket
-    already made, files what is left and hands the parent over to `states.plan_review`. Use it after a plan run
-    stopped midway, for example on Linear's usage limit.
-  - **Revise:** a person's comment on a parent in `states.plan_review` whose plan is not approved
-    moves it to `Rework`, and the plan run edits the plan in place: it rewrites the artifact
-    comments, sets the blockers of, files or cancels `Backlog` sub-tickets (`linear_update_subissue`
-    refuses any other), replies under each comment and hands the parent back to `states.plan_review`. Only
-    `states.plan_review` triggers it. Symphony's own comments (the review brief, headed
-    `## Review brief`, among them), a supervisor's notes
-    (starting `Supervisor review:` or `Supervisor note:`) and integration bots' comments start
-    nothing. A comment made while the run works
-    is picked up once the parent is back in `states.plan_review`, unless the run answered it. A comment on
-    an approved plan changes nothing: under a new top-level comment Symphony replies once that, if
-    it asks for a plan change, `Rework` re-plans it.
-  - **Re-plan:** moving the parent to `Rework` makes the plan again from scratch, as above.
-
 - `states.human_review`: retired with the `Human Review` state. A config that still sets it loads
   with a deprecation warning and the key is dropped: a decision request pauses the ticket in its
-  phase on a **Needs Decision** hold, and a plan waits in `states.plan_review`. `In Review` and
-  `Human Review` are retired states (`TransitionGuard.retired_states/0`): the guard refuses every
+  phase on a **Needs Decision** hold. `In Review`, `Human Review` and `Plan Review` are retired
+  states (`TransitionGuard.retired_states/0`): the guard refuses every
   move into them, and at startup Symphony logs each ticket still in one at error level and lists
   it in the dashboard's **Drain report** with the move that frees it.
 
-- `states.code_review`, `states.qa`, `states.plan_review`, `states.epic_review` and `states.ci_fix`:
+- `states.plan_review`: retired with the `Plan Review` state. A config that still sets it is
+  migrated at load and the key is dropped.
+
+- `states.code_review`, `states.qa`, `states.epic_review` and `states.ci_fix`:
   the machine-owned phase states — the board columns — defaulting to `Code Review`, `QA`,
-  `Plan Review`, `Epic Review` and `CI Fix`; `null` turns one off. At startup Symphony finds each
+  `Epic Review` and `CI Fix`; `null` turns one off. At startup Symphony finds each
   one in the configured teams (the `issues` team and each repository's: its `route.team`, else the
   teams of the projects its route names, else the teams of the tickets it polls) and creates it as a started state when it is missing, logging what
   it created; a second start finds them all and creates nothing. A state renamed or deleted in
@@ -353,9 +325,7 @@ issues:
   parent whose sub-issues are all terminal (pass -> `Done`; gaps -> each defect filed as a follow-up
   sub-ticket in `Todo` under the same epic with the epic's priority, with the parent back in
   `Waiting on sub-tickets`). They sit in Linear's `started` group, beside `In Progress`, so they
-  read as active columns;
-  `states.plan_review` is the one person-owned state of the five: it is never dispatched, and an
-  issue in it waits for the person reviewing the plan.
+  read as active columns.
 
 For Linear, configure at least one global scope under `issues.linear.scope` or repo-level route
 selector under `repositories[].route`.
@@ -402,7 +372,6 @@ repositories:
       fetch_before_dispatch: true
     runs:
       default: { provider: openrouter, model: anthropic/claude-sonnet-4.5 }
-      breakdown: { provider: anthropic, model: claude-opus-5-5, effort: xhigh }
 ```
 
 - `key`: unique repo key used in dashboards, run records, and prompt context. Keys must also remain
@@ -465,9 +434,7 @@ repositories:
 - `state_machine`: retired. Every repo runs the one ticket state machine of
   [`docs/design/state-machine.md`](design/state-machine.md); a config that still sets the key loads
   with a deprecation warning and the key is dropped. Dispatch picks up `states.active` and the
-  phase states (`states.code_review`, `states.qa`, `states.epic_review`, `states.ci_fix`), never
-  `states.plan_review`: it is the epic path's person-owned plan review — where a plan parent's
-  handoff lands, and where the person reviewing the plan approves it or sends it back. Work is
+  phase states (`states.code_review`, `states.qa`, `states.epic_review`, `states.ci_fix`). Work is
   reviewed in the `Code Review` state, so the reviewer must be on: with `code_review.enabled`
   off, `Code Review` tickets are parked (a `code_review_reviewer_disabled` signal is recorded)
   instead of being dispatched. A
@@ -1104,7 +1071,6 @@ runs:
     fallbacks:
       - { model: claude-sonnet-5-5 }
       - { harness: codex, provider: openai, model: gpt-5.5 }
-  breakdown: { effort: xhigh }
   landing: { model: claude-sonnet-5-5, effort: low }
   ci_fix: { provider: openrouter, model: deepseek/deepseek-flash }
   qa: { harness: codex, provider: openai, model: gpt-5.5 }
@@ -1138,9 +1104,7 @@ Symphony classifies each run when it dispatches it. The first match wins:
 
 | Kind | The run |
 | --- | --- |
-| `breakdown` | A plan ticket in `Rework`: its rejected plan is made again. |
 | `epic_review` | A plan ticket whose sub-issues are all terminal: the epic review. |
-| `breakdown` | Any other plan ticket: a new, resumed or revised plan. |
 | `landing` | A ticket in `Merging`. |
 | `rework` | A ticket in `Rework`. |
 | `code_review` | A ticket in `Code Review`: the Code Review run and its reviewer. |
@@ -1289,7 +1253,7 @@ by its key (`repositories[web].runs.landing`).
 | Cause | Message |
 | --- | --- |
 | A run kind resolves no harness, provider or model | ``runs.implementation resolves no harness; set `harness` there or in runs.default`` |
-| An entry that is not `default` or a run kind | `runs.deploy is not a run kind; expected default or one of: implementation, breakdown, ...` |
+| An entry that is not `default` or a run kind | `runs.deploy is not a run kind; expected default or one of: implementation, rework, ...` |
 | An unknown key in an entry | ``runs.default has unknown key `runtime`; expected any of: harness, provider, model, effort, small_model, command, fallbacks`` |
 | An unknown harness, provider or effort | `repositories[web].runs.landing.effort must be one of: low, medium, high, xhigh, max` |
 | A provider the harness does not reach | `runs.qa runs the codex harness on anthropic, which it cannot reach; codex runs on: openai, opencode-go` |
@@ -1318,7 +1282,7 @@ set the model or effort (such as `runs.landing.model` or `repositories[api].runs
   `` execution.harnesses.claude.small_model.openrouter: OpenRouter has no model `acme/typo` ``. The
   small model needs no `tools`;
 - a warning when `effort` is set for a model that does not list `reasoning`:
-  `` runs.breakdown.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort xhigh ``.
+  `` runs.implementation.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort xhigh ``.
 
 When the API cannot be reached, `check` prints a warning and does not fail. Before an OpenRouter
 run starts, Symphony looks the model up the same way: a model without `tools` fails the run before
@@ -1721,7 +1685,7 @@ event): the newest of the workspace's head, the PR's head and a run's recorded u
 unpushed work is pushed first, the workspace is reset only when it holds no local change and no
 commit the PR lacks, and a workspace with either is `blocked` naming it.
 
-The instructions that write walkthroughs (the plan pipeline, the plan run, new issues filed during a
+The instructions that write walkthroughs (the plan pipeline, new issues filed during a
 run, and the ticket templates) ask for plain steps that name no test and no check. A step that needs
 an environment QA lacks (a signed build, a device, real credentials) is an acceptance criterion
 asking for an automated harness; a judgment by sight, or a step that needs a QA tool, ends with
@@ -1934,7 +1898,7 @@ still read, by Code Review, until the block is removed. Each rule's new home:
 
 | Rule | Home |
 | --- | --- |
-| `labels` (an escalation label other than `plan` / `breakdown`) | Needs Decision hold on an approved Code Review |
+| `labels` (an escalation label) | Needs Decision hold on an approved Code Review |
 | `ticket_patterns` | Needs Decision hold on an approved Code Review |
 | `paths` | informs the Code Review reviewer; asks a person on approval with `on_match.paths: ask` |
 | `diff_patterns` | informs the Code Review reviewer, or asks (`on_match.diff_patterns`) |
@@ -2977,7 +2941,7 @@ they are.
 
 **Move** (`POST /api/v1/control/move` with `issue_identifier`, `to` and an optional `note`) puts any
 ticket Symphony tracks in any phase the repo's workflow names, the `phases` `GET /api/v1/state`
-lists: Backlog, the active states, Code Review, QA, Plan Review, Epic Review, CI Fix, the waiting
+lists: Backlog, the active states, Code Review, QA, Epic Review, CI Fix, the waiting
 state and the closed states. Whoever set the ticket's phase, Symphony or Linear (a ticket a person
 just created in Todo), the move makes it Symphony's. A move made in Linear by hand changes nothing in
 Symphony, so this is the way to move one freely. The ticket keeps its workspace, branch and pull request; nothing is
@@ -3345,9 +3309,7 @@ after a run and holding for an operator's stop. It takes them from their records
 never from Linear: a running ticket whose record left the active states stops its run and a stopped
 ticket stays skipped while its record is a candidate. A record marked removed reads as a ticket that
 is gone; a ticket with no observed record is not judged that cycle, as when a read fails. Each keeps
-the text Symphony already holds for it (the poll's, else its run's). A watched plan parent in Plan
-Review is taken from its record too, and nothing reads its comments: a person changes a plan through
-the Director (Ask for Changes), never by a comment in Linear. A retry, a new ticket's settle, the
+the text Symphony already holds for it (the poll's, else its run's). A retry, a new ticket's settle, the
 parking and closing of a parent waiting on its sub-tickets, a Conductor turn on such a parent and the
 usage-limit canary read their tickets from the records as well.
 
@@ -3376,7 +3338,7 @@ record is closed is never moved by it, and a later poll of the same merged PR mo
 **Hand moves.** The phase Symphony owns is not read back from Linear. A ticket's
 phase is Symphony's once Symphony or the Director moved it (a claim, a handoff, a verdict, a move
 from the app, an agent's own move through its Linear tool, such as a CI Fix run sending its ticket
-to Rework or a plan run handing its plan to Plan Review); each of those writes the record before
+to Rework); each of those writes the record before
 Linear is asked. A phase only an observation wrote, such as a new ticket's Todo, is Linear's. When a
 read of Linear (the poll, a by-id read, the PR and CI watcher or a webhook delivery) finds a ticket
 whose phase is Symphony's in another state, someone moved it by hand: the record keeps its phase,
@@ -3627,7 +3589,7 @@ a restart. The prompt lives in `priv/conductor/prompt.md` (Grooming's in
 
 **Grooming** (`grooming`). The Conductor's first turn on a ticket, before any run works on it: it
 reads what was asked and writes the ticket's plan. It is due when a ticket's first run is about to
-start (an implementation run, or the plan run of a ticket labelled `plan` or `breakdown`), the
+start (an implementation run), the
 ticket has no plan, and no run other than the Conductor's ever started on it. A ticket that already
 has a run or a plan is never groomed, so a ticket in flight when the junction is turned on goes on
 exactly as before.
@@ -3660,7 +3622,7 @@ exactly as before.
 - A `split` is carried out once the plan is recorded, and the run does not start (**The tree**,
   below). Where the waiting state is off (`issues.states.waiting_on_sub_issues`), the plan is
   recorded as a `single` one, with a warning in the log, and the run starts.
-- A ticket labelled `plan` or `breakdown` is groomed like any other and gets no plan run. Once its
+- A ticket labelled `plan` or `breakdown` is groomed like any other. Once its
   plan is written Symphony takes the label off, in the tracker and on the ticket's record, says so
   in a status note, and the next dispatch starts its first coding run.
 - A question (`ask_person`) holds the ticket as any other question does, and no plan is written;
@@ -3996,24 +3958,21 @@ the fix is to delete the line.
 
 **Waiting on you.** The list `/api/v1/state` returns as `waiting_on_you`, which the dashboard and
 the menu bar app show, is the Mac app's Inbox (`GET /api/v1/inbox`) in short. Symphony builds it on
-each read from its own records of the tickets, with no Linear request: a plan in
-`issues.states.plan_review` with the brief Symphony read when it entered review, each open
+each read from its own records of the tickets, with no Linear request: each open
 question, each pause a person may release, and the quality gate's holds and skips. An answer, an
 Unblock or a Stop shows on the very next read, and the list is served while Linear is
 unreachable. A ticket a run is working on lists nothing, but a run whose step paused on a question
 is waiting, not working, so its question lists the moment the step pauses.
 `polling.interval_ms` no longer paces it. Each entry has
-`issue_identifier`, `repo_key`, `title`, `url`, `state`, `kind` (`action` for an open request,
-`plan` for a `plan` or `breakdown` parent in `Plan Review`; `clarify` for a quality gate hold or
+`issue_identifier`, `repo_key`, `title`, `url`, `state`, `kind` (`action` for an open request;
+`clarify` for a quality gate hold or
 skip; `blocked` for a ticket an access hold pauses in place, with the reason the hold
 recorded and what clears it), `decision` (true for a request with options, which the app calls a
 Decision as the Inbox does; false for an older hand-written request with steps and every other
-kind), `headline` (its one-line ask: the text after `**What to review:**` in the latest
-`## Review brief` comment, the request's title, or what the quality gate asks), `waiting_since` and
+kind), `headline` (its one-line ask: the request's title, or what the quality gate asks), `waiting_since` and
 `waiting_seconds`; `counts.waiting_on_you` is their number. A ticket the orchestrator sees running,
-or watches outside `Plan Review`, is dropped — unless a hold pauses it, which is what waits on the
-Director. A plan that leaves `Plan Review` (approved, or sent to `Rework`) drops out on the next
-read. It doesn't depend on `human_actions.enabled`.
+or watches, is dropped — unless a hold pauses it, which is what waits on the
+Director. It doesn't depend on `human_actions.enabled`.
 `inbox_read` is always true, since the list is read from the records on each request; it stays in
 the payload for the Mac app, which waits for it before it remembers what already waits, so nothing
 that was there notifies.
@@ -4157,7 +4116,7 @@ _Symphony posts a new update when this list changes · list `b1712c40`_
 The list of steps a run of each kind follows: for an implementation run, writing the code, building
 it, checking it, testing it, running its window tests in the QA VM and handing it off; for a rework run, reading the open findings first; for a CI Fix run, fixing the failed check and running it again before the push. Each kind under `phases` (a run kind:
 `implementation`, `rework`, `ci_fix`, `review_feedback`, `qa`, `code_review`, `landing`,
-`breakdown`, `epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
+`epic_review`; not `conductor`, which takes no step list) holds one setting, its `steps` list. A kind the file doesn't set follows
 its default list; a `symphony.yml` with no `phases` key follows every default. `symphony workflow
 preview` prints the list a run will follow above its prompt (`--kind` names the run kind, default
 `implementation`), so a change to the list shows in the next preview. The step runner

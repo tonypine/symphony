@@ -347,9 +347,9 @@ defmodule SymphonyElixir.EpicReviewTest do
       refute EpicReview.epic_review_run?(epic(%{labels: []}), settings!())
       # Every child re-parented to another epic while it waits: none left, so it closes out.
       assert EpicReview.epic_review_run?(epic(%{sub_issues: []}), settings!())
-      # No sub-issues outside the waiting state: no plan yet, the plan run's.
+      # No sub-issues outside the waiting state: not ready for its close.
       refute EpicReview.epic_review_run?(epic(%{state: "In Progress", sub_issues: []}), settings!())
-      refute EpicReview.epic_review_run?(epic(%{state: "Rework"}), settings!())
+      assert EpicReview.epic_review_run?(epic(%{state: "Rework"}), settings!())
       refute EpicReview.epic_review_run?(%Issue{id: "x", state: nil}, settings!())
     end
 
@@ -470,7 +470,6 @@ defmodule SymphonyElixir.EpicReviewTest do
   describe "run/3 when the review does not apply" do
     test "skips every other ticket without reading anything" do
       assert :skip = run(epic(%{labels: []}))
-      assert :skip = run(epic(%{state: "Rework"}))
       assert :skip = run(%{}, [])
 
       assert :skip = EpicReview.run(epic(), nil, default_opts())

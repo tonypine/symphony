@@ -13,7 +13,6 @@ defmodule SymphonyElixir.Orchestrator do
     AgentTelemetry,
     Artifacts,
     AuditLog,
-    BreakdownReview,
     BuildInfo,
     CiPoller,
     CiWait,
@@ -29,7 +28,6 @@ defmodule SymphonyElixir.Orchestrator do
     InstructionsHold,
     Notifications,
     Pauses,
-    PlanReview,
     Providers,
     ProviderUsage,
     PrReviewPoller,
@@ -203,7 +201,6 @@ defmodule SymphonyElixir.Orchestrator do
       budget_daily_paused_logged: false,
       budget_exhausted: MapSet.new(),
       parked_parents: MapSet.new(),
-      breakdown_reviews: %{},
       merging_ci_waits: %{},
       # The tickets that hold a dispatch slot, by issue id (`SymphonyElixir.Dispatch.Slots`), with a
       # live run or without one: each one's identifier, state, repository and since when it holds it.
@@ -2611,11 +2608,6 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   @doc false
-  @spec review_breakdown_parents_for_test([Issue.t()], term(), keyword()) :: term()
-  def review_breakdown_parents_for_test(issues, %State{} = state, opts \\ []) when is_list(issues),
-    do: issues |> review_breakdown_parents(state, opts) |> await_tracker_tasks()
-
-  @doc false
   @spec tend_owed_turns_for_test(term()) :: term()
   def tend_owed_turns_for_test(%State{} = state), do: state |> tend_owed_turns() |> await_tracker_tasks()
 
@@ -2762,18 +2754,13 @@ defmodule SymphonyElixir.Orchestrator do
         |> terminate_running_issue(issue.id, track_completed_run: true)
         |> release_non_active_slot(issue)
         |> put_watching_issue(issue)
-        |> maybe_emit_awaiting_review(issue, running_entry)
     end
   end
 
   defp reconcile_issue_state(_issue, state, _active_states, _terminal_states), do: state
 
-  # A plan handed to its review waits on the person, so it keeps its slot whether or not a run
-  # was live when the poll saw the move (`release_absent_slot/2` keeps it when none was).
   defp release_non_active_slot(state, %Issue{} = issue) do
-    if PlanReview.in_state?(issue.state),
-      do: state,
-      else: release_slot(state, issue.id, "it moved to #{issue.state}, which is not an active state")
+    release_slot(state, issue.id, "it moved to #{issue.state}, which is not an active state")
   end
 
   defp merging_terminal_grace?(%State{} = state, %Issue{id: issue_id}) do
@@ -3869,7 +3856,6 @@ defmodule SymphonyElixir.Orchestrator do
     state =
       issues
       |> park_breakdown_parents(release_pause_held_retries(state))
-      |> then(&review_breakdown_parents(issues, &1))
       |> check_update_window()
 
     state =
@@ -3909,10 +3895,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A `breakdown` parent left `In Progress` with open sub-issues moves to the waiting state, so
   # `In Progress` only holds issues an agent is working. Candidates come from the repo poll cache,
-  # so a parent stays in `parked_parents` until the cache stops showing it `In Progress`. The cache
-  # can still show `In Progress` for a parent whose breakdown run just moved it to `Plan Review`, so
-  # each one is read again first: moving it on from `Plan Review` would read as approving its plan.
-  # The reads and moves run in a task; the parents it parks join `parked_parents` when it answers.
+  # so a parent stays in `parked_parents` until the cache stops showing it `In Progress`, and each
+  # one is read again first. The reads and moves run in a task; the parents it parks join
+  # `parked_parents` when it answers.
   defp park_breakdown_parents(issues, %State{} = state) do
     settings = Config.settings!()
     terminal_states = terminal_state_set()
@@ -4085,132 +4070,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A human's review of a `breakdown` parent's plan: approving it (Plan Review to the waiting state)
-  # promotes its Backlog sub-issues to Todo, rejecting it (Rework) cancels them before the re-plan.
-  # `breakdown_reviews` maps each parent to the Backlog sub-issues last acted on, so a re-poll
-  # showing the same ones does not read its history again; a parent that needs nothing is dropped.
-  defp review_breakdown_parents(issues, %State{} = state, opts \\ []) do
-    settings = Config.settings!()
-
-    pending =
-      Enum.flat_map(issues, fn issue ->
-        case BreakdownReview.action(issue, settings) do
-          nil -> []
-          action -> [{issue, action, issue.id}]
-        end
-      end)
-
-    state = %{state | breakdown_reviews: Map.take(state.breakdown_reviews, Enum.map(pending, &elem(&1, 2)))}
-    run_store = Keyword.get(opts, :run_store, RunStore)
-
-    Enum.reduce(pending, state, fn {issue, action, issue_id}, state ->
-      backlog = BreakdownReview.backlog_sub_issue_ids(issue)
-
-      if parent_busy?(state, :breakdown_review, issue_id) or Map.get(state.breakdown_reviews, issue_id) == backlog,
-        do: state,
-        else: start_breakdown_review(state, issue, action, backlog, settings, run_store)
-    end)
-  end
-
-  # Until the review answers, the parent counts as not reviewed, so a re-plan waits for it.
-  defp start_breakdown_review(%State{} = state, %Issue{id: issue_id} = issue, action, backlog, settings, run_store) do
-    review = fn -> {:ok, review_breakdown_parent(issue, action, settings, run_store)} end
-
-    %{state | breakdown_reviews: Map.delete(state.breakdown_reviews, issue_id)}
-    |> start_tracker_task(%{kind: :breakdown_review, issue_ids: [issue_id], backlog: backlog}, review)
-  end
-
-  defp finish_breakdown_review(%State{} = state, %{issue_ids: [issue_id], backlog: backlog}, {:ok, true}),
-    do: %{state | breakdown_reviews: Map.put(state.breakdown_reviews, issue_id, backlog)}
-
-  defp finish_breakdown_review(%State{} = state, _context, _failed), do: state
-
-  # The parent's history comes from Symphony's record (`BreakdownReview.history/2`), never Linear.
-  defp review_breakdown_parent(%Issue{} = issue, action, settings, run_store) do
-    case BreakdownReview.history(issue, run_store) do
-      {:ok, history} ->
-        review_breakdown_history(issue, action, history, settings, run_store)
-
-      {:error, reason} ->
-        Logger.warning("Failed to read breakdown parent history: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-    end
-  end
-
-  # When Symphony last moved the parent itself, so its own move is not read as a person's approval.
-  # Without that record nothing is moved; the next poll tries again.
-  defp review_breakdown_history(%Issue{id: issue_id} = issue, action, history, settings, run_store) do
-    case run_store.get_own_state_move(issue_id) do
-      {:error, reason} ->
-        Logger.warning("Failed to read Symphony's own moves of breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-
-      own_move_at ->
-        action
-        |> BreakdownReview.sub_issues_to_move(history, settings, own_move_at)
-        |> Enum.map(&move_breakdown_sub_issue(issue, action, &1))
-        |> log_breakdown_review(issue, action)
-    end
-  end
-
-  defp move_breakdown_sub_issue(issue, action, %{id: sub_issue_id, identifier: identifier}) do
-    case BreakdownReview.move(action, sub_issue_id, Tracker, %{repo_key: issue_repo_key(issue)}) do
-      {:ok, state} ->
-        record_breakdown_sub_issue_signal(issue, action, sub_issue_id, identifier, state)
-        {:ok, identifier}
-
-      {:error, reason} ->
-        Logger.warning("Failed to move sub-issue #{identifier} of breakdown parent to #{BreakdownReview.target(action)}: #{issue_context(issue)} reason=#{inspect(reason)}")
-        :error
-    end
-  end
-
-  # A promoted sub-issue carries the plan's approval; a replaced one is the plan's changes, which
-  # cancel the sub-issues it judged. `state` is the one the move entered, the team's own spelling.
-  defp record_breakdown_sub_issue_signal(issue, action, sub_issue_id, identifier, state) do
-    case issue_repo_key(issue) do
-      repo_key when is_binary(repo_key) ->
-        details = %{outcome: breakdown_sub_issue_outcome(action), sub_issue: identifier, to: state}
-        record_signal(repo_key, sub_issue_id, breakdown_sub_issue_signal(action), details)
-
-      _repo_key ->
-        :ok
-    end
-  end
-
-  defp breakdown_sub_issue_signal(:promote), do: "plan verdict"
-  defp breakdown_sub_issue_signal(_action), do: "deprioritized"
-
-  defp breakdown_sub_issue_outcome(:promote), do: "approve"
-  defp breakdown_sub_issue_outcome(_action), do: "changes"
-
-  defp log_breakdown_review([], _issue, _action), do: true
-
-  defp log_breakdown_review(results, issue, action) do
-    moved = for {:ok, identifier} <- results, do: identifier
-
-    if moved != [] do
-      Logger.info("Moved #{length(moved)} sub-issue(s) of breakdown parent to #{BreakdownReview.target(action)} (#{Enum.join(moved, ", ")}): #{issue_context(issue)}")
-      comment_breakdown_review(issue, action, moved)
-    end
-
-    length(moved) == length(results)
-  end
-
-  # One comment per batch records on the parent what Symphony changed, for the reviewer.
-  defp comment_breakdown_review(%Issue{id: issue_id} = issue, action, moved) do
-    case Tracker.create_comment(issue_id, BreakdownReview.comment(action, moved)) do
-      :ok -> :ok
-      {:error, reason} -> Logger.warning("Failed to comment on breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-    end
-  end
-
-  # A rejected plan is made again only once its Backlog sub-issues are cancelled, so the re-plan
-  # does not duplicate them.
-  defp replan_pending?(%Issue{id: issue_id} = issue, %State{breakdown_reviews: reviews}) do
-    BreakdownReview.action(issue, Config.settings!()) == :replace and not Map.has_key?(reviews, issue_id)
-  end
-
   # A landing run that ended on pending checks stays held in `Merging` until the CI poller sees
   # that head go green, or every check its base branch requires pass (`CiPoller.landing_action/1`),
   # the issue leaves `Merging` (a red head takes the CI-failure path), or
@@ -4259,14 +4118,9 @@ defmodule SymphonyElixir.Orchestrator do
     MapSet.member?(state.claimed, issue_id) or Map.has_key?(state.running, issue_id)
   end
 
-  # The move is recorded before it is made, so a review reading the parent's history never sees
-  # it without the record that marks it as Symphony's.
   defp park_breakdown_parent(%Issue{id: issue_id} = issue, waiting_state, settings) do
-    issue_id |> RunStore.put_own_state_move(DateTime.utc_now()) |> log_run_store_error("record breakdown parent move")
-
-    case TransitionGuard.perform(issue_id, :plan_approve, %{settings: settings, repo_key: issue_repo_key(issue)}) do
+    case TransitionGuard.perform(issue_id, :parent_park, %{settings: settings, repo_key: issue_repo_key(issue)}) do
       :ok ->
-        record_signal(issue, "plan verdict", %{outcome: "approve", to: waiting_state})
         Logger.info("Moved breakdown parent to #{waiting_state} while its sub-issues are open: #{issue_context(issue)}")
         true
 
@@ -4923,7 +4777,6 @@ defmodule SymphonyElixir.Orchestrator do
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
       reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
-      replan_pending?(issue, state) -> open_gate("its plan waits to be replaced before it runs again", :replan)
       true -> nil
     end
   end
@@ -5380,11 +5233,9 @@ defmodule SymphonyElixir.Orchestrator do
     record = RunStore.get_ticket_state(issue_id)
     phase = if is_map(record), do: Map.get(record, :phase)
 
-    cond do
-      PlanReview.in_state?(phase) -> state
-      terminal_issue_state?(phase, terminal_state_set()) -> finish_slot(state, record_issue(issue_id, record), %{}, "it moved to #{phase}")
-      true -> release_slot(state, issue_id, "it is no longer a dispatch candidate")
-    end
+    if terminal_issue_state?(phase, terminal_state_set()),
+      do: finish_slot(state, record_issue(issue_id, record), %{}, "it moved to #{phase}"),
+      else: release_slot(state, issue_id, "it is no longer a dispatch candidate")
   end
 
   # The issue a ticket record describes, for a ticket the poll no longer offers.
@@ -5592,19 +5443,15 @@ defmodule SymphonyElixir.Orchestrator do
   defp active_retry_issue?(_issue, _terminal_states), do: false
 
   # A paused issue waits for its pause to lift (one in any active phase on its open blockers, see
-  # `SymphonyElixir.Pauses.Dependencies`). A `breakdown` parent waits while its sub-issues are
+  # `SymphonyElixir.Pauses.Dependencies`). A `plan` parent waits while its sub-issues are
   # worked, in the waiting state or, when that
   # is off, in its active state; it is dispatched again for close-out once every sub-issue is terminal.
-  # One whose open sub-issues are all still in Backlog was never approved: outside the waiting state
-  # it runs to finish or revise its plan. In `Rework` its plan was rejected, so it is broken down
-  # again whatever its sub-issues' states.
   defp issue_held?(issue, terminal_states) do
     hold?(issue) or waiting_on_sub_issues?(issue, terminal_states)
   end
 
   defp waiting_on_sub_issues?(issue, terminal_states) do
-    not Issue.replanning?(issue) and
-      (Issue.waiting_on_sub_issues?(issue, terminal_states) or SubIssueWait.held?(issue, terminal_states, Config.settings!()))
+    Issue.waiting_on_sub_issues?(issue, terminal_states) or SubIssueWait.held?(issue, terminal_states, Config.settings!())
   end
 
   # A pause holds the ticket in its phase and lifts when what it waits on does — a blocker or a fix
@@ -5680,7 +5527,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   @doc """
   The machine's active states of `settings` (the dispatch gate and the reconciliation filter), trimmed
-  and lowercased: the configured active states plus the phase states, never `Plan Review`
+  and lowercased: the configured active states plus the phase states
   (`StateMachine.tracker_active_states/1`). Public for the same reason as `terminal_state_set/1`.
   """
   @spec active_state_set(Schema.t()) :: MapSet.t(String.t())
@@ -7256,18 +7103,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp maybe_emit_awaiting_review(state, issue, source)
-
-  defp maybe_emit_awaiting_review(%State{} = state, %Issue{state: issue_state} = issue, source) do
-    if PlanReview.in_state?(issue_state) do
-      maybe_emit_lifecycle_event(state, :awaiting_review, issue, source)
-    else
-      state
-    end
-  end
-
-  defp maybe_emit_awaiting_review(state, _issue, _source), do: state
-
   defp maybe_emit_issue_completed(state, issue, source \\ %{})
 
   defp maybe_emit_issue_completed(%State{} = state, %Issue{state: issue_state} = issue, source) do
@@ -7285,8 +7120,6 @@ defmodule SymphonyElixir.Orchestrator do
   # leaves the Initiatives (7 days after it is done).
   defp completion_attrs(%Issue{id: issue_id}), do: put_present(%{}, :initiative, Initiatives.parent_of(issue_id))
 
-  defp maybe_emit_lifecycle_event(state, event, issue, source, opts \\ [])
-
   defp maybe_emit_lifecycle_event(%State{} = state, event, %Issue{id: issue_id} = issue, source, opts)
        when is_binary(issue_id) do
     marker = lifecycle_notification_marker(event)
@@ -7303,8 +7136,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp maybe_emit_lifecycle_event(state, _event, _issue, _source, _opts), do: state
-
   # Today's shipped tickets for `/api/v1/state`; entries from an earlier local day are dropped.
   defp maybe_record_shipped(%State{} = state, :issue_completed, %Issue{id: issue_id} = issue, metadata) do
     now = DateTime.utc_now()
@@ -7320,9 +7151,6 @@ defmodule SymphonyElixir.Orchestrator do
     %{state | shipped: ShippedToday.record(state.shipped, entry, now)}
   end
 
-  defp maybe_record_shipped(state, _event, _issue, _metadata), do: state
-
-  defp lifecycle_notification_marker(:awaiting_review), do: :awaiting_review_notified_at
   defp lifecycle_notification_marker(:issue_completed), do: :issue_completed_notified_at
 
   defp lifecycle_event_notified?(metadata, marker) when is_map(metadata), do: present_value?(Map.get(metadata, marker))
@@ -7363,7 +7191,6 @@ defmodule SymphonyElixir.Orchestrator do
     |> put_present(:run_id, Map.get(source, :run_id))
     |> put_present(:session_id, Map.get(source, :session_id))
     |> put_present(:pull_request_url, URLUtils.pull_request_url(source))
-    |> put_present(:awaiting_review_notified_at, Map.get(source, :awaiting_review_notified_at))
     |> put_present(:issue_completed_notified_at, Map.get(source, :issue_completed_notified_at))
     |> put_present(:watch_closed_at, Map.get(source, :watch_closed_at))
     |> put_present(:tokens, lifecycle_tokens(source))
@@ -8494,7 +8321,6 @@ defmodule SymphonyElixir.Orchestrator do
         url: nil,
         pull_request_url: URLUtils.pull_request_url(most_recent),
         last_ran_at: Map.get(most_recent, :ended_at) || Map.get(most_recent, :started_at),
-        awaiting_review_notified_at: Map.get(most_recent, :awaiting_review_notified_at),
         issue_completed_notified_at: Map.get(most_recent, :issue_completed_notified_at),
         watch_closed_at: Map.get(most_recent, :watch_closed_at),
         session_id: Map.get(most_recent, :session_id),
@@ -8829,7 +8655,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp handle_tracker_task_result(%State{} = state, %{kind: :blocked_hold} = context, result), do: finish_blocked_hold(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :setup_block} = context, result), do: finish_setup_block(state, context, result)
-  defp handle_tracker_task_result(%State{} = state, %{kind: :breakdown_review} = context, result), do: finish_breakdown_review(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :usage_limit_canary} = context, result), do: finish_usage_limit_canary_read(state, context, result)
 
   defp handle_tracker_task_result(%State{} = state, %{kind: :tree_turn, issue_ids: [issue_id]}, result), do: finish_tree_turn(state, issue_id, result)
@@ -10809,13 +10634,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp do_put_watching_issue(%State{} = state, issue_id, %Issue{} = issue) do
     completed_metadata = Map.get(state.completed_run_metadata, issue_id, %{})
     existing = Map.get(state.watching, issue_id, %{})
-
-    state =
-      if existing == %{} do
-        maybe_emit_awaiting_review(state, issue, completed_metadata)
-      else
-        state
-      end
 
     completed_metadata = Map.get(state.completed_run_metadata, issue_id, completed_metadata)
     # The parent and links the last run's enrichment read; each poll's issue carries neither.

@@ -129,7 +129,7 @@ final class SettingsUIManifestTests: XCTestCase {
             try WorkflowStates.updating(
                 $0,
                 from: WorkflowStates(),
-                to: WorkflowStates(codeReview: "Review", qa: "Quality", planReview: "Planning", epicReview: "Epic", ciFix: "Fixing")
+                to: WorkflowStates(codeReview: "Review", qa: "Quality", epicReview: "Epic", ciFix: "Fixing")
             )
         }, from: yaml)
         yaml = try record("turning off the built-in ticket patterns", { try BuiltInTicketPatterns.setting(false, in: $0) }, from: yaml)

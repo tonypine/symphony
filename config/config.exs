@@ -68,10 +68,6 @@ if config_env() == :test do
     # The report scheduler (`SymphonyElixir.Reports.Scheduler`) would start report runs over the
     # events each suite writes; its own test starts it.
     report_scheduler: false,
-    # A move into `Plan Review` captures the plan's brief from Linear in a task
-    # (`SymphonyElixir.PlanBrief`); in tests it would race the records a test asserts, so it runs
-    # only where a test turns it on.
-    plan_brief_capture: false,
     # The QA pre-build (`SymphonyElixir.QaBuild`) would build on a QA host for the tickets a test
     # moves into Code Review or QA; off here, nothing asks it and no ticket is held for it. Its own
     # tests start it with fakes.

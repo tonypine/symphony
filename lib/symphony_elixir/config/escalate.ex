@@ -76,7 +76,7 @@ defmodule SymphonyElixir.Config.Escalate do
   @dependency_modes ["off", "major", "any"]
 
   @built_in %{
-    labels: ["needs-human", "plan", "breakdown"],
+    labels: ["needs-human"],
     # A ticket that asks for a person's review, not one that names the `Human Review` state or
     # discusses manual review as a topic.
     ticket_patterns: [

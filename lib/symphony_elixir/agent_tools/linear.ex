@@ -31,7 +31,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.Questions
-  alias SymphonyElixir.RunKind
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SensitivePath
   alias SymphonyElixir.TicketCreation
@@ -41,7 +40,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketSignals
   alias SymphonyElixir.TicketState
-  alias SymphonyElixir.Tracker
   alias SymphonyElixir.TransitionGuard
   alias SymphonyElixir.Walkthrough
 
@@ -50,28 +48,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @comment_limit_default 50
   @comment_limit_max 100
   @title_max_length 120
-  @related_issue_first 50
   @public_file_upload_max_bytes 5 * 1024 * 1024
   @private_file_upload_max_bytes 50 * 1024 * 1024
   @default_attachment_allowed_hosts ["github.com"]
   # Moving an issue to `Merging` is how a human approves a merge, so agents may not do it.
-  # `update_subissue/3` changes only a sub-issue still in Backlog (one an older build filed there).
-  @backlog_state "Backlog"
   # Every sub-issue Symphony files lands in Todo; a sibling it waits on holds it through its stored
   # dependency.
   @todo_state "Todo"
   # Where a withdrawn request's issue goes back to when its history doesn't say.
-  # A filed sub-issue's title and description are not an agent's to change: Symphony's record holds
-  # its ask, so the update takes only its blockers or a cancel.
-  @subissue_update_fields [{"blocked_by", :blocked_by}, {"cancel_reason", :cancel_reason}]
   # A project update notifies everyone following the project, so a run may post only one.
   @project_update_cap_per_run 1
   @project_update_healths ["onTrack", "atRisk", "offTrack"]
   # Requests for a human are deduplicated by title, so this only bounds a run that loops.
   @human_action_cap_per_run 5
-  # A plan run asks every choice its plan leaves open in one run: the next run starts only after the
-  # person answered. The cap stops a run asking dozens, not a plan with eight real choices.
-  @human_action_cap_per_plan_run 12
   @human_action_max_tradeoffs 3
   # Documents hold a ticket's long-lived artifacts, edited over several runs; this bounds a run that loops.
   @document_cap_per_run 10
@@ -253,30 +242,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         id
         title
         url
-      }
-    }
-  }
-  """
-
-  @subissue_update_scope_query """
-  query SymphonyAgentSubissueUpdateScope($id: String!, $first: Int!) {
-    issue(id: $id) {
-      id
-      team {
-        states {
-          nodes {
-            id
-            name
-            type
-          }
-        }
-      }
-      children(first: $first) {
-        nodes {
-          id
-          identifier
-          state { name type }
-        }
       }
     }
   }
@@ -698,10 +663,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   Linear call is made here. The answer, `%{"issue" => %{"id", "identifier", "url", "state",
   "blockedBy", "blocks"}}`, names the Symphony id and identifier and no URL while the copy is behind.
   Its description is recorded as its ask (`source: parent`). It lands in `Todo` whatever issue files
-  it, a `plan` (or `breakdown`) parent included: no sub-issue starts in `Backlog`. The current issue
+  it: no sub-issue starts in `Backlog`. The current issue
   then gets a stored dependency on it (`:done`, `SymphonyElixir.RunStore.add_dependency/3`), so the
   split-off work lands first and the current issue continues once it is done, with no person
-  promoting or linking anything; a plan parent gets none, as it waits on its sub-tickets anyway. A
+  promoting or linking anything. A
   dependency the store refuses is reported as `{:split_link_failed, identifier, current, reason}`
   after the child exists, so the run can retry it with `add_blocked_by/3`.
 
@@ -773,136 +738,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp record_filed(error, _context, _issue_id, _title, _placement), do: error
 
-  @doc """
-  Changes a `Backlog` child of the current issue, so a breakdown run can bring its plan in line
-  with review comments. `identifier` names the sub-issue; then either `blocked_by` sets the complete
-  list of sibling sub-issues that block it, as
-  its stored `:done` dependencies (dependencies on siblings left out are removed, those on other
-  tickets stay; no Linear blocker link is written), or `cancel_reason` cancels
-  it after posting the reason on it. A sub-issue outside `Backlog` (promoted by the plan's
-  approval, or filed in `Todo` by a run of a ticket that is not a plan) is refused, as is any
-  issue that is not a child of the current one.
-  """
-  @spec update_subissue(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def update_subissue(context, attrs, opts \\ []) when is_map(attrs) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, identifier, change} <- validate_subissue_update(attrs),
-         :ok <-
-           SecretScanner.reject_fields_if_secret_pattern(
-             change |> Map.take([:cancel_reason]) |> Enum.to_list(),
-             context,
-             "linear_update_subissue",
-             opts
-           ),
-         {:ok, repo_key} <- TicketRepo.resolve(context),
-         {:ok, linear_id} <- linear_issue(issue_id),
-         {:ok, body} <- graphql(@subissue_update_scope_query, %{id: linear_id, first: @related_issue_first}, opts),
-         {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, children} <- fetch_path(parent, ["children", "nodes"], []),
-         {:ok, child} <- backlog_child(children, identifier) do
-      apply_subissue_change(parent, children, child, change, repo_key, opts)
-    end
-  end
-
-  defp validate_subissue_update(attrs) do
-    identifier = Map.get(attrs, "identifier")
-    change = for {key, field} <- @subissue_update_fields, Map.has_key?(attrs, key), into: %{}, do: {field, attrs[key]}
-
-    with :ok <- check_subissue_identifier(identifier),
-         :ok <- check_subissue_change(change) do
-      {:ok, identifier |> String.trim() |> String.upcase(), normalize_subissue_change(change)}
-    end
-  end
-
-  defp check_subissue_identifier(identifier),
-    do: if(non_blank?(identifier), do: :ok, else: {:error, :invalid_subissue_identifier})
-
-  # A cancel stands alone: it would drop any edit made with it.
-  defp check_subissue_change(change) when map_size(change) == 0, do: {:error, :invalid_subissue_update}
-  defp check_subissue_change(%{cancel_reason: _reason} = change) when map_size(change) > 1, do: {:error, :invalid_subissue_update}
-
-  defp check_subissue_change(change) do
-    Enum.find_value(change, :ok, fn {field, value} ->
-      if valid_subissue_field?(field, value), do: nil, else: {:error, subissue_field_error(field)}
-    end)
-  end
-
-  defp valid_subissue_field?(:blocked_by, value), do: valid_blocked_by?(value)
-  defp valid_subissue_field?(:cancel_reason, value), do: non_blank?(value)
-
-  defp subissue_field_error(:blocked_by), do: :invalid_subissue_blocked_by
-  defp subissue_field_error(:cancel_reason), do: :invalid_subissue_cancel_reason
-
-  defp normalize_subissue_change(change) do
-    change
-    |> Map.update(:blocked_by, nil, &normalize_identifiers/1)
-    |> Map.reject(fn {_key, value} -> is_nil(value) end)
-  end
-
-  defp backlog_child(children, identifier) do
-    case Enum.find(children, &(&1["identifier"] == identifier)) do
-      nil ->
-        {:error, {:not_a_subissue, identifier, children |> Enum.map(& &1["identifier"]) |> Enum.sort()}}
-
-      child ->
-        if state_name_matches?(child["state"] || %{}, @backlog_state),
-          do: {:ok, child},
-          else: {:error, {:subissue_not_in_backlog, identifier, get_in(child, ["state", "name"])}}
-    end
-  end
-
-  defp apply_subissue_change(parent, _children, child, %{cancel_reason: reason}, repo_key, opts) do
-    with {:ok, canceled} <- canceled_state(get_in(parent, ["team", "states", "nodes"]) || []),
-         {:ok, response} <- graphql(@add_comment_mutation, %{issueId: child["id"], body: reason}, opts),
-         {:ok, _response} <- check_mutation_success(response, "commentCreate"),
-         ctx = %{target: canceled, repo_key: repo_key},
-         :ok <- TransitionGuard.perform(child["id"], :breakdown_cancel, ctx, tracker: tracker(opts)) do
-      {:ok, %{"identifier" => child["identifier"], "canceled" => true}}
-    end
-  end
-
-  defp apply_subissue_change(_parent, children, child, %{blocked_by: blocked_by}, _repo_key, _opts) do
-    with :ok <- set_sibling_blockers(children, child, blocked_by) do
-      {:ok, %{"identifier" => child["identifier"], "blockedBy" => blocked_by}}
-    end
-  end
-
-  # The sub-issue's dependencies go on the record it got when it was filed.
-  defp set_sibling_blockers(children, child, blocked_by) do
-    siblings = children |> Enum.reject(&(&1["id"] == child["id"])) |> Map.new(&{&1["identifier"], &1["id"]})
-
-    case Enum.reject(blocked_by, &Map.has_key?(siblings, &1)) do
-      [] ->
-        current = stored_sibling_blockers(child["id"], siblings)
-        add = blocked_by |> Enum.reject(&Map.has_key?(current, &1)) |> Enum.map(&{&1, Map.fetch!(siblings, &1)})
-
-        case depend_on(child["id"], add) do
-          :ok ->
-            current |> Map.drop(blocked_by) |> Map.values() |> Enum.each(&RunStore.remove_dependency(child["id"], &1))
-
-          {:error, {:add_blocked_by_failed, blocker, reason}} ->
-            {:error, {:subissue_blocked_by_failed, child["identifier"], blocker, reason}}
-        end
-
-      unknown ->
-        {:error, {:subissue_blocked_by_not_sibling, unknown, siblings |> Map.keys() |> Enum.sort()}}
-    end
-  end
-
-  # The child's stored dependencies on its siblings, by the sibling's identifier.
-  defp stored_sibling_blockers(child_id, siblings) do
-    by_id = Map.new(siblings, fn {identifier, id} -> {id, identifier} end)
-    on = for %{issue_id: id} <- stored_dependencies(child_id), Map.has_key?(by_id, id), do: id
-    Map.new(on, &{Map.fetch!(by_id, &1), &1})
-  end
-
-  defp stored_dependencies(issue_id) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = record -> TicketState.normalize(record).depends_on
-      _none -> []
-    end
-  end
-
   # Stores that the ticket `issue_id` depends on each of `blockers` (identifier and id) being done.
   defp depend_on(issue_id, blockers) do
     Enum.reduce_while(blockers, :ok, fn {blocker, blocker_id}, :ok ->
@@ -911,19 +746,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         {:error, reason} -> {:halt, {:error, {:add_blocked_by_failed, blocker, reason}}}
       end
     end)
-  end
-
-  # The name of the team's canceled state: the state `:breakdown_cancel` resolves to for a Backlog
-  # sub-issue, found by name first and then by type.
-  defp canceled_state(states) do
-    state =
-      Enum.find(states, &(state_name_matches?(&1, "Canceled") or state_name_matches?(&1, "Cancelled"))) ||
-        Enum.find(states, &(&1["type"] == "canceled"))
-
-    case state do
-      %{"name" => name} -> {:ok, name}
-      _ -> {:error, {:canceled_state_not_found, states |> Enum.map(& &1["name"]) |> Enum.reject(&is_nil/1)}}
-    end
   end
 
   @doc """
@@ -1006,9 +828,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   result carries the recorded answer, which the run applies. Nothing is read from Linear. Every field is
   refused when it holds a secret pattern, and when it holds code the Director does not read
   (`SymphonyElixir.HumanActions.PlainWords`): the error names each token and its field. At most
-  #{@human_action_cap_per_run} per run, #{@human_action_cap_per_plan_run} on a plan run. A request over
-  the limit is not asked: it is recorded on the ticket as `question.not_asked`, which the plan's Inbox
-  item lists (`SymphonyElixir.TicketState.unasked_choices/1`).
+  #{@human_action_cap_per_run} per run. A request over
+  the limit is not asked: it is recorded on the ticket as `question.not_asked`.
   """
   @spec request_human_action(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def request_human_action(context, attrs, opts \\ []) when is_map(attrs) do
@@ -1019,7 +840,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          :ok <- reject_human_action_secrets(request, context, opts),
          {:ok, repo_key} <- TicketRepo.resolve(context),
          {:ok, settings} <- human_actions_settings(repo_key, opts),
-         :ok <- reserve_human_action(registry, {context, repo_key}, issue_id, request, settings) do
+         :ok <- reserve_human_action(registry, {context, repo_key}, issue_id, request) do
       case post_human_action(issue_id, repo_key, request, settings, opts) do
         {:ok, %{"requested" => true}} = result ->
           CommentRegistry.record_human_action_request(registry)
@@ -1038,25 +859,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp reserve_human_action(registry, {context, repo_key}, issue_id, request, settings) do
+  defp reserve_human_action(registry, {context, repo_key}, issue_id, request) do
     with {:error, {:human_action_cap_reached, cap}} = refused <-
-           CommentRegistry.reserve_human_action(registry, human_action_cap(context, settings)) do
+           CommentRegistry.reserve_human_action(registry, @human_action_cap_per_run) do
       payload = %{title: request.title, question: request.question, cap: cap}
       _ = TicketEvents.record(repo_key, issue_id, "question.not_asked", payload, run_id: Map.get(context, :run_id))
       refused
     end
   end
-
-  # By the run's kind as the issue classifies it, not the session's: a Codex session's tools are not
-  # told their run kind.
-  defp human_action_cap(%{issue: %Issue{} = issue}, settings) do
-    case RunKind.classify(issue, settings: settings, terminal_states: settings.tracker.terminal_states) do
-      :breakdown -> @human_action_cap_per_plan_run
-      _other -> @human_action_cap_per_run
-    end
-  end
-
-  defp human_action_cap(_context, _settings), do: @human_action_cap_per_run
 
   defp validate_human_action(attrs) do
     %{"title" => title, "why" => why, "decision" => decision, "unblocks" => unblocks, "if_unanswered" => if_unanswered} =
@@ -1324,10 +1134,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       {:ok, %{"requested" => true, "commentId" => comment["id"], "url" => comment["url"]}}
     end
   end
-
-  # The tracker `TransitionGuard.perform/4` writes through. Tests inject a spy; the run uses the
-  # repo's configured tracker.
-  defp tracker(opts), do: Keyword.get(opts, :tracker, Tracker)
 
   @doc """
   Withdraws open human-action requests on the current issue that are no longer needed: the open
@@ -1823,19 +1629,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   # A split-off child holds the issue that filed it: the issue depends on the child, so the
-  # `:depends_on` dispatch gate holds it until the child is done and then lets it continue. A plan
-  # parent gets no dependency: it waits on its sub-tickets anyway (`SymphonyElixir.SubIssueWait`), as
-  # it did when its sub-tickets started in `Backlog`. An epic review's follow-up holds nothing here.
+  # `:depends_on` dispatch gate holds it until the child is done and then lets it continue. An epic
+  # review's follow-up holds nothing here.
   defp block_current_issue(response, :by_current_issue, {identifier, new_id}, parent) do
-    if Enum.any?(parent.labels, &Issue.breakdown_label?/1) do
-      {:ok, response}
-    else
-      current = parent.issue_identifier || parent.issue_id
+    current = parent.issue_identifier || parent.issue_id
 
-      case depend_on(parent.issue_id, [{identifier, new_id}]) do
-        :ok -> {:ok, put_in(response, ["issue", "blocks"], [current])}
-        {:error, {:add_blocked_by_failed, _blocker, why}} -> {:error, {:split_link_failed, identifier, current, why}}
-      end
+    case depend_on(parent.issue_id, [{identifier, new_id}]) do
+      :ok -> {:ok, put_in(response, ["issue", "blocks"], [current])}
+      {:error, {:add_blocked_by_failed, _blocker, why}} -> {:error, {:split_link_failed, identifier, current, why}}
     end
   end
 
@@ -1892,7 +1693,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       Map.merge(ticket, %{
         settings: settings,
         from_state: from_state,
-        plan_parent?: plan_parent?(issue),
         open_blockers: DependsOn.open_identifiers(current_id(ticket))
       })
 
@@ -1934,16 +1734,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp current_id(%{ticket: {:ticket, _repo_key, issue_id}}), do: issue_id
-
-  # A `plan` (or `breakdown`) parent: it is groomed into sub-tickets and never opens a pull
-  # request, and it is the ticket whose handoff enters `Plan Review`.
-  defp plan_parent?(issue) do
-    labels = issue |> get_in(["labels", "nodes"]) |> List.wrap() |> Enum.map(&label_name/1)
-    Enum.any?(labels, &Issue.breakdown_label?/1)
-  end
-
-  defp label_name(%{"name" => name}), do: name
-  defp label_name(_label), do: nil
 
   defp state_id_matches?(state, state_id) do
     String.downcase(to_string(state["id"])) == String.downcase(state_id)

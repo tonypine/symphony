@@ -535,24 +535,6 @@ defmodule SymphonyElixir.RunStoreTest do
     assert RunStore.update_ticket_pause(@repo_key, nil, at, fn _pause -> {:ok, nil} end) == {:error, :invalid_issue_id}
   end
 
-  test "persists Symphony's own state moves across run store restart" do
-    moved_at = ~U[2026-10-04 00:23:15Z]
-
-    assert RunStore.get_own_state_move("issue-own") == nil
-    assert :ok = RunStore.put_own_state_move("issue-own", moved_at)
-    assert :ok = RunStore.put_own_state_move("issue-own", DateTime.add(moved_at, 60))
-
-    restart_run_store()
-
-    assert RunStore.get_own_state_move("issue-own") == DateTime.add(moved_at, 60)
-    assert RunStore.get_own_state_move("issue-other") == nil
-    assert {:error, :invalid_own_state_move} = RunStore.put_own_state_move("issue-own", "2026-10-04")
-    assert {:error, :invalid_own_state_move} = RunStore.put_own_state_move(nil, moved_at)
-    assert {:error, :invalid_issue_id} = RunStore.get_own_state_move(nil)
-
-    restart_run_store()
-  end
-
   test "TP-1611: the forced queue a previous release kept loads and is deleted, the other repo's too only by its own key" do
     entries = %{"issue-forced" => %{issue_id: "issue-forced", identifier: "MT-1", forced_since: ~U[2026-11-01 00:00:00Z]}}
     {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({:symphony_run_store_totals, {:forced, @repo_key}, entries}) end)

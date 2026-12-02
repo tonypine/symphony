@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   alias SymphonyElixir.Codex.AppServer, as: CodexAppServer
   alias SymphonyElixir.Config.Runs.Run
 
-  @run_profiles %{"breakdown" => %{"effort" => "high"}}
+  @run_profiles %{"landing" => %{"effort" => "high"}}
 
   defmodule FakeQaVerification do
     def run(issue, workspace, opts) do
@@ -144,7 +144,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       settings = Config.settings!()
 
       run = %Run{
-        kind: :breakdown,
+        kind: :landing,
         harness: "claude",
         command: ctx.fake_claude,
         provider: "anthropic",
@@ -153,9 +153,11 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
         small_model: "small-test"
       }
 
-      assert AgentRunner.run_profile(issue("i-1", "MT-1", %{labels: ["breakdown"]}), settings) == run
+      assert AgentRunner.run_profile(issue("i-3", "MT-3", %{state: "Merging"}), settings) == run
       assert AgentRunner.run_profile(issue("i-2", "MT-2"), settings) == %{run | kind: :implementation, effort: "medium"}
-      assert AgentRunner.run_profile(issue("i-3", "MT-3", %{state: "Merging"}), settings) == %{run | kind: :landing, effort: "medium"}
+      # A `plan` (or `breakdown`) label names no run kind of its own.
+      labelled = issue("i-1", "MT-1", %{labels: ["breakdown"]})
+      assert AgentRunner.run_profile(labelled, settings) == %{run | kind: :implementation, effort: "medium"}
     end
 
     test "takes the first candidate whose provider can take the run, and the entry's own choice when none can", ctx do
@@ -195,7 +197,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
 
   describe "dispatch" do
     test "starts each run with its kind's flags, records them, and reads the workflow on each dispatch", ctx do
-      write_profile_workflow!(ctx)
+      write_profile_workflow!(ctx, agent_run_profiles: %{"implementation" => %{"effort" => "high"}})
       breakdown = issue("issue-profile-breakdown", "MT-PROFILE-1", %{labels: ["breakdown"]})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [breakdown])
       file_tickets!([breakdown])
@@ -213,8 +215,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
           wait_for_run("issue-profile-breakdown")
         end)
 
-      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-breakdown .* run_kind=breakdown model=claude-opus-5-5 effort=high/
-      assert %{run_kind: "breakdown", model: "claude-opus-5-5", effort: "high"} = first_run
+      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-breakdown .* run_kind=implementation model=claude-opus-5-5 effort=high/
+      assert %{run_kind: "implementation", model: "claude-opus-5-5", effort: "high"} = first_run
 
       refute Map.has_key?(first_run, :reviewer_profile)
 
@@ -225,7 +227,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
         review_agent: %{enabled: true, kind: "claude", command: ctx.fake_claude, model: "claude-sonnet-5-5"}
       )
 
-      # The plan run handed its ticket on: Symphony's record leaves the active states, so no
+      # The first run handed its ticket on: Symphony's record leaves the active states, so no
       # continuation of it takes the next run.
       put_ticket_phase(Config.repo_key!(), breakdown.id, "Done")
       sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2")
@@ -284,7 +286,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
              } = review_run
     end
 
-    test "dispatches a `plan` ticket as a breakdown run with the breakdown run profile", ctx do
+    test "dispatches a `plan` ticket like any other: an implementation run with its profile", ctx do
       write_profile_workflow!(ctx)
       plan = issue("issue-profile-plan", "MT-PROFILE-3", %{labels: ["Plan"]})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [plan])
@@ -299,12 +301,12 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
         with_log(fn ->
           send(pid, :run_poll_cycle)
           assert [first] = wait_for_argv_lines(ctx.argv_trace, 1)
-          assert String.ends_with?(first, "--print --model claude-opus-5-5 --effort high")
+          assert String.ends_with?(first, "--print --model claude-opus-5-5 --effort medium")
           wait_for_run("issue-profile-plan")
         end)
 
-      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-plan .* run_kind=breakdown model=claude-opus-5-5 effort=high/
-      assert %{run_kind: "breakdown", effort: "high"} = plan_run
+      assert log =~ ~r/Dispatching issue to agent: issue_id=issue-profile-plan .* run_kind=implementation model=claude-opus-5-5 effort=medium/
+      assert %{run_kind: "implementation", effort: "medium"} = plan_run
     end
 
     test "names the PR comment a review_feedback run answers", ctx do

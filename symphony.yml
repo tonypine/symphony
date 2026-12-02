@@ -149,14 +149,13 @@ execution:
 # command of its own. `default` is the only fallback, and nothing is built in: a run kind that
 # resolves no harness, provider or model stops symphony.yml from loading. Each field resolves
 # on its own: repositories[].runs.<kind>, repositories[].runs.default, runs.<kind>, runs.default.
-# Kinds: implementation, breakdown, rework, landing, code_review, epic_review, ci_fix,
+# Kinds: implementation, rework, landing, code_review, epic_review, ci_fix,
 # review_feedback, qa.
 # Harnesses and the providers each reaches: claude (anthropic, openrouter, opencode-go),
 # codex (openai, opencode-go), opencode (opencode-go). openrouter needs OPENROUTER_API_KEY and
 # opencode-go needs OPENCODE_API_KEY.
 runs:
   default: { harness: claude, provider: anthropic, model: claude-opus-5-5, effort: medium }
-  # breakdown: { effort: xhigh }
   # landing: { model: claude-sonnet-5-5, effort: low }
   # ci_fix: { provider: openrouter, model: deepseek/deepseek-flash }
   # qa: { harness: codex, provider: openai, model: gpt-5.5 }
@@ -197,7 +196,7 @@ code_review:
 #     timeout_ms: 900000
 #     max_concurrent: 2
 #     escalate:
-#       labels: [needs-human, breakdown]
+#       labels: [needs-human]
 #       ticket_patterns: []  # added to the built-in patterns
 #       paths: []            # added to the built-in auth/secret/migration/CI paths
 #       diff_patterns: []    # added to the built-in DROP/TRUNCATE/DELETE FROM/rm -rf

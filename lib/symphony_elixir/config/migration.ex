@@ -119,6 +119,34 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "TP-1595",
       release: "0.0.1.1111",
       why: "QA checks the app at its target window (window_width and window_height), with no separate wide pass"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "issues.states.plan_review",
+      to: nil,
+      ticket: "#1163",
+      release: "0.0.1.1186",
+      why: "the Plan Review state is retired: the Conductor plans every ticket and nobody approves a plan"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "runs.breakdown",
+      to: nil,
+      ticket: "#1163",
+      release: "0.0.1.1186",
+      why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "repositories[].runs.breakdown",
+      to: nil,
+      ticket: "#1163",
+      release: "0.0.1.1186",
+      why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "phases.breakdown",
+      to: nil,
+      ticket: "#1163",
+      release: "0.0.1.1186",
+      why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
     })
   ]
 

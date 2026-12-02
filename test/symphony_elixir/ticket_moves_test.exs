@@ -133,33 +133,13 @@ defmodule SymphonyElixir.TicketMovesTest do
     end
   end
 
-  test "approve_plan, decisions and changes need a plan in Plan Review; rework a ticket there" do
-    plan = %{labels: ["plan"], phase: "Plan Review"}
-
-    for move <- [:approve_plan, :decisions, :changes] do
-      allowed(move, plan)
-      refused(move, %{plan | labels: []}, "MT-1 is not a plan; #{move} is for a plan")
-      refused(move, %{plan | phase: "In Progress"}, "MT-1 is In Progress; the Director answers it only from Plan Review")
-      refused(move, %{plan | phase: nil}, "MT-1 is in no state; the Director answers it only from Plan Review")
+  test "no plan move is judged or read: a plan in Plan Review has none" do
+    for move <- [:approve_plan, :rework, :decisions, :changes] do
+      refute move in TicketMoves.moves()
+      assert_raise FunctionClauseError, fn -> TicketMoves.check(move, facts(%{labels: ["plan"], phase: "Plan Review"})) end
     end
 
-    allowed(:approve_plan, %{plan | labels: ["breakdown"]})
-    allowed(:rework, %{phase: "Plan Review"})
-    refused(:rework, %{}, "MT-1 is In Progress; the Director answers it only from Plan Review")
-  end
-
-  test "approve_plan is refused while the waiting state is turned off" do
-    capture_log(fn ->
-      :disabled = SubIssueWait.check_tracker_state(Config.settings!(), [], tracker: MissingStateTracker)
-    end)
-
-    refused(:approve_plan, %{labels: ["plan"], phase: "Plan Review"}, "the waiting state is turned off, so a plan can't be approved from the app")
-  end
-
-  test "the plan moves are refused while the Plan Review state is turned off" do
-    write_workflow_file!(Workflow.workflow_file_path(), tracker_plan_review_state: nil)
-
-    refused(:rework, %{phase: "Plan Review"}, "the Plan Review state is turned off, so the Director can't answer MT-1 from the app")
+    refute Enum.any?(Map.keys(TicketMoves.read(facts(%{labels: ["plan"], phase: "Plan Review"}))), &(&1 in [:approve_plan, :rework, :decisions, :changes]))
   end
 
   test "backlog needs an open ticket not there yet" do

@@ -32,8 +32,8 @@ arguments from prompts.
   intentionally safe to expose through a world-readable Linear CDN URL.
 - `linear_create_subissue` with `{"title": "...", "description": "...", "priority": 3, "blocked_by": ["TP-12"]}`:
   creates a child of the current issue in its team and project, assigned to its
-  assignee. It lands in `Todo` whatever ticket files it, a plan ticket included.
-  On any ticket but a plan ticket the current issue is marked blocked by it: the new ticket lands first, and the
+  assignee. It lands in `Todo` whatever ticket files it.
+  The current issue is marked blocked by it: the new ticket lands first, and the
   current issue waits for it. If Linear refuses that link, the tool returns
   `split_link_failed` after the new issue exists: mark the current issue blocked
   by it with `linear_add_blocked_by`. `priority` is optional (0 none, 1 urgent, 2 high,
@@ -42,12 +42,6 @@ arguments from prompts.
   any other identifier is refused before the issue is created. Title and
   description are secret-scanned. At most 10 per run. Use it to split a ticket
   into sub-tickets or to file out-of-scope work.
-- `linear_update_subissue` with `{"identifier": "TP-13", "title": "...", "description": "...", "blocked_by": ["TP-12"]}`
-  or `{"identifier": "TP-13", "cancel_reason": "..."}`: changes a `Backlog`
-  sub-issue of the current issue when a plan run revises its plan.
-  `blocked_by` is the complete list of sibling sub-issues that block it (sibling
-  links left out are removed). `cancel_reason` alone posts the reason on the
-  sub-issue and cancels it. A sub-issue outside `Backlog` is refused. Text fields are secret-scanned.
 - `linear_add_blocked_by` with `{"blocked_by": ["TP-12"]}`: marks the current
   issue blocked by existing issues. Symphony holds an issue in `Todo` until every
   blocker is `Done` or `Canceled`, then runs it again. Unknown identifiers and the
@@ -56,7 +50,7 @@ arguments from prompts.
 - `linear_create_project_update` with `{"body": "...", "health": "onTrack"}`:
   posts an update to the current issue's project. `health` is optional
   (`onTrack`, `atRisk`, `offTrack`). The body is secret-scanned. At most one per
-  run. Use it when a plan ticket (label `plan`) closes out.
+  run.
 - `linear_create_document` with `{"title": "...", "content": "..."}`: creates a
   document in the current issue's project titled `<identifier> · <title>` and
   attaches it to the issue, so later runs on the issue can read and edit it. Use
@@ -88,8 +82,7 @@ arguments from prompts.
   repeats until someone answers), `decision.recommendation_reason` (one line),
   each option's `tradeoffs` (0 to 3 of `{"kind": "good" | "cost" | "risk", "text": "..."}`)
   and `unblocks` are optional. Every field is refused when it holds a secret. A
-  request with the same title still open is not posted again. At most 5 per run,
-  12 on a planning run.
+  request with the same title still open is not posted again. At most 5 per run.
 - `linear_withdraw_human_action` with `{"reason": "...", "title": "..."}`:
   withdraws a human-action request that is no longer needed. It replies with the
   reason under the request and removes the human-action label once no open
@@ -104,8 +97,7 @@ arguments from prompts.
   prompt-supplied issue ids.
 - Create issues only with `linear_create_subissue`; it takes no team, project,
   parent, assignee or state arguments.
-- Do not delete issues, update issue titles/descriptions (except a `Backlog`
-  sub-issue's, with `linear_update_subissue`), move issues between
+- Do not delete issues, update issue titles/descriptions, move issues between
   teams/projects/parents/cycles, or write labels.
 - If a task truly requires a Linear operation outside this surface, stop and
   record the missing capability as a follow-up instead of trying to bypass the

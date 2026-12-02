@@ -240,14 +240,13 @@ final class PeekTests: XCTestCase {
         XCTAssertEqual(connected.related.map(\.text), ["TP-891 (Remove the retired review states and the version switch from the code)"])
         XCTAssertNil(peek.headline, "a request has no review brief")
 
-        let plan = try XCTUnwrap(try payload().items.first { $0.identifier == "TP-923" })
-        let reference = Reference.Ticket(identifier: "TP-923", title: nil)
-        let planPeek = TicketPeek(reference, sources: try sources(issue: nil), now: now)
-        XCTAssertEqual(planPeek.head.title, plan.title, "the item's title when the reference has none")
-        XCTAssertEqual(planPeek.head.badge?.word, "Plan Review")
-        XCTAssertEqual(planPeek.headline, "The plan to redesign the Inbox decision screen.")
-        XCTAssertEqual(planPeek.connected?.subTickets, [TicketPeek.Row(text: "TP-947 (Write decisions in the Director's words)", state: "Backlog")])
-        XCTAssertEqual(planPeek.linearURL, plan.url)
+        let pr = try XCTUnwrap(try payload().items.first { $0.identifier == "TP-895" })
+        let reference = Reference.Ticket(identifier: "TP-895", title: nil)
+        let prPeek = TicketPeek(reference, sources: try sources(issue: nil), now: now)
+        XCTAssertEqual(prPeek.head.title, pr.title, "the item's title when the reference has none")
+        XCTAssertEqual(prPeek.head.badge?.word, "QA")
+        XCTAssertEqual(prPeek.headline, "Count how many times Code Review sends a pull request back.")
+        XCTAssertEqual(prPeek.linearURL, pr.url)
     }
 
     func testTheInitiativesGiveAPlansSubTicketsAndASubTicketsParentAndBlockers() throws {

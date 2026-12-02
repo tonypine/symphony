@@ -73,16 +73,16 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       refute Orchestrator.should_dispatch_issue_for_test(issue("t", "MT-T", "Todo"), state)
     end
 
-    test "a plan handed to its review waits on the person and keeps its slot, out of the active states", ctx do
+    test "a ticket left in the retired Plan Review holds no slot: nothing waits there on a person", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 1)
       plan = recorded(issue("p", "MT-P", "Plan Review"))
 
       state = Orchestrator.release_slots_for_test(holding(orchestrator_state(1), plan), [], true)
 
-      assert Map.has_key?(state.slot_holders, "p")
+      refute Map.has_key?(state.slot_holders, "p")
     end
 
-    test "a holder whose live run sees its plan moved to Plan Review keeps its slot; a move to Backlog frees it", ctx do
+    test "a holder whose live run sees its ticket moved out of the active states frees its slot, to Plan Review or Backlog", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 2)
       plan = issue("p", "MT-P", "In Progress")
       other = issue("o", "MT-O", "In Progress")
@@ -97,7 +97,7 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       reconciled = Orchestrator.reconcile_issue_states_for_test([%{plan | state: "Plan Review"}, %{other | state: "Backlog"}], state)
 
       refute Map.has_key?(reconciled.running, "p")
-      assert Map.has_key?(reconciled.slot_holders, "p")
+      refute Map.has_key?(reconciled.slot_holders, "p")
       refute Map.has_key?(reconciled.slot_holders, "o")
     end
 

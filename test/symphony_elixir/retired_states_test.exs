@@ -42,7 +42,19 @@ defmodule SymphonyElixir.RetiredStatesTest do
   defp drain_report, do: RetiredStates.drain_report(Process.get(:drain_record))
 
   test "reads the retired states" do
-    assert RetiredStates.states() == ["Auto Review", "In Review", "Human Review"]
+    assert RetiredStates.states() == ["Auto Review", "In Review", "Human Review", "Plan Review"]
+  end
+
+  test "a ticket still in Plan Review is a straggler the Director moves to Todo, where the Conductor plans it" do
+    Process.put(:retired_states_result, [ticket("issue-7", "TP-7", "Plan Review", ["plan"]), ticket("issue-8", "TP-8", " plan review ")])
+
+    log = capture_log(fn -> assert [%Issue{identifier: "TP-7"}, %Issue{identifier: "TP-8"}] = report(now_ms: 5) end)
+
+    assert log =~
+             "TP-7 is still in the retired Plan Review state, waiting on nothing: no path dispatches or moves on from this state: " <>
+               "move it with Move to… in the Director to Todo, where the Conductor plans it"
+
+    assert [%{identifier: "TP-7", wait: :retired}, %{identifier: "TP-8", wait: :retired}] = drain_report().stragglers
   end
 
   test "names each ticket still in a retired state loudly, with the move that frees it" do
@@ -83,7 +95,8 @@ defmodule SymphonyElixir.RetiredStatesTest do
     Process.put(:retired_states_result, records)
     log = capture_log(fn -> report([]) end)
 
-    assert log =~ "TP-1 is still in the retired Human Review state, waiting on a parked plan waiting on its review: move it with Move to… in the Director to Plan Review"
+    # A `plan` label names no wait of its own: the plan's review is gone.
+    assert log =~ "TP-1 is still in the retired Human Review state, waiting on an open decision for a person"
     assert log =~ "TP-2 is still in the retired Human Review state, waiting on an open decision for a person"
     assert log =~ "TP-3 is still in the retired In Review state, waiting on an open decision for a person: move it with Move to… in the Director into its phase; a Needs Decision hold keeps it there"
     assert log =~ "TP-4 is still in the retired In Review state, waiting on blocked QA"
@@ -92,7 +105,7 @@ defmodule SymphonyElixir.RetiredStatesTest do
     refute log =~ "Could not check for tickets"
 
     assert Enum.map(drain_report().stragglers, & &1.wait) ==
-             [:parked_plan, :open_decision, :open_decision, :blocked_qa, :supervisor_check]
+             [:open_decision, :open_decision, :open_decision, :blocked_qa, :supervisor_check]
   end
 
   test "a ticket that leaves the report is logged with where it landed" do
@@ -164,7 +177,7 @@ defmodule SymphonyElixir.RetiredStatesTest do
 
     log = capture_log(fn -> assert report([]) == [] end)
 
-    assert log =~ "Could not check for tickets left in a retired state (Auto Review, In Review, Human Review): :mnesia_down"
+    assert log =~ "Could not check for tickets left in a retired state (Auto Review, In Review, Human Review, Plan Review): :mnesia_down"
     assert %{stragglers: [], landed: [], checked_at_ms: checked} = drain_report()
     assert is_integer(checked)
   end

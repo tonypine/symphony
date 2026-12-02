@@ -6,9 +6,7 @@ defmodule SymphonyElixir.Inbox.FromRecord do
 
   Each record gives, in this order of precedence:
 
-  - a plan in `Plan Review` with its captured brief: one `:plan` item (`Item.from_plan_brief/2`),
-    whose open choices are its open Questions;
-  - otherwise one `:action` item per open Question (`Item.from_question/2`), oldest first;
+  - one `:action` item per open Question (`Item.from_question/2`), oldest first;
   - otherwise one `:blocked` item when its pause has a reason the Director may release
     (`Item.from_pause/2`);
   - otherwise one `:waiting` item when it waits in CI Fix on CI (`Item.from_ci_wait/1`), the one row
@@ -35,7 +33,7 @@ defmodule SymphonyElixir.Inbox.FromRecord do
 
   require Logger
 
-  alias SymphonyElixir.{Config, PlanReview, Situation, TicketState}
+  alias SymphonyElixir.{Config, Situation, TicketState}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Inbox.Item
 
@@ -60,7 +58,7 @@ defmodule SymphonyElixir.Inbox.FromRecord do
     records
     |> Enum.filter(&is_binary(&1.issue_id))
     |> Enum.flat_map(&record_items(&1, settings_fun, {snapshot, records}))
-    |> Enum.reject(&(MapSet.member?(working_ids, &1.issue_id) or left_review?(&1, watched_states, settings_fun)))
+    |> Enum.reject(&(MapSet.member?(working_ids, &1.issue_id) or left_review?(&1, watched_states)))
     |> Enum.map(&%{&1 | state: Map.get(watched_states, &1.issue_id, &1.state)})
     |> with_clarify(snapshot)
     |> Enum.concat(opts |> Keyword.get(:subject_questions, []) |> Enum.map(fn {subject, question} -> Item.from_subject_question(subject, question) end))
@@ -85,10 +83,7 @@ defmodule SymphonyElixir.Inbox.FromRecord do
   defp record_items(record, settings_fun, {snapshot, records}) do
     settings = settings_fun.(record.repo_key)
 
-    case Item.from_plan_brief(record, settings) do
-      %{} = plan -> [plan]
-      nil -> questions_or_pause(record, fn -> Situation.live_facts(snapshot, DateTime.utc_now(), settings) end, records)
-    end
+    questions_or_pause(record, fn -> Situation.live_facts(snapshot, DateTime.utc_now(), settings) end, records)
   rescue
     error ->
       Logger.error("Inbox skipped a ticket whose record it could not read issue_id=#{record.issue_id} issue_identifier=#{record.issue_identifier}: #{Exception.format(:error, error, __STACKTRACE__)}")
@@ -120,16 +115,15 @@ defmodule SymphonyElixir.Inbox.FromRecord do
     items ++ clarify
   end
 
-  # A pause is what waits on the Director, whatever the state; a plan waits in its repo's own plan
-  # review state, where the record lists it.
-  defp left_review?(%{kind: :blocked}, _watched_states, _settings_fun), do: false
+  # A pause is what waits on the Director, whatever the state.
+  defp left_review?(%{kind: :blocked}, _watched_states), do: false
 
   # A ticket the orchestrator watches in the state its item was listed in has not left it: a run
   # stopped because its record left the active states is watched in its new phase, such as an idle
   # park's Backlog, and the park's Question holds it there (TP-1351).
-  defp left_review?(item, watched_states, settings_fun) do
+  defp left_review?(item, watched_states) do
     case Map.fetch(watched_states, item.issue_id) do
-      {:ok, state} -> not (same_state?(state, item.state) or PlanReview.in_state?(state) or (item.kind == :plan and PlanReview.in_state?(state, settings_fun.(item.repo_key))))
+      {:ok, state} -> not same_state?(state, item.state)
       :error -> false
     end
   end

@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Setup.Checks.StatusUseTest do
     assert problem.severity == "warning"
     assert problem.category == "statuses"
     assert problem.title == ~s(Symphony turned "Waiting on sub-tickets" off)
-    assert problem.consequence =~ ~s(found no "Waiting on sub-tickets" state in team TP, so approved plans stay In Progress)
+    assert problem.consequence =~ ~s(found no "Waiting on sub-tickets" state in team TP, so parents stay In Progress)
     assert problem.consequence =~ "then restart Symphony"
 
     assert problem.details == [

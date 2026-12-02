@@ -9,7 +9,7 @@ decision D12 of the state-machine plan:
 
 | Rule | Home |
 | --- | --- |
-| `labels` (an escalation label other than `plan` / `breakdown`) | person rule: an approved Code Review pauses on a **Needs Decision** hold recommending QA |
+| `labels` (an escalation label) | person rule: an approved Code Review pauses on a **Needs Decision** hold recommending QA |
 | `ticket_patterns` | person rule: the same Needs Decision hold |
 | `paths` | risk rule: its finding goes in the Code Review reviewer's instructions, so the one review weighs it; with `on_match.paths: ask`, an approval also pauses on the Needs Decision hold |
 | `diff_patterns` | risk rule: informs the Code Review, or asks (`on_match.diff_patterns`) |
@@ -39,7 +39,7 @@ deprecation window, each key with one warning per loaded config:
 auto_review:
   acceptance_gate:
     escalate:
-      labels: [needs-human, plan, breakdown]
+      labels: [needs-human]
       ticket_patterns:
         # a ticket that asks for a person's review, not one that names the state
         - '(?i)\b(requires?|needs?|wants?|asks?\s+for|asking\s+for|requests?|gets?|getting|send\s+(it|this)\s+for|after)\s+(an?\s+)?(human|manual)\s+review\b'
@@ -71,7 +71,7 @@ Quote regular expressions with single quotes in YAML, so a backslash stays a bac
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `escalate.labels` | `needs-human`, `plan`, `breakdown` | An issue with one of these labels needs a person. Matching ignores case and surrounding spaces. |
+| `escalate.labels` | `needs-human` | An issue with one of these labels needs a person. Matching ignores case and surrounding spaces. |
 | `escalate.ticket_patterns` | the six above | Regular expressions matched against the issue title and description, after code and the review states' names are blanked (see [What escalates](#what-escalates)). |
 | `escalate.ticket_patterns_builtin` | `true` | `false` drops the built-in `ticket_patterns`, so only the ones you list apply (none when you list none). List a built-in pattern to keep it. |
 | `escalate.paths` | the built-in paths below | Globs matched against each changed path outside docs and tests. `**` spans directories, `*` and `?` don't. |

@@ -2,7 +2,7 @@ defmodule SymphonyElixir.QaAgent.Design do
   @moduledoc """
   The design files a QA pass judges a UI against: the HTML screens and images attached to the
   ticket and to its parent, as Symphony kept them on each ticket's record when it filed it
-  (`SymphonyElixir.DesignAttachments`). A plan run attaches its `screens.html` to the parent, so a
+  (`SymphonyElixir.DesignAttachments`). A parent's `screens.html` is attached to the parent, so a
   QA pass on a sub-ticket would otherwise not see it. They are copied from the artifact store into
   the pass's private folder before the agent starts, so the agent opens them as local files, and
   `SymphonyElixir.QaAgent.prompt/2` names their paths.

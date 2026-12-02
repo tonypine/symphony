@@ -668,11 +668,9 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
     end
   end
 
-  test "agent runner keeps a breakdown run going while its plan's sub-issues are all in Backlog" do
-    # The plan is not handed over yet: a resumed run keeps filing sub-tickets until it moves the
-    # parent to In Review (max_turns ends this one).
+  test "agent runner stops continuing once a plan parent has a sub-issue in Backlog too: no approval is waited for" do
     backlog = [%{id: "child-1", identifier: "MT-250", state: "Backlog"}]
-    assert_agent_runner_stops_after_one_turn("In Progress", ["breakdown"], backlog, [], 2)
+    assert_agent_runner_stops_after_one_turn("In Progress", ["breakdown"], backlog)
   end
 
   test "agent runner stops continuing once a final verification parks itself in Todo behind its gaps" do

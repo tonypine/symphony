@@ -8,9 +8,9 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
   When one fails, switch each of these reads to the issue's repo settings, falling back to the
   shared settings only when the issue has no repo (TP-880, TP-899 fixed the earlier ones):
 
-  - `DirectorMoves.do_move/4` → `target/3`: Plan Review, the waiting state, the terminal states.
+  - `DirectorMoves.do_move/4` → `target/3`: the terminal states.
   - `DirectorMoves` restart: the guard ctx's settings.
-  - `Orchestrator`: park and close plan parents, breakdown review, plan comments, replan pending,
+  - `Orchestrator`: park and close plan parents,
     finishing (the run kind's phase states), the sub-issue wait, and the terminal and active state
     sets.
   """
@@ -38,7 +38,7 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
 
   test "a repository's WORKFLOW.md can't set the states or the finished states" do
     for {key, value} <- [
-          {"issues", %{"states" => %{"plan_review" => "Plan Check"}}},
+          {"issues", %{"states" => %{"active" => ["Todo"]}}},
           {"tracker", %{"terminal_states" => ["Shipped"]}},
           {"agent", %{"effort" => "low"}},
           {"state_machine", "designed"}
@@ -68,7 +68,6 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
 
     capture_log(fn ->
       write_workflow_file!(workflow_path,
-        tracker_plan_review_state: "Plan Check",
         tracker_active_states: ["Todo", "Doing"],
         tracker_terminal_states: ["Shipped", "Dropped"],
         repos: [
@@ -95,7 +94,7 @@ defmodule SymphonyElixir.PerIssueSharedSettingsTest do
     refute api.human_actions.enabled
 
     # ...and the ones the per-issue decisions read stay the shared ones.
-    assert shared.tracker.plan_review_state == "Plan Check"
+    assert Enum.take(shared.tracker.active_states, 2) == ["Todo", "Doing"]
     assert shared.tracker.terminal_states == ["Shipped", "Dropped"]
     assert api.tracker == shared.tracker
   end

@@ -208,8 +208,7 @@ public struct Initiative: Equatable, Identifiable {
         }
 
         /// The issue id Review opens in the Inbox, nil when the row opens the ticket page instead: only a ticket
-        /// that waits on the Director and that the Inbox lists. A sub-ticket not promoted yet waits on the Director
-        /// without an Inbox item of its own; its plan's item is the one to review.
+        /// that waits on the Director and that the Inbox lists.
         public func reviewIssueID(inbox: Set<String>) -> String? {
             guard waits == .you, let issueID, inbox.contains(issueID) else { return nil }
             return issueID
@@ -430,7 +429,7 @@ extension Initiative.SubTicket {
     }
 }
 
-/// The Initiatives list under the window's scope, grouped as Active (including the plans in review) and Done recently.
+/// The Initiatives list under the window's scope, grouped as Active (including the epics in review) and Done recently.
 public struct InitiativesList: Equatable {
     public struct Section: Equatable, Identifiable {
         public var group: Initiative.Group
@@ -440,7 +439,7 @@ public struct InitiativesList: Equatable {
     }
 
     public static let emptyTitle = "No initiatives."
-    public static let emptyDescription = "Plans you approve show here until a week after they are done."
+    public static let emptyDescription = "Epics show here until a week after they are done."
 
     public var sections: [Section]
 

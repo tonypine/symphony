@@ -19,7 +19,6 @@ public enum RunProfilesConfigError: LocalizedError, Equatable {
 
 /// A kind of run Symphony starts with its own harness, provider, model and effort, keyed by its `runs` name.
 public enum RunKind: String, CaseIterable, Identifiable {
-    case breakdown
     case implementation
     case rework
     case ciFix = "ci_fix"
@@ -35,7 +34,6 @@ public enum RunKind: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .breakdown: return "Breakdown"
         case .implementation: return "Implementation"
         case .rework: return "Rework"
         case .ciFix: return "CI fix"

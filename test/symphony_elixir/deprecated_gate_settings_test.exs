@@ -210,8 +210,8 @@ defmodule SymphonyElixir.DeprecatedGateSettingsTest do
 
       for {field, values} <- Escalate.built_in(), do: assert(Map.fetch!(gate.escalate, field) == values)
       assert "needs-human" in gate.escalate.labels
-      assert "plan" in gate.escalate.labels
-      assert "breakdown" in gate.escalate.labels
+      refute "plan" in gate.escalate.labels
+      refute "breakdown" in gate.escalate.labels
       assert gate.escalate.ticket_patterns_builtin
       assert ".github/workflows/**" in gate.escalate.paths
     end

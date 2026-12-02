@@ -27,15 +27,15 @@ defmodule SymphonyElixir.TransitionGuard do
   `:code_review_state`, `:qa_state`, `:epic_review_state`, `:ci_fix_state` and
   `:waiting_on_sub_issues`.
 
-  No move may enter a retired state (`retired_states/0`): `Auto Review`, `In Review` and
-  `Human Review` are gone (`docs/design/state-machine.md` §Retired), so `perform/4` and
+  No move may enter a retired state (`retired_states/0`): `Auto Review`, `In Review`,
+  `Human Review` and `Plan Review` are gone (`docs/design/state-machine.md` §Retired), so `perform/4` and
   `resolve_request/2` refuse them whatever the signal, and no ticket can enter one again. Startup
   fails loud while one still holds a ticket (`SymphonyElixir.RetiredStates`).
   """
 
   require Logger
 
-  alias SymphonyElixir.{Pauses, PlanReview, Questions, RunStore, SubIssueWait, TicketJourney, TicketSignals, Tracker}
+  alias SymphonyElixir.{Pauses, Questions, RunStore, SubIssueWait, TicketJourney, TicketSignals, Tracker}
 
   @in_progress_state "In Progress"
   @merging_state "Merging"
@@ -44,7 +44,7 @@ defmodule SymphonyElixir.TransitionGuard do
   @done_state "Done"
   # The moves to `Done` that close a ticket on its own pull request, so its plan's checks hold them.
   @done_on_own_pr [:landing_done, :pr_merged, :director_move]
-  @retired_states ["Auto Review", "In Review", "Human Review"]
+  @retired_states ["Auto Review", "In Review", "Human Review", "Plan Review"]
   @run %{kind: :run, name: "The run"}
   @unblock_option "Unblock and run again"
   @keep_option "Keep it paused"
@@ -137,12 +137,6 @@ defmodule SymphonyElixir.TransitionGuard do
   # `:epic_review_gaps`'s the configured waiting state, so a repo that names either differently
   # still lands where the design says.
   #
-  # `:plan_revise` sends a plan parent a person commented on back through `Rework` — the epic path's
-  # re-plan, which continues in place and hands the plan back to `Plan Review`. The move is the
-  # machine's own, recorded with `RunStore.put_own_state_move/2`, so `SymphonyElixir.BreakdownReview`
-  # never reads it as a person's rejection of the plan (only a person's move to `Rework` cancels the
-  # plan's sub-tickets).
-  #
   # `confirm: true` marks the three rows whose move is a *verdict* carrying the ticket into `Merging`:
   # with the repo's manual review `on`, each waits for a person instead
   # (`SymphonyElixir.MergeConfirmation`). The rows that repair a red head (`:ci_fix_mechanical`, whose
@@ -151,10 +145,8 @@ defmodule SymphonyElixir.TransitionGuard do
   @edges [
     # Claim: a run moves a Todo ticket to In Progress before its first turn (`SymphonyElixir.RunClaim`).
     %{signal: :claim, from: ["Todo"], to: "In Progress"},
-    # A person commented on a plan under review: the parent goes to Rework to revise it in place.
-    %{signal: :plan_revise, from: ["Plan Review"], to: "Rework"},
-    # A plan parent whose approved sub-issues are open waits on them (`SubIssueWait.park?/3`).
-    %{signal: :plan_approve, from: ["In Progress"], to: :waiting_on_sub_issues},
+    # A plan parent whose sub-issues are open waits on them (`SubIssueWait.park?/3`).
+    %{signal: :parent_park, from: ["In Progress"], to: :waiting_on_sub_issues},
     # Grooming split a ticket into sub-tickets: it waits on them and gets no run (`Conductor.Tree`).
     %{signal: :groomed_split, from: ["Todo", "In Progress"], to: :waiting_on_sub_issues},
     # The final check of a groomed ticket whose sub-tickets all ended passed: Done.
@@ -173,10 +165,8 @@ defmodule SymphonyElixir.TransitionGuard do
     %{signal: :sub_issues_done, from: ["Waiting on sub-tickets"], to: "Done"},
     # A PR merged with sub-issues still open: wait on them.
     %{signal: :wait_on_merge, from: ["In Progress", "Code Review", "QA", "Rework", "CI Fix", "Merging"], to: :waiting_on_sub_issues},
-    # Plan approval promotes a Backlog sub-ticket to Todo.
-    %{signal: :breakdown_promote, from: ["Backlog"], to: "Todo"},
-    # Re-planning cancels a Backlog sub-ticket (the caller supplies the canceled state it finds).
-    %{signal: :breakdown_cancel, from: ["Backlog"], to: :requested},
+    # Grooming's split starts a sub-ticket it created in Backlog (`Conductor.Tree`): Todo.
+    %{signal: :sub_ticket_promote, from: ["Backlog"], to: "Todo"},
     %{signal: :restart, from: :any, to: "In Progress"},
     %{signal: :handoff, from: ["In Progress", "Rework"], to: :code_review_state},
     %{signal: :rework_answered, from: ["Rework"], to: :qa_state},
@@ -403,7 +393,7 @@ defmodule SymphonyElixir.TransitionGuard do
 
   @doc """
   Validates an agent's request to set the state `state` (its resolved Linear state map). Applies
-  the machine's refusals in order — the retired-state refusal, the Plan Review entry refusal, the
+  the machine's refusals in order — the retired-state refusal, the
   human-only refusal, the restart refusal, the Code Review entry refusal, the QA entry refusal,
   the Epic Review entry refusal, then the waiting-state refusal — and returns `{:ok, state}` or
   `{:error, reason}` with the tuple the Linear tool's `refused_agent_action` audit path records.
@@ -413,7 +403,6 @@ defmodule SymphonyElixir.TransitionGuard do
   `In Progress` from a phase past implementation (`Rework`, `Code Review`, `QA` or `Merging`): that
   is a `Restart`, which only a person performs. `Epic Review` is refused the same way: the machine
   enters it once an epic parent's sub-issues are all terminal and its review's verdict leaves it.
-  `Plan Review` is the plan handoff's: only a plan parent (`ctx`'s `:plan_parent?`) may name it.
 
   An agent asking to park its issue in `Backlog` while it is `In Progress` or `Rework` is not a
   move: the guard pauses the ticket in its phase with a recorded reason instead of moving it (the
@@ -432,8 +421,7 @@ defmodule SymphonyElixir.TransitionGuard do
   `:environment` reason the Director may release instead ("The run reported a block"). A pause the
   store refuses is the error; without `:ticket` the guard writes nothing.
 
-  `ctx` carries `:settings`, `:from_state` (the issue's current state), `:plan_parent?` (the
-  issue carries the `plan` label, so it is an epic parent), `:open_blockers` (the identifiers of
+  `ctx` carries `:settings`, `:from_state` (the issue's current state), `:open_blockers` (the identifiers of
   the tickets its open stored dependencies name), and optionally `:ticket` and
   `:issue_identifier`, which names the ticket in the question.
   """
@@ -445,7 +433,6 @@ defmodule SymphonyElixir.TransitionGuard do
     case hold_request(state_name, ctx) do
       :not_a_hold ->
         with :ok <- refuse_retired_state(state_name),
-             :ok <- refuse_plan_review_entry(state_name, ctx, settings),
              :ok <- refuse_human_only(state),
              :ok <- refuse_restart_state(state, ctx, settings),
              :ok <- refuse_code_review_entry(state, settings),
@@ -575,19 +562,6 @@ defmodule SymphonyElixir.TransitionGuard do
       else: :ok
   end
 
-  # `Plan Review` is the plan handoff: the plan run hands the plan over by naming it. Any other
-  # ticket naming `Plan Review` is refused, so the state belongs to the plan handoff, not to the
-  # tool.
-  defp refuse_plan_review_entry(state_name, ctx, settings) do
-    with false <- Map.get(ctx, :plan_parent?, false),
-         plan_review when is_binary(plan_review) <- PlanReview.state(settings),
-         true <- state_name_matches?(state_name, plan_review) do
-      {:error, {:plan_review_requires_handoff_signal, state_name}}
-    else
-      _keep -> :ok
-    end
-  end
-
   # `Restart` is a person's move — the control API closes the pull request, starts a fresh branch
   # from main before it moves the ticket back to `In Progress`. An agent
   # asking for `In Progress` from a post-implementation phase is asking for that restart without its
@@ -625,13 +599,12 @@ defmodule SymphonyElixir.TransitionGuard do
       else: :ok
   end
 
-  # Moving a `breakdown` parent to the waiting state approves its plan and promotes its sub-tickets,
-  # so only a human does it.
+  # Only the machine moves a ticket to the waiting state, when it waits on its sub-tickets.
   defp refuse_waiting_state(%{"name" => state_name}, settings) do
     case SubIssueWait.state(settings) do
       waiting_state when is_binary(waiting_state) ->
         if state_name_matches?(state_name, waiting_state),
-          do: {:error, {:waiting_on_sub_issues_state_requires_human_approval, state_name}},
+          do: {:error, {:waiting_on_sub_issues_requires_machine_move, state_name}},
           else: :ok
 
       nil ->

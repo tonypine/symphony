@@ -5,7 +5,7 @@ defmodule SymphonyElixir.QaSeedTest do
   import Plug.Test
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Orchestrator, Paths, Pauses}
-  alias SymphonyElixir.{PlanBrief, QaSeed}
+  alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.Workflow
   alias SymphonyElixirWeb.ControlApiController
@@ -76,8 +76,6 @@ defmodule SymphonyElixir.QaSeedTest do
     {:ok, orchestrator} = Orchestrator.start_link(name: Module.concat(__MODULE__, :SeededOrchestrator))
     on_exit(fn -> stop_process(orchestrator) end)
     inbox = [name: {:qa_seed_inbox, make_ref()}, github_repos: %{}]
-    # The plan's move into Plan Review captures its brief, read from the issues file.
-    assert {:ok, _brief} = PlanBrief.capture({repo_key, "qa-seed-109"})
     moves_server = :"qa_seed_moves_#{System.unique_integer([:positive])}"
     start_supervised!({DirectorMoves, name: moves_server})
     moves = [server: moves_server, github: SeedGitHub, workspace: SeedWorkspace, inbox: inbox]
@@ -92,19 +90,17 @@ defmodule SymphonyElixir.QaSeedTest do
     picks = [%{"question" => "How long a paused repository stays paused", "answer" => "Stay paused until resumed"}]
     assert %{"move" => "decide"} = move.(:decide, %{"issue_identifier" => "QA-108", "question_id" => question_id, "picks" => picks})
     refute Questions.deciding({:ticket, repo_key, "qa-seed-108"})
-    assert [{"QA-102", :blocked, _hold}, {"QA-109", :plan, _plan}] = read_inbox.()
+    assert [{"QA-102", :blocked, _hold}] = read_inbox.()
     assert %{"move" => "undo", "undone" => "decide"} = move.(:undo, %{"issue_identifier" => "QA-108"})
     assert [%{id: ^question_id}] = Questions.open({:ticket, repo_key, "qa-seed-108"})
-    assert [{"QA-102", :blocked, _hold}, {"QA-108", :action, %{question_id: ^question_id}}, {"QA-109", :plan, _plan}] = read_inbox.()
+    assert [{"QA-102", :blocked, _hold}, {"QA-108", :action, %{question_id: ^question_id}}] = read_inbox.()
 
     # Unblock lifts the access pause in place, and its row goes.
     assert %{"move" => "unblock", "moved" => false} = move.(:unblock, %{"issue_identifier" => "QA-102"})
     refute Pauses.paused?({:ticket, repo_key, "qa-seed-102"})
-    assert [{"QA-108", :action, _request}, {"QA-109", :plan, _plan}] = read_inbox.()
+    assert [{"QA-108", :action, _request}] = read_inbox.()
 
-    # Rework, restart and backlog move the phased tickets in the tracker, and the next read sees them.
-    assert %{"to_state" => "Rework"} = move.(:rework, %{"issue_identifier" => "QA-109", "reason" => "Split it differently"})
-    assert {:ok, %{state: "Rework"}} = Tracker.fetch_issue_by_identifier("QA-109")
+    # Restart and backlog move the phased tickets in the tracker, and the next read sees them.
     assert %{"from_state" => "Rework", "to_state" => "In Progress"} = move.(:restart, %{"issue_identifier" => "QA-105", "reason" => "Start over"})
     assert {:ok, %{state: "In Progress"}} = Tracker.fetch_issue_by_identifier("QA-105")
     assert %{"to_state" => "Backlog"} = move.(:backlog, %{"issue_identifier" => "QA-101"})

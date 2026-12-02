@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Lifecycle do
   serves Coding: the ticket is written again, whichever stage sent it back. CI Fix serves the stage
   it interrupted. Each time the ticket goes into one of them is one more visit, and the move
   back out of CI Fix or Rework into the stage they serve is the same visit going on. A phase outside
-  the five (Backlog, Todo, Plan Review) belongs to no stage.
+  the five (Backlog, Todo) belongs to no stage.
 
   A stage behind the one the ticket is in reads `passed` (or `skipped`, never entered and with no run counted in it); the one it is
   in reads `current`, or `paused` while the ticket is held (its record holds a pause). A stage ahead
@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Lifecycle do
   stage when it ends. The run working now counts too, with its tokens and time so far, from what the
   orchestrator holds of it, so the stages and the total move while it works. A run that started
   outside any stage (a first run starts before its move out of
-  Todo, a plan run never enters one) counts in Coding. The Conductor's own runs (run kind `conductor`)
+  Todo) counts in Coding. The Conductor's own runs (run kind `conductor`)
   belong to no stage: they stay out of every stage's tokens, runs and agent time, and count in the
   total and in `conductor_tokens`, so the stages' tokens and the Conductor's always add up to the
   total.

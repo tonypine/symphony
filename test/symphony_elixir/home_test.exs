@@ -27,7 +27,16 @@ defmodule SymphonyElixir.HomeTest do
       done = record("MT-2", "Done", parent: parent)
       working = record("MT-3", "In Progress", parent: parent)
       next = record("MT-4", "Todo", parent: parent, depends_on: [dep("MT-3")])
-      asking = record("MT-8", "Plan Review", parent: parent)
+
+      asking =
+        record("MT-8", "In Progress",
+          parent: parent,
+          pause: %{
+            subject: {:ticket, "default", "id-MT-8"},
+            reasons: [%{kind: :question, waits_on: %{question_id: "q-8"}, text: "Waiting for your answer", set_at: ~U[2026-11-10 03:00:00Z]}]
+          }
+        )
+
       alone = record("LONE", "Rework")
 
       order = walk(["MT-3", "MT-4"])

@@ -42,16 +42,16 @@ final class SetupFixSheetTests: XCTestCase {
 
     func testAStatusFixNamesItsTypeAndPosition() throws {
         var problem = label
-        problem.fix = .linear(action: "create_state", team: "TP", name: "Plan Review", type: "started", after: "Rework")
+        problem.fix = .linear(action: "create_state", team: "TP", name: "Epic Review", type: "started", after: "Rework")
         let sheet = try XCTUnwrap(SetupFixSheet(problem: problem))
-        XCTAssertEqual(sheet.title, "Create the status “Plan Review” in team TP?")
+        XCTAssertEqual(sheet.title, "Create the status “Epic Review” in team TP?")
         XCTAssertEqual(sheet.verb, "Create Status")
-        XCTAssertEqual(sheet.kind, .linear(["Kind: Status", "Name: Plan Review", "Team: TP", "Type: Started", "Position: after “Rework”"]))
-        XCTAssertEqual(sheet.undo, "To undo it, delete the status “Plan Review” in Linear: Settings › Teams › TP › Workflow.")
+        XCTAssertEqual(sheet.kind, .linear(["Kind: Status", "Name: Epic Review", "Team: TP", "Type: Started", "Position: after “Rework”"]))
+        XCTAssertEqual(sheet.undo, "To undo it, delete the status “Epic Review” in Linear: Settings › Teams › TP › Workflow.")
         XCTAssertEqual(sheet.stays, "No ticket moves, and the team's other statuses stay as they are.")
         XCTAssertEqual(
             sheet.fix.descriptor() as? [String: String],
-            ["kind": "linear", "action": "create_state", "team": "TP", "name": "Plan Review", "type": "started", "after": "Rework"]
+            ["kind": "linear", "action": "create_state", "team": "TP", "name": "Epic Review", "type": "started", "after": "Rework"]
         )
 
         // With no status of its type before it on the team's board, Symphony puts it first of its type.

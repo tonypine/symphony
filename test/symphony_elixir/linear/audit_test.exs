@@ -6,9 +6,8 @@ defmodule SymphonyElixir.Linear.AuditTest do
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.AuditLog.Writer
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.HumanActions.Collector
   alias SymphonyElixir.Linear.{Audit, RateLimit, Usage}
-  alias SymphonyElixir.{PlanBrief, TicketState}
+  alias SymphonyElixir.TicketState
   alias SymphonyElixirWeb.AuditController
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -96,7 +95,6 @@ defmodule SymphonyElixir.Linear.AuditTest do
         Client.fetch_issue_states_by_ids_for_test([filed_id, new_id], read_with(%{"issues" => %{"nodes" => []}}))
         Client.fetch_issue_by_identifier_for_test(identifier, read_with(%{"issue" => nil}))
         Client.fetch_issue_by_identifier_for_test("NEW-#{n}", read_with(%{"issue" => nil}))
-        Collector.read_more_pages([issue_node(filed_id, true)], linear_client(issue_node(filed_id, false)))
       end)
 
       assert [by_ids] = entries(operation: "SymphonyLinearIssuesById", issue: new_id)
@@ -110,17 +108,6 @@ defmodule SymphonyElixir.Linear.AuditTest do
       new_identifier = "NEW-#{n}"
       assert [%{"issue_identifier" => ^new_identifier, "filed" => false} = unheld] = entries(issue: new_identifier)
       refute Map.has_key?(unheld, "issue_id")
-
-      assert [%{"operation" => "SymphonyHumanActionsComments", "issue_id" => ^filed_id, "filed" => true}] =
-               entries(issue: filed_id, operation: "SymphonyHumanActionsComments")
-
-      # A plan's review brief, read by $id outside any run, is the filed ticket's.
-      brief_client = linear_client(issue_node(filed_id, false))
-      brief_opts = [linear_client: brief_client, settings: %{tracker: %{kind: "linear"}}]
-      assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, brief_opts)
-
-      assert [%{"operation" => "SymphonyPlanBrief", "issue_id" => ^filed_id, "filed" => true}] =
-               entries(issue: filed_id, operation: "SymphonyPlanBrief")
 
       # Inside a run, a read of another ticket names that ticket, not the run's.
       in_run(ctx, fn -> Client.fetch_issue_states_by_ids_for_test([new_id], read_with(%{"issues" => %{"nodes" => []}})) end)
@@ -426,15 +413,14 @@ defmodule SymphonyElixir.Linear.AuditTest do
       assert %{"error" => %{"code" => "invalid_audit_filter"}} = json_response(conn, 400)
     end
 
-    test "the summary counts a read about several tickets once, under each ticket as filed or ingest, and a plan's brief as filed", ctx do
+    test "the summary counts a read about several tickets once, under each ticket as filed or ingest, and a read of the filed one as filed", ctx do
       filed_id = ctx.issue_id <> "-held"
       new_id = ctx.issue_id <> "-new"
       :ok = RunStore.put_ticket_state(TicketState.new(Config.repo_key!(), filed_id, %{issue_identifier: "ACME-89", labels: ["plan"], observed_at: DateTime.utc_now()}))
 
       Usage.with_context(%{run_id: ctx.run_id}, fn ->
         Client.fetch_issue_states_by_ids_for_test([filed_id, new_id], read_with(%{"issues" => %{"nodes" => []}}))
-        brief_opts = [linear_client: linear_client(issue_node(filed_id, false)), settings: %{tracker: %{kind: "linear"}}]
-        assert {:ok, _brief} = PlanBrief.capture({Config.repo_key!(), filed_id}, brief_opts)
+        Client.fetch_issue_states_by_ids_for_test([filed_id], read_with(%{"issues" => %{"nodes" => []}}))
       end)
 
       summary = json_response(get(build_conn(), "/api/v1/audit/linear/summary?run_id=#{ctx.run_id}&since=#{URI.encode_www_form(ctx.since)}"), 200)
@@ -508,13 +494,6 @@ defmodule SymphonyElixir.Linear.AuditTest do
 
   # A client read, as the Tracker sends it (`graphql_fun`), answered with `data`.
   defp read_with(data), do: fn query, variables -> Client.graphql(query, variables, request_fun: answer(200, data)) end
-
-  # A client as PlanBrief and the comment pages take it, answering every read with `node`.
-  defp linear_client(node), do: fn query, variables, _opts -> Client.graphql(query, variables, request_fun: answer(200, %{"issue" => node})) end
-
-  defp issue_node(issue_id, more?) do
-    %{"id" => issue_id, "comments" => %{"nodes" => [], "pageInfo" => %{"hasPreviousPage" => more?, "startCursor" => "cursor-1"}}}
-  end
 
   defp answer(status, data \\ %{}) do
     fn _payload, _headers -> {:ok, %{status: status, headers: %{}, body: %{"data" => data}}} end

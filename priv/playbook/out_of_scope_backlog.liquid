@@ -10,10 +10,10 @@ answers with; its Linear issue is created afterwards, in the same team and
 project, assigned to the same assignee. Where it lands, and what it
 holds:
 
-- Every sub-issue lands in `Todo`, a plan ticket's included; the siblings it
+- Every sub-issue lands in `Todo`; the siblings it
   names in `blocked_by` are stored as its dependencies, and Symphony holds it
   until they are done.
-- On any ticket but a plan ticket, the current issue is marked blocked by it:
+- The current issue is marked blocked by it:
   the new ticket lands first, and the current issue waits for it and then
   continues in its phase on its own. The turn in flight finishes; the next run
   waits. If Symphony can't store that dependency, the tool says so after the new

@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
   alias SymphonyElixir.Inbox
   alias SymphonyElixir.Inbox.{FromRecord, Item}
   alias SymphonyElixir.Linear.Client
-  alias SymphonyElixir.{Pauses, PlanBrief, TicketEvents, TicketState}
+  alias SymphonyElixir.{Pauses, TicketState}
 
   @repo_key "inbox-from-record"
   @fixture "test/fixtures/inbox/situation.exs"
@@ -60,21 +60,8 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
     end
   end
 
-  # The plan's brief as Symphony captures it when the plan enters `Plan Review`.
-  defp capture_plan_brief(record, node) do
-    id = node["id"]
-    client = fn _query, %{id: ^id}, _opts -> {:ok, %{"data" => %{"issue" => node}}} end
-    :ok = RunStore.put_ticket_state(record)
-    opts = [linear_client: client, settings: settings(), now: ~U[2026-10-20 07:00:30Z]]
-    {:ok, brief} = PlanBrief.capture({@repo_key, record.issue_id}, opts)
-    TicketState.normalize(%{record | plan_brief: brief})
-  end
-
   defp records(situation) do
-    for node <- situation.nodes do
-      record = record(situation, node)
-      if record.phase == "Plan Review", do: capture_plan_brief(record, node), else: record
-    end
+    for node <- situation.nodes, do: record(situation, node)
   end
 
   # What the Inbox serves over the same records: the rows with the `references` and `context` it adds.
@@ -102,7 +89,6 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
 
       assert Enum.map(new, &{&1.kind, &1.identifier}) == [
                {:clarify, "SHOP-5"},
-               {:plan, "SHOP-3"},
                {:action, "SHOP-1"},
                {:action, "SHOP-2"},
                {:blocked, "SHOP-4"}
@@ -111,8 +97,7 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
       assert served(records, situation.snapshot) == new
 
       # The record names each request's Question.
-      assert [nil, nil, "q-signing", "q-merge", nil] == Enum.map(new, &get_in(&1, [:review, :question_id]))
-      assert [%{question_id: "q-plan", comment_id: "c-plan"}] = Enum.find(new, &(&1.kind == :plan)).review.decisions
+      assert [nil, "q-signing", "q-merge", nil] == Enum.map(new, &get_in(&1, [:review, :question_id]))
       assert %{confirm: "Merging"} = Enum.find(new, &(&1.identifier == "SHOP-2")).review
     end
   end
@@ -144,13 +129,14 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
     end
 
     test "running tickets and tickets the orchestrator saw leave review are dropped; a pause stays", %{records: records} do
-      watching = [%{issue_id: "id-SHOP-3", state: "Waiting on sub-tickets"}, %{issue_id: "id-SHOP-1", state: "Done"}, %{issue_id: "id-SHOP-4", state: "Rework"}]
+      watching = [%{issue_id: "id-SHOP-1", state: "Done"}, %{issue_id: "id-SHOP-4", state: "Rework"}]
       rows = items(records, %{running: [%{issue_id: "id-SHOP-2"}], watching: watching})
 
       assert [{:blocked, "SHOP-4", "Rework"}] = Enum.map(rows, &{&1.kind, &1.identifier, &1.state})
 
-      kept = items(records, %{watching: [%{issue_id: "id-SHOP-3", state: "plan review"}, %{issue_id: "id-SHOP-1", state: "Plan Review"}]})
-      assert Enum.map(kept, & &1.identifier) == ["SHOP-3", "SHOP-1", "SHOP-2", "SHOP-4"]
+      # A ticket watched in a state other than the one it is listed in has left it, Plan Review included.
+      kept = items(records, %{watching: [%{issue_id: "id-SHOP-1", state: "Plan Review"}]})
+      assert Enum.map(kept, & &1.identifier) == ["SHOP-2", "SHOP-4"]
     end
 
     test "a run whose step waits for the answer to its Question lists it; any other run of the ticket hides it", %{records: records} do
@@ -179,82 +165,11 @@ defmodule SymphonyElixir.Inbox.FromRecordTest do
     end
 
     test "a clarification for a ticket already listed adds no row, and a record with no issue id none", %{situation: situation, records: records} do
-      plan = Enum.find(records, &(&1.issue_identifier == "SHOP-3"))
+      signing = Enum.find(records, &(&1.issue_identifier == "SHOP-1"))
       [clarification] = situation.snapshot.awaiting_clarification
-      snapshot = %{awaiting_clarification: [%{clarification | issue_id: plan.issue_id}], skipped: [%{issue_id: nil}]}
+      snapshot = %{awaiting_clarification: [%{clarification | issue_id: signing.issue_id}], skipped: [%{issue_id: nil}]}
 
-      assert [%{kind: :plan}] = items([plan, %{repo_key: @repo_key}], snapshot)
-    end
-  end
-
-  describe "Item.from_plan_brief/2" do
-    setup do
-      situation = situation()
-      {:ok, plan: situation |> records() |> Enum.find(&(&1.issue_identifier == "SHOP-3"))}
-    end
-
-    test "is nil for a ticket outside Plan Review, without the plan label or without a captured brief", %{plan: plan} do
-      assert Item.from_plan_brief(%{plan | phase: "In Progress"}, settings()) == nil
-      assert Item.from_plan_brief(%{plan | labels: []}, settings()) == nil
-      assert Item.from_plan_brief(%{plan | plan_brief: nil}, settings()) == nil
-    end
-
-    test "counts the answers given since the plan entered review, and keeps a captured choice the record holds no Question of", %{plan: plan} do
-      [open] = plan.questions
-      # Briefs captured before choices were Questions on the record still hold them.
-      choice = %{question_id: open.id, comment_id: "c-plan", title: open.title}
-      legacy = %{choice | question_id: nil, title: "A choice asked before questions"}
-      answer = fn at -> %{text: "CSV", option: 1, by: %{kind: :person, name: "Director"}, at: at, scope: :ticket} end
-
-      questions = [
-        %{open | id: "q-before", state: :answered, answer: answer.(~U[2026-10-20 06:59:00Z])},
-        %{open | id: "q-after", state: :answered, answer: answer.(~U[2026-10-20 08:00:00Z])},
-        %{open | options: []}
-      ]
-
-      record = %{plan | questions: questions, plan_brief: %{plan.plan_brief | choices: [choice, legacy]}}
-      assert %{review: %{unapplied_answers: 1, decisions: [%{title: "A choice asked before questions"}]}} = Item.from_plan_brief(record, settings())
-    end
-
-    test "lists the choices its latest run could not ask, without those asked since or refused to an earlier run", %{plan: plan} do
-      [asked] = plan.questions
-      not_asked = fn title -> {:ok, _event} = TicketEvents.record(@repo_key, plan.issue_id, "question.not_asked", %{title: title, question: "#{title}?", cap: 12}) end
-      unasked = fn -> Item.from_plan_brief(plan, settings()).review.unasked_choices end
-
-      assert unasked.() == []
-
-      not_asked.("From the run before")
-      assert unasked.() == ["From the run before"]
-
-      {:ok, _event} = TicketEvents.record(@repo_key, plan.issue_id, "run.started", %{run_id: "run-2", run_kind: "breakdown"})
-      assert unasked.() == []
-
-      Enum.each(["Who may export", "Who may export", asked.title, "Which export format"], not_asked)
-      assert unasked.() == ["Who may export", "Which export format"]
-    end
-
-    test "a withdrawn Question does not count as asked, unless its title was asked again", %{plan: plan} do
-      [asked] = plan.questions
-      withdrawn = %{asked | id: "withdrawn", state: :withdrawn, withdrawn: %{reason: "Restarted", at: asked.asked_at}}
-
-      unasked = fn questions ->
-        Item.from_plan_brief(%{plan | questions: questions}, settings()).review.unasked_choices
-      end
-
-      {:ok, _event} = TicketEvents.record(@repo_key, plan.issue_id, "question.not_asked", %{title: asked.title, question: asked.question, cap: 12})
-
-      assert unasked.([withdrawn]) == [asked.title]
-      assert unasked.([withdrawn, asked]) == []
-    end
-
-    test "asks from the brief's first review line, its raw markdown, or to approve the plan", %{plan: plan} do
-      brief = plan.plan_brief.brief
-      ask = fn brief -> Item.from_plan_brief(put_in(plan.plan_brief.brief, brief), settings()).ask end
-
-      assert ask.(%{brief | headline: nil}) == "SHOP-31: the export model"
-      assert ask.(%{brief | headline: nil, what_to_review: []}) == "Approve the plan"
-      assert ask.(%{format: "raw", markdown: "## Review brief\n\n**What to review:** By hand."}) == "By hand."
-      assert ask.(nil) == "Approve the plan"
+      assert [%{kind: :action}] = items([signing, %{repo_key: @repo_key}], snapshot)
     end
   end
 

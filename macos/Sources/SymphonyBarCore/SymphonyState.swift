@@ -253,8 +253,6 @@ public struct StateSnapshot: Equatable {
     public struct WaitingTicket: Equatable {
         /// What the operator is asked for.
         public enum Kind: Equatable {
-            /// A plan waiting for approval.
-            case plan
             /// A pull request to review.
             case pr
             /// A decision an agent asked for with `linear_request_human_action`.
@@ -268,7 +266,6 @@ public struct StateSnapshot: Equatable {
 
             public init(_ text: String?) {
                 switch text {
-                case "plan"?: self = .plan
                 case "pr"?: self = .pr
                 case "action"?: self = .action
                 case "clarify"?: self = .clarify
@@ -280,7 +277,6 @@ public struct StateSnapshot: Equatable {
             /// The Inbox kind, nil for one this app doesn't know.
             public var inboxKind: InboxItem.Kind? {
                 switch self {
-                case .plan: .plan
                 case .pr: .pr
                 case .action: .action
                 case .clarify: .clarify

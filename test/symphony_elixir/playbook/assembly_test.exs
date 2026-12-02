@@ -42,7 +42,6 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
                  ~s({% render "pr_feedback_sweep" %}),
                  ~s({% render "ci_triage" %}),
                  ~s({% render "escape_hatches" %}),
-                 ~s({% render "parent_tickets" %}),
                  ~s({% render "review_brief" %}),
                  ~s({% render "completion_bar" %}),
                  ~s({% render "guardrails" %}),
@@ -54,8 +53,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
                  ~s({% render "continuation_context", attempt: attempt %}),
                  ~s({% render "issue_context", issue: issue %}),
                  ~s({%- render "ticket_types", issue: issue %}),
-                 "{% if pr_conflict %}Resolve it.{% endif %}",
-                 ~s({%- render "plan_pipeline", issue: issue %}\nAfter)
+                 "{% if pr_conflict %}Resolve it.{% endif %}\nAfter"
                ],
                "\n\n"
              )

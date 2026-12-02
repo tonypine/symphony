@@ -21,7 +21,6 @@ public enum PhaseSettingsError: LocalizedError, Equatable {
 /// `SymphonyElixir.RunKind`'s order.
 public enum PhaseKind: String, CaseIterable, Identifiable {
     case implementation
-    case breakdown
     case rework
     case landing
     case codeReview = "code_review"
@@ -35,7 +34,6 @@ public enum PhaseKind: String, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .implementation: return "Implementation"
-        case .breakdown: return "Breakdown"
         case .rework: return "Rework"
         case .landing: return "Landing"
         case .codeReview: return "Code review"

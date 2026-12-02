@@ -115,7 +115,7 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
 
   test "an unknown run kind is refused with the kinds there are", %{workflow: workflow} do
     assert {:error, message} = WorkflowPreview.render(file: workflow, run_kind: "deploy")
-    assert message =~ "Unknown run kind `deploy`; one of: implementation, breakdown, rework"
+    assert message =~ "Unknown run kind `deploy`; one of: implementation, rework"
   end
 
   test "with no symphony.yml the preview shows the default list", %{workflow: workflow} do

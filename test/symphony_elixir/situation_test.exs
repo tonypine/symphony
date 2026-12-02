@@ -333,8 +333,8 @@ defmodule SymphonyElixir.SituationTest do
       assert %{kind: "waiting_on_you", cause: "Waiting for your answer.", waits_on: %{question_id: "q-9"}, and_more: 0} = situation
     end
 
-    test "a plan in review waits on the person" do
-      assert %{kind: "waiting_on_you", cause: "The plan is ready for your review.", waits_on: %{phase: "Plan Review"}} = compute(record(%{phase: "Plan Review"}))
+    test "a ticket left in the retired Plan Review waits on nobody by its state: Symphony can't tell, and the Inbox lists it" do
+      assert %{kind: "unknown", word: "Not known"} = compute(record(%{phase: "Plan Review"}))
     end
   end
 
@@ -664,7 +664,6 @@ defmodule SymphonyElixir.SituationTest do
       {:instructions_hold, "Holding for the build of d1dffa9: the instructions on main need it", "waiting_for_build", "Waiting for a build"},
       {:update_hold, "Waiting for a Symphony update that includes MT-5's fix", "waiting_for_build", "Waiting for a build"},
       {:qa_build, "Holding for the build of cedfe01", "waiting_for_build", "Waiting for a build"},
-      {:replan, "its plan waits to be replaced before it runs again", "waiting_for_ci", "Waiting on Symphony"},
       {:merging_ci, "held in Merging until CI settles on abc1234", "waiting_for_ci", "Waiting for CI"},
       {:watch, "the PR watcher (R27): The head is not green", "waiting_for_ci", "Reading the PR"},
       {:running, "already running", "working", "Working"},

@@ -30,8 +30,7 @@ defmodule SymphonyElixir.Situation do
   that, the situation says so ("Not known", `unknown`) and never borrows another one's words, and
   `sync/3` logs a warning naming the ticket and its phase when a ticket comes to it;
   `not_known?/2` is the same reading, and the Inbox lists the ticket from it
-  (`SymphonyElixir.Inbox.FromRecord`). A plan in `Plan Review` reads `waiting_on_you`, a parent the
-  dispatch pass held for its sub-tickets, or one in `Waiting on sub-tickets` with one still open,
+  (`SymphonyElixir.Inbox.FromRecord`). A parent the dispatch pass held for its sub-tickets, or one in `Waiting on sub-tickets` with one still open,
   `waiting_on_sub_tickets` ("2 of 5 done", `waits_on` the open ones), and a ticket in `Backlog`
   `paused_by_rule`. A ticket the dispatch pass held on a stored dependency that is not met (the
   `:depends_on` gate, `SymphonyElixir.Dispatch.DependsOn`) reads `blocked_by_ticket` exactly as one
@@ -105,7 +104,6 @@ defmodule SymphonyElixir.Situation do
     "qa" => "walking the user journeys",
     "ci_fix" => "repairing the checks",
     "landing" => "landing the PR",
-    "breakdown" => "writing the plan",
     "epic_review" => "checking the epic"
   }
 
@@ -116,7 +114,6 @@ defmodule SymphonyElixir.Situation do
     "code_review" => "It hands off to QA when it gives its verdict.",
     "qa" => "It hands off to Merging when it passes.",
     "landing" => "It hands off to Done when it merges.",
-    "breakdown" => "It hands off to Plan Review when the plan is ready.",
     "epic_review" => "It hands off to Done when it passes."
   }
 
@@ -484,7 +481,7 @@ defmodule SymphonyElixir.Situation do
   defp failure_retry?(%{delay_type: delay_type}), do: delay_type not in @quiet_retries
   defp failure_retry?(_retry), do: false
 
-  defp holds?("waiting_on_you", ctx), do: open_questions(ctx) != [] or reason(ctx, :question) != nil or ctx.phase == "plan review"
+  defp holds?("waiting_on_you", ctx), do: open_questions(ctx) != [] or reason(ctx, :question) != nil
   defp holds?("retrying", ctx), do: ctx.retry != nil
   defp holds?("blocked_by_ticket", ctx), do: reason(ctx, :ticket) != nil or depends_on_skip?(ctx)
   defp holds?("waiting_on_sub_tickets", ctx), do: waits_on_sub_tickets?(ctx)
@@ -568,7 +565,7 @@ defmodule SymphonyElixir.Situation do
   defp situation("waiting_on_you", ctx) do
     case open_questions(ctx) do
       [question | _] -> asked(question, ctx)
-      [] -> waiting_on_you_without_question(reason(ctx, :question), ctx)
+      [] -> waiting_on_you_without_question(reason(ctx, :question))
     end
   end
 
@@ -770,10 +767,6 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:settle, skip, _ctx) do
     base("waiting_for_ci", "Waiting on Linear", "Linear created it a moment ago; Symphony reads its relations first.", "It starts on the next dispatch pass.", skip[:since])
-  end
-
-  defp skipped(:replan, skip, _ctx) do
-    base("waiting_for_ci", "Waiting on Symphony", skip_cause(skip), "It starts once the new plan is in.", skip[:since])
   end
 
   defp skipped(:running, skip, _ctx), do: base("working", "Working", "A run is working on it.", nil, skip[:since])
@@ -990,12 +983,8 @@ defmodule SymphonyElixir.Situation do
     base("waiting_on_you", "Waiting on you", "#{asker(question, ctx)} asked: #{title}.", "Answer below; the next run starts at once.", Map.get(question, :asked_at), %{question_id: question.id})
   end
 
-  defp waiting_on_you_without_question(%{} = reason, _ctx) do
+  defp waiting_on_you_without_question(%{} = reason) do
     base("waiting_on_you", "Waiting on you", sentence(reason.text), "Answer below; the next run starts at once.", reason.set_at, reason.waits_on)
-  end
-
-  defp waiting_on_you_without_question(nil, ctx) do
-    base("waiting_on_you", "Waiting on you", "The plan is ready for your review.", "Approve it or ask for changes.", ctx.record.phase_at, %{phase: ctx.record.phase})
   end
 
   # Who asked: the run by its name in the ledger, else who the question names.

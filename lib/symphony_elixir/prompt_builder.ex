@@ -617,10 +617,6 @@ defmodule SymphonyElixir.PromptBuilder do
       "and `finding.resolved` for an open finding the repair fixes."
   end
 
-  defp records_line("breakdown") do
-    "This plan run records a `note` for each choice the plan makes and why; the sub-tickets, documents and requests are the rest of its record."
-  end
-
   defp records_line("landing") do
     "This landing run records a `note` for what held the merge and how it landed, and #{@evidence_line}."
   end

@@ -599,7 +599,7 @@ final class PRWatchTests: XCTestCase {
             "T-4": WatchBlock(reason: "Checks are running on PR #42's head"),
             "T-6": WatchBlock(),
         ]
-        let previous = [decision("T-4"), decision("T-5"), decision("T-6"), decision("T-7"), InboxItem(id: "i-8", identifier: "T-8", kind: .plan, ask: "Review")]
+        let previous = [decision("T-4"), decision("T-5"), decision("T-6"), decision("T-7"), InboxItem(id: "i-8", identifier: "T-8", kind: .clarify, ask: "Review")]
         let banners = WatcherDeparture.banners(
             previous: previous, current: [decision("T-7")], answered: ["i-5"], watches: watches.merging(["T-5": WatchBlock(), "T-8": WatchBlock()]) { $1 }
         )
