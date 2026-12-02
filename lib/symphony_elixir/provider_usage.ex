@@ -34,6 +34,7 @@ defmodule SymphonyElixir.ProviderUsage do
 
   alias SymphonyElixir.ClaudeCode
   alias SymphonyElixir.OpencodeGo
+  alias SymphonyElixir.UsageReadings
 
   @providers ["anthropic", "opencode-go"]
   # A state request waits this long for a read, then shows the latest reading. Shorter than
@@ -209,6 +210,7 @@ defmodule SymphonyElixir.ProviderUsage do
   defp finish_read(state, ref, result) do
     case Enum.find(state.in_flight, fn {_provider, read} -> read.ref == ref end) do
       {provider, %{waiters: waiters}} ->
+        record_reading(provider, result)
         latest = put_result(state.latest, provider, result)
         windows = Map.get(latest, provider, %{})
         Enum.each(waiters, &GenServer.reply(&1, windows))
@@ -219,6 +221,11 @@ defmodule SymphonyElixir.ProviderUsage do
         state
     end
   end
+
+  # Every finished read is one reading per window in the history (`SymphonyElixir.UsageReadings`),
+  # stored here once, whoever asked for it.
+  defp record_reading(provider, {:ok, %{} = windows}), do: UsageReadings.record_read(provider, windows, DateTime.utc_now())
+  defp record_reading(_provider, _failed), do: :ok
 
   defp put_result(latest, provider, {:ok, %{} = windows}), do: Map.put(latest, provider, windows)
   defp put_result(latest, _provider, _failed), do: latest

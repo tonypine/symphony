@@ -1334,3 +1334,33 @@ naming them all in `issue_ids`, with the filed ones in `filed_issue_ids`. The `i
 it under each of them, and the summary counts it once in `requests`, `by_caller` and
 `by_operation` (filed when one of its tickets is) and once under each ticket in `by_ticket`, filed
 or ingest as that ticket was.
+
+## `GET /api/v1/usage/readings`
+
+    GET /api/v1/usage/readings?provider=&window=&since=&until=
+
+```json
+{
+  "readings": [
+    {
+      "received_at": "2026-12-02T09:30:01.590689Z",
+      "provider": "anthropic",
+      "window": "seven_day",
+      "utilization": 0.4312,
+      "resets_at": "2026-12-05T10:00:00Z",
+      "status": "allowed",
+      "run": { "id": "run-1", "ticket_id": "issue-1", "ticket": "TP-1685", "kind": "work", "model": "claude-opus-5-5", "effort": "high" }
+    }
+  ]
+}
+```
+
+Every usage reading Symphony received, oldest first by when it received it: each window a Claude run
+reported in a `rate_limit_event` (allowed or a limit hit), with the run, ticket, run kind, model and
+effort that reported it, and each window of a direct read of a provider's usage (Anthropic,
+OpenCode Go), whose `run` is `null`. `utilization` is the number exactly as it arrived. A reading
+equal to the one before it is listed too: its time bounds the interval. The store keeps 90 days.
+
+Every parameter is optional: `provider` and `window` keep that provider's or window's readings, and
+`since` and `until` are inclusive ISO 8601 bounds on `received_at`. A `since` or `until` that is not
+ISO 8601 is `400` `invalid_query`. Like the other reads of `/api/v1`, it needs no token.

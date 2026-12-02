@@ -22,6 +22,28 @@ defmodule SymphonyElixir.Harnesses.EventStreamUsageLimitTest do
     assert DateTime.diff(resets_at, before) in (15 * 3600 + 11 * 60)..(15 * 3600 + 11 * 60 + 10)
   end
 
+  test "a limit hit that names a usage window is sent on as a usage reading with its status; another limit is not" do
+    per_minute = ~s({"type":"rate_limit_event","rate_limit_info":{"status":"exceeded","rateLimitType":"per_minute","utilization":1.05},"session_id":"sess-1"})
+
+    stream_messages([per_minute])
+    refute_received {:message, {:usage_reading, _reading}}
+
+    stream_messages([@claude_rejection])
+    assert_received {:message, {:usage_reading, reading}}
+    assert %{provider: "anthropic", window: "five_hour", status: "rejected", utilization: 1.0, run: nil} = reading
+    assert reading.resets_at == ~U[2025-10-03 22:00:00Z]
+  end
+
+  defp stream_messages(lines) do
+    test = self()
+    script = Enum.map_join(lines, "; ", &"printf '%s\\n' '#{&1}'") <> "; exit 1"
+    port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, {:line, 4096}, args: ["-c", script]])
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      EventStream.read(port, &send(test, {:message, &1}), 10_000, 0, parse: &AppServer.parse_event/1, provider: "openrouter", label: "Claude")
+    end)
+  end
+
   test "the Claude subscription's own rejection stays Anthropic's whatever provider the run is on" do
     assert {:error, {:usage_limited, %{provider: "anthropic", window: "five_hour", source: :rate_limit_event}}} =
              read([@claude_rejection, @fallback_refusal], "openrouter")

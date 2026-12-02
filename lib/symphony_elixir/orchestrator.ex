@@ -67,6 +67,7 @@ defmodule SymphonyElixir.Orchestrator do
     UpdateWindow,
     URLUtils,
     UsageLimit,
+    UsageReadings,
     Verification,
     Workspace,
     WorkspaceHead,
@@ -839,6 +840,14 @@ defmodule SymphonyElixir.Orchestrator do
         notify_dashboard()
         {:noreply, state}
     end
+  end
+
+  # A usage reading the run reported goes to the history with the run (`SymphonyElixir.UsageReadings`);
+  # the latest windows come from the same event's own update (`remember_usage_windows/2`).
+  defp handle_info_message({:codex_worker_update, issue_id, {:usage_reading, %{} = reading}}, %State{} = state) do
+    run = state.running |> Map.get(issue_id) |> usage_reading_run()
+    :ok = UsageReadings.record(reading, run)
+    {:noreply, state}
   end
 
   defp handle_info_message({:codex_worker_update, _issue_id, _update}, state), do: {:noreply, state}
@@ -11748,6 +11757,9 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp remember_usage_windows(%State{} = state, _update), do: state
+
+  defp usage_reading_run(nil), do: nil
+  defp usage_reading_run(%{} = running_entry), do: UsageReadings.run(running_entry)
 
   defp persisted_usage_limits do
     case RunStore.get_usage_limits() do

@@ -177,6 +177,7 @@ defmodule SymphonyElixir.Conductor do
     TicketState,
     TransitionGuard,
     UsageLimit,
+    UsageReadings,
     WorkflowSource
   }
 
@@ -1935,7 +1936,9 @@ defmodule SymphonyElixir.Conductor do
     folder = Map.get(plan, :workspace, scratch)
     File.mkdir_p!(folder)
     owner = self()
-    on_message = fn message -> send(owner, {:conductor_message, message}) end
+    # A usage reading of the turn goes to the history with the Conductor's run (`UsageReadings`).
+    reading_run = UsageReadings.run(%{run_id: run_id, issue: issue, run_profile: Map.put(plan.run_profile, :kind, "conductor")})
+    on_message = UsageReadings.recording(fn message -> send(owner, {:conductor_message, message}) end, reading_run)
     common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: :conductor]
     tools = [read_only: true, builtin_tools: plan.junction == @grooming]
     ticket = [issue_id: issue && Map.get(issue, :id)]

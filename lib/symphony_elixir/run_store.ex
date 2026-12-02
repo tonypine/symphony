@@ -37,6 +37,12 @@ defmodule SymphonyElixir.RunStore do
   # and every identifier issued, by the internal ticket id it was issued with.
   @ticket_sequence_table :symphony_run_store_ticket_sequences
   @issued_identifier_table :symphony_run_store_issued_identifiers
+  # Every usage reading Symphony received (`SymphonyElixir.UsageReadings`), append-only and in time
+  # order: keyed by its received time in microseconds and a unique integer, so two readings of the
+  # same window at the same instant are two rows. Readings older than the retention are dropped at
+  # start and on each append.
+  @usage_readings_table :symphony_run_store_usage_readings
+  @usage_reading_retention_days 90
   @eval_log_attributes [:key, :repo_key, :eval_id, :outcome, :agent_kind, :issue_label, :date, :record]
   @eval_log_indexes [:repo_key, :outcome, :agent_kind, :issue_label, :date]
   @learning_attributes [:key, :repo_key, :created_at, :record]
@@ -59,7 +65,8 @@ defmodule SymphonyElixir.RunStore do
     {@artifacts_table, [:key, :repo_key, :issue_id, :record], [index: [:repo_key]]},
     {@views_table, [:id, :record], []},
     {@ticket_sequence_table, [:repo_key, :last_number], []},
-    {@issued_identifier_table, [:ticket_id, :repo_key, :record], [index: [:repo_key]]}
+    {@issued_identifier_table, [:ticket_id, :repo_key, :record], [index: [:repo_key]]},
+    {@usage_readings_table, [:key, :provider, :window, :record], [type: :ordered_set]}
   ]
   @data_tables Enum.map(@tables, fn {table, _attributes, _opts} -> table end)
   @codex_totals_key :codex_totals
@@ -1378,6 +1385,59 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Appends one usage reading (`SymphonyElixir.UsageReadings`): a map with at least `received_at` (a
+  `DateTime`), `provider` and `window`. It never replaces another reading, an identical one
+  included. In the same transaction it drops the readings received more than
+  #{@usage_reading_retention_days} days before this one.
+  """
+  @spec append_usage_reading(map()) :: :ok | {:error, term()}
+  def append_usage_reading(%{received_at: %DateTime{} = received_at, provider: provider, window: window} = reading)
+      when is_binary(provider) and is_binary(window) do
+    with :ok <- ensure_started() do
+      key = {DateTime.to_unix(received_at, :microsecond), System.unique_integer([:monotonic, :positive])}
+
+      transaction(fn ->
+        drop_usage_readings_before(received_at)
+        :mnesia.write({@usage_readings_table, key, provider, window, reading})
+      end)
+    end
+  end
+
+  def append_usage_reading(_reading), do: {:error, :invalid_usage_reading}
+
+  @doc """
+  The usage readings kept, oldest first. Options, each optional: `provider`, `window`, and `since`
+  and `until` (`DateTime`s, inclusive bounds on the received time).
+  """
+  @spec list_usage_readings(keyword()) :: [map()] | {:error, term()}
+  def list_usage_readings(opts \\ []) when is_list(opts) do
+    head = {@usage_readings_table, {:"$1", :_}, Keyword.get(opts, :provider) || :_, Keyword.get(opts, :window) || :_, :"$2"}
+    guards = usage_reading_bound(:>=, Keyword.get(opts, :since)) ++ usage_reading_bound(:"=<", Keyword.get(opts, :until))
+
+    with :ok <- ensure_started() do
+      transaction(fn -> :mnesia.select(@usage_readings_table, [{head, guards, [:"$2"]}]) end)
+    end
+  end
+
+  defp usage_reading_bound(_operator, nil), do: []
+  defp usage_reading_bound(operator, %DateTime{} = at), do: [{operator, :"$1", DateTime.to_unix(at, :microsecond)}]
+
+  # The table is ordered by received time, so the old readings are its first keys.
+  defp drop_usage_readings_before(%DateTime{} = now) do
+    cutoff = now |> DateTime.add(-@usage_reading_retention_days * 86_400, :second) |> DateTime.to_unix(:microsecond)
+
+    @usage_readings_table
+    |> :mnesia.first()
+    |> old_usage_reading_keys(cutoff, [])
+    |> Enum.each(&:mnesia.delete({@usage_readings_table, &1}))
+  end
+
+  defp old_usage_reading_keys({received_us, _unique} = key, cutoff, keys) when received_us < cutoff,
+    do: old_usage_reading_keys(:mnesia.next(@usage_readings_table, key), cutoff, [key | keys])
+
+  defp old_usage_reading_keys(_key, _cutoff, keys), do: keys
+
+  @doc """
   Deprecated, kept for one release: the Director's Pause and Resume of all dispatch are reasons of
   Symphony's pause (`SymphonyElixir.Pauses`, subject `:symphony`). `true` sets the reason
   `reason` gives (`Pauses.dispatch_reason/1`); `false` clears the Director's and an update's.
@@ -2498,7 +2558,8 @@ defmodule SymphonyElixir.RunStore do
 
         with :ok <- contract_ticket_key(),
              :ok <- place_queue(),
-             :ok <- key_queue() do
+             :ok <- key_queue(),
+             :ok <- transaction(fn -> drop_usage_readings_before(DateTime.utc_now()) end) do
           :persistent_term.put({__MODULE__, :ready}, self())
           {:ok, %State{dir: dir}}
         else

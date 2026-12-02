@@ -38,6 +38,21 @@ defmodule SymphonyElixir.ProviderUsageTest do
     name
   end
 
+  test "every finished read is stored once as one reading per window, with no run; a failed read stores none" do
+    :ok = SymphonyElixir.RunStore.clear()
+    on_exit(fn -> SymphonyElixir.RunStore.clear() end)
+    server = start_reader(answering([{:ok, @windows}, {:error, :timeout}]))
+    before = DateTime.utc_now()
+
+    ProviderUsage.windows("opencode-go", server: server)
+    ProviderUsage.windows("opencode-go", server: server)
+
+    assert [%{provider: "opencode-go", window: "seven_day", status: "allowed", utilization: 0.5, resets_at: ~U[2026-11-28 00:00:00Z], run: nil} = reading] =
+             SymphonyElixir.RunStore.list_usage_readings()
+
+    assert DateTime.compare(reading.received_at, before) in [:gt, :eq]
+  end
+
   test "Symphony reads Anthropic's and OpenCode Go's usage from the provider" do
     assert ProviderUsage.providers() == ["anthropic", "opencode-go"]
   end
