@@ -58,7 +58,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert "run_tests" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
     refute "run_tests" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
     refute "run_tests" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
-    assert RunTests.tool_spec()["description"] =~ "once per round of the code step"
+    assert RunTests.tool_spec()["description"] =~ "once per round of the code step, unless its last run in the round failed"
+    assert RunTests.tool_spec()["description"] =~ "up to 3 more times"
   end
 
   test "it runs the files, returns the failures only and records tests.ran with the files", ctx do
@@ -68,23 +69,66 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{"passed" => 1, "failed" => 1, "skipped" => 1, "excluded" => 0, "duration_ms" => 200, "ran" => ["test/a_test.exs"], "recorded" => event_id} = result
     assert result["failures"] == [%{"test" => "test adds (AppTest)", "location" => "test/a_test.exs:4", "lines" => ["Assertion with == failed", "left:  1", "right: 2"]}]
 
-    assert [%{id: ^event_id, run_id: "run-1", payload: %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"]}}] =
-             RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+    assert [%{id: ^event_id, run_id: "run-1", payload: payload}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+    assert %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"]} = payload
   end
 
-  test "a file runs once per round of the code step: the round starts at the code step, else at the run", ctx do
-    machine_event!("run.started", %{run_id: "run-1", run_kind: "implementation"})
-    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+  describe "a file runs once per round of the code step, and again after a failure" do
+    test "a file that passed is refused; another run's round is its own; a new round resets", ctx do
+      Process.put(:test_output, "3 tests, 0 failures\n")
+      machine_event!("run.started", %{run_id: "run-1", run_kind: "implementation"})
+      assert {true, %{"failed" => 0}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
 
-    assert {false, %{"error" => %{"reason" => "already_ran", "message" => message}}} = call(%{"files" => ["test/b_test.exs", "test/a_test.exs"]}, session(ctx))
-    assert message =~ "test/a_test.exs already ran in this round of the code step"
-    assert message =~ "the step list runs the tests again"
+      assert {false, %{"error" => %{"reason" => "already_ran", "message" => message}}} = call(%{"files" => ["test/b_test.exs", "test/a_test.exs"]}, session(ctx))
+      assert message =~ "test/a_test.exs already ran in this round of the code step and passed"
+      refute message =~ "test/b_test.exs"
 
-    # Another run's round is its own.
-    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, run_id: "run-2"))
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, run_id: "run-2"))
 
-    machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
-    assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    end
+
+    test "a file that failed runs again up to 3 more times, then the refusal says its reruns are spent", ctx do
+      machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+
+      for _run <- 1..4, do: assert({true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx)))
+
+      assert {false, %{"error" => %{"reason" => "reruns_spent", "message" => message}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      assert message =~ "test/a_test.exs failed 4 times in this round of the code step"
+      assert message =~ "Commit your work and end the turn"
+
+      machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    end
+
+    test "a failed file that then passes is refused a further run", ctx do
+      assert {true, %{"failed" => 1}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      Process.put(:test_output, "3 tests, 0 failures\n")
+      assert {true, %{"failed" => 0}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+      assert {false, %{"error" => %{"reason" => "already_ran"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    end
+
+    test "a call with files that passed and files whose reruns are spent names each in one refusal", ctx do
+      for _run <- 1..4, do: assert({true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx)))
+      Process.put(:test_output, "3 tests, 0 failures\n")
+      assert {true, _result} = call(%{"files" => ["test/b_test.exs"]}, session(ctx))
+
+      assert {false, %{"error" => %{"reason" => "already_ran", "message" => message}}} = call(%{"files" => ["test/a_test.exs", "test/b_test.exs"]}, session(ctx))
+      assert message =~ "test/b_test.exs already ran in this round of the code step and passed"
+      assert message =~ "test/a_test.exs failed 4 times"
+    end
+
+    test "a failure names its file by a path relative to its project or to the workspace; a failure naming none fails no file of a many-file call", ctx do
+      write!(ctx.workspace, "app/test/c_test.exs")
+      write!(ctx.workspace, "app/mix.exs")
+      Process.put(:test_output, "  1) test x (CTest)\n     test/c_test.exs:4\n     boom\n\n  2) test y (Other)\n     nowhere\n\n3 tests, 2 failures\n")
+
+      assert {true, %{"failed" => 4}} = call(%{"files" => ["app/test/c_test.exs", "test/b_test.exs"]}, session(ctx))
+
+      assert [%{payload: %{files: ran, failed_files: ["app/test/c_test.exs"]}}] = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
+      assert Enum.sort(ran) == ["app/test/c_test.exs", "test/b_test.exs"]
+    end
   end
 
   test "a group that reaches no results is reported with its lines and recorded nowhere", ctx do

@@ -48,4 +48,34 @@ defmodule SymphonyElixir.Harnesses.EventStreamUsageLimitTest do
     assert {:error, {:usage_limited, %{provider: "anthropic", window: "five_hour", source: :rate_limit_event}}} =
              read([@claude_rejection, @fallback_refusal], "openrouter")
   end
+
+  test "each read names its token counts, which start from zero, with a series of its own" do
+    usage = ~s({"type":"assistant","message":{"id":"msg-1","usage":{"input_tokens":3,"output_tokens":2}},"session_id":"sess-1"})
+    series = fn -> usage_series_of_read([usage]) end
+
+    assert [first | _] = series.()
+    assert [second | _] = series.()
+    assert is_integer(first) and is_integer(second) and first != second
+  end
+
+  defp usage_series_of_read(lines) do
+    test = self()
+    script = Enum.map_join(lines, "; ", &"printf '%s\\n' '#{&1}'") <> "; exit 1"
+    port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, {:line, 4096}, args: ["-c", script]])
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      EventStream.read(port, &send(test, {:message, &1}), 10_000, 0, parse: &AppServer.parse_event/1, provider: "anthropic", label: "Claude")
+    end)
+
+    receive_series([])
+  end
+
+  defp receive_series(acc) do
+    receive do
+      {:message, {:token_usage, %{usage_series: series}}} -> receive_series([series | acc])
+      {:message, _other} -> receive_series(acc)
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
 end

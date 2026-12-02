@@ -638,7 +638,7 @@ which a verdict stored before them still reads from), `decision.requested`,
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
-`failed`, both required, and optionally `skipped`, `duration_ms` and the test `files` that ran;
+`failed`, both required, and optionally `skipped`, `duration_ms`, the test `files` that ran and the `failed_files` among them;
 the `run_tests` tool records it from its test framework's results, and a run that ran tests
 another way states the counts itself, never pasting output), `checks.ran` (one call of the
 `run_checks` tool, which alone records it: how many `findings` its static checks returned and how
@@ -5681,8 +5681,9 @@ Scoped GitHub tool extension contract:
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST take
   only test files relative to the workspace (a path with `..`, a folder or a path that is not a file
   is refused), MUST find each file's test framework from the workspace (the nearest project marker
-  at or above it), MUST run each file at most once per round of the run's `code` step (from the
-  latest `step.started` of `code`, else the run's `run.started`), reading only the ticket's record,
+  at or above it), MUST run a file whose last run passed at most once per round of the run's `code` step (from the
+  latest `step.started` of `code`, else the run's `run.started`) and a file whose last run failed at
+  most 3 more times, reading only the ticket's record,
   and MUST return the counts and the failures only, bounded, never the full output. It records the
   result on the ticket as `tests.ran` with the files that ran.
 - `run_checks`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's) and MUST

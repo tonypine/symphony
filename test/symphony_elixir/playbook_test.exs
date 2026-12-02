@@ -140,7 +140,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assert flat =~ "A test that fails only some of the time is a defect like any other."
     assert flat =~ "fix it at that cause"
     assert flat =~ "Prove the fix with a repeated run of that test alone in the shell (its file and line, with its runner's repeat option, 500 times)"
-    assert flat =~ "the failing test files once with `run_tests`"
+    assert flat =~ "the failing test files with `run_tests` (a file that failed may run again, up to 3 more times;"
     assert flat =~ "Fix a failure in code the ticket didn't touch the same way, on the same branch"
     assert flat =~ "make the failing step robust where you can, for example a bounded retry inside the step. When you cannot, ask with `linear_request_human_action`."
     assert flat =~ "A CI-fix run ends in one of three ways only:"

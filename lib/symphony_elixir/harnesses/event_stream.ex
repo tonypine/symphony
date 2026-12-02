@@ -76,6 +76,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   @spec read(port(), (event() -> term()), pos_integer(), integer(), keyword()) :: {:ok, map()} | {:error, term()}
   def read(port, on_message, turn_timeout_ms, command_timeout_ms, opts) do
     now = System.monotonic_time(:millisecond)
+    on_message = naming_usage_series(on_message, System.unique_integer([:positive]))
 
     acc = %{
       session_id: nil,
@@ -113,6 +114,20 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     }
 
     read_loop(port, on_message, acc, loop_state)
+  end
+
+  # The token counts a turn reports count from zero in every turn (every `read/5` is a new process
+  # with a new count), whichever session it resumes. `usage_series` names the turn's count, so the
+  # run's total, which sums the counts, takes a new one in full and never mistakes it for the old
+  # one's repeat (`SymphonyElixir.Orchestrator`).
+  defp naming_usage_series(on_message, series) do
+    fn
+      {event, usage} when event in [:token_usage, :turn_completed] and is_map(usage) ->
+        on_message.({event, Map.put(usage, :usage_series, series)})
+
+      message ->
+        on_message.(message)
+    end
   end
 
   defp read_loop(port, on_message, acc, loop_state) do

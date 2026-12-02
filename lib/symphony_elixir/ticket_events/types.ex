@@ -78,9 +78,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   `tests.ran` is a run's test result, recorded as data: how many tests `passed` and how many
   `failed` (both required), and, when it knows them, how many were `skipped`, how long they took
-  (`duration_ms`) and the test `files` that ran. The `run_tests` tool records it for the run
+  (`duration_ms`), the test `files` that ran and the `failed_files` among them. The `run_tests` tool records it for the run
   (`SymphonyElixir.AgentTools.RunTests`), with the counts its test framework's results state and the
-  files it ran, which is how it runs each file once per round of the `code` step; a run that ran
+  files it ran and the ones that failed, which is how it lets a file whose last run passed run once per round of the `code` step, and a failed one run again up to 3 times; a run that ran
   tests another way records the counts itself, never pasted output.
 
   `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
@@ -758,7 +758,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:agent],
       run_kinds: :any,
       required: [passed: :non_neg_integer, failed: :non_neg_integer],
-      optional: [skipped: :non_neg_integer, duration_ms: :non_neg_integer, files: {:list, {:string, 500}, 100}],
+      optional: [
+        skipped: :non_neg_integer,
+        duration_ms: :non_neg_integer,
+        files: {:list, {:string, 500}, 100},
+        failed_files: {:list, {:string, 500}, 100}
+      ],
       idempotency: :writer
     },
     # A `run_checks` call: how many findings it returned and how many files it formatted. The tool

@@ -4785,9 +4785,10 @@ plus `more_failures`) and, for a project whose tests reached no result (a build 
 last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
-Each file runs once per round of the run's `code` step: a round starts at the latest `step.started` of
-the step `code` the run recorded, else at its `run.started`, and a file a `tests.ran` of the run named
-since then is refused. A file must be a file in the workspace, with no `..`.
+A file whose last run passed runs once per round of the run's `code` step: a round starts at the latest
+`step.started` of the step `code` the run recorded, else at its `run.started`, and a file a `tests.ran`
+of the run named since then is refused. A file whose last run in the round failed (it has a failure of
+its own, named in the `tests.ran` `failed_files`) may run again, at most 3 more times. A file must be a file in the workspace, with no `..`.
 
 Symphony finds the test framework itself, per file: the file's project is the nearest directory at or
 above it that holds a marker one adapter knows, and the files of each project run in one command from
