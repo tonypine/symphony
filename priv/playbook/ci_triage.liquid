@@ -13,7 +13,8 @@ again on the default branch and on other PRs.
 1. Read the check summary via `github_get_pr_checks()` to identify which check
    failed, then read the failed-step log excerpt via `github_get_failed_run_log()`.
 2. Diagnose the root cause, fix it, rerun the targeted checks locally and the
-   failing test files once with `run_tests` (not the full suite: CI reruns it on
+   failing test files with `run_tests` (a file that failed may run again, up to 3
+   more times; not the full suite: CI reruns it on
    push), then loop back through the validation, diff-review, commit, and push
    gates.
 3. A test that fails only some of the time is a defect like any other. Find why it
