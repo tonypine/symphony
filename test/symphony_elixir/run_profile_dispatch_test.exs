@@ -198,6 +198,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       write_profile_workflow!(ctx)
       breakdown = issue("issue-profile-breakdown", "MT-PROFILE-1", %{labels: ["breakdown"]})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [breakdown])
+      file_tickets!([breakdown])
 
       orchestrator_name = Module.concat(__MODULE__, :DispatchOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
@@ -229,6 +230,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       put_ticket_phase(Config.repo_key!(), breakdown.id, "Done")
       sub_ticket = issue("issue-profile-sub", "MT-PROFILE-2")
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [sub_ticket])
+      file_tickets!([sub_ticket])
 
       # The repo was just polled; ask for its poll at once instead of waiting for the poll interval.
       # A forced poll, not a reset of the due times: a poll already in flight read the tracker before
@@ -257,6 +259,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
 
       review_ticket = issue("issue-profile-code-review", "MT-PROFILE-CR", %{state: "Code Review"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [review_ticket])
+      file_tickets!([review_ticket])
       repo_key = Config.repo_key!()
 
       # Code Review dispatches on a green head only.
@@ -285,6 +288,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       write_profile_workflow!(ctx)
       plan = issue("issue-profile-plan", "MT-PROFILE-3", %{labels: ["Plan"]})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [plan])
+      file_tickets!([plan])
 
       orchestrator_name = Module.concat(__MODULE__, :PlanDispatchOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
@@ -307,6 +311,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       write_profile_workflow!(ctx)
       issue = issue("issue-profile-review", "MT-PROFILE-3", %{state: "In Progress"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+      file_tickets!([issue])
 
       :ok =
         RunStore.put_pr_review(%{
