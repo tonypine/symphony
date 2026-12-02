@@ -1632,7 +1632,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
       assert rework =~ "Before planning, read the open findings with `ticket_events` and `open_findings: true`"
       assert rework =~ "a run with no step list runs the push check, nothing heavier"
-      assert rework =~ "Run the tests of what you changed with `run_tests`, once per file."
+      assert rework =~ "Run the tests of what you changed with `run_tests`, once per file"
       assert rework =~ "Before you push, run `run_checks`."
       refute rework =~ "Before you end the code step"
       refute rework =~ "Never run tests or coverage through the shell"

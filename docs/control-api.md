@@ -644,8 +644,8 @@ ticket's history that every run's prompt carries opens, for a groomed ticket, wi
 ## The `tests.ran` event
 
 A run's test result is a `tests.ran` event on the ticket's history: `passed` and `failed` (both
-required, integers of 0 or more) and, when known, `skipped`, `duration_ms` and the test `files` that
-ran. The `run_tests` tool records it for the run, with the counts its test framework's results state and
+required, integers of 0 or more) and, when known, `skipped`, `duration_ms`, the test `files` that
+ran and the `failed_files` among them. The `run_tests` tool records it for the run, with the counts its test framework's results state and
 the files it ran; a run that ran tests another way records it through `ticket_record`, as numbers it
 states, never pasted output. A record missing a count or holding another field is refused, with the
 valid shape. In

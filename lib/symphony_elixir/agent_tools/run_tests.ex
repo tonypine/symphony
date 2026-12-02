@@ -1,14 +1,20 @@
 defmodule SymphonyElixir.AgentTools.RunTests do
+  @reruns_after_failure 3
+
   @moduledoc """
   The `run_tests` agent tool: runs some of the repository's test files in the run's workspace and
   returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its adapters run them).
 
   `files` are plain paths relative to the workspace: each must be a file there, with no `..`, and a
-  test file of the project it sits in. Each file runs once per round of the run's `code` step
-  (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of the step
-  `code` this run recorded, else at the run's `run.started`. A file a `tests.ran` of this run named
-  since then is refused: the step list runs the tests again once the step ends. The record is the
-  only source: the files a call ran are recorded on its `tests.ran`, with the counts, on the ticket.
+  test file of the project it sits in. A file whose last run passed runs once per round of the run's
+  `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of
+  the step `code` this run recorded, else at the run's `run.started`. A file whose last run in the
+  round failed may run again, #{@reruns_after_failure} more times, so the fix can be checked; the
+  call is refused for any file that passed or has spent its reruns, naming it: the step list runs
+  the tests again once the step ends. The record is the only source: the files a call ran are
+  recorded on its `tests.ran`, with the counts and the `failed_files` (the files of its failures;
+  a call with one file ran fails that file when it has any failure, and a file in a failed call
+  with no failure of its own counts as passed), on the ticket.
 
   A group of files that reached no results (a build error, a timeout) is reported with its last
   lines and recorded nowhere, so its files may run again once fixed.
@@ -30,7 +36,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     %{
       "name" => "run_tests",
       "description" =>
-        "Run the repo's tests in the given test files, each file once per round of the code step. " <>
+        "Run the repo's tests in the given test files. A file runs once per round of the code step, unless its last run in the round failed: then you may run it again, up to #{@reruns_after_failure} more times, to check your fix. " <>
           "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output, " <>
           "and records the result on the ticket as `tests.ran`. The step list runs the build, the checks and the full test and coverage pass after the step ends.",
       "inputSchema" => %{
@@ -115,19 +121,44 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   end
 
   defp not_run_this_round(issue_id, run_id, files) do
-    ran = issue_id |> CodeStep.recorded_this_round(run_id, "tests.ran") |> Enum.flat_map(&Map.get(&1.payload, :files, []))
+    runs = CodeStep.recorded_this_round(issue_id, run_id, "tests.ran")
+    verdicts = Enum.map(files, &{&1, rerun_verdict(&1, runs)})
+    passed = for {file, :passed} <- verdicts, do: file
+    spent = for {file, :spent} <- verdicts, do: file
 
-    case Enum.filter(files, &(&1 in ran)) do
-      [] ->
+    case {passed, spent} do
+      {[], []} ->
         :ok
 
-      again ->
-        refusal(
-          "already_ran",
-          "#{Enum.join(again, ", ")} already ran in this round of the code step. Each test file runs once per round: fix what failed and end the step, and the step list runs the tests again."
-        )
+      _refused ->
+        message =
+          Enum.join(
+            Enum.reject(
+              [
+                passed != [] &&
+                  "#{Enum.join(passed, ", ")} already ran in this round of the code step and passed. A file whose last run failed may run again, a file that passed runs once per round.",
+                spent != [] &&
+                  "#{Enum.join(spent, ", ")} failed #{@reruns_after_failure + 1} times in this round of the code step, the first run and #{@reruns_after_failure} reruns. Commit your work and end the turn: the step list runs the tests again."
+              ],
+              &(&1 == false)
+            ),
+            " "
+          )
+
+        refusal(if(passed == [], do: "reruns_spent", else: "already_ran"), message)
     end
   end
+
+  # :ok when the file may run: it has not run this round, or its last run failed and its reruns are not spent.
+  defp rerun_verdict(file, runs) do
+    case Enum.filter(runs, &(file in Map.get(&1.payload, :files, []))) do
+      [] -> :ok
+      earlier when length(earlier) > @reruns_after_failure -> if failed_in?(List.last(earlier), file), do: :spent, else: :passed
+      earlier -> if failed_in?(List.last(earlier), file), do: :ok, else: :passed
+    end
+  end
+
+  defp failed_in?(event, file), do: file in Map.get(event.payload, :failed_files, [])
 
   defp record(%{counts: nil}, _ticket, _context, _workspace), do: nil
 
@@ -137,7 +168,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       failed: outcome.counts.failed,
       skipped: outcome.counts.skipped + outcome.counts.excluded,
       duration_ms: outcome.duration_ms,
-      files: outcome.ran
+      files: outcome.ran,
+      failed_files: failed_files(outcome)
     }
 
     actor = {:agent, Map.get(context, :run_id), Map.get(context, :run_kind)}
@@ -150,6 +182,18 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         Logger.warning("run_tests could not record tests.ran issue_id=#{ticket.issue_id}: #{inspect(reason)}")
         nil
     end
+  end
+
+  # The files that ran with a failure of their own: a failure's `file:line` names its file (relative to the
+  # file's project, or to the workspace); the failures of a call with one file ran are that file's.
+  defp failed_files(%{ran: [only], failures: [_ | _]}), do: [only]
+  defp failed_files(%{ran: ran, failures: failures}), do: Enum.filter(ran, fn file -> Enum.any?(failures, &names_file?(&1.location, file)) end)
+
+  defp names_file?(nil, _file), do: false
+
+  defp names_file?(location, file) do
+    path = location |> String.split(":") |> hd()
+    path != "" and (String.ends_with?(file, "/" <> path) or String.ends_with?(path, "/" <> file) or path == file)
   end
 
   defp response(outcome, event_id) do
