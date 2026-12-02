@@ -401,11 +401,12 @@ defmodule SymphonyElixir.Situation do
   Whether Symphony can't tell what a normalized `record` of a ticket in a phase waits on with `live`
   (`live_facts/2`): the "Not known" situation `compute/4` gives it, read by the same derivation
   without its ledger, which only words a situation and never picks one. The Inbox lists such a
-  ticket. Its sub-tickets are read from the store's records when its phase waits on them.
+  ticket. `records` are the ticket records the caller already read, which say its sub-tickets;
+  without them the store is read, once, only when the ticket waits on its sub-tickets.
   """
-  @spec not_known?(TicketState.t(), live_facts()) :: boolean()
-  def not_known?(record, live) do
-    ctx = context(record, [], live, &stored_records/0)
+  @spec not_known?(TicketState.t(), live_facts(), [map()] | nil) :: boolean()
+  def not_known?(record, live, records \\ nil) do
+    ctx = context(record, [], live, tickets(records))
     watched_or_unskipped? = is_nil(ctx.gate_skip) or ctx.gate_skip[:gate] == :watch
     is_binary(record.phase) and watched_or_unskipped? and not Enum.any?(@kinds, &holds?(&1, ctx)) and next_of(ctx) == :unknown
   end
@@ -413,12 +414,13 @@ defmodule SymphonyElixir.Situation do
   defp context(record, events, live, tickets) do
     issue_id = record.issue_id
     running = Map.get(live.running, issue_id)
+    gate_skip = live.skipped |> Map.get(issue_id) |> gate_skip(running)
 
     %{
       record: record,
       events: events,
       live: live,
-      tickets: tickets,
+      tickets: read_once(tickets, normalized(record.phase), gate_skip),
       reasons: reasons(record),
       phase: normalized(record.phase),
       running: running,
@@ -427,10 +429,17 @@ defmodule SymphonyElixir.Situation do
       slot: Map.get(live.slot_waiting, issue_id),
       skipped: live.skipped |> Map.get(issue_id) |> rule_skip(running),
       provider_skip: provider_skip(Map.get(live.skipped, issue_id)) || sign_in_retry(Map.get(live.retrying, issue_id)),
-      gate_skip: live.skipped |> Map.get(issue_id) |> gate_skip(running),
+      gate_skip: gate_skip,
       facts: facts(record)
     }
   end
+
+  # A ticket that waits on its sub-tickets asks for them more than once (does it wait, is it closing,
+  # how many are done): the store is read once for all of them. Any other ticket keeps the reader,
+  # which most situations never call.
+  defp read_once(tickets, "waiting on sub-tickets", _gate_skip) when is_function(tickets, 0), do: tickets.()
+  defp read_once(tickets, _phase, %{gate: :sub_tickets}) when is_function(tickets, 0), do: tickets.()
+  defp read_once(tickets, _phase, _gate_skip), do: tickets
 
   defp reasons(%{pause: %{reasons: reasons}}), do: reasons
   defp reasons(_record), do: []

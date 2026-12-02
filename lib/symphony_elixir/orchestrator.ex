@@ -2208,9 +2208,18 @@ defmodule SymphonyElixir.Orchestrator do
   # start the first poll of each repo has filed the tickets Symphony had not seen.
   defp candidate_buckets_from_cache(%State{} = state, repos) when is_list(repos) do
     settings = Config.settings!()
-    # Every ticket's sub-tickets, indexed once for the cycle from every repo's records.
-    sub_tickets = stored_sub_tickets()
-    results = for repo <- repos, do: {repo_name(repo), record_dispatch_candidates(state, repo, settings, sub_tickets)}
+    # One read of every repo's records for the cycle: each repo's candidates come from its own, and
+    # every ticket's sub-tickets are indexed once from all of them (a sub-ticket may be in another repo).
+    records = with records when not is_list(records) <- RunStore.list_all_ticket_states(), do: []
+    by_repo = Enum.group_by(records, &Map.get(&1, :repo_key))
+    sub_tickets = TicketState.sub_tickets_by_parent(records)
+
+    results =
+      for repo <- repos do
+        repo_name = repo_name(repo)
+        {repo_name, record_dispatch_candidates(state, repo, settings, {Map.get(by_repo, repo_name, []), sub_tickets})}
+      end
+
     buckets = Client.aggregate_repo_results(results)
 
     if repo_poll_cache_warmed?(state, repos) do
@@ -2220,22 +2229,15 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp record_dispatch_candidates(%State{} = state, repo, settings, sub_tickets) do
+  defp record_dispatch_candidates(%State{} = state, repo, settings, {records, sub_tickets}) do
     repo_name = repo_name(repo)
     polled = state.repo_poll_cache |> Map.get(repo_name, %{}) |> Map.get(:issues, []) |> Map.new(&{&1.id, &1})
-
-    case RunStore.list_ticket_states(repo_name) do
-      records when is_list(records) ->
-        opts = [sub_tickets: sub_tickets] ++ route_opts(repo, settings)
-        candidates = Candidates.from_records(repo_name, records, settings, opts).candidates
-        # The poll names an issue by Linear's id: a ticket with a Symphony-issued id is the polled
-        # issue its `linear` reference names.
-        linear_ids = Map.new(records, &{TicketState.normalize(&1).issue_id, TicketState.linear_id(&1)})
-        for issue <- candidates, do: with_held_text(issue, Map.get(polled, Map.get(linear_ids, issue.id) || issue.id))
-
-      _error ->
-        []
-    end
+    opts = [sub_tickets: sub_tickets] ++ route_opts(repo, settings)
+    candidates = Candidates.from_records(repo_name, records, settings, opts).candidates
+    # The poll names an issue by Linear's id: a ticket with a Symphony-issued id is the polled
+    # issue its `linear` reference names.
+    linear_ids = Map.new(records, &{TicketState.normalize(&1).issue_id, TicketState.linear_id(&1)})
+    for issue <- candidates, do: with_held_text(issue, Map.get(polled, Map.get(linear_ids, issue.id) || issue.id))
   end
 
   @record_issue_fields [
@@ -5809,27 +5811,25 @@ defmodule SymphonyElixir.Orchestrator do
   # active one, so the revalidation sees whether it moved. No record, or one the filter leaves out,
   # reads as a ticket that is gone.
   defp recorded_dispatch_issue(repo_key, issue_id) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = record ->
-        settings = Config.settings!()
-        record = TicketState.normalize(record)
-        opts = route_opts(dispatch_route(repo_key), settings) ++ [states: List.wrap(record.phase)]
-        opts = [sub_tickets: stored_sub_tickets()] ++ opts
-        {:ok, Candidates.from_records(repo_key, [record], settings, opts).candidates}
+    # One read: the ticket's record and every ticket's sub-tickets come from the same list.
+    case RunStore.list_all_ticket_states() do
+      records when is_list(records) ->
+        case Enum.find(records, &(Map.get(&1, :issue_id) == issue_id)) do
+          nil ->
+            {:ok, []}
 
-      nil ->
-        {:ok, []}
+          record ->
+            settings = Config.settings!()
+            record = TicketState.normalize(record)
+            opts = route_opts(dispatch_route(repo_key), settings) ++ [states: List.wrap(record.phase)]
+            sub_tickets = %{record.issue_identifier => TicketState.sub_tickets(records, record.issue_identifier)}
+            opts = [sub_tickets: sub_tickets] ++ opts
+            {:ok, Candidates.from_records(repo_key, [record], settings, opts).candidates}
+        end
 
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  # Every ticket's sub-tickets, from the records that name it as parent, in any repo
-  # (`TicketState.sub_tickets_by_parent/1`). A store that can't be read gives none.
-  defp stored_sub_tickets do
-    records = with records when not is_list(records) <- RunStore.list_all_ticket_states(), do: []
-    TicketState.sub_tickets_by_parent(records)
   end
 
   defp dispatch_route(repo_key) do

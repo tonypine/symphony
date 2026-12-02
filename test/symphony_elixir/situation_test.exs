@@ -516,6 +516,15 @@ defmodule SymphonyElixir.SituationTest do
       assert %{kind: "waiting_on_sub_tickets", cause: "2 of 5 done."} = compute(record(%{phase: "In Progress"}), [], held, sub_records(@subs))
     end
 
+    test "a ticket the pass holds for its sub-tickets reads them from the store when the caller read no records" do
+      held = live(%{skipped: %{@id => %{since: @later, reason: "waiting on its sub-tickets", rule: nil, gate: :sub_tickets}}})
+      parent = record(%{phase: "In Progress"})
+      :ok = RunStore.put_ticket_state(parent)
+      for sub <- sub_records(@subs), do: :ok = RunStore.put_ticket_state(sub)
+
+      assert %{kind: "waiting_on_sub_tickets", cause: "2 of 5 done."} = Situation.read(parent, held)
+    end
+
     test "a ticket blocked by a ticket reads that first" do
       reasons = [%{kind: :ticket, waits_on: %{identifier: "TP-9"}, text: "Waiting for TP-9 to finish"}]
 

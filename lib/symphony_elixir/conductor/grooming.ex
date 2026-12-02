@@ -271,13 +271,9 @@ defmodule SymphonyElixir.Conductor.Grooming do
   defp normalize(state), do: state |> String.trim() |> String.downcase()
 
   # The sub-tickets the ticket already has, each once: the issue's, and the ones the records name
-  # now (`TicketRecord.fetch/2`).
+  # now, from one read of the store (`TicketRecord.record_and_sub_tickets/2`).
   defp sub_tickets(%Issue{id: issue_id, sub_issues: sub_issues}) do
-    recorded =
-      case TicketRecord.fetch(issue_id) do
-        {:ok, %Issue{sub_issues: recorded}} -> recorded
-        {:error, _reason} -> []
-      end
+    {_record, recorded} = TicketRecord.record_and_sub_tickets(issue_id)
 
     listed = List.wrap(if(is_list(sub_issues), do: sub_issues)) ++ recorded
     for(%{identifier: identifier} = sub <- listed, is_binary(identifier), do: sub) |> Enum.uniq_by(& &1.identifier)

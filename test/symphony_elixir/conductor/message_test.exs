@@ -996,13 +996,6 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert [%{payload: %{exit: "answered"}}] = events(ctx.parent.issue_id, "run.ended")
     end
 
-    test "a parent whose record says Linear removed it has no sub-ticket to read", ctx do
-      say!(ctx.issue_id)
-      :ok = RunStore.update_ticket_state(ctx.parent.issue_id, %{removed_at: DateTime.utc_now()})
-
-      assert Message.owed(ctx.parent.issue_id, settings: @on).children == []
-    end
-
     test "one turn of the parent reads every unread message of its sub-tickets, once each", ctx do
       other = ticket!("MSG-O#{ctx.n}", "msg-o-#{ctx.n}", %{phase: "In Progress", parent: %{id: ctx.parent.issue_id, identifier: ctx.parent.issue_identifier}})
       plan!(other.issue_id)

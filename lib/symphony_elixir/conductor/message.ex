@@ -247,13 +247,8 @@ defmodule SymphonyElixir.Conductor.Message do
     end)
   end
 
-  # The ticket's sub-tickets: the tickets whose record names it as parent (`TicketRecord.fetch/2`).
-  defp sub_tickets(issue_id) do
-    case TicketRecord.fetch(issue_id) do
-      {:ok, %{sub_issues: sub_issues}} -> sub_issues
-      {:error, _reason} -> []
-    end
-  end
+  # The ticket's sub-tickets: the tickets whose record names it as parent, from one read of the store.
+  defp sub_tickets(issue_id), do: issue_id |> TicketRecord.record_and_sub_tickets() |> elem(1)
 
   # The messages on the ticket's sub-tickets that their own Conductor replied to and this ticket's
   # has not read, oldest first.

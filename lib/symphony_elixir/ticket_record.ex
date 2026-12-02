@@ -44,6 +44,24 @@ defmodule SymphonyElixir.TicketRecord do
   end
 
   @doc """
+  The stored record of the ticket `issue_id` (nil when it has none) and its sub-tickets (the tickets
+  whose record names it as parent, `SymphonyElixir.TicketState.sub_tickets/2`), from one read of
+  the store: what a reader takes that needs both and no more. A store that can't be read gives no
+  record and no sub-ticket.
+  """
+  @spec record_and_sub_tickets(String.t(), keyword()) :: {map() | nil, [TicketState.sub_ticket()]}
+  def record_and_sub_tickets(issue_id, opts \\ []) when is_binary(issue_id) do
+    case Keyword.get(opts, :store, RunStore).list_all_ticket_states() do
+      records when is_list(records) ->
+        record = Enum.find(records, &(Map.get(&1, :issue_id) == issue_id))
+        {record, TicketState.sub_tickets(records, record && Map.get(record, :issue_identifier))}
+
+      {:error, _reason} ->
+        {nil, []}
+    end
+  end
+
+  @doc """
   The tickets `ids` that have a record, in the order of `ids`; an id with no record is left out, as a
   read by id leaves out a ticket it does not find. The store's error when it can't be read.
   """

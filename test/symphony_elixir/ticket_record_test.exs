@@ -90,6 +90,18 @@ defmodule SymphonyElixir.TicketRecordTest do
     assert Issue.open_sub_issues(parent, ["Done", "Canceled"]) == []
   end
 
+  test "record_and_sub_tickets/2 gives a ticket's stored record and its sub-tickets from one read of the store" do
+    record!("rec-parent", "TP-920", %{phase: "Waiting on sub-tickets"})
+    record!("rec-a", "TP-921", %{phase: "Done", parent: %{identifier: "TP-920"}})
+
+    assert {%{issue_id: "rec-parent", phase: "Waiting on sub-tickets"}, [%{id: "rec-a", identifier: "TP-921", state: "Done"}]} =
+             TicketRecord.record_and_sub_tickets("rec-parent")
+
+    assert {%{issue_id: "rec-a"}, []} = TicketRecord.record_and_sub_tickets("rec-a")
+    assert TicketRecord.record_and_sub_tickets("rec-none") == {nil, []}
+    assert TicketRecord.record_and_sub_tickets("rec-parent", store: FailingStore) == {nil, []}
+  end
+
   defmodule HalfFailingStore do
     def get_ticket_state("rec-1"), do: SymphonyElixir.TicketState.new("default", "rec-1", %{issue_identifier: "TP-901", phase: "Todo"})
     def list_all_ticket_states, do: {:error, :store_down}

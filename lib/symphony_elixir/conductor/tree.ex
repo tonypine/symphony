@@ -1307,13 +1307,11 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   defp plan_keys(identifiers, entries), do: for(%{identifier: identifier, key: key} <- entries, identifier in identifiers, do: key)
 
-  # The ticket's sub-tickets, as the records that name it as parent say them (`TicketRecord.fetch/2`):
-  # each identifier with its id and state.
+  # The ticket's sub-tickets, as the records that name it as parent say them, from one read of the
+  # store (`TicketRecord.record_and_sub_tickets/2`): each identifier with its id and state.
   defp known_children(issue_id) do
-    case TicketRecord.fetch(issue_id) do
-      {:ok, %Issue{sub_issues: sub_issues}} -> for %{id: id, identifier: identifier} = sub <- sub_issues, into: %{}, do: {identifier, %{id: id, state: Map.get(sub, :state)}}
-      {:error, _reason} -> %{}
-    end
+    {_record, sub_tickets} = TicketRecord.record_and_sub_tickets(issue_id)
+    for %{id: id, identifier: identifier, state: state} <- sub_tickets, into: %{}, do: {identifier, %{id: id, state: state}}
   end
 
   @doc """

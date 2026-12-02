@@ -227,18 +227,18 @@ defmodule SymphonyElixir.PlanBrief do
   # A plan is a ticket whose record carries the label `plan` or `breakdown`; its review brief is the
   # one thing `read_node` reads, from Linear.
   defp plan(issue_id, read_node, now) do
-    record = ticket_record(issue_id)
+    # One read of the store: the plan's record and the records of its sub-tickets.
+    records = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []))
+    # No record reads as an empty one (`TicketState.normalize/1`).
+    record = records |> Enum.find(&(Map.get(&1, :issue_id) == issue_id)) |> TicketState.normalize()
 
     if Enum.any?(record.labels, &Issue.breakdown_label?/1) do
       with {:ok, node} <- read_node.(),
-           do: {:ok, %{brief: brief(node), sub_tickets: sub_tickets(record), choices: [], read_at: now}}
+           do: {:ok, %{brief: brief(node), sub_tickets: sub_tickets(record, records), choices: [], read_at: now}}
     else
       {:error, :not_a_plan}
     end
   end
-
-  # A store error reads as no record: `TicketState.normalize/1` turns it into an empty one.
-  defp ticket_record(issue_id), do: TicketState.normalize(RunStore.get_ticket_state(issue_id))
 
   # The latest `## Review brief` comment, parsed.
   defp brief(node) do
@@ -254,10 +254,8 @@ defmodule SymphonyElixir.PlanBrief do
   end
 
   # Plans file their sub-tickets in landing order: the tickets whose record names this one as
-  # parent, oldest first (`TicketState.sub_ticket_records/1`). A store error reads as none.
-  defp sub_tickets(record) do
-    records = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []))
-
+  # parent, oldest first (`TicketState.sub_ticket_records/1`).
+  defp sub_tickets(record, records) do
     for sub <- records |> TicketState.sub_ticket_records() |> Map.get(record.issue_identifier, []) do
       sub = TicketState.normalize(sub)
       %{identifier: sub.issue_identifier, title: sub.title, url: sub.url, state: sub.phase}
