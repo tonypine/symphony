@@ -421,8 +421,8 @@ public struct ConsequenceSheet: Equatable, Identifiable {
             title = "Restart \(id) from main?"
             targetState = "In Progress"
             // The Inbox item carries no live-run flag, so the sheet names the run's end whenever one may be live.
-            happens = "Ends the current run of \(id) if one is going, closes its open pull request, removes its workspace so the next run branches fresh from main, supersedes the workpad, and moves \(id) to In Progress."
-            stays = "The issue and its comments stay, and the previous attempt stays in the workpad under a Superseded heading."
+            happens = "Ends the current run of \(id) if one is going, closes its open pull request, removes its workspace so the next run branches fresh from main, and moves \(id) to In Progress."
+            stays = "The issue and its comments stay."
         case .decide:
             // The sheet names the pick and what it does (D12d): `Send "Leave it to TP-891"?` and the option's effect.
             // A write-in (N11) asks "Send your answer?" and quotes the Director's words.
@@ -556,8 +556,8 @@ public struct ConsequenceSheet: Equatable, Identifiable {
     }
 
     /// The banner once the move is made (C18), from Symphony's answer: Undo only after the ticket moved.
-    /// A restart offers no Undo: it closed the pull request, deleted the workspace and superseded the
-    /// workpad, and Symphony can't take any of that back. Unblock moves nothing, so it says what it did
+    /// A restart offers no Undo: it closed the pull request and deleted the workspace,
+    /// and Symphony can't take any of that back. Unblock moves nothing, so it says what it did
     /// instead of where the ticket went.
     public func banner(after outcome: MoveOutcome) -> InboxBanner {
         // Answers or changes that started the plan's revision were held for Undo before they were sent: once Symphony
