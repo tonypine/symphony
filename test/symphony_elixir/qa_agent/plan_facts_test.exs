@@ -28,6 +28,7 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
     write!(ctx.fixtures, "director-app/home/config/symphony.yml")
     write!(ctx.fixtures, "director-app/home/.hidden")
     File.mkdir_p!(Path.join(ctx.fixtures, "director-app/empty"))
+    write!(ctx.fixtures, "director-app/_base/api/v1/inbox.json")
     write!(ctx.fixtures, "run-steps/events.json")
     write!(ctx.fixtures, "run-steps/artifacts/tr-1.ndjson")
     write!(ctx.fixtures, ".DS_Store")
@@ -40,6 +41,8 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
     assert facts =~ "\n  - run-steps: events.json; artifacts/: tr-1.ndjson"
     refute facts =~ "hidden"
     refute facts =~ "DS_Store"
+    # The shared base every fixture of the set falls back to is no fixture of its own.
+    refute facts =~ "_base"
   end
 
   test "names how many files it leaves out of a large fixture, and cuts the list to a bounded size", ctx do

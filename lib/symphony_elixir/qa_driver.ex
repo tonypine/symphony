@@ -34,7 +34,9 @@ defmodule SymphonyElixir.QaDriver do
     most 5 MB), the launch copies its checked files as a tar into a fresh
     `api-fixtures-<n>/` in the run directory and sets
     `SYMPHONY_BAR_QA_API_FIXTURES` to that copy, so the app reads Symphony's
-    local API from those JSON files;
+    local API from those JSON files; the shared base beside the directory
+    (`_base`), which answers every read the fixture does not state, goes into
+    the copy under `_base/`;
   - `qa_quit_app`, `qa_screenshot`, `qa_ax_tree`, `qa_ax_press`,
     `qa_ax_set_value`, `qa_ax_select`, `qa_click`, `qa_hover`,
     `qa_context_menu`, `qa_drag`, `qa_scroll`, `qa_key` and `qa_resize_window` accept only a PID this driver launched and that is still
@@ -291,6 +293,7 @@ defmodule SymphonyElixir.QaDriver do
   @evidence_dir "qa-evidence"
   @qa_root_env "SYMPHONY_BAR_QA_ROOT"
   @api_fixtures_env "SYMPHONY_BAR_QA_API_FIXTURES"
+  @api_fixtures_base "_base"
   @appearance_env "SYMPHONY_BAR_QA_APPEARANCE"
   @open_view_env "SYMPHONY_BAR_QA_OPEN_VIEW"
   @open_ticket_env "SYMPHONY_BAR_QA_OPEN_TICKET"
@@ -1624,12 +1627,29 @@ defmodule SymphonyElixir.QaDriver do
   defp api_fixtures(_config, %{"api_fixtures" => nil}), do: {:ok, nil}
 
   defp api_fixtures(config, %{"api_fixtures" => path}) do
-    with {:ok, _dir, files} <- Checks.read_fixture_dir(config.worktree, path, "api_fixtures", "qa_launch_app") do
-      {:ok, files}
+    with {:ok, dir, files} <- Checks.read_fixture_dir(config.worktree, path, "api_fixtures", "qa_launch_app"),
+         {:ok, base} <- api_fixtures_base(config, dir) do
+      {:ok, files ++ base}
     end
   end
 
   defp api_fixtures(_config, _args), do: {:ok, nil}
+
+  # The shared base beside the fixture directory (`_base`), which answers every read the fixture
+  # does not state: shipped inside the copy, under `_base/`, where the app looks for it first.
+  defp api_fixtures_base(config, dir) do
+    base = Path.join(Path.dirname(dir), @api_fixtures_base)
+
+    if Path.basename(dir) != @api_fixtures_base and File.dir?(base) do
+      relative = Path.relative_to(base, config.worktree)
+
+      with {:ok, _base, files} <- Checks.read_fixture_dir(config.worktree, relative, "api_fixtures", "qa_launch_app") do
+        {:ok, Enum.map(files, fn {relative, bytes} -> {Path.join(@api_fixtures_base, relative), bytes} end)}
+      end
+    else
+      {:ok, []}
+    end
+  end
 
   # Each launch gets its own copy of the checked bytes, so an app still running
   # on an earlier copy keeps it, and later edits in the worktree change nothing.

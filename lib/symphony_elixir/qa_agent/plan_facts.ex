@@ -83,10 +83,12 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
 
   defp entry_line(entry), do: "  - #{inspect(entry)}"
 
-  # A directory holding only directories is a set of fixtures, one per child; any other is one.
+  # A directory holding only directories is a set of fixtures, one per child; any other is one. A
+  # child whose name starts with `_` (`_base`, the reads every fixture of the set falls back to) is
+  # no fixture of its own.
   defp fixture_dirs(root, name) do
     case {subdirs(Path.join(root, name)), files_in(Path.join(root, name))} do
-      {[_ | _] = children, []} -> Enum.map(children, &Path.join(name, &1))
+      {[_ | _] = children, []} -> for child <- children, not String.starts_with?(child, "_"), do: Path.join(name, child)
       _one -> [name]
     end
   end

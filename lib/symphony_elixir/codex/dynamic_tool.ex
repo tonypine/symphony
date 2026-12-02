@@ -583,7 +583,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "api_fixtures" => %{
             "type" => "string",
             "description" =>
-              "A directory relative to the PR checkout, e.g. macos/Tests/Fixtures/director-app/running. Symphony copies it to the QA host and launches the app with SYMPHONY_BAR_QA_API_FIXTURES pointing at the copy. Regular files only, at most 5 MB; no symlinks."
+              "A directory relative to the PR checkout, e.g. macos/Tests/Fixtures/director-app/running. Symphony copies it to the QA host and launches the app with SYMPHONY_BAR_QA_API_FIXTURES pointing at the copy, with the shared base beside it (_base) inside it, which answers every read the directory does not state. Regular files only, at most 5 MB; no symlinks."
           },
           "gh_stub_port" => %{
             "type" => "integer",

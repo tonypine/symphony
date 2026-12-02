@@ -116,8 +116,118 @@ final class APIFixturesTests: XCTestCase {
         }
     }
 
-    func testGetAnswers404WithoutAFile() {
-        XCTAssertEqual(fixtures.answer(request("api/v1/inbox")).1.statusCode, 404)
+    func testAViewsReadNeitherTheFixtureNorTheBaseHoldsIsAFixtureFaultNamingTheReadAndTheFixture() throws {
+        let (data, response) = fixtures.answer(request("api/v1/inbox"))
+        XCTAssertEqual(response.statusCode, 500)
+        let message = try XCTUnwrap(((JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any])?["message"] as? String)
+        XCTAssertTrue(message.contains("/api/v1/inbox"), message)
+        XCTAssertTrue(message.contains("fixtures"), message)
+        let line = try XCTUnwrap(String(contentsOf: fixtures.readLog, encoding: .utf8).split(separator: "\n").last)
+        let entry = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        XCTAssertEqual(entry["status"] as? Int, 500)
+        XCTAssertEqual(entry["fault"] as? String, message)
+    }
+
+    func testAPagesOwnReadOfOneTicketAndTheReadsThatAreNoViewsStill404() {
+        for path in ["api/v1/SHOP-999", "api/v1/repos/web-shop/tickets/SHOP-999/events", "api/v1/pull_requests/web-shop/9", "api/v1/drain", "api/v1/health", "api/v1/stream", "elsewhere"] {
+            let (data, response) = fixtures.answer(request(path))
+            XCTAssertEqual(response.statusCode, 404, path)
+            XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("not_found"), path)
+        }
+    }
+
+    /// A shared base beside the fixtures, with `files` by path under it.
+    @discardableResult
+    private func writeBase(_ files: [String: String], at base: URL? = nil) throws -> URL {
+        let base = base ?? root.appendingPathComponent(APIFixtures.baseDirectoryName, isDirectory: true)
+        for (path, contents) in files {
+            let url = base.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contents.utf8).write(to: url)
+        }
+        return base
+    }
+
+    func testAGetTheFixtureLacksIsAnsweredFromTheSharedBase() throws {
+        try writeBase(["api/v1/inbox.json": #"{"items":[]}"#])
+        let (data, response) = fixtures.answer(request("api/v1/inbox"))
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"items":[]}"#)
+        // The copy the QA driver ships holds the base inside it, and that one answers first.
+        try writeBase(["api/v1/inbox.json": #"{"items":["copy"]}"#], at: fixtures.directory.appendingPathComponent(APIFixtures.baseDirectoryName))
+        XCTAssertEqual(String(decoding: fixtures.answer(request("api/v1/inbox")).0, as: UTF8.self), #"{"items":["copy"]}"#)
+    }
+
+    func testTheFixturesOwnFilesWinOverTheBase() throws {
+        try writeBase(["api/v1/state.json": #"{"base":true}"#, "api/v1/events.json": #"{"base":true}"#])
+        try Data(#"{"page":1}"#.utf8).write(to: root.appendingPathComponent("fixtures/api/v1/events.limit=1.json"))
+        XCTAssertEqual(String(decoding: fixtures.answer(request("api/v1/state")).0, as: UTF8.self), #"{"counts":{"running":2}}"#)
+        var filtered = URLComponents(url: APIFixtures.baseURL.appendingPathComponent("api/v1/events"), resolvingAgainstBaseURL: false)!
+        filtered.query = "limit=1"
+        XCTAssertEqual(String(decoding: fixtures.answer(URLRequest(url: filtered.url!)).0, as: UTF8.self), #"{"page":1}"#)
+        XCTAssertEqual(String(decoding: fixtures.answer(request("api/v1/events")).0, as: UTF8.self), #"{"base":true}"#)
+    }
+
+    func testTheBaseItselfHasNoBase() throws {
+        let base = try writeBase(["api/v1/inbox.json": "{}"])
+        XCTAssertNotNil(fixtures.base)
+        XCTAssertNil(APIFixtures(directory: base, requestLog: fixtures.requestLog).base)
+    }
+
+    func testTheBasesTicketsListHoldsTheTicketsTheFixtureHas() throws {
+        let columns = #"[{"name":"identifier","type":"identifier"},{"name":"title","type":"string"},{"name":"repo","type":"string"},{"name":"phase","type":"string"}]"#
+        try writeBase(["api/v1/tickets.json": #"{"columns":\#(columns),"count":0,"tickets":[]}"#])
+        let directory = root.appendingPathComponent("fixtures/api/v1")
+        try Data(#"{"counts":{},"running":[{"identifier":"SHOP-410","title":"Keep the run header visible","state":"QA"}]}"#.utf8)
+            .write(to: directory.appendingPathComponent("state.json"))
+        try Data(#"{"issue_id":"i-410","issue_identifier":"SHOP-410","repo_key":"web-shop","running":{"state":"In Progress"}}"#.utf8)
+            .write(to: directory.appendingPathComponent("SHOP-410.json"))
+        try Data(#"{"issue_identifier":"SHOP-411","ticket":{"title":"Own title","phase":"Todo"}}"#.utf8)
+            .write(to: directory.appendingPathComponent("SHOP-411.json"))
+        // An after-move file, a ticket file that isn't JSON and a read that is no ticket's add no row.
+        try Data("{}".utf8).write(to: directory.appendingPathComponent("SHOP-410.after-decide.json"))
+        try Data("not json".utf8).write(to: directory.appendingPathComponent("SHOP-412.json"))
+
+        let (data, response) = fixtures.answer(request(TicketsPayload.path))
+        XCTAssertEqual(response.statusCode, 200)
+        let payload = try XCTUnwrap(TicketsPayload.decode(data))
+        XCTAssertEqual(payload.rows.map(\.identifier), ["SHOP-410", "SHOP-411"])
+        XCTAssertEqual(payload.count, 2)
+        XCTAssertEqual(payload.rows.first?.issueID, "i-410")
+        XCTAssertEqual(payload.rows.first?.values["title"], .text("Keep the run header visible"))
+        XCTAssertEqual(payload.rows.first?.values["repo"], .text("web-shop"))
+        XCTAssertEqual(payload.rows.first?.values["phase"], .text("In Progress"))
+        XCTAssertEqual(payload.rows.last?.values["title"], .text("Own title"))
+        XCTAssertEqual(payload.rows.last?.values["phase"], .text("Todo"))
+
+        // A fixture that states its own Tickets list keeps it.
+        try Data(#"{"columns":[],"tickets":[{"identifier":"OWN-1"}]}"#.utf8).write(to: directory.appendingPathComponent("tickets.json"))
+        XCTAssertEqual(TicketsPayload.decode(fixtures.answer(request(TicketsPayload.path)).0)?.rows.map(\.identifier), ["OWN-1"])
+    }
+
+    func testABaseTicketsAnswerThatIsNoObjectIsServedAsItIs() throws {
+        try writeBase(["api/v1/tickets.json": "[]"])
+        XCTAssertEqual(String(decoding: fixtures.answer(request(TicketsPayload.path)).0, as: UTF8.self), "[]")
+    }
+
+    @MainActor
+    func testAViewsReadThroughTheFixturesNeverReadsAsASymphonyThatPredatesIt() async throws {
+        let client = LiveAPIClient(fetch: LiveAPIClient.fetch(base: { APIFixtures.baseURL }, transport: fixtures.transport))
+        guard case .failed = await client.get("api/v1/inbox") else { return XCTFail("a read the fixtures lack must be a failure") }
+        try writeBase(["api/v1/inbox.json": #"{"items":[]}"#])
+        let answered = await client.get("api/v1/inbox")
+        XCTAssertEqual(answered, .loaded(Data(#"{"items":[]}"#.utf8)))
+    }
+
+    @MainActor
+    func testALiveSymphonys404StillReadsAsASymphonyThatPredatesTheRead() async {
+        let live: ControlAPI.Transport = { request in
+            (Data(#"{"error":{"code":"not_found"}}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+        }
+        let transport = APIFixtures.logging(live, requestLog: root.appendingPathComponent("qa/api-requests.jsonl"))
+        let client = LiveAPIClient(fetch: LiveAPIClient.fetch(base: { URL(string: "http://127.0.0.1:4000")! }, transport: transport))
+        let answered = await client.get("api/v1/inbox")
+        XCTAssertEqual(answered, .unsupported)
     }
 
     func testGetAnswersAScreenshotsBytesWithItsImageType() throws {
@@ -197,7 +307,8 @@ final class APIFixturesTests: XCTestCase {
         try Data(#"{"views":[]}"#.utf8).write(to: directory.appendingPathComponent("views.after-view-a1.json"))
         func views() -> String { String(decoding: fixtures.answer(request("api/v1/views")).0, as: UTF8.self) }
 
-        XCTAssertEqual(fixtures.answer(request("api/v1/views")).1.statusCode, 404)
+        // Before the move the fixture states no views and there is no base: a fixture fault.
+        XCTAssertEqual(fixtures.answer(request("api/v1/views")).1.statusCode, 500)
         _ = fixtures.answer(request("api/v1/control/view", method: "POST"))
         XCTAssertEqual(views(), #"{"views":[1]}"#)
         // No `.2` file: the plain after file.
@@ -371,7 +482,8 @@ final class APIFixturesTests: XCTestCase {
             includingPropertiesForKeys: [.isDirectoryKey],
             options: .skipsHiddenFiles
         )) ?? []
-        return entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        // `_base` is the shared base the fixtures fall back to, no fixture of its own.
+        return entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && !$0.lastPathComponent.hasPrefix("_") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 

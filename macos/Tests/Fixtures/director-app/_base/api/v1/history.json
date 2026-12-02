@@ -1,0 +1,10 @@
+{
+  "daily_budget": 5000000,
+  "days": 14,
+  "from": "2026-09-24",
+  "merged_per_day": [],
+  "per_ticket_cap": 2000000,
+  "tickets": [],
+  "to": "2026-10-07",
+  "tokens_per_day": []
+}
