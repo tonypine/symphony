@@ -17,14 +17,15 @@ defmodule SymphonyElixir.TicketRecord do
   alias SymphonyElixir.{RunStore, TicketState}
 
   @doc """
-  The ticket `id_or_identifier` (its id or its identifier, such as `TP-12`) as its record describes it,
+  The ticket `id_or_identifier` (its id, its identifier such as `TP-12`, or the key of one of its
+  external references, `t:SymphonyElixir.TicketState.external_reference/0`) as its record describes it,
   `{:error, :ticket_record_not_found}` when it has none, or the store's error.
   """
   @spec fetch(String.t(), keyword()) :: {:ok, Issue.t()} | {:error, term()}
   def fetch(id_or_identifier, opts \\ []) when is_binary(id_or_identifier) do
     store = Keyword.get(opts, :store, RunStore)
 
-    with {:ok, record} <- find(store, id_or_identifier) do
+    with {:ok, record} <- find_record(store, id_or_identifier) do
       {:ok, Candidates.issue_from_record(record)}
     end
   end
@@ -50,13 +51,108 @@ defmodule SymphonyElixir.TicketRecord do
     end
   end
 
+  @doc """
+  The ticket's own identifier when `key` is the key of an external reference of a ticket whose own
+  identifier differs (`LIN-7` for the ticket `QA-104`); `key` as given otherwise: a ticket's id, its
+  own identifier, or a key no ticket holds. A route that takes a ticket identifier reads it through
+  here, so every read and move behind it finds the ticket by its own identifier.
+  """
+  @spec canonical_identifier(String.t(), keyword()) :: String.t()
+  def canonical_identifier(key, opts \\ []) when is_binary(key) do
+    store = Keyword.get(opts, :store, RunStore)
+
+    case store.list_all_ticket_states() do
+      records when is_list(records) -> if own_key?(records, key), do: key, else: external_identifier(records, key)
+      _error -> key
+    end
+  end
+
+  defp own_key?(records, key), do: Enum.any?(records, &(Map.get(&1, :issue_identifier) == key or Map.get(&1, :issue_id) == key))
+
+  defp external_identifier(records, key) do
+    records
+    |> Enum.map(&TicketState.normalize/1)
+    |> Enum.find(&(&1.removed_at == nil and &1.not_found_at == nil and is_binary(&1.issue_identifier) and TicketState.known_as?(&1, key)))
+    |> case do
+      %{issue_identifier: identifier} -> identifier
+      nil -> key
+    end
+  end
+
+  @doc """
+  The id of the Linear issue that stands for the ticket `key` (its `linear` reference's,
+  `SymphonyElixir.TicketState.linear_id/1`): `{:ok, linear_id}`, or `:none` when its record holds no
+  `linear` reference, so a write to Linear about it does nothing. `key` resolves to its ticket as
+  `fetch/2` does: its id, else its own identifier, else an external reference's key.
+
+  A key no record holds passes as it is: it names a Linear issue Symphony has not filed yet (a ticket
+  just created in Linear, before the poll or its webhook files it), which is Linear's own id or key.
+  A store that can't be read passes it the same way.
+  """
+  @spec linear_id(String.t(), keyword()) :: {:ok, String.t()} | :none
+  def linear_id(key, opts \\ []) when is_binary(key) do
+    store = Keyword.get(opts, :store, RunStore)
+
+    case record_for(store, key) do
+      %{} = record ->
+        case TicketState.linear_id(record) do
+          nil -> :none
+          linear_id -> {:ok, linear_id}
+        end
+
+      nil ->
+        {:ok, key}
+    end
+  end
+
+  # By id, whatever the record says of the ticket; else by its identifier or an external key.
+  defp record_for(store, key) do
+    case store.get_ticket_state(key) do
+      %{} = record ->
+        record
+
+      _none ->
+        case by_key(store, key) do
+          {:ok, record} -> record
+          {:error, _reason} -> nil
+        end
+    end
+  end
+
+  @doc """
+  The id of the ticket whose `linear` reference is the Linear issue `linear_id`: what incoming Linear
+  data (a poll, a by-id read, a webhook delivery) finds its ticket by. `linear_id` itself when no
+  record holds it, the id a new ticket is filed under.
+  """
+  @spec ticket_id_for_linear(String.t(), keyword()) :: String.t()
+  def ticket_id_for_linear(linear_id, opts \\ []) when is_binary(linear_id) do
+    store = Keyword.get(opts, :store, RunStore)
+
+    with %{} = record <- store.get_ticket_state(linear_id),
+         ^linear_id <- TicketState.linear_id(record) do
+      linear_id
+    else
+      _other -> by_linear_reference(store, linear_id) || linear_id
+    end
+  end
+
+  defp by_linear_reference(store, linear_id) do
+    case store.list_all_ticket_states() do
+      records when is_list(records) ->
+        Enum.find_value(records, &if(TicketState.linear_id(&1) == linear_id, do: TicketState.normalize(&1).issue_id))
+
+      _error ->
+        nil
+    end
+  end
+
   @doc "True when `reason`, an error `fetch/2` returned, says the ticket has no record."
   @spec not_found?(term()) :: boolean()
   def not_found?(reason), do: reason == :ticket_record_not_found
 
-  defp find(store, id_or_identifier) do
-    case by_id(store, id_or_identifier) do
-      {:error, :ticket_record_not_found} -> by_identifier(store, id_or_identifier)
+  defp find_record(store, key) do
+    case by_id(store, key) do
+      {:error, :ticket_record_not_found} -> by_key(store, key)
       result -> result
     end
   end
@@ -69,14 +165,13 @@ defmodule SymphonyElixir.TicketRecord do
     end
   end
 
-  defp by_identifier(store, identifier) do
+  # By identifier, else by an external reference's key: a ticket's own identifier wins.
+  defp by_key(store, key) do
     case store.list_all_ticket_states() do
       records when is_list(records) ->
-        records
-        |> Enum.map(&TicketState.normalize/1)
-        |> Enum.filter(&(&1.issue_identifier == identifier))
-        |> Enum.find(&(&1.removed_at == nil and &1.not_found_at == nil))
-        |> case do
+        live = records |> Enum.map(&TicketState.normalize/1) |> Enum.filter(&(&1.removed_at == nil and &1.not_found_at == nil))
+
+        case Enum.find(live, &(&1.issue_identifier == key)) || Enum.find(live, &TicketState.known_as?(&1, key)) do
           nil -> {:error, :ticket_record_not_found}
           record -> {:ok, record}
         end

@@ -148,7 +148,7 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
     test "a watched plan parent in Plan Review is taken from its record" do
       start_linear!(4)
       observe_records()
-      :ok = RunStore.update_ticket_state("issue-2", %{phase: "Plan Review", labels: ["plan"], linear_updated_at: DateTime.add(@now, 60)})
+      :ok = RunStore.update_ticket_state("issue-2", %{phase: "Plan Review", labels: ["plan"], source_updated_at: DateTime.add(@now, 60)})
       Usage.reset()
 
       {result, _state} = Orchestrator.run_repo_poll_task_for_test(tick_state(), repos(), 0)

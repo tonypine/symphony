@@ -64,8 +64,9 @@ defmodule SymphonyElixir.ConfigPhasesTest do
       assert [%Command{run: "cd macos && make build", when: "macos_changed"}, %Command{run: "mix compile --warnings-as-errors", when: "elixir_changed"}] =
                build.command
 
-      assert [%Command{run: "mix format --check-formatted && mix specs.check && (test -z" <> _, when: "always"}] = checks.command
-      assert checks.when == "elixir_source_changed"
+      assert %Step{title: "Format and static checks", when: "always", timeout_ms: 600_000} = checks
+      assert [%Command{run: "symphony:static_checks", when: "always"}] = checks.command
+      assert Phases.static_checks_command() == "symphony:static_checks"
       # One pass: `mix cover.changed` runs the changed tests itself, so no `mix test` goes before it.
       assert [%Command{run: "mix cover.changed $SYMPHONY_CHANGED_TEST_FILES"}, %Command{run: "cd macos && swift test --filter" <> _, when: "macos_changed"}] = tests.command
       assert Enum.all?(steps, &(&1.no_result_limit == 2))

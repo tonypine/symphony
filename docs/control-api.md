@@ -4,6 +4,19 @@ What `GET /api/v1/:issue_identifier` serves about one ticket, and what each entr
 `GET /api/v1/state`'s `issues` shares with it. The older fields (`status`, `pause`, `watch`) stay for
 the pages that read them.
 
+## A ticket by an external key
+
+Every route and read that takes a ticket identifier (`GET /api/v1/:issue_identifier`, the
+`/api/v1/tickets/:issue_identifier/*` reads, the transcript and watch routes, and the control moves'
+`issue_identifier`, `blocker`, `on`, `before` and `after`) also takes the key of one of the ticket's
+external references: a ticket holds references (`linear` today, with its id, key such as `TP-1722`
+and URL), and a key that is not a ticket's own identifier resolves to the ticket holding it. A
+ticket's own identifier wins over another ticket's external key. The answer names the ticket by its
+own identifier. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), and
+`GET /api/v1/state` lists under `external_keys` each reference key that differs from its ticket's
+identifier (`identifier`, `key`), so the app's Tickets search and Find a ticket match them too and
+open the ticket under its own identifier.
+
 ## Reading again only on change
 
 `GET /api/v1/:issue_identifier`, `GET /api/v1/tickets/:issue_identifier/decisions` (the ticket's
@@ -591,6 +604,12 @@ when above 0), with the duration as `summary.detail`.
 ```json
 { "type": "tests.ran", "run_id": "run-impl-1", "payload": { "passed": 41, "failed": 1, "skipped": 2, "duration_ms": 95000 } }
 ```
+
+A call of the `run_checks` tool is a `checks.ran` event in the same place: `findings` (how many
+findings its static checks returned) and `formatted` (how many files it formatted), both required
+integers of 0 or more. Only the tool records it, never `ticket_record`. Its `summary.title` reads
+"Checks ran: 2 findings" or "Checks ran: no findings", with "1 file formatted" as `summary.detail`
+when it formatted any.
 
 The check a test proves is the `check.proved` the feed already carries: with `by: "test"`, its
 `check_id` (the plan's check) and the `test` the run named. The Director reads both events into typed

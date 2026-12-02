@@ -317,6 +317,16 @@ final class TicketsTableTests: XCTestCase {
         XCTAssertNil(TicketsPayload.decode(Data("[]".utf8)))
     }
 
+    func testTheSearchFindsATicketByAnExternalKeyThatIsNotItsIdentifier() throws {
+        let payload = try XCTUnwrap(TicketsPayload.decode(try fixture("tickets.json")))
+        let docs = try XCTUnwrap(payload.rows.first { $0.identifier == "DOCS-41" })
+        XCTAssertEqual(docs.externalKeys, ["LIN-7"], "a reference whose key is the identifier adds no key")
+        XCTAssertNil(docs.values["references"], "the references are not a column")
+        XCTAssertEqual(payload.rows(matching: " lin-7 ").map(\.identifier), ["DOCS-41"], "the row shows under its own identifier")
+        XCTAssertEqual(payload.rows(matching: "").count, 16, "clearing the search brings every ticket back")
+        XCTAssertEqual(TicketsRow(identifier: "TP-1", values: [:]).externalKeys, [])
+    }
+
     func testThePriorityNames() {
         XCTAssertEqual((0...5).map(TicketsRow.priorityName), ["No priority", "Urgent", "High", "Medium", "Low", "No priority"])
     }

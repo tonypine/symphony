@@ -14,7 +14,7 @@ defmodule SymphonyElixir.TicketState do
   and what the read that filed the ticket found in Linear (`observe/4`): its title, description,
   team, project, labels, priority, assignee, sub-issues (each by id, identifier and state, kept
   current from the sub-tickets' own records by `SymphonyElixir.TicketSignals.sync_parent/1`), parent,
-  URL, creation time and Linear's `updatedAt`, with when it was observed and which read filed it
+  URL, creation time and the tracker's last update time (`source_updated_at`), with when it was observed and which read filed it
   (`observed_from`), and, on a record an older build kept, when a webhook said the ticket was removed
   (`removed_at`; no build writes it any more), and the projections to Linear that failed and wait for the reconciler
   (`pending_projection`, `mark_projection/4`), and when the reconciler's by-id read of a record no
@@ -47,6 +47,13 @@ defmodule SymphonyElixir.TicketState do
   set by the orchestrator when the ticket takes a slot and cleared when it gives the slot up, nil
   while it holds none, so a restart keeps every holder; and the number of that slot
   (`slot_number`, from 1), written and cleared with it, so a restart keeps each holder's number;
+  the ticket's external references (`references`, `t:external_reference/0`): the issues that stand for it in
+  another tracker, each by its system (`linear` today), that system's id, its key (`TP-1722`) and its
+  URL. A ticket holds none, one or several; nothing else in the record names a tracker, so every
+  call to Linear about the ticket addresses the issue by its `linear` reference's id
+  (`linear_id/1`), and a key resolves to its ticket through them (`known_as?/2`). A record stored
+  before references existed reads back with one `linear` reference built from its id, identifier
+  and URL, and one stored with `linear_updated_at` reads it as `source_updated_at`;
   and, on a record from before the event stream existed, the `signals`, `verdicts` and `dispatches`
   it kept then (`legacy_history`), until the ledger's backfill converts them into events
   (`SymphonyElixir.TicketEvents.Backfill`) and drops them.
@@ -301,10 +308,18 @@ defmodule SymphonyElixir.TicketState do
   """
   @type projected_comment :: %{comment: String.t() | nil, reply: String.t() | nil}
 
+  @typedoc """
+  An external reference of the ticket: an issue that stands for it in a tracker. `system` names the
+  tracker (`"linear"` today; any name is accepted, so another tracker needs no change here), `id` is
+  that system's id of the issue, `key` its human key (`TP-1722`) and `url` its link.
+  """
+  @type external_reference :: %{system: String.t(), id: String.t() | nil, key: String.t() | nil, url: String.t() | nil}
+
   @type t :: %{
           repo_key: String.t() | nil,
           issue_id: String.t() | nil,
           issue_identifier: String.t() | nil,
+          references: [external_reference()],
           phase: String.t() | nil,
           phase_at: DateTime.t() | nil,
           phase_owner: phase_owner(),
@@ -327,7 +342,7 @@ defmodule SymphonyElixir.TicketState do
           parent: SymphonyElixir.Connected.parent() | nil,
           url: String.t() | nil,
           created_at: DateTime.t() | nil,
-          linear_updated_at: DateTime.t() | nil,
+          source_updated_at: DateTime.t() | nil,
           observed_at: DateTime.t() | nil,
           observed_from: observation_source() | nil,
           removed_at: DateTime.t() | nil,
@@ -374,10 +389,12 @@ defmodule SymphonyElixir.TicketState do
   @queue_terminal_phases %SymphonyElixir.Config.Schema.Tracker{}.terminal_states |> MapSet.new(&String.downcase/1)
 
   # The observed fields a read that doesn't carry them (nil) leaves as the record has them.
-  @kept_when_missing [:issue_identifier, :phase, :parent, :created_at, :linear_updated_at]
+  @kept_when_missing [:issue_identifier, :phase, :parent, :created_at, :source_updated_at]
 
   # The fields an observation of the ticket in Linear writes (`observe/4`).
-  @observed_fields ~w(issue_identifier phase title description team project labels priority assignee sub_issues parent url created_at linear_updated_at)a
+  @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee sub_issues parent url created_at source_updated_at)a
+
+  @linear "linear"
 
   @doc """
   A new record for `repo_key`'s `issue_id`, with any `attrs` applied. `attrs` may set `:phase`,
@@ -402,6 +419,7 @@ defmodule SymphonyElixir.TicketState do
       repo_key: map_string(record, :repo_key),
       issue_id: map_string(record, :issue_id),
       issue_identifier: map_string(record, :issue_identifier),
+      references: normalize_references(record),
       phase: map_string(record, :phase),
       phase_at: map_datetime(record, :phase_at),
       phase_owner: phase_owner(Map.get(record, :phase_owner)),
@@ -424,7 +442,8 @@ defmodule SymphonyElixir.TicketState do
       parent: normalize_parent(Map.get(record, :parent)),
       url: map_string(record, :url),
       created_at: map_datetime(record, :created_at),
-      linear_updated_at: map_datetime(record, :linear_updated_at),
+      # A record stored before the field was renamed holds it as `linear_updated_at`.
+      source_updated_at: map_datetime(record, :source_updated_at) || map_datetime(record, :linear_updated_at),
       observed_at: map_datetime(record, :observed_at),
       observed_from: observation_source(Map.get(record, :observed_from)),
       removed_at: map_datetime(record, :removed_at),
@@ -452,6 +471,7 @@ defmodule SymphonyElixir.TicketState do
       repo_key: nil,
       issue_id: nil,
       issue_identifier: nil,
+      references: [],
       phase: nil,
       phase_at: nil,
       phase_owner: :external,
@@ -474,7 +494,7 @@ defmodule SymphonyElixir.TicketState do
       parent: nil,
       url: nil,
       created_at: nil,
-      linear_updated_at: nil,
+      source_updated_at: nil,
       observed_at: nil,
       observed_from: nil,
       removed_at: nil,
@@ -502,7 +522,8 @@ defmodule SymphonyElixir.TicketState do
   that first observes it: its state as the `phase` (unless the record already holds one, which a move
   of Symphony's wrote before the ticket was filed), identifier, title, description, team, project,
   labels, priority, assignee, sub-issues, parent, URL, `created_at` and `updated_at` as
-  `linear_updated_at`, with `observed_at` and `updated_at` set to `observed_at` and `observed_from`
+  `source_updated_at`, its `linear` reference (the issue's id, identifier and URL, replacing the one
+  the record held and keeping any other system's), with `observed_at` and `updated_at` set to `observed_at` and `observed_from`
   to the read's `source` (`t:observation_source/0`); `phase_at` too when the phase changed, and
   `phase_owner` to `:external`, as Linear wrote it.
 
@@ -519,6 +540,7 @@ defmodule SymphonyElixir.TicketState do
 
     record
     |> Map.merge(observed_fields(issue))
+    |> Map.put(:references, put_reference(record.references, linear_reference(issue)))
     |> normalize()
     |> Map.merge(stamps)
     |> stamp_phase_change(record.phase, observed_at)
@@ -645,11 +667,91 @@ defmodule SymphonyElixir.TicketState do
       parent: issue.parent,
       url: issue.url,
       created_at: issue.created_at,
-      linear_updated_at: issue.updated_at
+      source_updated_at: issue.updated_at
     ]
     |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in @kept_when_missing) end)
     |> Map.new()
   end
+
+  defp linear_reference(%Issue{} = issue), do: %{system: @linear, id: issue.id, key: issue.identifier, url: issue.url}
+
+  @doc """
+  The record's references of `system` (`"linear"`, say), in the order it holds them; empty when it
+  holds none.
+  """
+  @spec references(t() | map(), String.t()) :: [external_reference()]
+  def references(record, system) when is_binary(system), do: record |> normalize() |> Map.fetch!(:references) |> Enum.filter(&(&1.system == system))
+
+  @doc "The record's first reference of `system`, or nil when it holds none."
+  @spec reference(t() | map(), String.t()) :: external_reference() | nil
+  def reference(record, system) when is_binary(system), do: record |> references(system) |> List.first()
+
+  @doc """
+  The id of the Linear issue that stands for the ticket: its `linear` reference's id, nil when it
+  holds no `linear` reference. Every call to Linear about a ticket addresses the issue by it, never
+  by the ticket's own id.
+  """
+  @spec linear_id(t() | map()) :: String.t() | nil
+  def linear_id(record) do
+    case reference(record, @linear) do
+      %{id: id} -> id
+      nil -> nil
+    end
+  end
+
+  @doc """
+  Whether `key` names the ticket: its own identifier or the key of one of its external references
+  (`TP-1722`), compared as given.
+  """
+  @spec known_as?(t() | map(), String.t()) :: boolean()
+  def known_as?(record, key) when is_binary(key) do
+    record = normalize(record)
+    record.issue_identifier == key or Enum.any?(record.references, &(&1.key == key))
+  end
+
+  def known_as?(_record, _key), do: false
+
+  # Replaces the references of `reference`'s system with it, in the place of the first, keeping the
+  # other systems' references.
+  defp put_reference(references, %{system: system} = reference) do
+    {before, rest} = Enum.split_while(references, &(&1.system != system))
+    before ++ [reference | Enum.reject(rest, &(&1.system == system))]
+  end
+
+  # A record stored before references existed (no `references` key) holds one `linear` reference,
+  # built from its id, identifier and URL, which were Linear's. A record that holds a list keeps it.
+  defp normalize_references(record) do
+    case Map.get(record, :references) do
+      references when is_list(references) -> Enum.flat_map(references, &normalize_reference/1)
+      _missing -> derived_references(record)
+    end
+  end
+
+  defp derived_references(record) do
+    case map_string(record, :issue_id) do
+      nil -> []
+      id -> [%{system: @linear, id: id, key: map_string(record, :issue_identifier), url: map_string(record, :url)}]
+    end
+  end
+
+  defp normalize_reference(%{} = reference) do
+    case map_string(reference, :system) do
+      nil ->
+        []
+
+      system ->
+        [
+          %{
+            system: system,
+            id: map_string(reference, :id),
+            key: map_string(reference, :key),
+            url: map_string(reference, :url)
+          }
+        ]
+    end
+  end
+
+  defp normalize_reference(_reference), do: []
 
   defp normalize_team(%{} = team), do: %{key: map_string(team, :key), name: map_string(team, :name)}
   defp normalize_team(_team), do: nil

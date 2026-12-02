@@ -4038,7 +4038,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp close_finished_parent(%Issue{} = issue) do
-    case SubIssueWait.close(issue, Tracker.adapter()) do
+    case SubIssueWait.close(issue, Tracker) do
       :ok ->
         record_signal(issue, "merge settled", %{sub_issues: length(issue.sub_issues)})
 
@@ -4116,7 +4116,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp move_breakdown_sub_issue(issue, action, %{id: sub_issue_id, identifier: identifier}) do
-    case BreakdownReview.move(action, sub_issue_id, Tracker.adapter(), %{repo_key: issue_repo_key(issue)}) do
+    case BreakdownReview.move(action, sub_issue_id, Tracker, %{repo_key: issue_repo_key(issue)}) do
       {:ok, state} ->
         record_breakdown_sub_issue_signal(issue, action, sub_issue_id, identifier, state)
         {:ok, identifier}

@@ -1,0 +1,173 @@
+defmodule SymphonyElixir.AgentTools.RunChecksTest do
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.AgentTools.{CodeStep, RunChecks}
+  alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.TicketEvents
+
+  @repo_key "default"
+  @issue_id "issue-run-checks"
+
+  # What the changed-files listing says: two changed files, one new, one deleted.
+  @listing "M\tlib/app.ex\nM\tREADME.md\nA\tlib/new.ex\nD\tlib/gone.ex\n"
+
+  setup do
+    :ok = RunStore.clear()
+    :ok = put_ticket_record(@issue_id, @repo_key)
+
+    workspace = Path.join(System.tmp_dir!(), "run-checks-#{System.unique_integer([:positive])}")
+    for {path, text} <- [{"mix.exs", "{:credo, \"~> 1.7\"}"}, {"lib/app.ex", "defmodule  App do\nend\n"}, {"lib/new.ex", ""}, {"README.md", ""}], do: write!(workspace, path, text)
+    on_exit(fn -> File.rm_rf(workspace) end)
+
+    test_pid = self()
+
+    # The listing, then each tool: `mix format` rewrites `lib/app.ex`, credo answers from the test.
+    runner = fn command, dir, _env, _timeout_ms ->
+      cond do
+        command =~ "merge-base" ->
+          {:ok, {Process.get(:listing, @listing), 0}}
+
+        command == "git status --porcelain" ->
+          {:ok, {"", 0}}
+
+        command =~ "mix format" ->
+          send(test_pid, {:ran, command})
+          File.write!(Path.join(dir, "lib/app.ex"), "defmodule App do\nend\n")
+          {:ok, {"", 0}}
+
+        true ->
+          send(test_pid, {:ran, command})
+          if command =~ "credo", do: Process.get(:credo, {:ok, {"", 0}}), else: {:ok, {"", 0}}
+      end
+    end
+
+    %{workspace: workspace, runner: runner}
+  end
+
+  defp write!(workspace, path, text) do
+    File.mkdir_p!(Path.dirname(Path.join(workspace, path)))
+    File.write!(Path.join(workspace, path), text)
+  end
+
+  defp session(ctx, extra \\ []) do
+    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", checks_command_runner: ctx.runner]
+    |> Keyword.merge(extra)
+  end
+
+  defp call(opts) do
+    response = DynamicTool.execute("run_checks", %{}, opts)
+    {response["success"], Jason.decode!(response["output"])}
+  end
+
+  defp ran(commands \\ []) do
+    receive do
+      {:ran, command} -> ran([command | commands])
+    after
+      0 -> Enum.reverse(commands)
+    end
+  end
+
+  defp machine_event!(type, payload), do: {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, type, payload, run_id: "run-1")
+
+  test "a coding run has the tool, with no argument; the reviewer and QA do not" do
+    assert "run_checks" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
+    refute "run_checks" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
+    refute "run_checks" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
+
+    spec = RunChecks.tool_spec()
+    assert spec["inputSchema"]["properties"] == %{}
+
+    assert spec["description"] ==
+             "Format the files this run changed and run the repo's fast static checks on them. " <>
+               "Returns the files it formatted (commit them) and the findings only, never the full output. At most 3 times per round of the code step."
+  end
+
+  test "it formats the changed files that still exist, runs the checks, and records checks.ran with the counts", ctx do
+    Process.put(:credo, {:ok, {"[R] ↗ lib/new.ex:1:11 Modules should have a @moduledoc tag.\n", 8}})
+
+    assert {true, result} = call(session(ctx))
+
+    assert ran() == ["mix format", "mix compile --warnings-as-errors", "mix credo --strict --format oneline lib/app.ex lib/new.ex"]
+
+    assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "run_checks rewrote these files: commit them.", "calls_left" => 2, "recorded" => event_id} = result
+
+    assert result["checks"] == [
+             %{"check" => "mix compile", "project" => ".", "result" => "ok"},
+             %{"check" => "credo", "project" => ".", "result" => "findings", "findings" => ["lib/new.ex:1: Modules should have a @moduledoc tag."]}
+           ]
+
+    refute Map.has_key?(result, "more_findings")
+
+    assert [event] = RunStore.list_ticket_events(@issue_id, types: ["checks.ran"])
+    assert %{id: ^event_id, run_id: "run-1", actor: %{kind: :agent}, payload: %{findings: 1, formatted: 1}} = event
+  end
+
+  test "it returns at most 30 findings over all the checks; a tool the host lacks is unavailable", ctx do
+    issues = Enum.map_join(1..33, "\n", &"[R] ↗ lib/new.ex:#{&1}:1 Issue #{&1}.")
+    Process.put(:credo, {:ok, {issues, 8}})
+    File.write!(Path.join(ctx.workspace, "lib/app.ex"), "defmodule App do\nend\n")
+
+    assert {true, %{"formatted" => [], "checks" => [_compile, %{"findings" => findings}], "more_findings" => "and 3 more"} = result} = call(session(ctx))
+    assert length(findings) == 30
+    refute Map.has_key?(result, "formatted_note")
+    assert [%{payload: %{findings: 33, formatted: 0}}] = RunStore.list_ticket_events(@issue_id, types: ["checks.ran"])
+
+    Process.put(:credo, {:ok, {"sh: mix: command not found\n", 127}})
+    assert {true, %{"checks" => [_compile, %{"check" => "credo", "result" => "unavailable"} = credo]}} = call(session(ctx))
+    refute Map.has_key?(credo, "findings")
+
+    Process.put(:credo, {:timeout, ""})
+    assert {true, %{"checks" => [_compile, %{"result" => "no_result", "findings" => ["stopped: no result within 300 s"]}], "calls_left" => 0}} = call(session(ctx))
+  end
+
+  test "it runs at most 3 times per round of the code step: the round starts at the code step, else at the run", ctx do
+    machine_event!("run.started", %{run_id: "run-1", run_kind: "implementation"})
+
+    for left <- [2, 1, 0], do: assert({true, %{"calls_left" => ^left}} = call(session(ctx)))
+
+    assert {false, %{"error" => %{"reason" => "limit_reached", "message" => message}}} = call(session(ctx))
+    assert message =~ "run_checks already ran 3 times in this round of the code step"
+    assert message =~ "the step list checks again after the step ends"
+    assert length(CodeStep.recorded_this_round(@issue_id, "run-1", "checks.ran")) == 3
+
+    # Another run's round is its own.
+    assert {true, %{"calls_left" => 2}} = call(session(ctx, run_id: "run-2"))
+
+    machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
+    assert {true, %{"calls_left" => 2}} = call(session(ctx))
+  end
+
+  test "a change with nothing to format or check runs nothing and counts for nothing", ctx do
+    Process.put(:listing, "M\tREADME.md\nD\tlib/gone.ex\n")
+
+    assert {true, %{"formatted" => [], "checks" => [], "message" => message} = result} = call(session(ctx))
+    assert message =~ "nothing ran"
+    refute Map.has_key?(result, "recorded")
+    assert ran() == []
+    assert RunStore.list_ticket_events(@issue_id, types: ["checks.ran"]) == []
+  end
+
+  test "with no runner given it reads the changed files from the workspace itself", ctx do
+    capture_log(fn -> assert {true, %{"checks" => [], "message" => _nothing}} = call(session(ctx, checks_command_runner: nil)) end)
+  end
+
+  test "a result the record refuses is still returned, with nothing recorded", ctx do
+    log = capture_log(fn -> assert {true, %{"formatted" => ["lib/app.ex"], "recorded" => nil}} = call(session(ctx, run_kind: "nonsense")) end)
+    assert log =~ "run_checks could not record checks.ran"
+  end
+
+  test "it refuses a session it cannot run in, naming why", ctx do
+    refused = fn opts ->
+      assert {false, %{"error" => %{"reason" => reason, "message" => _message}}} = call(opts)
+      reason
+    end
+
+    assert refused.(session(ctx, command_security: %{worker_host: "w1"})) == "unsupported_for_ssh_worker"
+    assert refused.(session(ctx, workspace: nil)) == "no_workspace"
+    assert {:error, {:run_checks, %{"reason" => "no_workspace"}}} = RunChecks.run(%{})
+
+    capture_log(fn -> assert refused.(session(ctx, issue: %Issue{id: "no-record"})) == "no_repo" end)
+
+    assert {false, %{"error" => %{"code" => "tool_scope_rejected"}}} = call(session(ctx, tool_scope: :read_only))
+  end
+end

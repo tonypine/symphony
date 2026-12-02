@@ -102,8 +102,17 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
 
   @doc "Records that `issue` and `ticket` are related: a follow-up the Conductor filed, which holds nothing."
   @spec relate(Issue.t(), map(), keyword()) :: :ok | {:error, term()}
-  def relate(%Issue{id: issue_id}, %{identifier: identifier}, _opts) when is_binary(issue_id) and is_binary(identifier) do
-    Linear.Adapter.add_related(identifier, issue_id)
+  # Each side is addressed by its ticket's linear reference (`TicketRecord.linear_id/2`): a side
+  # with none is not in Linear, so there is no link to make.
+  def relate(%Issue{id: issue_id}, %{identifier: identifier}, opts) when is_binary(issue_id) and is_binary(identifier) do
+    store_opts = Keyword.take(opts, [:store])
+
+    with {:ok, linear_related} <- TicketRecord.linear_id(identifier, store_opts),
+         {:ok, linear_issue} <- TicketRecord.linear_id(issue_id, store_opts) do
+      Linear.Adapter.add_related(linear_related, linear_issue)
+    else
+      :none -> :ok
+    end
   end
 
   def relate(_issue, _ticket, _opts), do: {:error, :invalid_related}

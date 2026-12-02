@@ -311,6 +311,27 @@ final class SymphonyWindowTests: XCTestCase {
         XCTAssertEqual(TicketFinder.line(list.row("API-10")!), "API-10")
     }
 
+    func testFindsATicketByAnExternalKeyAndOpensItUnderItsOwnIdentifier() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let blocked: [OverviewState.Blocked] = [
+            .init(identifier: "QA-104", title: "Checkout total", state: "Todo"),
+            .init(identifier: "LIN-70", title: "Release notes", state: "Todo"),
+        ]
+        let state = OverviewState(generatedAt: now, blocked: blocked, externalKeys: ["QA-104": ["LIN-7"]])
+        let list = TicketList(state: state, now: now)
+
+        XCTAssertEqual(list.row("QA-104")?.externalKeys, ["LIN-7"])
+        XCTAssertEqual(TicketFinder.matches("lin-7", in: list).map(\.identifier), ["QA-104", "LIN-70"])
+        XCTAssertEqual(TicketFinder.matches("LIN", in: list).map(\.identifier).sorted(), ["LIN-70", "QA-104"])
+        XCTAssertEqual(TicketFinder.target("LIN-7", in: list), "QA-104")
+        // A ticket's own identifier wins over another ticket's external key.
+        let clash = OverviewState(generatedAt: now, blocked: blocked, externalKeys: ["QA-104": ["LIN-70"]])
+        XCTAssertEqual(TicketFinder.matches("LIN-70", in: TicketList(state: clash, now: now)).map(\.identifier), ["LIN-70", "QA-104"])
+        // Also among the tickets that only start with what was typed, listed before it or not.
+        XCTAssertEqual(TicketFinder.matches("LIN", in: TicketList(state: clash, now: now)).map(\.identifier), ["LIN-70", "QA-104"])
+        XCTAssertEqual(TicketFinder.matches("lin-", in: TicketList(state: clash, now: now)).map(\.identifier), ["LIN-70", "QA-104"])
+    }
+
     func testAnUntrackedIdentifierStillOpensItsPageAndNothingElseDoes() {
         let list = trackedTickets()
         XCTAssertEqual(TicketFinder.target("shop-7", in: list), "SHOP-7")

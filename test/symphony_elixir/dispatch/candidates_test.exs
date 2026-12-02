@@ -136,7 +136,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       reassigned = [mt_1, %{mt_2 | assignee_id: "tracker-worker", updated_at: later}, %{mt_3 | assignee_id: nil, updated_at: later}]
 
       for issue <- tl(reassigned) do
-        :ok = RunStore.update_ticket_state(issue.id, %{assignee: issue.assignee_id, linear_updated_at: later})
+        :ok = RunStore.update_ticket_state(issue.id, %{assignee: issue.assignee_id, source_updated_at: later})
       end
 
       cache = poll!(reassigned, route)

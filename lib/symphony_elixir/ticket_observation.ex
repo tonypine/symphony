@@ -41,7 +41,17 @@ defmodule SymphonyElixir.TicketObservation do
 
   require Logger
 
-  alias SymphonyElixir.{Config, DirectorMoves, Orchestrator, RunStore, TicketSignals, TicketState, Tracker}
+  alias SymphonyElixir.{
+    Config,
+    DirectorMoves,
+    Orchestrator,
+    RunStore,
+    TicketRecord,
+    TicketSignals,
+    TicketState,
+    Tracker
+  }
+
   alias SymphonyElixir.Linear.{Issue, Webhook}
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PlanBrief
@@ -115,7 +125,7 @@ defmodule SymphonyElixir.TicketObservation do
     source = Keyword.get(opts, :source, :poll)
 
     result =
-      with {:ok, stored} <- read(issue_id) do
+      with {:ok, stored} <- read(TicketRecord.ticket_id_for_linear(issue_id)) do
         if filed?(stored), do: {:ok, :unchanged}, else: file(repo_key, stored, issue, {now, source})
       end
 
@@ -374,7 +384,7 @@ defmodule SymphonyElixir.TicketObservation do
          {:ok, issues} <- fetch_by_ids(tracker, ids) do
       counts = observe_each(repo_key, issues, Keyword.put(opts, :source, :by_id))
       bump(:reconcile_unobserved_filled, counts.updated)
-      returned = MapSet.new(issues, & &1.id)
+      returned = MapSet.new(issues, &TicketRecord.ticket_id_for_linear(&1.id))
       now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
       for issue_id <- ids, not MapSet.member?(returned, issue_id), do: mark_not_found(repo_key, issue_id, now)
       :ok
@@ -399,8 +409,10 @@ defmodule SymphonyElixir.TicketObservation do
 
   # Files the ticket: a new record, or the observed fields of one a move of Symphony's wrote before
   # any read observed the ticket, whose phase it keeps (`TicketState.observe/4`).
-  defp file(repo_key, stored, %Issue{id: issue_id} = issue, {now, source}) do
-    observed = (stored || TicketState.new(repo_key, issue_id)) |> TicketState.observe(issue, now, source)
+  # A stored record keeps its own id: the issue's id is its `linear` reference's.
+  defp file(repo_key, stored, %Issue{id: linear_id} = issue, {now, source}) do
+    observed = (stored || TicketState.new(repo_key, linear_id)) |> TicketState.observe(issue, now, source)
+    issue_id = observed.issue_id
 
     with {:ok, :updated} = written <- write(stored, observed) do
       :ok = TicketSignals.sync_parent(issue_id)
@@ -430,7 +442,7 @@ defmodule SymphonyElixir.TicketObservation do
     before = if stored, do: TicketState.observation(stored), else: %{}
 
     for {field, value} <- TicketState.observation(observed),
-        field not in [:linear_updated_at, :observed_at, :observed_from, :updated_at],
+        field not in [:source_updated_at, :observed_at, :observed_from, :updated_at],
         Map.get(before, field) != value,
         do: field
   end
@@ -523,8 +535,8 @@ defmodule SymphonyElixir.TicketObservation do
 
   # Whether Symphony holds a filed record of the ticket. A record no read observed yet (a move of
   # Symphony's wrote it first) is filed from the delivery like a new ticket.
-  defp holder(%Issue{id: issue_id}, repos) do
-    case read(issue_id) do
+  defp holder(%Issue{id: linear_id}, repos) do
+    case read(TicketRecord.ticket_id_for_linear(linear_id)) do
       {:ok, stored} -> if filed?(stored), do: :held, else: :none
       {:error, reason} -> {:error, repos |> repo_keys() |> List.first(), reason}
     end

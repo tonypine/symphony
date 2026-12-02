@@ -273,11 +273,11 @@ defmodule SymphonyElixir.TicketSignalsTest do
 
     test "moves an existing record and leaves what the read that filed it wrote" do
       seen = ~U[2026-10-29 10:00:00Z]
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-1", %{phase: "Todo", issue_identifier: "MT-1", title: "Add checkout", linear_updated_at: seen}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-1", %{phase: "Todo", issue_identifier: "MT-1", title: "Add checkout", source_updated_at: seen}))
 
       assert :ok = TicketSignals.record_phase(@repo_key, "issue-1", "In Progress")
 
-      assert %{phase: "In Progress", issue_identifier: "MT-1", title: "Add checkout", linear_updated_at: ^seen, phase_at: %DateTime{} = phase_at} =
+      assert %{phase: "In Progress", issue_identifier: "MT-1", title: "Add checkout", source_updated_at: ^seen, phase_at: %DateTime{} = phase_at} =
                RunStore.get_ticket_state("issue-1")
 
       assert DateTime.compare(phase_at, seen) == :gt

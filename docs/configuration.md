@@ -4185,10 +4185,9 @@ phases:
         timeout_ms: 900000
         on_fail: code
       - id: checks
-        title: Format, specs and credo
+        title: Format and static checks
         mode: machine
-        when: elixir_source_changed
-        command: mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)
+        command: symphony:static_checks
         timeout_ms: 600000
         on_fail: code
       - id: tests
@@ -4286,6 +4285,21 @@ default `implementation` and `rework` lists run it as `plan_checks`, directly be
 Whatever the step list holds, Symphony does not move such a ticket to Code Review while one of
 those checks is open: the run ends with `checks_unproved` and a note on the ticket names them.
 
+`symphony:static_checks` is the command of the default lists' `checks` step, which Symphony runs
+itself: the formatters' checks and the fast static checks of the files the change touches that still
+exist, by the same adapters the [`run_checks` tool](#the-run_checks-tool) uses, changing no file. Each
+runs from its project's directory through the step's runner. The step fails back to its `on_fail`
+with the findings as its output (each tool, how it ended, and its `file:line: message` lines), ends
+with no result when its timeout stops a tool, and is skipped ("no changed file has a formatter or a
+static check") when no adapter has something to run for the changed files, or the workspace is on an
+SSH worker, whose project files Symphony cannot read. A tool the host does not have is reported as
+unavailable and fails nothing. It is not `symphony:checks`, which guards the plan's checks. A
+`symphony.yml` that lists its own steps is not changed: to use it, set the step's command:
+
+```yaml
+- {id: checks, title: Format and static checks, mode: machine, command: "symphony:static_checks", timeout_ms: 600000, on_fail: code}
+```
+
 `symphony:window_tests` is the Window tests step's command, which Symphony runs itself (TP-1554): it
 runs the tests that drive an app's window, which no run can launch on Symphony's host, in the QA VM
 (`auto_review.worker_host`, [Running QA in a QA VM](#running-qa-in-a-qa-vm)). Which tests exist and
@@ -4373,7 +4387,7 @@ Each step has:
   files, `mix.lock` included; `elixir_source_changed`, when it touches an Elixir source or test
   file, `.ex` or `.exs`, and not for `mix.lock` alone). A step whose `when`, or every command's,
   does not hold is skipped with a plain reason that says what did not change ("no Elixir source or
-  test file changed"): the default list compiles a lock-only change and runs no credo and no
+  test file changed"): the default list compiles a lock-only change and runs no
   `mix cover.changed` for it, nor for a change to docs or workflow files only. The tests step is
   one pass: `mix cover.changed` runs the changed test files, the tests of the changed `lib/` files
   and the tests that name a changed module once, in several processes at once, and that one run
@@ -4384,9 +4398,8 @@ Each step has:
   dependency update is proved by CI's full suite; no step of the default list runs the whole suite. The step runner gives a machine step `SYMPHONY_CHANGED_ELIXIR_FILES`
   (the Elixir source files, `.ex` and `.exs`, the change touches that still exist; never a
   generated file such as `mix.lock`), `SYMPHONY_CHANGED_TEST_FILES` (the changed test files and the
-  tests of the changed `lib/` files; either may be empty, and the default steps then run no credo,
-  which would lint the whole project, and `mix cover.changed` runs the tests it selects itself,
-  never the whole suite) and `SYMPHONY_CHANGED_SWIFT_TEST_FILTER` (the Swift test
+  tests of the changed `lib/` files; either may be empty, and `mix cover.changed` then runs the
+  tests it selects itself, never the whole suite) and `SYMPHONY_CHANGED_SWIFT_TEST_FILTER` (the Swift test
   targets of what changed under `macos/`, `.` for all), read against the merge-base with the
   repository's base branch, uncommitted and untracked files included. The command runs in the
   ticket's workspace in a login shell with the environment an agent gets (its allow-list; Symphony's
@@ -4776,6 +4789,42 @@ file of its project, is refused.
 | Go | `go.mod` | `*_test.go` | `go test -json <package dirs> -run '^(<the file's test functions>)$'` |
 | Vitest | `package.json` listing `vitest` | `*.test.*`, `*.spec.*`, `__tests__/…` | `vitest run <files> --reporter=junit --outputFile=<report>`, through the lockfile's package manager (`pnpm exec`, `yarn`, `bunx`, else `npx`) |
 | Jest | `package.json` listing `jest` | as Vitest | `jest <files> --json --outputFile=<report>`, through the lockfile's package manager |
+
+### The `run_checks` tool
+
+A coding run (not the reviewer, not QA) formats and checks its own change with `run_checks`, which
+takes no argument. It works on the files the step list gives its own steps: what the workspace
+changed against the merge-base with the repository's base branch, committed or not, the files nobody
+tracks yet included and the deleted ones left out. It runs on Symphony's host in the run's workspace
+(a workspace on an SSH worker is refused).
+
+Symphony finds what to run itself, per file, as `run_tests` finds a test framework: the file's
+project is the nearest directory at or above it that holds a marker an adapter knows. Each adapter
+has two lists. Its fixers are formatters, run in write mode on the changed files: the fix is
+mechanical, so the tool applies it. Its checks are fast static checks that only report. A fixer or a
+check runs only when the project declares the tool, and never otherwise. Per project the fixers run
+first, then the checks, all within 5 minutes.
+
+| Adapter | Project marker | Fixers | Checks |
+| --- | --- | --- | --- |
+| Elixir | `mix.exs` | `mix format` with no file argument, when a `.ex`, `.exs` or `.heex` file changed: the project's `.formatter.exs` says which files it formats (step: `mix format --check-formatted`) | `mix compile --warnings-as-errors`; `mix credo --strict --format oneline <changed .ex, .exs files>` when `mix.exs` names `:credo`; `mix specs.check` when the project has `lib/mix/tasks/specs.check.ex` and a `.ex` file changed |
+| Gradle | `settings.gradle(.kts)` and `gradlew` | `./gradlew ktlintFormat`, when a Kotlin file changed and a build file names ktlint (the root's build or settings file, `gradle/libs.versions.toml`, or the build file of a changed file's module) | `./gradlew ktlintCheck`, on the same condition |
+| Swift package | `Package.swift` | `swiftformat <changed .swift files>` when the package has `.swiftformat` (step: `--lint`) | `swiftlint lint --quiet <changed .swift files>` when it has `.swiftlint.yml`. No compile |
+| Go | `go.mod` | `gofmt -w <changed .go files>` (step: `gofmt -l`, which fails when it lists a file) | `go vet <the changed files' package dirs>` |
+| Node package | `package.json` | `prettier --write --ignore-unknown <changed files>` when the package lists `prettier` (step: `--check`) | `tsc --noEmit --pretty false` when it lists `typescript` and has `tsconfig.json`; `eslint <changed js, jsx, ts, tsx files>` when it lists `eslint`. All through the lockfile's package manager |
+
+It returns `formatted`, the files a fixer rewrote (the changed files whose contents differ afterwards,
+and any other file `git status --porcelain` lists only afterwards), which the run must commit, and `checks`: each check with its `project` and its `result`, `ok`, `findings` with
+its findings as `file:line: message` lines read from what the tool printed (its last 30 lines when
+nothing reads), `unavailable` when the host does not have the tool (exit status 127, or a package
+manager that finds no such command), which is not a failure, or `no_result` when the time ran out. At
+most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
+fixer is listed only when it failed or is unavailable.
+
+It runs at most 3 times per round of the run's `code` step (a round as `run_tests` counts it). Each
+call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
+counts, and the fourth call of a round is refused: the step list checks again after the step ends,
+with the `checks` step (`symphony:static_checks`), which runs the same adapters and changes no file.
 
 ### Push check
 

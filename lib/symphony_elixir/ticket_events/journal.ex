@@ -59,6 +59,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "finding.confirmed" => "finding",
     "evidence" => "finding",
     "tests.ran" => "run",
+    "checks.ran" => "run",
     "checklist.answered" => "finding",
     "person.action" => "person",
     "note" => "note",

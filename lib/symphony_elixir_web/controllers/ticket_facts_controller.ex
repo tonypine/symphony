@@ -13,6 +13,8 @@ defmodule SymphonyElixirWeb.TicketFactsController do
 
   use Phoenix.Controller, formats: [:json]
 
+  plug(SymphonyElixirWeb.Plugs.TicketKey)
+
   alias Plug.Conn
   alias SymphonyElixir.Conductor.Facts
 
