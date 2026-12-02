@@ -258,10 +258,12 @@ defmodule SymphonyElixir.Orchestrator do
       # it resets, the provider's reserve changes, or the provider refuses a run.
       headroom_lifts: %{},
       # The reader of each provider's usage (`SymphonyElixir.ProviderUsage`), and where each read
-      # this orchestrator waits on stands: `{:pending, since}` while a run on the provider waits for
-      # it, `:read` once a read answered, until the next dispatch walk has used it.
+      # this orchestrator waits on stands: `{:pending, ref}` while a run on the provider waits for
+      # it, `:read` once a read answered or its wait ran out, until the next dispatch walk has used
+      # it. How long a run waits for a read before it starts without one.
       provider_usage: ProviderUsage,
       usage_reads: %{},
+      usage_read_wait_ms: 60_000,
       # The tickets (ids) of this dispatch walk waiting for their provider's usage read: each keeps the slot
       # it would take, so no ticket below it takes that slot in the same walk.
       usage_read_waits: [],
@@ -335,6 +337,7 @@ defmodule SymphonyElixir.Orchestrator do
       slot_holders: hydrate_slot_holders(),
       self_heal_opts: Keyword.get(opts, :self_heal_opts, []),
       provider_usage: Keyword.get(opts, :provider_usage, ProviderUsage),
+      usage_read_wait_ms: Keyword.get(opts, :usage_read_wait_ms, 60_000),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
       dispatch_settings: Settings.read(),
       reserves: read_reserves(),
@@ -847,6 +850,10 @@ defmodule SymphonyElixir.Orchestrator do
     state = handle_provider_usage_read(state, provider, result)
     notify_dashboard()
     {:noreply, state}
+  end
+
+  defp handle_info_message({:usage_read_wait_over, provider, ref}, %State{} = state) do
+    {:noreply, usage_read_wait_over(state, provider, ref)}
   end
 
   # A run walking its step list (`SymphonyElixir.PhaseSteps`) between agent turns: on a machine
@@ -11198,7 +11205,7 @@ defmodule SymphonyElixir.Orchestrator do
   # (`handle_provider_usage_read/3`); the orchestrator never waits on one.
   defp read_provider_usage_at_boot(%State{} = state) do
     case ProviderUsage.subscribe(state.provider_usage) do
-      :ok -> Enum.each(ProviderUsage.providers(), &ProviderUsage.request(&1, server: state.provider_usage))
+      :ok -> Enum.each(ProviderUsage.providers(), &ask_provider_usage(state, &1))
       {:error, :not_running} -> Logger.warning("Provider usage reader not running; usage is read from runs only")
     end
 
@@ -11207,11 +11214,17 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp read_provider_usage(%State{} = state, running_entry) do
     case Map.get(running_entry, :run_profile) do
-      %{provider: provider} -> ProviderUsage.request(provider, server: state.provider_usage)
+      %{provider: provider} -> ask_provider_usage(state, provider)
       _no_profile -> :ok
     end
 
     state
+  end
+
+  # Every ask carries the subscription, so its answer comes back here even from a reader that
+  # restarted, or was not running at boot, since the orchestrator last subscribed.
+  defp ask_provider_usage(%State{} = state, provider) do
+    ProviderUsage.request(provider, server: state.provider_usage, subscriber: self())
   end
 
   # The windows read are kept under the provider and hold it at its reserve as a run's do; a
@@ -11230,7 +11243,7 @@ defmodule SymphonyElixir.Orchestrator do
           state
       end
 
-    waited? = match?({:pending, _since}, Map.get(state.usage_reads, provider))
+    waited? = match?({:pending, _ref}, Map.get(state.usage_reads, provider))
     state = %{state | usage_reads: Map.put(state.usage_reads, provider, :read)}
     if waited?, do: request_cycle(state), else: state
   end
@@ -11242,11 +11255,8 @@ defmodule SymphonyElixir.Orchestrator do
   # hands itself to the walk while the read runs. A ticket a reserve hold already holds never gets
   # here: the walk and the retry skip it on the hold first, so a hold asks for no read.
   # The provider when the run must wait, nil when it may start: no reserve, no
-  # usage source, a run a reserve hold lets through (a landing run), a read that answered since the
-  # last dispatch walk, or one asked for more than `@usage_read_wait_ms` ago that never answered (a
-  # read that does not come back holds nothing, as a failed one).
-  @usage_read_wait_ms 60_000
-
+  # usage source, a run a reserve hold lets through (a landing run), or a read that answered, or
+  # whose wait ran out (`usage_read_wait_over/3`), since the last dispatch walk.
   defp usage_read_gate(%State{} = state, %Issue{} = issue) do
     repo_key = dispatch_repo_key(state, issue)
 
@@ -11266,16 +11276,8 @@ defmodule SymphonyElixir.Orchestrator do
       provider not in ProviderUsage.providers() -> nil
       is_nil(Schema.Execution.reserve(Config.settings!().execution, provider)) -> nil
       to_string(Map.get(profile, :kind)) == "landing" -> nil
-      usage_read_answered?(state, provider) -> nil
+      Map.get(state.usage_reads, provider) == :read -> nil
       true -> provider
-    end
-  end
-
-  defp usage_read_answered?(%State{} = state, provider) do
-    case Map.get(state.usage_reads, provider) do
-      :read -> true
-      {:pending, since} -> System.monotonic_time(:millisecond) - since > @usage_read_wait_ms
-      nil -> false
     end
   end
 
@@ -11285,15 +11287,30 @@ defmodule SymphonyElixir.Orchestrator do
     %{put_slot_waiting(state, issue, waiting, usage_read_reason(provider)) | usage_read_waits: [issue.id | state.usage_read_waits]}
   end
 
-  # One read per provider at a time: a read already asked for is joined.
+  # One read per provider at a time: a read already asked for is joined. The wait has an end of its
+  # own, so an answer that never comes (a reader that restarted, or is not running) holds nothing.
   defp ask_usage_read(%State{} = state, provider) do
     case Map.get(state.usage_reads, provider) do
-      {:pending, _since} ->
+      {:pending, _ref} ->
         state
 
       _none ->
-        ProviderUsage.request(provider, server: state.provider_usage)
-        %{state | usage_reads: Map.put(state.usage_reads, provider, {:pending, System.monotonic_time(:millisecond)})}
+        ask_provider_usage(state, provider)
+        ref = make_ref()
+        Process.send_after(self(), {:usage_read_wait_over, provider, ref}, state.usage_read_wait_ms)
+        %{state | usage_reads: Map.put(state.usage_reads, provider, {:pending, ref})}
+    end
+  end
+
+  # The wait for a read ran out with no answer: it counts as a failed read, which holds nothing. One
+  # dispatch walk uses it, and the next start asks for a read again. A wait whose read answered, or
+  # an earlier wait's, is ignored.
+  defp usage_read_wait_over(%State{} = state, provider, ref) do
+    if Map.get(state.usage_reads, provider) == {:pending, ref} do
+      Logger.warning("Provider usage read did not answer in time; starting runs without it provider=#{provider}")
+      request_cycle(%{state | usage_reads: Map.put(state.usage_reads, provider, :read)})
+    else
+      state
     end
   end
 

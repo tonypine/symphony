@@ -13,7 +13,8 @@ defmodule SymphonyElixir.ProviderUsage do
 
   This process never reads in itself: each read runs in a task under
   `SymphonyElixir.TaskSupervisor`, so the callers and the orchestrator never block on the network.
-  Each finished read is sent to every subscriber (`subscribe/1`, the orchestrator) as
+  Each finished read is sent to every subscriber (`subscribe/1`, or an ask of `request/2` that
+  carries its `subscriber`: the orchestrator's every ask does) as
   `{:provider_usage_read, provider, result}`, whoever asked for it, so the reserve holds follow
   every read.
 
@@ -77,10 +78,15 @@ defmodule SymphonyElixir.ProviderUsage do
     :exit, _not_running -> %{}
   end
 
-  @doc "Starts a read of `provider`'s usage unless one is in flight, without waiting. Options: `server`."
+  @doc """
+  Starts a read of `provider`'s usage unless one is in flight, without waiting. Options: `server`,
+  and `subscriber`, a pid subscribed (`subscribe/1`) before the read starts: an ask that carries it
+  gets its answer even from a reader that restarted, or started, after an earlier subscription.
+  A reader that is not running drops the ask.
+  """
   @spec request(String.t() | nil, keyword()) :: :ok
   def request(provider, opts) do
-    GenServer.cast(Keyword.get(opts, :server, __MODULE__), {:request, provider})
+    GenServer.cast(Keyword.get(opts, :server, __MODULE__), {:request, provider, Keyword.get(opts, :subscriber)})
   end
 
   @doc """
@@ -146,14 +152,13 @@ defmodule SymphonyElixir.ProviderUsage do
 
   def handle_call({:latest, provider}, _from, state), do: {:reply, Map.get(state.latest, provider, %{}), state}
 
-  def handle_call({:subscribe, pid}, _from, state) do
-    subscribers = if Map.has_key?(state.subscribers, pid), do: state.subscribers, else: Map.put(state.subscribers, pid, Process.monitor(pid))
-    {:reply, :ok, %{state | subscribers: subscribers}}
-  end
+  def handle_call({:subscribe, pid}, _from, state), do: {:reply, :ok, put_subscriber(state, pid)}
 
   @impl true
-  def handle_cast({:request, provider}, state) when provider in @providers, do: {:noreply, start_read(state, provider, [])}
-  def handle_cast({:request, _provider}, state), do: {:noreply, state}
+  def handle_cast({:request, provider, subscriber}, state) do
+    state = if is_pid(subscriber), do: put_subscriber(state, subscriber), else: state
+    if provider in @providers, do: {:noreply, start_read(state, provider, [])}, else: {:noreply, state}
+  end
 
   def handle_cast({:remember, provider, windows}, state) do
     {:noreply, %{state | latest: Map.update(state.latest, provider, windows, &Map.merge(&1, windows))}}
@@ -173,6 +178,10 @@ defmodule SymphonyElixir.ProviderUsage do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp put_subscriber(state, pid) do
+    if Map.has_key?(state.subscribers, pid), do: state, else: %{state | subscribers: Map.put(state.subscribers, pid, Process.monitor(pid))}
+  end
 
   defp find_subscriber(state, ref), do: Enum.find_value(state.subscribers, fn {pid, monitor} -> if monitor == ref, do: pid end)
 

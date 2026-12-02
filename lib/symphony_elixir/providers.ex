@@ -124,9 +124,13 @@ defmodule SymphonyElixir.Providers do
 
   @doc """
   `entry` with its `usage_windows` from `windows`, a read's windows by name
-  (`SymphonyElixir.ProviderUsage.windows/2`), in the list's order.
+  (`SymphonyElixir.ProviderUsage.windows/2`), in the list's order. An empty answer (a reader that
+  has no reading, or is not running) leaves the entry's windows as they are: the latest reading the
+  orchestrator has, so the list is never emptied by a reader that restarted.
   """
   @spec put_usage_windows(entry(), map()) :: entry()
+  def put_usage_windows(entry, windows) when windows == %{}, do: entry
+
   def put_usage_windows(%{provider: provider} = entry, windows) when is_map(windows) do
     %{entry | usage_windows: windows |> Map.new(fn {name, seen} -> {{provider, name}, seen} end) |> usage_windows(provider)}
   end

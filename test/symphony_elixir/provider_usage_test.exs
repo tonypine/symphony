@@ -89,6 +89,19 @@ defmodule SymphonyElixir.ProviderUsageTest do
     assert map_size(:sys.get_state(server).subscribers) == 1
   end
 
+  test "an ask that carries a subscriber subscribes it first, once, so a reader that restarted still answers it" do
+    server = start_reader(answering([{:ok, @windows}, {:ok, @later}]))
+
+    :ok = ProviderUsage.request("opencode-go", server: server, subscriber: self())
+    assert_receive {:provider_usage_read, "opencode-go", {:ok, @windows}}
+
+    :ok = ProviderUsage.request(nil, server: server, subscriber: self())
+    :ok = ProviderUsage.request("opencode-go", server: server, subscriber: self())
+    assert_receive {:provider_usage_read, "opencode-go", {:ok, @later}}
+    refute_received {:provider_usage_read, _provider, _result}
+    assert Map.keys(:sys.get_state(server).subscribers) == [self()]
+  end
+
   test "a failed read answers the latest reading, a read's or a run's, and none before either" do
     results = [{:error, :timeout}, {:ok, @windows}, {:error, {:http_status, 500}}, {:error, :timeout}]
     server = start_reader(answering(results))

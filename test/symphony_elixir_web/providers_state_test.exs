@@ -120,6 +120,16 @@ defmodule SymphonyElixirWeb.ProvidersStateTest do
     assert Presenter.state_payload(orchestrator, 1_000) |> usage_windows("anthropic") == []
   end
 
+  test "a read that fails with no reading of its own (a reader that restarted) leaves the snapshot's windows in place" do
+    reading_with(fn _provider -> {:error, :timeout} end)
+
+    windows = %{{"anthropic", "seven_day"} => %{status: "allowed", utilization: 0.7, resets_at: ~U[2026-12-07 16:00:00Z]}}
+    providers = Providers.list(%{runs: [%{kind: :implementation, provider: "anthropic", fallback: nil}], usage_windows: windows})
+    payload = Presenter.state_payload(orchestrator(%{providers: providers}), 1_000)
+
+    assert usage_windows(payload, "anthropic") == [%{name: "seven_day", utilization: 0.7, resets_at: "2026-12-07T16:00:00Z"}]
+  end
+
   test "a snapshot without providers gives an empty list" do
     assert Presenter.state_payload(orchestrator(%{}), 1_000).providers == []
   end
