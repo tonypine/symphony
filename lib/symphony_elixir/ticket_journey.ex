@@ -39,6 +39,8 @@ defmodule SymphonyElixir.TicketJourney do
   # The proof the pull request's own CI run gives, once the pull request exists: owed before the
   # merge, never at the handoff and never by QA (`owed_by_ci/1`).
   @ci_proofs ["ci"]
+  # What of a check the code step owes a rewrite changes: who proves it, and what it asks.
+  @code_check_fields [:id, :kind, :statement, :proof, :expect, :ci_check]
   # The runs that write the code a pull request carries.
   @coding_kinds ["implementation", "rework"]
   # What can leave the code on a pull request behind its plan: a run that writes it, a plan version,
@@ -467,7 +469,8 @@ defmodule SymphonyElixir.TicketJourney do
   `:rewritten` when a plan version was written since then (but for one Symphony's QA state check
   wrote, which only corrects where a check is walked, and one a steer delivered to that run, which then
   worked from it: a `conductor.steer` of the run with a `delivered` and a `plan_version` at or after
-  the version), nil otherwise. A plan written before any
+  the version), nil otherwise. A rewrite that leaves the code checks as they were (the checks
+  QA alone proves, `owed_by_qa/1`, are not the code's) outdates nothing. A plan written before any
   coding run started is the one the code was written from; a hold counts with no coding run too.
   Read from the ticket's events, in their order (`seq`).
   """
@@ -479,7 +482,7 @@ defmodule SymphonyElixir.TicketJourney do
 
     cond do
       Enum.any?(events, &(hold?(&1) and later?(&1, since))) -> :held
-      since >= 0 and Enum.any?(events, &rewritten_since?(&1, since, delivered)) -> :rewritten
+      since >= 0 and Enum.any?(events, &rewritten_since?(&1, since, delivered)) and code_checks_changed?(events, since, delivered) -> :rewritten
       true -> nil
     end
   end
@@ -518,6 +521,27 @@ defmodule SymphonyElixir.TicketJourney do
   defp rewritten_since?(event, since, delivered), do: rewrite?(event) and later?(event, since) and not delivered?(event, delivered)
 
   defp delivered?(%Event{payload: payload}, delivered), do: is_integer(field(payload, :version)) and field(payload, :version) <= delivered
+
+  # Whether the code checks of the newest plan differ from those of the version the code was written
+  # from: the newest version at or before the newest coding run's start, or the one a steer delivered
+  # to it, whichever is later (by order, `seq`). A check QA alone proves (`qa`, `design`) is no check the code step
+  # owes, so a rewrite of it leaves the code standing. With no version before the run, the code was
+  # written from none, and any plan is a change.
+  defp code_checks_changed?(events, since, delivered) do
+    plans = for %Event{type: "plan.written", seq: seq} = event <- events, is_integer(seq), do: event
+    based = Enum.filter(plans, &(not later?(&1, since) or delivered?(&1, delivered)))
+
+    case {Enum.max_by(based, & &1.seq, fn -> nil end), Enum.max_by(plans, & &1.seq)} do
+      {nil, _newest} -> true
+      {base, newest} -> code_checks(base) != code_checks(newest)
+    end
+  end
+
+  defp code_checks(%Event{payload: payload}) do
+    for check <- List.wrap(field(payload, :checks)),
+        field(check, :proof) not in @qa_proofs,
+        do: Map.new(@code_check_fields, &{&1, field(check, &1)})
+  end
 
   defp hold?(%Event{type: "conductor.instructions", payload: payload}), do: field(payload, :route) == "hold"
   defp hold?(_event), do: false

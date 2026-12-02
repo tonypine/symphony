@@ -452,6 +452,11 @@ defmodule SymphonyElixir.TicketJourneyTest do
   describe "what the merge waits on (TP-1589)" do
     defp started!(kind), do: put_dispatch(@repo_key, @issue_id, kind: kind)
 
+    # A new plan version whose code check asks something else: the code is behind it.
+    defp rewrite!(statement \\ "The page shows the whole plan."), do: write_over!(%{@plan | checks: [%{@outcome | statement: statement} | tl(@plan.checks)]})
+
+    defp write_over!(plan), do: TicketPlan.write(@repo_key, @issue_id, plan, change_outcomes: true) |> elem(1)
+
     defp held! do
       {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "conductor.instructions", %{junction: "before_merge", text: "Hold it.", route: "hold"})
     end
@@ -479,7 +484,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.outdated(@issue_id) == nil
 
       # A review or a CI Fix run writes no code against the plan.
-      plan!()
+      rewrite!()
       started!(:code_review)
       started!(:ci_fix)
       assert TicketJourney.outdated(issue()) == :rewritten
@@ -500,7 +505,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       plan!()
       run_id = "run-coding-1"
       put_dispatch(@repo_key, @issue_id, kind: :implementation, run_id: run_id)
-      plan!()
+      rewrite!()
 
       steered = fn run_id, delivered, version ->
         payload = %{text: "Plan changed.", when: "next_turn", trigger: "message", plan_version: version}
@@ -521,10 +526,17 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.outdated(@issue_id) == nil
 
       # A version written after the delivery is not covered; a rework run codes it.
-      plan!()
+      rewrite!("The page shows the plan, later.")
       assert TicketJourney.outdated(@issue_id) == :rewritten
       started!(:rework)
       assert TicketJourney.outdated(@issue_id) == nil
+    end
+
+    test "outdated/1: a plan first written after the coding run started is a rewrite of code written from none" do
+      started!(:implementation)
+      assert TicketJourney.outdated(@issue_id) == nil
+      plan!()
+      assert TicketJourney.outdated(@issue_id) == :rewritten
     end
 
     test "outdated/1: a plan version the QA state check wrote only corrects where a check is walked, and outdates nothing (TP-1679)" do
