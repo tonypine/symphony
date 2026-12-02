@@ -1,8 +1,8 @@
-defmodule SymphonyElixir.PlanCommentsTest do
+defmodule SymphonyElixir.Linear.AdapterCommentsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Linear.Adapter
-  alias SymphonyElixir.{PlanComments, SubIssueWait, Tracker}
+  alias SymphonyElixir.Tracker
 
   defmodule CommentsClient do
     def graphql(query, variables) do
@@ -11,39 +11,9 @@ defmodule SymphonyElixir.PlanCommentsTest do
     end
   end
 
-  @waiting "Waiting on sub-tickets"
-  @terminal ["Done", "Canceled"]
-
   setup do
     write_workflow_file!(Workflow.workflow_file_path())
-    SubIssueWait.reset_for_test(@waiting)
-    on_exit(fn -> SubIssueWait.reset_for_test(@waiting) end)
     :ok
-  end
-
-  describe "action/3" do
-    test "revises a plan under review and answers comments on an approved one" do
-      settings = Config.settings!()
-      backlog = [%{id: "c1", identifier: "MT-2", state: "Backlog"}]
-      parent = %Issue{id: "p", identifier: "MT-1", state: "Plan Review", labels: ["breakdown"], sub_issues: backlog}
-
-      assert PlanComments.action(parent, @terminal, settings) == :revise
-      assert PlanComments.action(%{parent | sub_issues: []}, @terminal, settings) == :revise
-      assert PlanComments.action(%{parent | sub_issues: [%{id: "c1", identifier: "MT-2", state: "Todo"}]}, @terminal, settings) == :answer
-      assert PlanComments.action(%{parent | state: @waiting}, @terminal, settings) == :answer
-      # The retired review states are no plan review state: a comment there revises nothing.
-      refute PlanComments.action(%{parent | state: "In Review"}, @terminal, settings)
-      refute PlanComments.action(%{parent | state: "Human Review"}, @terminal, settings)
-
-      # Close-out, other states, other issues: nothing.
-      refute PlanComments.action(%{parent | sub_issues: [%{id: "c1", identifier: "MT-2", state: "Done"}]}, @terminal, settings)
-      refute PlanComments.action(%{parent | state: @waiting, sub_issues: []}, @terminal, settings)
-      refute PlanComments.action(%{parent | state: "In Progress"}, @terminal, settings)
-      refute PlanComments.action(%{parent | state: "Rework"}, @terminal, settings)
-      refute PlanComments.action(%{parent | labels: ["feature"]}, @terminal, settings)
-      refute PlanComments.action(%{parent | state: nil}, @terminal, settings)
-      refute PlanComments.action(nil, @terminal, settings)
-    end
   end
 
   describe "Linear adapter and memory tracker comment writes" do

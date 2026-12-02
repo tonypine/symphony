@@ -7,13 +7,12 @@
 # - `snapshot`: the orchestrator's, with one quality-gate clarification.
 #
 # The situation: two open questions on different tickets (SHOP-1, SHOP-2, whose confirmation
-# merges it), one plan under review with two sub-tickets and one open choice (SHOP-3), one stopped
+# merges it), one stopped
 # ticket (SHOP-4), one clarification (SHOP-5), and a question answered both in Linear and on the
 # record (SHOP-6), which waits on nobody.
 
 director = %{kind: :person, name: "Director"}
 run = %{kind: :run, name: "Implementation run", run_id: "run-1"}
-plan_run = %{kind: :run, name: "Plan run", run_id: "run-3"}
 
 option = fn label, effect, recommended, tradeoffs ->
   Map.merge(%{label: label, effect: effect, good: [], cost: [], risk: [], recommended?: recommended, unlocks: []}, tradeoffs)
@@ -67,30 +66,8 @@ signing_body =
 merge_body =
   "## Decision needed: Merge SHOP-2 (Retry the importer)\n\n**Question:** QA passed SHOP-2. Should it merge?\n**Why:** Manual review is on. QA passed the importer retry.\n**If unanswered:** SHOP-2 waits in QA.\n\n**Options:**\n1. **Merge it** (recommended): SHOP-2 moves to Merging.\n   - Good: The fix ships today.\n2. **Send it back**: SHOP-2 goes to Rework.\n   - Cost: Another review round.\n\n**Why recommended:** Review and QA both passed.\n\n_Reply with the option you pick, or answer it in the Symphony Inbox: the ticket stays in QA until the decision is recorded. Symphony lists this in the project update until then._\n\n<!-- symphony:question q-merge -->"
 
-plan_body =
-  "## Decision needed: Pick the export format\n\n**Question:** Should the export write CSV or JSON?\n**Why:** The plan's second sub-ticket writes the export. Both formats work.\n**If unanswered:** SHOP-3's plan waits for approval.\n\n**Options:**\n1. **CSV** (recommended): The export writes CSV.\n   - Good: Opens in a spreadsheet.\n2. **JSON**: The export writes JSON.\n   - Cost: Needs a viewer.\n\n**Why recommended:** The operators read exports in a spreadsheet.\n\n_Reply with the option you pick, or answer it in the Symphony Inbox: the ticket stays in Plan Review until the decision is recorded. Symphony lists this in the project update until then._\n\n<!-- symphony:question q-plan -->"
-
 answered_body =
   "## Decision needed: Keep the old endpoint\n\n**Question:** Should the old endpoint stay for a release?\n**Why:** Two clients still call it.\n**If unanswered:** SHOP-6 stays paused.\n\n**Options:**\n1. **Keep it** (recommended): The endpoint stays one release.\n2. **Remove it**: The endpoint goes now.\n\n**Why recommended:** Clients need a release to move.\n\n_Reply with the option you pick, or answer it in the Symphony Inbox: the ticket stays in In Progress until the decision is recorded. Symphony lists this in the project update until then._\n\n<!-- symphony:question q-answered -->"
-
-brief_body = """
-## Review brief
-
-**What to review:** The export plan: two sub-tickets and one choice.
-
-- [SHOP-31](https://linear.app/acme/issue/SHOP-31): the export model
-- [SHOP-32](https://linear.app/acme/issue/SHOP-32): the export writer
-
-**Decisions needed:**
-
-1. Pick the export format: https://linear.app/acme/issue/SHOP-3#comment-c-plan
-
-**How to approve / change / reject:**
-
-- Approve: move the parent to Waiting on sub-tickets.
-- Change: answer the plan's questions, or ask for changes.
-- Reject: move the parent to Rework.
-"""
 
 stop_reason = "Stopped by you at 12:00. Unblock runs it again where it stopped; Restart starts it over from main."
 
@@ -107,23 +84,6 @@ stop_reason = "Stopped by you at 12:00. Unblock runs it again where it stopped; 
       "state" => %{"name" => "QA"},
       "comments" => comments.([%{"id" => "c-merge", "body" => merge_body, "createdAt" => "2026-10-20T11:00:00.000Z", "parent" => nil}]),
       "history" => history.([moved.("Code Review", "QA", "2026-10-20T08:00:00.000Z")])
-    }),
-    node.("SHOP-3", %{
-      "title" => "Export the orders",
-      "state" => %{"name" => "Plan Review"},
-      "labels" => %{"nodes" => [%{"name" => "plan"}]},
-      "children" => %{
-        "nodes" => [
-          %{"identifier" => "SHOP-32", "title" => "The export writer", "url" => "https://linear.app/acme/issue/SHOP-32", "createdAt" => "2026-10-20T06:41:00.000Z", "state" => %{"name" => "Backlog"}},
-          %{"identifier" => "SHOP-31", "title" => "The export model", "url" => "https://linear.app/acme/issue/SHOP-31", "createdAt" => "2026-10-20T06:40:00.000Z", "state" => %{"name" => "Backlog"}}
-        ]
-      },
-      "comments" =>
-        comments.([
-          %{"id" => "c-plan", "body" => plan_body, "createdAt" => "2026-10-20T06:50:00.000Z", "parent" => nil},
-          %{"id" => "c-brief", "body" => brief_body, "createdAt" => "2026-10-20T06:55:00.000Z", "parent" => nil}
-        ]),
-      "history" => history.([moved.("In Progress", "Plan Review", "2026-10-20T07:00:00.000Z")])
     }),
     node.("SHOP-4", %{
       "title" => "Rebuild the search index",
@@ -177,23 +137,6 @@ stop_reason = "Stopped by you at 12:00. Unblock runs it again where it stopped; 
         recommendation_reason: "Review and QA both passed."
       })
     ],
-    "id-SHOP-3" => [
-      question.(%{
-        id: "q-plan",
-        asked_by: plan_run,
-        asked_in: "Plan Review",
-        asked_at: ~U[2026-10-20 06:50:00.000Z],
-        title: "Pick the export format",
-        question: "Should the export write CSV or JSON?",
-        why: "The plan's second sub-ticket writes the export. Both formats work.",
-        if_unanswered: "SHOP-3's plan waits for approval.",
-        options: [
-          option.("CSV", "The export writes CSV.", true, %{good: ["Opens in a spreadsheet."]}),
-          option.("JSON", "The export writes JSON.", false, %{cost: ["Needs a viewer."]})
-        ],
-        recommendation_reason: "The operators read exports in a spreadsheet."
-      })
-    ],
     "id-SHOP-6" => [
       question.(%{
         id: "q-answered",
@@ -213,7 +156,6 @@ stop_reason = "Stopped by you at 12:00. Unblock runs it again where it stopped; 
   projected: %{
     "id-SHOP-1" => %{"q-signing" => %{comment: "c-signing", reply: nil}},
     "id-SHOP-2" => %{"q-merge" => %{comment: "c-merge", reply: nil}},
-    "id-SHOP-3" => %{"q-plan" => %{comment: "c-plan", reply: nil}},
     "id-SHOP-6" => %{"q-answered" => %{comment: "c-answered", reply: "answered"}}
   },
   pauses: %{

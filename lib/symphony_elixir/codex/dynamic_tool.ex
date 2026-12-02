@@ -27,7 +27,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_update_state",
       "description" =>
-        "Move the current Linear issue to a state in its team's workflow. Moving it to Merging is refused: only a human can approve a merge. A retired state (Auto Review, In Review, Human Review) is refused, and so are Code Review, QA and Epic Review, which only the machine enters. Plan Review is a plan parent's handoff. Asking for Backlog while the issue is In Progress or Rework sets a Blocked hold instead of moving it.",
+        "Move the current Linear issue to a state in its team's workflow. Moving it to Merging is refused: only a human can approve a merge. A retired state (Auto Review, In Review, Human Review, Plan Review) is refused, and so are Code Review, QA and Epic Review, which only the machine enters. Asking for Backlog while the issue is In Progress or Rework sets a Blocked hold instead of moving it.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -115,7 +115,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_create_subissue",
       "description" =>
-        "Create a child ticket of the current issue. Symphony creates it in its own record at once, with a Symphony identifier, and creates its Linear issue afterwards, in the current issue's team and project and assigned to its assignee: the answer names the new identifier, and its URL stays empty until the Linear issue exists. It lands in Todo whatever ticket files it, a plan ticket included. On any ticket but a plan ticket the current issue is marked blocked by it, so the new ticket lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency with the new ticket, and holds it until they are done. A title this run already filed under the current issue is refused.",
+        "Create a child ticket of the current issue. Symphony creates it in its own record at once, with a Symphony identifier, and creates its Linear issue afterwards, in the current issue's team and project and assigned to its assignee: the answer names the new identifier, and its URL stays empty until the Linear issue exists. It lands in Todo whatever ticket files it. The current issue is marked blocked by it, so the new ticket lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency with the new ticket, and holds it until they are done. A title this run already filed under the current issue is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -133,28 +133,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
             "type" => "array",
             "items" => %{"type" => "string"},
             "description" => "Identifiers (e.g. TP-12) of sub-issues that block this one. Only the current issue's existing sub-issues and ones created earlier in this run are accepted."
-          }
-        }
-      }
-    },
-    %{
-      "name" => "linear_update_subissue",
-      "description" =>
-        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (every sub-issue Symphony files now starts in Todo) is refused.",
-      "inputSchema" => %{
-        "type" => "object",
-        "additionalProperties" => false,
-        "required" => ["identifier"],
-        "properties" => %{
-          "identifier" => %{"type" => "string", "description" => "Identifier (e.g. TP-12) of a sub-issue of the current issue."},
-          "blocked_by" => %{
-            "type" => "array",
-            "items" => %{"type" => "string"},
-            "description" => "Every sibling sub-issue that blocks this one. Dependencies on siblings not listed are removed; those on other issues stay."
-          },
-          "cancel_reason" => %{
-            "type" => "string",
-            "description" => "Cancel the sub-issue, posting this on it as the reason. Cannot be combined with other changes."
           }
         }
       }
@@ -315,7 +293,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_request_human_action",
       "description" =>
-        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a plan's open choices and a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Record what a later run needs in a `note` with `ticket_record` first: the hold ends your run shortly after. A run may raise at most 5 requests, a plan run 12, so a plan run raises all its choices in the same turn. " <>
+        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Record what a later run needs in a `note` with `ticket_record` first: the hold ends your run shortly after. A run may raise at most 5 requests. " <>
           @decision_writing_standard,
       "inputSchema" => %{
         "type" => "object",
@@ -1373,7 +1351,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "linear_attach_url" => ["url", "title"],
     "linear_attach_file" => ["local_path", "title", "make_public"],
     "linear_create_subissue" => ["title", "description", "priority", "blocked_by"],
-    "linear_update_subissue" => ["identifier", "blocked_by", "cancel_reason"],
     "linear_add_blocked_by" => ["blocked_by"],
     "linear_create_project_update" => ["body", "health"],
     "linear_create_document" => ["title", "content"],
@@ -1710,10 +1687,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp execute_linear_tool("linear_create_subissue", context, args, opts) do
     Linear.create_subissue(context, args, opts)
-  end
-
-  defp execute_linear_tool("linear_update_subissue", context, args, opts) do
-    Linear.update_subissue(context, args, opts)
   end
 
   defp execute_linear_tool("linear_add_blocked_by", context, args, opts) do
@@ -2253,7 +2226,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "human_action_cap_reached",
         "message" =>
-          "This run already requested #{cap} human actions, the per-run limit, so this one was not asked. Symphony recorded it on the ticket's history, and a plan's Inbox shows it as not asked. Say in the review brief or the blocker comment which ones were not asked and why.",
+          "This run already requested #{cap} human actions, the per-run limit, so this one was not asked. Symphony recorded it on the ticket's history. Say in the review brief or the blocker comment which ones were not asked and why.",
         "cap" => cap
       }
     }
@@ -2444,77 +2417,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp tool_error_payload(:invalid_comment_parent) do
     %{"error" => %{"code" => "invalid_comment_parent", "message" => "linear_add_comment `parent_id` must be the non-blank id of a comment on the current issue."}}
-  end
-
-  defp tool_error_payload(:invalid_subissue_identifier) do
-    %{"error" => %{"code" => "invalid_subissue_identifier", "message" => "linear_update_subissue requires `identifier`, a sub-issue identifier such as TP-12."}}
-  end
-
-  defp tool_error_payload(:invalid_subissue_cancel_reason) do
-    %{"error" => %{"code" => "invalid_subissue_cancel_reason", "message" => "linear_update_subissue `cancel_reason` must be a non-blank string."}}
-  end
-
-  defp tool_error_payload(:invalid_subissue_update) do
-    %{
-      "error" => %{
-        "code" => "invalid_subissue_update",
-        "message" => "linear_update_subissue needs `blocked_by` to change, or `cancel_reason` alone to cancel. Nothing was changed."
-      }
-    }
-  end
-
-  defp tool_error_payload({:not_a_subissue, identifier, sub_issues}) do
-    %{
-      "error" => %{
-        "code" => "not_a_subissue",
-        "message" => "#{identifier} is not a sub-issue of the current issue. Nothing was changed.",
-        "sub_issues" => sub_issues
-      }
-    }
-  end
-
-  defp tool_error_payload({:subissue_not_in_backlog, identifier, state}) do
-    %{
-      "error" => %{
-        "code" => "subissue_not_in_backlog",
-        "message" => "#{identifier} is in #{state || "an unknown state"}, not Backlog: the plan's approval or a person's Move to… promoted it, so it is left as it is. Nothing was changed.",
-        "state" => state
-      }
-    }
-  end
-
-  defp tool_error_payload({:canceled_state_not_found, states}) do
-    %{
-      "error" => %{
-        "code" => "canceled_state_not_found",
-        "message" => "The team has no Canceled state to move the sub-issue to. Nothing was changed.",
-        "states" => states
-      }
-    }
-  end
-
-  defp tool_error_payload({:subissue_blocked_by_not_sibling, unknown, siblings}) do
-    %{
-      "error" => %{
-        "code" => "blocked_by_not_sibling",
-        "message" => "linear_update_subissue `blocked_by` only accepts other sub-issues of the current issue. Not one: #{Enum.join(unknown, ", ")}. Nothing was changed.",
-        "unknown" => unknown,
-        "sub_issues" => siblings
-      }
-    }
-  end
-
-  defp tool_error_payload({:subissue_blocked_by_failed, identifier, blocker, reason}) do
-    %{
-      "error" => %{
-        "code" => "blocked_by_relation_failed",
-        "message" =>
-          "Could not store that #{identifier} depends on #{blocker}; it and any later `blocked_by` changes are missing. Retry, or record them in a `note` with `ticket_record` for a human to make.",
-        "identifier" => identifier,
-        "blocker" => blocker,
-        "reason" => inspect(reason)
-      }
-    }
   end
 
   defp tool_error_payload(:invalid_add_blocked_by) do
@@ -2802,13 +2704,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
-  defp tool_error_payload({:waiting_on_sub_issues_state_requires_human_approval, state_name}) do
+  defp tool_error_payload({:waiting_on_sub_issues_requires_machine_move, state_name}) do
     %{
       "error" => %{
-        "code" => "waiting_on_sub_issues_state_requires_human_approval",
+        "code" => "waiting_on_sub_issues_requires_machine_move",
         "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Moving a plan parent there " <>
-            "approves its plan and promotes its sub-tickets, so a human does it; hand the plan over to `Plan Review` instead."
+          "linear_update_state cannot move the issue to #{inspect(state_name)}. Symphony moves a ticket there itself " <>
+            "when it waits on its sub-tickets; leave the state as it is."
       }
     }
   end
@@ -2820,18 +2722,6 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "linear_update_state cannot move the issue to #{inspect(state_name)}. Entering #{inspect(state_name)} is the " <>
             "handoff signal's job: push the branch or open the pull request, and Symphony moves the issue there; do not name the state."
-      }
-    }
-  end
-
-  defp tool_error_payload({:plan_review_requires_handoff_signal, state_name}) do
-    %{
-      "error" => %{
-        "code" => "plan_review_requires_handoff_signal",
-        "message" =>
-          "linear_update_state cannot move the issue to #{inspect(state_name)}. Only a plan parent's " <>
-            "handoff enters #{inspect(state_name)}: this issue is not a plan parent, so it hands its work over with " <>
-            "its pushed PR instead."
       }
     }
   end

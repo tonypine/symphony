@@ -15,7 +15,6 @@ defmodule SymphonyElixir.RunKindTest do
   test "lists every kind" do
     assert RunKind.kinds() == [
              :implementation,
-             :breakdown,
              :rework,
              :landing,
              :code_review,
@@ -36,7 +35,6 @@ defmodule SymphonyElixir.RunKindTest do
   test "classify/2 can return every phase kind, and never the Conductor's" do
     samples = [
       {:implementation, issue(), []},
-      {:breakdown, breakdown_parent(sub_issues: []), []},
       {:rework, issue(state: "Rework"), []},
       {:landing, issue(state: "Merging"), []},
       {:code_review, issue(state: "Code Review"), []},
@@ -61,14 +59,16 @@ defmodule SymphonyElixir.RunKindTest do
       assert RunKind.classify(issue(), ci_failure: nil, reviewer_comments: []) == :implementation
     end
 
-    test "a breakdown parent without sub-issues is a breakdown run" do
-      assert RunKind.classify(breakdown_parent(sub_issues: [])) == :breakdown
-    end
+    test "a plan-labelled ticket is classified like any other: no label names a run kind" do
+      for labels <- [["plan"], ["Breakdown"]] do
+        assert RunKind.classify(issue(labels: labels, sub_issues: [])) == :implementation
+        open = [%{id: "s1", identifier: "TP-2", state: "Todo"}]
+        assert RunKind.classify(issue(labels: labels, sub_issues: open)) == :implementation
+        assert RunKind.classify(issue(labels: labels, state: "Rework")) == :rework
+        assert RunKind.classify(issue(labels: labels, state: "Merging")) == :landing
+      end
 
-    test "a breakdown parent with open sub-issues stays a breakdown run" do
-      parent = breakdown_parent(sub_issues: [%{id: "s1", identifier: "TP-2", state: "Todo"}])
-
-      assert RunKind.classify(parent) == :breakdown
+      refute "breakdown" in RunKind.names()
     end
 
     test "a breakdown parent whose sub-issues are all terminal is an epic review" do
@@ -83,28 +83,17 @@ defmodule SymphonyElixir.RunKindTest do
       assert RunKind.classify(parent) == :epic_review
     end
 
-    test "a breakdown parent in Rework is a breakdown run, even with every sub-issue terminal" do
-      cancelled = [%{id: "s1", identifier: "TP-2", state: "Canceled"}]
-      backlog = [%{id: "s1", identifier: "TP-2", state: "Backlog"}]
-
-      assert RunKind.classify(breakdown_parent(state: "Rework", sub_issues: cancelled)) == :breakdown
-      assert RunKind.classify(breakdown_parent(state: " rework ", sub_issues: backlog)) == :breakdown
-      assert RunKind.classify(issue(state: "Rework")) == :rework
-      refute Issue.replanning?(breakdown_parent(state: nil))
-      refute Issue.replanning?(nil)
-    end
-
     test "the epic review uses the given terminal states" do
       parent = breakdown_parent(sub_issues: [%{id: "s1", identifier: "TP-2", state: "Shipped"}])
 
-      assert RunKind.classify(parent) == :breakdown
+      assert RunKind.classify(parent) == :implementation
       assert RunKind.classify(parent, terminal_states: ["Shipped"]) == :epic_review
     end
 
     test "a Final verification: title names no run kind of its own" do
       assert RunKind.classify(issue(title: "Final verification: Run profiles")) == :implementation
       assert RunKind.classify(issue(title: "Final verification: X", state: "Rework")) == :rework
-      assert RunKind.classify(breakdown_parent(title: "Final verification: X", sub_issues: [])) == :breakdown
+      assert RunKind.classify(breakdown_parent(title: "Final verification: X", sub_issues: [])) == :implementation
     end
 
     test "Merging is a landing run and Rework a rework run, whatever the case" do
@@ -157,15 +146,9 @@ defmodule SymphonyElixir.RunKindTest do
   end
 
   describe "classify/2 precedence" do
-    test "a breakdown parent in Merging is a parent run, not landing" do
-      assert RunKind.classify(breakdown_parent(state: "Merging")) == :breakdown
-
+    test "a plan parent ready for its close is an epic review, whatever its state" do
       closed_out = breakdown_parent(state: "Merging", sub_issues: [%{id: "s1", identifier: "TP-2", state: "Done"}])
       assert RunKind.classify(closed_out) == :epic_review
-    end
-
-    test "a breakdown parent in Rework is a breakdown run" do
-      assert RunKind.classify(breakdown_parent(state: "Rework")) == :breakdown
     end
 
     test "Merging wins over red CI and review comments" do

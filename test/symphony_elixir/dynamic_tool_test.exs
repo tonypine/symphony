@@ -451,25 +451,35 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert_received {:linear_client_called, _query, %{stateId: "state-progress"}}
   end
 
-  test "update_state lets a breakdown parent hand its plan to Plan Review" do
+  test "update_state refuses Plan Review as a retired state, a plan-labelled ticket's too" do
     :ok = put_ticket_record("issue-current")
 
-    response =
-      DynamicTool.execute(
-        "linear_update_state",
-        %{"state_name_or_id" => "Plan Review"},
-        issue: %Issue{id: "issue-current"},
-        linear_client:
-          update_state_client(self(), [%{"id" => "state-plan-review", "name" => "Plan Review", "type" => "started"}], [
-            %{"name" => "Breakdown"}
-          ])
-      )
+    for labels <- [nil, [%{"name" => "plan"}], [%{"name" => "Breakdown"}]] do
+      response =
+        DynamicTool.execute(
+          "linear_update_state",
+          %{"state_name_or_id" => "Plan Review"},
+          issue: %Issue{id: "issue-current"},
+          linear_client: update_state_client(self(), [%{"id" => "state-plan-review", "name" => "Plan Review", "type" => "started"}], labels)
+        )
 
-    assert response["success"] == true
-    assert_received {:linear_client_called, _query, %{stateId: "state-plan-review"}}
+      assert response["success"] == false
+      assert %{"error" => %{"code" => "retired_state", "message" => message}} = Jason.decode!(response["output"])
+      assert message =~ "cannot move the issue to \"Plan Review\": that state is retired"
+      refute_received {:linear_client_called, _query, %{stateId: _state_id}}
+    end
   end
 
-  test "update_state refuses Waiting on sub-tickets: moving a parent there approves its plan" do
+  test "linear_update_subissue is gone: no scope advertises it and a call is an unknown tool" do
+    for scope <- [:default, :read_only, :qa] do
+      refute "linear_update_subissue" in Enum.map(DynamicTool.tool_specs(scope), & &1["name"])
+    end
+
+    response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "x"}, issue: %Issue{id: "issue-current"})
+    assert %{"error" => %{"code" => "tool_not_found"}} = Jason.decode!(response["output"])
+  end
+
+  test "update_state refuses Waiting on sub-tickets: only Symphony moves a ticket there" do
     :ok = put_ticket_record("issue-current")
     on_exit(fn -> SymphonyElixir.SubIssueWait.reset_for_test("Waiting on sub-tickets") end)
 
@@ -489,11 +499,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert response["success"] == false
 
-      assert %{"error" => %{"code" => "waiting_on_sub_issues_state_requires_human_approval", "message" => message}} =
+      assert %{"error" => %{"code" => "waiting_on_sub_issues_requires_machine_move", "message" => message}} =
                Jason.decode!(response["output"])
 
-      assert message =~ "approves its plan and promotes its sub-tickets"
-      assert message =~ "hand the plan over to `Plan Review` instead"
+      assert message =~ "Symphony moves a ticket there itself when it waits on its sub-tickets"
       refute_received {:linear_client_called, _query, %{stateId: _state_id}}
     end
 
@@ -571,31 +580,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     refute_received {:linear_client_called, _query, %{stateId: _state_id}}
   end
 
-  test "update_state refuses Plan Review from a ticket that is not a plan parent" do
-    :ok = put_ticket_record("issue-current")
-    settings = Config.settings!()
-    designed = settings
-
-    response =
-      DynamicTool.execute(
-        "linear_update_state",
-        %{"state_name_or_id" => "Plan Review"},
-        issue: %Issue{id: "issue-current"},
-        settings: designed,
-        linear_client: update_state_client(self(), [%{"id" => "state-plan-review", "name" => "Plan Review", "type" => "started"}])
-      )
-
-    assert response["success"] == false
-
-    assert %{"error" => %{"code" => "plan_review_requires_handoff_signal", "message" => message}} =
-             Jason.decode!(response["output"])
-
-    assert message =~ "cannot move the issue to \"Plan Review\""
-    assert message =~ "Only a plan parent's handoff enters \"Plan Review\""
-    assert message =~ "hands its work over with its pushed PR instead"
-    refute_received {:linear_client_called, _query, %{stateId: _state_id}}
-  end
-
   test "update_state allows Waiting on sub-tickets when the waiting state is turned off in config" do
     :ok = put_ticket_record("issue-current")
     settings = Config.settings!()
@@ -640,7 +624,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     refute CommentRegistry.owned?(registry, "any-id")
   end
 
-  describe "replies and linear_update_subissue" do
+  describe "replies" do
     test "linear_add_comment replies under a comment" do
       {:ok, registry} = CommentRegistry.start_link()
       test_pid = self()
@@ -662,188 +646,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
         assert %{"error" => %{"code" => "invalid_comment_parent"}} = Jason.decode!(response["output"])
       end
     end
-
-    test "is advertised outside the read-only scope" do
-      assert %{"inputSchema" => %{"properties" => properties, "required" => ["identifier"]}} =
-               Enum.find(DynamicTool.tool_specs(), &(&1["name"] == "linear_update_subissue"))
-
-      assert Enum.sort(Map.keys(properties)) == ["blocked_by", "cancel_reason", "identifier"]
-      refute "linear_update_subissue" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
-    end
-
-    test "sets a Backlog sub-issue's sibling blockers as stored dependencies, and writes nothing to Linear" do
-      opts = update_subissue_opts()
-      track_subissues!()
-      # TP-3 depends on TP-2 and TP-4, siblings, and on OPS-1, which is not one.
-      for on <- ["issue-2", "issue-4", "issue-ops"], do: :ok = RunStore.add_dependency("issue-3", on, :done)
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "tp-3", "blocked_by" => ["TP-2", "TP-5"]}, opts)
-
-      assert response["success"] == true
-      assert Jason.decode!(response["output"]) == %{"identifier" => "TP-3", "blockedBy" => ["TP-2", "TP-5"]}
-      # TP-2 already blocks it; TP-5 is added; TP-4 is no longer listed and is removed;
-      # OPS-1 is not a sibling and stays. No Linear relation is written (the client knows none).
-      assert depends_on("issue-3") == ["issue-2", "issue-ops", "issue-5"]
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => []}, opts)
-      assert Jason.decode!(response["output"]) == %{"identifier" => "TP-3", "blockedBy" => []}
-      refute_received {:linear_client_called, _query, %{input: _input}}
-      assert depends_on("issue-3") == ["issue-ops"]
-    end
-
-    test "refuses a filed sub-issue's title or description as an unexpected argument, before calling Linear" do
-      no_linear = [issue: %Issue{id: "issue-current"}, linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
-
-      for args <- [
-            %{"identifier" => "TP-3", "title" => "New title"},
-            %{"identifier" => "TP-3", "description" => "New scope"},
-            %{"identifier" => "TP-3", "title" => "New title", "description" => "New scope", "blocked_by" => ["TP-2"]}
-          ] do
-        response = DynamicTool.execute("linear_update_subissue", args, no_linear)
-        assert response["success"] == false
-        assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => arguments}} = Jason.decode!(response["output"])
-        assert Enum.sort(arguments) == Enum.sort(Map.keys(args) -- ["identifier", "blocked_by"])
-      end
-    end
-
-    test "cancels a Backlog sub-issue after posting the reason on it" do
-      :ok = put_ticket_record("issue-current")
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Merged into TP-2"}, update_subissue_opts())
-
-      assert %{"identifier" => "TP-3", "canceled" => true} = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, _query, %{issueId: "issue-3", body: "Merged into TP-2"}}
-      # The cancel goes through TransitionGuard, which writes through the tracker.
-      assert_received {:tracker_moved, "issue-3", "Canceled"}
-      refute_received {:linear_client_called, _query, %{input: %{"stateId" => _state_id}}}
-
-      no_canceled = update_subissue_opts(states: [%{"id" => "state-backlog", "name" => "Backlog"}])
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Dropped"}, no_canceled)
-      assert %{"error" => %{"code" => "canceled_state_not_found", "states" => ["Backlog"]}} = Jason.decode!(response["output"])
-      refute_received {:linear_client_called, _query, %{body: "Dropped"}}
-
-      by_type = update_subissue_opts(states: [%{"id" => "state-wontfix", "name" => "Won't do", "type" => "canceled"}])
-      DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Dropped"}, by_type)
-      assert_received {:tracker_moved, "issue-3", "Won't do"}
-
-      # The tracker's failure surfaces as-is when the guard's move fails.
-      Process.put(:linear_tool_tracker_result, {:error, :tracker_down})
-      failing = update_subissue_opts()
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "cancel_reason" => "Dropped"}, failing)
-      Process.delete(:linear_tool_tracker_result)
-
-      assert %{"error" => %{"reason" => ":tracker_down"}} = Jason.decode!(response["output"])
-      assert_received {:linear_client_called, _query, %{body: "Dropped"}}
-    end
-
-    test "never changes a sub-issue a person promoted, or an issue that is not a sub-issue" do
-      :ok = put_ticket_record("issue-current")
-      opts = update_subissue_opts()
-
-      for args <- [%{"identifier" => "TP-4", "blocked_by" => []}, %{"identifier" => "TP-4", "cancel_reason" => "Dropped"}] do
-        response = DynamicTool.execute("linear_update_subissue", args, opts)
-
-        assert %{"error" => %{"code" => "subissue_not_in_backlog", "state" => "In Progress", "message" => message}} = Jason.decode!(response["output"])
-        assert message =~ "TP-4 is in In Progress, not Backlog: the plan's approval or a person's Move to… promoted it"
-      end
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-6", "blocked_by" => []}, opts)
-      assert %{"error" => %{"code" => "subissue_not_in_backlog", "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "an unknown state"
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "OPS-1", "blocked_by" => []}, opts)
-      assert %{"error" => %{"code" => "not_a_subissue", "sub_issues" => ["TP-2", "TP-3", "TP-4", "TP-5", "TP-6"]}} = Jason.decode!(response["output"])
-
-      # Only mutations past the scope read would change anything; none ran.
-      refute_received {:linear_client_called, _query, %{input: _input}}
-      refute_received {:linear_client_called, _query, %{body: _body}}
-    end
-
-    test "returns explicit error payloads for invalid input and failed writes" do
-      :ok = put_ticket_record("issue-current")
-      no_linear = [issue: %Issue{id: "issue-current"}, linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
-
-      for {args, code} <- [
-            {%{"blocked_by" => []}, "invalid_subissue_identifier"},
-            {%{"identifier" => " ", "blocked_by" => []}, "invalid_subissue_identifier"},
-            {%{"identifier" => "TP-3"}, "invalid_subissue_update"},
-            {%{"identifier" => "TP-3", "blocked_by" => "TP-2"}, "invalid_subissue_blocked_by"},
-            {%{"identifier" => "TP-3", "cancel_reason" => ""}, "invalid_subissue_cancel_reason"},
-            {%{"identifier" => "TP-3", "cancel_reason" => "Dropped", "blocked_by" => []}, "invalid_subissue_update"}
-          ] do
-        response = DynamicTool.execute("linear_update_subissue", args, no_linear)
-        assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
-      end
-
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "state" => "Todo"}, no_linear)
-      assert %{"error" => %{"code" => "unexpected_arguments"}} = Jason.decode!(response["output"])
-
-      opts = update_subissue_opts()
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => ["TP-3", "OPS-1"]}, opts)
-
-      assert %{"error" => %{"code" => "blocked_by_not_sibling", "unknown" => ["TP-3", "OPS-1"], "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "Nothing was changed."
-
-      # TP-5 already depends on TP-3, so TP-3 can't depend on it: the store refuses the cycle.
-      track_subissues!()
-      :ok = RunStore.add_dependency("issue-5", "issue-3", :done)
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => ["TP-2", "TP-5"]}, opts)
-
-      assert %{"error" => %{"code" => "blocked_by_relation_failed", "identifier" => "TP-3", "blocker" => "TP-5", "message" => message}} =
-               Jason.decode!(response["output"])
-
-      assert message =~ "Could not store that TP-3 depends on TP-5"
-
-      empty = update_subissue_opts(scope: %{"data" => %{"issue" => nil}})
-      response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", "blocked_by" => []}, empty)
-      assert response["success"] == false
-    end
-  end
-
-  defp update_subissue_opts(overrides \\ []) do
-    test_pid = self()
-
-    states =
-      Keyword.get(overrides, :states, [
-        %{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"},
-        %{"id" => "state-canceled", "name" => "Canceled", "type" => "canceled"}
-      ])
-
-    child = fn id, identifier, state -> %{"id" => id, "identifier" => identifier, "state" => state} end
-
-    scope =
-      Keyword.get(overrides, :scope, %{
-        "data" => %{
-          "issue" => %{
-            "id" => "issue-current",
-            "team" => %{"states" => %{"nodes" => states}},
-            "children" => %{
-              "nodes" => [
-                child.("issue-2", "TP-2", %{"name" => "Backlog"}),
-                child.("issue-3", "TP-3", %{"name" => "Backlog"}),
-                child.("issue-4", "TP-4", %{"name" => "In Progress"}),
-                child.("issue-5", "TP-5", %{"name" => "Backlog"}),
-                %{"id" => "issue-6", "identifier" => "TP-6", "state" => nil}
-              ]
-            }
-          }
-        }
-      })
-
-    fail = Keyword.get(overrides, :fail)
-
-    client = fn query, variables, _opts ->
-      send(test_pid, {:linear_client_called, query, variables})
-
-      {field, name} =
-        cond do
-          query =~ "SymphonyAgentSubissueUpdateScope" -> {nil, nil}
-          query =~ "SymphonyAgentAddComment" -> {"commentCreate", "SymphonyAgentAddComment"}
-        end
-
-      if field, do: {:ok, %{"data" => %{field => %{"success" => fail != name}}}}, else: {:ok, scope}
-    end
-
-    [issue: %Issue{id: "issue-current"}, linear_client: client, tracker: FakeTracker]
   end
 
   # The sub-issues of `update_subissue_opts/1`'s scope, and a ticket outside it, on Symphony's records.
@@ -1228,9 +1030,10 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       current!(%{labels: ["plan"]})
       opts = [issue: %Issue{id: "issue-current"}, comment_registry: registry] ++ @record_only
 
+      # A `plan` label is a ticket like any other: the new sub-issue blocks it.
       response = DynamicTool.execute("linear.create_subissue", %{title: "Slice", description: "body", priority: 3}, opts)
       assert response["success"] == true
-      assert %{"issue" => %{"identifier" => identifier, "url" => nil, "state" => %{"name" => "Todo"}}} = Jason.decode!(response["output"])
+      assert %{"issue" => %{"identifier" => identifier, "url" => nil, "state" => %{"name" => "Todo"}, "blocks" => [_current]}} = Jason.decode!(response["output"])
 
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Slice", "description" => "body"}, opts)
       assert %{"error" => %{"code" => "duplicate_subissue", "identifier" => ^identifier, "message" => message}} = Jason.decode!(response["output"])
@@ -1284,7 +1087,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert message =~ "Not a sub-issue: OPS-9. Nothing was created."
     end
 
-    test "a ticket that is not a plan files in Todo, in front of itself, and names a failed link" do
+    test "a ticket files in Todo, in front of itself, and names a failed link" do
       {:ok, registry} = CommentRegistry.start_link()
       :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: "issue-a", issue_identifier: "TP-2", phase: "Backlog"})
       current!(%{sub_issues: [%{id: "issue-a", identifier: "TP-2", state: "Backlog"}]})
@@ -1391,13 +1194,6 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
                {"linear_update_document", "title"},
                {"linear_withdraw_human_action", "title"}
              ]
-
-      no_linear = [issue: %Issue{id: "issue-current"}, linear_client: fn _query, _variables, _opts -> flunk("Linear should not be called") end]
-
-      for field <- ["title", "description"] do
-        response = DynamicTool.execute("linear_update_subissue", %{"identifier" => "TP-3", field => "New"}, no_linear)
-        assert %{"error" => %{"code" => "unexpected_arguments", "arguments" => [^field]}} = Jason.decode!(response["output"])
-      end
     end
   end
 

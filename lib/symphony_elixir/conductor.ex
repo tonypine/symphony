@@ -816,8 +816,7 @@ defmodule SymphonyElixir.Conductor do
   Runs the planned turn on `issue` and records what it wrote. Answers `:held` when the turn asked the
   person a question, which pauses the ticket, so the run that would follow does not start; `:again`
   when a Grooming turn left the ticket to its next dispatch, which starts at once (a try that
-  failed and is made again, or a ticket labelled `plan` whose plan is written,
-  `Grooming.take_over/3`), and when the turn moved the ticket to another stage (`move`): the run
+  failed and is made again), and when the turn moved the ticket to another stage (`move`): the run
   does not start either, and the ticket is dispatched again at once, in its new stage; `:ok`
   otherwise, whatever happened, so a failed turn never holds the ticket up. Nil plans nothing. `opts`: `turn` (`(plan, issue, run_id, prompt) ->
   {:ok, [String.t()], tokens} | {:error, reason, tokens}`, the turn's text candidates; default a
@@ -985,13 +984,9 @@ defmodule SymphonyElixir.Conductor do
   defp after_grooming(false = _groomed?, exit, plan, issue, _opts), do: ungroomed(plan, issue, why_ungroomed(exit))
 
   defp after_grooming(true, _exit, plan, issue, opts) do
-    taken = Grooming.take_over(plan.repo_key, issue, Keyword.take(opts, [:tracker]))
+    _taken_over_or_unchanged = Grooming.take_over(plan.repo_key, issue, Keyword.take(opts, [:tracker]))
 
-    cond do
-      split?(plan.issue_id) -> split(plan, issue, opts)
-      taken == :taken_over -> :again
-      true -> :ok
-    end
+    if split?(plan.issue_id), do: split(plan, issue, opts), else: :ok
   end
 
   # A try that wrote no plan: the run waits for the next try, or starts without a plan after the last.

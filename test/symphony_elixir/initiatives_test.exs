@@ -64,7 +64,8 @@ defmodule SymphonyElixir.InitiativesTest do
       review = %Schema{tracker: %{kind: "memory", plan_review_state: "Plan Review"}}
 
       assert %{group: "active"} = initiative("BIL-1", "Waiting on sub-tickets", [])
-      assert %{group: "in_review"} = initiative("BIL-2", "Plan Review", [], %{}, review)
+      # Plan Review is retired: a parent left there is active, not in review.
+      assert %{group: "active"} = initiative("BIL-2", "Plan Review", [], %{}, review)
       assert %{group: "in_review"} = initiative("BIL-3", "Epic Review", [])
       assert %{group: "done", completed_at: "2026-10-08T00:00:00Z"} = initiative("BIL-4", "Done", [], %{phase_at: ~U[2026-10-08 00:00:00Z]})
 
@@ -234,7 +235,7 @@ defmodule SymphonyElixir.InitiativesTest do
                "BIL-7" => "slot",
                "BIL-8" => "you",
                "BIL-10" => "blocker",
-               "BIL-11" => "you"
+               "BIL-11" => "slot"
              }
 
       bil_5 = Enum.find(live.sub_tickets, &(&1.identifier == "BIL-5"))
@@ -245,7 +246,7 @@ defmodule SymphonyElixir.InitiativesTest do
                %{identifier: "BIL-2", state: "Done", open: false, completed_at: "2026-10-06T09:00:00Z"}
              ]
 
-      assert live.counts == %{"done" => 1, "working" => 2, "you" => 3, "queued" => 1, "blocked" => 2, "total" => 9}
+      assert live.counts == %{"done" => 1, "working" => 2, "you" => 2, "queued" => 2, "blocked" => 2, "total" => 9}
       assert Initiative.stages() == ~w(done working you queued blocked)
     end
 
@@ -275,19 +276,18 @@ defmodule SymphonyElixir.InitiativesTest do
     end
   end
 
-  describe "list/4" do
+  describe "list/3" do
     test "lists the initiatives with what runs and what waits on the Director" do
       records = [record("BIL-1", "In Progress"), sub("BIL-2", "Todo", "BIL-1"), sub("BIL-3", "Todo", "BIL-1")]
       split_off = [%Event{type: "ticket.filed", at: @now, payload: %{kind: "split_off"}}]
       opts = [records: records, events: fn id -> if id == "id-BIL-1", do: split_off, else: [] end, now: @now]
-      settings_fun = fn "billing" -> settings() end
 
       snapshot = %{running: [%{issue_id: "id-BIL-2"}]}
-      assert [%{counts: %{"working" => 1, "queued" => 1}}] = Initiatives.list(snapshot, opts, {:test, make_ref()}, settings_fun)
+      assert [%{counts: %{"working" => 1, "queued" => 1}}] = Initiatives.list(snapshot, opts, {:test, make_ref()})
 
       # A run paused on a Question is not working: it waits for the answer.
       paused = %{running: [%{issue_id: "id-BIL-2", step: %{waiting: "answer"}}]}
-      assert [%{counts: %{"working" => 0}}] = Initiatives.list(paused, opts, {:test, make_ref()}, settings_fun)
+      assert [%{counts: %{"working" => 0}}] = Initiatives.list(paused, opts, {:test, make_ref()})
 
       assert [%{counts: %{"working" => 0}}] = Initiatives.list(%{}, opts, {:test, make_ref()})
       assert Initiatives.list(%{}, records: []) == []

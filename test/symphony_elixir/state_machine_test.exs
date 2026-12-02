@@ -18,12 +18,11 @@ defmodule SymphonyElixir.StateMachineTest do
                ["Todo", "In Progress", "Code Review", "QA", "Epic Review", "CI Fix"]
     end
 
-    test "never dispatches from Plan Review, even when the active states name it" do
-      tracker = %{active_states: ["Todo", " plan review "], plan_review_state: "Plan Review", qa_state: "QA"}
+    test "never dispatches from a retired state, Plan Review included, even when the active states name it" do
+      tracker = %{active_states: ["Todo", " plan review ", "Human Review"], qa_state: "QA"}
 
       assert StateMachine.active_states(%{tracker: tracker}) == ["Todo", "QA"]
       assert StateMachine.tracker_active_states(tracker) == ["Todo", "QA"]
-      assert StateMachine.tracker_active_states(%{tracker | plan_review_state: nil}) == ["Todo", " plan review ", "QA"]
     end
 
     test "reads string-keyed active states" do
@@ -67,7 +66,6 @@ defmodule SymphonyElixir.StateMachineTest do
                %{name: "In Progress", dispatches: true},
                %{name: "Code Review", dispatches: true},
                %{name: "QA", dispatches: true},
-               %{name: "Plan Review", dispatches: false},
                %{name: "Epic Review", dispatches: true},
                %{name: "Waiting on sub-tickets", dispatches: false},
                %{name: "CI Fix", dispatches: true},
@@ -88,7 +86,6 @@ defmodule SymphonyElixir.StateMachineTest do
         },
         code_review_state: "Peer Review",
         qa_state: nil,
-        plan_review_state: "Plan Review",
         epic_review_state: "Epic Review",
         ci_fix_state: "Red Checks"
       }
@@ -100,7 +97,6 @@ defmodule SymphonyElixir.StateMachineTest do
                %{name: "Peer Review", dispatches: true},
                %{name: "Merging", dispatches: true},
                %{name: "Rework", dispatches: true},
-               %{name: "Plan Review", dispatches: false},
                %{name: "Epic Review", dispatches: true},
                %{name: "Red Checks", dispatches: true},
                %{name: "Shaping", dispatches: true},

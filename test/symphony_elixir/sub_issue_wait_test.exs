@@ -241,7 +241,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
   end
 
   describe "a groomed ticket whose plan label survived" do
-    test "is out of the old plan flow: no breakdown run, no epic review, and it is held in the waiting state" do
+    test "gets no epic review and is held in the waiting state; unplanned, it is an implementation like any ticket" do
       settings = Config.settings!()
       done = [%{id: "c1", identifier: "MT-2", state: "Done"}]
       parent = %Issue{id: "groomed-labelled", identifier: "MT-1", title: "Parent", state: @waiting, labels: ["plan"], sub_issues: done}
@@ -260,7 +260,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert RunKind.classify(parent, terminal_states: ["Done"], settings: settings) == :implementation
       unsplit = %{parent | state: "Todo", sub_issues: []}
       assert RunKind.classify(unsplit, terminal_states: ["Done"], settings: settings) == :implementation
-      assert RunKind.classify(%{parent | id: nil, state: "Todo", sub_issues: []}, settings: settings) == :breakdown
+      assert RunKind.classify(%{parent | id: nil, state: "Todo", sub_issues: []}, settings: settings) == :implementation
     end
   end
 
@@ -279,10 +279,10 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert SubIssueWait.close_out_ready?(%{parent | sub_issues: []}, ["Done"], settings)
       refute Issue.close_out_ready?(%{parent | sub_issues: []}, ["Done"])
       assert RunKind.classify(%{parent | sub_issues: []}, terminal_states: ["Done"], settings: settings) == :epic_review
-      # Outside the waiting state a parent with no sub-issues has no plan yet: it gets a plan run.
+      # Outside the waiting state a parent with no sub-issues is not ready for its close: it is a ticket like any other.
       refute SubIssueWait.close_out_ready?(%{parent | state: "Todo", sub_issues: []}, ["Done"], settings)
       unplanned = %{parent | state: "Todo", sub_issues: []}
-      assert RunKind.classify(unplanned, terminal_states: ["Done"], settings: settings) == :breakdown
+      assert RunKind.classify(unplanned, terminal_states: ["Done"], settings: settings) == :implementation
       # Sub-issues a read did not carry are not "none left".
       assert SubIssueWait.held?(%{parent | sub_issues: :unknown}, ["Done"], settings)
       refute SubIssueWait.close_out_ready?(nil, ["Done"], settings)
@@ -391,30 +391,19 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert_received {:memory_tracker_comment, "p", "No sub-ticket is left under this ticket, so it is Done."}
     end
 
-    test "tells a never-approved plan, with every open sub-issue in Backlog, from an approved one" do
+    test "a plan parent with an open sub-issue waits on it, one in Backlog too: no approval is read" do
       settings = Config.settings!()
       backlog = [%{id: "c1", identifier: "MT-2", state: " backlog "}, %{id: "c2", identifier: "MT-3", state: "Cancelled"}]
       parent = %Issue{id: "p", identifier: "MT-1", title: "Parent", state: "In Progress", labels: ["breakdown"], sub_issues: backlog}
       terminal = ["Done", "Cancelled"]
 
-      assert Issue.unapproved_plan?(parent, terminal)
-      refute Issue.waiting_on_sub_issues?(parent, terminal)
-      refute SubIssueWait.park?(parent, terminal, settings)
+      assert Issue.waiting_on_sub_issues?(parent, terminal)
+      assert SubIssueWait.park?(parent, terminal, settings)
       refute Issue.close_out_ready?(parent, terminal)
 
-      # A sub-issue already promoted or done means a person approved the plan.
-      for approved <- [%{id: "c4", identifier: "MT-5", state: "In Progress"}, %{id: "c4", identifier: "MT-5", state: "Done"}] do
-        parent = %{parent | sub_issues: [approved | backlog]}
-        refute Issue.unapproved_plan?(parent, terminal)
-        assert Issue.waiting_on_sub_issues?(parent, terminal)
-        assert SubIssueWait.park?(parent, terminal, settings)
-      end
-
-      refute Issue.unapproved_plan?(%{parent | sub_issues: []}, terminal)
-      refute Issue.unapproved_plan?(%{parent | sub_issues: [%{id: "c2", identifier: "MT-3", state: "Cancelled"}]}, terminal)
-      refute Issue.unapproved_plan?(%{parent | labels: ["feature"]}, terminal)
-      refute Issue.unapproved_plan?(%{parent | sub_issues: nil}, terminal)
-      refute Issue.unapproved_plan?(nil, terminal)
+      refute Issue.waiting_on_sub_issues?(%{parent | sub_issues: []}, terminal)
+      refute Issue.waiting_on_sub_issues?(%{parent | sub_issues: [%{id: "c2", identifier: "MT-3", state: "Cancelled"}]}, terminal)
+      refute Issue.waiting_on_sub_issues?(%{parent | labels: ["feature"]}, terminal)
       refute Issue.close_out_ready?(%{parent | sub_issues: nil}, terminal)
       refute Issue.waiting_on_sub_issues?(%{parent | sub_issues: nil}, terminal)
       refute Issue.waiting_on_sub_issues?(nil, terminal)
@@ -490,8 +479,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute_received {:memory_tracker_state_update, _issue_id, _state}
       assert log =~ "Moved breakdown parent to Waiting on sub-tickets while its sub-issues are open"
       assert parked_state.parked_parents == MapSet.new(["parent-park"])
-      # Recorded as Symphony's own move, so a review never reads it as a person's approval.
-      assert %DateTime{} = RunStore.get_own_state_move("parent-park")
+      assert %{phase: @waiting} = RunStore.get_ticket_state("parent-park")
 
       # The cached candidate still shows it In Progress until the next repo fetch; it is not moved again.
       assert ^parked_state = Orchestrator.park_breakdown_parents_for_test([parent], parked_state)
@@ -517,7 +505,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert log =~ ":boom"
     end
 
-    test "leaves a parent its breakdown run moved to In Review there, with its sub-tickets in Backlog" do
+    test "leaves a parent a fresh read finds outside In Progress where it is" do
       state = orchestrator_state()
       backlog = [%{id: "child-1", identifier: "MOT-14", state: "Backlog"}, %{id: "child-2", identifier: "MOT-5", state: "Backlog"}]
       cached = %Issue{id: "parent-review", identifier: "MOT-4", title: "Parent", state: "In Progress", labels: ["breakdown"], sub_issues: backlog}
@@ -525,20 +513,15 @@ defmodule SymphonyElixir.SubIssueWaitTest do
 
       # The run has ended and released its claim, but the poll cache still shows the parent In Progress.
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [in_review])
+      file_tickets!([in_review])
 
       state = Orchestrator.park_breakdown_parents_for_test([cached], state)
       assert state.parked_parents == MapSet.new()
       refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert RunStore.get_own_state_move("parent-review") == nil
 
       # A parent gone from the fresh read is not moved either.
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
       assert Orchestrator.park_breakdown_parents_for_test([cached], state).parked_parents == MapSet.new()
-
-      # The next poll sees it In Review: it waits for a human's review, and nothing is promoted.
-      reviewed = Orchestrator.review_breakdown_parents_for_test([in_review], state)
-      assert reviewed.breakdown_reviews == %{}
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
     end
 
     test "parks nothing when the fresh read fails, and tries again on the next poll" do
@@ -574,33 +557,6 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute Orchestrator.should_dispatch_issue_for_test(parent, state)
       closed_out = %{parent | sub_issues: [%{id: "child-1", identifier: "MT-1402", state: "Done"}]}
       assert Orchestrator.should_dispatch_issue_for_test(closed_out, state)
-    end
-
-    test "resumes a never-approved plan stopped midway instead of parking it" do
-      state = orchestrator_state()
-      # MOT-30: the run filed 7 of 9 sub-tickets, hit Linear's usage limit, and a person moved it back.
-      backlog = for n <- 31..37, do: %{id: "child-#{n}", identifier: "MOT-#{n}", state: "Backlog"}
-      parent = %Issue{id: "parent-resume", identifier: "MOT-30", title: "Plan the MVP", state: "In Progress", labels: ["breakdown"], sub_issues: backlog}
-      Application.put_env(:symphony_elixir, :memory_tracker_issues, [parent])
-
-      assert Orchestrator.park_breakdown_parents_for_test([parent], state).parked_parents == MapSet.new()
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert RunStore.get_own_state_move("parent-resume") == nil
-
-      assert Orchestrator.should_dispatch_issue_for_test(parent, state)
-      assert Orchestrator.should_dispatch_issue_for_test(%{parent | state: "Todo"}, state)
-      assert Orchestrator.dispatch_revalidated_issue_for_test(parent, true)
-      assert RunKind.classify(parent) == :breakdown
-
-      # Nothing approved it, so nothing is promoted either.
-      reviewed = Orchestrator.review_breakdown_parents_for_test([parent], state)
-      assert reviewed.breakdown_reviews == %{}
-      refute_received {:memory_tracker_state_update, _issue_id, _state}
-
-      # Once a person approved the plan, the same parent waits for its sub-tickets.
-      approved = %{parent | sub_issues: Enum.map(backlog, &%{&1 | state: "Todo"})}
-      refute Orchestrator.should_dispatch_issue_for_test(approved, state)
-      refute Orchestrator.should_dispatch_issue_for_test(%{approved | state: @waiting}, state)
     end
 
     test "moves an issue waiting on its sub-tickets after its PR merged to Done once each one is finished" do
@@ -841,7 +797,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       refute Map.has_key?(running, "parent-poll")
     end
 
-    test "records a plan verdict signal when a breakdown parent is parked" do
+    test "records no verdict when a plan parent is parked: the move writes its record's phase" do
       repo_key = "default"
       RunStore.delete_ticket_state("parent-signal")
       open = [%{id: "child-1", identifier: "MT-1802", state: "Todo"}]
@@ -859,8 +815,8 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [parent])
       Orchestrator.park_breakdown_parents_for_test([parent], orchestrator_state())
 
-      assert [%{name: "plan verdict", details: %{outcome: "approve", to: @waiting}}] =
-               ticket_signals("parent-signal")
+      assert ticket_signals("parent-signal") == []
+      assert %{phase: @waiting} = RunStore.get_ticket_state("parent-signal")
     end
 
     test "records a merge settled signal when an issue waiting on its sub-tickets is closed" do

@@ -80,17 +80,15 @@ defmodule SymphonyElixirWeb.ControlApiController do
   field or an unknown repo, parent, dependency or neighbour is 422 `invalid_request`, a place that
   breaks the queue 409 `move_not_allowed`, and nothing is written.
 
-  The Director's moves from the Mac app's Inbox (`approve_plan`, `rework`, `restart`, `decisions`,
-  `changes`, `backlog`, `cancel`, `move`, `unblock`, `decide` and `undo`) are made by
+  The Director's moves from the Mac app's Inbox (`restart`, `backlog`, `cancel`, `move`, `unblock`,
+  `decide` and `undo`) are made by
   `SymphonyElixir.DirectorMoves`:
   each takes `issue_identifier`, answers 409 when the ticket's state doesn't allow the move, 502
   `move_incomplete` when Linear took one of the move's two writes and refused the other, 502
   `restart_incomplete` when the reset behind `restart` stopped partway, and 200 with the states it
   moved between. `decide` answers a decision request: it takes the `picks`, the `question_id` they
   answer (the Inbox row's) or the `request_comment_id` of its request (still accepted, resolved to
-  its question), and the optional `move` the decision directs. `decisions` takes a plan's `picks`,
-  each with the `question_id` or the `request_comment_id` of the question it answers. Each pick of
-  either is a `question` and its `answer` (an option's label), with an optional `text`: the person's
+  its question), and the optional `move` the decision directs. Each pick is a `question` and its `answer` (an option's label), with an optional `text`: the person's
   own words. A pick with `text` answers in those words, as the Inbox's "Answer in my own words…"
   does: the Question is answered with them and the decision on the ticket shows them. An `answer`
   naming one of the Question's options stays the pick: the option decides what the answer does
@@ -356,22 +354,8 @@ defmodule SymphonyElixirWeb.ControlApiController do
     end
   end
 
-  @spec approve_plan(Conn.t(), map()) :: Conn.t()
-  def approve_plan(conn, params), do: director_move(conn, :approve_plan, params, %{})
-
-  @spec rework(Conn.t(), map()) :: Conn.t()
-  def rework(conn, params), do: director_move(conn, :rework, params, %{reason: string_param(params["reason"])})
-
   @spec restart(Conn.t(), map()) :: Conn.t()
   def restart(conn, params), do: director_move(conn, :restart, params, %{reason: string_param(params["reason"])})
-
-  @spec decisions(Conn.t(), map()) :: Conn.t()
-  def decisions(conn, params) do
-    with {:ok, picks} <- own_words_picks(conn, params["picks"]), do: director_move(conn, :decisions, params, %{picks: picks})
-  end
-
-  @spec changes(Conn.t(), map()) :: Conn.t()
-  def changes(conn, params), do: director_move(conn, :changes, params, %{reason: string_param(params["reason"])})
 
   @spec backlog(Conn.t(), map()) :: Conn.t()
   def backlog(conn, params), do: director_move(conn, :backlog, params, %{note: string_param(params["note"])})
@@ -738,7 +722,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
     end
   end
 
-  # A plan's pick also names the Question it answers or the request comment it goes under. A pick's
+  # A pick also names the Question it answers or the request comment it goes under. A pick's
   # `text` is the person's own words: they are the answer, as the Inbox's write-in sends them, so
   # the Question service records them as the answer and the decision on the ticket shows them.
   # Words given with an option's label (not the own-words option) keep that label as the pick's

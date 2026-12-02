@@ -13,10 +13,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     SubIssueWait.reset_for_test("Waiting on sub-tickets")
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
-    put_issues([
-      %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"]},
-      %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}
-    ])
+    put_issues([%Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}])
 
     server = :"director_moves_api_#{System.unique_integer([:positive])}"
     start_supervised!({DirectorMoves, name: server})
@@ -25,17 +22,11 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "each move answers with the states it moved between", %{moves: moves} do
     for {action, params, identifier, to_state} <- [
-          {:decisions, %{"picks" => [%{"question" => "Where?", "answer" => "B"}]}, "MOT-30", "Rework"},
-          {:changes, %{"reason" => "Ask it in plain words"}, "MOT-30", "Rework"},
-          {:rework, %{"reason" => "Split it differently"}, "MOT-30", "Rework"},
           {:backlog, %{"note" => "Later"}, "MOT-40", "Backlog"},
           {:cancel, %{"note" => "Superseded"}, "MOT-40", "Canceled"}
         ] do
       # Each move starts from the tickets as set up: a move writes the ticket's record first.
-      put_issues([
-        %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"]},
-        %Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}
-      ])
+      put_issues([%Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}])
 
       conn = post(action, Map.put(params, "issue_identifier", identifier), moves)
 
@@ -43,14 +34,12 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       assert %{"move" => move, "issue_identifier" => ^identifier, "to_state" => ^to_state} = Jason.decode!(conn.resp_body)
       assert move == Atom.to_string(action)
     end
+  end
 
-    put_issues([
-      %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"]}
-    ])
-
-    conn = post(:approve_plan, %{"issue_identifier" => "MOT-30"}, moves)
-    assert conn.status == 200
-    assert %{"move" => "approve_plan", "to_state" => "Waiting on sub-tickets"} = Jason.decode!(conn.resp_body)
+  test "the plan moves are gone: the controller has no action for them" do
+    for action <- [:approve_plan, :rework, :decisions, :changes] do
+      refute function_exported?(ControlApiController, action, 2)
+    end
   end
 
   test "move puts any ticket Symphony tracks in the phase named, answers a move to where it is, and finds no ticket it has no record of", %{moves: moves} do
@@ -79,16 +68,6 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     RunStore.delete_ticket_state("owned")
 
     assert {404, "issue_not_found", _message} = error(post(:move, %{"issue_identifier" => "MOT-70", "to" => "Todo"}, moves))
-  end
-
-  test "decisions answers each of a plan's questions under the request its pick names", %{moves: moves} do
-    picks = [%{"question" => "Where?", "answer" => "In the checkout", "request_comment_id" => "q1"}, %{"question" => "Who?", "answer" => "The buyer"}]
-
-    conn = post(:decisions, %{"issue_identifier" => "MOT-30", "picks" => picks}, moves)
-
-    assert conn.status == 200
-    assert_received {:memory_tracker_reply, "plan", "q1", "Decision from the Director:\n\n1. Where?\n   **Decision:** In the checkout"}
-    assert_received {:memory_tracker_comment, "plan", "Decisions on the plan, from the Director:\n\n1. Who?\n   **Pick:** The buyer"}
   end
 
   test "unblock releases a pause in place, and refuses a ticket with nothing to release", %{moves: moves} do
@@ -151,7 +130,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     assert error(post(:decide, params, moves)) == {409, "move_not_allowed", "MOT-60 is not waiting on a decision"}
   end
 
-  test "decide and decisions take the Question an Inbox row names, the request comment found from it", %{moves: moves} do
+  test "decide takes the Question an Inbox row names, the request comment found from it", %{moves: moves} do
     request = %{
       title: "Add it",
       question: "Add it to MOT-60?",
@@ -161,10 +140,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       options: [%{label: "Add it", effect: "It is added.", recommended: true}, %{label: "Leave it", effect: "Nothing changes."}]
     }
 
-    put_issues([
-      %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"], repo_key: "default"},
-      %Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "default"}
-    ])
+    put_issues([%Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "default"}])
 
     :ok = SymphonyElixir.DecisionRequest.ask(%{id: "held", state: "In Progress", repo_key: "default"}, request, [])
     [%{id: id}] = SymphonyElixir.Questions.open({:ticket, "default", "held"})
@@ -175,13 +151,6 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
     assert conn.status == 200
     assert_received {:memory_tracker_reply, "held", "comment-5", _body}
     assert %{state: :answered, answer: %{option: 2}} = SymphonyElixir.Questions.find({:ticket, "default", "held"}, id)
-
-    # A plan's pick naming its Question goes under the request the plan's record names for it.
-    project_comment("plan", "q-plan", "comment-8")
-    picks = [%{"question" => "Where?", "answer" => "In the checkout", "question_id" => "q-plan"}]
-
-    assert post(:decisions, %{"issue_identifier" => "MOT-30", "picks" => picks}, moves).status == 200
-    assert_received {:memory_tracker_reply, "plan", "comment-8", _reply}
   end
 
   test "decide answers in the person's own words when a pick carries text, refuses the own-words option without it, and leaves a plain option as it was (TP-1387)",
@@ -195,26 +164,20 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       options: [%{label: "One column", effect: "One column.", recommended: true}, %{label: "Two columns", effect: "Two columns."}]
     }
 
-    put_issues([
-      %Issue{id: "plan", identifier: "MOT-30", title: "Plan an MVP", state: "Plan Review", labels: ["plan"], repo_key: "default"},
-      %Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "default"}
-    ])
+    put_issues([%Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "default"}])
 
     :ok = SymphonyElixir.DecisionRequest.ask(%{id: "held", state: "In Progress", repo_key: "default"}, request, [])
     [%{id: id}] = Questions.open({:ticket, "default", "held"})
     project_comment("held", id, "comment-5")
     params = %{"issue_identifier" => "MOT-60", "question_id" => id}
 
-    # The own-words option without its words is refused and answers nothing, on both moves.
+    # The own-words option without its words is refused and answers nothing.
     for answer <- ["In my own words", "Answer in my own words…"], text <- [nil, "   "] do
       pick = %{"question" => request.question, "answer" => answer} |> then(&if(text, do: Map.put(&1, "text", text), else: &1))
 
       assert error(post(:decide, Map.put(params, "picks", [pick]), moves)) ==
                {422, "invalid_request", "text is required: an answer in your own words carries the words in the pick's text"}
     end
-
-    assert {422, "invalid_request", _message} =
-             error(post(:decisions, %{"issue_identifier" => "MOT-30", "picks" => [%{"question" => "Where?", "answer" => "In my own words"}]}, moves))
 
     assert {422, "invalid_request", _message} = error(post(:decide, %{"question_id" => id, "picks" => [%{"question" => "Where?", "answer" => "In my own words"}]}, moves))
     assert %{state: :open} = Questions.find({:ticket, "default", "held"}, id)
@@ -349,8 +312,10 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   end
 
   test "a move the ticket's state doesn't allow is a 409", %{moves: moves} do
-    assert error(post(:approve_plan, %{"issue_identifier" => "MOT-40"}, moves)) ==
-             {409, "move_not_allowed", "MOT-40 is not a plan; approve_plan is for a plan"}
+    put_issues([%Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "Backlog", labels: []}])
+
+    assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) ==
+             {409, "move_not_allowed", "MOT-40 is already in Backlog"}
   end
 
   test "restart resets the ticket and moves it to In Progress", %{moves: moves} do
@@ -409,11 +374,7 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
 
   test "a missing identifier, reason, picks or request comment is a 422", %{moves: moves} do
     actions = [
-      :approve_plan,
-      :rework,
       :restart,
-      :decisions,
-      :changes,
       :backlog,
       :cancel,
       :move,
@@ -426,14 +387,8 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
       assert error(post(action, %{"issue_identifier" => " "}, moves)) == {422, "invalid_request", "issue_identifier is required"}
     end
 
-    assert error(post(:rework, %{"issue_identifier" => "MOT-40"}, moves)) == {422, "invalid_request", "reason is required"}
     assert error(post(:restart, %{"issue_identifier" => "MOT-40"}, moves)) == {422, "invalid_request", "reason is required"}
-    assert error(post(:changes, %{"issue_identifier" => "MOT-30"}, moves)) == {422, "invalid_request", "reason is required"}
     assert error(post(:move, %{"issue_identifier" => "MOT-40"}, moves)) == {422, "invalid_request", "to is required"}
-
-    for picks <- [nil, "B", [%{"question" => "Where?"}], ["B"]] do
-      assert {422, "invalid_request", _message} = error(post(:decisions, %{"issue_identifier" => "MOT-30", "picks" => picks}, moves))
-    end
 
     # A decision names the request it answers; only picks and the request are required.
     assert {422, "invalid_request", _message} = error(post(:decide, %{"issue_identifier" => "MOT-60"}, moves))
@@ -465,8 +420,8 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   test "a move Linear took only half of is a 502 that says what was done", %{moves: moves} do
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :boom}])
 
-    assert error(post(:rework, %{"issue_identifier" => "MOT-30", "reason" => "Split it"}, moves)) ==
-             {502, "move_incomplete", "posted the comment on MOT-30 and moved it to Rework in Symphony, but Linear refused the move (:boom); Symphony moves it in Linear again on its own"}
+    assert error(post(:backlog, %{"issue_identifier" => "MOT-40", "note" => "Later"}, moves)) ==
+             {502, "move_incomplete", "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move (:boom); Symphony moves it in Linear again on its own"}
   end
 
   # Told of a release build's answer, as `SymphonyElixir.ReleaseBuild.delivered/2` is.

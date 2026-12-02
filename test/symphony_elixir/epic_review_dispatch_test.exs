@@ -61,7 +61,7 @@ defmodule SymphonyElixir.EpicReviewDispatchTest do
     test "an open sub-ticket still holds the parent, and it is not the epic review's ticket yet" do
       held = epic(@designed_repo, sub_issues: [%{id: "child-1", identifier: "TP-824", state: "In Progress"}])
 
-      assert RunKind.classify(held, settings: designed_settings()) == :breakdown
+      assert RunKind.classify(held, settings: designed_settings()) == :implementation
       refute Orchestrator.should_dispatch_issue_for_test(held, state())
     end
 
@@ -78,11 +78,10 @@ defmodule SymphonyElixir.EpicReviewDispatchTest do
       refute Orchestrator.should_dispatch_issue_for_test(parent, %Orchestrator.State{running: %{@issue_id => %{}}})
     end
 
-    test "a parent planning again is a breakdown, not the epic review" do
-      replanning = epic(@designed_repo, state: "Rework")
+    test "nothing plans a parent again: one in Rework whose sub-tickets ended is closed by its epic review" do
+      parent = epic(@designed_repo, state: "Rework")
 
-      assert RunKind.classify(replanning, settings: designed_settings()) == :breakdown
-      refute Orchestrator.should_dispatch_issue_for_test(replanning, state())
+      assert RunKind.classify(parent, settings: designed_settings()) == :epic_review
     end
   end
 

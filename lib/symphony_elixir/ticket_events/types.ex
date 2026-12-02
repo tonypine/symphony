@@ -199,7 +199,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   takes an answer back, after which the question is open again and its next answer is a new
   `question.answered`. `question.not_asked` is the request a run was refused because it reached its
   limit of requests (`cap`), with the `title` and `question` it would have asked: nothing is asked and
-  nothing pauses, and a plan's Inbox item lists it (`SymphonyElixir.TicketState.unasked_choices/1`).
+  nothing pauses.
 
   `situation.changed` is machinery-only: the ticket's situation (`SymphonyElixir.Situation`) took
   another kind, with the old kind (`from`, none on the first), the new one (`to`), the pattern's
@@ -319,7 +319,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         }
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
-  @verdict_kinds ~w(code_review qa ci_fix plan_review epic_review)
+  @verdict_kinds ~w(code_review qa ci_fix epic_review)
   @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}

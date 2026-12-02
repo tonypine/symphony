@@ -64,8 +64,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
     test "is the one machine's table, in order" do
       assert TransitionGuard.edges() == [
                %{signal: :claim, from: ["Todo"], to: "In Progress"},
-               %{signal: :plan_revise, from: ["Plan Review"], to: "Rework"},
-               %{signal: :plan_approve, from: ["In Progress"], to: :waiting_on_sub_issues},
+               %{signal: :parent_park, from: ["In Progress"], to: :waiting_on_sub_issues},
                %{signal: :groomed_split, from: ["Todo", "In Progress"], to: :waiting_on_sub_issues},
                %{signal: :final_check_pass, from: ["Waiting on sub-tickets"], to: "Done"},
                %{signal: :ci_fix_dispatch, from: :any, to: "In Progress"},
@@ -79,8 +78,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
                  from: ["In Progress", "Code Review", "QA", "Rework", "CI Fix", "Merging"],
                  to: :waiting_on_sub_issues
                },
-               %{signal: :breakdown_promote, from: ["Backlog"], to: "Todo"},
-               %{signal: :breakdown_cancel, from: ["Backlog"], to: :requested},
+               %{signal: :sub_ticket_promote, from: ["Backlog"], to: "Todo"},
                %{signal: :restart, from: :any, to: "In Progress"},
                %{signal: :handoff, from: ["In Progress", "Rework"], to: :code_review_state},
                %{signal: :rework_answered, from: ["Rework"], to: :qa_state},
@@ -127,10 +125,14 @@ defmodule SymphonyElixir.TransitionGuardTest do
       end
     end
 
-    test "the plan revise fires from Plan Review and moves through Rework" do
-      assert TransitionGuard.target(:plan_revise, %{settings: designed_settings()}) == "Rework"
-      assert TransitionGuard.legal?(:plan_revise, "Plan Review", "Rework")
-      refute TransitionGuard.legal?(:plan_revise, "In Review")
+    test "no signal approves or revises a plan, and none leaves Plan Review" do
+      for signal <- [:plan_revise, :plan_approve, :breakdown_cancel, :breakdown_promote] do
+        refute signal in TransitionGuard.signals(), inspect(signal)
+      end
+
+      for %{from: from} <- TransitionGuard.edges(), is_list(from) do
+        refute "Plan Review" in from
+      end
     end
   end
 
@@ -369,7 +371,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
     end
 
     test "resolves the waiting state from settings, and nil when it is turned off" do
-      assert TransitionGuard.target(:plan_approve, %{settings: memory_settings()}) == "Waiting on sub-tickets"
+      assert TransitionGuard.target(:parent_park, %{settings: memory_settings()}) == "Waiting on sub-tickets"
 
       assert TransitionGuard.target(:wait_on_merge, %{
                settings: memory_settings(%{"waiting_on_sub_issues_state" => nil})
@@ -555,7 +557,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
       refute_received {:moved, "issue-4", _state}
 
-      for retired <- ["In Review", "Human Review"] do
+      for retired <- ["In Review", "Human Review", "Plan Review"] do
         assert {:error, {:retired_state, ^retired}} =
                  TransitionGuard.perform(
                    "issue-4",
@@ -569,7 +571,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
       end
 
       refute_received {:moved, "issue-4", _state}
-      assert TransitionGuard.retired_states() == ["Auto Review", "In Review", "Human Review"]
+      assert TransitionGuard.retired_states() == ["Auto Review", "In Review", "Human Review", "Plan Review"]
       assert TransitionGuard.retired_state?(" auto review ")
       assert TransitionGuard.retired_state?("human review")
       refute TransitionGuard.retired_state?(nil)
@@ -670,7 +672,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :state_not_found} = TransitionGuard.perform("issue-12", :breakdown_cancel, ctx, opts)
+          assert {:error, :state_not_found} = TransitionGuard.perform("issue-12", :director_move, ctx, opts)
         end)
 
       # The record is written before Linear is asked, and put back once Linear names no such state.
@@ -680,7 +682,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
       # A ticket the record held no phase for goes back to none.
       RunStore.delete_ticket_state("issue-13")
-      assert {:error, :state_not_found} = TransitionGuard.perform("issue-13", :breakdown_cancel, ctx, opts)
+      assert {:error, :state_not_found} = TransitionGuard.perform("issue-13", :director_move, ctx, opts)
       assert_received {:moved, "issue-13", "Canceled", %{phase: "Canceled"}}
       assert %{phase: nil} = RunStore.get_ticket_state("issue-13")
     end
@@ -864,36 +866,18 @@ defmodule SymphonyElixir.TransitionGuardTest do
       end
 
       assert {:error, {:retired_state, "In Review"}} =
-               TransitionGuard.resolve_request(state("In Review"), %{settings: designed_settings(), plan_parent?: true})
+               TransitionGuard.resolve_request(state("In Review"), %{settings: designed_settings()})
     end
 
-    test "refuses a hand move into Plan Review, except a plan parent's handoff" do
-      assert {:error, {:plan_review_requires_handoff_signal, "Plan Review"}} =
-               TransitionGuard.resolve_request(state("Plan Review"), %{settings: designed_settings()})
-
-      # The refusal matches the name loosely.
-      assert {:error, {:plan_review_requires_handoff_signal, "plan review"}} =
-               TransitionGuard.resolve_request(state("plan review"), %{
-                 settings: designed_settings(),
-                 plan_parent?: false
-               })
-
-      # A plan parent naming Plan Review is the plan handoff itself: the request stands.
-      assert {:ok, %{"name" => "Plan Review"}} =
-               TransitionGuard.resolve_request(state("Plan Review"), %{
-                 settings: designed_settings(),
-                 plan_parent?: true
-               })
-
-      # A repo that turned the state off has no such state.
-      assert {:ok, %{"name" => "Plan Review"}} =
-               TransitionGuard.resolve_request(state("Plan Review"), %{
-                 settings: designed_settings(%{"tracker" => %{"kind" => "memory", "plan_review_state" => nil}})
-               })
+    test "refuses a hand move into Plan Review as a retired state, whoever asks" do
+      for name <- ["Plan Review", "plan review"] do
+        assert {:error, {:retired_state, ^name}} =
+                 TransitionGuard.resolve_request(state(name), %{settings: designed_settings()})
+      end
     end
 
     test "refuses an agent's move to the waiting state" do
-      assert {:error, {:waiting_on_sub_issues_state_requires_human_approval, "Waiting on sub-tickets"}} =
+      assert {:error, {:waiting_on_sub_issues_requires_machine_move, "Waiting on sub-tickets"}} =
                TransitionGuard.resolve_request(state("Waiting on sub-tickets"), %{settings: memory_settings()})
     end
 

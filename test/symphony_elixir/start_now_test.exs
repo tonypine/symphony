@@ -24,8 +24,8 @@ defmodule SymphonyElixir.StartNowTest do
       assert {:error, "The ticket is cancelled."} = StartNow.check(%{@facts | phase: "Canceled"})
     end
 
-    test "a ticket whose plan waits on a person is refused" do
-      assert {:error, "The ticket's plan waits on a person."} = StartNow.check(%{@facts | phase: "Plan Review"})
+    test "a ticket left in a retired state is refused: it is moved first" do
+      assert {:error, "The ticket is in Plan Review, a retired state; move it with Move to… first."} = StartNow.check(%{@facts | phase: "Plan Review"})
     end
 
     test "a ticket waiting on its sub-tickets is refused" do

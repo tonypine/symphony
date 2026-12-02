@@ -47,7 +47,6 @@ defmodule SymphonyElixir.PrWatch.Sweep do
     {"waiting on its sub-tickets", "gate: sub-tickets"},
     {"Waiting for a Symphony update that includes", "gate: app update"},
     {"waiting for an app update", "gate: app update"},
-    {"its plan waits to be replaced", "gate: re-plan"},
     {"the reviewer is turned off", "gate: reviewer off"},
     {"review_agent.enabled is false", "gate: reviewer off"},
     {"held in Merging until CI settles", "gate: Merging CI wait"},

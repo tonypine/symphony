@@ -120,7 +120,14 @@ defmodule SymphonyElixir.Home.SlotsTest do
   end
 
   test "a ticket that waits on the person says so, with the move that answers it" do
-    asking = holder("MT-1", "Plan Review", 1, 0)
+    asking =
+      holder("MT-1", "In Progress", 1, 0,
+        pause: %{
+          subject: {:ticket, @repo, "id-MT-1"},
+          reasons: [%{kind: :question, waits_on: %{question_id: "q-1"}, text: "Waiting for your answer", set_at: ~U[2026-11-10 03:00:00Z]}]
+        }
+      )
+
     moves = fn _record -> %{answer: %{allowed: false, reason: "no question"}, unblock: %{allowed: true, reason: nil}} end
 
     assert [%{ticket: %{waits_on_you: true, move: %{name: "unblock", allowed: true}} = card}] =

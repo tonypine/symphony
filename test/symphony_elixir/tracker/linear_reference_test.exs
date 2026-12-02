@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Tracker.LinearReferenceTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BreakdownReview, RunStore, SubIssueWait, TicketState, Tracker}
+  alias SymphonyElixir.{RunStore, SubIssueWait, TicketState, Tracker, TransitionGuard}
 
   @linear_ref %{system: "linear", id: "lin-uuid-7", key: "LIN-7", url: "https://linear.app/acme/issue/LIN-7"}
 
@@ -126,22 +126,22 @@ defmodule SymphonyElixir.Tracker.LinearReferenceTest do
     end
   end
 
-  describe "a breakdown sub-ticket promoted or cancelled" do
+  describe "a sub-ticket a split promotes, or the Director cancels" do
     test "moves the Linear issue of the sub-ticket's linear reference" do
-      assert {:ok, "Todo"} = BreakdownReview.move(:promote, "sym-104", Tracker, %{repo_key: "default"})
+      assert :ok = TransitionGuard.perform("sym-104", :sub_ticket_promote, %{repo_key: "default"}, tracker: Tracker)
       assert_received {:memory_tracker_state_update, "lin-uuid-7", "Todo"}
 
-      assert {:ok, "Canceled"} = BreakdownReview.move(:replace, "sym-104", Tracker, %{repo_key: "default"})
+      assert :ok = TransitionGuard.perform("sym-104", :director_move, %{repo_key: "default", target: "Canceled"}, tracker: Tracker)
       assert_received {:memory_tracker_state_update, "lin-uuid-7", "Canceled"}
 
       refute_received {:memory_tracker_state_update, "sym-104", _state}
     end
 
     test "with no linear reference, moves the record and calls no Linear" do
-      assert {:ok, "Todo"} = BreakdownReview.move(:promote, "sym-local", Tracker, %{repo_key: "default"})
+      assert :ok = TransitionGuard.perform("sym-local", :sub_ticket_promote, %{repo_key: "default"}, tracker: Tracker)
       assert %{phase: "Todo"} = RunStore.get_ticket_state("sym-local")
 
-      assert {:ok, "Canceled"} = BreakdownReview.move(:replace, "sym-local", Tracker, %{repo_key: "default"})
+      assert :ok = TransitionGuard.perform("sym-local", :director_move, %{repo_key: "default", target: "Canceled"}, tracker: Tracker)
       assert %{phase: "Canceled"} = RunStore.get_ticket_state("sym-local")
 
       refute_received {:memory_tracker_state_update, _id, _state}

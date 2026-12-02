@@ -8,7 +8,7 @@ defmodule SymphonyElixir.StartNow do
   is never clickable into a refusal — its tooltip shows the reason instead.
 
   The refusals, in the order they answer with: a ticket in Backlog ("move it first"), a closed
-  ticket, one whose plan waits on a person (`Plan Review`), one waiting on its sub-tickets, one with
+  ticket, one in a retired state (`SymphonyElixir.TransitionGuard.retired_state?/1`), one waiting on its sub-tickets, one with
   an unmet stored dependency ("TP-977 depends on TP-976 and can't start before it is done.",
   `SymphonyElixir.Dispatch.DependsOn.start_refusal/4`, whatever slot the Start names), Symphony's pause, the repository's pause, an open Question, and a run already working on the
   ticket. A pause answers with the line the passes that skip candidates already name it by
@@ -20,7 +20,7 @@ defmodule SymphonyElixir.StartNow do
   review or QA run never starts on a PR that conflicts with its base.
   """
 
-  alias SymphonyElixir.{CiFix, Config, Orchestrator, PrWatch, TicketMoves}
+  alias SymphonyElixir.{CiFix, Config, Orchestrator, PrWatch, TicketMoves, TransitionGuard}
   alias SymphonyElixir.Linear.Issue
 
   @not_sent "Its PR needs a CI Fix run first, and Symphony could not send it to CI Fix yet; try again in a moment."
@@ -123,7 +123,7 @@ defmodule SymphonyElixir.StartNow do
     cond do
       normalized == "backlog" -> {:error, "The ticket is in Backlog; move it to Todo with Move to… first."}
       MapSet.member?(Orchestrator.terminal_state_set(settings), normalized) -> {:error, TicketMoves.closed_reason(phase)}
-      same_phase?(normalized, tracker.plan_review_state) -> {:error, "The ticket's plan waits on a person."}
+      TransitionGuard.retired_state?(phase) -> {:error, "The ticket is in #{phase}, a retired state; move it with Move to… first."}
       same_phase?(normalized, tracker.waiting_on_sub_issues_state) -> {:error, "The ticket waits on its sub-tickets."}
       true -> :ok
     end

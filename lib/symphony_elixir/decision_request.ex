@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.DecisionRequest do
   @moduledoc """
   The one writer of a question for a person, whoever asks it: an agent's
-  `linear_request_human_action`, a plan run's open choices, a rework that failed the same way twice,
+  `linear_request_human_action`, a rework that failed the same way twice,
   and Symphony's own requests (a merge confirmation, a closed or missing pull request, a protected
   file, a dependency change, a check that never reported, a Code Review or QA escalation, a stuck
   self-heal).

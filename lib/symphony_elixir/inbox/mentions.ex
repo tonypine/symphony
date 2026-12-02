@@ -11,8 +11,7 @@ defmodule SymphonyElixir.Inbox.Mentions do
 
   The text scanned is what the app shows of each kind: an action's title, question, why, what waits
   if nobody answers, what it unblocks, its steps, each option's label, effect and trade-offs and why
-  the recommended one; a plan's parsed brief (headline, what to review, what changed and moves, or
-  the raw markdown of a brief that didn't parse) and each of its questions as an action's; a
+  the recommended one; a
   clarify item's findings and questions; a blocked item's reason and what clears it.
   """
 
@@ -32,7 +31,6 @@ defmodule SymphonyElixir.Inbox.Mentions do
 
   defp review_texts(:action, review), do: request_texts(review)
 
-  defp review_texts(:plan, review), do: [brief_texts(review[:brief]) | Enum.map(review[:decisions] || [], &request_texts/1)]
   defp review_texts(:clarify, review), do: [review[:found], review[:questions]]
   defp review_texts(:blocked, review), do: [review[:reason], review[:clearing_condition]]
   defp review_texts(_kind, _review), do: []
@@ -51,18 +49,6 @@ defmodule SymphonyElixir.Inbox.Mentions do
   end
 
   defp option_texts(option), do: [option[:label], option[:effect], Enum.map(option[:tradeoffs] || [], & &1[:text])]
-
-  defp brief_texts(%{format: "parsed"} = brief) do
-    [
-      brief.headline,
-      Enum.map(brief.what_to_review, & &1.text),
-      brief.what_changed,
-      Enum.map(brief.moves, & &1.text)
-    ]
-  end
-
-  defp brief_texts(%{markdown: markdown}), do: [markdown]
-  defp brief_texts(_brief), do: []
 
   @doc "The mentions in `texts`, each once, as written, in the order they first appear."
   @spec scan([String.t()]) :: [String.t()]

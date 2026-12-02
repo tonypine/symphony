@@ -4152,7 +4152,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       id: issue_id,
       identifier: issue_identifier,
       title: "Watch on restart",
-      state: "Plan Review",
+      state: "Backlog",
       url: issue_url
     }
 
@@ -4178,7 +4178,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              %{
                issue_id: ^issue_id,
                identifier: ^issue_identifier,
-               state: "Plan Review",
+               state: "Backlog",
                url: ^issue_url,
                pull_request_url: ^pull_request_url,
                session_id: "thread-watch-restart-turn-1",
@@ -4197,15 +4197,13 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              }
            ] = snapshot.watching
 
-    assert_receive {:notification_event,
+    # No plan waits on a person's review any more: watching a ticket sends no "awaiting review".
+    refute_receive {:notification_event,
                     %SymphonyElixir.Notifications.Event{
                       event: "awaiting_review",
                       issue_identifier: ^issue_identifier
                     }},
-                   @min_wait_ms
-
-    run_record = wait_for_run_record(&(&1.run_id == "run-watch-restart"))
-    assert %DateTime{} = run_record.awaiting_review_notified_at
+                   100
 
     GenServer.stop(pid)
     flush_notification_events()

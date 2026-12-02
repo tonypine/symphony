@@ -128,7 +128,8 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   describe "the junction" do
     test "is due before a ticket's first run, while it has no plan and no run of its own", ctx do
       assert Grooming.due?(:implementation, [])
-      assert Grooming.due?("breakdown", [])
+      # A ticket labelled plan starts with an implementation run like any other: no breakdown run is a first run.
+      refute Grooming.due?("breakdown", [])
       refute Grooming.due?(:code_review, [])
       refute Grooming.due?(:rework, [])
       assert Conductor.dispatch_junction(:implementation, []) == "grooming"
@@ -158,7 +159,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
     test "is planned for ten minutes, and not at all with the Conductor or the junction off", ctx do
       assert %{junction: "grooming", timeout_ms: 600_000, run_profile: %{kind: :conductor}} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
-      assert %{timeout_ms: 1_000} = Conductor.plan(ctx.issue, :breakdown, "default", settings: %{@on | grooming_timeout_ms: 1_000})
+      assert %{timeout_ms: 1_000} = Conductor.plan(ctx.issue, :implementation, "default", settings: %{@on | grooming_timeout_ms: 1_000})
 
       assert Conductor.plan(ctx.issue, :implementation, "default", settings: %Schema.Conductor{}, events: :never_read) == nil
       assert Conductor.plan(ctx.issue, :implementation, "default") == nil
@@ -301,11 +302,12 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       refute Grooming.split_due?(:implementation, Facts.events(ctx.issue_id))
     end
 
-    test "a ticket labelled plan loses the label, and its first coding run is left to the next dispatch", ctx do
+    test "a ticket labelled plan is groomed like any other: it loses the label and its first coding run follows", ctx do
       labelled = %{ctx.issue | labels: ["Plan", "type:bug", "breakdown"]}
       :ok = RunStore.put_ticket_state(Map.put(ctx.record, :labels, labelled.labels))
+      assert Grooming.due?(SymphonyElixir.RunKind.classify(labelled), [])
 
-      log = capture_log(fn -> assert Conductor.run(plan(ctx), labelled, turn: turn(planned()), worker_host: "elsewhere", tracker: Labels) == :again end)
+      log = capture_log(fn -> assert Conductor.run(plan(ctx), labelled, turn: turn(planned()), worker_host: "elsewhere", tracker: Labels) == :ok end)
 
       assert_received {:label_removed, _issue_id, "Plan"}
       assert log =~ "Grooming could not take the label off issue_id=#{ctx.issue_id}"

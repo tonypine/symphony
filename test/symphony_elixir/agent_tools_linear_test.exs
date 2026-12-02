@@ -440,20 +440,6 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   end
 
   describe "secret-prefix rejection" do
-    test "update_subissue rejects a secret in its cancel reason before calling Linear" do
-      workspace = tmp_workspace!("linear-agent-update-subissue-secret")
-      context = secret_context(workspace)
-      token = "ghp_" <> String.duplicate("A", 24)
-      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called for secret-bearing fields") end
-
-      try do
-        assert {:error, :secret_pattern_detected} =
-                 Linear.update_subissue(context, %{"identifier" => "TP-3", "cancel_reason" => "leaked " <> token}, dir: Path.join(workspace, "audit"), linear_client: no_linear)
-      after
-        File.rm_rf(workspace)
-      end
-    end
-
     test "add_comment rejects high-confidence secret prefixes and accepts normal body" do
       workspace = tmp_workspace!("linear-agent-comment-secret")
       audit_dir = Path.join(workspace, "audit")
@@ -1114,16 +1100,17 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert Linear.CommentRegistry.created_subissues(registry) == %{identifier => child.issue_id}
     end
 
-    test "a plan ticket's sub-issue lands in Todo, never Backlog, and the plan does not depend on it" do
+    test "a plan-labelled ticket's sub-issue lands in Todo and the ticket depends on it, as any ticket does" do
       for label <- ["plan", "Breakdown"] do
+        RunStore.delete_ticket_state("issue-parent")
         context = parent!(%{labels: ["type:feature", label]})
 
         assert {:ok, %{"issue" => issue}} = Linear.create_subissue(context, %{"title" => "Slice for #{label}", "description" => "body"}, @no_linear)
 
         assert record!(issue["id"]).phase == "Todo"
         assert issue["state"] == %{"name" => "Todo"}
-        refute Map.has_key?(issue, "blocks")
-        assert depends_on("issue-parent") == []
+        assert [_current] = issue["blocks"]
+        assert {issue["id"], issue["identifier"]} in depends_on("issue-parent")
       end
     end
 
@@ -1365,45 +1352,6 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       assert depends_on(new_id) == [{"issue-old", "TP-50"}]
       assert depends_on("issue-parent") == [{"issue-x", "OPS-1"}, {new_id, new}]
-
-      # A Linear stand-in that refuses every relation write: only the sub-issues' read answers.
-      client = fn query, variables, _opts ->
-        refute query =~ "IssueRelation"
-        assert query =~ "SymphonyAgentSubissueUpdateScope"
-
-        children = [
-          %{"id" => "issue-old", "identifier" => "TP-50", "state" => %{"name" => "Backlog"}},
-          %{"id" => "issue-other", "identifier" => "TP-60", "state" => %{"name" => "Backlog"}},
-          %{"id" => new_id, "identifier" => new, "state" => %{"name" => "Backlog"}}
-        ]
-
-        {:ok, %{"data" => %{"issue" => %{"id" => variables.id, "team" => %{"states" => %{"nodes" => []}}, "children" => %{"nodes" => children}}}}}
-      end
-
-      # linear_update_subissue: the complete list of siblings; a dependency on another ticket stays.
-      :ok = RunStore.add_dependency(new_id, "issue-x", :done)
-
-      assert {:ok, %{"blockedBy" => ["TP-60"]}} = Linear.update_subissue(context, %{"identifier" => new, "blocked_by" => ["TP-60"]}, linear_client: client)
-      assert depends_on(new_id) == [{"issue-x", "OPS-1"}, {"issue-other", "TP-60"}]
-    end
-
-    test "update_subissue names the sibling whose dependency the store refuses" do
-      tracked!(%{"issue-parent" => "TP-500", "issue-a" => "TP-1", "issue-b" => "TP-2"})
-      :ok = RunStore.add_dependency("issue-b", "issue-a", :done)
-
-      children = [
-        %{"id" => "issue-a", "identifier" => "TP-1", "state" => %{"name" => "Backlog"}},
-        %{"id" => "issue-b", "identifier" => "TP-2", "state" => %{"name" => "Backlog"}}
-      ]
-
-      client = fn _query, _variables, _opts ->
-        {:ok, %{"data" => %{"issue" => %{"id" => "issue-parent", "team" => %{"states" => %{"nodes" => []}}, "children" => %{"nodes" => children}}}}}
-      end
-
-      assert {:error, {:subissue_blocked_by_failed, "TP-1", "TP-2", :dependency_cycle}} =
-               Linear.update_subissue(%{issue_id: "issue-parent"}, %{"identifier" => "TP-1", "blocked_by" => ["TP-2"]}, linear_client: client)
-
-      assert depends_on("issue-a") == []
     end
   end
 
@@ -2277,7 +2225,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       end
     end
 
-    test "a plan run asks all its choices, and one over the limit is recorded as not asked and pauses nothing more" do
+    test "a plan-labelled ticket's run has the limit of five too; one over it is recorded as not asked and pauses nothing more" do
       :ok = SymphonyElixir.RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
       issue = %Issue{id: "issue-24", identifier: "MOT-24", state: "In Progress", labels: ["plan"]}
@@ -2286,16 +2234,16 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
       ask = fn number -> request_human_action(context, %{}, choice.(number)) end
 
-      for number <- 1..12 do
+      for number <- 1..5 do
         assert {:ok, %{"requested" => true}} = ask.(number)
       end
 
-      assert length(SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})) == 12
+      assert length(SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})) == 5
 
-      assert {:error, {:human_action_cap_reached, 12}} = ask.(13)
-      assert length(SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})) == 12
+      assert {:error, {:human_action_cap_reached, 5}} = ask.(6)
+      assert length(SymphonyElixir.Questions.open({:ticket, "repo-a", "issue-24"})) == 5
 
-      assert [%{run_id: "run-1", payload: %{title: "Choice 13", question: "Which way for choice 13?", cap: 12}}] =
+      assert [%{run_id: "run-1", payload: %{title: "Choice 6", question: "Which way for choice 6?", cap: 5}}] =
                SymphonyElixir.RunStore.list_ticket_events("issue-24", types: ["question.not_asked"])
     end
 
@@ -3123,30 +3071,15 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       end
     end
 
-    test "a plan parent may name Plan Review itself; any other ticket is refused" do
+    test "no ticket may name Plan Review, a plan-labelled one included: it is retired" do
       :ok = SymphonyElixir.RunStore.clear()
       context = on_record("repo-a", %{issue_id: "issue-1", issue: %{}})
 
-      assert {:ok, %{"data" => %{"issueUpdate" => %{"success" => true}}}} =
+      assert {:error, {:retired_state, "Plan Review"}} =
                Linear.update_state(context, "Plan Review", linear_client: plan_review_client(), settings: designed_settings())
 
-      assert_received {:moved_to, "state-plan-review"}
-      assert %{phase: "Plan Review", phase_owner: :symphony} = SymphonyElixir.RunStore.get_ticket_state("issue-1")
-
-      not_a_plan = fn query, variables, opts ->
-        case plan_review_client().(query, variables, opts) do
-          {:ok, %{"data" => %{"issue" => issue}}} ->
-            {:ok, %{"data" => %{"issue" => Map.put(issue, "labels", %{"nodes" => []})}}}
-
-          other ->
-            other
-        end
-      end
-
-      assert {:error, {:plan_review_requires_handoff_signal, "Plan Review"}} =
-               Linear.update_state(context, "Plan Review", linear_client: not_a_plan, settings: designed_settings())
-
       refute_received {:moved_to, _state_id}
+      refute match?(%{phase: "Plan Review"}, SymphonyElixir.RunStore.get_ticket_state("issue-1"))
     end
 
     # The CI Fix lane's substantive exit: the fixing agent, finding the repair needs a real change,
