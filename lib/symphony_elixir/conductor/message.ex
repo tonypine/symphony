@@ -102,6 +102,9 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
+  @coding_kinds ["implementation", "rework"]
+  @steer_max 5_500
+  @plan_changed "The ticket's plan changed while you work. The plan below replaces the one you were working from: work from this version, and its checks, from now on."
   @grooming "grooming"
   @child_junction "child_message"
   @finished "This ticket is finished, so nothing on it changes any more. Reply to the message. If it asks for more work, " <>
@@ -535,7 +538,7 @@ defmodule SymphonyElixir.Conductor.Message do
   """
   @spec acted(Answer.t(), map(), Issue.t(), String.t(), keyword()) :: Answer.t()
   def acted(answer, %{junction: @junction, message: %{event: %Event{type: "message.sent"} = message}} = plan, %Issue{} = issue, run_id, opts) do
-    steer(answer.steer, plan, run_id, opts)
+    steer(answer.steer, Map.get(answer, :plan), plan, run_id, opts)
     stop(answer.stop, plan, issue, run_id, opts)
     together(plan, message, run_id)
     new_ticket(answer, plan, issue, message, opts)
@@ -551,21 +554,64 @@ defmodule SymphonyElixir.Conductor.Message do
     end
   end
 
-  defp steer(nil, _plan, _run_id, _opts), do: :ok
+  # A plan the turn wrote while a coding run works on the ticket is delivered to that run, whether or
+  # not the answer carries a steer: the steer names the version, and the run's code is written from
+  # it once the run's turn read it (`TicketJourney.outdated/1`). A run that ended before its next turn
+  # reads nothing, and the plan counts as rewritten after the code.
+  defp steer(nil, nil, _plan, _run_id, _opts), do: :ok
 
-  defp steer(%{message: text, when: moment}, plan, run_id, opts) do
+  defp steer(asked, written, plan, run_id, opts) do
+    version = if written, do: TicketPlan.current(plan.issue_id).version
+
     case Steer.enabled?() && working_run(plan.issue_id, opts) do
       %{run_id: working} = run when is_binary(working) ->
-        Steer.queue(working, %{text: text, when: moment, trigger: @junction, repo_key: plan.repo_key, issue_id: plan.issue_id})
-        if moment == "now" and claude_run?(run), do: Steer.interrupt(working)
-        :ok
+        deliver(asked, version, run, plan, working)
 
       _none ->
         # No run to steer now: the next run reads it as the Conductor's instructions.
-        payload = %{junction: @junction, text: Facts.fit(text, Answer.instructions_max())}
-        record(plan, "conductor.instructions", payload, run_id: run_id, idempotency: "conductor.instructions:#{run_id}")
+        instruct(asked, plan, run_id)
     end
   end
+
+  defp deliver(asked, version, run, plan, working) do
+    steer = steer_to(asked, version, coding_run?(run), plan)
+
+    if steer do
+      Steer.queue(working, steer)
+      if steer.when == "now" and claude_run?(run), do: Steer.interrupt(working)
+    end
+
+    :ok
+  end
+
+  defp steer_to(nil, version, true, plan) when is_integer(version), do: queued(plan, @plan_changed, "next_turn", version)
+  defp steer_to(%{message: text, when: moment}, version, true, plan) when is_integer(version), do: queued(plan, text, moment, version)
+  defp steer_to(%{message: text, when: moment}, _version, _coding, plan), do: queued(plan, text, moment, nil)
+  defp steer_to(nil, _version, _coding, _plan), do: nil
+
+  defp queued(plan, text, moment, nil), do: %{text: text, when: moment, trigger: @junction, repo_key: plan.repo_key, issue_id: plan.issue_id}
+
+  defp queued(plan, text, moment, version) do
+    text = Facts.fit(text <> "\n\n" <> plan_text(plan.issue_id), @steer_max)
+    plan |> queued(text, moment, nil) |> Map.put(:plan_version, version)
+  end
+
+  defp instruct(nil, _plan, _run_id), do: :ok
+
+  defp instruct(%{message: text}, plan, run_id) do
+    payload = %{junction: @junction, text: Facts.fit(text, Answer.instructions_max())}
+    record(plan, "conductor.instructions", payload, run_id: run_id, idempotency: "conductor.instructions:#{run_id}")
+  end
+
+  # What the run is told of the plan: its summary, text and checks, as the version it must work from.
+  defp plan_text(issue_id) do
+    plan = TicketPlan.current(issue_id)
+    checks = Enum.map_join(Map.get(plan, :checks, []), "\n", &"- [#{&1.id}] #{&1.statement}")
+    "Plan version #{plan.version}: #{plan.summary}\n\nChecks:\n#{checks}\n\n#{plan.text}"
+  end
+
+  defp coding_run?(%{run_profile: %{kind: kind}}), do: to_string(kind) in @coding_kinds
+  defp coding_run?(_run), do: false
 
   defp claude_run?(%{run_profile: %{harness: harness}}), do: to_string(harness) == "claude"
   defp claude_run?(_run), do: false

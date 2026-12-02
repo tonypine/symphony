@@ -946,8 +946,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "conductor.steer" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [text: {:string, 1_500}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
-      optional: [delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string}] ++ @signal,
+      required: [text: {:string, 6_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
+      optional: [delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string}, plan_version: :non_neg_integer] ++ @signal,
       idempotency: :writer
     },
     "brief.written" => %{
