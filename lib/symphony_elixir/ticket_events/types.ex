@@ -88,6 +88,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
   static checks returned and how many files it `formatted`. The tool counts them to run at most
   three times per round of the `code` step.
 
+  `code.looked` is one lookup of a Conductor turn's code tools (`SymphonyElixir.AgentTools.CodeLookup`),
+  which records it for the turn and never through `ticket_record` (`tool: false`): the `tool`
+  (`code_search` or `code_read`), the `ref` it read, the `pattern` or `path`, the lines read
+  (`from_line`, `to_line`) and how much it `found` (matches, lines or folder entries). The tools count
+  them to make at most five lookups per turn. It is bookkeeping: the timeline's default view leaves it
+  out (`SymphonyElixir.TicketEvents.Summary.bookkeeping?/1`).
+
   An `evidence` may carry a `proof`: the walkthrough step it proves and the test. Its files are the
   event's artifacts (the tool's top-level `artifacts`), never a payload field: an evidence payload
   that names `artifacts` is refused, so no file is accepted and then dropped. An evidence written
@@ -759,6 +766,16 @@ defmodule SymphonyElixir.TicketEvents.Types do
       tool: false,
       required: [findings: :non_neg_integer, formatted: :non_neg_integer],
       optional: [],
+      idempotency: :writer
+    },
+    # A Conductor turn's lookup of the code: which tool, what it read and how much it found. The
+    # tools record it for the turn; `ticket_record` never takes it.
+    "code.looked" => %{
+      writers: [:agent],
+      run_kinds: ["conductor"],
+      tool: false,
+      required: [tool: {:enum, ~w(code_search code_read)}, ref: {:string, 300}, found: :non_neg_integer],
+      optional: [pattern: {:string, 200}, path: {:string, 500}, from_line: :non_neg_integer, to_line: :non_neg_integer],
       idempotency: :writer
     },
     "finding.recorded" => %{

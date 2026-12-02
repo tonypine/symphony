@@ -6,7 +6,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
   @types ~w(
     phase.entered hold.set hold.cleared run.started run.started_by_person run.ended run.changed attempt.pushed verdict.recorded
     decision.requested decision.withdrawn decision.recorded person.action
-    step.started step.completed evidence tests.ran checks.ran finding.recorded finding.resolved finding.confirmed checklist.answered
+    step.started step.completed evidence tests.ran checks.ran code.looked finding.recorded finding.resolved finding.confirmed checklist.answered
     ticket.cancelled ticket.moved drift.detected drift.reverted drift.revert_failed
     pause.set pause.reason_added pause.reason_cleared pause.cleared
     question.asked question.answered question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
@@ -117,6 +117,16 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
       assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100)}"
+    end
+
+    test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
+      payload = %{tool: "code_search", ref: "origin/main", pattern: "queue", found: 3}
+
+      assert Types.validate("code.looked", payload, :agent, "conductor") == {:ok, payload}
+      assert {:error, {:not_allowed, _reason}} = Types.validate("code.looked", payload, :agent, "implementation")
+      assert {:error, {:not_allowed, _reason}} = Types.validate("code.looked", payload, :machine, nil)
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("code.looked", %{payload | tool: "code_write"}, :agent, "conductor")
+      refute "code.looked" in Types.agent_types("conductor")
     end
 
     test "a run_checks call is its counts, an agent's in any run, and never one ticket_record takes" do

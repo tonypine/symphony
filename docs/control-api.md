@@ -669,6 +669,14 @@ integers of 0 or more. Only the tool records it, never `ticket_record`. Its `sum
 "Checks ran: 2 findings" or "Checks ran: no findings", with "1 file formatted" as `summary.detail`
 when it formatted any.
 
+A lookup of a Conductor turn's code tools (`code_search`, `code_read`) is a `code.looked` event:
+`tool`, the `ref` it read (the ticket's branch while its pull request is open, else
+`origin/<base branch>`), the `pattern` or `path`, `from_line` and `to_line` for a read, and how much
+it `found` (matches, lines or folder entries). Only the tools record it, at most five per turn. It
+is bookkeeping: the timeline's default view leaves it out. Its `summary.title` reads "The Conductor
+searched the code for `queue`" or "The Conductor read `lib/queue.ex`", with the path and the ref as
+`summary.detail`.
+
 The check a test proves is the `check.proved` the feed already carries: with `by: "test"`, its
 `check_id` (the plan's check) and the `test` the run named. The Director reads both events into typed
 values from these fields only.
