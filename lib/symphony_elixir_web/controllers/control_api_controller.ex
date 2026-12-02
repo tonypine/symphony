@@ -73,6 +73,13 @@ defmodule SymphonyElixirWeb.ControlApiController do
   422 `invalid_request`, and a file Symphony can't change is 502 `config_error`; either leaves the
   file as it is.
 
+  `tickets` creates a ticket in Symphony's record (`SymphonyElixir.TicketCreation`): `repo`,
+  `title`, `ask` and `priority`, and optionally `parent`, `depends_on` (a list) and one place in the
+  queue (`position`, `after` or `before`). It answers 201 with the new ticket's `issue_identifier`
+  and `issue_id` once its record is written; its Linear issue is created afterwards. A missing
+  field or an unknown repo, parent, dependency or neighbour is 422 `invalid_request`, a place that
+  breaks the queue 409 `move_not_allowed`, and nothing is written.
+
   The Director's moves from the Mac app's Inbox (`approve_plan`, `rework`, `restart`, `decisions`,
   `changes`, `backlog`, `cancel`, `move`, `unblock`, `decide` and `undo`) are made by
   `SymphonyElixir.DirectorMoves`:
@@ -188,6 +195,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.{ConductorGate, Marks, Messages, Orchestrator, TicketMoves, TicketSignals, UpdateWindow}
+  alias SymphonyElixir.TicketCreation
   alias SymphonyElixir.TicketEvents.Types
   alias SymphonyElixirWeb.{Endpoint, Presenter, TicketEventsController}
 
@@ -527,6 +535,18 @@ defmodule SymphonyElixirWeb.ControlApiController do
       end
     else
       {:error, {:invalid_request, message}} -> error_response(conn, 422, "invalid_request", message)
+    end
+  end
+
+  # A ticket created in Symphony's record, its Linear issue created afterwards (`TicketCreation.create/2`).
+  @spec create_ticket(Conn.t(), map()) :: Conn.t()
+  def create_ticket(conn, params) do
+    opts = [orchestrator: orchestrator(conn)] ++ Map.get(conn.assigns, :ticket_creation, [])
+
+    case TicketCreation.create(params, opts) do
+      {:ok, payload} -> conn |> put_status(201) |> json(payload)
+      {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
+      result -> respond_move(conn, nil, result)
     end
   end
 

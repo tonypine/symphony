@@ -1,6 +1,14 @@
 {
   "repository": "symphony",
   "issued": ["QA-125"],
+  "created": [
+    {
+      "title": "Show a ticket whose Linear copy is behind",
+      "ask": "Show on the ticket page that this ticket's Linear copy is behind.\n\nSeeded for the QA server: created in Symphony, its Linear issue is never created, so its copy stays behind.",
+      "priority": "medium",
+      "linear_id": "7d1f3b52-9a4e-4c6b-8f21-0e5a7c9b3d14"
+    }
+  ],
   "pauses": {
     "symphony": "Paused for the QA seed: resume to let tickets start again",
     "repository": "Paused while the release notes are written"

@@ -102,7 +102,8 @@ defmodule SymphonyElixir.TicketRecord do
   @doc """
   The id of the Linear issue that stands for the ticket `key` (its `linear` reference's,
   `SymphonyElixir.TicketState.linear_id/1`): `{:ok, linear_id}`, or `:none` when its record holds no
-  `linear` reference, so a write to Linear about it does nothing. `key` resolves to its ticket as
+  `linear` reference, or one whose issue Linear has not created yet (its Linear copy is behind,
+  `SymphonyElixir.TicketState.linear_behind?/1`), so a write to Linear about it does nothing. `key` resolves to its ticket as
   `fetch/2` does: its id, else its own identifier, else an external reference's key.
 
   A key no record holds passes as it is: it names a Linear issue Symphony has not filed yet (a ticket
@@ -115,9 +116,9 @@ defmodule SymphonyElixir.TicketRecord do
 
     case record_for(store, key) do
       %{} = record ->
-        case TicketState.linear_id(record) do
-          nil -> :none
-          linear_id -> {:ok, linear_id}
+        case {TicketState.linear_id(record), TicketState.linear_behind?(record)} do
+          {linear_id, false} when is_binary(linear_id) -> {:ok, linear_id}
+          _none_or_behind -> :none
         end
 
       nil ->

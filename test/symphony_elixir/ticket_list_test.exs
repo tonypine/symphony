@@ -46,9 +46,9 @@ defmodule SymphonyElixir.TicketListTest do
     spec
   end
 
-  # The rows without the references every row carries, which "every column of a ticket" reads.
+  # The rows without the references and the Linear mark every row carries, which "every column of a ticket" reads.
   defp select(params, records \\ nil),
-    do: spec!(params) |> TicketList.select(records: records || records(), live: live()) |> Enum.map(&Map.delete(&1, "references"))
+    do: spec!(params) |> TicketList.select(records: records || records(), live: live()) |> Enum.map(&Map.drop(&1, ["references", "linear_behind"]))
 
   defp identifiers(rows), do: Enum.map(rows, & &1["identifier"])
 
@@ -141,6 +141,7 @@ defmodule SymphonyElixir.TicketListTest do
     assert row == %{
              "issue_id" => "full",
              "references" => [%{"system" => "linear", "key" => "TP-1410", "url" => "https://linear.app/t/TP-1410"}],
+             "linear_behind" => false,
              "identifier" => "TP-1410",
              "title" => "Saved views",
              "repo" => "symphony",

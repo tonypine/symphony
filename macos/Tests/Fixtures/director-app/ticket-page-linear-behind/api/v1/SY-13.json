@@ -1,0 +1,173 @@
+{
+  "issue_id": "01M8SY13SYMPHONYISSUED0013",
+  "issue_identifier": "SY-13",
+  "repo_key": "symphony",
+  "last_error": null,
+  "ticket": {
+    "title": "Show a ticket whose Linear copy is behind",
+    "phase": "Todo",
+    "priority": 3,
+    "labels": [],
+    "description": "Create this ticket in Symphony first; Linear gets its issue afterwards.",
+    "references": [
+      {
+        "system": "linear",
+        "key": null,
+        "url": null
+      }
+    ],
+    "linear_behind": true
+  },
+  "workspace": {
+    "path": null,
+    "host": null
+  },
+  "brief": null,
+  "connected": {
+    "epic": null,
+    "parent": null,
+    "sub_tickets": [],
+    "blocked_by": [],
+    "blocks": [],
+    "related": []
+  },
+  "open_questions": [],
+  "pause": null,
+  "status": "idle",
+  "situation": {
+    "kind": "waiting_for_slot",
+    "word": "Waiting for a slot",
+    "cause": "Waiting for a slot.",
+    "next": "A run starts when one frees up.",
+    "since": "2026-10-08T10:00:00Z",
+    "waits_on": null,
+    "and_more": 0,
+    "step": null,
+    "run": null,
+    "retry": null
+  },
+  "moves": {
+    "answer": {
+      "allowed": false,
+      "reason": "TP-1 is not waiting on a decision"
+    },
+    "start": {
+      "allowed": true,
+      "reason": null
+    },
+    "stop": {
+      "allowed": false,
+      "reason": "No run is working."
+    },
+    "restart": {
+      "allowed": true,
+      "reason": null
+    },
+    "cancel": {
+      "allowed": true,
+      "reason": null
+    },
+    "move_to": {
+      "allowed": true,
+      "reason": null,
+      "states": [
+        "Backlog",
+        "Todo",
+        "Code Review",
+        "Rework",
+        "Done"
+      ]
+    },
+    "unblock": {
+      "allowed": false,
+      "reason": "TP-1 has nothing a person can unblock"
+    },
+    "note": {
+      "allowed": true,
+      "reason": null
+    }
+  },
+  "pull_request": null,
+  "lifecycle": {
+    "current": "coding",
+    "stages": [
+      {
+        "id": "coding",
+        "name": "Coding",
+        "state": "current",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "code_review",
+        "name": "Code Review",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "qa",
+        "name": "QA",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "merging",
+        "name": "Merging",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      },
+      {
+        "id": "done",
+        "name": "Done",
+        "state": "not_yet",
+        "visits": 0,
+        "time_ms": 0,
+        "agent_time_ms": 0,
+        "tokens": 0,
+        "runs": 0
+      }
+    ],
+    "tokens": {
+      "total": 0,
+      "cap": 8000000
+    }
+  },
+  "phase_path": {
+    "current": "Todo",
+    "phases": [
+      {
+        "phase": "Todo",
+        "count": 1,
+        "time_ms": 0,
+        "first_entered_at": "2026-10-08T10:00:00Z"
+      }
+    ],
+    "moves": []
+  },
+  "plan": null,
+  "checks": [],
+  "asks": [
+    {
+      "text": "Create this ticket in Symphony first; Linear gets its issue afterwards.",
+      "source": "control",
+      "from": null,
+      "at": "2026-10-08T10:00:00Z",
+      "event_id": "a1"
+    }
+  ]
+}

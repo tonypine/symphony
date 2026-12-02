@@ -1746,6 +1746,63 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
+  @typedoc "Where `create_ticket/4` places the new ticket in its scope: `:end` (where any new ticket joins), `:top`, or next to a ticket of the same scope, by its id."
+  @type create_place :: :end | :top | {:after, String.t()} | {:before, String.t()}
+
+  @doc """
+  Creates a ticket in Symphony's record, in one durable transaction under the filing lock
+  `file_ticket/4` takes: issues the next number of `repo_key`'s sequence with `prefix` to
+  `ticket_id` (`issue_ticket_number/3`), writes the record `build` makes from the issued identity
+  under `ticket_id` (an open ticket joins the end of its scope in the queue), stores each of
+  `opts[:dependencies]` (`{on_issue_id, kind}`, as `add_dependency/3` stores them) and moves it to
+  `opts[:place]` (`t:create_place/0`, default `:end`) as `move_in_queue/2` moves a ticket.
+
+  Any refusal on the way (a dependency `add_dependency/3` refuses, a neighbour not in the ticket's
+  scope `{:error, :not_neighbours}`, an order that puts the ticket above one it depends on
+  `{:error, {:dependency_order, issue_id, on_issue_id}}`) undoes all of it: no number is issued and
+  nothing is written. Answers `{:ok, record}`, the record as stored.
+  """
+  @spec create_ticket(String.t(), {String.t(), String.t()}, (map() -> map()), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def create_ticket(repo_key, {ticket_id, prefix}, build, opts \\ [])
+      when is_binary(ticket_id) and is_binary(prefix) and is_function(build, 1) and is_list(opts) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      issued_at = DateTime.utc_now()
+
+      durable_transaction(fn -> write_created_ticket(repo_key, {ticket_id, prefix, issued_at}, build, opts) end)
+    end
+  end
+
+  # Inside the transaction: a refusal aborts it, so nothing of the creation is kept.
+  defp write_created_ticket(repo_key, {ticket_id, prefix, issued_at}, build, opts) do
+    :mnesia.lock({:record, @totals_table, @ticket_intake_lock_key}, :write)
+    {:ok, issued} = write_next_ticket_number(repo_key, ticket_id, prefix, issued_at)
+    record = issued |> build.() |> Map.merge(%{repo_key: repo_key, issue_id: ticket_id}) |> TicketState.normalize()
+    :ok = write_ticket_record(repo_key, ticket_id, record)
+    for {on_issue_id, kind} <- Keyword.get(opts, :dependencies, []), do: created_or_abort(store_dependency(ticket_id, on_issue_id, kind))
+    created_or_abort(place_created(ticket_id, Keyword.get(opts, :place, :end)))
+    {:ok, read_ticket_record(nil, ticket_id)}
+  end
+
+  defp created_or_abort({:error, reason}), do: :mnesia.abort(reason)
+  defp created_or_abort(_ok), do: :ok
+
+  defp place_created(_ticket_id, :end), do: :ok
+  defp place_created(ticket_id, :top), do: move_queued(ticket_id, :top)
+
+  # Next to `neighbour`, a ticket of the new ticket's scope; one in another scope is not its neighbour.
+  defp place_created(ticket_id, {side, neighbour}) when side in [:after, :before] do
+    ids = ticket_id |> scope_siblings(Queue.scope(read_ticket_record(nil, ticket_id, :write))) |> Enum.map(&elem(&1, 0))
+
+    case Enum.find_index(ids, &(&1 == neighbour)) do
+      nil -> {:error, :not_neighbours}
+      at -> move_queued(ticket_id, between(ids, if(side == :after, do: at + 1, else: at)))
+    end
+  end
+
+  defp between(ids, index), do: {:between, if(index > 0, do: Enum.at(ids, index - 1)), Enum.at(ids, index)}
+
   @doc "Every identifier `issue_ticket_number/3` issued for `repo_key`, by number."
   @spec list_issued_identifiers(String.t()) :: [map()] | {:error, term()}
   def list_issued_identifiers(repo_key) do

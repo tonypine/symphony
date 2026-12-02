@@ -106,7 +106,7 @@ defmodule SymphonyElixirWeb.ViewsReadTest do
 
     assert Enum.map(read["tickets"], & &1["references"]) |> Enum.map(&hd(&1)["key"]) == ["TP-1403", "TP-1402", "TP-1405"]
 
-    assert Enum.map(read["tickets"], &Map.delete(&1, "references")) == [
+    assert Enum.map(read["tickets"], &Map.drop(&1, ["references", "linear_behind"])) == [
              %{"issue_id" => "t-1403", "identifier" => "TP-1403", "situation" => "waiting_for_slot", "priority" => 3},
              %{"issue_id" => "t-1402", "identifier" => "TP-1402", "situation" => "waiting_on_you", "priority" => 2},
              %{"issue_id" => "t-1405", "identifier" => "TP-1405", "situation" => "waiting_for_slot", "priority" => 1}
@@ -152,7 +152,7 @@ defmodule SymphonyElixirWeb.ViewsReadTest do
 
     read = tickets(%{epic: "TP-1400", columns: "identifier,situation"}) |> json_response(200)
     assert %{"code" => "snapshot_unavailable"} = read["error"]
-    assert %{"issue_id" => "t-1405", "identifier" => "TP-1405", "situation" => "waiting_for_slot"} in Enum.map(read["tickets"], &Map.delete(&1, "references"))
+    assert %{"issue_id" => "t-1405", "identifier" => "TP-1405", "situation" => "waiting_for_slot"} in Enum.map(read["tickets"], &Map.drop(&1, ["references", "linear_behind"]))
     assert read["view"] == nil
   end
 end

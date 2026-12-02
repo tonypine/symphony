@@ -414,8 +414,9 @@ defmodule SymphonyElixir.Linear.Adapter do
   @doc """
   Creates an issue from `attrs` — `title`, `description`, `priority`, `team` (a key or an id),
   `state` (a state name, `Todo` by default), an optional `project` (a name, slug id or id), an
-  optional `assignee_id` (a Linear user id) and an optional `parent_id` (the id of the issue it is
-  a sub-issue of) — and returns its `%{id:, identifier:, url:, issue:}`, `issue` the new
+  optional `assignee_id` (a Linear user id), an optional `parent_id` (the id of the issue it is
+  a sub-issue of) and an optional `id` (the issue's id, a UUID chosen by the caller, which Linear
+  keeps: a second create with the same id makes no second issue) — and returns its `%{id:, identifier:, url:, issue:}`, `issue` the new
   `SymphonyElixir.Linear.Issue` as the create's answer describes it. The
   team's state and project are resolved from the team, so a machine that files work (the self-heal
   lane's fix tickets) does not need an issue to read them from. Only a Linear tracker files issues.
@@ -430,6 +431,7 @@ defmodule SymphonyElixir.Linear.Adapter do
          input =
            team_id
            |> create_issue_input(state_id, project_id, title, description, priority)
+           |> maybe_put("id", attrs |> Map.get(:id) |> blank_nil())
            |> maybe_put("assigneeId", attrs |> Map.get(:assignee_id) |> blank_nil())
            |> maybe_put("parentId", attrs |> Map.get(:parent_id) |> blank_nil()),
          {:ok, response} <- client_module().graphql(@create_issue_mutation, %{input: input}),

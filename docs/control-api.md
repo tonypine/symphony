@@ -60,7 +60,8 @@ references.
 | `priority` | Linear's priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low; null when unknown. |
 | `labels` | The ticket's labels; `[]` when it has none. |
 | `description` | The ticket's description as the last read of Linear gave it, without Symphony's summary block: the text a run receives. The ticket page shows its first section before a run writes a brief, and all of it under the brief's "What was asked". Null when Symphony holds none. |
-| `references` | The ticket's external references, each its `system` (`linear`), its `key` there (`TP-1800`) and its `url`. The ticket page shows the Linear key beside a Symphony identifier, as a link to the issue. `[]` when it holds none. |
+| `references` | The ticket's external references, each its `system` (`linear`), its `key` there (`TP-1800`) and its `url`. The ticket page shows the Linear key beside a Symphony identifier, as a link to the issue. `[]` when it holds none. A ticket created in Symphony holds a `linear` reference with no key and no URL until its Linear issue exists. |
+| `linear_behind` | True while the ticket was created in Symphony (`POST /api/v1/control/tickets`, below) and its Linear issue is not created yet; false once it is, and for every ticket that came from Linear. The ticket page shows a short "Linear behind" chip beside the identifier while it is true, and no Linear key. |
 
 ## `situation`
 
@@ -478,6 +479,49 @@ opening the page or from a read, so a page kept open keeps the `looked_at` it op
 its dot. A first visit (`looked_at` null) shows no line, no dots and no count, although the feed calls
 every event new then.
 
+## Creating a ticket
+
+    POST /api/v1/control/tickets  {"repo": "symphony", "title": "Undo a Director move", "ask": "Let me undo a move within ten seconds.", "priority": "high"}
+
+Creates a ticket in Symphony's record and needs the control token. Symphony is where the ticket
+starts: the record exists before the route answers, and its Linear issue is created from it
+afterwards.
+
+| Field | What it holds |
+| --- | --- |
+| `repo` | Required. The key of a configured repository. |
+| `title` | Required. The ticket's title, without an identifier. |
+| `ask` | Required. What is asked, word for word, at most 100,000 characters: recorded as the ticket's first ask (`source: "control"`) and its description. |
+| `priority` | Required. One of Linear's five, by name (`urgent`, `high`, `medium`, `low`, `none`) or number, as `/control/priority` takes it. |
+| `parent` | Optional. The ticket it is a sub-ticket of, by its identifier, its id or an external key. |
+| `depends_on` | Optional. A list of tickets, named the same way, it cannot start before: each is stored as a `done` dependency, as `/control/dependency` stores one. |
+| `position`, `after`, `before` | Optional, one of them. Its place in the queue, as `/control/queue/move` takes it: `top` or `end`, or after or before a ticket of the same scope (the top level, or the parent's sub-tickets). With none it joins the end of its scope. |
+
+```json
+{ "action": "create_ticket", "issue_id": "01M8SY13…", "issue_identifier": "SY-13", "repo_key": "symphony", "linear_behind": true }
+```
+
+The answer is `201`. In one write of the store the ticket gets a Symphony-issued id and identifier
+(the repo's prefix and its next number), its record (the title, the ask as its description, the
+priority, phase `Todo`, the user the repo's route polls with as its assignee, the parent), its
+dependencies and its place, so dispatch can take it at once. Every field is checked before anything
+is written: a missing field, an unknown repo, parent, dependency or neighbour, an ask too long, a
+priority that is not one or a refused prefix is `422` `invalid_request`, its `message` naming the
+problem; a place that breaks the queue (a neighbour in another scope, above a ticket it depends on)
+is `409` `move_not_allowed`; a store that could not write is `502` `store_error`. A refusal writes no
+record, no ask and no dependency.
+
+Then, outside the request, Symphony creates the Linear issue from the record: its title is the
+identifier and the title (`SY-13 Undo a Director move`), its description the ask, with the record's
+priority and phase as its state, the parent's Linear issue as its parent, and the repo's Linear team,
+first project and the record's assignee. Symphony chooses the issue's id before it sends the create
+and stores it as the ticket's `linear` reference, so a webhook delivery or a poll that reports the
+new issue finds the same ticket, never a second one. Once Linear answers, the issue's key and URL are
+stored in that reference and `linear_behind` turns false. When Linear fails, the ticket is still
+worked (Symphony writes nothing to Linear for it meanwhile) and the repo poll creates the issue again
+at each poll, with no person, until it succeeds; a parent whose own Linear issue is behind holds its
+sub-ticket's create until it exists. Tickets a person files in Linear are still ingested as before.
+
 ## Messages
 
 Writing to a ticket works like a prompt sent to it (`SymphonyElixir.Messages`).
@@ -588,7 +632,7 @@ and the asks it has, if any.
 | `checks[].state` | `open`, `proved` (a `check.proved` names it, on any head) or `waived` (no proof names it and a `check.waived` does). |
 | `checks[].proved_by` | The newest proof: `by`, `test`, `evidence`, `details`, the proof's `event_id`, `at`, `head` and `run_id`. Null until the check is proved. |
 | `checks[].waived` | The waiver: `reason`, `event_id` and `at`. Null when the check was not waived. |
-| `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`), `from` (the parent ticket or the message event), `at` and `event_id`. |
+| `asks` | Every `ask.recorded`, oldest first: `text` (what a person asked for, word for word), `source` (`linear`, `message`, `parent`, `control`: the ticket was created through `POST /api/v1/control/tickets`), `from` (the parent ticket or the message event), `at` and `event_id`. |
 
 A check the newest plan dropped is no longer listed; one it kept keeps its state. The summary of the
 ticket's history that every run's prompt carries opens, for a groomed ticket, with `Ask`, `Plan` and
@@ -1094,7 +1138,7 @@ parameters don't mix.
 ```
 
 A ticket is a record with an identifier that no webhook removed and that Linear still has. Each row
-is its `issue_id` and the columns asked for, times in ISO 8601. The sort puts the tickets without a
+is its `issue_id`, its `linear_behind` (as the ticket read's, above) and the columns asked for, times in ISO 8601. The sort puts the tickets without a
 value last, either way, and breaks ties by identifier (`TP-9` before `TP-10`). The situations are
 computed from the ledger and what the orchestrator holds now, only when the view shows, filters or
 sorts by one; when the orchestrator's snapshot can't be read they come from the records alone and the

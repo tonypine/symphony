@@ -75,9 +75,15 @@ defmodule SymphonyElixir.DirectorPriority do
     with {:ok, ticket} <- find(records(opts), identifier), do: {:ok, json(ticket)}
   end
 
-  defp parse(priority) when is_integer(priority) and priority in 0..4, do: {:ok, priority}
+  @doc """
+  The number of the priority `priority` names: one of Linear's five names (`none`, `urgent`, `high`,
+  `medium`, `low`) or its number from 0 to 4, as a string or an integer. `{:error, {:invalid,
+  message}}` for anything else.
+  """
+  @spec parse(term()) :: {:ok, 0..4} | {:error, {:invalid, String.t()}}
+  def parse(priority) when is_integer(priority) and priority in 0..4, do: {:ok, priority}
 
-  defp parse(priority) when is_binary(priority) do
+  def parse(priority) when is_binary(priority) do
     trimmed = priority |> String.trim() |> String.downcase()
 
     case Enum.find(@priorities, fn {name, value, _title} -> trimmed in [name, Integer.to_string(value)] end) do
@@ -86,7 +92,7 @@ defmodule SymphonyElixir.DirectorPriority do
     end
   end
 
-  defp parse(priority), do: invalid(priority)
+  def parse(priority), do: invalid(priority)
 
   defp invalid(priority),
     do: {:error, {:invalid, "#{inspect(priority)} is not a Linear priority: use one of #{Enum.join(names(), ", ")}."}}

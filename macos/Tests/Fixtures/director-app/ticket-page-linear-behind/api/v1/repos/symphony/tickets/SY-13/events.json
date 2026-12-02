@@ -1,0 +1,25 @@
+{
+ "timeline": [
+  {
+   "id": "a1",
+   "seq": 1,
+   "at": "2026-10-08T10:00:00Z",
+   "type": "ask.recorded",
+   "actor": {
+    "kind": "machine"
+   },
+   "payload": {
+    "text": "Create this ticket in Symphony first; Linear gets its issue afterwards.",
+    "source": "control"
+   },
+   "summary": {
+    "title": "Ask recorded",
+    "detail": "Create this ticket in Symphony first; Linear gets its issue afterwards."
+   },
+   "artifacts": [],
+   "children": [],
+   "new": false
+  }
+ ],
+ "next_since": "2026-10-08T10:00:00Z"
+}

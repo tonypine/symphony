@@ -77,6 +77,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/dependency", ControlApiController, :dependency)
     post("/priority", ControlApiController, :priority)
     post("/queue/move", ControlApiController, :queue_move)
+    post("/tickets", ControlApiController, :create_ticket)
     post("/slots", ControlApiController, :slots)
     post("/label", ControlApiController, :label)
     post("/decision", ControlApiController, :decision)

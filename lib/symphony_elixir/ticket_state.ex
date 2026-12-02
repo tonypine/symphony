@@ -267,24 +267,27 @@ defmodule SymphonyElixir.TicketState do
   question the Director answered (`type: :question_answer`, with the `question` id and the request
   `comment` the reply goes under, nil when unknown), or the labels, comments and description the pause
   projector renders from the pause and the questions (`type: :pause`,
-  `SymphonyElixir.Pauses.Projector`). The reconciler projects the record's truth
+  `SymphonyElixir.Pauses.Projector`), or the ticket's Linear issue itself, for a ticket created in
+  Symphony whose issue Linear has not created yet (`type: :linear_issue`,
+  `SymphonyElixir.LinearCopy`): its Linear copy is behind (`linear_behind?/1`). The reconciler projects the record's truth
   again and drops the mark (`SymphonyElixir.TicketObservation.reconcile_all/3`). A mark a record
   kept from before the holds were retired, of a hold's machine label, reads as a mark of the pause,
   whose projector writes the labels now. The mark only says what to re-project and when and why it
   failed.
   """
   @type projection :: %{
-          required(:type) => :phase | :question_comment | :question_answer | :pause,
+          required(:type) => :phase | :question_comment | :question_answer | :pause | :linear_issue,
           optional(:question) => String.t(),
           optional(:comment) => String.t() | nil,
           required(:error) => String.t() | nil,
           required(:at) => DateTime.t() | nil
         }
 
-  @typedoc "What a projection mark names: the phase, a question's request comment or its answer, or the pause's labels and section."
+  @typedoc "What a projection mark names: the phase, a question's request comment or its answer, the pause's labels and section, or the Linear issue."
   @type projection_name ::
           :phase
           | :pause
+          | :linear_issue
           | {:question_comment, String.t()}
           | {:question_answer, String.t(), String.t() | nil}
 
@@ -374,9 +377,10 @@ defmodule SymphonyElixir.TicketState do
   @typedoc """
   Which read of Linear an observation came from: the repo poll, a by-id read, the PR and CI
   watcher's read, or a webhook delivery; or `:filed`, Symphony's own filing of the ticket, from what
-  it sent and the create's answer, with no read.
+  it sent and the create's answer, with no read; or `:created`, a ticket created in Symphony itself
+  (`SymphonyElixir.TicketCreation`), whose Linear issue is created from its record afterwards.
   """
-  @type observation_source :: :poll | :by_id | :watcher | :webhook | :filed
+  @type observation_source :: :poll | :by_id | :watcher | :webhook | :filed | :created
 
   @typedoc """
   Who wrote the record's phase: `:symphony` for a move of Symphony's or the Director's (`put_phase/4`),
@@ -385,7 +389,7 @@ defmodule SymphonyElixir.TicketState do
   """
   @type phase_owner :: :symphony | :external
 
-  @observation_sources [:poll, :by_id, :watcher, :webhook, :filed]
+  @observation_sources [:poll, :by_id, :watcher, :webhook, :filed, :created]
 
   @queue_terminal_phases %SymphonyElixir.Config.Schema.Tracker{}.terminal_states |> MapSet.new(&String.downcase/1)
 
@@ -580,17 +584,28 @@ defmodule SymphonyElixir.TicketState do
     %{record | pending_projection: Enum.reject(record.pending_projection, &same_mark?(&1, mark))}
   end
 
-  @doc "The projection a mark names: `:phase`, `:pause`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`."
+  @doc "The projection a mark names: `:phase`, `:pause`, `:linear_issue`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`."
   @spec projection_of(projection()) :: projection_name()
   def projection_of(%{type: :question_comment, question: id}), do: {:question_comment, id}
   def projection_of(%{type: :question_answer, question: id} = mark), do: {:question_answer, id, Map.get(mark, :comment)}
   def projection_of(%{type: :phase}), do: :phase
   def projection_of(%{type: :pause}), do: :pause
+  def projection_of(%{type: :linear_issue}), do: :linear_issue
+
+  @doc """
+  Whether the ticket's Linear copy is behind: it was created in Symphony and its Linear issue is not
+  created yet (a `:linear_issue` mark, `SymphonyElixir.LinearCopy`). Its `linear` reference then
+  holds the id Symphony chose for the issue and no key: incoming Linear data about that id finds
+  the ticket, and no write to Linear is made about it (`SymphonyElixir.TicketRecord.linear_id/2`).
+  """
+  @spec linear_behind?(t() | map()) :: boolean()
+  def linear_behind?(record), do: record |> normalize() |> Map.fetch!(:pending_projection) |> Enum.any?(&(&1.type == :linear_issue))
 
   defp same_mark?(mark, other), do: projection_of(mark) == projection_of(other) and mark.at == Map.get(other, :at)
 
   defp projection_key(:phase), do: %{type: :phase}
   defp projection_key(:pause), do: %{type: :pause}
+  defp projection_key(:linear_issue), do: %{type: :linear_issue}
   defp projection_key({:question_comment, id}) when is_binary(id), do: %{type: :question_comment, question: id}
 
   defp projection_key({:question_answer, id, comment}) when is_binary(id) and (is_binary(comment) or is_nil(comment)),
@@ -610,6 +625,7 @@ defmodule SymphonyElixir.TicketState do
     case Map.get(mark, :type) do
       type when type in [:pause, :hold_label] -> [Map.merge(%{type: :pause}, stamps)]
       :phase -> [Map.merge(%{type: :phase}, stamps)]
+      :linear_issue -> [Map.merge(%{type: :linear_issue}, stamps)]
       :question_comment -> question_mark(Map.get(mark, :question), stamps)
       :question_answer -> answer_mark(Map.get(mark, :question), map_string(mark, :comment), stamps)
       _unknown -> []

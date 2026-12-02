@@ -28,7 +28,8 @@ defmodule SymphonyElixir.TicketObservation do
 
   `reconcile_all/3` is the repo poll's: it files the polled tickets Symphony has not seen, then, in
   a task of its own, projects again what the record marks as failed (`pending_projection`: a move of
-  Symphony's whose Linear write failed, the pause's labels), files from a by-id read the repo's
+  Symphony's whose Linear write failed, the pause's labels, the Linear issue of a ticket created in
+  Symphony), files from a by-id read the repo's
   records no read observed yet, and captures again a plan's brief whose capture failed. It never
   decides a phase: it re-projects the record's own.
 
@@ -44,6 +45,7 @@ defmodule SymphonyElixir.TicketObservation do
   alias SymphonyElixir.{
     Config,
     DirectorMoves,
+    LinearCopy,
     Orchestrator,
     RunStore,
     TicketIssuer,
@@ -229,7 +231,10 @@ defmodule SymphonyElixir.TicketObservation do
     applied again (`SymphonyElixir.Pauses.Projector.apply/2`), and that mark dropped (counted under
     `reapplied`); a newer mark written meanwhile stays. A projection the poll's issue already shows
     is dropped with no write; one whose phase is no longer Symphony's, or whose ticket an older
-    build marked removed, is dropped too; one whose write fails stays for the next run.
+    build marked removed, is dropped too; one whose write fails stays for the next run. A ticket
+    created in Symphony whose Linear issue is not created yet (its `:linear_issue` mark) has it
+    created now (`SymphonyElixir.LinearCopy.create/2`), so it is tried at every poll, and at the
+    first poll after a start, until Linear answers.
   - the repo's records no read observed yet (no `observed_at`, not removed, never found
     missing) and the poll did not return are read by id, at most 50 a run, and filed (counted
     under `unobserved_filled`). One Linear does not return (archived or deleted) is marked
@@ -420,11 +425,15 @@ defmodule SymphonyElixir.TicketObservation do
   # The labels and section the pause projector renders, from the record as it is now.
   defp projection_write(_record, :pause, _polled), do: :projector
 
+  # The Linear issue of a ticket created in Symphony, created from its record (`SymphonyElixir.LinearCopy`).
+  defp projection_write(_record, :linear_issue, _polled), do: :linear_issue
+
   defp project_write(write, %{issue_id: issue_id} = record, tracker) do
     case write do
       {:state, phase} -> tracker.update_issue_state(issue_id, phase)
       {:answer, question_id, comment_id} -> project_answer(record, question_id, comment_id, tracker)
       :projector -> Projector.apply(record, tracker: tracker)
+      :linear_issue -> LinearCopy.create(issue_id, tracker: tracker)
     end
   catch
     kind, reason -> {:error, {kind, reason}}

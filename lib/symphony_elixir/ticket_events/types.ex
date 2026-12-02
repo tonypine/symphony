@@ -248,7 +248,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   A groomed ticket's four shapes are the ask, the plan, its checks and its notes. `ask.recorded` is
   the machine's or a person's: what a person asked for, word for word (`text`, at most 100,000
   characters), where it came from (`source`: `linear`, the description at entry; `message`, a
-  message that changed what is asked; `parent`, the parent ticket's plan) and the parent ticket or
+  message that changed what is asked; `parent`, the parent ticket's plan; `control`, the ask a ticket
+  was created with through the control API, `SymphonyElixir.TicketCreation`) and the parent ticket or
   the message event it came `from`. `plan.written` is machine-only: one version of the ticket's plan
   (`SymphonyElixir.TicketPlan`), with its `version` (1 for Grooming's), why it was written
   (`reason`, at most 1,000) and `by` what (`grooming`, `recalibration`, `parent`, `run`), its
@@ -988,7 +989,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "ask.recorded" => %{
       writers: [:machine, :person],
       run_kinds: [],
-      required: [text: {:string, 100_000}, source: {:enum, ~w(linear message parent)}],
+      required: [text: {:string, 100_000}, source: {:enum, ~w(linear message parent control)}],
       optional: [from: {:string, 200}] ++ @signal,
       idempotency: :writer
     },

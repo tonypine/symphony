@@ -53,13 +53,14 @@ defmodule SymphonyElixirWeb.PresenterTicketReadTest do
              phase: "Rework",
              priority: 1,
              labels: ["qa:live", "director"],
-             references: [%{system: "linear", key: "QA-105", url: nil}]
+             references: [%{system: "linear", key: "QA-105", url: nil}],
+             linear_behind: false
            }
 
     assert payload.phase_path.current == nil
 
     columns = record |> TicketState.normalize() |> TicketColumns.values()
-    assert Map.delete(payload.ticket, :references) == %{title: columns["title"], description: nil, phase: columns["phase"], priority: columns["priority"], labels: columns["labels"]}
+    assert Map.drop(payload.ticket, [:references, :linear_behind]) == %{title: columns["title"], description: nil, phase: columns["phase"], priority: columns["priority"], labels: columns["labels"]}
   end
 
   test "a running ticket Symphony holds no record of yet reads an empty ticket" do
@@ -77,6 +78,6 @@ defmodule SymphonyElixirWeb.PresenterTicketReadTest do
     }
 
     assert {:ok, payload} = Presenter.issue_payload("MT-2", orchestrator(%{running: [entry]}), 1_000)
-    assert payload.ticket == %{title: nil, description: nil, phase: nil, priority: nil, labels: [], references: []}
+    assert payload.ticket == %{title: nil, description: nil, phase: nil, priority: nil, labels: [], references: [], linear_behind: false}
   end
 end

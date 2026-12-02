@@ -4,7 +4,8 @@ import Foundation
 // its `plan`, `checks` and `asks` (a groomed ticket's, read by `PlanPanel.swift`), and the ticket's decisions (`GET /api/v1/tickets/:identifier/decisions`), and what the facts rail's Decisions panel says
 // from them. The brief on top of the page is `BriefPanelModel`'s.
 
-/// The ticket as its record holds it: its title, phase, Linear priority, labels, description and external references.
+/// The ticket as its record holds it: its title, phase, Linear priority, labels, description, external references and
+/// whether its Linear copy is behind.
 public struct TicketRecordRead: Equatable, Decodable {
     /// An issue in another tracker that stands for the ticket: its system (`linear`), its key there (`TP-1800`) and
     /// its link.
@@ -38,10 +39,13 @@ public struct TicketRecordRead: Equatable, Decodable {
     public var description: String?
     /// The ticket's external references; empty from a Symphony that sends none.
     public var references: [Reference]
+    /// Whether the ticket was created in Symphony and its Linear issue is not created yet (TP-1728); false from a
+    /// Symphony that sends no such field.
+    public var linearBehind: Bool
 
     public init(
         title: String? = nil, phase: String? = nil, priority: Int? = nil, labels: [String] = [], description: String? = nil,
-        references: [Reference] = []
+        references: [Reference] = [], linearBehind: Bool = false
     ) {
         self.title = title
         self.phase = phase
@@ -49,9 +53,13 @@ public struct TicketRecordRead: Equatable, Decodable {
         self.labels = labels
         self.description = description
         self.references = references
+        self.linearBehind = linearBehind
     }
 
-    private enum CodingKeys: String, CodingKey { case title, phase, priority, labels, description, references }
+    private enum CodingKeys: String, CodingKey {
+        case title, phase, priority, labels, description, references
+        case linearBehind = "linear_behind"
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -61,6 +69,7 @@ public struct TicketRecordRead: Equatable, Decodable {
         labels = try container.decodeIfPresent([String].self, forKey: .labels) ?? []
         description = try container.decodeIfPresent(String.self, forKey: .description)
         references = (try? container.decodeIfPresent([Reference].self, forKey: .references)) ?? []
+        linearBehind = (try? container.decodeIfPresent(Bool.self, forKey: .linearBehind)) ?? false
     }
 }
 

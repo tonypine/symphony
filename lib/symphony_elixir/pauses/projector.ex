@@ -31,6 +31,10 @@ defmodule SymphonyElixir.Pauses.Projector do
   A ticket that holds no ask gets no such text. The walkthrough's `Proved by:` block is not written
   there: the checks say what is proved.
 
+  A ticket created in Symphony whose Linear issue is not created yet (`TicketState.linear_behind?/1`)
+  is not projected: `apply/2` writes and remembers nothing, and the whole projection is applied once
+  the issue exists (`SymphonyElixir.LinearCopy`).
+
   `apply/2` writes only what differs from what it last applied, which the record keeps
   (`projected`: the labels and the description pass's hash). A record it never projected compares its labels
   with the ones the last observation of the ticket in Linear saw. The description is never read
@@ -214,7 +218,17 @@ defmodule SymphonyElixir.Pauses.Projector do
   def apply(record, opts \\ []) do
     record = TicketState.normalize(record)
     ticket = %{issue_id: record.issue_id, repo_key: record.repo_key}
-    Usage.with_default_caller(:pause_projector, fn -> Usage.with_context(ticket, fn -> project(record, opts) end) end)
+
+    # A ticket whose Linear issue is not created yet has nothing to write to: nothing is written and
+    # nothing remembered, so the projection once the issue exists (`SymphonyElixir.LinearCopy`)
+    # writes all of it.
+    if TicketState.linear_behind?(record), do: :ok, else: project_as_caller(ticket, record, opts)
+  end
+
+  defp project_as_caller(ticket, record, opts) do
+    Usage.with_default_caller(:pause_projector, fn ->
+      Usage.with_context(ticket, fn -> project(record, opts) end)
+    end)
   end
 
   defp project(record, opts) do

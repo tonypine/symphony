@@ -421,6 +421,23 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   hold between tickets named by a Linear key and tickets named by a Symphony identifier: a
   sub-ticket's entry on its parent replaces the one the parent's read named by Linear's id, and a
   parent filed after its sub-tickets is named by its own identifier on their records.
+- A ticket can also start in Symphony: `POST /api/v1/control/tickets` (repo, title, ask, priority;
+  optionally a parent, dependencies and a place in the queue) checks every field first, then writes,
+  in one durable step of the store, the record under an issued id and identifier, its dependencies
+  and its place, with phase `Todo`, the repo route's user as its assignee and `observed_at` set. Its
+  ask is recorded (`ask.recorded`, source `control`) and the route answers with the identifier. A
+  refusal (a missing field, an unknown repo, parent or dependency) writes nothing. The record holds a
+  `linear` reference with the id Symphony chose for its Linear issue and no key, and a
+  `:linear_issue` mark: its Linear copy is behind (`linear_behind` in the reads). The Linear issue is
+  created from the record afterwards, under that id: titled with the identifier and the title, the
+  ask as its description, the record's priority and phase, its parent's issue, the repo's team,
+  first project and the assignee. Its key and URL are then stored in the reference, the mark is
+  dropped and what the record changed meanwhile (its phase, the pause projection) is written. A read
+  that reports the issue before then resolves to the ticket through the reference. While the copy is
+  behind the ticket is dispatched and worked, Symphony writes nothing to Linear for it, and the
+  repo poll's reconcile sends the create again, at each poll and after a restart, until it
+  succeeds; a create whose answer was lost is read back by its id. Issues a person files in Linear
+  are ingested as above.
 
 - Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
   of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,
