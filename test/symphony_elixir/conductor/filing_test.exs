@@ -8,11 +8,17 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
   @settings %Schema.Conductor{enabled: true}
 
-  # The filer the self-heal lane files through: every effect is recorded, and each can fail.
+  # The filer the self-heal lane files through: every effect is recorded, and each can fail. A ticket
+  # it files goes on Symphony's records under its parent, as `SymphonyElixir.SelfHeal.Fixer` puts it.
   defmodule Fixer do
     def create(attrs, opts) do
       Process.put(:created, {attrs, Keyword.take(opts, [:priority, :repo_key])})
-      Process.get(:create_result, {:ok, %{id: "new-id", identifier: "TP-2000", url: "https://linear.app/t/TP-2000"}})
+
+      with {:ok, created} <- Process.get(:create_result, {:ok, %{id: "new-id", identifier: "TP-2000", url: "https://linear.app/t/TP-2000"}}) do
+        parent = if attrs.parent_id, do: %{identifier: attrs.issue.identifier, title: attrs.issue.title}
+        {:ok, _outcome} = SymphonyElixir.TicketObservation.file_created(attrs.scope, created, Map.put(attrs, :state, attrs.state || "Todo"), parent)
+        {:ok, created}
+      end
     end
 
     def block(issue, ticket, _opts) do
@@ -26,15 +32,11 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     end
   end
 
+  # The tracker the filing moves a sub-ticket with; it has nothing to read a ticket back with.
   defmodule Tracker do
     def update_issue_state(issue_id, state) do
       Process.put(:moved, {issue_id, state})
       Process.get(:move_result, :ok)
-    end
-
-    def fetch_issue_states_by_ids(ids) do
-      Process.put(:read, ids)
-      Process.get(:read_result, {:ok, []})
     end
   end
 
@@ -323,12 +325,7 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     end
 
     test "a ticket to do first is filed as a sub-ticket, with its ask, on the records at once, and holds the ticket", ctx do
-      test = self()
-      child = %Issue{id: "new-id", identifier: "TP-2000"}
-      Process.put(:read_result, {:ok, [%{ctx.issue | sub_issues: [%{id: "new-id", identifier: "TP-2000", state: "Todo"}]}, child]})
-      observe = fn repo_key, issue -> send(test, {:observed, repo_key, issue.id}) end
-
-      assert {:ok, filed} = file(ctx, route(%{relation: "before"}), @settings, observe: observe)
+      assert {:ok, filed} = file(ctx, route(%{relation: "before"}))
       assert %{identifier: "TP-2000", relation: "before", existing: false} = filed
 
       {attrs, _opts} = Process.get(:created)
@@ -342,10 +339,8 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
       from = ctx.identifier
       assert [%{source: "parent", from: ^from, text: "## Problem" <> _rest}] = TicketPlan.ask("new-id")
-      assert Process.get(:read) == [ctx.issue_id, "new-id"]
-      assert_received {:observed, "default", parent_id}
-      assert parent_id == ctx.issue_id
-      assert_received {:observed, "default", "new-id"}
+      # The parent lists it on its record; nothing read either back.
+      assert [%{id: "new-id", identifier: "TP-2000"}] = RunStore.get_ticket_state(ctx.issue_id).sub_issues
       assert [%{payload: %{kind: "split_off", identifier: "TP-2000"}}] = events(ctx.issue_id, "ticket.filed")
       assert [%{payload: %{from: ^from}}] = events("new-id", "ticket.filed_from")
 
@@ -360,9 +355,6 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     end
 
     test "a sub-ticket filed to do after its ticket depends on it", ctx do
-      child = %Issue{id: "new-id", identifier: "TP-2000", state: "Backlog", repo_key: "default"}
-      Process.put(:read_result, {:ok, [%{ctx.issue | sub_issues: [%{id: "new-id", identifier: "TP-2000", state: "Backlog"}]}, child]})
-
       assert {:ok, %{relation: "after"} = filed} = file(ctx, route(%{relation: "after"}))
 
       {attrs, _opts} = Process.get(:created)
@@ -404,14 +396,12 @@ defmodule SymphonyElixir.Conductor.FilingTest do
     end
 
     test "what can't be done around the sub-ticket is logged, and the sub-ticket stays filed", ctx do
-      # The read-back fails, and the ticket already depends on the sub-ticket, so the sub-ticket's
-      # dependency on it would loop and the store refuses it.
-      Process.put(:read_result, {:error, :timeout})
+      # The ticket already depends on the sub-ticket, so the sub-ticket's dependency on it would loop
+      # and the store refuses it.
       assert :ok = RunStore.add_dependency(ctx.issue_id, "new-id", :done)
 
       log = capture_log(fn -> assert {:ok, %{identifier: "TP-2000"}} = file(ctx, route(%{relation: "after"})) end)
 
-      assert log =~ "could not put it on Symphony's records"
       assert log =~ "could not start it: its dependency on #{ctx.identifier}"
       # It never starts without its dependency: it stays in Backlog, and that is said on this ticket.
       refute Process.get(:moved)
@@ -445,7 +435,6 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
       assert {:ok, %{identifier: "FIL-77", existing: true, relation: "before"}} = file(ctx, route(%{relation: "before", existing: "FIL-77"}))
       refute Process.get(:created)
-      refute Process.get(:read)
     end
   end
 
@@ -455,22 +444,17 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
     # A ticket that blocks the current one in the middle of its work is filed under it, put on
     # Symphony's records as its sub-ticket, so it runs through the current ticket's slot.
-    test = self()
-    Process.put(:read_result, {:ok, [%{ctx.issue | sub_issues: [%{id: "new-id", identifier: "TP-2000", state: "Todo"}]}, %Issue{id: "new-id", identifier: "TP-2000"}]})
-    observe = fn repo_key, issue -> send(test, {:observed, repo_key, issue.id}) end
-
-    assert {:ok, %{relation: "blocks"}} = file(ctx, route(), @settings, observe: observe)
+    assert {:ok, %{relation: "blocks"}} = file(ctx, route())
     {attrs, _opts} = Process.get(:created)
     assert attrs.parent_id == ctx.issue_id
     assert attrs.state == nil
-    assert Process.get(:read) == [ctx.issue_id, "new-id"]
-    assert_received {:observed, "default", "new-id"}
+    assert %{parent: %{identifier: parent_identifier}} = "new-id" |> RunStore.get_ticket_state() |> TicketState.normalize()
+    assert parent_identifier == ctx.identifier
     assert [%{source: "parent"}] = TicketPlan.ask("new-id")
     assert [%{kind: :ticket, waits_on: %{identifier: "TP-2000"}}] = pause_reasons(ctx.issue_id)
 
     # A follow-up holds nothing and is filed on its own.
     Process.put(:create_result, {:ok, %{id: "follow-id", identifier: "TP-2001", url: "https://linear.app/t/TP-2001"}})
-    Process.put(:read_result, {:ok, [%Issue{id: "follow-id", identifier: "TP-2001"}]})
     on_exit(fn -> RunStore.delete_ticket_state("follow-id") end)
     assert {:ok, %{relation: "follow_up"}} = file(ctx, route(%{relation: "follow_up", title: "A follow-up"}))
     {attrs, _opts} = Process.get(:created)

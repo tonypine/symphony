@@ -21,9 +21,10 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   ticket falls outside an assignee-filtered poll. With no assignee configured, or when it cannot be
   resolved, it takes the affected ticket's assignee.
 
-  A filed ticket is put on Symphony's records at once (read back by id and observed under the scope
-  repo, `opts[:tracker]` and `opts[:observe]`), so the lanes that read it from its record next find
-  it before any webhook or poll.
+  A filed ticket is put on Symphony's records at once, under the scope repo, built from what was
+  sent and the create's answer (`SymphonyElixir.TicketObservation.file_created/4`), with its parent
+  and the labels set on it: nothing reads it back from Linear, and the lanes that read it from its
+  record next find it before any webhook or poll.
 
   The same filer files the Conductor's tickets (`SymphonyElixir.SelfHeal.file_ticket/3`): those
   carry `team: :scope`, so a ticket for another repo goes to that repo's team rather than the
@@ -51,7 +52,7 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
   def create(%{scope: scope} = attrs, opts) do
     with {:ok, repo} <- repo(scope, opts),
          {:ok, team, project} <- target(attrs, repo, opts) do
-      %{
+      sent = %{
         title: attrs.title,
         description: attrs.description,
         priority: Keyword.get(opts, :priority, priority(Map.get(attrs, :issue))),
@@ -61,44 +62,56 @@ defmodule SymphonyElixir.SelfHeal.Fixer do
         state: Map.get(attrs, :state) || @todo_state,
         parent_id: Map.get(attrs, :parent_id)
       }
+
+      sent
       |> Linear.Adapter.create_issue()
       |> labelled(Map.get(attrs, :labels, []))
-      |> recorded(scope, opts)
+      |> recorded(scope, sent, parent(attrs))
     end
   end
 
-  # The ticket just filed goes on Symphony's records now, under the scope repo, read back from the
-  # tracker by id as the Conductor's filing does (`SymphonyElixir.Conductor.Tree.observed/4`): the
-  # lanes that filed it read it from its record from here on (a reused fix ticket, its evidence, its
-  # move to Todo), with no webhook or poll in between. A read back that fails leaves the ticket
-  # filed: it is logged, and the ticket's first delivery or poll records it.
-  defp recorded({:ok, %{id: id, identifier: identifier}} = created, scope, opts) do
-    observe = Keyword.get(opts, :observe, &TicketObservation.observe/2)
+  # The ticket just filed goes on Symphony's records now, under the scope repo, from what was sent,
+  # the labels set on it and the create's answer: the lanes that filed it read it from its record from
+  # here on (a reused fix ticket, its evidence, its move to Todo), with no read of Linear, webhook or
+  # poll in between. A record that can't be written leaves the ticket filed: it is logged, and the
+  # ticket's first delivery or poll records it.
+  defp recorded({:ok, %{identifier: identifier} = created, labels}, scope, sent, parent) do
+    with {:error, reason} <- TicketObservation.file_created(scope, created, Map.put(sent, :labels, labels), parent),
+         do: Logger.warning("Could not put #{identifier} on Symphony's records once filed: #{inspect(reason)}")
 
-    with {:ok, [%Issue{} = issue | _rest]} <- tracker(opts).fetch_issue_states_by_ids([id]),
-         {:ok, _outcome} <- observe.(scope, issue) do
-      :ok
-    else
-      other -> Logger.warning("Could not put #{identifier} on Symphony's records once filed: #{inspect(other)}")
-    end
-
-    created
+    {:ok, created}
   end
 
-  defp recorded(other, _scope, _opts), do: other
+  defp recorded(other, _scope, _sent, _parent), do: other
 
-  defp labelled({:ok, %{id: id, identifier: identifier}} = created, labels) do
-    for label <- labels do
-      case Linear.Adapter.add_issue_label(id, label) do
-        :ok -> :ok
-        {:error, reason} -> Logger.warning("Could not label #{identifier} #{inspect(label)}: #{inspect(reason)}")
-      end
-    end
+  # The parent the ticket is filed under, as its record names it: the affected ticket it names by id.
+  defp parent(%{parent_id: parent_id, issue: %Issue{id: parent_id, identifier: identifier} = issue}) when is_binary(parent_id),
+    do: %{identifier: identifier, title: issue.title}
 
-    created
+  defp parent(_attrs), do: nil
+
+  # The labels the ticket carries once filed: the ones set on it.
+  defp labelled({:ok, %{id: id, identifier: identifier} = created}, labels) do
+    set =
+      for label <- labels,
+          :ok <- [label(id, identifier, label)],
+          do: label
+
+    {:ok, created, set}
   end
 
   defp labelled(other, _labels), do: other
+
+  defp label(id, identifier, label) do
+    case Linear.Adapter.add_issue_label(id, label) do
+      :ok ->
+        :ok
+
+      {:error, reason} = error ->
+        Logger.warning("Could not label #{identifier} #{inspect(label)}: #{inspect(reason)}")
+        error
+    end
+  end
 
   @doc "Records that `issue` and `ticket` are related: a follow-up the Conductor filed, which holds nothing."
   @spec relate(Issue.t(), map(), keyword()) :: :ok | {:error, term()}

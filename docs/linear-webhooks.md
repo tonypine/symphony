@@ -92,6 +92,9 @@ Symphony has filed a ticket, its record changes through Symphony only.
   one whose scope its delivery can't settle (such as `assignee: me` before a poll learned whose key
   it is, or a team named by its id), or one the by-id read doesn't return, is `unrouted`: nothing is
   written, and the ticket waits for the next poll.
+  A ticket Symphony created itself (a sub-ticket or a fix ticket) is filed when the create answers,
+  so its creation's delivery finds it held and reads nothing. The observation runs under the
+  `linear_webhook` caller in the Linear audit.
 - An `Issue` remove, a `Comment` delivery and any other delivery are only counted, with no
   observation: removing a filed ticket in Linear changes nothing in Symphony (cancel it from the
   Director), and Linear's comments are never read back into a ticket.

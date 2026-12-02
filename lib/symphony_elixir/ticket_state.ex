@@ -373,9 +373,10 @@ defmodule SymphonyElixir.TicketState do
 
   @typedoc """
   Which read of Linear an observation came from: the repo poll, a by-id read, the PR and CI
-  watcher's read, or a webhook delivery.
+  watcher's read, or a webhook delivery; or `:filed`, Symphony's own filing of the ticket, from what
+  it sent and the create's answer, with no read.
   """
-  @type observation_source :: :poll | :by_id | :watcher | :webhook
+  @type observation_source :: :poll | :by_id | :watcher | :webhook | :filed
 
   @typedoc """
   Who wrote the record's phase: `:symphony` for a move of Symphony's or the Director's (`put_phase/4`),
@@ -384,7 +385,7 @@ defmodule SymphonyElixir.TicketState do
   """
   @type phase_owner :: :symphony | :external
 
-  @observation_sources [:poll, :by_id, :watcher, :webhook]
+  @observation_sources [:poll, :by_id, :watcher, :webhook, :filed]
 
   @queue_terminal_phases %SymphonyElixir.Config.Schema.Tracker{}.terminal_states |> MapSet.new(&String.downcase/1)
 

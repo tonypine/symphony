@@ -15,7 +15,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.AgentTools.TicketLedger
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.CiFix
-  alias SymphonyElixir.Conductor.Tree
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Workspace.Attachments
@@ -27,7 +26,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.HumanActions
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.IssueSummary
-  alias SymphonyElixir.Linear.{Client, Issue, TransientRetry}
+  alias SymphonyElixir.Linear.{Client, Issue, IssueNormalizer, TransientRetry}
   alias SymphonyElixir.PathSafety
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.Pauses.Projector
@@ -39,6 +38,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.TicketDescription
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketJourney
+  alias SymphonyElixir.TicketObservation
   alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketSignals
   alias SymphonyElixir.TicketState
@@ -263,6 +263,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
     issue(id: $id) {
       id
       identifier
+      title
       priority
       labels { nodes { name } }
       team {
@@ -289,14 +290,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
     issueCreate(input: $input) {
       success
       issue {
-        id
-        identifier
-        url
+        #{IssueNormalizer.created_issue_fields()}
         state { id name type }
       }
     }
   }
   """
+  # What the tool answers of the new sub-issue; the rest of the create's answer builds its record.
+  @created_subissue_keys ["id", "identifier", "url", "state"]
 
   @subissue_update_scope_query """
   query SymphonyAgentSubissueUpdateScope($id: String!, $first: Int!) {
@@ -751,9 +752,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   `blocked_by` lists identifiers of sibling sub-issues (the current issue's existing children, or
   sub-issues this run created) that block the new one. Unknown identifiers are refused before
-  anything is created; right after the issue, Symphony's records take the new one (and a sibling it
-  holds no record of yet) and the new one gets a stored `:done` dependency on each. No Linear
-  blocker link is written.
+  anything is created; right after the issue, Symphony's records take the new one, under the current
+  issue, from what was sent and the create's answer (`SymphonyElixir.TicketObservation.file_created/4`,
+  no read of Linear), and it gets a stored `:done` dependency on each. No Linear blocker link is
+  written.
   """
   @spec create_subissue(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def create_subissue(context, attrs, opts \\ []) when is_map(attrs) do
@@ -810,18 +812,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
     identifier = get_in(response, ["data", "issueCreate", "issue", "identifier"])
     kind = if placement == :by_current_issue, do: "split_off", else: "follow_up"
     _ = TicketEvents.record(repo_key, issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
-    if kind == "split_off", do: record_parent(repo_key, context, get_in(response, ["data", "issueCreate", "issue"]))
     created
   end
 
   defp record_filed(error, _context, _issue_id, _title, _placement), do: error
-
-  # The sub-ticket's parent goes on its own record as it is filed, with no read of Linear for it.
-  defp record_parent(repo_key, %{issue: %{identifier: parent_identifier} = parent}, %{"id" => child_id, "identifier" => identifier}) do
-    TicketSignals.record_parent(repo_key, %{id: child_id, identifier: identifier}, %{identifier: parent_identifier, title: Map.get(parent, :title)})
-  end
-
-  defp record_parent(_repo_key, _context, _child), do: :ok
 
   @doc """
   Changes a `Backlog` child of the current issue, so a breakdown run can bring its plan in line
@@ -911,20 +905,20 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp apply_subissue_change(parent, children, child, %{blocked_by: blocked_by}, repo_key, opts) do
-    with :ok <- set_sibling_blockers({parent["id"], repo_key}, children, child, blocked_by, opts) do
+  defp apply_subissue_change(_parent, children, child, %{blocked_by: blocked_by}, _repo_key, _opts) do
+    with :ok <- set_sibling_blockers(children, child, blocked_by) do
       {:ok, %{"identifier" => child["identifier"], "blockedBy" => blocked_by}}
     end
   end
 
-  defp set_sibling_blockers({parent_id, repo_key}, children, child, blocked_by, opts) do
+  # The sub-issue's dependencies go on the record it got when it was filed.
+  defp set_sibling_blockers(children, child, blocked_by) do
     siblings = children |> Enum.reject(&(&1["id"] == child["id"])) |> Map.new(&{&1["identifier"], &1["id"]})
 
     case Enum.reject(blocked_by, &Map.has_key?(siblings, &1)) do
       [] ->
         current = stored_sibling_blockers(child["id"], siblings)
         add = blocked_by |> Enum.reject(&Map.has_key?(current, &1)) |> Enum.map(&{&1, Map.fetch!(siblings, &1)})
-        on_records(repo_key, parent_id, [{child["identifier"], child["id"]} | add], opts)
 
         case depend_on(child["id"], add) do
           :ok ->
@@ -953,16 +947,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  # The tickets among `tickets` (identifier and id) Symphony holds no record of yet are read and put
-  # on its records under `repo_key`, so a dependency between them is stored and names each. A read
-  # that fails leaves them off, and the dependency the store then refuses says so.
-  defp on_records(repo_key, parent_id, tickets, opts) do
-    with [_ | _] = missing <- Enum.reject(tickets, fn {_identifier, id} -> is_map(RunStore.get_ticket_state(id)) end) do
-      missing = for {identifier, id} <- missing, do: %{id: id, identifier: identifier}
-      Tree.observed(repo_key, parent_id, missing, Keyword.take(opts, [:tracker, :observe]))
-    end
+  # The new sub-issue goes on Symphony's records under `repo_key` the moment it exists, from what was
+  # sent and the create's answer, with the current issue as its parent, which then lists it.
+  defp on_records(repo_key, node, sent, parent) do
+    created = %{id: node["id"], identifier: node["identifier"], url: node["url"], issue: IssueNormalizer.from_graphql_node(node, nil)}
+    parent = if is_binary(parent["identifier"]), do: %{identifier: parent["identifier"], title: parent["title"]}
 
-    :ok
+    with {:error, reason} <- TicketObservation.file_created(repo_key, created, sent, parent),
+         do: Logger.warning("Could not put the sub-issue #{node["identifier"]} on Symphony's records: #{inspect(reason)}")
   end
 
   # Stores that the ticket `issue_id` depends on each of `blockers` (identifier and id) being done.
@@ -1855,8 +1847,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, response} <- check_mutation_success(response, "issueCreate"),
          {:ok, identifier, new_id} <- created_subissue(response) do
       CommentRegistry.record_subissue(registry, issue_id, title, identifier, new_id)
-
-      on_records(repo_key, issue_id, [{identifier, new_id} | blockers], opts)
+      node = get_in(response, ["data", "issueCreate", "issue"])
+      sent = %{title: title, description: description, priority: input["priority"], state: state_name, assignee_id: input["assigneeId"]}
+      on_records(repo_key, node, sent, parent)
+      response = put_in(response, ["data", "issueCreate", "issue"], Map.take(node, @created_subissue_keys))
 
       with {:ok, response} <- link_blockers(response, {identifier, new_id}, blockers) do
         block_current_issue(response, placement, state_name, {identifier, new_id}, parent)

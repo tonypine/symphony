@@ -365,7 +365,11 @@ Each ticket also has a state record per `repo_key` and issue ID (`TicketState`).
 creating tickets: a read of Linear files a ticket Symphony has not seen (the repo poll, the PR
 watcher's read, a webhook delivery of a new ticket through a by-id read (Section 11), and the
 by-id read that fills a record a move of Symphony's wrote before any read observed the ticket), and
-nothing reads Linear for a ticket once it is filed. The read that files a ticket writes into its
+nothing reads Linear for a ticket once it is filed. A ticket Symphony creates in Linear itself (a
+sub-ticket the Conductor or an agent tool files, a fix ticket the self-heal lane files) is filed the
+moment the create answers, from what Symphony sent and the create's answer, with `observed_from`
+`filed`, under its parent when it has one, which lists it at once; nothing reads it back from
+Linear, and a webhook delivery of its creation finds it already filed. The read that files a ticket writes into its
 record the ticket's Linear state as its `phase` (unless the record already holds one, which a move
 of Symphony's wrote), its `issue_identifier`, `title`, description, team, project, `labels`,
 `priority`, `assignee` (the assignee's ID), sub-issues, parent, `url`, creation time and Linear's
@@ -5985,7 +5989,9 @@ requests, which it reports (`POST /api/v1/control/audit/linear`). It holds `time
 `operation` (the GraphQL operation name; `anonymous:<field>` for an unnamed document, `fileUpload`,
 `fileDownload`), `access` (`read` or `write`), `transport` (`graphql`, `upload`, `download`),
 `caller` (`orchestrator`, `ci_poller`, `pr_review_poller`, `human_actions`, `plan_brief`,
-`conductor`, `agent:<identifier>`, `mac_app`, `other`), `tool` (the agent tool, when one made it),
+`conductor`, `agent:<identifier>`, `mac_app`, `workpad`, `pause_projector`, `setup`, `pr_watcher`,
+`linear_webhook`, `other`; `other` only for code that names no caller), `tool` (the agent tool,
+when one made it),
 `issue_id` and `issue_identifier` (the ticket the request concerns), `repo_key`,
 `run_id` and `run_kind` (when a run made it), `filed` (whether Symphony held a record of the ticket
 when it was sent: a touch of a filed ticket, else ingest), `outcome` (`ok`, `error`,
@@ -6002,6 +6008,14 @@ and decides `filed`; a ticket with no record keeps the id or the identifier it w
 request about several tickets (the read by ids) is still one record: it names them all in
 `issue_ids` (with no `issue_id`) and the ones Symphony held a record of in `filed_issue_ids`, and
 it is `filed` when one of them is.
+
+A request names the caller that knows it made it, whatever process runs it: the workpad rewrite of a
+step's outcome is `workpad` and names its ticket and repo; the pause projector's labels, description
+and comments are `pause_projector` and name their ticket; the setup checks' team, label and project
+reads are `setup`; the PR watcher's moves are `pr_watcher`; the observation of a webhook delivery is
+`linear_webhook`. Each keeps the caller of the run or process that asked for it when that one names
+its own (an agent's tool call stays `agent:<identifier>`). An agent tool's call made through the
+tool server a run's harness reaches carries the tool, the run's ticket, repo, run id and run kind.
 
 Every Linear webhook delivery received is written as a `linear_webhook_delivery` record:
 `webhook_type`, `action`, `issue_id`, `issue_identifier` (an `Issue` delivery's own; for another

@@ -920,9 +920,13 @@ defmodule SymphonyElixir.EpicReviewTest do
       client =
         linear_client(
           children: [%{"id" => "child-1", "identifier" => "TP-824"}],
-          # Neither ticket is on Symphony's records, so the store refuses the dependency.
           create: create_by_title(%{"Epic review fails: Record the walkthrough" => {"walk-id", "TP-951"}})
         )
+
+      # The blocker already waits on the new follow-up, so the store refuses the dependency as a cycle.
+      for id <- ["child-1", "walk-id"], do: on_exit(fn -> RunStore.delete_ticket_state(id) end)
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: "child-1", issue_identifier: "TP-824", phase: "Todo"})
+      :ok = RunStore.add_dependency("child-1", "walk-id", :done)
 
       log = capture_log(fn -> assert :ok = run(epic(), linear_client: client) end)
 

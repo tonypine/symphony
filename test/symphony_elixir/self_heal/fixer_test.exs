@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.SelfHeal.FixerTest do
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.{Linear, RepoTeams, TicketState}
+  alias SymphonyElixir.{Linear, RepoTeams, RunStore, TicketState}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.SelfHeal.Fixer
 
@@ -21,13 +21,8 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     def list_all_ticket_states, do: Process.get(:records, [])
   end
 
-  # The tracker the fixer reads a filed ticket back from and comments on.
+  # The tracker the fixer comments on; it has nothing to read a filed ticket back with.
   defmodule Tracker do
-    def fetch_issue_states_by_ids(ids) do
-      Process.put(:read_back, ids)
-      Process.get(:read_back_result, {:ok, [%Issue{id: "i1", identifier: "TP-900", title: "Self-heal"}]})
-    end
-
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
       Process.get(:comment_result, :ok)
@@ -89,7 +84,17 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
         "data" => %{
           "issueCreate" => %{
             "success" => true,
-            "issue" => %{"id" => "i1", "identifier" => "TP-900", "url" => "https://linear.app/acme/issue/TP-900"}
+            "issue" => %{
+              "id" => "i1",
+              "identifier" => "TP-900",
+              "url" => "https://linear.app/acme/issue/TP-900",
+              "title" => "Self-heal: repair the qa_environment block",
+              "state" => %{"name" => "Todo"},
+              "team" => %{"key" => "TP", "name" => "Symphony"},
+              "project" => %{"id" => "p1", "name" => "Fix Project", "slugId" => "a1abb875ac02"},
+              "labels" => %{"nodes" => []},
+              "createdAt" => "2026-12-01T10:00:00Z"
+            }
           }
         }
       }
@@ -101,6 +106,8 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     Application.put_env(:symphony_elixir, :linear_client_module, LinearClient)
 
     on_exit(fn ->
+      RunStore.delete_ticket_state("i1")
+
       if previous do
         Application.put_env(:symphony_elixir, :linear_client_module, previous)
       else
@@ -112,21 +119,12 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
   end
 
   # The scope repo, and the issue filter its route polls with (no assignee unless a test gives one).
-  # A filed ticket is read back through `Tracker` and observed into the records `Store` lists.
   defp repo(team, projects, scope_filter \\ {:ok, %{}}) do
     [
       repo: fn _scope -> {:ok, %{team: team, projects: projects}} end,
       scope_filter: fn _repo -> scope_filter end,
-      tracker: Tracker,
-      store: Store,
-      observe: &observe/2
+      tracker: Tracker
     ]
-  end
-
-  defp observe(repo_key, issue) do
-    record = TicketState.new(repo_key, issue.id, %{issue_identifier: issue.identifier})
-    Process.put(:records, [record | Process.get(:records, [])])
-    Process.get(:observe_result, {:ok, :updated})
   end
 
   defp assignee_filter(ids), do: {:ok, %{"assignee" => %{"id" => %{"in" => ids}}}}
@@ -160,8 +158,7 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
           send(self(), {:scope_filter, repo})
           assignee_filter(["viewer-id"])
         end,
-        tracker: Tracker,
-        observe: &observe/2
+        tracker: Tracker
       ]
 
       assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, %Issue{assignee_id: "someone-else"}), opts)
@@ -290,24 +287,38 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
   describe "a fix ticket it files" do
     import ExUnit.CaptureLog
 
-    test "is on Symphony's records at once, so its evidence attaches with no webhook or poll between" do
-      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"]))
-      assert Process.get(:read_back) == ["i1"]
-      assert [%{repo_key: @scope, issue_id: "i1"}] = Process.get(:records)
+    test "is on Symphony's records at once, from the create's answer, so its evidence attaches with no read of Linear" do
+      parent = %Issue{id: "affected-id", identifier: "TP-1", title: "The affected ticket"}
+      attrs = Map.merge(create_attrs(), %{issue: parent, parent_id: "affected-id", labels: ["tech debt"]})
+      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(attrs, repo("TP", ["Fix Project"]))
 
-      assert :ok = Fixer.attach("TP-900", "the evidence", repo("TP", ["Fix Project"]))
+      # The only requests are the filing's and the label's: nothing reads the ticket back.
+      refute Enum.any?(Process.get(:graphql_calls), fn {query, _variables} -> query =~ "SymphonyLinearIssuesById" end)
+
+      record = "i1" |> RunStore.get_ticket_state() |> TicketState.normalize()
+
+      assert %{
+               repo_key: @scope,
+               issue_identifier: "TP-900",
+               title: "Self-heal: repair the qa_environment block",
+               phase: "Todo",
+               priority: 2,
+               labels: ["tech debt"],
+               url: "https://linear.app/acme/issue/TP-900",
+               observed_from: :filed,
+               parent: %{identifier: "TP-1", title: "The affected ticket"}
+             } = record
+
+      assert %{key: "TP"} = record.team
+
+      assert :ok = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
       assert Process.get(:comment) == {"i1", "the evidence"}
     end
 
-    test "stays filed when it can't be read back or recorded, and says so" do
-      Process.put(:read_back_result, {:error, :rate_limited})
-      log = capture_log(fn -> assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"])) end)
-      assert log =~ "Could not put TP-900 on Symphony's records once filed: {:error, :rate_limited}"
-
-      Process.delete(:read_back_result)
-      Process.put(:observe_result, {:error, :store_down})
-      log = capture_log(fn -> assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"])) end)
-      assert log =~ "Could not put TP-900 on Symphony's records once filed: {:error, :store_down}"
+    test "stays filed when it can't be recorded, and says so" do
+      log = capture_log(fn -> assert {:ok, %{identifier: "TP-900"}} = Fixer.create(%{create_attrs() | scope: nil}, repo("TP", ["Fix Project"])) end)
+      assert log =~ "Could not put TP-900 on Symphony's records once filed: :no_record_key"
+      assert RunStore.get_ticket_state("i1") == nil
     end
   end
 

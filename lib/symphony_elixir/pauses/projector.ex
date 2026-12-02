@@ -71,6 +71,7 @@ defmodule SymphonyElixir.Pauses.Projector do
 
   alias SymphonyElixir.{DescriptionLock, IssueSummary, RunStore}
   alias SymphonyElixir.HumanActions.Request
+  alias SymphonyElixir.Linear.Usage
   alias SymphonyElixir.{TicketDescription, TicketProjection, TicketSignals, TicketState, Tracker, Walkthrough}
 
   @blocked "Blocked"
@@ -206,11 +207,17 @@ defmodule SymphonyElixir.Pauses.Projector do
   @doc """
   Writes what `desired/1` gives for `record` and differs from what was last applied: each label to
   set or clear, and the description when its hash changed. Records what landed in `projected`; a write
-  that fails marks the projection pending and is returned.
+  that fails marks the projection pending and is returned. Its Linear requests are audited as the
+  ticket's, under the caller of the process that asked for it, else `pause_projector`.
   """
   @spec apply(map(), [opt()]) :: :ok | {:error, term()}
   def apply(record, opts \\ []) do
     record = TicketState.normalize(record)
+    ticket = %{issue_id: record.issue_id, repo_key: record.repo_key}
+    Usage.with_default_caller(:pause_projector, fn -> Usage.with_context(ticket, fn -> project(record, opts) end) end)
+  end
+
+  defp project(record, opts) do
     tracker = Keyword.get(opts, :tracker, Tracker)
     events = history(record.issue_id)
     desired = desired(record, events)

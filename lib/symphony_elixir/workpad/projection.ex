@@ -33,7 +33,7 @@ defmodule SymphonyElixir.Workpad.Projection do
   require Logger
 
   alias SymphonyElixir.{Config, RunStore, Workpad}
-  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Linear.{Issue, Usage}
   alias SymphonyElixir.QaAgent.Report
 
   @step_types ["step.started", "step.completed"]
@@ -342,15 +342,22 @@ defmodule SymphonyElixir.Workpad.Projection do
   @doc """
   Projects `ticket`'s step events into its workpad (see the moduledoc) on a Linear tracker; any
   other tracker, a ticket with no step event, and one with no workpad comment are left as they
-  are. Serialized per ticket.
+  are. Serialized per ticket. Its Linear requests are audited as the ticket's
+  (`SymphonyElixir.Linear.Audit`), under the caller of the process that asked for it, else `workpad`.
   """
   @spec project_now({:ticket, String.t() | nil, String.t()}, [opt()]) :: :ok | {:error, term()}
-  def project_now({:ticket, _repo_key, issue_id}, opts \\ []) when is_binary(issue_id) do
+  def project_now({:ticket, repo_key, issue_id}, opts \\ []) when is_binary(issue_id) do
     settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0)
 
     if linear?(settings),
-      do: :global.trans(lock_id(issue_id), fn -> project(issue_id, Keyword.put(opts, :settings, settings)) end),
+      do: as_ticket(repo_key, issue_id, fn -> locked_project(issue_id, Keyword.put(opts, :settings, settings)) end),
       else: :ok
+  end
+
+  defp locked_project(issue_id, opts), do: :global.trans(lock_id(issue_id), fn -> project(issue_id, opts) end)
+
+  defp as_ticket(repo_key, issue_id, fun) do
+    Usage.with_default_caller(:workpad, fn -> Usage.with_context(%{issue_id: issue_id, repo_key: repo_key}, fun) end)
   end
 
   @doc """
