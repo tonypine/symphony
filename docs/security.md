@@ -607,8 +607,7 @@ On Linux, `bwrap` builds the same limits from mounts and namespaces:
 
 The dev server does not start on other systems; on macOS when `/usr/bin/sandbox-exec` is missing;
 and on Linux when `bwrap` or `socat` is not on `PATH`, or `bwrap` can't make its namespaces (no
-unprivileged user namespaces, or Docker's default seccomp profile, see
-[docker/README.md](../docker/README.md#verification-dev-server)). An agent run then fails with
+unprivileged user namespaces, or Docker's default seccomp profile). An agent run then fails with
 `verification_failed` before its first turn, and a QA `web` pass is `blocked`.
 
 Before the first dev server starts on macOS, Symphony checks the profile on this Mac with
