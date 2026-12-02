@@ -44,7 +44,8 @@ defmodule SymphonyElixir.TicketCreation do
   a new UUID by default) and `:linear` (`:async`, the default, runs the Linear create in a task;
   `:sync` runs it in the call; `:later` leaves it to the reconcile), `:task_supervisor` (the async
   create's, default `SymphonyElixir.TaskSupervisor`) and `:linear_opts`, passed to
-  `SymphonyElixir.LinearCopy.create/2`.
+  `SymphonyElixir.LinearCopy.create/2`, and `:record_ask` (the function that records the ask, default
+  `SymphonyElixir.TicketPlan.record_ask/4`).
   """
 
   require Logger
@@ -77,7 +78,7 @@ defmodule SymphonyElixir.TicketCreation do
          {:ok, prefix} <- prefix(request.repo, opts),
          {:ok, record} <- write(request, prefix, opts) do
       issue_id = record.issue_id
-      recorded_ask(request.repo, issue_id, request.ask)
+      recorded_ask(request.repo, issue_id, request.ask, opts)
       :ok = TicketSignals.sync_parent(issue_id)
       :ok = ObservabilityPubSub.broadcast_ticket_record_changed(request.repo, issue_id, [:phase, :title, :description, :priority, :parent])
       Orchestrator.queue_changed(Keyword.get(opts, :orchestrator, Orchestrator))
@@ -281,8 +282,8 @@ defmodule SymphonyElixir.TicketCreation do
   defp name_of(records, id), do: records |> Enum.find(&(&1.issue_id == id)) |> then(&if(&1, do: label(&1), else: id))
 
   # The ask is on the record as its description too, which Grooming records when this fails.
-  defp recorded_ask(repo, issue_id, ask) do
-    case TicketPlan.record_ask(repo, issue_id, ask, source: "control") do
+  defp recorded_ask(repo, issue_id, ask, opts) do
+    case Keyword.get(opts, :record_ask, &TicketPlan.record_ask/4).(repo, issue_id, ask, source: "control") do
       {:ok, _event} -> :ok
       {:error, reason} -> Logger.warning("Ticket created without its ask recorded issue_id=#{issue_id}: #{inspect(reason)}")
     end

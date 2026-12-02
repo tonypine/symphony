@@ -130,15 +130,13 @@ defmodule SymphonyElixir.LinearCopy do
 
   # What the record changed while the copy was behind: its phase, and the pause projector's writes.
   defp catch_up(issue_id, sent, opts) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = stored -> catch_up_record(TicketState.normalize(stored), sent, opts)
-      _none -> :ok
-    end
-
+    # A record deleted meanwhile has nothing to catch up.
+    with %{} = stored <- RunStore.get_ticket_state(issue_id), do: catch_up_record(stored, sent, opts)
     :ok
   end
 
-  defp catch_up_record(record, sent, opts) do
+  defp catch_up_record(stored, sent, opts) do
+    record = TicketState.normalize(stored)
     tracker = Keyword.get(opts, :tracker, Tracker)
     sent_state = if sent, do: sent.state
 

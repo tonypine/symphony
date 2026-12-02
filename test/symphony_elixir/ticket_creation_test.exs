@@ -42,7 +42,11 @@ defmodule SymphonyElixir.TicketCreationTest do
 
     def fetch_issue_states_by_ids(ids) do
       notify({:fetch_issue_states_by_ids, ids})
-      {:ok, Application.get_env(:symphony_elixir, :ticket_creation_by_id, []) |> Enum.filter(&(&1.id in ids))}
+
+      case Application.get_env(:symphony_elixir, :ticket_creation_by_id, []) do
+        {:error, _reason} = error -> error
+        issues -> {:ok, Enum.filter(issues, &(&1.id in ids))}
+      end
     end
 
     def update_issue_state(issue_id, state) do
@@ -231,6 +235,7 @@ defmodule SymphonyElixir.TicketCreationTest do
         {Map.delete(base, :priority), "priority is required"},
         {Map.put(base, :priority, "soon"), ~s("soon" is not a Linear priority: use one of none, urgent, high, medium, low.)},
         {Map.put(base, :parent, "TP-404"), ~s(Symphony doesn't track the parent "TP-404")},
+        {Map.put(base, :parent, 5), "Symphony doesn't track the parent 5"},
         {Map.put(base, :depends_on, ["TP-20", "TP-405"]), ~s(Symphony doesn't track the dependency "TP-405")},
         {Map.put(base, :depends_on, "TP-20"), "depends_on must be a list of tickets"},
         {Map.put(base, :after, "TP-406"), "Symphony doesn't track TP-406, so it can't place a ticket next to it"},
@@ -242,6 +247,7 @@ defmodule SymphonyElixir.TicketCreationTest do
       end
 
       assert counts(repo_key) == before
+      assert {:error, {:invalid, "repo is required"}} = TicketCreation.create(%{})
     end
 
     test "a place that breaks the queue is a conflict, and creates nothing", %{repo_key: repo_key} do
@@ -364,6 +370,12 @@ defmodule SymphonyElixir.TicketCreationTest do
       assert :ok = LinearCopy.create(issue_id, @linear_opts)
       assert_received {:create_issue, %{parent_id: nil, assignee_id: nil}}
 
+      # A parent Symphony no longer tracks: the issue lands with no parent.
+      other_id = create!(%{parent: "TP-1"})
+      :ok = RunStore.update_ticket_state(other_id, %{parent: %{identifier: "TP-404", title: "Gone"}})
+      assert :ok = LinearCopy.create(other_id, @linear_opts)
+      assert_received {:create_issue, %{parent_id: nil}}
+
       # A record no ticket created: nothing to create.
       assert :ok = LinearCopy.create("ghost-child", @linear_opts)
       assert :ok = LinearCopy.create("no-such-ticket", @linear_opts)
@@ -382,6 +394,24 @@ defmodule SymphonyElixir.TicketCreationTest do
       assert_received {:update_issue_state, ^issue_id, "Todo"}
       assert %{key: "ACME-77", url: "https://linear.app/acme/issue/ACME-77"} = TicketState.reference(stored(issue_id), "linear")
       refute TicketState.linear_behind?(stored(issue_id))
+    end
+
+    test "a create and a read back that both fail keep the copy behind with the create's error" do
+      issue_id = create!()
+      Application.put_env(:symphony_elixir, :ticket_creation_create, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :ticket_creation_by_id, {:error, :read_down})
+
+      capture_log(fn -> assert {:error, :linear_down} = LinearCopy.create(issue_id, @linear_opts) end)
+      assert TicketState.linear_behind?(stored(issue_id))
+    end
+
+    test "an ask the record can't hold yet still leaves the ticket created", %{repo_key: repo_key} do
+      params = %{"repo" => repo_key, "title" => "T", "ask" => "A", "priority" => "low"}
+      refuse = fn _repo, _issue_id, _ask, _opts -> {:error, :events_down} end
+
+      log = capture_log(fn -> assert {:ok, %{issue_id: _id}} = TicketCreation.create(params, linear: :later, record_ask: refuse) end)
+      assert log =~ "Ticket created without its ask recorded"
+      assert length(RunStore.list_all_ticket_states()) == 1
     end
 
     test "the chosen id is a version 4 UUID, new each time" do
