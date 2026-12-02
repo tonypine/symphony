@@ -43,7 +43,17 @@ defmodule SymphonyElixirWeb.ViewsReadTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
 
     ticket("t-1401", "TP-1401", "Done", 1)
-    ticket("t-1402", "TP-1402", "Plan Review", 2)
+    # A ticket that waits on a person: its run asked a question.
+    ticket("t-1402", "TP-1402", "In Progress", 2)
+
+    :ok =
+      RunStore.update_ticket_state("t-1402", %{
+        pause: %{
+          subject: {:ticket, @repo, "t-1402"},
+          reasons: [%{kind: :question, waits_on: %{question_id: "q-2"}, text: "Waiting for your answer", set_at: ~U[2026-11-10 03:00:00Z]}]
+        }
+      })
+
     ticket("t-1403", "TP-1403", "Todo", 3)
     ticket("t-1404", "TP-1404", "Backlog", 1)
     ticket("t-1405", "TP-1405", "Todo", 1)

@@ -1,39 +1,15 @@
 {% comment %}
 name: ticket_types
-description: Per-type steps for a ticket labelled type:bug, type:feature or plan, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket.
+description: Per-type steps for a ticket labelled type:bug or type:feature, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket.
 vars: [issue]
 
 Render it with a left-trimming render tag (a dash after its opening brace): each
 branch starts with its own blank line, so an untyped ticket's prompt stays
 byte-identical to one without the render. When a ticket has several type labels,
-`plan` wins over `type:bug`, and `type:bug` over `type:feature`. The templates the
+`type:bug` wins over `type:feature`. The templates the
 operator writes these tickets from live in `docs/ticket-templates/`.
 {% endcomment %}
-{%- if issue.labels contains "plan" or issue.labels contains "breakdown" %}
-
-## Ticket type: plan
-
-This ticket has the `plan` label (or `breakdown`, its older name). The operator
-may have written it from the Plan template: `Vision`, `Context`, `Constraints`,
-`Quality bar`, `Artifacts wanted` and `Done when`. Every run on it follows
-`Parent tickets`, and the `Plan pipeline` when it has an `Artifacts wanted`
-section.
-
-- A plan ticket is never sent back for missing input and has no readiness check.
-  Do not use the clarification escape hatch for a thin or unclear ask, even one
-  with only a `Vision`.
-- Turn each open question into a decision: the options, the default you recommend
-  and why. Go on with that default, and list every decision under a `Decisions`
-  heading where the plan is handed over for review, so the operator answers them
-  all in that single review.
-- With no box checked under `Artifacts wanted`, or no such section, the plan is a
-  plain split into sub-tickets.
-- `Constraints` and `Quality bar` bind every sub-ticket: repeat the ones that
-  apply in its description when you file it. `Done when` is what the whole must
-  achieve: it stays in the parent's ask, and the checks of the parent's plan in
-  Symphony's record carry it, which the epic review resolves once every
-  sub-ticket is done.
-{%- elsif issue.labels contains "type:bug" %}
+{%- if issue.labels contains "type:bug" %}
 
 ## Ticket type: bug
 

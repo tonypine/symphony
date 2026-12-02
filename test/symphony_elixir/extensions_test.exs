@@ -5,7 +5,6 @@ defmodule SymphonyElixir.ExtensionsTest do
 
   alias Mix.Tasks.Symphony.Audit
   alias SymphonyElixir.{AuditLog, RetiredStates, StrayProcesses, TicketEvents, TicketMoves, TicketState}
-  alias SymphonyElixir.Inbox.ReviewBrief
   alias SymphonyElixir.Linear.{Adapter, Client, Usage}
   alias SymphonyElixir.Pauses.Backfill, as: PauseBackfill
   alias SymphonyElixir.PrDecision.Facts
@@ -1049,7 +1048,6 @@ defmodule SymphonyElixir.ExtensionsTest do
              "ticket" => %{"title" => nil, "phase" => nil, "priority" => nil, "labels" => [], "description" => nil, "references" => [], "linear_behind" => false},
              "verdicts" => [],
              "watch" => nil,
-             "plan_brief" => nil,
              "situation" => issue_payload["situation"],
              "lifecycle" => issue_payload["lifecycle"],
              "phase_path" => issue_payload["phase_path"],
@@ -1102,7 +1100,6 @@ defmodule SymphonyElixir.ExtensionsTest do
              "ticket" => %{"title" => nil, "phase" => nil, "priority" => nil, "labels" => [], "description" => nil, "references" => [], "linear_behind" => false},
              "verdicts" => [],
              "watch" => nil,
-             "plan_brief" => nil,
              "situation" => watching_payload["situation"],
              "lifecycle" => watching_payload["lifecycle"],
              "phase_path" => watching_payload["phase_path"],
@@ -1695,6 +1692,13 @@ defmodule SymphonyElixir.ExtensionsTest do
     assert json_response(get(build_conn(), "/unknown"), 404) ==
              %{"error" => %{"code" => "not_found", "message" => "Route not found"}}
 
+    # The retired plan moves answer as any move the control API doesn't know.
+    unknown = json_response(post(build_conn(), "/api/v1/control/not_a_move", %{"issue_identifier" => "MT-1"}), 404)
+
+    for move <- ~w(approve_plan rework decisions changes) do
+      assert json_response(post(build_conn(), "/api/v1/control/#{move}", %{"issue_identifier" => "MT-1"}), 404) == unknown
+    end
+
     state_payload = json_response(get(build_conn(), "/api/v1/state"), 200)
 
     assert state_payload ==
@@ -1738,7 +1742,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     # are not read.
     for {id, identifier, phase, fields} <- [
           {"issue-MT-3", "MT-3", "Todo", %{created_at: ~U[2026-10-01 09:00:00Z]}},
-          {"issue-MT-2", "MT-2", "Plan Review", %{created_at: ~U[2026-10-01 10:00:00Z]}},
+          {"issue-MT-2", "MT-2", "Backlog", %{created_at: ~U[2026-10-01 10:00:00Z]}},
           {"issue-http", "MT-HTTP", "In Progress", %{created_at: ~U[2026-10-01 10:00:00Z]}},
           {"issue-MT-1", "MT-1", "Done", %{phase_at: ~U[2026-10-02 10:00:00Z]}}
         ] do
@@ -1755,8 +1759,8 @@ defmodule SymphonyElixir.ExtensionsTest do
     # ticket that only carries the plan label: it is not listed.
     parents = [
       {"MT-DONE", "Done", %{phase_at: DateTime.utc_now()}, [link.("MT-D1", "issue-MT-D1", "Done")], true},
-      {"MT-REVIEW", "Plan Review", %{}, [link.("MT-R1", "issue-MT-R1", "Backlog")], true},
-      {"MT-PLAN", "Waiting on sub-tickets", %{}, [link.("MT-3", "issue-MT-3", "Todo"), link.("MT-2", "issue-MT-2", "Plan Review"), link.("MT-HTTP", "issue-http", "In Progress")], true},
+      {"MT-REVIEW", "Epic Review", %{}, [link.("MT-R1", "issue-MT-R1", "Backlog")], true},
+      {"MT-PLAN", "Waiting on sub-tickets", %{}, [link.("MT-3", "issue-MT-3", "Todo"), link.("MT-2", "issue-MT-2", "Backlog"), link.("MT-HTTP", "issue-http", "In Progress")], true},
       {"MT-QUEUED", "Waiting on sub-tickets", %{}, [link.("MT-LANDED", landed_id, "Done")], true},
       {"MT-LABEL", "Waiting on sub-tickets", %{labels: ["plan"]}, [link.("MT-L1", "issue-MT-L1", "Todo")], false}
     ]
@@ -1889,8 +1893,6 @@ defmodule SymphonyElixir.ExtensionsTest do
     reason = %{kind: :environment, waits_on: waits_on, text: text, releasable: true, set_at: at, set_by: symphony}
     %{subject: :symphony, reasons: [reason], set_by: reason.set_by, since: at}
   end
-
-  defp plan_brief(markdown, at), do: %{brief: ReviewBrief.parse(markdown), sub_tickets: [], choices: [], read_at: at}
 
   @signing %{
     title: "Add the signing secret",
@@ -2044,8 +2046,8 @@ defmodule SymphonyElixir.ExtensionsTest do
     refute Map.has_key?(review, "est_minutes")
   end
 
-  # TP-892 waits on a decision that mentions TP-891 and #448; TP-923 is its parent, a plan in review
-  # whose brief mentions TP-947; TP-894 waits on its merge confirmation (#450); TP-900 is paused
+  # TP-892 waits on a decision that mentions TP-891 and #448; TP-923 is its parent, waiting on its
+  # sub-tickets; TP-894 waits on its merge confirmation (#450); TP-900 is paused
   # and TP-901 held by the quality gate, both mentioning TP-891.
   defp inbox_mentions_fixture(opts) do
     {inbox, orchestrator_name} = inbox_mentions_records(opts)
@@ -2089,11 +2091,7 @@ defmodule SymphonyElixir.ExtensionsTest do
       })
 
     plan =
-      inbox_record("TP-923", %{
-        phase: "Plan Review",
-        labels: ["plan"],
-        plan_brief: plan_brief("## Review brief\n\n**What to review:** the plan.\n\n- TP-947: decisions in your words.\n", ~U[2026-10-13 07:00:00Z])
-      })
+      inbox_record("TP-923", %{phase: "Waiting on sub-tickets"})
 
     blocked = inbox_record("TP-900", %{pause: env_pause("Waits on TP-891's fix to the review states", ~U[2026-10-13 06:00:00Z])})
 
@@ -2162,7 +2160,7 @@ defmodule SymphonyElixir.ExtensionsTest do
     payload = inbox_mentions_fixture([])
 
     assert Enum.map(payload["items"], &{&1["identifier"], &1["kind"]}) |> Enum.sort() ==
-             [{"TP-892", "action"}, {"TP-894", "action"}, {"TP-900", "blocked"}, {"TP-901", "clarify"}, {"TP-923", "plan"}]
+             [{"TP-892", "action"}, {"TP-894", "action"}, {"TP-900", "blocked"}, {"TP-901", "clarify"}]
 
     for item <- payload["items"] do
       assert is_map(item["references"]), item["identifier"]
@@ -2223,12 +2221,11 @@ defmodule SymphonyElixir.ExtensionsTest do
              "earlier_decisions" => [%{"at" => "2026-10-13T05:48:00Z", "title" => "Keep the old step", "answer" => "Keep it"}]
            }
 
-    # A pull request waiting on its merge confirmation, a plan, a paused ticket and a held one.
+    # A pull request waiting on its merge confirmation, a paused ticket and a held one.
     merge = inbox_item(payload, "TP-894")
     assert merge["review"]["confirm"] == "Merging"
     assert %{"kind" => "pull_request", "number" => 450} = merge["references"]["PR #450"]
 
-    assert %{"TP-947" => %{"kind" => "ticket", "state" => "Done", "waiting_on" => nil}} = inbox_item(payload, "TP-923")["references"]
     assert %{"TP-891" => %{"kind" => "ticket"}} = inbox_item(payload, "TP-900")["references"]
     assert %{"TP-891" => %{"kind" => "ticket"}} = inbox_item(payload, "TP-901")["references"]
   end
@@ -2289,7 +2286,7 @@ defmodule SymphonyElixir.ExtensionsTest do
   defmodule DrainStore do
     def list_all_ticket_states, do: Enum.map(Process.get(:drain_issues, []), &SymphonyElixir.TicketState.new("repo-drain", &1.id, &1))
 
-    def get_ticket_state("issue-gone"), do: SymphonyElixir.TicketState.new("repo-drain", "issue-gone", %{phase: "Plan Review"})
+    def get_ticket_state("issue-gone"), do: SymphonyElixir.TicketState.new("repo-drain", "issue-gone", %{phase: "Todo"})
     def get_ticket_state(_id), do: nil
   end
 
@@ -2316,7 +2313,7 @@ defmodule SymphonyElixir.ExtensionsTest do
                %{"issue_identifier" => "MT-DRAIN", "state" => "In Review", "wait" => "supervisor_check", "waits_on" => "a supervisor check of its PR"},
                %{"issue_identifier" => "issue-nourl", "wait" => "open_decision", "url" => nil}
              ],
-             "landed" => [%{"issue_identifier" => "MT-GONE", "from" => "Human Review", "to" => "Plan Review"}]
+             "landed" => [%{"issue_identifier" => "MT-GONE", "from" => "Human Review", "to" => "Todo"}]
            } = json_response(get(build_conn(), "/api/v1/state"), 200)["drain_report"]
   end
 
@@ -2329,21 +2326,14 @@ defmodule SymphonyElixir.ExtensionsTest do
       open_question("q-" <> title, %{@signing | title: title, options: options}, ago.(hours))
     end
 
-    brief = fn headline -> plan_brief("## Review brief\n\n**What to review:** #{headline}\n", now) end
-
-    plan = fn identifier, headline, hours ->
-      inbox_record(identifier, %{phase: "Plan Review", phase_at: ago.(hours), labels: ["plan"], plan_brief: brief.(headline)})
-    end
-
     options = [%{label: "Ship it", effect: "It merges", recommended: true}]
 
     inbox =
       record_inbox([
-        inbox_record("MT-PR", %{phase: "Plan Review", phase_at: ago.(1), questions: [ask.("The retry fix", options, 1)]}),
+        inbox_record("MT-PR", %{phase: "QA", phase_at: ago.(1), questions: [ask.("The retry fix", options, 1)]}),
         inbox_record("MT-UNKNOWN", %{pause: env_pause("Waits on the registry token", nil)}),
-        plan.("MT-PLAN", "The split into four sub-tickets", 3),
         inbox_record("MT-ACTION", %{phase_at: ago.(2), questions: [ask.("Pick a name", [], 2)]}),
-        plan.("MT-APPROVED", "Approved already", 4),
+        inbox_record("MT-APPROVED", %{phase: "QA", phase_at: ago.(4), questions: [ask.("Answered already", [], 4)]}),
         inbox_record("MT-HTTP", %{pause: env_pause("Running again", ago.(5))})
       ])
 
@@ -2357,7 +2347,7 @@ defmodule SymphonyElixir.ExtensionsTest do
       seconds_since_last_run: nil
     }
 
-    in_review = %{approved | issue_id: "issue-MT-PR", identifier: "MT-PR", state: "Plan Review"}
+    in_review = %{approved | issue_id: "issue-MT-PR", identifier: "MT-PR", state: "QA"}
     snapshot = static_snapshot()
     snapshot = %{snapshot | watching: snapshot.watching ++ [approved, in_review], running: Enum.map(snapshot.running, &%{&1 | issue_id: "issue-MT-HTTP"})}
     orchestrator_name = Module.concat(__MODULE__, :WaitingOnYouOrchestrator)
@@ -2372,27 +2362,25 @@ defmodule SymphonyElixir.ExtensionsTest do
     start_test_endpoint(orchestrator: orchestrator_name, inbox: inbox, snapshot_timeout_ms: 50)
 
     waiting = json_response(get(build_conn(), "/api/v1/state"), 200)["waiting_on_you"]
-    assert Enum.map(waiting, & &1["issue_identifier"]) == ["MT-PLAN", "MT-ACTION", "MT-PR", "MT-UNKNOWN"]
+    assert Enum.map(waiting, & &1["issue_identifier"]) == ["MT-ACTION", "MT-PR", "MT-UNKNOWN"]
 
     assert [
              %{
-               "issue_id" => "issue-MT-PLAN",
-               "title" => "Title of MT-PLAN",
-               "url" => "https://linear.app/example/issue/MT-PLAN",
-               "state" => "Plan Review",
-               "kind" => "plan",
+               "issue_id" => "issue-MT-ACTION",
+               "title" => "Title of MT-ACTION",
+               "url" => "https://linear.app/example/issue/MT-ACTION",
+               "kind" => "action",
                "decision" => false,
-               "headline" => "The split into four sub-tickets",
+               "headline" => "Pick a name",
                "waiting_since" => waiting_since,
                "waiting_seconds" => waiting_seconds
              },
-             %{"kind" => "action", "decision" => false, "headline" => "Pick a name"},
-             %{"kind" => "action", "decision" => true, "state" => "Plan Review", "headline" => "The retry fix"},
+             %{"kind" => "action", "decision" => true, "state" => "QA", "headline" => "The retry fix"},
              %{"kind" => "blocked", "waiting_since" => nil, "waiting_seconds" => nil}
            ] = waiting
 
     assert is_binary(waiting_since)
-    assert waiting_seconds in 10_799..10_860
+    assert waiting_seconds in 7_199..7_260
   end
 
   test "the state api shows each repository's GitHub webhook delivery health" do

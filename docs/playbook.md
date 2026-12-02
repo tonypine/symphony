@@ -51,7 +51,7 @@ between them by number.
 
 The sections that read no ticket come first. The ones that read the ticket follow, after a
 marker line: the partials that take `issue` or `attempt` (`continuation_context`,
-`issue_context`, `ticket_types`, `plan_pipeline`), and any instruction file that names
+`issue_context`, `ticket_types`), and any instruction file that names
 `issue`, `attempt`, `pr`, `reviewer_comments`, `ci_failure` or `pr_conflict` in a Liquid tag.
 Each group keeps its slot order. The text before the marker is the same for every ticket, so
 the `claude` harness sends it as a system prompt, which the next ticket's session reads from
@@ -71,8 +71,6 @@ The slots:
 | 60 | `pr_feedback_sweep` |
 | 70 | `ci_triage` |
 | 80 | `escape_hatches` |
-| 90 | `parent_tickets` |
-| 94 | `plan_pipeline` (left-trimmed; only for a plan ticket with an `Artifacts wanted` section) |
 | 95 | `review_brief` |
 | 100 | `completion_bar` |
 | 110 | `guardrails` |
@@ -139,40 +137,19 @@ that still sets the key loads with a deprecation warning. Instruction files stil
 | `guardrails` | — | Cross-cutting safety and process guardrails for an issue run; repos append repo-specific guardrails after the render. |
 | `issue_context` | `issue` | Standard issue fields, description, linked issues, and sub-issues for the agent to act on. |
 | `out_of_scope_backlog` | — | Split work and file out-of-scope improvements as sub-issues of the current issue with linear_create_subissue instead of expanding scope. |
-| `parent_tickets` | — | Plan tickets (label plan, or breakdown, its older name) are groomed into sub-tickets; plan (new, resumed, revised, re-planned) runs never open a PR. The plan handoff waits in Plan Review, a change goes back through Rework, and the epic closes itself in Epic Review. |
-| `plan_pipeline` | `issue` | The stages a plan ticket with an Artifacts wanted section produces before its split (domain brief, journeys, Kano map, screens, decisions, implementation plan), one Linear document each, checked against a rubric per stage and handed over in one review; renders nothing for any other ticket. The split files no Final verification sub-ticket, because the epic closes itself in Epic Review. |
 | `pr_feedback_sweep` | — | Required sweep of all PR feedback channels; every actionable comment must be resolved or answered before the handoff to Code Review. |
 | `reproduce_and_blast_radius` | — | Capture a reproduction/acceptance signal and a blast-radius analysis before the first code edit. |
 | `review_brief` | — | One review brief per ticket, edited in place at every handoff: what to review, what changed, the decisions needed and the move that approves, changes or rejects. |
 | `scoped_tools` | — | How to discover and use the scoped linear_* and github_* tools Symphony injects for the current issue. |
 | `status_map` | — | Canonical Symphony issue state machine and what each state means for the agent. |
-| `ticket_types` | `issue` | Per-type steps for a ticket labelled type:bug, type:feature or plan, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket. |
+| `ticket_types` | `issue` | Per-type steps for a ticket labelled type:bug or type:feature, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket. |
 
-The plan flow in `parent_tickets` (plan run, single plan review, approval
-through `Waiting on sub-tickets`, epic review) is the base of the Director workflow:
-[ADR 0001](adr/0001-director-workflow.md) records the ticket types, the plan stages
-and where a plan's artifacts live.
-
-`parent_tickets`, `escape_hatches`, `completion_bar` and `default_posture` ask for the
+`escape_hatches`, `completion_bar` and `default_posture` ask for the
 review brief at their handoffs, so render `review_brief` in any workflow that renders
 them; `{% render "playbook" %}` already does. The brief is the one comment written for
 the person reviewing.
 
-`plan_pipeline` adds the plan stages to `parent_tickets` for a plan ticket written from the
-Plan template: a domain brief, user journeys, a Kano feature map, screens (a Linear document plus
-one self-contained HTML file) and decisions, each produced only when the ticket checks it under
-`Artifacts wanted`, then the implementation plan. It loads the
-[house standards](standards/house-standards.md), checks each artifact against a rubric and hands
-everything over in one review. [`ticket-templates/examples/plan.md`](ticket-templates/examples/plan.md)
-shows a filled plan ticket and what the run produces. It renders nothing for any other ticket,
-including a plan ticket with no `Artifacts wanted` section, which keeps today's plain split; render
-it with a left-trimming tag right after `parent_tickets`:
-
-```liquid
-{%- render "plan_pipeline", issue: issue %}
-```
-
-`ticket_types` routes a ticket by its type label (`type:bug`, `type:feature` or `plan`) and runs
+`ticket_types` routes a ticket by its type label (`type:bug` or `type:feature`) and runs
 the readiness check on bugs and features. The templates the operator writes those tickets from,
 and the steps to create them in Linear, are in [`ticket-templates/`](ticket-templates/README.md).
 It renders nothing for a ticket with no type label; render it with a left-trimming tag, so an
@@ -216,8 +193,6 @@ You are working on a Linear ticket `{{ issue.identifier }}`
 {% render "guardrails" %}
 <!-- repo-authored: extra guardrails, e.g. lock-file rule -->
 
-{% render "parent_tickets" %}
-{%- render "plan_pipeline", issue: issue %}
 {% render "review_brief" %}
 {% render "out_of_scope_backlog" %}
 {% render "dependency_guardrail", lockfile: "<your-lock-file>" %}

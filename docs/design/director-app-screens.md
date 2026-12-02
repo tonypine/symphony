@@ -8,8 +8,8 @@
   specimen, then every screen below, journey by journey, at the window's real size, with a Light/Dark switch. Open it
   in any browser, offline.
 - **Data:** every repo, ticket and number is made up.
-- **Since approval:** the acceptance gate, `In Review`, `Human Review` and `Final verification:` sign-offs were
-  retired while the app was built. The screens below keep the approved wording; how the app on `main` reads them is
+- **Since approval:** the acceptance gate, `In Review`, `Human Review`, `Plan Review` with its plan approval (D2a's
+  plan review) and `Final verification:` sign-offs were retired while the app was built. The screens below keep the approved wording; how the app on `main` reads them is
   in [Stories and journeys](director-app.md) (**Since approval**). The web dashboard was removed in
   [TP-1093](https://linear.app/tonypine/issue/TP-1093/remove-the-legacy-web-dashboard), and Open Web Dashboard with
   it (see DD6).

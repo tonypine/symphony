@@ -14,7 +14,6 @@ defmodule SymphonyElixir.Setup.Checks.StatusesTest do
     {"QA", "started", 3},
     {"Merging", "started", 4},
     {"Rework", "started", 5},
-    {"Plan Review", "started", 6},
     {"Epic Review", "started", 7},
     {"Waiting on sub-tickets", "started", 8},
     {"CI Fix", "started", 9},
@@ -85,12 +84,12 @@ defmodule SymphonyElixir.Setup.Checks.StatusesTest do
              %{label: "Team", value: "TP"},
              %{label: "State", value: "Epic Review"},
              %{label: "Type", value: "started"},
-             %{label: "After", value: "Plan Review"},
+             %{label: "After", value: "Rework"},
              %{label: "Set by", value: "issues.states.epic_review"}
            ]
 
-    # Halfway between Plan Review and the next started state, Waiting on sub-tickets.
-    assert problem.fix == %{kind: "linear", action: "create_state", team: "TP", name: "Epic Review", type: "started", after: "Plan Review", position: 7.0}
+    # Halfway between Rework and the next started state, Waiting on sub-tickets.
+    assert problem.fix == %{kind: "linear", action: "create_state", team: "TP", name: "Epic Review", type: "started", after: "Rework", position: 6.5}
   end
 
   test "a missing state goes after the last of its type, first of its type, or where Linear puts it" do
@@ -124,8 +123,8 @@ defmodule SymphonyElixir.Setup.Checks.StatusesTest do
   end
 
   test "Cancelled will do for Canceled, and a phase state turned off is not wanted" do
-    states!(["Canceled", "Plan Review"], [state("Cancelled", "canceled", 0)])
-    route!([%{key: "app", team: "TP"}], tracker_plan_review_state: nil)
+    states!(["Canceled", "Epic Review"], [state("Cancelled", "canceled", 0)])
+    route!([%{key: "app", team: "TP"}], tracker_phase_names: [epic_review: nil])
 
     assert %{problems: []} = check()
 

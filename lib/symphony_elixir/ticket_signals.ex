@@ -19,8 +19,7 @@ defmodule SymphonyElixir.TicketSignals do
   the ticket's repo at once (`SymphonyElixir.Orchestrator.request_refresh/2`), and writes the phase it
   entered on the ticket's record before its event (`record_phase/3`), the one place a move writes the
   record's phase. `SymphonyElixir.TransitionGuard` and `SymphonyElixir.DirectorMoves` call it before
-  Linear is asked, so the record holds a move before Linear's board shows it. A phase written into
-  `Plan Review` starts the capture of the plan's brief on the record (`SymphonyElixir.PlanBrief`).
+  Linear is asked, so the record holds a move before Linear's board shows it.
 
   An event that ends what a question belonged to withdraws the questions nobody needs any more once
   it is written (`SymphonyElixir.Questions.withdraw_lapsed/3`): a `merge settled` move, a move into
@@ -30,11 +29,11 @@ defmodule SymphonyElixir.TicketSignals do
 
   require Logger
 
-  alias SymphonyElixir.{Config, Orchestrator, PlanBrief, Questions, RunStore, TicketEvents, TicketState}
+  alias SymphonyElixir.{Config, Orchestrator, Questions, RunStore, TicketEvents, TicketState}
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixirWeb.ObservabilityPubSub
 
-  @phase_signals ["claim", "ci fix return", "rework answered", "review verdict", "merge settled", "restart", "deprioritized"]
+  @phase_signals ["claim", "ci fix return", "rework answered", "review verdict", "merge settled", "restart"]
   @mirrored_signals ["decision requested", "unblocked", "dispatch_loop", "ci_wait"]
   @review_signals ["code_review", "qa", "epic_review"]
   # A review's move signal that pauses the ticket on a decision instead of moving it.
@@ -43,8 +42,7 @@ defmodule SymphonyElixir.TicketSignals do
     "code_review" => "Code Review",
     "qa" => "QA",
     "epic_review" => "Epic Review",
-    "ci_fix" => "CI Fix",
-    "plan_review" => "Plan Review"
+    "ci_fix" => "CI Fix"
   }
   @notes %{
     "ci_wait_started" => "Waiting for CI",
@@ -99,8 +97,7 @@ defmodule SymphonyElixir.TicketSignals do
   (`announce_parent/1`). A phase
   written is announced as a change of the record's `phase`
   (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), so the PR watcher
-  re-decides the ticket at once, and a phase written into `Plan Review` starts the capture of the
-  plan's brief (`SymphonyElixir.PlanBrief.entered/4`). A record already in `phase` only takes the
+  re-decides the ticket at once. A record already in `phase` only takes the
   ownership, keeping when its phase was written, and is announced as nothing new. Best-effort like every
   recording here: a store failure is logged and swallowed. No-ops without a repo key, an issue id or
   a phase.
@@ -455,11 +452,10 @@ defmodule SymphonyElixir.TicketSignals do
   signal maps to carries `signal`, the name it mirrors, except a `note`, whose text names it.
 
     * A phase move (`claim`, `ci fix return`, `rework answered`, `review verdict`, `merge settled`, `restart`,
-      `deprioritized`, a `handoff` or `decision returned` that moved the ticket, the idle park's
-      `blocked`, a review's move after its verdict, a sub-issue's `plan verdict`) is
-      `phase.entered`, in the phase it entered.
+      a `handoff` or `decision returned` that moved the ticket, the idle park's
+      `blocked`, a review's move after its verdict) is `phase.entered`, in the phase it entered.
     * A tool hook's or the runner's `handoff` is `attempt.pushed`, keyed by its head.
-    * `fix verdict` and a plan parent's `plan verdict` are `verdict.recorded`.
+    * `fix verdict` is `verdict.recorded`.
     * A held `blocked` or `handoff_missing`, `unblocked`, `dispatch_loop`, `ci_wait`,
       `decision requested`, a review's merge confirmation or escalation, and a Decide that moved
       nothing are `:mirrored`.
@@ -518,12 +514,6 @@ defmodule SymphonyElixir.TicketSignals do
   end
 
   defp map_signal("fix verdict" = name, details), do: verdict("ci_fix", text(details, :outcome), text(details, :head), name)
-
-  defp map_signal("plan verdict" = name, details) do
-    if text(details, :sub_issue),
-      do: phase_entered(name, details),
-      else: verdict("plan_review", text(details, :outcome), nil, name)
-  end
 
   defp map_signal("decision returned" = name, details) do
     if text(details, :move) == "decide" and text(details, :from) == text(details, :to),
@@ -712,7 +702,6 @@ defmodule SymphonyElixir.TicketSignals do
       :ok ->
         :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, [:phase])
         :ok = announce_parent(issue_id)
-        PlanBrief.entered(repo_key, issue_id, phase)
 
       unchanged when unchanged in [:unchanged, :owned] ->
         :ok

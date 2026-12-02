@@ -123,8 +123,9 @@ public struct AuditRecord: Equatable, Identifiable {
     /// A Director move's name: "Approved the PR".
     static func moveTitle(_ move: String) -> String {
         switch move {
+        // Moves Symphony retired (the PR sign-off, and plan review's approve, rework and decisions); older audit
+        // records still name them.
         case "approve_plan": "Approved the plan"
-        // A move Symphony retired; older audit records still name it.
         case "approve_pr": "Approved the PR"
         case "rework": "Sent to Rework"
         case "decisions": "Sent decisions"

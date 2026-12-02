@@ -95,16 +95,16 @@ defmodule SymphonyElixir.Initiatives do
 
   @doc """
   The initiatives `read/1` gives over `opts`, each with what its sub-tickets wait on: `snapshot`'s
-  running tickets, the Inbox `inbox` lists, and the human review states of each repo (`settings_fun`).
+  running tickets and the Inbox `inbox` lists.
   """
-  @spec list(map(), [opt()], GenServer.name(), (String.t() -> term())) :: [map()]
-  def list(snapshot, opts \\ [], inbox \\ Inbox, settings_fun \\ &repo_settings/1) when is_map(snapshot) do
+  @spec list(map(), [opt()], GenServer.name()) :: [map()]
+  def list(snapshot, opts \\ [], inbox \\ Inbox) when is_map(snapshot) do
     running = FromRecord.working_ids(snapshot)
     you = snapshot |> Inbox.items(inbox) |> MapSet.new(& &1.issue_id)
 
     opts
     |> read()
-    |> Enum.map(&Initiative.live(&1, %{running: running, you: you, settings: settings_fun.(&1.repo_key)}))
+    |> Enum.map(&Initiative.live(&1, %{running: running, you: you}))
   end
 
   defp repo_settings(repo_key) when is_binary(repo_key) do

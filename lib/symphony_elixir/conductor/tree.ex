@@ -604,7 +604,7 @@ defmodule SymphonyElixir.Conductor.Tree do
     |> Enum.reduce_while(:ok, fn child, :ok ->
       ctx = %{repo_key: repos[child.identifier], issue_identifier: child.identifier}
 
-      case TransitionGuard.perform(child.id, :breakdown_promote, ctx, tracker: tracker(opts)) do
+      case TransitionGuard.perform(child.id, :sub_ticket_promote, ctx, tracker: tracker(opts)) do
         :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, "#{child.identifier} could not be moved to #{@todo}: #{inspect(reason)}"}}
       end
@@ -1339,7 +1339,7 @@ defmodule SymphonyElixir.Conductor.Tree do
       [] ->
         ctx = %{repo_key: child.repo, issue_identifier: child.identifier}
 
-        with {:error, reason} <- TransitionGuard.perform(child.id, :breakdown_promote, ctx, tracker: tracker(opts)),
+        with {:error, reason} <- TransitionGuard.perform(child.id, :sub_ticket_promote, ctx, tracker: tracker(opts)),
              do: {:error, "its move to #{@todo} (#{inspect(reason)})"}
 
       failed ->

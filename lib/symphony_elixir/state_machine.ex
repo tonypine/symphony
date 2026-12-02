@@ -8,11 +8,11 @@ defmodule SymphonyElixir.StateMachine do
   with a deprecation warning (`SymphonyElixir.Config.SystemSchema`).
 
   `active_states/1` is the configured active states plus the phase states (`code_review`, `qa`,
-  `epic_review`, `ci_fix`). `Plan Review` is a phase state too, but no run starts there: it is
-  person-owned, the machine only watches it for a person's handoff (`SymphonyElixir.PlanReview`
-  and the orchestrator's watching refresh), so it is deliberately not in the dispatch list — an
-  issue in it is never picked up.
+  `epic_review`, `ci_fix`), never a retired state (`SymphonyElixir.TransitionGuard.retired_states/0`,
+  `Plan Review` among them), even when the active states name it: no run starts there.
   """
+
+  alias SymphonyElixir.TransitionGuard
 
   # The phase states dispatch picks work up from.
   @phase_fields [:code_review_state, :qa_state, :epic_review_state, :ci_fix_state]
@@ -28,7 +28,6 @@ defmodule SymphonyElixir.StateMachine do
     :qa_state,
     "Merging",
     "Rework",
-    :plan_review_state,
     :epic_review_state,
     :waiting_on_sub_issues_state,
     :ci_fix_state,
@@ -44,7 +43,7 @@ defmodule SymphonyElixir.StateMachine do
 
   @doc """
   The states dispatch picks work up from for `settings`: the configured active states plus the
-  phase states, never `Plan Review`, even when the active states name it.
+  phase states, never a retired state.
   """
   @spec active_states(map() | nil) :: [String.t()]
   def active_states(settings) do
@@ -53,26 +52,20 @@ defmodule SymphonyElixir.StateMachine do
 
   @doc """
   The states dispatch picks work up from for bare tracker settings: the tracker's active states
-  plus its phase states, never its `Plan Review` state, even when the active states name it.
+  plus its phase states, never a retired state.
   """
   @spec tracker_active_states(map()) :: [String.t()]
   def tracker_active_states(tracker) when is_map(tracker), do: tracker_active_states(tracker, tracker)
 
   defp tracker_active_states(tracker, phase_source) do
     base = List.wrap(field(tracker, :active_states) || field(tracker, "active_states"))
-    states = Enum.uniq(base ++ phase_states(phase_source))
-
-    case phase_state(phase_source, :plan_review_state) do
-      plan_review when is_binary(plan_review) -> Enum.reject(states, &(normalize(&1) == normalize(plan_review)))
-      _plan_review -> states
-    end
+    (base ++ phase_states(phase_source)) |> Enum.uniq() |> Enum.reject(&TransitionGuard.retired_state?/1)
   end
 
   defp normalize(state), do: state |> to_string() |> String.trim() |> String.downcase()
 
   @doc """
   The configured phase state names dispatch picks work up from, present and non-empty.
-  `Plan Review` is not one of them: it is person-owned and never dispatched.
 
   Accepts the runtime settings struct, whose phase states sit under `tracker`, or a bare tracker
   map, whose fields sit at its top level.
@@ -90,7 +83,7 @@ defmodule SymphonyElixir.StateMachine do
 
   @doc """
   Every phase of the machine for `settings`, once each and in board order: `Backlog`, the active
-  states, the phase states (Code Review, QA, Plan Review, Epic Review, CI Fix), the waiting state
+  states, the phase states (Code Review, QA, Epic Review, CI Fix), the waiting state
   and the closed states, each by the name the workflow gives it. `dispatches` is true for a phase
   dispatch picks work up from (`active_states/1`), except the waiting state, where a plan parent
   waits on its sub-tickets and no run starts (`SymphonyElixir.SubIssueWait.held?/3`).
@@ -99,10 +92,9 @@ defmodule SymphonyElixir.StateMachine do
   def phases(settings) do
     tracker = field(settings, :tracker)
     waiting = phase_state(settings, :waiting_on_sub_issues_state)
-    plan_review = phase_state(settings, :plan_review_state)
     active = settings |> active_states() |> MapSet.new(&normalize/1)
     closed = tracker |> field(:terminal_states) |> List.wrap()
-    named = [plan_review, waiting] ++ phase_states(settings)
+    named = [waiting | phase_states(settings)]
 
     (["Backlog" | List.wrap(field(tracker, :active_states))] ++ named ++ closed)
     |> Enum.filter(&present_string?/1)

@@ -7,45 +7,30 @@ final class InboxTests: XCTestCase {
 
     func testTheInboxFixtureHasOneItemOfEachKindWithItsReview() throws {
         let inbox = try payload("inbox")
-        XCTAssertEqual(inbox.items.map(\.kind), [.plan, .pr, .action, .clarify, .blocked])
+        XCTAssertEqual(inbox.items.map(\.kind), [.pr, .action, .clarify, .blocked])
 
-        let plan = inbox.items[0]
-        XCTAssertEqual(plan.identifier, "SHOP-330")
-        XCTAssertEqual(plan.repoKey, "web-shop")
-        XCTAssertEqual(plan.age, "3 h 12 min")
-        guard case let .parsed(brief)? = plan.review.brief else { return XCTFail("the plan's brief didn't parse") }
-        XCTAssertEqual(brief.whatToReview.first?.links.first?.label, "Domain brief")
-        XCTAssertEqual(brief.moves.map(\.move), ["approve", "change", "reject"])
-        // The plan's questions are its requests, each as an action's: why, what waits, options with trade-offs.
-        XCTAssertEqual(plan.review.questions.map(\.commentID), ["q-330-1", "q-330-2"])
-        XCTAssertEqual(plan.review.questions[0].ifUnanswered, "SHOP-330 stays in Plan Review and none of its sub-tickets start.")
-        XCTAssertEqual(plan.review.questions[0].options.map(\.tradeoffs.count), [1, 1])
-        XCTAssertEqual(plan.review.questions[1].recommendationReason, "Refunds never convert.")
-        XCTAssertEqual(plan.review.decisions.map(\.initialPick), [0, 0])
-        XCTAssertEqual(plan.review.subTickets.map(\.identifier), (331...337).map { "SHOP-\($0)" })
-
-        let pr = try XCTUnwrap(inbox.items[1].review.pullRequest)
+        let pr = try XCTUnwrap(inbox.items[0].review.pullRequest)
         XCTAssertEqual(pr.url?.absoluteString, "https://github.com/acme/api/pull/412")
         XCTAssertEqual(pr.ci, .passed)
         XCTAssertEqual(pr.qaVerdict, "pass")
         XCTAssertEqual(pr.qaReport?.absoluteString, "https://linear.app/acme/issue/BIL-206#comment-5d1e0a2c")
         XCTAssertFalse(pr.hasRedCheck)
 
-        let action = try XCTUnwrap(inbox.items[2].review.action)
+        let action = try XCTUnwrap(inbox.items[1].review.action)
         XCTAssertEqual(action.steps.count, 4)
         XCTAssertEqual(action.unblocks, "the Release workflow on main")
         XCTAssertEqual(action.copyText?.split(separator: "\n").first, "1. Export the Developer ID certificate from Keychain Access as a .p12 file.")
 
-        let clarify = try XCTUnwrap(inbox.items[3].review.clarify)
+        let clarify = try XCTUnwrap(inbox.items[2].review.clarify)
         XCTAssertTrue(clarify.held)
         XCTAssertEqual(clarify.scoreLine, "3 of 10, passes at 6")
         XCTAssertEqual(clarify.roundLine, "Round 1 of 2")
         XCTAssertEqual(clarify.questions.count, 2)
 
-        let blocked = try XCTUnwrap(inbox.items[4].review.blocked)
+        let blocked = try XCTUnwrap(inbox.items[3].review.blocked)
         XCTAssertEqual(blocked.reason, "The run reported a block")
         XCTAssertEqual(blocked.nextLine, "Clears when the block is resolved; a person clears an access hold.")
-        XCTAssertEqual(inbox.items[4].state, "In Progress")
+        XCTAssertEqual(inbox.items[3].state, "In Progress")
         XCTAssertEqual(InboxReview.Blocked(reason: "Needs a key").nextLine, "Symphony lifts the hold when what it waits on clears.")
     }
 
@@ -54,14 +39,14 @@ final class InboxTests: XCTestCase {
     func testRowsNameTheirQuestionAndBlockedRowsReadThePauseFromTheState() throws {
         let raw = try payload("inbox-paused")
         let inbox = raw.withPauses(fromState: try Data(contentsOf: fixture("inbox-paused").appendingPathComponent("state.json")))
-        XCTAssertEqual(inbox.items.map(\.identifier), ["TP-923", "TP-892", "TP-895", "TP-896", "TP-897", "TP-898", "TP-899"])
+        XCTAssertEqual(inbox.items.map(\.identifier), ["TP-892", "TP-895", "TP-896", "TP-897", "TP-898", "TP-899"])
 
-        let action = try XCTUnwrap(inbox.items[1].review.action)
+        let action = try XCTUnwrap(inbox.items[0].review.action)
         XCTAssertEqual(action.questionID, "q-892")
         XCTAssertEqual(action.commentID, "c-892-request")
         XCTAssertEqual(action.answered, .question("q-892"))
 
-        let stopped = inbox.items[4]
+        let stopped = inbox.items[3]
         let stop = try XCTUnwrap(stopped.review.blocked)
         XCTAssertEqual(stopped.ask, "Stopped by you")
         XCTAssertEqual(stop.pauseReasons.map(\.kind), ["person"])
@@ -72,14 +57,14 @@ final class InboxTests: XCTestCase {
         // The hold's words are kept beside the pause, for a Symphony that stops sending it.
         XCTAssertEqual(stop.reason, "Stopped by you at 14:13. Unblock runs it again where it stopped; Restart starts it over from main.")
 
-        let landing = inbox.items[5]
+        let landing = inbox.items[4]
         let waits = try XCTUnwrap(landing.review.blocked)
         XCTAssertEqual(landing.ask, "Waiting for TP-891 to land first")
         XCTAssertTrue(waits.releasable)
         XCTAssertEqual(waits.reasonLines, ["Waiting for TP-891 to land first"])
         XCTAssertEqual(waits.nextLine, "Release it and it continues from where it stopped.")
 
-        let two = inbox.items[6]
+        let two = inbox.items[5]
         let both = try XCTUnwrap(two.review.blocked)
         XCTAssertEqual(two.ask, "Paused for 2 reasons")
         XCTAssertEqual(both.reasonLines, ["Waiting for the upload host to accept releases again", "Waiting for TP-893 to finish"])
@@ -88,7 +73,7 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(both.nextLine, "Release ends the waits you may release; it continues once the others clear on their own.")
 
         // The other rows are as Symphony sent them.
-        XCTAssertEqual(Array(inbox.items.prefix(4)), Array(raw.items.prefix(4)))
+        XCTAssertEqual(Array(inbox.items.prefix(3)), Array(raw.items.prefix(3)))
     }
 
     /// Against a Symphony that predates the question id and the pause the Inbox reads as it did: the answer names the
@@ -99,11 +84,11 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(inbox.withPauses(fromState: state), inbox)
         XCTAssertEqual(inbox.withPauses(fromState: nil), inbox)
         XCTAssertEqual(inbox.withPauses(fromState: Data("not json".utf8)), inbox)
-        XCTAssertEqual(inbox.items[1].review.action?.questionID, nil)
-        XCTAssertEqual(inbox.items[1].review.action?.answered, .comment("c-892-request"))
+        XCTAssertEqual(inbox.items[0].review.action?.questionID, nil)
+        XCTAssertEqual(inbox.items[0].review.action?.answered, .comment("c-892-request"))
 
-        let blocked = try XCTUnwrap(inbox.items[4].review.blocked)
-        XCTAssertEqual(inbox.items[4].ask, "The run reported a block")
+        let blocked = try XCTUnwrap(inbox.items[3].review.blocked)
+        XCTAssertEqual(inbox.items[3].ask, "The run reported a block")
         XCTAssertTrue(blocked.pauseReasons.isEmpty)
         XCTAssertNil(blocked.headline)
         XCTAssertFalse(blocked.stoppedByYou)
@@ -118,17 +103,17 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(newer.withPauses(fromState: moving), newer)
         // A blocked row without the hold's review still reads the pause.
         var bare = newer
-        bare.items[4].review.blocked = nil
+        bare.items[3].review.blocked = nil
         let read = bare.withPauses(fromState: try Data(contentsOf: fixture("inbox-paused").appendingPathComponent("state.json")))
-        XCTAssertEqual(read.items[4].review.blocked?.reasonLines, ["Stopped by you"])
-        XCTAssertNil(read.items[4].review.blocked?.reason)
+        XCTAssertEqual(read.items[3].review.blocked?.reasonLines, ["Stopped by you"])
+        XCTAssertNil(read.items[3].review.blocked?.reason)
     }
 
     func testTheDecisionFixtureResolvesEveryMentionAndWhereTheTicketSits() throws {
         let inbox = try payload("inbox-decision")
-        XCTAssertEqual(inbox.items.map(\.identifier), ["TP-923", "TP-892", "TP-895", "TP-896", "TP-897"])
+        XCTAssertEqual(inbox.items.map(\.identifier), ["TP-892", "TP-895", "TP-896", "TP-897"])
 
-        let decision = inbox.items[1]
+        let decision = inbox.items[0]
         XCTAssertEqual(Set(decision.references.keys), ["TP-891", "TP-892", "TP-880", "TP-893", "#448"])
         let action = try XCTUnwrap(decision.review.action)
         let text = [action.title, action.question, action.why, action.ifUnanswered, action.unblocks].compactMap { $0 }.joined(separator: " ")
@@ -169,13 +154,6 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(context.earlierDecisions.count, 1)
         XCTAssertEqual(context.earlierDecisions.first?.at, ISO8601DateFormatter().date(from: "2026-10-07T05:48:00Z"))
         XCTAssertEqual(context.earlierDecisions.first?.answer, "Remove it with the rest, in TP-880")
-
-        let plan = inbox.items[0]
-        guard case let .parsed(brief)? = plan.review.brief else { return XCTFail("the plan's brief didn't parse") }
-        XCTAssertTrue(brief.whatToReview.first?.text.contains("TP-947") ?? false)
-        guard case let .ticket(tp947)? = plan.references["TP-947"] else { return XCTFail("TP-947 isn't a ticket") }
-        XCTAssertEqual(tp947.waitingOn, "you")
-        XCTAssertEqual(plan.context, TicketContext())
     }
 
     func testAnItemFromAnOlderSymphonyOrWithAnUnknownReferenceStillDecodes() throws {
@@ -220,7 +198,7 @@ final class InboxTests: XCTestCase {
     }
 
     func testTheBadgeTheMenuTheTileAndTheInboxAgreeOnTheCount() throws {
-        for name in ["inbox", "inbox-empty", "inbox-decision", "inbox-paused", "inbox-unasked-choices"] {
+        for name in ["inbox", "inbox-empty", "inbox-decision", "inbox-paused"] {
             let inbox = try payload(name)
             let stateData = try Data(contentsOf: fixture(name).appendingPathComponent("state.json"))
             let state = try XCTUnwrap(OverviewState.decode(stateData))
@@ -235,23 +213,6 @@ final class InboxTests: XCTestCase {
             XCTAssertEqual(StatusMenu.waitingMenu(status).tickets.map(\.identifier), Array(inbox.items.map(\.identifier).prefix(5)), name)
         }
         XCTAssertTrue(InboxList(items: try payload("inbox-empty").items).isEmpty)
-    }
-
-    func testTheUnaskedChoicesFixtureShowsTheWarningOnItsPlanAndTheApproveSheet() throws {
-        let inbox = try payload("inbox-unasked-choices")
-        let plan = try XCTUnwrap(inbox.items.first { $0.identifier == "SHOP-330" })
-        let warning = try XCTUnwrap(plan.review.unaskedChoicesWarning)
-        XCTAssertEqual(plan.review.unaskedChoices.count, 4)
-        XCTAssertTrue(warning.hasPrefix("4 choices not asked: the planning run reached its limit of questions."))
-
-        let stays = ConsequenceSheet(move: .approvePlan, item: plan).stays
-        XCTAssertTrue(stays.hasPrefix(warning))
-        for title in plan.review.unaskedChoices {
-            XCTAssertTrue(warning.contains(title), title)
-        }
-        // Only the plan carries it, and the plain `inbox` fixture stays without.
-        XCTAssertEqual(inbox.items.filter { $0.review.unaskedChoicesWarning != nil }.map(\.identifier), ["SHOP-330"])
-        XCTAssertTrue(try payload("inbox").items.allSatisfy { $0.review.unaskedChoicesWarning == nil })
     }
 
     func testTheMenuAndItsNotificationCallARequestWithOptionsADecisionAsTheInboxDoes() throws {
@@ -292,11 +253,10 @@ final class InboxTests: XCTestCase {
         guard case let .state(snapshot) = SymphonyState.poll(data: data, statusCode: 200) else { return XCTFail("not a state") }
         let menu = StatusMenu.waitingMenu(.running(snapshot, external: true))
         XCTAssertEqual(menu.tickets.map(\.kind.symbol), [
-            "doc.text.magnifyingglass", "arrow.triangle.pull", "hand.raised", "questionmark.bubble", "hand.raised.slash",
+            "arrow.triangle.pull", "hand.raised", "questionmark.bubble", "hand.raised.slash",
         ])
-        XCTAssertEqual(menu.tickets.first?.issueID, "i-330")
-        XCTAssertEqual(menu.tickets.first?.repoKey, "web-shop")
-        XCTAssertEqual(StatusMenu.waitingLine(menu.tickets[3]), "SHOP-341 · Clarify · Answer the quality gate's questions · 10m")
+        XCTAssertEqual(menu.tickets.first?.issueID, "i-206")
+        XCTAssertEqual(StatusMenu.waitingLine(menu.tickets[2]), "SHOP-341 · Clarify · Answer the quality gate's questions · 10m")
         XCTAssertEqual(StateSnapshot.WaitingTicket.Kind.other("audit").symbol, SymphonyView.inbox.symbol)
     }
 
@@ -305,7 +265,7 @@ final class InboxTests: XCTestCase {
     func testGroupsByKindOldestFirstAndSaysWhatTheScopeHides() {
         let items = [
             item("A-1", .pr, repo: "api", seconds: 60),
-            item("W-1", .plan, repo: "web", seconds: 600),
+            item("W-1", .clarify, repo: "web", seconds: 600),
             item("A-2", .pr, repo: "api", seconds: 3_600),
             item("A-3", .pr, repo: "api", seconds: nil),
             item("W-2", .clarify, repo: "web", seconds: 30),
@@ -313,10 +273,11 @@ final class InboxTests: XCTestCase {
             item("W-3", .blocked, repo: "web", seconds: 900),
         ]
         let all = InboxList(items: items)
-        XCTAssertEqual(all.groups.map(\.title), ["Plans", "Pull requests", "Actions", "Clarify", "Blocked"])
-        XCTAssertEqual(all.groups.map(\.id), ["plan", "pr", "action", "clarify", "blocked"])
-        XCTAssertEqual(all.groups[1].items.map(\.identifier), ["A-2", "A-1", "A-3"])
-        XCTAssertEqual(all.ordered.map(\.identifier), ["W-1", "A-2", "A-1", "A-3", "D-1", "W-2", "W-3"])
+        XCTAssertEqual(all.groups.map(\.title), ["Pull requests", "Actions", "Clarify", "Blocked"])
+        XCTAssertEqual(all.groups.map(\.id), ["pr", "action", "clarify", "blocked"])
+        XCTAssertEqual(all.groups[0].items.map(\.identifier), ["A-2", "A-1", "A-3"])
+        XCTAssertEqual(all.groups[2].items.map(\.identifier), ["W-1", "W-2"])
+        XCTAssertEqual(all.ordered.map(\.identifier), ["A-2", "A-1", "A-3", "D-1", "W-1", "W-2", "W-3"])
         XCTAssertNil(all.hiddenLine)
         XCTAssertEqual(all.totalCount, 7)
 
@@ -336,10 +297,10 @@ final class InboxTests: XCTestCase {
     func testTheDecisionFixtureReadsQuestionFirstWithItsStoryAndThreeOptionCards() throws {
         let inbox = try payload("inbox-decision")
         let list = InboxList(items: inbox.items)
-        XCTAssertEqual(list.groups.map(\.title), ["Plans", "Pull requests", "Decisions", "Clarify", "Blocked"])
-        XCTAssertEqual(list.groups.map(\.id), ["plan", "pr", "decision", "clarify", "blocked"])
+        XCTAssertEqual(list.groups.map(\.title), ["Pull requests", "Decisions", "Clarify", "Blocked"])
+        XCTAssertEqual(list.groups.map(\.id), ["pr", "decision", "clarify", "blocked"])
 
-        let decision = inbox.items[1]
+        let decision = inbox.items[0]
         XCTAssertTrue(decision.isDecision)
         XCTAssertTrue(decision.answerable)
         XCTAssertEqual(decision.kindWord, "Decision")
@@ -375,13 +336,11 @@ final class InboxTests: XCTestCase {
         decision.review.action = InboxReview.Action(steps: [], options: [.init(label: "Yes", effect: nil, recommended: true)])
         var steps = item("S-1", .action, seconds: 20)
         steps.review.action = InboxReview.Action(steps: ["Add the key."], options: [])
-        let list = InboxList(items: [steps, decision, item("P-1", .plan)])
-        XCTAssertEqual(list.groups.map(\.title), ["Plans", "Decisions", "Actions"])
+        let list = InboxList(items: [steps, decision, item("P-1", .pr)])
+        XCTAssertEqual(list.groups.map(\.title), ["Pull requests", "Decisions", "Actions"])
         XCTAssertEqual(list.ordered.map(\.identifier), ["P-1", "D-1", "S-1"])
         XCTAssertEqual([decision.kindWord, steps.kindWord], ["Decision", "Action"])
         XCTAssertFalse(steps.isDecision)
-        // A plan's decisions don't make it a decision item.
-        XCTAssertFalse(item("P-2", .plan).isDecision)
         XCTAssertEqual(InboxList(items: [steps]).groups.map(\.id), ["action"])
     }
 
@@ -443,20 +402,20 @@ final class InboxTests: XCTestCase {
     }
 
     func testSelectionFallsBackToTheFirstAndMovesToTheNeighbor() {
-        let list = InboxList(items: [item("P-1", .plan, seconds: 9), item("R-1", .pr, seconds: 5), item("R-2", .pr, seconds: 1)])
+        let list = InboxList(items: [item("P-1", .pr, seconds: 9), item("R-1", .pr, seconds: 5), item("R-2", .pr, seconds: 1)])
         XCTAssertEqual(list.selection(nil)?.identifier, "P-1")
         XCTAssertEqual(list.selection("id-R-1")?.identifier, "R-1")
         XCTAssertEqual(list.selection("gone")?.identifier, "P-1")
         XCTAssertEqual(list.neighbor(of: "id-P-1")?.identifier, "R-1")
         XCTAssertEqual(list.neighbor(of: "id-R-2")?.identifier, "R-1")
         XCTAssertEqual(list.neighbor(of: "gone")?.identifier, "P-1")
-        XCTAssertNil(InboxList(items: [item("P-1", .plan)]).neighbor(of: "id-P-1"))
+        XCTAssertNil(InboxList(items: [item("P-1", .pr)]).neighbor(of: "id-P-1"))
     }
 
     func testVoiceOverReadsARowAsIdentifierTitleKindAndAge() {
         XCTAssertEqual(
-            item("SHOP-330", .plan, title: "Gift cards", seconds: 11_520).accessibilityLabel,
-            "SHOP-330, Gift cards, plan, 3 hours 12 minutes"
+            item("SHOP-330", .clarify, title: "Gift cards", seconds: 11_520).accessibilityLabel,
+            "SHOP-330, Gift cards, clarify, 3 hours 12 minutes"
         )
         XCTAssertEqual(item("BIL-9", .pr, title: nil, seconds: nil).accessibilityLabel, "BIL-9, pull request")
     }
@@ -466,10 +425,6 @@ final class InboxTests: XCTestCase {
     func testEachKindOffersItsActions() {
         let linear = URL(string: "https://linear.app/acme/issue/X-1")!
         let prURL = URL(string: "https://github.com/acme/x/pull/1")!
-
-        var plan = item("X-1", .plan)
-        plan.url = linear
-        XCTAssertEqual(InboxAction.actions(for: plan), [.openInLinear(linear)])
 
         var pr = item("X-1", .pr)
         pr.url = linear
@@ -539,14 +494,14 @@ final class InboxTests: XCTestCase {
           {"issue_id": "i-2", "kind": "pr"},
           {"identifier": "X-3", "kind": "audit"},
           {"identifier": "X-4", "kind": "clarify", "review": {"held": false, "found": "Empty."}},
-          {"identifier": "X-5", "kind": "plan", "review": {"brief": {"format": "parsed",
-            "moves": [{"move": "approve"}], "what_to_review": [{"links": [{"url": "https://example.com/a"}]}]}, "sub_tickets": [{"title": "no id"}],
-            "decisions": [{"question": "Q?", "options": [{"label": "A"}, {"effect": "no label"}]}, {}], "unapplied_answers": 2,
-            "unasked_choices": ["Which export format", "Who may export"]}},
+          {"identifier": "X-5", "kind": "pr", "review": {"brief": {"format": "parsed",
+            "moves": [{"move": "approve"}], "what_to_review": [{"links": [{"url": "https://example.com/a"}]}]}}},
+          {"identifier": "X-7", "kind": "plan", "review": {"sub_tickets": [{"identifier": "X-8"}]}},
           {"identifier": "X-6", "kind": "action", "review": {"comment_id": "c-6", "options": [{"label": "Merge", "recommended": true}], "confirm": "Merging"}}
         ]}
         """
         let inbox = try XCTUnwrap(InboxPayload.decode(Data(json.utf8)))
+        // A kind this app doesn't know, and a retired plan item from an older Symphony, are skipped.
         XCTAssertEqual(inbox.items.map(\.identifier), ["X-1", "i-2", "X-4", "X-5", "X-6"])
         XCTAssertEqual(inbox.items[4].review.action?.confirm, "Merging")
         XCTAssertEqual(inbox.items[4].review.action?.commentID, "c-6")
@@ -560,30 +515,8 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(clarify.nextLine.hasPrefix("Symphony skips the ticket"))
         XCTAssertTrue(InboxReview.Clarify(held: true, questions: []).nextLine.hasPrefix("Symphony scores the ticket again"))
         guard case let .parsed(brief)? = inbox.items[3].review.brief else { return XCTFail("not parsed") }
-        XCTAssertEqual(inbox.items[3].review.questions.count, 2)
-        XCTAssertEqual(inbox.items[3].review.unappliedAnswers, 2)
-        XCTAssertEqual(inbox.items[3].review.unappliedAnswersWarning, "2 answers not yet applied: Symphony hasn't revised the plan from them yet.")
-        XCTAssertEqual(inbox.items[0].review.unappliedAnswers, 0)
-        XCTAssertNil(inbox.items[0].review.unappliedAnswersWarning)
-        XCTAssertEqual(
-            InboxReview(unappliedAnswers: 1).unappliedAnswersWarning, "1 answer not yet applied: Symphony hasn't revised the plan from it yet."
-        )
-        XCTAssertEqual(
-            inbox.items[3].review.unaskedChoicesWarning,
-            "2 choices not asked: the planning run reached its limit of questions. Not asked: Which export format; Who may export."
-        )
-        XCTAssertNil(inbox.items[0].review.unaskedChoicesWarning)
-        XCTAssertEqual(
-            InboxReview(unaskedChoices: ["Who may export"]).unaskedChoicesWarning,
-            "1 choice not asked: the planning run reached its limit of questions. Not asked: Who may export."
-        )
-        XCTAssertEqual(inbox.items[3].review.questions[0].options.map(\.label), ["A"])
-        XCTAssertNil(inbox.items[3].review.decisions[0].initialPick)
-        // A question with no options is no decision, and still keeps its place.
-        XCTAssertEqual(inbox.items[3].review.decisions[1].options, [])
         XCTAssertEqual(brief.moves, [])
         XCTAssertEqual(brief.whatToReview.first?.links.first?.label, "https://example.com/a")
-        XCTAssertEqual(inbox.items[3].review.subTickets, [])
 
         XCTAssertNil(InboxPayload.decode(Data(#"{"error": {"code": "snapshot_timeout"}}"#.utf8)))
         XCTAssertNil(InboxPayload.decode(Data("not json".utf8)))
@@ -593,7 +526,7 @@ final class InboxTests: XCTestCase {
 
     func testNotifiesEachNewItemAndProblemOnceAndNotTheOnesAlreadyThere() {
         var notifier = InboxNotifier()
-        let first = [waiting("P-1", .plan), waiting("R-1", .pr)]
+        let first = [waiting("P-1", .clarify), waiting("R-1", .pr)]
         // The first poll ever only remembers what is there.
         XCTAssertEqual(notifier.notices(waiting: first, problems: [], preferences: .init()), [])
 
@@ -615,14 +548,14 @@ final class InboxTests: XCTestCase {
 
     func testWaitsForSymphonysFirstInboxReadBeforeRememberingWhatIsThere() {
         var notifier = InboxNotifier()
-        let already = [waiting("P-1", .plan), waiting("R-1", .pr)]
+        let already = [waiting("P-1", .clarify), waiting("R-1", .pr)]
         // Symphony has just started: its Inbox is empty until it reads Linear, so nothing is remembered yet.
         XCTAssertEqual(notifier.notices(waiting: [], problems: [], preferences: .init(), inboxRead: false), [])
         XCTAssertNil(notifier.remembered)
 
         // Its first read lists what already waited: remembered, not notified.
         XCTAssertEqual(notifier.notices(waiting: already, problems: [], preferences: .init(), inboxRead: true), [])
-        XCTAssertEqual(notifier.remembered, ["plan:id-P-1", "pr:id-R-1"])
+        XCTAssertEqual(notifier.remembered, ["clarify:id-P-1", "pr:id-R-1"])
         XCTAssertEqual(notifier.notices(waiting: already, problems: [], preferences: .init()), [])
 
         // Once remembered, a Symphony restart's empty Inbox doesn't make them new again.
@@ -674,14 +607,14 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(row.kind.symbol, "hourglass")
         // It asks nothing, so its glyph and badge take the working role, never the "waiting on you" one.
         XCTAssertEqual(row.kind.status, .working)
-        XCTAssertEqual(InboxItem.Kind.allCases.filter { $0.status == .you }, [.plan, .pr, .action, .clarify, .blocked])
+        XCTAssertEqual(InboxItem.Kind.allCases.filter { $0.status == .you }, [.pr, .action, .clarify, .blocked])
         XCTAssertEqual(row.review.blocked?.waitLine, "It moves on by itself when the checks report.")
         XCTAssertEqual(InboxAction.actions(for: row), [.openPR(pr)])
         XCTAssertEqual(InboxToolbar.toolbar(for: row).buttons.map(\.command), [.link(.openPR(pr))])
 
         // Listed last under its own heading, and left out of the count of what waits on the Director.
-        let list = InboxList(items: [row, item("P-1", .plan)])
-        XCTAssertEqual(list.groups.map(\.title), ["Plans", "Waiting on CI"])
+        let list = InboxList(items: [row, item("P-1", .pr)])
+        XCTAssertEqual(list.groups.map(\.title), ["Pull requests", "Waiting on CI"])
         XCTAssertEqual(list.totalCount, 1)
 
         let brief = try XCTUnwrap(TicketPage.Brief(identifier: "TP-7", items: [row]))
@@ -723,9 +656,9 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(NotificationPreferences.load(from: defaults), NotificationPreferences())
 
         var notifier = InboxNotifier(remembered: [])
-        _ = notifier.notices(waiting: [waiting("P-1", .plan)], problems: [], preferences: .init())
+        _ = notifier.notices(waiting: [waiting("P-1", .clarify)], problems: [], preferences: .init())
         notifier.save(to: defaults)
-        XCTAssertEqual(InboxNotifier.load(from: defaults).remembered, ["plan:id-P-1"])
+        XCTAssertEqual(InboxNotifier.load(from: defaults).remembered, ["clarify:id-P-1"])
 
         var preferences = NotificationPreferences()
         preferences.set(.problem, on: false)
@@ -734,7 +667,7 @@ final class InboxTests: XCTestCase {
         XCTAssertEqual(defaults.object(forKey: NotificationPreferences.defaultsKey) as? [String], ["pr", "problem"])
         XCTAssertEqual(NotificationPreferences.load(from: defaults).off, [.pr, .problem])
 
-        XCTAssertEqual(NoticeKind.allCases.map(\.settingsTitle).count, 6)
+        XCTAssertEqual(NoticeKind.allCases.map(\.settingsTitle).count, 5)
     }
 
     func testKeepsOnlyTheNewestKeys() {

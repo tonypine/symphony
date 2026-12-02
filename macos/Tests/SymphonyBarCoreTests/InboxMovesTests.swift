@@ -8,110 +8,6 @@ final class InboxMovesTests: XCTestCase {
 
     // MARK: - The toolbar
 
-    func testAPlanWithQuestionsOffersSendDecisionsFirstThenApproveAndAskForChangesWithRejectUnderMore() throws {
-        let plan = try shipped("SHOP-330")
-
-        let toolbar = InboxToolbar.toolbar(for: plan)
-        XCTAssertEqual(toolbar.buttons.map(\.command.title), ["Send Decisions", "Approve Plan…", "Ask for Changes…", "Open in Linear"])
-        // Every question starts on its recommended option, so the answers can go at once.
-        XCTAssertEqual(toolbar.buttons.map(\.enabled), [true, true, true, true])
-        XCTAssertEqual(toolbar.overflow, [.move(.rejectPlan), .move(.restart)])
-        XCTAssertEqual(toolbar.defaultCommand, .move(.sendDecisions))
-
-        // A write-in picked with nothing in it is no answer: Send Decisions waits for the words.
-        let writeIn = plan.review.questions[1].writeInIndex
-        XCTAssertFalse(InboxToolbar.toolbar(for: plan, picks: DecisionPicks(picks: [1: writeIn])).buttons[0].enabled)
-        XCTAssertTrue(InboxToolbar.toolbar(for: plan, picks: DecisionPicks(picks: [1: writeIn], writeIns: [1: "Ask the finance team"])).buttons[0].enabled)
-
-        // A plan with no open question is approved, or changed, from the start.
-        var bare = plan
-        bare.review.questions = []
-        XCTAssertEqual(InboxToolbar.toolbar(for: bare).buttons.map(\.command.title), ["Approve Plan…", "Ask for Changes…", "Open in Linear"])
-        XCTAssertEqual(InboxToolbar.toolbar(for: bare).defaultCommand, .move(.approvePlan))
-    }
-
-    func testSendDecisionsAnswersEachQuestionUnderItsRequestInPickedOptionsOrOwnWords() throws {
-        let plan = try shipped("SHOP-330")
-        let ownWords = "Ask the finance team which currency the books use."
-        let picks = DecisionPicks(picks: [1: plan.review.questions[1].writeInIndex], writeIns: [1: "  \(ownWords) "])
-
-        let sheet = ConsequenceSheet(move: .sendDecisions, item: plan, picks: picks)
-        XCTAssertEqual(sheet.title, "Send your answers on SHOP-330?")
-        XCTAssertNil(sheet.targetState)
-        XCTAssertTrue(sheet.happens.contains("The plan keeps its sub-tickets."))
-        XCTAssertTrue(sheet.stays.hasPrefix("The plan isn't approved"))
-        XCTAssertTrue(sheet.holdsForUndo)
-        XCTAssertEqual(sheet.heldBanner.text, "Sending your decisions")
-        XCTAssertEqual(
-            sheet.action(),
-            .decisions("SHOP-330", picks: [
-                .init(question: plan.review.questions[0].question ?? "", answer: "In the checkout", requestCommentID: "q-330-1"),
-                .init(question: plan.review.questions[1].question ?? "", answer: ownWords, requestCommentID: "q-330-2"),
-            ])
-        )
-
-        // Approving instead says the questions stay unanswered.
-        XCTAssertTrue(ConsequenceSheet(move: .approvePlan, item: plan).stays.contains("its 2 open questions are not answered"))
-        var one = plan
-        one.review.questions = [plan.review.questions[0]]
-        XCTAssertTrue(ConsequenceSheet(move: .approvePlan, item: one).stays.contains("its open question is not answered"))
-        one.review.questions = []
-        XCTAssertEqual(ConsequenceSheet(move: .approvePlan, item: one).stays, "The plan stays as written. To change it, ask for changes instead.")
-
-        // Answers Symphony hasn't applied yet: approving now approves the plan without them, and the sheet says so.
-        one.review.unappliedAnswers = 2
-        XCTAssertEqual(
-            ConsequenceSheet(move: .approvePlan, item: one).stays,
-            "2 answers not yet applied: Symphony hasn't revised the plan from them yet. Approving now approves the plan as written, without them."
-        )
-        one.review.unappliedAnswers = 1
-        XCTAssertTrue(ConsequenceSheet(move: .approvePlan, item: one).stays.hasSuffix("as written, without it."))
-
-        // Choices the plan run could not ask: the sheet says so before approving.
-        one.review.unappliedAnswers = 0
-        one.review.unaskedChoices = ["Who may export"]
-        XCTAssertEqual(
-            ConsequenceSheet(move: .approvePlan, item: one).stays,
-            "1 choice not asked: the planning run reached its limit of questions. Not asked: Who may export. The plan stays as written. To change it, ask for changes instead."
-        )
-    }
-
-    func testAskForChangesKeepsTheSubTicketsAndRejectPlanSaysWhichItCancels() throws {
-        let plan = try shipped("SHOP-330")
-
-        let changes = ConsequenceSheet(move: .askForChanges, item: plan)
-        XCTAssertEqual(changes.title, "Ask for changes to the plan of SHOP-330?")
-        XCTAssertNil(changes.targetState)
-        XCTAssertFalse(changes.isDestructive)
-        XCTAssertTrue(changes.needsReason)
-        XCTAssertEqual(changes.reasonPrompt, "What should change in the plan of SHOP-330?")
-        XCTAssertTrue(changes.happens.contains("The plan keeps its sub-tickets."))
-        XCTAssertNil(changes.action())
-        XCTAssertEqual(changes.action(reason: " Split the checkout step "), .changes("SHOP-330", reason: "Split the checkout step"))
-        XCTAssertTrue(changes.holdsForUndo)
-        XCTAssertEqual(changes.heldBanner.text, "Sending your changes")
-        XCTAssertEqual(changes.banner(after: MoveOutcome(moved: false, toState: "Plan Review")).text, "Sent your changes")
-        XCTAssertEqual(
-            changes.banner(after: MoveOutcome(moved: true, toState: "Rework")),
-            InboxBanner(itemID: "i-330", identifier: "SHOP-330", text: "Sent your changes: revising the plan in Rework", undo: false)
-        )
-
-        let reject = ConsequenceSheet(move: .rejectPlan, item: plan)
-        XCTAssertEqual(reject.title, "Reject the plan of SHOP-330?")
-        XCTAssertEqual(reject.targetState, "Rework")
-        XCTAssertTrue(reject.isDestructive)
-        XCTAssertEqual(reject.reasonPrompt, "Why is the plan of SHOP-330 rejected?")
-        XCTAssertTrue(reject.happens.contains("Symphony cancels its 7 sub-tickets still in Backlog (SHOP-331, SHOP-332"), reject.happens)
-        XCTAssertEqual(reject.action(reason: "Wrong split"), .rework("SHOP-330", reason: "Wrong split"))
-        XCTAssertFalse(reject.holdsForUndo)
-
-        var started = plan
-        started.review.subTickets = [InboxReview.SubTicket(identifier: "SHOP-331", title: nil, state: "Todo", url: nil)]
-        XCTAssertTrue(ConsequenceSheet(move: .rejectPlan, item: started).happens.contains("cancels no sub-ticket, since none is still in Backlog, and plans again"))
-        started.review.subTickets = [InboxReview.SubTicket(identifier: "SHOP-331", title: nil, state: "Backlog", url: nil)]
-        XCTAssertTrue(ConsequenceSheet(move: .rejectPlan, item: started).happens.contains("cancels its sub-ticket still in Backlog (SHOP-331) and plans again"))
-    }
-
     func testAPullRequestOffersApproveAndMergeUnlessACheckIsRed() throws {
         let pr = try shipped("BIL-206")
         let shippedPR = try XCTUnwrap(pr.review.pullRequest?.url)
@@ -151,9 +47,7 @@ final class InboxMovesTests: XCTestCase {
         XCTAssertEqual(InboxToolbar.toolbar(for: ordinary).buttons.map(\.command.title), ["Open PR", "Open in Linear"])
     }
 
-    func testEveryPlanAndPROffersRestart() throws {
-        XCTAssertEqual(InboxToolbar.toolbar(for: try shipped("SHOP-330")).overflow, [.move(.rejectPlan), .move(.restart)])
-
+    func testEveryPROffersRestart() throws {
         var pr = try shipped("BIL-206")
         XCTAssertEqual(InboxToolbar.toolbar(for: pr).overflow, [.move(.restart)])
         pr.review.pullRequest?.ci = .failed
@@ -170,17 +64,14 @@ final class InboxMovesTests: XCTestCase {
         XCTAssertEqual(InboxToolbar.toolbar(for: item(.blocked)).buttons.map(\.command), [.move(.unblock), .link(.openInLinear(linear))])
         XCTAssertEqual(InboxToolbar.toolbar(for: item(.blocked)).defaultCommand, .move(.unblock))
         XCTAssertEqual(InboxToolbar.toolbar(for: item(.blocked)).overflow, [.move(.restart)])
-        XCTAssertNil(InboxToolbar(buttons: [.init(command: .move(.sendDecisions), enabled: false)], overflow: []).defaultCommand)
-        XCTAssertEqual(InboxToolbar.Button(command: .move(.sendDecisions), enabled: false).reason, "Answer every question first.")
-        XCTAssertNil(InboxToolbar.Button(command: .move(.sendDecisions), enabled: true).reason)
+        XCTAssertNil(InboxToolbar(buttons: [.init(command: .move(.decide), enabled: false)], overflow: []).defaultCommand)
+        XCTAssertEqual(InboxToolbar.Button(command: .move(.decide), enabled: false).reason, "Write your answer first.")
+        XCTAssertNil(InboxToolbar.Button(command: .move(.decide), enabled: true).reason)
         XCTAssertEqual(
             InboxMove.allCases.map(\.verb),
-            [
-                "Approve Plan", "Send Decisions", "Ask for Changes", "Reject Plan", "Approve and Merge", "Send to Rework", "Restart", "Send Decision",
-                "Unblock", "Release",
-            ]
+            ["Approve and Merge", "Send to Rework", "Restart", "Send Decision", "Unblock", "Release"]
         )
-        XCTAssertEqual(InboxMove.approvePlan.id, "approvePlan")
+        XCTAssertEqual(InboxMove.approveAndMerge.id, "approveAndMerge")
         XCTAssertEqual(InboxMove.decide.id, "decide")
         XCTAssertEqual(InboxMove.unblock.id, "unblock")
     }
@@ -269,7 +160,7 @@ final class InboxMovesTests: XCTestCase {
 
     func testSendDecisionNamesThePickedOptionAndItsEffectAndPostsItsLabel() throws {
         let inbox = try XCTUnwrap(InboxPayload.decode(Data(contentsOf: decisionFixture)))
-        let item = inbox.items[1]
+        let item = inbox.items[0]
         let request = try XCTUnwrap(item.review.action?.decision)
 
         // The recommended option goes when nothing is picked.
@@ -303,9 +194,9 @@ final class InboxMovesTests: XCTestCase {
 
     private let ownWords = "Leave them to TP-891, and add a note on TP-891 so its run removes the mention too."
 
-    func testTheWriteInIsTheLastCardOfARequestTheInboxAnswersAndPlansHaveNone() throws {
+    func testTheWriteInIsTheLastCardOfARequestTheInboxAnswers() throws {
         let inbox = try XCTUnwrap(InboxPayload.decode(Data(contentsOf: decisionFixture)))
-        let action = try XCTUnwrap(inbox.items[1].review.action)
+        let action = try XCTUnwrap(inbox.items[0].review.action)
 
         let cards = OptionCard.cards(for: action, writeIn: true)
         XCTAssertEqual(cards.map(\.label), ["Leave them to TP-891", "Update them in TP-892 now", "Wait for TP-891 to land first", "Answer in my own words…"])
@@ -325,7 +216,7 @@ final class InboxMovesTests: XCTestCase {
 
     func testPickingTheWriteInTurnsSendDecisionOffUntilItHoldsWords() throws {
         let inbox = try XCTUnwrap(InboxPayload.decode(Data(contentsOf: decisionFixture)))
-        let item = inbox.items[1]
+        let item = inbox.items[0]
         let action = try XCTUnwrap(item.review.action)
         XCTAssertTrue(InboxToolbar.toolbar(for: item).buttons[0].enabled)
 
@@ -420,8 +311,8 @@ final class InboxMovesTests: XCTestCase {
 
     func testTheWriteInKeepsItsWordsWhileTheDirectorLooksAtAnotherItem() throws {
         let inbox = try XCTUnwrap(InboxPayload.decode(Data(contentsOf: decisionFixture)))
-        let plan = inbox.items[0]
-        let request = inbox.items[1]
+        let other = inbox.items[1]
+        let request = inbox.items[0]
         let action = try XCTUnwrap(request.review.action)
 
         var store = InboxPicks()
@@ -429,9 +320,9 @@ final class InboxMovesTests: XCTestCase {
         store.pick(action.writeInIndex, decision: 0, itemID: request.id)
         store.writeIn(ownWords, itemID: request.id)
 
-        // Selecting the plan and picking there leaves the request's words and pick as they were.
-        store.pick(1, decision: 0, itemID: plan.id)
-        XCTAssertEqual(store[plan.id], DecisionPicks(picks: [0: 1]))
+        // Selecting another item and picking there leaves the request's words and pick as they were.
+        store.pick(1, decision: 0, itemID: other.id)
+        XCTAssertEqual(store[other.id], DecisionPicks(picks: [0: 1]))
         XCTAssertEqual(store[request.id], DecisionPicks(picks: [0: 3], writeIn: ownWords))
         XCTAssertEqual(ConsequenceSheet(move: .decide, item: request, picks: store[request.id]).quote, ownWords)
 
@@ -440,7 +331,7 @@ final class InboxMovesTests: XCTestCase {
         XCTAssertEqual(store["other"].writeIn, "Draft")
         store.clear(request.id)
         XCTAssertEqual(store[request.id], DecisionPicks())
-        XCTAssertEqual(store[plan.id], DecisionPicks(picks: [0: 1]))
+        XCTAssertEqual(store[other.id], DecisionPicks(picks: [0: 1]))
     }
 
     func testAKeystrokeInTheWriteInReportsOnlyWhenItsBlanknessChanges() {
@@ -457,7 +348,7 @@ final class InboxMovesTests: XCTestCase {
 
     func testSendingTheWriteInPostsItsWordsAsTheAnswer() throws {
         let inbox = try XCTUnwrap(InboxPayload.decode(Data(contentsOf: decisionFixture)))
-        let item = inbox.items[1]
+        let item = inbox.items[0]
         let picks = DecisionPicks(picks: [0: 3], writeIn: ownWords)
         let action = try XCTUnwrap(ConsequenceSheet(move: .decide, item: item, picks: picks).action())
 
@@ -488,23 +379,16 @@ final class InboxMovesTests: XCTestCase {
 
     // MARK: - Picks
 
-    func testPicksStartAtTheRecommendationAndListEachAnswerWithItsRequest() throws {
-        let questions = try shipped("SHOP-330").review.questions
-        let decisions = try shipped("SHOP-330").review.decisions
-        let picks = DecisionPicks(picks: [1: 1])
-        XCTAssertEqual(picks.pick(0, in: decisions[0]), 0)
-        XCTAssertEqual(picks.pick(1, in: decisions[1]), 1)
-        XCTAssertEqual(picks.answers(questions).map(\.answer), ["In the checkout", "The buyer's currency"])
-        XCTAssertEqual(picks.answers(questions).map(\.requestCommentID), ["q-330-1", "q-330-2"])
-        XCTAssertTrue(picks.answersAll(questions))
+    func testPicksStartAtTheRecommendation() throws {
+        let decision = try XCTUnwrap(InboxReview.Action(steps: [], options: options, commentID: "c-1").decision)
+        XCTAssertEqual(DecisionPicks().pick(0, in: decision), 1)
+        XCTAssertEqual(DecisionPicks(picks: [0: 0]).pick(0, in: decision), 0)
 
-        // A question with no recommendation and no pick has no answer, nor has one picked past its options.
+        // A question with no recommendation and no pick has no answer.
         let open = InboxReview.Action(question: "Who pays?", steps: [], options: [.init(label: "A", effect: nil, recommended: false), .init(label: "B", effect: nil, recommended: false)], commentID: "q")
-        XCTAssertEqual(DecisionPicks().answers([open]), [])
-        XCTAssertFalse(DecisionPicks().answersAll([open]))
-        XCTAssertFalse(DecisionPicks().answersAll([]))
-        XCTAssertEqual(DecisionPicks(picks: [0: 5]).answers([open]), [])
-        XCTAssertEqual(DecisionPicks(picks: [0: 1]).answers([open]), [.init(question: "Who pays?", answer: "B", requestCommentID: "q")])
+        XCTAssertNil(open.answer(DecisionPicks()))
+        XCTAssertNil(open.answer(DecisionPicks(picks: [0: 5])))
+        XCTAssertEqual(open.answer(DecisionPicks(picks: [0: 1])), .init(question: "Who pays?", answer: "B"))
         // A request's one write-in is decision 0's.
         var request = DecisionPicks(writeIn: "Mine")
         XCTAssertEqual(request.writeIns, [0: "Mine"])
@@ -514,66 +398,20 @@ final class InboxMovesTests: XCTestCase {
 
     // MARK: - The consequence sheets
 
-    func testApprovePlanNamesTheMoveAndTheSubTicketsItPromotes() throws {
-        let plan = try shipped("SHOP-330")
-        let sheet = ConsequenceSheet(move: .approvePlan, item: plan)
-        XCTAssertEqual(sheet.title, "Approve the plan of SHOP-330?")
-        XCTAssertEqual(sheet.happens, "Moves SHOP-330 to Waiting on sub-tickets and promotes its 7 sub-tickets to Todo; SHOP-331 starts first.")
-        XCTAssertEqual(sheet.stays, "The plan stays as written: its 2 open questions are not answered. To have Symphony apply your answers first, choose Send Decisions instead.")
-        XCTAssertEqual(sheet.verb, "Approve Plan")
-        XCTAssertFalse(sheet.isDestructive)
-        XCTAssertEqual(sheet.action(), .approvePlan("SHOP-330"))
-        XCTAssertEqual(sheet.banner(after: sheet.expectedOutcome), InboxBanner(itemID: "i-330", identifier: "SHOP-330", text: "Moved to Waiting on sub-tickets", undo: true))
-        // A move is Symphony's to undo, so the app sends it at once.
-        XCTAssertFalse(sheet.holdsForUndo)
-        XCTAssertEqual(sheet.id, "i-330:approvePlan")
-
-
-        var one = plan
-        one.review.subTickets = [.init(identifier: "SHOP-331", title: nil, state: "Backlog", url: nil), .init(identifier: "SHOP-332", title: nil, state: "Todo", url: nil)]
-        XCTAssertEqual(ConsequenceSheet(move: .approvePlan, item: one).happens, "Moves SHOP-330 to Waiting on sub-tickets and promotes its sub-ticket to Todo; SHOP-331 starts first.")
-        one.review.subTickets = []
-        XCTAssertEqual(ConsequenceSheet(move: .approvePlan, item: one).happens, "Moves SHOP-330 to Waiting on sub-tickets.")
-    }
-
-    func testSendDecisionsListsTheAnswersAndLeavesThePlanInPlanReview() throws {
-        var plan = try shipped("SHOP-330")
-        let picks = DecisionPicks(picks: [0: 1])
-        let sheet = ConsequenceSheet(move: .sendDecisions, item: plan, picks: picks)
-        XCTAssertEqual(
-            sheet.happens,
-            "Records each answer under its question on SHOP-330 and moves it to Rework, where Symphony revises the plan from them. The plan keeps its sub-tickets."
-        )
-        XCTAssertEqual(sheet.picks.map(\.answer), ["On a separate page", "The store's currency"])
-        XCTAssertTrue(sheet.listsPicks)
-        XCTAssertEqual(sheet.action(), .decisions("SHOP-330", picks: sheet.picks))
-        XCTAssertEqual(sheet.banner(after: sheet.expectedOutcome), InboxBanner(itemID: "i-330", identifier: "SHOP-330", text: "Sent your decisions", undo: false))
-        XCTAssertEqual(sheet.heldBanner, InboxBanner(itemID: "i-330", identifier: "SHOP-330", text: "Sending your decisions", undo: true))
-        XCTAssertEqual(sheet.stays, "The plan isn't approved: it comes back to Plan Review once Symphony has revised it, and you approve it then.")
-
-        // The workflow's Plan Review state under another name; the sheet names the state the plan is in.
-        plan.state = "Plan review (design)"
-        XCTAssertNil(ConsequenceSheet(move: .sendDecisions, item: plan, picks: picks).targetState)
-        XCTAssertTrue(ConsequenceSheet(move: .sendDecisions, item: plan, picks: picks).stays.contains("comes back to Plan review (design) once"))
-        plan.state = nil
-        XCTAssertTrue(ConsequenceSheet(move: .sendDecisions, item: plan, picks: picks).stays.contains("comes back to Plan Review once"))
-        XCTAssertTrue(ConsequenceSheet(move: .askForChanges, item: plan).stays.contains("comes back to Plan Review once"))
-    }
-
     func testTheBannerFollowsSymphonysAnswerNotTheSheetsGuess() throws {
-        let sheet = ConsequenceSheet(move: .sendDecisions, item: try shipped("SHOP-330"), picks: DecisionPicks(picks: [0: 1]))
+        var action = item(.action)
+        action.review.action = InboxReview.Action(question: "Close TP-612 as a duplicate?", steps: [], options: options, commentID: "c-1")
+        let sheet = ConsequenceSheet(move: .decide, item: action)
         XCTAssertNil(sheet.targetState)
-        // The answers started the plan's revision: they were held for Undo before they were sent, so none is offered now.
-        let moved = sheet.banner(after: MoveOutcome(moved: true, toState: "Rework"))
-        XCTAssertEqual(moved, InboxBanner(itemID: "i-330", identifier: "SHOP-330", text: "Sent your decisions: revising the plan in Rework", undo: false))
-        XCTAssertEqual(sheet.banner(after: MoveOutcome(moved: true, toState: nil)).text, "Sent your decisions: revising the plan in Rework")
-        XCTAssertEqual(sheet.banner(after: MoveOutcome(moved: false, toState: "Plan Review")).text, "Sent your decisions")
+        // Symphony's answer says the ticket moved, so the banner names where it went.
+        XCTAssertEqual(sheet.banner(after: MoveOutcome(moved: true, toState: "Rework")), InboxBanner(itemID: "id-X-1", identifier: "X-1", text: "Moved to Rework", undo: true))
+        XCTAssertEqual(sheet.banner(after: MoveOutcome(moved: false, toState: "In Progress")).text, "Sent your decision")
 
-        let decisions = ControlAction.decisions("SHOP-330", picks: [])
-        let answer = Data(#"{"move":"decisions","moved":true,"to_state":"Rework","undo_window_ms":10000}"#.utf8)
-        XCTAssertEqual(ControlAPI.result(decisions, statusCode: 200, data: answer), .moved(MoveOutcome(moved: true, toState: "Rework")))
-        XCTAssertEqual(ControlAPI.result(decisions, statusCode: 200, data: Data()), .done)
-        XCTAssertEqual(ControlAPI.result(.undo("SHOP-330"), statusCode: 200, data: answer), .done)
+        let decide = ControlAction.decide("X-1", request: .comment("c-1"), picks: [], move: nil)
+        let answer = Data(#"{"move":"decide","moved":true,"to_state":"Rework","undo_window_ms":10000}"#.utf8)
+        XCTAssertEqual(ControlAPI.result(decide, statusCode: 200, data: answer), .moved(MoveOutcome(moved: true, toState: "Rework")))
+        XCTAssertEqual(ControlAPI.result(decide, statusCode: 200, data: Data()), .done)
+        XCTAssertEqual(ControlAPI.result(.undo("X-1"), statusCode: 200, data: answer), .done)
         XCTAssertNil(ControlResult.done.moveOutcome)
     }
 
@@ -639,20 +477,20 @@ final class InboxMovesTests: XCTestCase {
         XCTAssertEqual(sheet.banner(after: sheet.expectedOutcome).text, "Moved to Rework")
     }
 
-    func testSendToReworkNeedsAReasonAndIsDestructive() throws {
+    func testSendToReworkNeedsAReasonAndIsDestructiveAndSendsNothingWithoutARequest() throws {
         var pr = item(.pr)
         pr.identifier = "BIL-206"
         let sheet = ConsequenceSheet(move: .sendToRework, item: pr)
         XCTAssertEqual(sheet.title, "Send BIL-206 to Rework?")
-        XCTAssertEqual(sheet.happens, "Posts your reason on BIL-206 and moves it to Rework: Symphony continues on the same pull request. Restart instead closes the pull request and starts over from main.")
         XCTAssertTrue(sheet.isDestructive)
         XCTAssertTrue(sheet.needsReason)
         XCTAssertEqual(sheet.reasonPrompt, "Why does BIL-206 go back?")
         XCTAssertFalse(sheet.canSend(reason: "  \n"))
         XCTAssertNil(sheet.action(reason: " "))
         XCTAssertNil(sheet.action())
+        // Rework is a decision's redirect: with no request to answer there is no move to send.
         XCTAssertTrue(sheet.canSend(reason: "Totals are off"))
-        XCTAssertEqual(sheet.action(reason: " Totals are off \n"), .rework("BIL-206", reason: "Totals are off"))
+        XCTAssertNil(sheet.action(reason: " Totals are off \n"))
     }
 
     func testRestartResetsFromMainAndSaysWhatItDoes() throws {
@@ -720,8 +558,10 @@ final class InboxMovesTests: XCTestCase {
 
     // MARK: - The list after a move
 
-    func testAfterApprovingThePlanTheSelectionMovesToThePullRequest() throws {
-        XCTAssertEqual(InboxList(items: try payload().items).neighbor(of: "i-330")?.identifier, "BIL-206")
+    func testAfterAnsweringThePullRequestTheSelectionMovesToTheNextItem() throws {
+        let list = InboxList(items: try payload().items)
+        XCTAssertEqual(list.ordered.first?.identifier, "BIL-206")
+        XCTAssertEqual(list.neighbor(of: "i-206")?.identifier, list.ordered.dropFirst().first?.identifier)
     }
 
     // MARK: - Requests
@@ -730,16 +570,7 @@ final class InboxMovesTests: XCTestCase {
         let base = URL(string: "http://127.0.0.1:4000")!
         let picks = [ControlAction.DecisionPick(question: "Where?", answer: "B")]
         let cases: [(ControlAction, String, [String: Any])] = [
-            (.approvePlan("SHOP-330"), "approve_plan", ["issue_identifier": "SHOP-330"]),
-            (.rework("BIL-206", reason: "No"), "rework", ["issue_identifier": "BIL-206", "reason": "No"]),
             (.restart("BIL-206", reason: "No"), "restart", ["issue_identifier": "BIL-206", "reason": "No"]),
-            (.decisions("SHOP-330", picks: picks), "decisions", ["issue_identifier": "SHOP-330", "picks": [["question": "Where?", "answer": "B"]]]),
-            (
-                .decisions("SHOP-330", picks: [.init(question: "Where?", answer: "B", requestCommentID: "q-1")]),
-                "decisions",
-                ["issue_identifier": "SHOP-330", "picks": [["question": "Where?", "answer": "B", "request_comment_id": "q-1"]]]
-            ),
-            (.changes("SHOP-330", reason: "Split it"), "changes", ["issue_identifier": "SHOP-330", "reason": "Split it"]),
             (.backlog("BIL-206", note: "Later"), "backlog", ["issue_identifier": "BIL-206", "note": "Later"]),
             (.backlog("BIL-206", note: nil), "backlog", ["issue_identifier": "BIL-206"]),
             (
@@ -766,28 +597,6 @@ final class InboxMovesTests: XCTestCase {
         XCTAssertNil(ControlAction.pause.moveIdentifier)
     }
 
-    func testARefusedMoveSaysWhy() {
-        let body = Data(#"{"error":{"code":"move_not_allowed","message":"BIL-206 is not waiting on a decision"}}"#.utf8)
-        XCTAssertEqual(
-            ControlAPI.result(.decide("BIL-206", request: .comment("c-206-merge"), picks: [], move: nil), statusCode: 409, data: body),
-            .failed("Couldn't send the decision on BIL-206: BIL-206 is not waiting on a decision (HTTP 409)")
-        )
-        let prefixes = [
-            ControlAction.approvePlan("X"), .rework("X", reason: "r"), .restart("X", reason: "r"), .decisions("X", picks: []),
-            .backlog("X", note: nil), .decide("X", request: .comment("c-1"), picks: [], move: nil), .unblock("X"), .undo("X"),
-        ].map { ControlAPI.result($0, statusCode: 500, data: Data()) }
-        XCTAssertEqual(prefixes, [
-            .failed("Couldn't approve the plan of X: HTTP 500"),
-            .failed("Couldn't send X to Rework: HTTP 500"),
-            .failed("Couldn't restart X: HTTP 500"),
-            .failed("Couldn't send the decisions on X: HTTP 500"),
-            .failed("Couldn't move X to Backlog: HTTP 500"),
-            .failed("Couldn't send the decision on X: HTTP 500"),
-            .failed("Couldn't unblock X: HTTP 500"),
-            .failed("Couldn't undo the move on X: HTTP 500"),
-        ])
-    }
-
     func testUnblockReadsSymphonysAnswerAndItsRefusal() {
         let answer = Data(#"{"move":"unblock","issue_id":"i-360","issue_identifier":"SHOP-360","from_state":"In Progress","to_state":"In Progress","moved":false,"commented":true,"undo_window_ms":null}"#.utf8)
         XCTAssertEqual(ControlAPI.result(.unblock("SHOP-360"), statusCode: 200, data: answer), .moved(MoveOutcome(moved: false, toState: "In Progress")))
@@ -804,15 +613,12 @@ final class InboxMovesTests: XCTestCase {
         let root = uniqueTemporaryDirectory("inbox-moves")
         defer { try? FileManager.default.removeItem(at: root) }
         let fixtures = APIFixtures(directory: fixture().deletingLastPathComponent().deletingLastPathComponent(), requestLog: root.appendingPathComponent("api-requests.jsonl"))
-        let plan = try shipped("SHOP-330")
         let pr = try shipped("BIL-206")
         let blocked = try shipped("SHOP-360")
 
         let actions = [
-            try XCTUnwrap(ConsequenceSheet(move: .sendDecisions, item: plan, picks: DecisionPicks(picks: [0: 1])).action()),
-            try XCTUnwrap(ConsequenceSheet(move: .approvePlan, item: plan).action()),
-            .undo("SHOP-330"),
             try XCTUnwrap(ConsequenceSheet(move: .approveAndMerge, item: pr).action()),
+            .undo("BIL-206"),
             try XCTUnwrap(ConsequenceSheet(move: .sendToRework, item: pr).action(reason: "The proration rounds the wrong way")),
             try XCTUnwrap(ConsequenceSheet(move: .restart, item: pr).action(reason: "The proration rounds the wrong way")),
             .backlog("BIL-206", note: nil),
@@ -828,26 +634,18 @@ final class InboxMovesTests: XCTestCase {
         let lines = try String(contentsOf: fixtures.requestLog, encoding: .utf8).split(separator: "\n")
         let entries = try lines.map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
         XCTAssertEqual(entries.map { $0["path"] as? String }, [
-            "/api/v1/control/decisions", "/api/v1/control/approve_plan", "/api/v1/control/undo", "/api/v1/control/decide",
-            "/api/v1/control/decide", "/api/v1/control/restart", "/api/v1/control/backlog", "/api/v1/control/unblock",
-        ])
-        let decisions = try XCTUnwrap(entries[0]["body"] as? [String: Any])
-        XCTAssertEqual(decisions["picks"] as? [[String: String]], [
-            [
-                "question": "When a shopper buys a gift card, where do they do it: in the checkout they already use, or on a page of its own?",
-                "answer": "On a separate page", "request_comment_id": "q-330-1",
-            ],
-            ["question": "When a shopper abroad buys a card, which currency does it hold: the store's, or the buyer's?", "answer": "The store's currency", "request_comment_id": "q-330-2"],
+            "/api/v1/control/decide", "/api/v1/control/undo", "/api/v1/control/decide", "/api/v1/control/restart",
+            "/api/v1/control/backlog", "/api/v1/control/unblock",
         ])
         let question = "Merge BIL-206 (Prorate plan changes mid-cycle) into its base branch?"
-        XCTAssertEqual(entries[3]["body"] as? NSDictionary, [
+        XCTAssertEqual(entries[0]["body"] as? NSDictionary, [
             "issue_identifier": "BIL-206", "request_comment_id": "c-206-merge", "picks": [["question": question, "answer": "Merge"]],
         ] as NSDictionary)
-        XCTAssertEqual(entries[4]["body"] as? NSDictionary, [
+        XCTAssertEqual(entries[2]["body"] as? NSDictionary, [
             "issue_identifier": "BIL-206", "request_comment_id": "c-206-merge",
             "picks": [["question": question, "answer": "The proration rounds the wrong way"]], "move": "rework",
         ] as NSDictionary)
-        XCTAssertEqual(entries[5]["body"] as? [String: String], ["issue_identifier": "BIL-206", "reason": "The proration rounds the wrong way"])
+        XCTAssertEqual(entries[3]["body"] as? [String: String], ["issue_identifier": "BIL-206", "reason": "The proration rounds the wrong way"])
     }
 
     // MARK: - The notification
@@ -862,8 +660,8 @@ final class InboxMovesTests: XCTestCase {
         XCTAssertEqual(InboxNotice.approveAndMergeTitle, "Approve and Merge…")
 
         // Only a pull request offers it.
-        let plan = StateSnapshot.WaitingTicket(issueID: "i-1", identifier: "X-1", kind: .plan, checksGreen: true)
-        XCTAssertEqual(InboxNotifier.notice(plan)?.offersApproveAndMerge, false)
+        let action = StateSnapshot.WaitingTicket(issueID: "i-1", identifier: "X-1", kind: .action, checksGreen: true)
+        XCTAssertEqual(InboxNotifier.notice(action)?.offersApproveAndMerge, false)
     }
 
     // MARK: - Question ids and pauses (TP-1253)

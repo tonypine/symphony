@@ -235,7 +235,8 @@ defmodule SymphonyElixir.Dispatch.OrderTest do
       grouped = Enum.flat_map(read.groups, fn group -> Enum.map(group.tickets, &{group.kind, &1.identifier}) end)
       assert Enum.sort(Enum.map(grouped, &elem(&1, 1))) == ~w(MT-A MT-B MT-K MT-P MT-X)
       assert Enum.all?(read.groups, &(&1.count == length(&1.tickets) and &1.kind in Situation.kinds()))
-      assert {"waiting_on_you", "MT-P"} in grouped
+      # A ticket left in the retired Plan Review is no candidate, and Symphony can't tell what it waits on.
+      assert {"unknown", "MT-P"} in grouped
       assert {"paused_by_rule", "MT-K"} in grouped
 
       plan = Enum.find(Enum.flat_map(read.groups, & &1.tickets), &(&1.identifier == "MT-P"))

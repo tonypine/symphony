@@ -33,13 +33,13 @@ func galleryProviders(
                 .init(name: "five_hour", utilization: 0.41, resetsAt: providersNow.addingTimeInterval(2 * hour + 20 * 60)),
                 .init(name: "seven_day", utilization: week, resetsAt: providersNow.addingTimeInterval(48 * hour)),
             ],
-            harnesses: ["claude"], kinds: ["implementation", "breakdown", "rework", "code_review", "qa"], working: atReserve ? 0 : 3,
+            harnesses: ["claude"], kinds: ["implementation", "rework", "code_review", "qa"], working: atReserve ? 0 : 3,
             tokensToday: 14_600_000, reserve: 0.9, atReserve: atReserve
         ),
         openCodeGoUsage.map(galleryOpenCodeGo) ?? (openCodeGoInUse
             ? .init(
                 id: "opencode-go", name: "OpenCode Go", inUse: true, harnesses: ["claude", "codex", "opencode"],
-                kinds: ["landing"], fallbackFor: ["implementation", "breakdown"], working: 1, tokensToday: 3_100_000
+                kinds: ["landing"], fallbackFor: ["implementation", "rework"], working: 1, tokensToday: 3_100_000
             )
             : .init(id: "opencode-go", name: "OpenCode Go", harnesses: ["claude", "codex", "opencode"])),
         .init(
@@ -68,7 +68,7 @@ private func galleryOpenCodeGo(_ usage: GalleryOpenCodeGoUsage) -> StateSnapshot
             .init(name: "seven_day", utilization: atReserve ? 0.92 : 0.64, resetsAt: weekResets),
             .init(name: "monthly", utilization: 0.55, resetsAt: providersNow.addingTimeInterval(20 * 24 * hour)),
         ],
-        harnesses: ["claude", "codex", "opencode"], fallbackFor: ["implementation", "breakdown", "code_review", "qa"],
+        harnesses: ["claude", "codex", "opencode"], fallbackFor: ["implementation", "rework", "code_review", "qa"],
         working: atReserve ? 0 : 1, tokensToday: 3_100_000, reserve: 0.9, atReserve: atReserve
     )
 }

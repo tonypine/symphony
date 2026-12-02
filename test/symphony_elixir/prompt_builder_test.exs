@@ -1561,7 +1561,6 @@ defmodule SymphonyElixir.PromptBuilderTest do
     test "every run kind's prompt names both tools and what that kind records" do
       records = %{
         "implementation" => "This implementation run records the ticket's brief first, as a `brief.written`",
-        "breakdown" => "This plan run records a `note` for each choice the plan makes",
         "rework" => "This rework run reads `ticket_events` with `open_findings: true` before it plans, records `finding.resolved`",
         "landing" => "This landing run records a `note` for what held the merge",
         "code_review" => "This code review run records `evidence` for every screenshot or output it attaches",

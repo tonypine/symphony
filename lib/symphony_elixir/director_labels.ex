@@ -6,8 +6,6 @@ defmodule SymphonyElixir.DirectorLabels do
 
   The labels, each with the one-line effect the app shows (`toggles/1`):
 
-    * `plan` (or `breakdown`, its older name: one toggle, on when either is there, and turning it
-      off removes both): the ticket is a plan parent (`SymphonyElixir.Linear.Issue.breakdown?/1`);
     * `type:bug` and `type:feature`: the prompt's per-type steps and readiness check;
     * `qa:skip`: QA is skipped (`SymphonyElixir.QaAgent.Selection`);
     * `skip-update-hold`: the ticket does not wait for the app update with its fix
@@ -55,7 +53,6 @@ defmodule SymphonyElixir.DirectorLabels do
 
   # The labels Symphony reads, in the order the card shows them: {label, its older names, title, effect}.
   @known [
-    {"plan", ["breakdown"], "Plan", "Groom into sub-tickets before any work starts"},
     {"type:bug", [], "Bug", "The bug steps, and back to Backlog without its sections"},
     {"type:feature", [], "Feature", "The feature steps, and back to Backlog without its sections"},
     {"qa:skip", [], "Skip QA", "Once approved, it goes on without a QA pass"},

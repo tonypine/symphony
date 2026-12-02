@@ -29,10 +29,7 @@ defmodule SymphonyElixir.TicketState do
   `SymphonyElixir.Pauses.Projector`): the machine labels, the hash of its description pass and the
   questions' request comments and replies; and the description Symphony last wrote to the ticket in
   Linear (`shown_description`, `SymphonyElixir.TicketDescription`), which its next write starts from,
-  so no write reads the description back; and the plan's brief as it entered `Plan Review`
-  (`plan_brief`, `SymphonyElixir.PlanBrief`): the review brief, the sub-tickets and the open choices,
-  with when they were read, and why the last capture failed (`plan_brief_error`, nil when it didn't);
-  and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
+  so no write reads the description back; and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
   fractional sort key (`SymphonyElixir.Dispatch.SortKey`) ordering a top-level ticket in the one
   queue, and a sub-ticket among the sub-tickets of the same parent, given by
   `SymphonyElixir.RunStore` when an open ticket's record is first written (or its parent changes)
@@ -71,7 +68,6 @@ defmodule SymphonyElixir.TicketState do
   alias SymphonyElixir.Dispatch.SortKey
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
-  alias SymphonyElixir.PlanBrief
   alias SymphonyElixir.PrDecision
   alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.Questions
@@ -362,8 +358,6 @@ defmodule SymphonyElixir.TicketState do
           pause_backfilled_at: DateTime.t() | nil,
           projected: projected() | nil,
           shown_description: String.t() | nil,
-          plan_brief: PlanBrief.t() | nil,
-          plan_brief_error: String.t() | nil,
           legacy_history: legacy_history() | nil,
           looked: looked(),
           sort_key: String.t() | nil,
@@ -466,8 +460,6 @@ defmodule SymphonyElixir.TicketState do
       pause_backfilled_at: map_datetime(record, :pause_backfilled_at),
       projected: normalize_projected(Map.get(record, :projected)),
       shown_description: text(Map.get(record, :shown_description)),
-      plan_brief: PlanBrief.normalize(Map.get(record, :plan_brief)),
-      plan_brief_error: map_string(record, :plan_brief_error),
       legacy_history: carried_history(record),
       looked: normalize_looked(Map.get(record, :looked)),
       sort_key: sort_key(Map.get(record, :sort_key)),
@@ -517,8 +509,6 @@ defmodule SymphonyElixir.TicketState do
       pause_backfilled_at: nil,
       projected: nil,
       shown_description: nil,
-      plan_brief: nil,
-      plan_brief_error: nil,
       legacy_history: nil,
       looked: %{},
       sort_key: nil,
@@ -1203,27 +1193,6 @@ defmodule SymphonyElixir.TicketState do
   end
 
   @doc """
-  The titles of the choices the ticket's latest run was refused for reaching its limit of requests
-  (`question.not_asked`), in the order refused, read from its event stream: an earlier run's refusals
-  are that run's, and a choice the record holds an open or answered Question of was asked after all.
-  A withdrawn Question asks nothing any more, so its title stays listed. A record whose events can't
-  be read has none.
-  """
-  @spec unasked_choices(map()) :: [String.t()]
-  def unasked_choices(record) do
-    asked = record |> Map.get(:questions, []) |> Enum.reject(&(&1.state == :withdrawn)) |> MapSet.new(& &1.title)
-
-    record
-    |> events(types: ["run.started", "question.not_asked"])
-    |> Enum.reverse()
-    |> Enum.take_while(&(&1.type != "run.started"))
-    |> Enum.reverse()
-    |> Enum.map(&map_string(&1.payload, :title))
-    |> Enum.uniq()
-    |> Enum.reject(&MapSet.member?(asked, &1))
-  end
-
-  @doc """
   The ticket's verdicts, newest first, read from its event stream (`verdicts_in/1`). A record whose
   events can't be read has none.
   """
@@ -1237,7 +1206,7 @@ defmodule SymphonyElixir.TicketState do
   carries in the typed shape (`SymphonyElixir.TicketEvents.VerdictFacts`): a code review's
   `findings` (read from `details` for a verdict stored before they were typed) and QA's
   `qa_findings`. A `verdict.recorded` a
-  signal records (`fix verdict`, a plan's `plan verdict`) is that signal's (`signals_in/1`), not a
+  signal records (`fix verdict`, or a `plan verdict` recorded before plans were groomed) is that signal's (`signals_in/1`), not a
   verdict here.
   """
   @spec verdicts_in([Event.t()]) :: [verdict()]

@@ -54,7 +54,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   @retired_dispatch_source "the PR and CI pollers read Symphony's ticket records only, so there is no source to choose"
   @retired_state_machine "there is one ticket state machine (`docs/design/state-machine.md`), so no repository picks a version"
   @retired_human_review_state "the Human Review state (`tracker.human_review_state`) is retired; a decision request pauses " <>
-                                "the ticket on a Needs Decision hold, and a plan waits in `issues.states.plan_review`"
+                                "the ticket on a Needs Decision hold"
   @allowed_keys ~w(
     auto_review code_review conductor dashboard dependency_audit dispatch execution github human_actions issue_gate issues ledger linear
     notifications phases poller pull_requests reports
@@ -96,7 +96,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "issues.linear.scope" => ~w(project_slug team labels),
     # `human_review` is retired: it still loads, with a deprecation warning, and is dropped
     # (`drop_retired_key/4`).
-    "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa plan_review epic_review ci_fix),
+    "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
     "tickets" => ~w(priorities),
     "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
     "repositories[].route" => ~w(team projects labels assignee),
@@ -882,7 +882,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
         |> maybe_put_configured("waiting_on_sub_issues_state", Map.get(states, "waiting_on_sub_issues"), Map.has_key?(states, "waiting_on_sub_issues"))
         |> maybe_put_configured("code_review_state", Map.get(states, "code_review"), Map.has_key?(states, "code_review"))
         |> maybe_put_configured("qa_state", Map.get(states, "qa"), Map.has_key?(states, "qa"))
-        |> maybe_put_configured("plan_review_state", Map.get(states, "plan_review"), Map.has_key?(states, "plan_review"))
         |> maybe_put_configured("epic_review_state", Map.get(states, "epic_review"), Map.has_key?(states, "epic_review"))
         |> maybe_put_configured("ci_fix_state", Map.get(states, "ci_fix"), Map.has_key?(states, "ci_fix"))
 
@@ -1812,7 +1811,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   defp preserve_explicit_nil_path?(["tracker", "waiting_on_sub_issues_state"]), do: true
 
   defp preserve_explicit_nil_path?(["tracker", field])
-       when field in ["code_review_state", "qa_state", "plan_review_state", "epic_review_state", "ci_fix_state"],
+       when field in ["code_review_state", "qa_state", "epic_review_state", "ci_fix_state"],
        do: true
 
   defp preserve_explicit_nil_path?(["watchdog", "stray_process_cpu_minutes"]), do: true

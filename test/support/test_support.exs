@@ -1068,7 +1068,6 @@ defmodule SymphonyElixir.TestSupport do
       [
         "---",
         issues_yaml(%{
-          plan_review: Keyword.fetch(config, :tracker_plan_review_state),
           kind: tracker_kind,
           endpoint: tracker_endpoint,
           memory_issues_file: tracker_memory_issues_file,
@@ -1220,9 +1219,6 @@ defmodule SymphonyElixir.TestSupport do
     |> Enum.join("\n")
   end
 
-  defp plan_review_yaml({:ok, state}), do: "    plan_review: #{yaml_value(state)}"
-  defp plan_review_yaml(:error), do: nil
-
   defp phase_names_yaml(nil), do: nil
   defp phase_names_yaml(names), do: Enum.map_join(names, "\n", fn {phase, name} -> "    #{phase}: #{yaml_value(name)}" end)
 
@@ -1243,7 +1239,6 @@ defmodule SymphonyElixir.TestSupport do
       "  states:",
       "    active: #{yaml_value(config.active_states)}",
       "    terminal: #{yaml_value(config.terminal_states)}",
-      plan_review_yaml(config.plan_review),
       phase_names_yaml(config.phase_names)
     ]
     |> Enum.reject(&is_nil/1)

@@ -120,7 +120,6 @@ public struct ReferencePopover: Equatable {
         switch state.lowercased() {
         case "done": .done
         case "canceled", "cancelled", "duplicate", "backlog", "todo", "triage": .idle
-        case "plan review": .you
         default: waitingOn == "you" ? .you : .working
         }
     }

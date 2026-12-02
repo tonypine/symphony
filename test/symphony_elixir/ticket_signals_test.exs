@@ -404,36 +404,6 @@ defmodule SymphonyElixir.TicketSignalsTest do
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
     end
 
-    test "a move into Plan Review, and a revision's move back into it, read the plan's brief onto the record; a move elsewhere reads nothing" do
-      test_pid = self()
-      {:ok, settings} = Schema.parse(%{"tracker" => %{"kind" => "linear"}})
-      linear = fn _query, %{id: id}, _opts -> send(test_pid, {:plan_read, id}) && {:error, :offline} end
-      Application.put_env(:symphony_elixir, :plan_brief_capture, true)
-      Application.put_env(:symphony_elixir, :plan_brief_opts, linear_client: linear, settings: settings)
-
-      on_exit(fn ->
-        Application.put_env(:symphony_elixir, :plan_brief_capture, false)
-        Application.delete_env(:symphony_elixir, :plan_brief_opts)
-      end)
-
-      # The record says it is a plan; only its review brief is read from Linear.
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "plan-1", %{labels: ["plan"]}))
-
-      ExUnit.CaptureLog.capture_log(fn ->
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "In Progress")
-        refute_received {:plan_read, _id}
-
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "Plan Review")
-        assert_receive {:plan_read, "plan-1"}, 5_000
-
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "Rework")
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "Plan Review")
-        assert_receive {:plan_read, "plan-1"}, 5_000
-
-        eventually(fn -> match?(%{plan_brief: nil, plan_brief_error: ":offline"}, RunStore.get_ticket_state("plan-1")) end)
-      end)
-    end
-
     test "no-ops without a repo key, an issue id or a phase" do
       assert :ok = TicketSignals.record_phase(nil, "issue-1", "QA")
       assert :ok = TicketSignals.record_phase(@repo_key, nil, "QA")
@@ -501,9 +471,6 @@ defmodule SymphonyElixir.TicketSignalsTest do
       {"qa", %{target: "Merging", signal: "merge_confirmation"}, :mirrored},
       {"epic_review", %{target: "Done", signal: "pass"}, "phase.entered"},
       {"fix verdict", %{outcome: "rework", to: "Rework"}, "verdict.recorded"},
-      {"plan verdict", %{outcome: "approve", to: "Waiting on sub-tickets"}, "verdict.recorded"},
-      {"plan verdict", %{outcome: "approve", sub_issue: "TP-2", to: "Todo"}, "phase.entered"},
-      {"deprioritized", %{outcome: "changes", sub_issue: "TP-2", to: "Canceled"}, "phase.entered"},
       {"decision returned", %{move: "decide", from: "Code Review", to: "Code Review"}, :mirrored},
       {"decision returned", %{move: "decide", from: "Code Review", to: "Rework"}, "phase.entered"},
       {"decision returned", %{move: "confirm", to: "Merging"}, "phase.entered"},

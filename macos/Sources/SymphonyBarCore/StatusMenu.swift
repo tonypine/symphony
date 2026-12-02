@@ -178,8 +178,6 @@ public enum StatusMenu {
     /// How the menu names a kind of wait.
     public static func kindLabel(_ kind: StateSnapshot.WaitingTicket.Kind) -> String {
         switch kind {
-        case .plan:
-            return "Plan"
         case .pr:
             return "PR"
         case .action:

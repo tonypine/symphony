@@ -40,8 +40,8 @@ final class ContextCardTests: XCTestCase {
     }
 
     func testAnItemWithNothingKnownHasNoCard() throws {
-        let plan = try XCTUnwrap(try payload("inbox-decision").items.first { $0.identifier == "TP-923" })
-        XCTAssertNil(ContextCard(item: plan, now: now, calendar: utc))
+        let pr = try XCTUnwrap(try payload("inbox-decision").items.first { $0.identifier == "TP-895" })
+        XCTAssertNil(ContextCard(item: pr, now: now, calendar: utc))
         XCTAssertNil(ContextCard(item: InboxItem(id: "i", identifier: "X-1", kind: .pr, ask: "Merge?")))
         // A blank unblocks and an earlier decision with nothing to say are no rows either.
         let blank = item(unblocks: "  ", context: TicketContext(earlierDecisions: [.init(at: now, title: nil, answer: nil)]))
@@ -63,13 +63,13 @@ final class ContextCardTests: XCTestCase {
         let context = TicketContext(
             blockedBy: [.init(identifier: "TP-1", title: "First", state: "Done")],
             blocks: [.init(identifier: "TP-2", title: nil, state: nil)],
-            related: [.init(identifier: "TP-3", title: "Third", state: "Plan Review")]
+            related: [.init(identifier: "TP-3", title: "Third", state: "Code Review")]
         )
         let card = try XCTUnwrap(ContextCard(item: item(context: context), now: now, calendar: utc))
         XCTAssertEqual(card.connected, [
             .init(identifier: "TP-1", stage: .init(status: .done, word: "Done"), relation: "X-9 waits on it"),
             .init(identifier: "TP-2", stage: nil, relation: "waits on X-9"),
-            .init(identifier: "TP-3", stage: .init(status: .you, word: "Plan Review"), relation: "related"),
+            .init(identifier: "TP-3", stage: .init(status: .working, word: "Code Review"), relation: "related"),
         ])
         XCTAssertEqual(card.references["TP-1"], .ticket(Reference.Ticket(identifier: "TP-1", title: "First", state: "Done")))
         XCTAssertNil(card.partOf)

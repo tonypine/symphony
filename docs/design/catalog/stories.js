@@ -508,7 +508,7 @@ window.CATALOG = (function () {
       },
       render: (p, ctx) => {
         if (ctx.story.id === "one-row-one-size") {
-          return '<div class="btn-row' + sizeClass(p.size) + '">' + button({ label: "Approve Plan", variant: "primary", size: p.size }) + button({ label: "Open Checks", variant: "secondary", size: p.size }) +
+          return '<div class="btn-row' + sizeClass(p.size) + '">' + button({ label: "Send Decision", variant: "primary", size: p.size }) + button({ label: "Open Checks", variant: "secondary", size: p.size }) +
             '<button type="button" class="menu-btn' + sizeClass(p.size) + '">Move to…' + icon("chevron-down", "chev") + "</button>" + segmented(["Day", "Week", "Month"], 1, { size: p.size, anim: "seg-sz" }) +
             '<div class="input search' + sizeClass(p.size) + '" style="width:200px">' + icon("search") + '<input type="search" aria-label="Search" placeholder="Search"></div><button type="button" class="icon-btn' + sizeClass(p.size) + '" aria-label="More" title="More">' + icon("more") + "</button></div>";
         }
@@ -643,7 +643,7 @@ window.CATALOG = (function () {
   const components = [
     {
       title: "Button",
-      args: { label: "Approve Plan", variant: "primary", size: "medium", glyph: "none", state: "default", disabled: false, reason: "Checks are still running on PR #812." },
+      args: { label: "Send Decision", variant: "primary", size: "medium", glyph: "none", state: "default", disabled: false, reason: "Checks are still running on PR #812." },
       controls: [
         { name: "label", label: "Label", type: "text" },
         { name: "variant", label: "Kind", type: "select", options: [{ value: "primary", label: "Primary" }, { value: "secondary", label: "Secondary" }, { value: "destructive", label: "Destructive" }, { value: "destructive-filled", label: "Destructive, in a sheet" }, { value: "quiet", label: "Quiet" }] },
@@ -662,7 +662,7 @@ window.CATALOG = (function () {
       },
       docs: {
         what: "A labelled action. One primary button per place (the move we expect), secondary for the others, destructive for what stops or throws work away, quiet for low-stakes actions inside text and cards.",
-        when: ["Name it with its verb in title case: Approve Plan, Stop Run…, Send Decision….", "End the label with “…” when it opens a sheet that asks for more.", "Disabled always says why, in an inline refusal under it and as its help text."],
+        when: ["Name it with its verb in title case: Stop Run…, Send Decision….", "End the label with “…” when it opens a sheet that asks for more.", "Disabled always says why, in an inline refusal under it and as its help text."],
         avoid: "Two primary buttons side by side, or a disabled button without a reason.",
         sizes: "Three sizes, and every control shares them: small 24 pt (inside rows, toasts, dense bars), medium 30 pt (the default: rails, sheets, cards), large 36 pt (one main action on an empty page or a Question's Send). A button never takes another height, whatever it sits in.",
         states: [["Default", "resting, with a hairline edge and a top highlight; primary in the iris fill with a soft coloured glow"], ["Hover", "lighter fill, the shadow grows"], ["Pressed", "darker, scales to 97 %"], ["Focused", "the focus ring outside the shape"], ["Disabled with reason", "tertiary text on raised, the not-allowed pointer, the reason underneath"]],
@@ -2238,7 +2238,6 @@ window.CATALOG = (function () {
       windows: [{ label: "5 hours", pct: 41, resets: "today 16:20" }, { label: "Week", pct: 62, resets: "Thu 19 Nov, 14:00" }], tokens: "14.6M", working: 3,
       runs: [
         { kind: "Default", harness: "Claude", model: "claude-opus-5-5", effort: "medium", then: "OpenCode Go · kimi-k3" },
-        { kind: "Breakdown", harness: "Claude", model: "claude-opus-5-5", effort: "xhigh", then: "OpenCode Go · kimi-k3" },
         { kind: "Code Review", harness: "Claude", model: "claude-opus-5-5", effort: "high", then: "" },
         { kind: "QA", harness: "Claude", model: "claude-sonnet-5-5", effort: "high", then: "OpenRouter · deepseek-flash", repo: "web-shop" },
       ],
@@ -2247,7 +2246,6 @@ window.CATALOG = (function () {
       runs: [
         { kind: "Landing", harness: "OpenCode", model: "kimi-k3", effort: "", then: "" },
         { kind: "Default", harness: "OpenCode", model: "kimi-k3", effort: "", then: "", fallbackOf: "Anthropic" },
-        { kind: "Breakdown", harness: "OpenCode", model: "kimi-k3", effort: "", then: "", fallbackOf: "Anthropic" },
       ],
       now: [["BIL-306", "Proration when a plan changes mid-cycle", "Landing", "2 min"]] },
     { id: "openrouter", name: "OpenRouter", group: "In use", key: "OPENROUTER_API_KEY", harnesses: "Claude", tokens: "0.9M", working: 0,
@@ -2340,7 +2338,6 @@ window.CATALOG = (function () {
   const RUN_KINDS = [
     { id: "default", name: "Default", own: [0, 1, 2, 3], ownThen: true },
     { id: "implementation", name: "Implementation" },
-    { id: "breakdown", name: "Breakdown", first: [, , , "xhigh"], own: [3] },
     { id: "rework", name: "Rework" },
     { id: "code_review", name: "Code Review", first: [, , , "high"], own: [3], then: [], ownThen: true },
     { id: "qa", name: "QA", first: [, , "claude-sonnet-5-5", "high"], own: [2, 3], then: [["claude", "openrouter", "deepseek/deepseek-flash", ""], ["opencode", "opencode-go", "kimi-k3", ""]], ownThen: true },

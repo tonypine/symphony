@@ -115,14 +115,13 @@ defmodule SymphonyElixir.Config.Schema do
       field(:waiting_on_sub_issues_state, :string, default: "Waiting on sub-tickets")
       field(:code_review_state, :string, default: "Code Review")
       field(:qa_state, :string, default: "QA")
-      field(:plan_review_state, :string, default: "Plan Review")
       field(:epic_review_state, :string, default: "Epic Review")
       field(:ci_fix_state, :string, default: "CI Fix")
     end
 
     # The machine-owned phase states `SymphonyElixir.StateProvisioning` creates at startup. They are
     # inert here: nothing dispatches on, enters or reads them yet.
-    @machine_state_fields [:code_review_state, :qa_state, :plan_review_state, :epic_review_state, :ci_fix_state]
+    @machine_state_fields [:code_review_state, :qa_state, :epic_review_state, :ci_fix_state]
 
     @lifecycle_fields [
       :kind,
@@ -3372,21 +3371,10 @@ defmodule SymphonyElixir.Config.Schema do
   defp resolve_webhook_secret(%{secret: secret} = webhooks), do: %{webhooks | secret: secret |> resolve_secret_setting(nil) |> Secret.wrap()}
 
   defp validate_finalized_settings(settings) do
-    with :ok <- validate_plan_review_state_inactive(settings),
-         :ok <- validate_runs(settings) do
+    with :ok <- validate_runs(settings) do
       validate_finalized_notification_urls(settings.notifications)
     end
   end
-
-  # Plan parents wait for a person in Plan Review, so dispatching from it would take the handoff
-  # away from them.
-  defp validate_plan_review_state_inactive(%__MODULE__{tracker: %Tracker{plan_review_state: state} = tracker}) when is_binary(state) do
-    if Enum.any?(tracker.active_states, &(String.downcase(String.trim(&1)) == String.downcase(state))),
-      do: {:error, "tracker.plan_review_state must not be an active state"},
-      else: :ok
-  end
-
-  defp validate_plan_review_state_inactive(_settings), do: :ok
 
   # What the `execution` section sets must suit the harness of every run kind that resolves,
   # and a provider whose key reaches the agent through the local subprocess env cannot serve
@@ -3631,7 +3619,7 @@ defmodule SymphonyElixir.Config.Schema do
   defp preserve_explicit_nil_path?(["tracker", "waiting_on_sub_issues_state"]), do: true
 
   defp preserve_explicit_nil_path?(["tracker", field])
-       when field in ["code_review_state", "qa_state", "plan_review_state", "epic_review_state", "ci_fix_state"],
+       when field in ["code_review_state", "qa_state", "epic_review_state", "ci_fix_state"],
        do: true
 
   defp preserve_explicit_nil_path?(["watchdog", "stray_process_cpu_minutes"]), do: true

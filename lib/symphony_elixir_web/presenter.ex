@@ -18,7 +18,6 @@ defmodule SymphonyElixirWeb.Presenter do
     ModelNames,
     Orchestrator,
     Pauses,
-    PlanBrief,
     Providers,
     ProviderUsage,
     PrWatch,
@@ -493,9 +492,9 @@ defmodule SymphonyElixirWeb.Presenter do
     end
   end
 
-  # What the ticket's record adds to its payload: its verdicts, the watcher's block, a plan's brief
-  # (`SymphonyElixir.PlanBrief`), why it does not move (`ticket_status/2`), where it stands
-  # (`SymphonyElixir.Situation`), where it has been (`SymphonyElixir.Lifecycle`) and its pull request
+  # What the ticket's record adds to its payload: its verdicts, the watcher's block, why it does not
+  # move (`ticket_status/2`), where it stands (`SymphonyElixir.Situation`), where it has been
+  # (`SymphonyElixir.Lifecycle`) and its pull request
   # (`SymphonyElixirWeb.PullRequestPayload`), where it sits among the others
   # (`SymphonyElixir.Connected.Read`), its marks: since the person last looked and the note for
   # the next run (`SymphonyElixir.Marks`), its brief (`SymphonyElixir.TicketBrief`), its plan, checks
@@ -508,7 +507,6 @@ defmodule SymphonyElixirWeb.Presenter do
     |> Map.put(:ticket, ticket_payload(record))
     |> Map.put(:verdicts, verdicts_payload(record))
     |> Map.put(:watch, WatchPayload.watch(record))
-    |> Map.put(:plan_brief, plan_brief_payload(record))
     |> Map.put(:situation, situation_payload(record || %{issue_id: payload.issue_id, repo_key: payload.repo_key}, Situation.live_facts(snapshot), nil))
     |> Map.merge(Lifecycle.read(payload.issue_id, DateTime.utc_now(), running_entry(snapshot, payload.issue_id), paused?(record)))
     |> Map.merge(Marks.read(record, events))
@@ -744,14 +742,6 @@ defmodule SymphonyElixirWeb.Presenter do
   end
 
   defp open_questions_payload(_record), do: []
-
-  # The plan's brief the record holds, with when it was read, nil when it holds none.
-  defp plan_brief_payload(record) do
-    case PlanBrief.from_record(record) do
-      nil -> nil
-      brief -> %{brief | read_at: iso8601(brief.read_at)}
-    end
-  end
 
   defp ticket_state_record(issue_id, issue_identifier) when is_binary(issue_id) do
     case RunStore.get_ticket_state(issue_id) do

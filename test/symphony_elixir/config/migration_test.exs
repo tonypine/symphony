@@ -404,6 +404,67 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert {:ok, _config} = SystemSchema.parse(document)
     end
 
+    test "a previous release's file setting the plan approval's state, run profile and steps loses them and then loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+        states:
+          active: [Todo, In Progress]
+          plan_review: Plan Review
+          epic_review: Epic Review
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+        breakdown: { effort: xhigh }
+        landing: { effort: low }
+      phases:
+        breakdown:
+          steps:
+            - id: plan
+              title: Write the plan
+        qa:
+          stepped: true
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+          runs:
+            breakdown:
+              effort: high
+            landing: { effort: medium }
+      """)
+
+      old = YamlElixir.read_from_file!(path)
+      assert {:error, {:invalid_symphony_config, _refused}} = SystemSchema.parse(old)
+
+      assert {:ok, notes, _backup} = Migration.migrate_file(path)
+
+      assert Enum.sort(notes) ==
+               Enum.sort([
+                 "v0.0.1.1186 removed `issues.states.plan_review` from your settings: the Plan Review state is retired: the Conductor plans every ticket and nobody approves a plan",
+                 "v0.0.1.1186 removed `runs.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts",
+                 "v0.0.1.1186 removed `repositories[].runs.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts",
+                 "v0.0.1.1186 removed `phases.breakdown` from your settings: a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
+               ])
+
+      migrated = File.read!(path)
+      # The comment left in the file names the change that removed the key.
+      assert migrated =~ "no breakdown run starts (#1163). The file as it was: "
+      refute migrated =~ ~r/^\s*(plan_review|breakdown):/m
+
+      document = YamlElixir.read_from_file!(path)
+      assert document["issues"]["states"] == %{"active" => ["Todo", "In Progress"], "epic_review" => "Epic Review"}
+      assert document["runs"]["landing"] == %{"effort" => "low"}
+      assert document["phases"] == %{"qa" => %{"stepped" => true}}
+      assert [%{"runs" => %{"landing" => %{"effort" => "medium"}}}] = document["repositories"]
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
     test "a concurrency block holding only the removed limits is left empty and loads", %{root: root} do
       path = Path.join(root, "symphony.yml")
 

@@ -3,12 +3,13 @@ defmodule SymphonyElixir.RetiredStates do
   The drain report: every ticket still sitting in a retired state, with what it waits on and the
   move that frees it.
 
-  `Auto Review`, `In Review` and `Human Review` are retired (`docs/design/state-machine.md`
-  §Retired): the transition guard refuses every move into them
+  `Auto Review`, `In Review`, `Human Review` and `Plan Review` are retired
+  (`docs/design/state-machine.md` §Retired): the transition guard refuses every move into them
   (`SymphonyElixir.TransitionGuard.retired_states/0`), nothing dispatches from them, and they left
   the Linear team workflow once they drained (decision D11: drain only, no migration command). A
-  ticket still found in one is a straggler a person moves on by hand — a parked plan into
-  `Plan Review`, an open decision into its phase with a `Needs Decision` hold.
+  ticket still found in one is a straggler a person moves on by hand — a plan left in `Plan Review`
+  into `Todo`, where the Conductor plans it, an open decision into its phase with a `Needs Decision`
+  hold.
 
   `report/1` runs at startup and logs each straggler loudly, at error level. The poll task
   refreshes it at most every `@refresh_interval_ms` (`refresh_if_due/1`), logging only the
@@ -26,6 +27,7 @@ defmodule SymphonyElixir.RetiredStates do
   alias SymphonyElixir.{RunStore, TicketRecord, TicketState, TransitionGuard}
 
   @auto_review_state "auto review"
+  @plan_review_state "plan review"
   @human_review_state "human review"
   @refresh_interval_ms 5 * 60 * 1000
   @landed_limit 20
@@ -104,8 +106,8 @@ defmodule SymphonyElixir.RetiredStates do
 
   @doc """
   What a ticket in a retired state waits on, and the move that frees it: a ticket left in
-  `Auto Review` waits on nothing; one left in `In Review` or `Human Review` waits on what it was
-  parked there for (a plan's review, a decision, blocked QA or a supervisor check).
+  `Auto Review` or `Plan Review` waits on nothing; one left in `In Review` or `Human Review` waits on
+  what it was parked there for (a decision, blocked QA or a supervisor check).
   """
   @spec wait(map()) :: {atom(), String.t(), String.t()}
   def wait(issue) do
@@ -116,8 +118,8 @@ defmodule SymphonyElixir.RetiredStates do
       state == @auto_review_state ->
         {:retired, "nothing: no path dispatches or moves on from this state", "move it with Move to… in the Director to Code Review (its PR is open) or In Progress"}
 
-      Enum.any?(labels, &(&1 in ["plan", "breakdown"])) ->
-        {:parked_plan, "a parked plan waiting on its review", "move it with Move to… in the Director to Plan Review"}
+      state == @plan_review_state ->
+        {:retired, "nothing: no path dispatches or moves on from this state", "move it with Move to… in the Director to Todo, where the Conductor plans it"}
 
       state == @human_review_state or Enum.any?(labels, &(&1 in ["needs decision", "needs-human", "human-action"])) ->
         {:open_decision, "an open decision for a person", "move it with Move to… in the Director into its phase; a Needs Decision hold keeps it there"}

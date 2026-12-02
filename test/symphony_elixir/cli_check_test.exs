@@ -196,7 +196,7 @@ defmodule SymphonyElixir.CLICheckTest do
 
     cases = [
       {default, default <> "  bogus: {effort: low}\n",
-       "runs.bogus is not a run kind; expected default or one of: implementation, breakdown, rework, landing, code_review, epic_review, ci_fix, review_feedback, qa, conductor"},
+       "runs.bogus is not a run kind; expected default or one of: implementation, rework, landing, code_review, epic_review, ci_fix, review_feedback, qa, conductor"},
       {default, default <> "  pre_push_review: {effort: low}\n", "runs.pre_push_review is not a run kind"},
       {default, "  default: {harness: codex, provider: openai, model: gpt-test, effort: extreme}\n", "runs.default.effort must be one of: low, medium, high, xhigh, max"},
       {codex, "    codex:\n      command: codex app-server --effort high\n", "execution.harnesses.codex.command must not pass --effort; the run's entry sets the model and effort"},
@@ -450,12 +450,12 @@ defmodule SymphonyElixir.CLICheckTest do
       content =
         claude_symphony(root, """
           default: {harness: claude, provider: anthropic, model: acme/tools-only}
-          breakdown: {model: claude-opus-5-5, effort: xhigh}
+          epic_review: {model: claude-opus-5-5, effort: xhigh}
           landing: {effort: high}
         """) <>
           """
               runs:
-                breakdown: {provider: openrouter, model: acme/tools-only}
+                epic_review: {provider: openrouter, model: acme/tools-only}
                 landing: {provider: openrouter}
           """
 
@@ -465,8 +465,8 @@ defmodule SymphonyElixir.CLICheckTest do
                {{:halt, 0},
                 """
                 Config OK: #{path}
-                Warning: runs.breakdown.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort xhigh
                 Warning: runs.landing.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort high
+                Warning: runs.epic_review.effort: OpenRouter model `acme/tools-only` does not support reasoning; its runs start without --effort xhigh
                 """}
     end
 

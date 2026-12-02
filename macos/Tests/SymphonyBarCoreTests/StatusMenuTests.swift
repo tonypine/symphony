@@ -154,11 +154,11 @@ final class StatusMenuTests: XCTestCase {
     }
 
     func testWaitingLineShowsKindHeadlineAndHowLongItWaited() {
-        let plan = StateSnapshot.WaitingTicket(
-            identifier: "TP-123", title: "Research issue template", kind: .plan,
+        let clarify = StateSnapshot.WaitingTicket(
+            identifier: "TP-123", title: "Research issue template", kind: .clarify,
             headline: "  Split the importer\ninto four sub-tickets ", waitingSeconds: 7_300
         )
-        XCTAssertEqual(StatusMenu.waitingLine(plan), "TP-123 · Plan · Split the importer into four sub-tickets · 2h")
+        XCTAssertEqual(StatusMenu.waitingLine(clarify), "TP-123 · Clarify · Split the importer into four sub-tickets · 2h")
 
         // Without a brief the title stands in; without either, only what is known shows.
         XCTAssertEqual(

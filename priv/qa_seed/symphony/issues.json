@@ -138,7 +138,7 @@
   {
     "id": "qa-seed-109",
     "identifier": "QA-109",
-    "state": "Plan Review",
+    "state": "Backlog",
     "title": "Plan: a live server for the Director's QA",
     "description": "Plan: a live server for the Director's QA.\n\nSeeded for the QA server: no repository holds this work.",
     "labels": [

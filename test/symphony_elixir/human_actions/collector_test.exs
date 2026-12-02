@@ -133,7 +133,7 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
       inbox = FromRecord.items(records, %{}, settings_fun: fn @repo -> settings() end)
       inbox_titles = for %{kind: :action, review: review} <- inbox, do: review.title
       assert Enum.sort(Enum.map(listed, & &1.title)) == Enum.sort(inbox_titles)
-      assert Enum.map(listed, & &1.key) == ["question:q-merge", "question:q-plan", "question:q-signing"]
+      assert Enum.map(listed, & &1.key) == ["question:q-merge", "question:q-signing"]
 
       # Today's update read the same fields from the request comments the projector posted.
       parsed =
@@ -233,72 +233,6 @@ defmodule SymphonyElixir.HumanActions.CollectorTest do
       answer = %{"id" => "reply-2", "body" => "Add it.", "createdAt" => "2026-10-04T19:01:00.000Z", "parent" => %{"id" => "comment-2"}}
       assert open_titles(%{partly | "comments" => comments(partly["comments"]["nodes"] ++ [answer])}) == []
       assert open_titles(node("MOT-31", %{})) == []
-    end
-  end
-
-  describe "read_more_pages/2 on an issue with more comments than its first read" do
-    defp filler_comments(count), do: for(i <- 1..count, do: %{"id" => "c-#{i}", "body" => "Note #{i}", "createdAt" => "2026-10-02T00:00:00Z"})
-
-    defp long_lived_node do
-      node("MOT-9", %{"comments" => %{"nodes" => filler_comments(30), "pageInfo" => %{"hasPreviousPage" => true, "startCursor" => "comments-1"}}})
-    end
-
-    defp connection(nodes, page_info), do: {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => nodes, "pageInfo" => page_info}}}}}
-
-    defp read_long_lived(more) do
-      test_pid = self()
-
-      client = fn query, variables, _opts ->
-        assert query =~ "SymphonyHumanActionsComments"
-        send(test_pid, {:more, variables})
-        more.(variables)
-      end
-
-      Collector.read_more_pages([long_lived_node()], client)
-    end
-
-    test "reads the rest of them, older comments first" do
-      brief = %{"id" => "brief", "body" => "## Review brief", "createdAt" => "2026-09-20T00:00:00Z"}
-
-      more = fn
-        %{cursor: "comments-1"} -> connection([brief | filler_comments(5)], %{"hasPreviousPage" => true, "startCursor" => "comments-2"})
-        %{cursor: "comments-2"} -> connection(filler_comments(2), %{"hasPreviousPage" => false})
-      end
-
-      assert {:ok, [node]} = read_long_lived(more)
-      assert length(node["comments"]["nodes"]) == 38
-      assert Enum.at(node["comments"]["nodes"], 2) == brief
-
-      assert_received {:more, %{id: "id-MOT-9", size: 100, cursor: "comments-1"}}
-      assert_received {:more, %{cursor: "comments-2"}}
-    end
-
-    test "stops after ten more pages and keeps what it read" do
-      more = fn %{cursor: cursor} -> connection(filler_comments(1), %{"hasPreviousPage" => true, "startCursor" => cursor <> "+"}) end
-
-      assert {:ok, [node]} = read_long_lived(more)
-      assert length(node["comments"]["nodes"]) == 40
-
-      {:messages, messages} = Process.info(self(), :messages)
-      assert Enum.count(messages, &match?({:more, _variables}, &1)) == 10
-    end
-
-    test "leaves a node with nothing more as it is" do
-      node = node("MOT-1", %{})
-      assert {:ok, [^node]} = Collector.read_more_pages([node], fn _query, _variables, _opts -> flunk("no read") end)
-    end
-
-    test "fails as a whole when the rest cannot be read" do
-      assert {:error, :linear_down} = read_long_lived(fn _variables -> {:error, :linear_down} end)
-
-      errors = %{"errors" => [%{"message" => "rate limited"}]}
-      assert {:error, {:human_actions_query_failed, ^errors}} = read_long_lived(fn _variables -> {:ok, errors} end)
-
-      assert {:error, {:human_actions_query_failed, "comments"}} =
-               read_long_lived(fn _variables -> {:ok, %{"data" => %{"issue" => %{}}}} end)
-
-      assert {:error, :linear_missing_end_cursor} =
-               read_long_lived(fn _variables -> connection([], %{"hasPreviousPage" => true}) end)
     end
   end
 end

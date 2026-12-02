@@ -80,7 +80,7 @@ defmodule SymphonyElixir.Setup.Checks.Labels do
   end
 
   # L1: none of the label's names is one the team can use.
-  defp missing(team, repos, %{names: [name | others]} = wanted, labels) do
+  defp missing(team, repos, %{names: [name | _others]} = wanted, labels) do
     if Enum.any?(labels, &matches?(wanted, &1.name)) do
       []
     else
@@ -92,7 +92,7 @@ defmodule SymphonyElixir.Setup.Checks.Labels do
           title: ~s(Team #{team} has no "#{name}" label),
           consequence: wanted.shows,
           repos: repos,
-          details: [Team: team, Label: name, "Also accepted": join(others)],
+          details: [Team: team, Label: name],
           fix: Problem.linear("create_label", team, name)
         )
       ]
@@ -154,9 +154,6 @@ defmodule SymphonyElixir.Setup.Checks.Labels do
   defp team_label?(label), do: not is_nil(Map.get(label, :team_key) || Map.get(label, :team_id))
 
   defp scope(label), do: if(team_label?(label), do: "team label", else: "workspace label")
-
-  defp join([]), do: nil
-  defp join(values), do: Enum.join(values, ", ")
 
   defp normalize(value), do: value |> String.trim() |> String.downcase()
 end

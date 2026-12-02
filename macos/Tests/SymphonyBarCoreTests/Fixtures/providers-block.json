@@ -5,7 +5,7 @@
     "held": true,
     "held_until": "2026-10-07T18:05:00Z",
     "in_use": true,
-    "kinds": ["implementation", "breakdown", "rework", "landing", "code_review", "epic_review", "ci_fix", "review_feedback"],
+    "kinds": ["implementation", "rework", "landing", "code_review", "epic_review", "ci_fix", "review_feedback"],
     "name": "Anthropic",
     "paused": false,
     "paused_since": null,

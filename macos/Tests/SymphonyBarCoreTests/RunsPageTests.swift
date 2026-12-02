@@ -52,10 +52,10 @@ final class RunsPageTests: XCTestCase {
 
     // MARK: What the page shows
 
-    func testListsDefaultAndTheTenKindsEachWithItsFirstChoiceThenItsFallbacks() throws {
+    func testListsDefaultAndTheNineKindsEachWithItsFirstChoiceThenItsFallbacks() throws {
         let page = try page()
         XCTAssertEqual(page.rows.map(\.title), [
-            "Default", "Implementation", "Breakdown", "Rework", "Code Review", "QA", "CI Fix", "Review Feedback", "Landing", "Epic Review",
+            "Default", "Implementation", "Rework", "Code Review", "QA", "CI Fix", "Review Feedback", "Landing", "Epic Review",
             "Conductor",
         ])
         XCTAssertEqual(Set(page.rows.compactMap(\.kind)), Set(RunKind.allCases))
@@ -160,8 +160,8 @@ final class RunsPageTests: XCTestCase {
         XCTAssertEqual(describe(row(.implementation, of: page)), ["Codex* OpenAI* gpt-5.5* medium"])
 
         page.lists.openCodeGo = .success([RunProfileChoice(id: "kimi-k3", title: "kimi-k3")])
-        page.pick(.harness, of: 0, kind: .breakdown, to: "opencode")
-        XCTAssertEqual(describe(row(.breakdown, of: page)), ["OpenCode* OpenCode Go* kimi-k3* medium"])
+        page.pick(.harness, of: 0, kind: .epicReview, to: "opencode")
+        XCTAssertEqual(describe(row(.epicReview, of: page)), ["OpenCode* OpenCode Go* kimi-k3* medium"])
 
         page.pick(.provider, of: 0, kind: .rework, to: "openrouter")
         XCTAssertEqual(describe(row(.rework, of: page)), ["Claude OpenRouter* claude-opus-5-5 medium"], "a list not loaded keeps the model")
