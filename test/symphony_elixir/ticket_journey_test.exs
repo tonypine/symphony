@@ -175,6 +175,7 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.walkthrough?(issue())
       assert [%{id: "c5"}] = TicketJourney.owed_by_qa(issue())
       assert TicketJourney.owed_by_qa(nil) == []
+      refute TicketJourney.qa_checks?(nil)
 
       # The pass that saw it proves it, so it is not open for good.
       :ok = TicketJourney.record_walked(@repo_key, issue(), [%{name: "c5", status: "pass", details: "Seen."}])

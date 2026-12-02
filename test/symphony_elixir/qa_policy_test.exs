@@ -272,6 +272,52 @@ defmodule SymphonyElixir.QaPolicyTest do
       refute Map.has_key?(playbook, :scope)
     end
 
+    test "a groomed plan with nothing on screen and no QA or design check spares the macos_app pass a path match started" do
+      swift = ["macos/Sources/App/Model.swift"]
+      settings = live_settings!(%{})
+
+      write_plan = fn ticket, layers, checks ->
+        size = %{tokens: 1, runs: 1}
+        plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: layers, summary: "s", text: "t", checks: checks, size: size}
+        {:ok, _plan} = SymphonyElixir.TicketPlan.write("repo-a", ticket.id, plan)
+      end
+
+      outcome = %{id: "c1", kind: "outcome", statement: "The decision is stored.", proof: "test"}
+      reason = "the plan says nothing on screen changes and has no QA or design check, so there is nothing for QA to judge"
+
+      ticket = groomed!([])
+      assert {:skip, ^reason} = QaPolicy.decision(ticket, settings, swift)
+
+      # The plan says something is on screen: QA runs whether or not a check asks.
+      write_plan.(ticket, ["screen"], [outcome])
+      assert {:run, [%{kind: "macos_app"}], "the change delivers or updates a user journey"} = QaPolicy.decision(ticket, settings, swift)
+
+      # A QA or design check of the plan, open or closed.
+      write_plan.(ticket, ["engine"], [outcome, %{id: "c2", kind: "evidence", statement: "It matches.", proof: "design"}])
+      assert {:run, [%{kind: "macos_app"}], _reason} = QaPolicy.decision(ticket, settings, swift)
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove("repo-a", ticket.id, %{check_id: "c2", by: "qa"})
+      assert {:run, [%{kind: "macos_app"}], _reason} = QaPolicy.decision(ticket, settings, swift)
+
+      write_plan.(ticket, ["engine"], [outcome])
+      assert {:skip, ^reason} = QaPolicy.decision(ticket, settings, swift)
+
+      live = live_settings!(%{"start_cmd" => "scripts/qa-server-start.sh"})
+
+      # Asked live by a label, the pass runs; so does a `qa:macos_app` label.
+      write_plan.(ticket, ["engine"], [outcome])
+      assert {:run, [%{kind: "macos_app", live: true}], _reason} = QaPolicy.decision(%{ticket | labels: ["qa:live"]}, live, swift)
+      assert {:run, [%{kind: "macos_app"}], _reason} = QaPolicy.decision(%{ticket | labels: ["qa:macos_app"]}, settings, swift)
+
+      # No plan: the paths decide, as before.
+      assert {:run, [%{kind: "macos_app"}], _reason} = QaPolicy.decision(issue(%{id: "no-plan"}), settings, swift)
+
+      # Another selected playbook still runs, alone.
+      both =
+        settings!(%{"auto_review" => %{"playbooks" => %{"cli" => %{"enabled" => true, "paths" => ["lib/cli/**"]}, "macos_app" => %{"build" => "make", "app" => "A.app", "paths" => ["macos/**"]}}}})
+
+      assert {:run, [%{kind: "cli"}], _reason} = QaPolicy.decision(ticket, both, swift ++ ["lib/cli/main.ex"])
+    end
+
     test "a groomed ticket with an open check only QA proves is never skipped, by a label or by a docs-only diff" do
       :ok = RunStore.clear()
       settings = settings!(%{"auto_review" => %{"playbooks" => %{"macos_app" => %{"build" => "make app", "app" => "build/App.app"}}}})

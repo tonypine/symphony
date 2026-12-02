@@ -427,6 +427,18 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   @doc """
+  Whether a groomed ticket's plan holds a check QA proves (`proof: qa` or `design`), open or
+  closed or waived. False for a ticket that is not groomed.
+  """
+  @spec qa_checks?(ticket()) :: boolean()
+  def qa_checks?(ticket) do
+    case id(ticket) do
+      nil -> false
+      id -> Enum.any?(TicketChecks.list(id), &(&1.proof in @qa_proofs))
+    end
+  end
+
+  @doc """
   The open checks of a groomed ticket that the pull request's own CI run proves (`proof: ci`).
   They hold the merge (`owed_before_merge/1`) and nothing before it: once the pull request's
   checks finish on its head, the PR watcher proves them (`SymphonyElixir.PrWatch.CiProof`). None

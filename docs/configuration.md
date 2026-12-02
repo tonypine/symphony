@@ -1783,6 +1783,15 @@ The QA policy gives a pass `scope: none` up front when a `macos_app` pass is sel
 ticket has no `## User walkthrough`: the agent is told that building and launching the app are the
 whole check.
 
+A groomed ticket's plan can spare the `macos_app` pass a path match started. When the plan says
+nothing on screen changes (its layers hold neither `screen` nor `gallery`), holds no check QA
+proves (`proof: qa` or `design`, open or closed) and the pass is not asked live, a changed Swift
+file alone does not start the pass: the decision is a skip, with the reason "the plan says nothing
+on screen changes and has no QA or design check, so there is nothing for QA to judge". A
+`qa:macos_app` label still runs it, a plan that says something is on screen still gets its pass,
+and another selected playbook (`cli`, `android_app`, `web`) runs alone. A ticket with no plan is
+decided by its paths, as before.
+
 `playbooks` overrides playbooks per kind, and adds kinds of your own with `paths` and `prompt`:
 
 ```yaml
