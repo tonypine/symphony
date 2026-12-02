@@ -105,6 +105,47 @@ defmodule SymphonyElixir.WorkflowSourceTest do
     end
   end
 
+  describe "architecture/1" do
+    test "reads the map committed on the base branch, never the checkout's own edit", %{root: root} do
+      %{checkout: checkout, other: other} = git_repos!(root, "Committed prompt")
+      repo = repo(checkout)
+      assert WorkflowSource.architecture(repo) == nil
+
+      push_files!(other, [{".symphony/architecture.md", "# app\n\n- **Job queue:** no.\n"}])
+      git!(checkout, ["fetch", "-q", "origin"])
+      write_file!(checkout, ".symphony/architecture.md", "An edit nobody merged.\n")
+
+      assert WorkflowSource.architecture(repo) == "# app\n\n- **Job queue:** no."
+    end
+
+    test "reads the map beside a workflow kept in a folder of the checkout", %{root: root} do
+      %{checkout: checkout, other: other} = git_repos!(root, "Committed prompt")
+      push_files!(other, [{"app/WORKFLOW.md", "Nested prompt\n"}, {"app/.symphony/architecture.md", "# nested\n"}])
+      git!(checkout, ["fetch", "-q", "origin"])
+
+      assert WorkflowSource.architecture(repo(Path.join(checkout, "app"))) == "# nested"
+    end
+
+    test "reads the file beside the workflow of a repo read from its local file", %{root: root} do
+      %{checkout: checkout} = git_repos!(root, "Committed prompt")
+      repo = repo(checkout, workflow_source: "local")
+      assert WorkflowSource.architecture(repo) == nil
+
+      write_file!(checkout, ".symphony/architecture.md", "   \n")
+      assert WorkflowSource.architecture(repo) == nil
+
+      write_file!(checkout, ".symphony/architecture.md", "# local\n")
+      assert WorkflowSource.architecture(repo) == "# local"
+    end
+
+    test "is nil while the base branch does not resolve", %{root: root} do
+      checkout = local_only_checkout!(root, "Local prompt")
+      write_file!(checkout, ".symphony/architecture.md", "# local\n")
+
+      assert WorkflowSource.architecture(repo(checkout)) == nil
+    end
+  end
+
   describe "once the ref resolves after boot" do
     setup %{root: root} do
       checkout = local_only_checkout!(root, "Local prompt")
