@@ -78,6 +78,18 @@ defmodule SymphonyElixir.TicketRecordTest do
     assert Enum.sort(Enum.map(sub_issues, &{&1.identifier, &1.state})) == [{"TP-921", "Rework"}, {"TP-922", "Done"}]
   end
 
+  test "a removed, a not-found and a cancelled sub-ticket stay listed and counted under the parent, and none holds it open" do
+    record!("rec-parent", "TP-920", %{phase: "Waiting on sub-tickets"})
+    record!("rec-a", "TP-921", %{phase: "In Progress", parent: %{identifier: "TP-920"}, removed_at: DateTime.utc_now()})
+    record!("rec-b", "TP-922", %{phase: "Todo", parent: %{identifier: "TP-920"}, not_found_at: DateTime.utc_now()})
+    record!("rec-c", "TP-923", %{phase: "Canceled", parent: %{identifier: "TP-920"}})
+    record!("rec-d", "TP-924", %{phase: "Done", parent: %{identifier: "TP-920"}})
+
+    assert {:ok, %Issue{sub_issues: sub_issues} = parent} = TicketRecord.fetch("rec-parent")
+    assert Enum.map(sub_issues, &{&1.identifier, &1.state}) == [{"TP-921", "Canceled"}, {"TP-922", "Canceled"}, {"TP-923", "Canceled"}, {"TP-924", "Done"}]
+    assert Issue.open_sub_issues(parent, ["Done", "Canceled"]) == []
+  end
+
   defmodule HalfFailingStore do
     def get_ticket_state("rec-1"), do: SymphonyElixir.TicketState.new("default", "rec-1", %{issue_identifier: "TP-901", phase: "Todo"})
     def list_all_ticket_states, do: {:error, :store_down}

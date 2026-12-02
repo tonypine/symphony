@@ -531,13 +531,22 @@ defmodule SymphonyElixir.TicketState do
   @typedoc "A sub-ticket as its own record gives it: its id, identifier and `state` (its phase)."
   @type sub_ticket :: %{id: String.t(), identifier: String.t() | nil, state: String.t() | nil}
 
+  # What a sub-ticket Linear removed, or no longer finds, reads as when its record's phase is not an
+  # ended one already: the tracker's cancelled state, which every reader counts as ended.
+  @gone_state "Canceled"
+
   @doc """
   Every ticket's sub-tickets among `records`, by the parent's identifier: the records whose `parent`
   names it, oldest first (by creation time, one with none last, then by identifier), each as
-  `t:sub_ticket/0`. A record a webhook marked removed, or one Linear no longer finds
-  (`not_found_at`), is no sub-ticket. The one derivation of "which sub-tickets does a ticket have,
-  and in which state": nothing about them is stored on the parent's record. A reader that holds
-  the records indexes them once with this; `sub_tickets/2` answers for one ticket.
+  `t:sub_ticket/0`. The one derivation of "which sub-tickets does a ticket have, and in which
+  state": nothing about them is stored on the parent's record. A reader that holds the records
+  indexes them once with this; `sub_tickets/2` answers for one ticket.
+
+  A sub-ticket never stops being one: a record a webhook marked removed, or one Linear no longer
+  finds (`not_found_at`), stays listed and counted under its parent. It is ended, whatever phase it
+  last held: its `state` is that phase when it is one of the tracker's default terminal states
+  (a ticket removed after it was Done stays Done), else `Canceled`, so no reader that asks whether
+  a sub-ticket is still open waits on it. That is decided here and nowhere else.
   """
   @spec sub_tickets_by_parent([map()]) :: %{String.t() => [sub_ticket()]}
   def sub_tickets_by_parent(records) when is_list(records) do
@@ -560,21 +569,39 @@ defmodule SymphonyElixir.TicketState do
 
   def sub_tickets(records, _identifier) when is_list(records), do: []
 
-  @doc "The records under each parent, by the parent's identifier, in the order of `sub_tickets_by_parent/1`."
+  @doc """
+  The records under each parent, by the parent's identifier, in the order of
+  `sub_tickets_by_parent/1`. The record of a sub-ticket Linear removed or no longer finds is given
+  with the ended state `sub_tickets_by_parent/1` gives it as its `phase`, so a view built from the
+  records counts it as ended too.
+  """
   @spec sub_ticket_records([map()]) :: %{String.t() => [map()]}
   def sub_ticket_records(records) when is_list(records) do
     records
     |> Enum.filter(&sub_ticket_record?/1)
     |> Enum.sort_by(&created_order/1)
-    |> Enum.group_by(&Map.get(&1, :parent).identifier)
+    |> Enum.group_by(&Map.get(&1, :parent).identifier, &ended_when_gone/1)
   end
 
-  defp sub_ticket_record?(%{issue_id: id, parent: %{identifier: parent}} = record) when is_binary(id) and is_binary(parent),
-    do: is_nil(Map.get(record, :removed_at)) and is_nil(Map.get(record, :not_found_at))
-
+  defp sub_ticket_record?(%{issue_id: id, parent: %{identifier: parent}}) when is_binary(id) and is_binary(parent), do: true
   defp sub_ticket_record?(_record), do: false
 
-  defp sub_ticket(record), do: %{id: record.issue_id, identifier: Map.get(record, :issue_identifier), state: Map.get(record, :phase)}
+  defp sub_ticket(record), do: %{id: record.issue_id, identifier: Map.get(record, :issue_identifier), state: sub_ticket_state(record)}
+
+  defp ended_when_gone(record) do
+    state = sub_ticket_state(record)
+    if state == Map.get(record, :phase), do: record, else: Map.put(record, :phase, state)
+  end
+
+  defp sub_ticket_state(record) do
+    phase = Map.get(record, :phase)
+
+    cond do
+      is_nil(Map.get(record, :removed_at)) and is_nil(Map.get(record, :not_found_at)) -> phase
+      is_binary(phase) and MapSet.member?(@queue_terminal_phases, phase |> String.trim() |> String.downcase()) -> phase
+      true -> @gone_state
+    end
+  end
 
   defp created_order(record) do
     case map_datetime(record, :created_at) do

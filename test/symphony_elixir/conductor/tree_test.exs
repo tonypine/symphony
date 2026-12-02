@@ -591,6 +591,18 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert status_notes(ctx.issue_id) == ["The final check passed: every sub-ticket ended and the plan's outcomes hold. This ticket is Done."]
     end
 
+    test "done closes the ticket when the sub-tickets left were removed or are no longer found in Linear: they are counted, and hold nothing", ctx do
+      sub!(ctx, %{id: "c3", identifier: "MT-3", state: "In Progress"}, 3)
+      sub!(ctx, %{id: "c4", identifier: "MT-4", state: "Todo"}, 4)
+      :ok = RunStore.update_ticket_state("c3", %{removed_at: DateTime.utc_now()})
+      :ok = RunStore.update_ticket_state("c4", %{not_found_at: DateTime.utc_now()})
+      assert [_c1, _c2, %{identifier: "MT-3", state: "Canceled"}, %{identifier: "MT-4", state: "Canceled"}] = sub_tickets(ctx)
+
+      assert final(ctx, answered(%{"done" => true, "tree" => []})) == :ok
+
+      assert_received {:memory_tracker_state_update, _parent, "Done"}
+    end
+
     test "done on sub-tickets that were all canceled proves none of the ticket's checks", ctx do
       canceled = waiting!(ctx, [%{id: "c2", identifier: "MT-2", state: "Canceled"}])
       turn = fn _plan, _issue, _run_id, _prompt -> answered(%{"done" => true, "tree" => []}) end

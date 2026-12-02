@@ -454,7 +454,11 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
 - A sub-ticket's record names its parent and holds its own phase, and that is the only place either
   fact lives. A ticket's sub-tickets are derived when asked: the tickets whose record names it as
   parent, each in the phase its own record holds, in a stable order (creation time, then
-  identifier); a record marked removed, or one Linear no longer finds, is no sub-ticket. Nothing
+  identifier). A sub-ticket never stops being one: a cancelled one, one a webhook marked removed
+  and one Linear no longer finds stay listed and counted under their parent, and none holds it
+  open. A removed or no-longer-found one reads as ended whatever phase it last held: that phase
+  when it is one of the default terminal states, else `Canceled` (no state of its own exists for
+  it; the derivation alone decides this). Nothing
   about its sub-tickets is stored on the parent's record and nothing is synced to it: the list of
   sub-issues a read of Linear carries is not kept. Every reader (dispatch, the ticket read, the
   Conductor's tree, the close of a parent, the situations, Home, the Initiatives, the connected
@@ -464,8 +468,10 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
 - The first start of the release that derives sub-tickets repairs the records once, before anything
   derives them: each sub-ticket a parent's record still listed (the copy an older release kept)
   whose own record names no parent gets the parent's identifier and title. A listed sub-ticket
-  Symphony holds no record of gets a record that names its parent, filed from a by-id read at the
-  next poll, unless the list says it ended. The stored list is read by nothing after that.
+  Symphony holds no record of gets a record that names its parent, so the parent's sub-tickets and
+  their count do not shrink: an open one is filed from a by-id read at the next poll; one the list
+  says ended takes that state as its phase and counts as filed, so it is not read from Linear, is
+  never dispatched and holds no place in the queue. The stored list is read by nothing after that.
 - Symphony's own moves and the Director's write the record first: the move's target becomes the
   record's `phase` (and nothing else) before Linear is asked to move the ticket, with the
   `phase.entered` event the move records. Linear is the record's projection: a Linear write that

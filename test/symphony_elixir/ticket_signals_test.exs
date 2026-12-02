@@ -2,6 +2,7 @@ defmodule SymphonyElixir.TicketSignalsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Dispatch.Candidates
   alias SymphonyElixir.{Orchestrator, Questions, TicketEvents, TicketSignals, TicketState}
 
   @repo_key "repo-a"
@@ -261,18 +262,25 @@ defmodule SymphonyElixir.TicketSignalsTest do
       # The stale list said the Done sub-ticket was Todo: the derived one says what its record holds.
       assert sub_tickets("MT-1") == []
 
-      assert TicketSignals.backfill_listed_parents(terminal_states: ["Done", "Canceled"]) == 3
+      assert TicketSignals.backfill_listed_parents(terminal_states: ["Done", "Canceled"]) == 4
       assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
 
       # In its own repo, with the parent's identifier and title.
       assert %{repo_key: "repo-b", phase: "Done", parent: %{identifier: "MT-1", title: "The epic"}} = RunStore.get_ticket_state("child-1")
       assert %{parent: %{identifier: "MT-9"}} = RunStore.get_ticket_state("child-2")
       # An open one Symphony held no record of gets one that names its parent, for the reconcile to
-      # file; an ended one it never tracked, and one with no id, get none.
+      # file.
       filed = RunStore.get_ticket_state("child-3")
       assert %{repo_key: @repo_key, issue_identifier: "MT-4", parent: %{identifier: "MT-1"}} = filed
       assert {filed.phase, filed.observed_at} == {nil, nil}
-      assert RunStore.get_ticket_state("child-4") == nil
+
+      # An ended one it never tracked gets one too, in the state the list says: filed, so no read of
+      # Linear is made for it, and with no place in the queue.
+      ended = RunStore.get_ticket_state("child-4")
+      assert %{repo_key: @repo_key, issue_identifier: "MT-5", phase: "Done", parent: %{identifier: "MT-1", title: "The epic"}} = ended
+      assert %DateTime{} = ended.observed_at
+      assert {ended.sort_key, ended.phase_at, TicketState.queued?(ended)} == {nil, nil, false}
+      assert %{candidates: [], excluded: %{unobserved: 0}} = Candidates.from_records(@repo_key, [ended], %Schema{})
 
       # One listed by its identifier alone is found by it; with no record and no id, it gets none.
       assert %{parent: %{identifier: "MT-1"}} = RunStore.get_ticket_state("child-5")
@@ -280,6 +288,7 @@ defmodule SymphonyElixir.TicketSignalsTest do
       assert Enum.sort(sub_tickets("MT-1")) == [
                %{id: "child-1", identifier: "MT-2", state: "Done"},
                %{id: "child-3", identifier: "MT-4", state: nil},
+               %{id: "child-4", identifier: "MT-5", state: "Done"},
                %{id: "child-5", identifier: "MT-6", state: "In Progress"}
              ]
 
@@ -300,8 +309,10 @@ defmodule SymphonyElixir.TicketSignalsTest do
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "first", %{issue_identifier: "MT-2", phase: "Todo"}))
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "second", %{issue_identifier: "MT-3", phase: "Todo"}))
 
-      assert TicketSignals.backfill_listed_parents() == 2
-      assert RunStore.get_ticket_state("ended") == nil
+      # The ended one Symphony held no record of is kept: the parent's total is the old list's length.
+      assert TicketSignals.backfill_listed_parents() == 3
+      assert %{phase: "Done", sort_key: nil} = RunStore.get_ticket_state("ended")
+      assert length(sub_tickets("MT-1")) == length(listed)
       assert %{sort_key: first} = RunStore.get_ticket_state("first")
       assert %{sort_key: second} = RunStore.get_ticket_state("second")
       assert first < second

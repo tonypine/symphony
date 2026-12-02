@@ -255,11 +255,13 @@ defmodule SymphonyElixir.TicketSignals do
   Once: every sub-ticket a parent's record lists (the `sub_issues` a read of Linear once copied onto
   it, which no build keeps any more) and whose own record names no parent gets it (the parent's
   identifier and title, `record_parent/3`): a sub-ticket a person filed in Linear under a parent
-  never had it. A listed sub-ticket Symphony holds no record of gets one that names its parent,
-  which the next poll's reconcile files from a by-id read (`SymphonyElixir.TicketObservation`),
-  unless the list says it ended (a state in `opts[:terminal_states]`, default the settings'): an
-  ended ticket Symphony never tracked holds no one. A sub-ticket whose record already names a
-  parent keeps it. After this, a ticket's sub-tickets are derived from the sub-tickets' records alone
+  never had it. A listed sub-ticket Symphony holds no record of gets one that names its parent, so
+  the parent's sub-tickets and their count do not shrink. An open one is filed by the next poll's
+  reconcile from a by-id read (`SymphonyElixir.TicketObservation`). One the list says ended (a state
+  in `opts[:terminal_states]`, default the settings') is no new work: its record takes that state
+  as its phase and counts as filed (`observed_at`), so no read of Linear is made for it, dispatch
+  leaves it out as terminal, and it holds no place in the queue. A sub-ticket whose record already
+  names a parent keeps it; one listed with neither a record nor an id can get no record. After this, a ticket's sub-tickets are derived from the sub-tickets' records alone
   (`SymphonyElixir.TicketState.sub_tickets/2`) and the stored list is read by nothing. Returns how
   many records took a parent.
   """
@@ -305,12 +307,24 @@ defmodule SymphonyElixir.TicketSignals do
   defp link_listed({parent, _sub, %{parent: nil} = record}, _terminal),
     do: put_listed_parent(record.repo_key, record.issue_id, record.issue_identifier, parent)
 
-  # Symphony holds no record of it: an open one gets a record that names its parent.
-  defp link_listed({parent, %{id: id} = sub, nil}, terminal) when is_binary(id),
-    do: not MapSet.member?(terminal, normalize(sub.state)) and put_listed_parent(parent.repo_key, id, sub.identifier, parent)
+  # Symphony holds no record of it: it gets one that names its parent. An open one is left for the
+  # reconcile to file; an ended one is filed here, in the state the list says.
+  defp link_listed({parent, %{id: id} = sub, nil}, terminal) when is_binary(id) do
+    if MapSet.member?(terminal, normalize(sub.state)),
+      do: file_ended(parent, sub),
+      else: put_listed_parent(parent.repo_key, id, sub.identifier, parent)
+  end
 
   # It already names a parent, or it has neither a record nor an id.
   defp link_listed(_listed, _terminal), do: false
+
+  defp file_ended(parent, sub) do
+    filed = %{issue_identifier: sub.identifier, phase: sub.state, observed_at: DateTime.utc_now()}
+    link = %{identifier: parent.issue_identifier, title: parent.title}
+    written = parent.repo_key |> TicketState.new(sub.id, Map.put(filed, :parent, link)) |> RunStore.put_ticket_state()
+    :ok = if written == :ok, do: announce_parent(sub.id), else: log_error(written, "file the ended sub-ticket issue_id=#{sub.id}")
+    written == :ok
+  end
 
   defp put_listed_parent(repo_key, id, identifier, parent) do
     :ok = record_parent(repo_key, %{id: id, identifier: identifier}, %{identifier: parent.issue_identifier, title: parent.title})

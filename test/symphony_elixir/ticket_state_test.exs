@@ -105,14 +105,41 @@ defmodule SymphonyElixir.TicketStateTest do
       assert [%{issue_id: "a", title: nil}, %{issue_id: "b"}, %{issue_id: "d"}, %{issue_id: "c"}] = under
     end
 
-    test "a record marked removed or no longer found in Linear, one with no id and anything that is no record are no sub-ticket" do
+    test "a sub-ticket Linear removed or no longer finds stays listed and counted, as ended: Canceled, or the terminal phase it held" do
       records = [
-        sub("a", "ACME-2", %{phase: "Todo", removed_at: @at}),
+        sub("a", "ACME-2", %{phase: "In Progress", removed_at: @at}),
         sub("b", "ACME-3", %{phase: "Todo", not_found_at: @at}),
-        %{issue_id: nil, issue_identifier: "ACME-4", parent: %{identifier: "ACME-1"}},
-        {:error, :unreadable},
-        sub("c", "ACME-5", %{phase: "Todo"})
+        sub("c", "ACME-4", %{phase: " done ", removed_at: @at}),
+        sub("d", "ACME-5", %{not_found_at: @at}),
+        sub("e", "ACME-6", %{phase: "Canceled"}),
+        sub("f", "ACME-7", %{phase: "Todo"})
       ]
+
+      listed = TicketState.sub_tickets(records, "ACME-1")
+      assert listed == TicketState.sub_tickets_by_parent(records)["ACME-1"]
+
+      assert Enum.map(listed, &{&1.identifier, &1.state}) == [
+               {"ACME-2", "Canceled"},
+               {"ACME-3", "Canceled"},
+               {"ACME-4", "done"},
+               {"ACME-5", "Canceled"},
+               {"ACME-6", "Canceled"},
+               {"ACME-7", "Todo"}
+             ]
+
+      # Only the one still open holds the parent.
+      issue = %Issue{labels: ["plan"], sub_issues: listed}
+      assert [%{identifier: "ACME-7"}] = Issue.open_sub_issues(issue, ["Done", "Canceled"])
+
+      # A view built from the records reads the same ended state as each one's phase.
+      under = TicketState.sub_ticket_records(records)["ACME-1"]
+      assert Enum.map(under, & &1.phase) == ["Canceled", "Canceled", "done", "Canceled", "Canceled", "Todo"]
+      assert %{removed_at: @at} = hd(under)
+    end
+
+    test "a record with no id, and anything that is no record, is no sub-ticket" do
+      nameless = %{issue_id: nil, issue_identifier: "ACME-4", parent: %{identifier: "ACME-1"}}
+      records = [nameless, {:error, :unreadable}, sub("c", "ACME-5", %{phase: "Todo"})]
 
       assert TicketState.sub_tickets(records, "ACME-1") == [%{id: "c", identifier: "ACME-5", state: "Todo"}]
     end

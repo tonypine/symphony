@@ -419,6 +419,21 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert Issue.open_sub_issues(waiting, terminal_states()) == []
       refute Issue.waiting_on_sub_issues?(waiting, terminal_states())
     end
+
+    test "a removed and a not-found sub-ticket are counted under the parent and do not hold it at dispatch" do
+      parent = issue("parent", "MT-40", @waiting, labels: ["plan"])
+      removed = issue("child-1", "MT-41", "In Progress", parent: %{identifier: "MT-40"})
+      # Never filed by a read: Linear no longer finds it.
+      gone = issue("child-2", "MT-42", "Todo", parent: %{identifier: "MT-40"})
+      done = issue("child-3", "MT-43", "Done", parent: %{identifier: "MT-40"})
+      records = [observed(parent), Map.put(observed(removed), :removed_at, @observed_at), Map.merge(observed(gone), %{observed_at: nil, not_found_at: @observed_at}), observed(done)]
+
+      assert %{candidates: [%Issue{id: "parent", sub_issues: sub_issues} = waiting]} = from_records(records)
+      assert Enum.map(sub_issues, & &1.state) == ["Canceled", "Canceled", "Done"]
+      assert Issue.open_sub_issues(waiting, terminal_states()) == []
+      refute Issue.waiting_on_sub_issues?(waiting, terminal_states())
+      assert Issue.close_out_ready?(waiting, terminal_states())
+    end
   end
 
   defp assert_same_candidates!(issues, route \\ %{name: repo_key()}) do
