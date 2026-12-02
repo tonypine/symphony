@@ -243,7 +243,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     send(pid, :run_poll_cycle)
     :sys.get_state(pid)
 
-    assert_bootstrap_workpad_comment("issue-reply-1")
+    assert_dispatched("issue-reply-1")
 
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.awaiting_clarification == []
@@ -301,7 +301,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     # The Director's answer, in their own words, clears the pause and reaches the gate at once.
     {:ok, _answered} = Questions.answer(ticket, question_id, "Acceptance criteria are clear: the nightly export runs and is listed.")
 
-    assert_bootstrap_workpad_comment("issue-inbox-1")
+    assert_dispatched("issue-inbox-1")
     assert Questions.open(ticket) == []
   end
 
@@ -358,7 +358,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert body =~ "clarification requested"
 
     # The workflow's next poll is 30 seconds away: only the deferred cycle starts the ticket in time.
-    assert_bootstrap_workpad_comment("issue-deferred-1")
+    assert_dispatched("issue-deferred-1")
     refute :sys.get_state(pid).cycle_deferred
   end
 
@@ -408,7 +408,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-linear-reply-1")
+    assert_dispatched("issue-linear-reply-1")
     assert %{state: :withdrawn} = Questions.find(ticket, question_id)
   end
 
@@ -445,7 +445,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-pass-1")
+    assert_dispatched("issue-pass-1")
 
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.skipped == []
@@ -476,7 +476,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-default-off-1")
+    assert_dispatched("issue-default-off-1")
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.skipped == []
   end
@@ -528,7 +528,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-off-1")
+    assert_dispatched("issue-off-1")
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.skipped == []
   end
@@ -945,12 +945,10 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     end
   end
 
-  defp assert_bootstrap_workpad_comment(issue_id) do
-    # From the poll to the first comment is four tasks in a row (poll, gate, readiness, the run), so
+  # A Todo ticket that is dispatched is claimed: it moves to In Progress.
+  defp assert_dispatched(issue_id) do
+    # From the poll to the claim is several tasks in a row (poll, gate, readiness, the start), so
     # the bound is generous; a passing test does not wait for it.
-    assert_receive {:memory_tracker_comment, ^issue_id, body}, 15_000
-    assert body =~ "## Symphony Workpad"
-    refute body =~ "skipped"
-    refute body =~ "clarification requested"
+    assert_receive {:memory_tracker_state_update, ^issue_id, "In Progress"}, 15_000
   end
 end

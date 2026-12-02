@@ -513,8 +513,6 @@ test/symphony_elixir/workflow_preview_test.exs	0.0
 test/symphony_elixir/workflow_preview_test.exs	0.1
 test/symphony_elixir/workflow_source_test.exs	7.4
 test/symphony_elixir/workflow_template_fixtures_test.exs	0.0
-test/symphony_elixir/workpad_test.exs	0.6
-test/symphony_elixir/workpad/projection_test.exs	0.3
 test/symphony_elixir/workspace_cleanup_test.exs	0.5
 test/symphony_elixir/workspace_head_test.exs	8.5
 test/symphony_elixir/workspace_hooks_test.exs	6.9

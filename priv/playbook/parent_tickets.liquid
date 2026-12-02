@@ -52,7 +52,6 @@ Rules for every plan ticket run:
 - Never promote a sub-ticket, and never edit or cancel one outside `Backlog`:
   `linear_update_subissue` refuses it, because the plan's approval or a person's
   Move to… already promoted it.
-- Keep the workpad as the single progress record, as for any ticket.
 
 Which plan run this is:
 
@@ -60,7 +59,7 @@ Which plan run this is:
 - **Resume:** the parent is in `Todo` or `In Progress`, has sub-tickets in `Backlog`
   only, and no person asked for changes since the plan was last handed over for review. A
   previous run stopped midway (a usage limit, a crash, a person moving it back).
-  Read the workpad and the ticket's history (`ticket_events`), keep every artifact document, comment
+  Read the ticket's history (`ticket_events`), keep every artifact document, comment
   and sub-ticket already made, do only what is left of the plan run below (never
   file a sub-ticket a second time), leave the review brief (see `Review brief`), and
   hand the parent over as the plan run's last step says.
@@ -75,7 +74,7 @@ Which plan run this is:
 ### Plan run (a new plan: no `Sub-issues` in the issue context, or the parent is in `Rework` after a rejection)
 
 1. Read the ticket's ask (the `ticket_plan` tool) and its history (`ticket_events`),
-   and write the planned split in the workpad.
+   and record the planned split in a `note` with `ticket_record`.
 2. Create each sub-ticket with `linear_create_subissue`, in the order they should
    land. Each one must be deliverable as a single PR, with its own acceptance
    criteria and a line naming any earlier sub-ticket it depends on. For every
@@ -101,18 +100,18 @@ Which plan run this is:
    runs', so that it can. When the tool still refuses one for the limit, Symphony
    records it and the Inbox shows the plan with that choice not asked; name each one
    under `Decisions needed` in the brief, with why it was not asked.
-5. Record the plan and the sub-ticket identifiers in the workpad `Notes`. Leave the
+5. Record the plan and the sub-ticket identifiers in a `note` with `ticket_record`. Leave the
    review brief (see `Review brief`): one brief for the whole plan, linking every
    artifact, listing every sub-ticket and linking each request step 4 raised, with the
    moves that approve, change or reject it. Then hand the parent over to `Plan Review` with
-   `linear_update_state` and end the turn. The person reviewing the plan reads the brief, not the workpad.
+   `linear_update_state` and end the turn. The person reviewing the plan reads the brief.
 
 When the parent is in `Rework` because a person rejected the plan (Symphony's
 `Cancelled for re-plan:` comment is on it):
 
 - Read why the plan was rejected: the `reason` of the Director's `rework` move, a
-  `person.action` event in the ticket's history (`ticket_events`). Write in the
-  workpad what the new plan changes.
+  `person.action` event in the ticket's history (`ticket_events`). Record in a
+  `note` with `ticket_record` what the new plan changes.
 - Symphony has cancelled the rejected plan's sub-tickets that were still in
   `Backlog`, and listed them in a comment on the parent. A `Backlog` sub-ticket a
   person added outside the plan run (a follow-up idea) stays; leave it alone and
@@ -140,7 +139,7 @@ What triggers it:
    Changes is the `reason` of the Director's `changes` move, a `person.action` event
    in the ticket's history (`ticket_events`); the answers Send Decisions gave to the
    plan's questions are the ticket's Decisions; a message is in its Messages. List in
-   the workpad what each one asks. Apply each answer
+   a `note` with `ticket_record` what each one asks. Apply each answer
    to the plan, and ask any choice the revision leaves open with
    `linear_request_human_action`, as the plan run's step 4 says.
 2. Edit the existing artifacts in place instead of posting new copies: documents
@@ -160,7 +159,7 @@ What triggers it:
    a person to change the parent's Linear description: Symphony does not read it once
    the ticket is filed. Name each check the change adds, drops or rewords in the review
    brief's `What changed since the last brief`.
-5. Record the changes in the workpad `Notes`. Edit the existing review brief in place
+5. Record the changes in a `note` with `ticket_record`. Edit the existing review brief in place
    with `linear_update_comment` (never post a second one): bring every part up to date
    and list under `What changed since the last brief` one line per change and the
    ask it answers. Then hand the parent back to `Plan Review` with

@@ -11,11 +11,10 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
   delivery reads as nothing, never a raise.
   """
 
-  alias SymphonyElixir.{AgentLabels, Connected, IssueSummary, Linear.Issue}
+  alias SymphonyElixir.{Connected, IssueSummary, Linear.Issue}
 
   @comment_limit 3
   @comment_body_limit 800
-  @workpad_markers AgentLabels.known_workpad_markers()
 
   @typedoc "Whose issues the worker takes: nil for anyone's, else the assignee ids it matches."
   @type assignee_filter :: %{required(:match_values) => MapSet.t(String.t()), optional(atom()) => term()} | nil
@@ -128,27 +127,20 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
   def from_webhook_data(_data), do: nil
 
   @doc """
-  The comments an `Issue` keeps from a node's `comments` connection: the workpad, if any, then the
-  newest others, three in all, each body cut to 800 characters. Empty bodies are skipped.
+  The comments an `Issue` keeps from a node's `comments` connection: the newest three, each body
+  cut to 800 characters. Empty bodies are skipped.
   """
   @spec comments(map()) :: [comment()]
   def comments(%{"comments" => %{"nodes" => comments}}) when is_list(comments) do
-    normalized_comments =
-      comments
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {comment, index} ->
-        case normalize_comment(comment, index) do
-          nil -> []
-          normalized -> [normalized]
-        end
-      end)
-      |> Enum.reverse()
-
-    workpad_comment = Enum.find(normalized_comments, & &1.contains_workpad_marker)
-
-    normalized_comments
-    |> select_comments(workpad_comment)
-    |> Enum.map(&Map.take(&1, [:author, :body, :created_at]))
+    comments
+    |> Enum.flat_map(fn comment ->
+      case normalize_comment(comment) do
+        nil -> []
+        normalized -> [normalized]
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.take(@comment_limit)
   end
 
   def comments(_issue), do: []
@@ -232,23 +224,21 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
 
   defp extract_sub_issues(_), do: []
 
-  defp normalize_comment(%{"body" => body} = comment, index) when is_binary(body) do
+  defp normalize_comment(%{"body" => body} = comment) when is_binary(body) do
     trimmed_body = String.trim(body)
 
     if trimmed_body == "" do
       nil
     else
       %{
-        index: index,
         author: comment_author(comment),
         body: truncate_comment_body(body),
-        contains_workpad_marker: Enum.any?(@workpad_markers, &String.contains?(body, &1)),
         created_at: parse_datetime(comment["createdAt"])
       }
     end
   end
 
-  defp normalize_comment(_comment, _index), do: nil
+  defp normalize_comment(_comment), do: nil
 
   defp comment_author(%{"user" => %{"name" => name}}) when is_binary(name) do
     case String.trim(name) do
@@ -261,19 +251,6 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
 
   defp truncate_comment_body(body) when is_binary(body) do
     String.slice(body, 0, @comment_body_limit)
-  end
-
-  defp select_comments(comments, nil) do
-    Enum.take(comments, @comment_limit)
-  end
-
-  defp select_comments(comments, workpad_comment) when is_map(workpad_comment) do
-    recent_comments =
-      comments
-      |> Enum.reject(&(&1.index == workpad_comment.index))
-      |> Enum.take(@comment_limit - 1)
-
-    [workpad_comment | recent_comments]
   end
 
   defp parse_datetime(raw) when is_binary(raw) do

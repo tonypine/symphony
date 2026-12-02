@@ -964,8 +964,8 @@ defmodule SymphonyElixir.QaAgent do
 
     Agents cannot change these paths: the sandbox denies the writes and CI fails a PR whose own
     commits touch them: #{paths}. The executor hands a criterion that only a change to one of them
-    can meet to a person: it files a sub-issue or names the follow-up ticket in its
-    `## Symphony Workpad` comment. When
+    can meet to a person: it files a sub-issue or names the follow-up ticket in a
+    `note` on the ticket's record. When
     such a hand-off exists, the criterion is out of this PR's scope: mark its step `skipped`, name the
     follow-up ticket's identifier in `details`, and do not fail the verdict on it. Without a hand-off,
     mark it `fail` and ask for the follow-up ticket in `findings`. Never skip a criterion that a

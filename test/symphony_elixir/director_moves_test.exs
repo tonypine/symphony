@@ -484,8 +484,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
 
     test "the restart comment says what the reset did" do
       assert DirectorMoves.restart_comment("MOT-40", "The approach is wrong") ==
-               "Restarted by the Director: MOT-40 starts again from main — its pull requests are closed, its workspace is gone, " <>
-                 "and the workpad's prior attempt is superseded.\n\nThe approach is wrong"
+               "Restarted by the Director: MOT-40 starts again from main — its pull requests are closed and its workspace is gone.\n\nThe approach is wrong"
     end
   end
 

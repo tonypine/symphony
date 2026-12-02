@@ -1681,13 +1681,13 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
-    reason = {:linear_unavailable, {:workpad_bootstrap_state_update_failed, {:linear_rate_limited, 1_791_000_030_000}}}
+    reason = {:linear_unavailable, {:run_claim_failed, {:linear_rate_limited, 1_791_000_030_000}}}
     send(pid, {:DOWN, ref, :process, self(), reason})
     Process.sleep(50)
     state = :sys.get_state(pid)
 
     assert %{attempt: 2, due_at_ms: due_at_ms, delay_type: :linear_wait, error: error} = state.retry_attempts[issue_id]
-    assert error == "agent exited: waiting for Linear: {:workpad_bootstrap_state_update_failed, {:linear_rate_limited, 1791000030000}}"
+    assert error == "agent exited: waiting for Linear: {:run_claim_failed, {:linear_rate_limited, 1791000030000}}"
     assert_due_in_range(due_at_ms, 4_000, 5_500)
   end
 

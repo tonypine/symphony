@@ -35,7 +35,7 @@ defmodule SymphonyElixir.WorkflowPreviewSnapshotTest do
     assert flat =~ "Write the walkthrough end to end, in plain words from the user's seat, and name no test and no check in it."
     assert flat =~ "copy its numbered steps and expected results into that criterion verbatim, with any `Proved by:` line a step has"
     assert flat =~ "Each walkthrough step is proved in one place, and you name it"
-    assert flat =~ "record the proof of every step an automated test in this PR covers, before the handoff push: call `linear_record_walkthrough_proofs`"
+    assert flat =~ "record the proof of every step an automated test in this PR covers, before you end the code step, once its test passes: call `linear_record_walkthrough_proofs`"
     assert flat =~ "Name only tests in this PR, and never a check name: the tool refuses a ` › ` separator."
     assert flat =~ "A recorded proof is complete: QA does not walk the step and reads no CI for it"
     refute flat =~ "proof_check"

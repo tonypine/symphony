@@ -5312,13 +5312,13 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
   @stall_check_only [agent_stall_timeout_ms: 1_000, watchdog: %{enabled: false}]
 
   describe "the stall check and the no-progress watchdog" do
-    test "do not restart as stalled a run whose workpad bootstrap waits on Linear past the stall timeout" do
+    test "do not restart as stalled a run whose claim waits on Linear past the stall timeout" do
       pid = start_linear_wait_orchestrator!(:LinearWaitStallOrchestrator, @stall_check_only)
       issue = linear_wait_issue("issue-linear-wait-bootstrap")
       {worker_pid, worker_ref} = start_blocked_worker()
       stale_at = DateTime.add(DateTime.utc_now(), -5, :second)
 
-      # The agent's session started, but no transcript event yet: the workpad bootstrap is waiting
+      # The agent's session started, but no transcript event yet: the run's claim is waiting
       # on a rate-limited Linear call.
       running_entry = linear_wait_running_entry(issue, worker_pid, worker_ref, stale_at, %{session_id: "sess-bootstrap"})
       put_running_entry(pid, issue, running_entry)

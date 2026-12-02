@@ -315,7 +315,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_request_human_action",
       "description" =>
-        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a plan's open choices and a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Update the workpad first: the hold ends your run shortly after. A run may raise at most 5 requests, a plan run 12, so a plan run raises all its choices in the same turn. " <>
+        "Ask a person for a decision only they can make on the current issue: a product call, a missing secret or permission (add it, or drop what needs it), an account to set up. Every question a person is asked goes through this tool, including a plan's open choices and a rework that failed the same way twice. Give one question and 2 to 4 options, each with what it does, one of them recommended; a request without options is refused. Never ask a person to run a check: a check an agent can't run (launching the app, a host crash check, a check on a device) belongs to CI or a QA playbook, and a manual check that could be a test becomes a test. It leaves the issue in its phase on a Needs Decision hold, where the person finds it, and Symphony lists the decision in a Linear project update until the person answers it. It adds no label itself. Never put a secret value in any field. A request with the same title that is still open is not posted again, and one a person already answered (a decision recorded on the ticket) is not raised again: the result carries the recorded answer, which you apply. Before asking about slow or stuck CI, compute the job's age from the API's UTC timestamps against the current UTC time (`date -u`), never local time; under 30 minutes old, wait for the CI poller's re-run instead. To change an agent-protected file, ask with an option whose `unlocks` names it: the person's pick grants it, and they never type a path. Record what a later run needs in a `note` with `ticket_record` first: the hold ends your run shortly after. A run may raise at most 5 requests, a plan run 12, so a plan run raises all its choices in the same turn. " <>
           @decision_writing_standard,
       "inputSchema" => %{
         "type" => "object",
@@ -1670,9 +1670,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   end
 
   defp execute_linear_tool("linear_update_comment", context, args, opts) do
-    write = &Linear.update_comment(context, Map.get(args, "comment_id"), &1, opts)
-
-    with {:ok, response} <- TicketLedger.write_comment(context, Map.get(args, "body"), write, opts) do
+    with {:ok, response} <- Linear.update_comment(context, Map.get(args, "comment_id"), Map.get(args, "body"), opts) do
       {:ok, compact_comment_mutation_response(response, "commentUpdate", opts)}
     end
   end
@@ -2315,7 +2313,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "document_attach_failed",
         "message" =>
           "Created the document, but could not attach it to the issue, so later runs cannot find or edit it. " <>
-            "This run can still edit it; record its id and URL in the workpad, where later runs find it.",
+            "This run can still edit it; record its id and URL in a `note` with `ticket_record`, where later runs find it.",
         "document" => document,
         "reason" => inspect(reason)
       }
@@ -2366,7 +2364,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "summary_block_unterminated",
         "message" =>
           "The description has the summary's start marker but not its end marker, so Symphony can't tell its block from a person's text and changed nothing. " <>
-            "Note it in the workpad for a person to fix the description."
+            "Record it in a `note` with `ticket_record` for a person to fix the description."
       }
     }
   end
@@ -2468,7 +2466,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "blocked_by_relation_failed",
-        "message" => "Could not store that #{identifier} depends on #{blocker}; it and any later `blocked_by` changes are missing. Retry, or record them in the workpad for a human to make.",
+        "message" =>
+          "Could not store that #{identifier} depends on #{blocker}; it and any later `blocked_by` changes are missing. Retry, or record them in a `note` with `ticket_record` for a human to make.",
         "identifier" => identifier,
         "blocker" => blocker,
         "reason" => inspect(reason)
@@ -2499,7 +2498,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "add_blocked_by_failed",
         "message" =>
-          "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in the workpad: a person adds a blocker from the ticket page in the Director.",
+          "Could not store that the current issue depends on #{blocker}; it and any later `blocked_by` dependencies are missing. Retry, or record them in a `note` with `ticket_record`: a person adds a blocker from the ticket page in the Director.",
         "blocker" => blocker,
         "reason" => inspect(reason)
       }
@@ -2745,7 +2744,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "message" =>
           "linear_update_state cannot move the issue to #{inspect(state_name)}. On this repo that phase's work " <>
             "is on a pull request, so entering `In Progress` means the Director app's Restart — which closes the " <>
-            "pull request, starts a fresh branch from main and supersedes the workpad. A human has to do it."
+            "pull request and starts a fresh branch from main. A human has to do it."
       }
     }
   end
@@ -2810,7 +2809,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "pull_request_not_recorded",
         "message" =>
           "The pull request #{pr_url} is open on GitHub, but Symphony could not record it on the ticket (#{inspect(reason)}), " <>
-            "so the ticket is not handed off. Do not report a handoff: say in the workpad that it was not recorded, with this reason.",
+            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `ticket_record` that it was not recorded, with this reason.",
         "url" => pr_url,
         "reason" => inspect(reason)
       }
@@ -2823,7 +2822,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "handoff_not_recorded",
         "message" =>
           "The push or pull request went to GitHub, but Symphony could not store the handoff (#{inspect(reason)}), " <>
-            "so the ticket is not handed off. Do not report a handoff: say in the workpad that it was not stored, with this reason.",
+            "so the ticket is not handed off. Do not report a handoff: say in a `note` with `ticket_record` that it was not stored, with this reason.",
         "details" => Map.new(details, fn {key, value} -> {to_string(key), value} end),
         "reason" => inspect(reason)
       }

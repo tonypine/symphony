@@ -60,7 +60,7 @@ defmodule SymphonyElixir.RestartTest do
   end
 
   describe "perform/2" do
-    test "closes the ticket's open pull request, removes the workspace, then supersedes the workpad" do
+    test "closes the ticket's open pull request, then removes the workspace" do
       Application.put_env(:symphony_elixir, :restart_test_activity, activity([]))
 
       assert :ok = Restart.perform(issue(pr_url: @pr_url), opts())
@@ -183,7 +183,7 @@ defmodule SymphonyElixir.RestartTest do
       assert message == "couldn't remove the workspace of MT-RESTART (workspace store is down)"
     end
 
-    test "a real workspace removal that fails stops the reset before the workpad" do
+    test "a real workspace removal that fails stops the reset" do
       test_root = Path.join(System.tmp_dir!(), "symphony-restart-remove-#{System.unique_integer([:positive])}")
 
       try do
@@ -202,8 +202,7 @@ defmodule SymphonyElixir.RestartTest do
         opts = [
           github: FakeGitHub,
           workspace: Workspace,
-          settings: Config.settings!(),
-          linear_client: fn _query, _variables, _opts -> flunk("the workpad must not be superseded") end
+          settings: Config.settings!()
         ]
 
         capture_log(fn ->
@@ -219,81 +218,16 @@ defmodule SymphonyElixir.RestartTest do
     end
   end
 
-  describe "the workpad supersession" do
-    test "a ticket whose workpad cannot be superseded reports the step" do
+  describe "Linear" do
+    test "a linear ticket is reset without a read or a write of its comments" do
       Application.put_env(:symphony_elixir, :restart_test_activity, activity([]))
+      linear_client = fn query, _variables, _opts -> flunk("a restart makes no Linear request, got: #{query}") end
 
-      opts =
-        opts(
-          settings: linear_settings(),
-          linear_client: fn _query, _variables, _opts -> {:error, :comment_failed} end
-        )
+      opts = opts(settings: linear_settings(), linear_client: linear_client)
 
-      assert {:error, {:restart, message}} = Restart.perform(issue(pr_url: @pr_url), opts)
+      assert :ok = Restart.perform(issue(pr_url: @pr_url), opts)
 
-      assert message =~ "couldn't supersede the workpad of MT-RESTART"
-    end
-
-    test "a linear ticket's workpad is superseded after the workspace is gone" do
-      Application.put_env(:symphony_elixir, :restart_test_activity, activity([]))
-
-      linear_client = fn query, variables, _opts ->
-        cond do
-          String.contains?(query, "SymphonyAgentIssueComments") ->
-            send(self(), {:workpad_read, variables})
-
-            {:ok,
-             %{
-               "data" => %{
-                 "issue" => %{
-                   "comments" => %{
-                     "nodes" => [
-                       %{
-                         "id" => "comment-workpad",
-                         "body" => "## Symphony Workpad\n\n### Plan\n\n- [x] The old attempt",
-                         "user" => %{"name" => "Symphony"}
-                       }
-                     ]
-                   }
-                 }
-               }
-             }}
-
-          String.contains?(query, "SymphonyAgentUpdateComment") ->
-            send(self(), {:workpad_written, variables})
-            {:ok, %{"data" => %{"commentUpdate" => %{"success" => true}}}}
-        end
-      end
-
-      assert :ok =
-               Restart.perform(
-                 issue(pr_url: @pr_url),
-                 opts(settings: linear_settings(), linear_client: linear_client)
-               )
-
-      assert_received {:workpad_read, %{id: "issue-restart", limit: 100}}
-      assert_received {:workpad_written, %{id: "comment-workpad", body: body}}
-      assert body =~ "## Symphony Workpad"
-      assert body =~ "### Superseded — attempt 1"
-      assert body =~ "#### Plan"
-      assert body =~ "A person restarted this ticket"
-    end
-
-    test "a linear ticket with no workpad comment is still reset" do
-      Application.put_env(:symphony_elixir, :restart_test_activity, activity([]))
-
-      linear_client = fn query, _variables, _opts ->
-        if String.contains?(query, "SymphonyAgentIssueComments"),
-          do: {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => []}}}}},
-          else: flunk("a ticket with no workpad must not have one written")
-      end
-
-      assert :ok =
-               Restart.perform(
-                 issue(pr_url: @pr_url),
-                 opts(settings: linear_settings(), linear_client: linear_client)
-               )
-
+      assert_received {:close, @pr_url}
       assert_received {:remove_workspaces, "MT-RESTART"}
     end
   end

@@ -84,7 +84,7 @@ defmodule SymphonyElixir.Linear.Usage do
   @doc """
   Runs `fun` tagged as `caller` when the current process has no caller of its own or inherited
   (it would count as `other`), else under the caller it has: code that knows what it is (the
-  workpad's projection, the pause projector) names itself, and keeps the run or the server that
+  pause projector, the setup's team cache) names itself, and keeps the run or the server that
   started it when there is one.
   """
   @spec with_default_caller(caller(), (-> result)) :: result when result: term()

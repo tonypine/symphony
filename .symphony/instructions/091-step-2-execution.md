@@ -6,17 +6,12 @@ In this repository, a QA pass of the Director has two environments: the committe
 
 ## Step 2: Execution phase (Todo -> In Progress -> Code Review)
 
-1.  Determine current repo state (`branch`, `git status`, `HEAD`) and verify the kickoff `pull` sync result is already recorded in the workpad before implementation continues.
+1.  Determine current repo state (`branch`, `git status`, `HEAD`) and verify the kickoff `pull` sync result is already recorded in a `note` (`ticket_events`) before implementation continues.
 2.  If current issue state is `Todo`, move it to `In Progress`; otherwise leave the current state unchanged.
-3.  Load the existing workpad comment and treat it as the active execution checklist.
-    - Edit it liberally whenever reality changes (scope, risks, validation approach, discovered tasks).
-4.  Implement against the hierarchical TODOs and keep the comment current:
-    - Check off completed items.
-    - Add newly discovered items in the appropriate section.
-    - Keep parent/child structure intact as scope evolves.
-    - Update the workpad immediately after each meaningful milestone (for example: reproduction complete, code change landed, validation run, review feedback addressed).
-{% unless run.step_runner %}    - Never leave completed work unchecked in the plan.
-{% endunless %}    - For tickets that started as `Todo` with an attached PR, run the full PR feedback sweep protocol immediately after kickoff and before new feature work.
+3.  Load the plan you recorded (`ticket_events`) and treat it as the active execution checklist.
+    - Record a new `note` whenever reality changes (scope, risks, validation approach, discovered tasks).
+4.  Implement against the hierarchical TODOs:
+    - For tickets that started as `Todo` with an attached PR, run the full PR feedback sweep protocol immediately after kickoff and before new feature work.
     - Write the ticket's brief before anything else you record: the first `ticket_record` of your first delegated step is a `brief.written`, with `text` (what the ticket does and why, in a person's words, under 1,200 characters: no module names, no endpoint paths, no backticks) and `walkthrough` (the steps a person takes to see it work, as prose). The newest brief is the one the Director shows first and every later run's prompt carries in the ticket's history; the Linear description stays as it is.
     - Record your work on the ticket's history as you go, with `ticket_record`: `step.completed` for each delegated step of the step list when you end it (its `outcome`: `passed`, `failed` with the step it `returns_to`, or `skipped` with a `reason`), `evidence` for every screenshot or output you attach (a `caption` saying what it shows, and the files as the tool's top-level `artifacts` list, beside `type` and `payload`: never inside `payload`, which refuses a field its type lacks; a measured value goes in the payload's `measures`, one object each with what was measured as `name`, the number as `value`, its `unit`, and `expected` when there is an expected number), and a `note` for a choice a later run should know. The tool's description lists every type's payload shape, and a refused call writes nothing and returns the valid shape. The Director's timeline shows these events as the run works.
 {% if run.step_runner %}5.  Leave the build and the full passes to the step list.
@@ -24,7 +19,7 @@ In this repository, a QA pass of the Director has two environments: the committe
     - Do not run the build or the Swift build yourself, and never Dialyzer: write the code, commit it, record what you changed, and end the turn. How the format and static checks run is under `Checks`, and tests under `Tests`.
     - A run never pushes a test it has not seen pass: a test that drives an app's window runs in the QA VM in the `window_tests` step (declare a new one in `macos/Tests/window-tests.json`), and when no step can run a test you wrote, stop and say so with the question tool instead of pushing it.
     - Execute every ticket-provided `Validation`/`Test Plan`/`Testing` requirement that is not a check the step list runs (a preview to read, a fixture to render); treat unmet items as incomplete work.
-    - You may make temporary local proof edits to validate assumptions; revert every one before you commit, and document them in the workpad `Notes`.
+    - You may make temporary local proof edits to validate assumptions; revert every one before you commit, and record them in a `note` with `ticket_record`.
 {% else %}5.  Run the validation required for the scope.
     - Mandatory gate: execute all ticket-provided `Validation`/`Test Plan`/ `Testing` requirements when present; treat unmet items as incomplete work.
     - Prefer a targeted proof that directly demonstrates the behavior you changed. How tests run is under `Tests`.
@@ -33,13 +28,13 @@ In this repository, a QA pass of the Director has two environments: the committe
     - Keep terminal output fed back into the model small: preserve failing command, exit code, and the most relevant error lines; summarize successful or repetitive output instead of pasting complete logs.
     - You may make temporary local proof edits to validate assumptions (for example: tweak a local build input for `make`, or hardcode a UI account / response path) when this increases confidence.
     - Revert every temporary proof edit before commit/push.
-    - Document these temporary proof steps and outcomes in the workpad `Validation`/`Notes` sections so reviewers can follow the evidence.
+    - Record these temporary proof steps and outcomes in a `note` with `ticket_record` so reviewers can follow the evidence.
 {% endif %}6.  Re-check all acceptance criteria and close any gaps.
-    - If the prompt has a `## Plan` and a `## Checks` section, record the proof of every open `proof: test` check before the handoff push: call `linear_record_walkthrough_proofs` with the check's id as `step` and its test as the code names it, which records a `check.proved` for the check. Prove a `proof: attached` check with `ticket_record` (`check.proved`, `by: attached`, and the `evidence` event that holds the file). The handoff is refused while one of them is open. A check nothing can prove this way is the Conductor's to waive: name it and say why in a `note`. A `proof: ci` check is proved by the pull request's own CI run, which exists only once the pull request does: it does not hold the handoff, so open the pull request without it and never ask to set it aside. Symphony proves it in `Merging`, before the merge. Otherwise:
-    - When the ticket has a `## User walkthrough`, record the proof of every step an automated test in this PR covers, before the handoff push: call `linear_record_walkthrough_proofs` with each step's number and its test. It records each proof as an `evidence` event with `proof` (the step and the test) on the ticket's history and leaves the description as it is. Name the test as the code has it: its file path (with the test name after it), a test or scenario name as written, a describe plus a test name as the ExUnit report prints it, or a Swift test's class plus method (`TimelineKeysTests testItWorks`). A test Symphony cannot find in your checkout is refused when you record it, and the refusal names these forms. Name only tests in this PR, and never a check name: the tool refuses a ` › ` separator. Leave a step no test covers as it is, for QA; the tool refuses a step its author marked `Proved by: QA`. A recorded proof is complete: QA does not walk the step and reads no CI for it, and CI runs the test on the pull request and gates the merge.
+    - If the prompt has a `## Plan` and a `## Checks` section, record the proof of every open `proof: test` check before you end the code step, once its test passes: call `linear_record_walkthrough_proofs` with the check's id as `step` and its test as the code names it, which records a `check.proved` for the check. Prove a `proof: attached` check with `ticket_record` (`check.proved`, `by: attached`, and the `evidence` event that holds the file). The handoff is refused while one of them is open. A check nothing can prove this way is the Conductor's to waive: name it and say why in a `note`. A `proof: ci` check is proved by the pull request's own CI run, which exists only once the pull request does: it does not hold the handoff, so open the pull request without it and never ask to set it aside. Symphony proves it in `Merging`, before the merge. Otherwise:
+    - When the ticket has a `## User walkthrough`, record the proof of every step an automated test in this PR covers, before you end the code step, once its test passes: call `linear_record_walkthrough_proofs` with each step's number and its test. It records each proof as an `evidence` event with `proof` (the step and the test) on the ticket's history and leaves the description as it is. Name the test as the code has it: its file path (with the test name after it), a test or scenario name as written, a describe plus a test name as the ExUnit report prints it, or a Swift test's class plus method (`TimelineKeysTests testItWorks`). A test Symphony cannot find in your checkout is refused when you record it, and the refusal names these forms. Name only tests in this PR, and never a check name: the tool refuses a ` › ` separator. Leave a step no test covers as it is, for QA; the tool refuses a step its author marked `Proved by: QA`. A recorded proof is complete: QA does not walk the step and reads no CI for it, and CI runs the test on the pull request and gates the merge.
 {% if run.step_runner %}7.  The `handoff` step pushes. When the step list reaches it, the build, checks and tests passed on your changes.
     - `github_push_branch` skips repo hooks, so when the push changes an Elixir file it needs the result of `.githooks/pre-push --head` for the commit it pushes. Run that command in your shell after your last commit: it records the result in `tmp/push-check`. The tool refuses the push when the result is missing, is for another commit, or names a failed check; fix what it names, commit, run the command again and push. Never use `git push --no-verify`.
-    - After committing and before pushing, run `git diff origin/main..HEAD` and review it for stray debug statements, hardcoded test values, temporary proof edits, unintended files outside the ticket's scope, and incomplete hunks. Only push after this review is clean, and record `diff reviewed — clean` and the step list's results in the workpad.
+    - After committing and before pushing, run `git diff origin/main..HEAD` and review it for stray debug statements, hardcoded test values, temporary proof edits, unintended files outside the ticket's scope, and incomplete hunks. Only push after this review is clean, and record `diff reviewed — clean` in a `note` with `ticket_record`.
 {% else %}7.  Before every `git push` attempt, confirm the push check passes; if it fails, address it and rerun until green.
     - `git push` runs the repo's `.githooks/pre-push` hook, which reruns the format, compile and credo checks on the Elixir files the push changes and rejects the push when one fails. Never use `git push --no-verify`. When the hook fails, fix the issue it names (it prints the fixing command), commit, and push again.
     - `github_push_branch` skips repo hooks, so when the push changes an Elixir file it needs the result of `.githooks/pre-push --head` for the commit it pushes. Run that command in your shell after your last commit: it runs the same checks in your sandbox and records the result in `tmp/push-check`. The tool refuses the push when the result is missing, is for another commit, or names a failed check; fix what it names, commit, run the command again and push. A push that changes no Elixir file needs no result.
@@ -49,33 +44,28 @@ In this repository, a QA pass of the Director has two environments: the committe
       - unintended file changes outside the ticket's scope,
       - incomplete hunks, half-finished removals, or reverted-only placeholders.
     - Only push after this review is clean.
-    - Record the push check's result and `diff reviewed — clean` in the workpad before each push.
-{% endif %}8.  Attach PR URL to the issue (prefer attachment; use the workpad comment only if attachment is unavailable).
+    - Record the push check's result and `diff reviewed — clean` in a `note` with `ticket_record` before each push.
+{% endif %}8.  Attach PR URL to the issue.
     - Ensure the GitHub PR has label `symphony` (add it if missing).
     - Ensure the PR body is reviewer-facing and follows `.github/pull_request_template.md`:
       - `## References` (required, bullets): only links that exist: the Linear ticket, design decision thread, design review, Loom. Drop a line rather than write "n/a",
       - `## This PR` (required): short, behaviour in plain words. Open with `Nothing changes on screen.` when nothing user-visible changes. Use a list only when the PR adds more than one distinct piece,
       - `### Important facts` (optional subsection of `## This PR`): only a new feature flag and its default, another flag or setting that must also be on, a migration or backfill, a new dependency, or a new environment variable. Risks, caveats, design rationale and follow-ups do not go here,
       - `## Stack` (optional): what all the parts of a stack deliver together, written once and repeated verbatim on every PR in the stack. Omit it when the PR stands alone; do not list, describe, or number the parts.
-    - Do not add a test plan to the PR body; keep validation evidence in the workpad.
+    - Do not add a test plan to the PR body; keep validation evidence on the ticket's record.
     - Validate the body with `mix pr_body.check --file <path>` before creating or updating the PR.
     - For UI-touching changes, capture before/after screenshots or a recording and attach them to the Linear issue with `linear_attach_file`. Do not embed them in the PR body.
       - Never launch an app, an `NSApplication`, or a window on the host to get them, not even a throwaway harness. The host is the operator's desktop: windows and "quit unexpectedly" dialogs land on their screen. The agent sandbox also blocks the window server, so such a harness crashes inside AppKit instead of drawing.
       - Render SwiftUI views offscreen with `ImageRenderer` instead (no `NSApplication`, no window), write the PNG with ImageIO, and attach that. Compile it with plain `swiftc -module-cache-path <workspace dir>`.
-      - When a view can't be rendered offscreen, or the ticket wants the running app, leave the screenshots to the QA pass, which runs the app on the QA VM, and say so in the workpad.
+      - When a view can't be rendered offscreen, or the ticket wants the running app, leave the screenshots to the QA pass, which runs the app on the QA VM, and say so in a `note` with `ticket_record`.
 9.  Merge latest `origin/main` into branch and resolve conflicts{% if run.step_runner %} during the `code` step, before you end it, so the step list's checks run on the merge{% else %}, and rerun checks{% endif %}.
-10. Update the workpad comment with final checklist status and validation notes.
-{% if run.step_runner %}    - Mark completed acceptance checklist items as checked; Symphony keeps `Plan` and `Validation` current from the steps.
-{% else %}    - Mark completed plan/acceptance/validation checklist items as checked.
-{% endif %}    - Add final handoff notes (commit + validation summary) in the same workpad comment.
-    - Do not include PR URL in the workpad comment; keep PR linkage on the issue via attachment/link fields.
-    - Add a short `### Confusions` section at the bottom when any part of task execution was unclear/confusing, with concise bullets.
+10. Record final handoff notes (commit + validation summary) in a `note` with `ticket_record`.
+    - Record in a `note` too what was unclear or confusing in task execution, with concise bullets.
     - Do not post any additional completion summary comment.
 11. Before the handoff push, sweep PR feedback and checks:
     - Read the PR `Manual QA Plan` comment (when present) and use it to sharpen UI/runtime test coverage for the current change.
     - Run the full PR feedback sweep protocol.
-    - Confirm every required ticket-provided validation/test-plan item is explicitly marked complete in the workpad.
-    - Re-open and refresh the workpad before the handoff so {% if run.step_runner %}`Acceptance Criteria` and `Notes` exactly match{% else %}`Plan`, `Acceptance Criteria`, and `Validation` exactly match{% endif %} completed work.
+    - Confirm every required ticket-provided validation/test-plan item is complete.
 12. Then hand off: push the branch and open the PR (or update it). That push is the handoff signal; Symphony moves the ticket to `Code Review` itself.
     - Before the push, when the work changed what the ticket does (a part dropped, added or reshaped), write a new `brief.written` that says what it does now; the newest one replaces the brief.
     - Do not ask for `Code Review` (or `QA`, `Merging`) with `linear_update_state`: it is refused, because those states are the handoff's and the verdicts' to enter.
@@ -91,10 +81,10 @@ In this repository, a QA pass of the Director has two environments: the committe
 Apply this whenever a ticket adds or changes a screen or pane.
 
 - Viewports are inputs to any layout change; the repo's `WORKFLOW.md` names them with a goal each: `functional` (every control reachable; scroll and collapse allowed; nothing clipped) or `optimize` (use the space). Where a repo names none, the macOS app's QA target window (2560×1440 pt by default) is the functional viewport.
-- Design before code, recorded in the workpad under `### Design`:
+- Design before code, recorded in a `note` with `ticket_record`:
   1. Layout: the top-level sections and, per viewport, what shows, what collapses, what scrolls, what hides. Persistent chrome (navigation, side panels, detail panes) is part of the budget: when one opens, content gives way by a mechanism, never by being pushed off-screen or truncated to unreadability.
   2. Each section designed on its own, then reviewed together.
   3. Responsiveness pass, answered in writing: Is horizontal scroll needed, and where? Which panes resize or collapse? Is every control reachable at each viewport?
   4. Interactivity pass: hover, pressed, focused, disabled and loading states for every control; keyboard reachability.
   5. Accessibility pass: AX labels on every control; contrast per the repo's design system.
-- Offscreen renders (`ImageRenderer`) per viewport where the view renders offscreen; where it doesn't (`Table`, `NavigationSplitView`, `Form`), say so in the workpad and leave the sight check to QA.
+- Offscreen renders (`ImageRenderer`) per viewport where the view renders offscreen; where it doesn't (`Table`, `NavigationSplitView`, `Form`), say so in a `note` with `ticket_record` and leave the sight check to QA.
