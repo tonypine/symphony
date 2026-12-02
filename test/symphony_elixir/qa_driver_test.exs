@@ -910,6 +910,36 @@ defmodule SymphonyElixir.QaDriverTest do
       assert fixtures_env(no_fixtures) == nil
     end
 
+    test "ships the shared base beside the directory inside the copy, under _base", %{worktree: worktree} do
+      write_fixtures(worktree)
+      base = Path.join([worktree, Path.dirname(@fixtures), "_base", "api/v1"])
+      File.mkdir_p!(base)
+      File.write!(Path.join(base, "inbox.json"), ~s({"items":[]}))
+      driver = start_driver(worktree)
+      assert {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
+
+      {{:ok, %{"api_fixtures" => copy}}, _log} = with_log(fn -> QaDriver.call_tool(driver, "qa_launch_app", %{"api_fixtures" => @fixtures}) end)
+      assert File.read!(Path.join(copy, "api/v1/overview.json")) == ~s({"running":2})
+      assert File.read!(Path.join(copy, "_base/api/v1/inbox.json")) == ~s({"items":[]})
+
+      # The base launched as a directory of its own is copied as it is, with no base inside it.
+      {{:ok, %{"api_fixtures" => alone}}, _log} =
+        with_log(fn -> QaDriver.call_tool(driver, "qa_launch_app", %{"api_fixtures" => Path.join(Path.dirname(@fixtures), "_base")}) end)
+
+      assert File.ls!(alone) == ["api"]
+    end
+
+    test "refuses a shared base it cannot ship", %{worktree: worktree} do
+      write_fixtures(worktree)
+      base = Path.join([worktree, Path.dirname(@fixtures), "_base"])
+      File.mkdir_p!(base)
+      File.ln_s!(Path.join(worktree, @fixtures <> "/api/v1/issues.json"), Path.join(base, "link.json"))
+      driver = start_driver(worktree)
+      assert {:ok, %{"exit_status" => 0}} = QaDriver.call_tool(driver, "qa_build", %{})
+      assert {:error, {:qa_tool, "qa_launch_app_refused", message}} = QaDriver.call_tool(driver, "qa_launch_app", %{"api_fixtures" => @fixtures})
+      assert message =~ "symlink"
+    end
+
     test "copies an empty directory", %{worktree: worktree} do
       File.mkdir_p!(Path.join(worktree, @fixtures))
       driver = start_driver(worktree)

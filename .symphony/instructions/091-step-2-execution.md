@@ -4,6 +4,8 @@ In this repository, a walkthrough step that judges the macOS app by sight in dar
 
 In this repository, a QA pass of the Director has two environments: the committed state fixtures, for how the app draws a state, and Symphony's own server running on the QA VM over a seed, for what happens after a move. Symphony starts the server when the ticket's plan sets a QA check QA walks on the live server, and the QA agent walks each step in the setting its plan check gives (it picks one only for a step with no setting) and names it in its report. Neither the walkthrough nor the proofs name one: an author writes plain steps, and an implementer records `Proved by:` tests as for any ticket and nothing about environments. The `qa:live` and `qa:fixture` labels are a person's override of Symphony's choice, set from the ticket page in the Director; never add them yourself.
 
+In this repository, a Director state fixture (a directory under `macos/Tests/Fixtures/director-app`) states only what its story needs: the shared base beside it (`_base`) answers every other read the window makes, and the base's Tickets list holds a row for each ticket file the fixture has. A change that adds a view adds the view's read to the base in the same change. A read neither the fixture nor the base answers comes back as a fixture fault naming the read and the fixture, never as "Update Symphony to see this view.", which only a live Symphony that lacks the read draws.
+
 ## Step 2: Execution phase (Todo -> In Progress -> Code Review)
 
 1.  Determine current repo state (`branch`, `git status`, `HEAD`).

@@ -4,8 +4,15 @@ import Foundation
 /// `<dir>/<path>.json` (for example `api/v1/state.json`), or `<dir>/<path>.<query>.json` first for a GET with a query
 /// (a filtered read); without one it answers `<path>.png` or `<path>.jpg` with its
 /// image type (a screenshot's bytes), `<path>.txt` as plain text (a step's output), `<path>.410.json` with a 410 (a
-/// file Symphony no longer keeps), and 404
-/// when there is none of them (the live channel, so the app reads after each state poll); each POST is
+/// file Symphony no longer keeps). A GET the directory has none of them for is answered from the shared base,
+/// `_base` inside the QA host's copy of a fixture, else beside the fixtures, else the copy the QA build carries in its
+/// bundle (`QAFixturesBase`, from `make qa-app`), with the same files: a fixture states only what
+/// its story needs, and the base answers every other read the window makes, so each page draws as a real Symphony's
+/// would. The base's Tickets list holds a row for each ticket file the fixture has (`api/v1/<identifier>.json`). A new
+/// view's read is added to the base in the change that adds the view. A view's read neither holds, nested or not, is a fixture fault:
+/// a 500 whose message names the read and the fixture, logged with it in the read log, never the 404 that draws
+/// "Update Symphony" (a live Symphony's answer that it predates the read). The 404 stays for the live channel (so the
+/// app reads after each state poll), the drain and health reads, and a page's own read of one ticket, repository, pull request or file; each POST is
 /// appended to the request log as one JSON line and answered 200, with `<dir>/<path>.json` when there is one, or 409
 /// with `<path>.409.json` when only that is there (Symphony refusing the move). A POST
 /// whose answer changes from one request to the next reads `<path>.1.json` the first time, `<path>.2.json` the second,
@@ -44,10 +51,14 @@ public struct APIFixtures: Equatable {
 
     public let directory: URL
     public let requestLog: URL
+    /// The base the app carries itself (`make qa-app` copies `_base` into the bundle), the last place `base` looks:
+    /// a QA host whose Symphony predates the driver's shipping of `_base` still answers every read.
+    public let bundledBase: URL?
 
-    public init(directory: URL, requestLog: URL) {
+    public init(directory: URL, requestLog: URL, bundledBase: URL? = APIFixtures.bundledBaseDirectory) {
         self.directory = directory.standardizedFileURL
         self.requestLog = requestLog
+        self.bundledBase = bundledBase
     }
 
     /// The read log beside `requestLog`.
@@ -74,7 +85,9 @@ public struct APIFixtures: Equatable {
     public func answer(_ request: URLRequest, now: Date = Date()) -> (Data, HTTPURLResponse) {
         let (data, response) = answerUnlogged(request, now: now)
         if !Self.isMove(request.httpMethod?.uppercased() ?? "GET") {
-            Self.logRead(request, statusCode: response.statusCode, at: now, to: readLog)
+            let fault = response.statusCode == Self.faultStatus
+                ? Self.fault(path: request.url?.path ?? "/", fixture: directory.lastPathComponent) : nil
+            Self.logRead(request, statusCode: response.statusCode, fault: fault, at: now, to: readLog)
         }
         return (data, response)
     }
@@ -85,8 +98,7 @@ public struct APIFixtures: Equatable {
         let method = request.httpMethod?.uppercased() ?? "GET"
         let isPost = Self.isMove(method)
         if !isPost, let generated = homeQueue(url) { return (generated, response(url, statusCode: 200)) }
-        let fixture = (isPost ? nil : file.flatMap(afterFixture(of:)) ?? file.flatMap { queryFixture(of: $0, query: url.query) })
-            ?? file.flatMap { try? Data(contentsOf: $0) }
+        let fixture = isPost ? file.flatMap { try? Data(contentsOf: $0) } : file.flatMap { read(file: $0, query: url.query) }
         if isPost, let refusal = homeQueueFixture()?.refusal(path: url.path, body: Self.body(of: request), after: loggedMoves()) {
             Self.logMove(request, method: method, path: url.path, at: now, to: requestLog)
             let body: [String: Any] = ["error": ["code": "move_not_allowed", "message": refusal]]
@@ -104,10 +116,130 @@ public struct APIFixtures: Equatable {
             if let file, let other = otherFixture(of: file) {
                 return (other.data, response(url, statusCode: other.statusCode, contentType: other.contentType))
             }
+            if let base, let shared = base.file(forPath: url.path).flatMap({ base.read(file: $0, query: url.query) }) {
+                return (url.path == "/" + TicketsPayload.path ? withOwnTickets(shared) : shared, response(url, statusCode: 200))
+            }
+            if let fault = Self.fault(path: url.path, fixture: directory.lastPathComponent) {
+                let body: [String: Any] = ["error": ["code": Self.faultCode, "message": fault]]
+                return ((try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data(), response(url, statusCode: Self.faultStatus))
+            }
             let body = #"{"error":{"code":"not_found","message":"No fixture for this path"}}"#
             return (Data(body.utf8), response(url, statusCode: 404))
         }
         return (fixture, response(url, statusCode: 200))
+    }
+
+    /// The GET answer for `file` (`<path>.json`): its after-move file, its query file, or the file itself.
+    func read(file: URL, query: String?) -> Data? {
+        afterFixture(of: file) ?? queryFixture(of: file, query: query) ?? (try? Data(contentsOf: file))
+    }
+
+    // MARK: - The shared base
+
+    /// The name of the shared base's directory: `_base` beside the fixtures, or inside the QA host's copy of one.
+    public static let baseDirectoryName = "_base"
+    /// The status of a fixture fault: a view's read neither the fixture nor the base answers.
+    static let faultStatus = 500
+    /// The error code of a fixture fault's answer.
+    static let faultCode = "fixture_missing"
+
+    /// The name of the base's copy in the app's bundle, under `Contents/Resources` (`make qa-app`).
+    public static let bundledBaseName = "QAFixturesBase"
+    /// The base's copy in the running app's bundle, nil outside a bundle.
+    public static var bundledBaseDirectory: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent(bundledBaseName, isDirectory: true)
+    }
+
+    /// The shared base the fixtures fall back to for a GET they have no file for: `_base` inside the directory (the
+    /// copy the QA driver ships), else `_base` beside it (the checkout), else the copy the app carries
+    /// (`bundledBase`). Nil without one, and for the base itself.
+    public var base: APIFixtures? {
+        guard directory.lastPathComponent != Self.baseDirectoryName else { return nil }
+        let candidates = [
+            directory.appendingPathComponent(Self.baseDirectoryName, isDirectory: true),
+            directory.deletingLastPathComponent().appendingPathComponent(Self.baseDirectoryName, isDirectory: true),
+        ] + (bundledBase.map { [$0] } ?? [])
+        return candidates.first { url in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        .map { APIFixtures(directory: $0, requestLog: requestLog, bundledBase: nil) }
+    }
+
+    /// The reads under `api/v1` whose 404 stays one: the status machine's (the live channel, the drain, health), and
+    /// the families of a page's own read of one ticket, repository, pull request or file, whose 404 says it is unknown.
+    static let ownReadRoots: Set<String> = [
+        String(EventStream.path.dropFirst("api/v1/".count)), "drain", "health", "artifacts", "issues", "pull_requests", "repos", "control",
+    ]
+
+    /// Why a GET of `path` that neither the fixture nor the base answers is the fixture's fault, naming the read and
+    /// the fixture: any view's read under `api/v1`, nested ones (`api/v1/audit/verify`) too. Nil for a 404 that stays
+    /// one: a read of `ownReadRoots`, and any read that names a ticket (`api/v1/SHOP-410`).
+    static func fault(path: String, fixture: String) -> String? {
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 3, parts[0] == "api", parts[1] == "v1",
+              !ownReadRoots.contains(parts[2]),
+              !parts.dropFirst(2).contains(where: isIdentifier)
+        else { return nil }
+        return "The fixture \(fixture) has no answer for GET \(path), and the shared base (\(baseDirectoryName)) has none either."
+    }
+
+    /// Whether `name` reads as a ticket identifier, such as `SHOP-410`.
+    static func isIdentifier(_ name: String) -> Bool {
+        name.range(of: #"^[A-Za-z][A-Za-z0-9]*-[0-9]+$"#, options: .regularExpression) != nil
+    }
+
+    /// The base's Tickets answer with the fixture's own tickets added: one row for each ticket file the fixture holds
+    /// (`api/v1/<identifier>.json`), so a ticket whose page the fixture shows is on its Tickets list.
+    func withOwnTickets(_ data: Data) -> Data {
+        guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return data }
+        let rows = (root["tickets"] as? [[String: Any]] ?? []) + ownTicketRows()
+        root["tickets"] = rows
+        root["count"] = rows.count
+        return (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])) ?? data
+    }
+
+    /// A Tickets row for each ticket file in the fixture, by identifier: its title and phase from the ticket's read,
+    /// else from the fixture's state; its situation, since when and link as the state's Tickets list reads them, so
+    /// the row says what the ticket's details say.
+    func ownTicketRows() -> [[String: Any]] {
+        let folder = directory.appendingPathComponent("api/v1", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let stateData = try? Data(contentsOf: folder.appendingPathComponent("state.json"))
+        let state = stateData.flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        let list = stateData.flatMap(OverviewState.decode).map { TicketList(state: $0, now: Date()) }
+        return names.filter { $0.hasSuffix(".json") && Self.isIdentifier(String($0.dropLast(5))) }.sorted().compactMap { name -> [String: Any]? in
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                  let issue = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else { return nil }
+            let identifier = issue["issue_identifier"] as? String ?? String(name.dropLast(5))
+            let parts = ["ticket", "running", "tracked", "retry", "watching"].compactMap { issue[$0] as? [String: Any] }
+                + Self.entries(in: state, identifier: identifier)
+            var row: [String: Any] = ["identifier": identifier]
+            row["issue_id"] = issue["issue_id"] as? String
+            row["repo"] = issue["repo_key"] as? String ?? parts.lazy.compactMap { $0["repo_key"] as? String }.first
+            row["title"] = parts.lazy.compactMap { $0["title"] as? String }.first
+            row["phase"] = parts.lazy.compactMap { ($0["phase"] ?? $0["state"]) as? String }.first
+            if let tracked = list?.row(identifier) {
+                row["situation"] = tracked.line.kind.apiKind
+                row["situation_since"] = (tracked.line.since ?? tracked.since).map { ISO8601DateFormatter().string(from: $0) }
+                row["url"] = tracked.url?.absoluteString
+            }
+            return row
+        }
+    }
+
+    /// Every object in `json` that names the ticket `identifier` (`identifier` or `issue_identifier`).
+    static func entries(in json: Any?, identifier: String) -> [[String: Any]] {
+        switch json {
+        case let object as [String: Any]:
+            let own = (object["identifier"] as? String ?? object["issue_identifier"] as? String) == identifier ? [object] : []
+            return own + object.keys.sorted().flatMap { entries(in: object[$0], identifier: identifier) }
+        case let list as [Any]:
+            return list.flatMap { entries(in: $0, identifier: identifier) }
+        default:
+            return []
+        }
     }
 
     /// The Home read from a generated queue (`HomeQueueFixture`) for a GET of `api/v1/home` when the directory holds
@@ -310,9 +442,9 @@ public struct APIFixtures: Equatable {
         append(entry, to: log)
     }
 
-    /// Appends `{"at", "method", "path", "query", "status"}` to the read log, creating it if needed: no query without
-    /// one, no status for a read that got no answer.
-    static func logRead(_ request: URLRequest, statusCode: Int?, at date: Date, to log: URL) {
+    /// Appends `{"at", "method", "path", "query", "status", "fault"}` to the read log, creating it if needed: no query
+    /// without one, no status for a read that got no answer, and a fault only for a read the fixtures lack.
+    static func logRead(_ request: URLRequest, statusCode: Int?, fault: String? = nil, at date: Date, to log: URL) {
         var entry: [String: Any] = [
             "at": ISO8601DateFormatter().string(from: date),
             "method": request.httpMethod?.uppercased() ?? "GET",
@@ -320,6 +452,7 @@ public struct APIFixtures: Equatable {
         ]
         if let query = request.url?.query, !query.isEmpty { entry["query"] = query }
         if let statusCode { entry["status"] = statusCode }
+        if let fault { entry["fault"] = fault }
         append(entry, to: log)
     }
 

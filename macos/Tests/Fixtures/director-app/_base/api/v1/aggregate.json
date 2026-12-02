@@ -1,0 +1,34 @@
+{
+  "generated_at": "2026-11-12T03:30:00Z",
+  "from": "2026-11-06T00:00:00Z",
+  "to": "2026-11-13T00:00:00Z",
+  "unit": "day",
+  "repo": null,
+  "epic": null,
+  "series": {
+    "tokens": {
+      "total": 0,
+      "by": {},
+      "tickets": {},
+      "buckets": []
+    },
+    "runs": {
+      "total": 0,
+      "by": {},
+      "tickets": {},
+      "buckets": []
+    },
+    "verdicts": {
+      "total": 0,
+      "by": {},
+      "tickets": {},
+      "buckets": []
+    },
+    "shipped": {
+      "total": 0,
+      "by": {},
+      "tickets": {},
+      "buckets": []
+    }
+  }
+}

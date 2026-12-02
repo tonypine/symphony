@@ -1,0 +1,15 @@
+{
+  "slots": {
+    "total": 0,
+    "entries": []
+  },
+  "queue": {
+    "rows": [],
+    "count": 0,
+    "total": 0,
+    "offset": 0,
+    "limit": 100,
+    "next_offset": null,
+    "view": null
+  }
+}

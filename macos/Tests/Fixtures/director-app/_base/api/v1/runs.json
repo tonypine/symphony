@@ -1,0 +1,13 @@
+{
+  "count": 0,
+  "filters": {
+    "agent_kind": null,
+    "date_from": null,
+    "date_to": null,
+    "issue_label": null,
+    "limit": 50,
+    "outcome": null
+  },
+  "generated_at": "2026-10-07T14:20:00Z",
+  "runs": []
+}
