@@ -387,6 +387,7 @@ Repository routing and repo workflow resolution. At least one repository is requ
 ```yaml
 repositories:
   - key: web
+    prefix: WB
     workflow: ./workflows/web.md
     default: true
     base_branch: main
@@ -406,6 +407,26 @@ repositories:
 
 - `key`: unique repo key used in dashboards, run records, and prompt context. Keys must also remain
   unique after workspace path sanitization.
+- `prefix`: the repo's identifier prefix, the letters before the number of a ticket Symphony
+  numbers itself (`SY` in `SY-12`). 2 to 6 letters or digits, starting with a letter; it compares
+  without regard to case and is kept uppercase. Symphony refuses the config, naming the repo, the
+  prefix and the reason, when a prefix is not of that form, is a key of the repo's Linear team (its
+  `route.team`, else the `issues` team), or is another repo's prefix. A team Symphony finds only
+  through Linear, such as the team of the projects a repo is routed by, is checked once it is known:
+  the Setup check **Each repo's identifier prefix** reports such a prefix as an error whose fix
+  removes it, and no identifier is issued under it. Each repo keeps its own ticket sequence: a
+  prefix change continues the numbers under the new prefix (`SY-2`, then `NEW-3`), and identifiers
+  already issued stay as they are. The macOS Repos window's **Linear routing** sheet sets it in its
+  **Identifier prefix** field, refuses the same prefixes under the field, and shows the default
+  prefix as the empty field's placeholder.
+
+  A repo with no `prefix` has a default one, from its key: its letters and digits, uppercased, with
+  leading digits dropped (`my-app` gives `MYAPP`; a key that leaves fewer than two gets `REPO` after
+  them, so `x` gives `XREPO`). The default is the first two of them, else the first three and so on
+  up to six (`MY`, `MYA`, `MYAP`…), else the first two followed by 2, 3, 4… (`MY2`), whichever comes
+  first that is no repo's set prefix, no earlier repo's default (in the order of `repositories`) and
+  no Linear team key of any repo. Setting `prefix` keeps a repo's prefix fixed when repos or teams
+  change.
 - `workflow`: path to that repo's `WORKFLOW.md`; defaults to `WORKFLOW.md`.
 - `workflow_source`: where the workflow is read from; `ref` (default) or `local`.
   - `ref` reads the file committed on the fetched remote base branch of the git checkout that

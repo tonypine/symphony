@@ -1,0 +1,34 @@
+# Repo prefix QA fixture: symphony has the prefix SY and is routed by its project, whose Linear team is TP;
+# web-shop sets no prefix, so it has its default one, WE. Open each repo's Linear routing sheet.
+issues:
+  provider: memory
+  memory:
+    issues_file: issues.json
+  states:
+    active: [Todo, In Progress]
+    terminal: [Done]
+repositories:
+  - key: symphony
+    prefix: SY
+    default: true
+    workflow: WORKFLOW.md
+    route:
+      projects: [Symphony]
+    workspace:
+      source: https://github.com/acme/symphony.git
+  - key: web-shop
+    workflow: WORKFLOW.md
+    route:
+      team: WEB
+    workspace:
+      source: https://github.com/acme/web-shop.git
+execution:
+  harnesses:
+    claude:
+      command: claude
+      small_model:
+        anthropic: claude-haiku-4-5
+runs:
+  default: { harness: claude, provider: anthropic, model: claude-sonnet-5-5 }
+dashboard:
+  port: 0

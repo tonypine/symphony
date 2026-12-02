@@ -11,6 +11,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   alias SymphonyElixir.Config.Runs
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.ManagedClone
+  alias SymphonyElixir.RepoPrefix
   alias SymphonyElixir.Workflow
   alias SymphonyElixir.Workspace
 
@@ -97,7 +98,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     # (`drop_retired_key/4`).
     "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa plan_review epic_review ci_fix),
     "tickets" => ~w(priorities),
-    "repositories[]" => ~w(key workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
+    "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
     "repositories[].route" => ~w(team projects labels assignee),
     "repositories[].workspace" => ~w(strategy repo fetch_before_dispatch source),
     "repositories[].acceptance_gate" => @repo_acceptance_gate_keys,
@@ -355,7 +356,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
       :default,
       :runs,
       :acceptance_gate,
-      :manual_review
+      :manual_review,
+      :prefix
     ]
 
     defmodule Workspace do
@@ -404,6 +406,9 @@ defmodule SymphonyElixir.Config.SystemSchema do
       # The repo's manual review setting: `on` or `off`. Absent (nil) means "off", the default, unless
       # the deprecated acceptance-gate mode sets it (`manual_review_for_gate_mode/1`).
       field(:manual_review, :string)
+      # The repo's identifier prefix (`SymphonyElixir.RepoPrefix`), uppercase; nil when unset, and
+      # the repo then has its default one.
+      field(:prefix, :string)
       embeds_one(:workspace, Workspace, on_replace: :update)
     end
 
@@ -424,6 +429,15 @@ defmodule SymphonyElixir.Config.SystemSchema do
       |> validate_string(:team)
       |> normalize_string_list(:labels)
       |> normalize_string_list(:projects)
+      |> validate_prefix()
+    end
+
+    defp validate_prefix(changeset) do
+      changeset
+      |> update_change(:prefix, &RepoPrefix.normalize/1)
+      |> validate_change(:prefix, fn :prefix, prefix ->
+        if RepoPrefix.valid_form?(prefix), do: [], else: [prefix: "#{prefix} #{RepoPrefix.form_reason()}"]
+      end)
     end
 
     defp validate_string(changeset, field) do
@@ -596,7 +610,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
   end
 
   defp finalize(system_config) do
-    with {:ok, system_config} <- system_config |> finalize_repos() |> validate_runs() do
+    with {:ok, system_config} <- system_config |> finalize_repos() |> validate_runs(),
+         :ok <- validate_prefixes(system_config) do
       merge_repo_acceptance_gates(system_config)
     end
   end
@@ -929,6 +944,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
       normalized =
         %{}
         |> maybe_put("name", Map.get(repo, "key"))
+        |> maybe_put("prefix", prefix_value(Map.get(repo, "prefix")))
         |> maybe_put("workflow", Map.get(repo, "workflow"))
         |> maybe_put("workflow_source", Map.get(repo, "workflow_source"))
         |> maybe_put("base_branch", Map.get(repo, "base_branch"))
@@ -947,6 +963,11 @@ defmodule SymphonyElixir.Config.SystemSchema do
   end
 
   defp repo_runs_path(key, index), do: repo_path(key, index) <> ".runs"
+
+  # A YAML prefix of digits alone (`prefix: 12`) arrives as a number: kept as text, so the form
+  # check refuses it with the reason.
+  defp prefix_value(value) when is_integer(value), do: Integer.to_string(value)
+  defp prefix_value(value), do: value
 
   defp parse_runs(raw, path) do
     case Runs.parse(raw, path) do
@@ -1619,6 +1640,30 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
     %{system_config | repos: repos}
   end
+
+  # A set prefix must not be its repo's Linear team key, as far as the config names it (`route.team`,
+  # else the `issues` team), nor another repo's. A team found only through Linear is checked where
+  # it is known: the Setup `prefixes` check and the issuer (`SymphonyElixir.TicketIssuer`).
+  defp validate_prefixes(%__MODULE__{} = system_config) do
+    case RepoPrefix.refusals(system_config.repos, static_team_keys(system_config)) do
+      [] -> :ok
+      refusals -> {:error, {:invalid_symphony_config, Enum.join(refusals, ", ")}}
+    end
+  end
+
+  @doc """
+  The Linear team key each repo's settings name, by repo key: its `route.team`, else the `issues`
+  team. A repo routed by projects alone has none here; `SymphonyElixir.RepoTeams` finds its team.
+  """
+  @spec static_team_keys(t()) :: %{String.t() => [String.t()]}
+  def static_team_keys(%__MODULE__{} = system_config) do
+    for %Repo{name: name, team: team} <- system_config.repos, into: %{} do
+      {name, List.wrap(present_team(team) || present_team(system_config.tracker.team))}
+    end
+  end
+
+  defp present_team(team) when is_binary(team), do: if(String.trim(team) == "", do: nil, else: String.trim(team))
+  defp present_team(_team), do: nil
 
   # Every run kind must resolve what it starts with, for the operator's `runs:` and with each
   # repository's block on top, and the `execution` section must suit the harness it resolves.

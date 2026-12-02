@@ -34,6 +34,7 @@ defmodule SymphonyElixir.Setup do
     Checks.Routing,
     Checks.Secrets,
     Checks.Teams,
+    Checks.Prefixes,
     Checks.Labels,
     Checks.DeprecatedLabels,
     Checks.Statuses,

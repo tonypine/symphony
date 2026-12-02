@@ -90,6 +90,7 @@ public enum SettingsUIManifest {
         "repositories[].default",
         "repositories[].key",
         "repositories[].manual_review",
+        "repositories[].prefix",
         "repositories[].route.assignee",
         "repositories[].route.labels",
         "repositories[].route.projects",
