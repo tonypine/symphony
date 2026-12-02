@@ -262,9 +262,9 @@ defmodule SymphonyElixir.Orchestrator do
       # it, `:read` once a read answered, until the next dispatch walk has used it.
       provider_usage: ProviderUsage,
       usage_reads: %{},
-      # The tickets of this dispatch walk waiting for their provider's usage read: each keeps the slot
+      # The tickets (ids) of this dispatch walk waiting for their provider's usage read: each keeps the slot
       # it would take, so no ticket below it takes that slot in the same walk.
-      usage_read_waits: MapSet.new(),
+      usage_read_waits: [],
       api_outages: %{},
       self_heal_opts: [],
       # The update the menu bar app has ready, waiting for the moment Symphony picks for it
@@ -4309,7 +4309,7 @@ defmodule SymphonyElixir.Orchestrator do
     head = queue_head(ordered, state, active_states, terminal_states)
 
     walked =
-      Enum.reduce(ordered, %{state | slot_waiting: %{}, dispatch_skipped: %{}, usage_read_waits: MapSet.new()}, fn issue, acc ->
+      Enum.reduce(ordered, %{state | slot_waiting: %{}, dispatch_skipped: %{}, usage_read_waits: []}, fn issue, acc ->
         maybe_dispatch_chosen_issue(issue, acc, previous_waiting, {active_states, terminal_states, head})
       end)
 
@@ -5256,7 +5256,7 @@ defmodule SymphonyElixir.Orchestrator do
     |> Map.keys()
     |> MapSet.new()
     |> MapSet.union(state.slot_holders |> Map.keys() |> MapSet.new())
-    |> MapSet.union(state.usage_read_waits)
+    |> MapSet.union(MapSet.new(state.usage_read_waits))
   end
 
   defp holds_slot?(%State{} = state, issue_id), do: Map.has_key?(state.running, issue_id) or Map.has_key?(state.slot_holders, issue_id)
@@ -11261,12 +11261,12 @@ defmodule SymphonyElixir.Orchestrator do
       end
 
     reason = "reading #{AgentProviders.display_name(provider)}'s usage before the run starts"
-    %{put_slot_waiting(state, issue, waiting, reason) | usage_read_waits: MapSet.put(state.usage_read_waits, issue.id)}
+    %{put_slot_waiting(state, issue, waiting, reason) | usage_read_waits: [issue.id | state.usage_read_waits]}
   end
 
   # A read answered is used by one dispatch walk: the walk after it reads again.
   defp used_usage_reads(%State{} = state) do
-    %{state | usage_reads: Map.reject(state.usage_reads, fn {_provider, read} -> read == :read end), usage_read_waits: MapSet.new()}
+    %{state | usage_reads: Map.reject(state.usage_reads, fn {_provider, read} -> read == :read end), usage_read_waits: []}
   end
 
   defp put_usage_headroom(%State{} = state, info, threshold, identifier) do
