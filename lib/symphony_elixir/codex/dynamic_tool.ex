@@ -1664,18 +1664,18 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  defp authorize_tool_scope(tool, opts) do
-    case Keyword.get(opts, :tool_scope) do
-      scope when scope in [:read_only, :conductor] -> allow_in(scope, tool, @read_only_tools)
-      :qa -> allow_in(:qa, tool, @qa_tools)
-      _scope -> :ok
-    end
-  end
+  defp authorize_tool_scope(tool, opts), do: scope_allows(Keyword.get(opts, :tool_scope), tool)
 
   # A scoped session calls its scope's tools and the ticket tools, nothing else.
-  defp allow_in(scope, tool, tools) do
-    if MapSet.member?(tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, scope, tool}}
+  defp scope_allows(scope, tool) when scope in [:read_only, :conductor] do
+    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, scope, tool}}
   end
+
+  defp scope_allows(:qa, tool) do
+    if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
+  end
+
+  defp scope_allows(_scope, _tool), do: :ok
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
     Linear.update_state(context, Map.get(args, "state_name_or_id"), opts)
