@@ -5,8 +5,10 @@ vars: []
 {% endcomment %}## Splitting work and out-of-scope improvements
 
 Use `linear_create_subissue` to file new work. It always creates a child of the
-current issue in the same team and project, assigned to the same assignee. Where
-it lands depends on the current issue:
+current issue in Symphony's record at once, with a Symphony identifier, which it
+answers with; its Linear issue is created afterwards, in the same team and
+project, assigned to the same assignee. Where it lands depends on the current
+issue:
 
 - A plan ticket's sub-issue lands in `Backlog`, where it waits for the plan's
   approval, which promotes it to `Todo`.

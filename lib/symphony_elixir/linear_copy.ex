@@ -1,20 +1,23 @@
 defmodule SymphonyElixir.LinearCopy do
   @moduledoc """
   Creates the Linear issue of a ticket created in Symphony (`SymphonyElixir.TicketCreation`) from
-  its record, after the record exists.
+  its record, after the record exists: the one place Symphony creates a Linear issue. Every ticket
+  Symphony creates comes here, the control route's and Symphony's own filing alike (a Conductor's
+  sub-ticket, a run's sub-ticket, an epic review's follow-up, a self-heal fix ticket).
 
   A created ticket holds a `linear` reference with the id Symphony chose for its issue (a UUID) and
   no key, and a `:linear_issue` mark (`SymphonyElixir.TicketState.linear_behind?/1`): its Linear copy
-  is behind. `create/2` sends the issue as Symphony's own filing sends one
-  (`SymphonyElixir.SelfHeal.Fixer.create/2`): that id, the title after Symphony's identifier
-  (`SY-12 Title`), the ask as the description, the record's priority and phase as its state, the
-  repo's Linear team and first routed project, the record's assignee (else the user the repo's
-  route polls with) and
-  the parent's Linear issue as its parent. Once Linear answers, the issue's id, key and URL are
-  stored as the ticket's `linear` reference and the mark is dropped; then what changed on the record
-  meanwhile is written: its phase when it is no longer the state sent, and the pause projector's
+  is behind. `create/2` sends that id, the title after Symphony's identifier (`SY-12 Title`), the
+  ask as the description, the record's priority and phase as its state, the record's Linear team and
+  project (the ones the filing chose, else the repo's first routed ones), the record's assignee
+  (else the user the repo's route polls with) and the parent's Linear issue as its parent. Once
+  Linear answers, the issue's id, key and URL are stored as the ticket's `linear` reference and the
+  mark is dropped; then what the record holds that the create could not carry is written: its phase
+  when it is no longer the state sent, the labels the filing set, a related link between a follow-up
+  and the ticket it was filed from (the new ticket's `ticket.filed_from` of kind `follow_up`, and the
+  Conductor's follow-ups this ticket filed while its own copy was behind), and the pause projector's
   labels, comments and description (`SymphonyElixir.Pauses.Projector.project_now/2`), which wrote
-  nothing while the copy was behind.
+  nothing while the copy was behind. A write that fails is logged and never undoes the copy.
 
   Because the id is chosen in Symphony and stored before the create is sent, a webhook delivery or
   a poll that reports the new issue finds the ticket by its `linear` reference before the answer is

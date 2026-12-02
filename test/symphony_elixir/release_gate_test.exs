@@ -47,24 +47,6 @@ defmodule SymphonyElixir.ReleaseGateTest do
     end
   end
 
-  # The Linear client the real filer's adapter files through.
-  defmodule LinearClient do
-    @moduledoc false
-    def graphql(query, _variables) do
-      cond do
-        query =~ "SymphonyTeams" ->
-          {:ok, %{"data" => %{"teams" => %{"nodes" => [%{"id" => "t1", "key" => "TP"}]}}}}
-
-        query =~ "SymphonyCreateIssueScope" ->
-          {:ok, %{"data" => %{"team" => %{"id" => "t1", "states" => %{"nodes" => [%{"id" => "s-todo", "name" => "Todo"}]}, "projects" => %{"nodes" => []}}}}}
-
-        query =~ "SymphonyCreateIssue" ->
-          send(Process.get(:release_gate_test), :filed_in_linear)
-          {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => "id-TP-1520", "identifier" => "TP-1520", "url" => "https://linear.app/t/TP-1520"}}}}}
-      end
-    end
-  end
-
   setup do
     :ok = RunStore.clear()
     on_exit(fn -> :ok = RunStore.clear() end)
@@ -200,30 +182,32 @@ defmodule SymphonyElixir.ReleaseGateTest do
     capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(later, opts) end)
   end
 
-  test "the fix ticket it just filed is on the records at once: the next failure is added to it, with no webhook or poll between", %{opts: opts} do
-    previous = Application.get_env(:symphony_elixir, :linear_client_module)
-    Application.put_env(:symphony_elixir, :linear_client_module, LinearClient)
-
-    on_exit(fn ->
-      if previous,
-        do: Application.put_env(:symphony_elixir, :linear_client_module, previous),
-        else: Application.delete_env(:symphony_elixir, :linear_client_module)
-    end)
+  test "the fix ticket it just filed is in Symphony's record at once, in Todo: the next failure is added to it, with no Linear call",
+       %{opts: opts} do
+    path = Workflow.workflow_file_path()
+    write_workflow_file!(path, repos: [[key: "cycle", workflow: path, team: "MOT", default: true], [key: "symphony", workflow: path, team: "TP"]])
 
     opts =
       Keyword.merge(opts,
         fixer: SymphonyElixir.SelfHeal.Fixer,
         repo: fn _scope -> {:ok, %{team: "TP", projects: []}} end,
-        scope_filter: fn _repo -> {:ok, %{}} end
+        scope_filter: fn _repo -> {:ok, %{}} end,
+        creation: [linear: :later]
       )
 
-    capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
-    assert_received :filed_in_linear
+    capture_log(fn -> send(self(), ReleaseGate.failed(build(), opts)) end)
+    assert_received {:filed, identifier}
 
-    capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
-    assert_received {:comment, "id-TP-1520", body}
+    assert [record] = Enum.map(RunStore.list_all_ticket_states(), &TicketState.normalize/1)
+    assert %{issue_identifier: ^identifier, repo_key: "symphony", phase: "Todo", priority: 1} = record
+    assert TicketState.linear_behind?(record)
+    refute_received {:moved, _id, _state}
+
+    capture_log(fn -> assert {:attached, ^identifier} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
+    assert_received {:comment, comment_id, body}
+    assert comment_id == record.issue_id
     assert body =~ "(attempt 2)"
-    refute_received :filed_in_linear
+    assert length(RunStore.list_all_ticket_states()) == 1
   end
 
   test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do
@@ -323,21 +307,25 @@ defmodule SymphonyElixir.ReleaseGateTest do
   end
 
   describe "the fix ticket is the one thing a red gate lets run (TP-1528)" do
-    test "a fix ticket Linear left in Backlog is moved to Todo at once, and on the next failure", %{opts: opts} do
+    test "a fix ticket someone moved to Backlog is moved back to Todo on the next failure", %{opts: opts} do
+      # A filing creates it in Todo: nothing is moved right after.
+      capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
+      refute_received {:moved, _id, _state}
+
       put_issue("TP-1520", "Backlog")
-      log = capture_log(fn -> assert {:filed, "TP-1520"} = ReleaseGate.failed(build(), opts) end)
+      log = capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
       assert_received {:moved, "id-TP-1520", "Todo"}
       assert log =~ "TP-1520 was in Backlog; moved it to Todo so it is dispatched"
 
       # In Todo already, it is left where it is.
       put_issue("TP-1520", "Todo")
-      capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 2}), opts) end)
+      capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 3}), opts) end)
       refute_received {:moved, _id, _state}
 
       # In Triage on a later failure, and a move Linear refuses is said in the log.
       put_issue("TP-1520", "Triage")
       Process.put(:release_gate_move_reply, {:error, :linear_down})
-      log = capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 3}), opts) end)
+      log = capture_log(fn -> assert {:attached, "TP-1520"} = ReleaseGate.failed(build(%{attempt: 4}), opts) end)
       assert_received {:moved, "id-TP-1520", "Todo"}
       assert log =~ "Could not move the release gate's fix ticket TP-1520 to Todo: :linear_down"
     end

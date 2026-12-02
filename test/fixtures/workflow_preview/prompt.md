@@ -274,7 +274,7 @@ What a red head, a conflict or a closed PR does in each state is decided by one 
     - Ensure `Acceptance Criteria` is current and still makes sense for the task.
     - Symphony writes the workpad's `Plan` and `Validation` from the run's steps: the step list with each step's outcome and time, and each machine step's command, result and output link. Write neither, and leave the markers around them as they are; Symphony rewrites both as the steps end.
 4.  Start work by writing your approach in the workpad `Notes`: the parts of the change, the tests you plan and which walkthrough step each proves.
-    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) and record their identifiers in the workpad `Notes`. They land as children of this issue: in `Backlog` for a plan ticket, otherwise in `Todo` with this issue blocked by them.
+    - If the ticket asks you to split the work into sub-tickets, create each one with `linear_create_subissue` (see `Splitting work and out-of-scope improvements` below) and record their identifiers in the workpad `Notes`. They land as children of this issue in Symphony's record at once, each with the Symphony identifier the tool answers with (their Linear issues follow): in `Backlog` for a plan ticket, otherwise in `Todo` with this issue blocked by them.
     - If the work is clearly too large for one PR and the ticket has no `plan` label, say so in the workpad `Confusions` so a person can set the label from the ticket page in the Director; do not split it unasked.
 5.  Ensure the workpad includes a compact environment stamp at the top as a code fence line:
     - Format: `<host>:<abs-workdir>@<short-sha>`
@@ -955,8 +955,10 @@ before it, because the push is what moves the ticket on.
 ## Splitting work and out-of-scope improvements
 
 Use `linear_create_subissue` to file new work. It always creates a child of the
-current issue in the same team and project, assigned to the same assignee. Where
-it lands depends on the current issue:
+current issue in Symphony's record at once, with a Symphony identifier, which it
+answers with; its Linear issue is created afterwards, in the same team and
+project, assigned to the same assignee. Where it lands depends on the current
+issue:
 
 - A plan ticket's sub-issue lands in `Backlog`, where it waits for the plan's
   approval, which promotes it to `Todo`.

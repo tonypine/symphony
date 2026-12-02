@@ -463,7 +463,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   `standalone: true` for a ticket of its own, in the same team and project and assigned the same
   but not under `issue` (the ticket a message on a finished ticket asks for,
   `SymphonyElixir.Conductor.Message`), with `ask`, how its ask is recorded
-  (`SymphonyElixir.TicketPlan.record_ask/4`'s options; default from its parent).
+  (`SymphonyElixir.TicketPlan.record_ask/4`'s options; default from its parent), and `filed_from`,
+  its `ticket.filed_from` (`{payload, opts}`, recorded before its Linear issue is created).
   """
   @spec create(String.t(), Issue.t(), map(), keyword()) :: {:ok, child()} | {:error, String.t()}
   def create(repo_key, %Issue{id: parent_id} = issue, entry, opts) do
@@ -472,7 +473,8 @@ defmodule SymphonyElixir.Conductor.Tree do
     standalone? = Keyword.get(opts, :standalone, false)
     from = issue.identifier || parent_id
 
-    with :ok <- if(standalone?, do: :ok, else: room(repo_key, parent_id, entry.title)),
+    with :ok <- if(is_binary(repo), do: :ok, else: {:error, "the ticket has no repository"}),
+         :ok <- if(standalone?, do: :ok, else: room(repo_key, parent_id, entry.title)),
          {:ok, team, project} <- target(issue, repo_key, repo, opts),
          fields = %{
            repo: repo,
@@ -486,8 +488,9 @@ defmodule SymphonyElixir.Conductor.Tree do
            depends_on: Enum.map(Keyword.get(opts, :depends_on, []), &{&1, :done}),
            place: Keyword.get(opts, :place, :end),
            ask_opts: Keyword.get(opts, :ask, source: "parent", from: from, idempotency: "ask.recorded:parent"),
-           # Where it came from is on the sub-ticket, so it files no ticket of its own from a run's turn.
-           filed_from: if(not standalone?, do: {%{from: from, by: "conductor", kind: "split_off"}, []})
+           # Where it came from is on the sub-ticket, so it files no ticket of its own from a run's turn;
+           # a ticket of its own names where it came from in `opts[:filed_from]`.
+           filed_from: if(standalone?, do: Keyword.get(opts, :filed_from), else: {%{from: from, by: "conductor", kind: "split_off"}, []})
          },
          {:ok, record} <- TicketCreation.file(fields, Keyword.get(opts, :creation, [])) do
       child = %{id: record.issue_id, identifier: record.issue_identifier, repo: repo}

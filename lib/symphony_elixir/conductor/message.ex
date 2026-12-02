@@ -593,17 +593,14 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   # A ticket of its own for what a message on a finished ticket asks: related to it, never under it.
+  # It names where it came from (`ticket.filed_from`, a follow-up) as it is created, and its Linear
+  # copy links it to that ticket as related once both issues exist (`SymphonyElixir.LinearCopy`).
   defp file(wanted, plan, issue, message, opts) do
     from = issue.identifier || plan.issue_id
     ask = [source: "message", from: message.id, idempotency: "ask.recorded:#{message.id}"]
+    filed_from = {%{from: from, by: "conductor", kind: "follow_up"}, []}
 
-    with {:ok, filed} <- Tree.create(plan.repo_key, issue, Map.put(wanted, :after, []), Keyword.merge(opts, standalone: true, ask: ask)) do
-      with {:error, reason} <- Keyword.get(opts, :tracker, SymphonyElixir.Tracker).add_related(from, filed.id),
-           do: Logger.warning("Could not link #{filed.identifier} as related to #{from}: #{inspect(reason)}")
-
-      _ = TicketEvents.record(filed.repo, filed.id, "ticket.filed_from", %{from: from, by: "conductor", kind: "follow_up"})
-      {:ok, filed}
-    end
+    Tree.create(plan.repo_key, issue, Map.put(wanted, :after, []), Keyword.merge(opts, standalone: true, ask: ask, filed_from: filed_from))
   end
 
   @doc """

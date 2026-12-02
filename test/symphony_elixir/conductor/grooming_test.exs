@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Conductor.GroomingTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketPlan, Workspace}
+  alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketIssuer, TicketPlan}
+  alias SymphonyElixir.{TicketRecord, TicketState, Workspace}
   alias SymphonyElixir.Conductor.{Facts, Grooming}
   alias SymphonyElixir.Config.Schema
 
@@ -327,15 +328,31 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
 
     defp no_turn, do: fn _plan, _issue, _run_id, _prompt -> flunk("a split runs no turn") end
 
-    test "creates the sub-tickets and parks the ticket, whose run does not start", ctx do
-      assert groom(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :again
+    # The record Symphony holds of the ticket `identifier` names.
+    defp record_of(identifier) do
+      {:ok, %{id: id}} = TicketRecord.fetch(identifier)
+      id |> RunStore.get_ticket_state() |> TicketState.normalize()
+    end
 
-      assert_received {:memory_tracker_issue_created, "memory-issue-2", %{title: "The API", state: "Todo", parent_id: _parent}}
-      assert_received {:memory_tracker_issue_created, "memory-issue-3", %{title: "The list", state: "Backlog"}}
+    test "creates the sub-tickets in the record and parks the ticket, whose run does not start, with Linear down", ctx do
+      # Linear refuses every create: the split is made in Symphony's record and its copies come later.
+      Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
+      capture_log(fn -> assert groom(ctx, planned(%{"shape" => "split", "sub_tickets" => subs()})) == :again end)
+
       assert_received {:memory_tracker_state_update, parent_id, "Waiting on sub-tickets"}
       assert parent_id == ctx.issue_id
-      assert %{version: 2, shape: "split", sub_tickets: sub_tickets} = TicketPlan.current(ctx.issue_id)
-      assert [%{identifier: "MT-9002"}, %{identifier: "MT-9003"}] = sub_tickets
+      current = TicketPlan.current(ctx.issue_id)
+      assert %{version: 2, shape: "split", sub_tickets: [%{identifier: api}, %{identifier: list}]} = current
+      {:ok, prefix} = TicketIssuer.prefix("default")
+      assert String.starts_with?(api, prefix <> "-") and String.starts_with?(list, prefix <> "-")
+
+      # Both in Todo under the ticket, the list's dependency on the API stored with it.
+      parent_identifier = ctx.issue.identifier
+      api_record = record_of(api)
+      assert %{phase: "Todo", title: "The API", depends_on: [], parent: %{identifier: ^parent_identifier}} = api_record
+      assert %{phase: "Todo", title: "The list", depends_on: [%{issue_id: api_id}]} = list_record = record_of(list)
+      assert api_id == api_record.issue_id
+      assert TicketState.linear_behind?(api_record) and TicketState.linear_behind?(list_record)
       assert [%{payload: %{junction: "grooming"}}] = events(ctx.issue_id, "conductor.update")
 
       # A first run about to start on it again (a person moved it back) meets the split, never a turn.
@@ -346,7 +363,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert Conductor.dispatch_junction(:implementation, events) == "grooming"
       assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn()) == :again
       assert Conductor.run(plan(ctx, %{unavailable: "anthropic"}), ctx.issue, turn: no_turn()) == :again
-      refute_received {:memory_tracker_issue_created, _id, _attrs}
+      assert [%{identifier: ^api}, %{identifier: ^list}] = TicketPlan.current(ctx.issue_id).sub_tickets
     end
 
     test "a ticket labelled plan is split too, and its label is taken off", ctx do
@@ -360,25 +377,27 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "a split that keeps failing is tried again, then the person is asked", ctx do
-      Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
+      # A ticket whose team Symphony does not know gets no sub-ticket: there is no team to file in.
+      teamless = %{ctx.issue | team: nil}
       split = planned(%{"shape" => "split", "sub_tickets" => subs()})
 
-      log = capture_log(fn -> assert groom(ctx, split) == :again end)
+      log = capture_log(fn -> assert Conductor.run(plan(ctx), teamless, turn: turn(split), worker_host: "elsewhere") == :again end)
       assert log =~ "Grooming could not split the ticket issue_id=#{ctx.issue_id}"
-      assert log =~ "sub-ticket s1 could not be created: :linear_down"
+      assert log =~ "sub-ticket s1 could not be created: the ticket's team is not known"
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
 
-      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn()) == :again end)
-      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn()) == :held end)
+      capture_log(fn -> assert Conductor.run(plan(ctx), teamless, turn: no_turn()) == :again end)
+      capture_log(fn -> assert Conductor.run(plan(ctx), teamless, turn: no_turn()) == :held end)
 
       assert [%{title: "The sub-tickets could not be created"}] = Questions.open({:ticket, "default", ctx.issue_id})
       assert length(status_notes(ctx.issue_id)) == 3
       refute_received {:memory_tracker_state_update, _parent, "Waiting on sub-tickets"}
 
-      # Once Linear answers, the next dispatch finishes the split.
-      Application.delete_env(:symphony_elixir, :memory_tracker_create_issue_result)
+      # Once its team is known, the next dispatch finishes the split.
       assert Conductor.run(plan(ctx), ctx.issue, turn: no_turn()) == :again
       assert_received {:memory_tracker_state_update, _parent, "Waiting on sub-tickets"}
+      assert [%{identifier: api}, %{identifier: _list}] = TicketPlan.current(ctx.issue_id).sub_tickets
+      assert %{phase: "Todo"} = record_of(api)
     end
 
     test "a split Symphony refuses is an answer it can't read, and the try is counted", ctx do

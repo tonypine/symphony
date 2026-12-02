@@ -4392,9 +4392,9 @@ or with a running build that has no sha, it is released at `Done`).
    `Done`, else the first `released` one, whose cause says it waits for a Symphony update that
    includes it.
 4. Symphony writes its own order as stored dependencies (`done`), never as a tracker blocker link:
-   a split's sub-issue that waits `after` siblings depends on each (it is created in `Backlog`, put
-   on the records, given them, then moved to `Todo`); a sub-issue a run files to do after its issue
-   depends on that issue; the Director's add and remove of a dependency
+   a split's sub-issue that waits `after` siblings depends on each (it is created in `Todo` with
+   those dependencies stored in the same transaction as its record); a sub-issue a run files to do
+   after its issue depends on that issue; the Director's add and remove of a dependency
    (`POST /api/v1/control/dependency`, with its kind), of a blocker on the ticket page
    (`POST /api/v1/control/blocker`, a `done` dependency, whose
    `GET /api/v1/tickets/:issue_identifier/blockers` lists the stored dependencies) and the agent

@@ -7,13 +7,6 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
   @on %Schema.Conductor{enabled: true}
 
-  # A tracker that refuses the related link, and is the memory tracker for the rest.
-  defmodule NoLink do
-    @moduledoc false
-    defdelegate create_issue(attrs), to: SymphonyElixir.Tracker.Memory
-    def add_related(_related, _issue_id), do: {:error, :linear_down}
-  end
-
   setup do
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
     n = System.unique_integer([:positive])
@@ -918,31 +911,39 @@ defmodule SymphonyElixir.Conductor.MessageTest do
           "new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text."}
         })
 
-      assert answer(ctx.record, message, opts(%{"message" => answer}, stop: fn _name -> flunk("a finished ticket has no run") end)) == :ok
+      stop = fn _name -> flunk("a finished ticket has no run") end
+      assert answer(ctx.record, message, opts(%{"message" => answer}, stop: stop, creation: [linear: :sync])) == :ok
 
       assert_received {:turn, "message", prompt}
       assert prompt =~ "This ticket is finished, so nothing on it changes any more."
-      assert_received {:memory_tracker_issue_created, new_id, created}
-      assert %{title: "Keep the search text", description: "Also keep the search text.", priority: 1, state: "Todo", team: "MT", project: "p1", assignee_id: "user-1"} = created
-      refute Map.has_key?(created, :parent_id)
+
+      # The new ticket is in Symphony's record first, then its Linear issue is created from it.
+      assert [%{payload: %{text: text}}] = events(ctx.issue_id, "conductor.update")
+      assert [_all, new_identifier] = Regex.run(~r/\AI read it as a hint and passed it on\.\n\nNew ticket: (\S+)\.\z/, text)
+      {:ok, %Issue{id: new_id}} = SymphonyElixir.TicketRecord.fetch(new_identifier)
+      record = new_id |> RunStore.get_ticket_state() |> TicketState.normalize()
+      assert %{phase: "Todo", parent: nil, observed_from: :created} = record
+
+      assert_received {:memory_tracker_issue_created, new_linear, created}
+      title = "#{new_identifier} Keep the search text"
+      assert %{title: ^title, description: "Also keep the search text.", priority: 1, state: "Todo", team: "MT", project: "p1", assignee_id: "user-1"} = created
+      assert created.parent_id == nil
       identifier = ctx.record.issue_identifier
-      # Linked by its identifier, the finished ticket reaches Linear as its linear reference's id.
+      # The Linear copy links it to the finished ticket, which reaches Linear as its linear reference's id.
       linear_id = TicketState.linear_id(ctx.record)
-      assert_received {:memory_tracker_related_added, ^linear_id, ^new_id}
+      assert_received {:memory_tracker_related_added, ^new_linear, ^linear_id}
 
       assert [%{source: "message", from: from, text: "Also keep the search text."}] = TicketPlan.ask(new_id)
       assert from == message.id
       assert [%{payload: %{from: ^identifier, by: "conductor", kind: "follow_up"}}] = events(new_id, "ticket.filed_from")
-
-      assert [%{parent: ^from, payload: %{text: text}}] = events(ctx.issue_id, "conductor.update")
-      assert text =~ ~r/\AI read it as a hint and passed it on\.\n\nNew ticket: MT-\d+\.\z/
+      assert [%{parent: ^from}] = events(ctx.issue_id, "conductor.update")
       assert length(TicketPlan.versions(ctx.issue_id)) == 1
       assert length(TicketPlan.ask(ctx.issue_id)) == 1
       assert events(ctx.issue_id, "conductor.instructions") == []
       assert [%{state: :open}] = TicketChecks.list(ctx.issue_id)
     end
 
-    test "a ticket that can't be created or linked is said in the reply or the log, and a malformed one is dropped", ctx do
+    test "a ticket that can't be created is said in the reply, and a malformed one is dropped", ctx do
       new = %{"new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text.", "repo" => "no-such-repo"}}
 
       log =
@@ -950,18 +951,17 @@ defmodule SymphonyElixir.Conductor.MessageTest do
           assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(new)})) == :ok
           assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(%{"new_ticket" => %{"title" => "No ask"}})})) == :ok
           assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(%{"new_ticket" => "x"})})) == :ok
-          linked = %{"new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text."}}
-          assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(linked)}, tracker: NoLink)) == :ok
+          filed = %{"new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text."}}
+          assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(filed)}, creation: [linear: :later])) == :ok
         end)
 
       assert log =~ "Conductor's new ticket was not created"
       assert log =~ "`new_ticket` was dropped"
-      assert log =~ "as related to #{ctx.record.issue_identifier}: :linear_down"
 
       assert [refused, plain, plain, filed] = ctx.issue_id |> events("conductor.update") |> Enum.map(& &1.payload.text)
       assert refused =~ "Symphony could not create the new ticket: the repo \"no-such-repo\" has no team Symphony can file in."
       assert plain == "I read it as a hint and passed it on."
-      assert filed =~ "New ticket: MT-"
+      assert filed =~ "New ticket: "
     end
   end
 

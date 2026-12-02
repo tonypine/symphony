@@ -2,7 +2,9 @@ defmodule SymphonyElixir.TicketCreation do
   @moduledoc """
   Creates a ticket in Symphony's record (`POST /api/v1/control/tickets`): Symphony is where the
   ticket starts, and its Linear issue is created from the record afterwards
-  (`SymphonyElixir.LinearCopy`).
+  (`SymphonyElixir.LinearCopy`). It is the one way Symphony creates a ticket: its own filing (a
+  Conductor's sub-ticket, a run's sub-ticket, an epic review's follow-up, a self-heal fix ticket)
+  comes through `file/2`, the same creation with the fields the filing already checked.
 
   `create/2` takes the request's fields: `repo` (a configured repository's key), `title`, `ask`
   (what is asked, word for word, at most `SymphonyElixir.TicketPlan.ask_max/0` characters) and

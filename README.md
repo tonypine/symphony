@@ -46,7 +46,9 @@ Linear issue or PR -> Symphony -> workspace -> agent -> pull request
    prefix and next number (`SY-12`); the Linear key (`TP-1800`) stays on the ticket as its Linear
    reference and still finds it. Tickets filed before keep the identifier they have. A ticket can
    also start in Symphony (`POST /api/v1/control/tickets`): it is in Symphony's record, queued and
-   dispatchable before the call answers, and its Linear issue is created from it afterwards.
+   dispatchable before the call answers, and its Linear issue is created from it afterwards. Every
+   ticket Symphony files itself (the Conductor's sub-tickets, a run's sub-tickets, an epic review's
+   follow-ups, self-heal fix tickets) starts the same way, so a Linear that is down never stops it.
 2. **Isolate it.** Each run gets a fresh workspace — a clean checkout or worktree, never your source repo.
 3. **Run the agent.** It launches the configured agent against that repo's `WORKFLOW.md` prompt.
 4. **Keep it moving.** Failed runs retry with backoff, stalled agents are detected and recovered, and
