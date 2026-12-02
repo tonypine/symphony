@@ -385,7 +385,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, body} <- signed_graphql(@comments_query, %{id: linear_id, limit: normalized_limit}, opts),
          {:ok, nodes} <- fetch_path(body, ["data", "issue", "comments", "nodes"], []) do
-      {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "comment_read", opts))}
+      {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_comments", opts))}
     end
   end
 

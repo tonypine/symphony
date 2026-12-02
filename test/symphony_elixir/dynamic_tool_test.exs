@@ -1159,7 +1159,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
   describe "a filed ticket's title and description (TP-1701)" do
     test "no scope is given a Linear read of a ticket: the documents read is the one Linear read" do
-      removed = ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_related_issues)
+      removed = ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_comments linear_get_related_issues)
 
       for scope <- [:default, :read_only, :qa] do
         reads = for %{"name" => "linear_get_" <> _rest = name} <- DynamicTool.tool_specs(scope), do: name

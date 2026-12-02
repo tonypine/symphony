@@ -260,7 +260,7 @@ defmodule SymphonyElixir.PlaybookTest do
     for {name, text} <- texts do
       flat = String.replace(text, ~r/\s+/, " ")
 
-      for tool <- ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_related_issues) do
+      for tool <- ~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_comments linear_get_related_issues) do
         refute text =~ tool, "#{name} names #{tool}"
       end
 

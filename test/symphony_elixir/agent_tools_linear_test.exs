@@ -423,7 +423,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
                    "event_type" => "agent_tool_secret_redaction",
                    "field" => "body",
                    "secret_patterns" => ["linear_api_key"],
-                   "tool" => "comment_read"
+                   "tool" => "linear_get_comments"
                  }
                ] = audit_events(audit_dir)
 
