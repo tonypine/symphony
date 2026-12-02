@@ -55,8 +55,6 @@ defmodule SymphonyElixir.DesignAttachments do
   `:linear_client` (as `SymphonyElixir.Linear.Client.graphql/3`) and `:download_client` (as
   `Req.get/2`).
   """
-  def store(repo_key, issue, opts \\ [])
-
   @spec store(String.t() | nil, map(), keyword()) :: [file()]
   # Its Linear requests, the read and each download, are audited as this ticket's.
   def store(repo_key, %{id: issue_id} = issue, opts) when is_binary(repo_key) and is_binary(issue_id) do
