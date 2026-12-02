@@ -224,10 +224,35 @@ final class APIFixturesTests: XCTestCase {
         XCTAssertEqual(payload.rows.first?.values["phase"], .text("In Progress"))
         XCTAssertEqual(payload.rows.last?.values["title"], .text("Own title"))
         XCTAssertEqual(payload.rows.last?.values["phase"], .text("Todo"))
+        // A ticket the state doesn't track has no situation to read.
+        XCTAssertNil(payload.rows.last?.situationKind)
+        XCTAssertNil(payload.rows.last?.time("situation_since"))
 
         // A fixture that states its own Tickets list keeps it.
         try Data(#"{"columns":[],"tickets":[{"identifier":"OWN-1"}]}"#.utf8).write(to: directory.appendingPathComponent("tickets.json"))
         XCTAssertEqual(TicketsPayload.decode(fixtures.answer(request(TicketsPayload.path)).0)?.rows.map(\.identifier), ["OWN-1"])
+    }
+
+    func testABaseTicketsRowForAFixturesTicketSaysWhatTheStateSaysOfIt() throws {
+        let columns = #"[{"name":"identifier","type":"identifier"},{"name":"situation","type":"situation"},"#
+            + #"{"name":"situation_since","type":"time"},{"name":"url","type":"string"}]"#
+        try writeBase(["api/v1/tickets.json": #"{"columns":\#(columns),"count":0,"tickets":[]}"#])
+        let directory = root.appendingPathComponent("fixtures/api/v1")
+        let state = #"{"generated_at":"2026-10-18T11:20:00Z","counts":{"running":0},"watching":[{"issue_id":"i-410","issue_identifier":"SHOP-410","#
+            + #""state":"QA","title":"Keep the run header visible","seconds_since_last_run":540,"#
+            + #""url":"https://linear.app/acme/issue/SHOP-410"}]}"#
+        try Data(state.utf8).write(to: directory.appendingPathComponent("state.json"))
+        try Data(#"{"issue_id":"i-410","issue_identifier":"SHOP-410","repo_key":"web-shop"}"#.utf8)
+            .write(to: directory.appendingPathComponent("SHOP-410.json"))
+
+        let payload = try XCTUnwrap(TicketsPayload.decode(fixtures.answer(request(TicketsPayload.path)).0))
+        let row = try XCTUnwrap(payload.rows.first)
+        let overview = try XCTUnwrap(OverviewState.decode(Data(state.utf8)))
+        let tracked = try XCTUnwrap(TicketList(state: overview, now: Date()).row("SHOP-410"))
+        XCTAssertEqual(row.situationKind, tracked.line.kind)
+        XCTAssertNotEqual(row.situationKind, .unknown)
+        XCTAssertEqual(row.time("situation_since"), ISO8601DateFormatter().date(from: "2026-10-18T11:11:00Z"))
+        XCTAssertEqual(row.url, URL(string: "https://linear.app/acme/issue/SHOP-410"))
     }
 
     func testABaseTicketsAnswerThatIsNoObjectIsServedAsItIs() throws {

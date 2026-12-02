@@ -200,11 +200,14 @@ public struct APIFixtures: Equatable {
     }
 
     /// A Tickets row for each ticket file in the fixture, by identifier: its title and phase from the ticket's read,
-    /// else from the fixture's state.
+    /// else from the fixture's state; its situation, since when and link as the state's Tickets list reads them, so
+    /// the row says what the ticket's details say.
     func ownTicketRows() -> [[String: Any]] {
         let folder = directory.appendingPathComponent("api/v1", isDirectory: true)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        let state = (try? Data(contentsOf: folder.appendingPathComponent("state.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        let stateData = try? Data(contentsOf: folder.appendingPathComponent("state.json"))
+        let state = stateData.flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        let list = stateData.flatMap(OverviewState.decode).map { TicketList(state: $0, now: Date()) }
         return names.filter { $0.hasSuffix(".json") && Self.isIdentifier(String($0.dropLast(5))) }.sorted().compactMap { name -> [String: Any]? in
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                   let issue = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -217,6 +220,11 @@ public struct APIFixtures: Equatable {
             row["repo"] = issue["repo_key"] as? String ?? parts.lazy.compactMap { $0["repo_key"] as? String }.first
             row["title"] = parts.lazy.compactMap { $0["title"] as? String }.first
             row["phase"] = parts.lazy.compactMap { ($0["phase"] ?? $0["state"]) as? String }.first
+            if let tracked = list?.row(identifier) {
+                row["situation"] = tracked.line.kind.apiKind
+                row["situation_since"] = (tracked.line.since ?? tracked.since).map { ISO8601DateFormatter().string(from: $0) }
+                row["url"] = tracked.url?.absoluteString
+            }
             return row
         }
     }
