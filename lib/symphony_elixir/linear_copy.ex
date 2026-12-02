@@ -158,10 +158,11 @@ defmodule SymphonyElixir.LinearCopy do
   # A follow-up is linked as related to the ticket it was filed from: the new ticket's
   # `ticket.filed_from` of kind `follow_up`, and each follow-up this ticket filed while its own copy
   # was behind (its `ticket.filed`). The tracker skips a side whose own copy is still behind; that
-  # side's copy writes the link once it is created. Events that cannot be read (an error, which
-  # `related_pair/2` skips) give no link.
+  # side's copy writes the link once it is created. Events that cannot be read give no link, so a
+  # failing read never fails the copy nor the filing.
   defp related(record) do
-    record.issue_id |> TicketEvents.query(limit: :all) |> List.wrap() |> Enum.flat_map(&related_pair(&1, record))
+    events = with({:error, _reason} <- TicketEvents.query(record.issue_id, limit: :all), do: [])
+    Enum.flat_map(events, &related_pair(&1, record))
   end
 
   defp related_pair(%{type: "ticket.filed_from", payload: payload}, record) do

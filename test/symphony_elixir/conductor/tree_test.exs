@@ -421,6 +421,11 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       refusing = [tracker: Scripted, creation: [linear: :later, store: RefuseSome]]
       assert Tree.split("default", ctx.issue, refusing) == {:error, "sub-ticket s1 could not be created: Symphony couldn't store the ticket: :refused"}
 
+      # The repo's prefix can't be found (a bare reason): a plain error, and nothing is created.
+      unavailable = fn _repo, _opts -> {:error, :unavailable} end
+      unnumbered = [tracker: Scripted, creation: [linear: :later, prefix: unavailable]]
+      assert Tree.split("default", ctx.issue, unnumbered) == {:error, "sub-ticket s1 could not be created: Symphony can't number a ticket of default: :unavailable"}
+
       # The ticket's own record can't be read, or is not there: nothing is created.
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, NoRecords)) == {:error, "the ticket has no record"}
       Process.put(:records_down, [ctx.issue_id])

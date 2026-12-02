@@ -652,6 +652,11 @@ defmodule SymphonyElixir.TicketCreationTest do
       assert message =~ "disk_full"
       assert counts(repo_key) == {0, 0, 0}
 
+      # A prefix lookup that fails with a bare reason (settings that can't be read) is a plain error.
+      unavailable = fn _repo, _opts -> {:error, :unavailable} end
+      assert TicketCreation.file(filing(repo_key), prefix: unavailable) == {:error, {:store, "Symphony can't number a ticket of #{repo_key}: :unavailable"}}
+      assert counts(repo_key) == {0, 0, 0}
+
       bad = {%{from: "TP-1"}, [idempotency: 42]}
       log = capture_log(fn -> assert {:ok, _record} = TicketCreation.file(filing(repo_key, %{filed_from: bad}), linear: :later) end)
       assert log =~ "Could not record ticket.filed_from"

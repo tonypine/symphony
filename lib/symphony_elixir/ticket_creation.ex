@@ -43,7 +43,9 @@ defmodule SymphonyElixir.TicketCreation do
   true}}`.
 
   `opts`: `:orchestrator` (default `SymphonyElixir.Orchestrator`), `:team_keys` (passed to
-  `SymphonyElixir.TicketIssuer.prefix/2`), `:store` (the module whose `create_ticket/4` writes the
+  `SymphonyElixir.TicketIssuer.prefix/2`), `:prefix` (the function that finds the repo's identifier
+  prefix, default `SymphonyElixir.TicketIssuer.prefix/2`; any failure of it but a refused prefix
+  comes back as a `:store` error), `:store` (the module whose `create_ticket/4` writes the
   record, default `SymphonyElixir.RunStore`), `:linear_id` (the id the Linear issue is created under;
   a new UUID by default) and `:linear` (`:async`, the default, runs the Linear create in a task;
   `:sync` runs it in the call; `:later` leaves it to the reconcile), `:task_supervisor` (the async
@@ -280,9 +282,12 @@ defmodule SymphonyElixir.TicketCreation do
   defp find(_records, _name), do: :error
 
   defp prefix(repo, opts) do
-    case TicketIssuer.prefix(repo, Keyword.take(opts, [:team_keys])) do
+    case Keyword.get(opts, :prefix, &TicketIssuer.prefix/2).(repo, Keyword.take(opts, [:team_keys])) do
+      {:ok, prefix} -> {:ok, prefix}
       {:error, {:prefix_refused, reason}} -> invalid("Symphony can't number a ticket of #{repo}: #{reason}")
-      prefix_or_error -> prefix_or_error
+      # Any other failure (settings that can't be read, a repo they don't name) is a plain error, so
+      # every caller gets one of `t:error/0`'s shapes.
+      {:error, reason} -> {:error, {:store, "Symphony can't number a ticket of #{repo}: #{inspect(reason)}"}}
     end
   end
 
