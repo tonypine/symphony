@@ -3,7 +3,9 @@ defmodule SymphonyElixir.TicketRecord do
   The read of one ticket, or of a few by id, from Symphony's record of it (`SymphonyElixir.TicketState`
   in `SymphonyElixir.RunStore`), as the `SymphonyElixir.Linear.Issue` its readers take: its state is
   the record's phase, its repo the record's repo key, its sub-issues the ones the record keeps
-  (`SymphonyElixir.Dispatch.Candidates.issue_from_record/1`).
+  (`SymphonyElixir.Dispatch.Candidates.issue_from_record/1`), each in the phase its own record holds
+  and joined by the sub-tickets filed later (`SymphonyElixir.Dispatch.Candidates.with_sub_issues/2`):
+  a sub-ticket's state is read from the sub-ticket, never from the copy its parent's record keeps.
 
   Linear is where a ticket is filed; once filed, Symphony's record is what every reader of the ticket
   reads. A ticket with no record, or one whose record says Linear removed it or the by-id read no
@@ -25,8 +27,19 @@ defmodule SymphonyElixir.TicketRecord do
   def fetch(id_or_identifier, opts \\ []) when is_binary(id_or_identifier) do
     store = Keyword.get(opts, :store, RunStore)
 
-    with {:ok, record} <- find_record(store, id_or_identifier) do
-      {:ok, Candidates.issue_from_record(record)}
+    with {:ok, record} <- find_record(store, id_or_identifier),
+         {:ok, records} <- all_records(store) do
+      {:ok, described(record, records)}
+    end
+  end
+
+  # The ticket the record describes, its sub-issues as their own records say them.
+  defp described(record, records), do: record |> Candidates.issue_from_record() |> Candidates.with_sub_issues(records)
+
+  defp all_records(store) do
+    case store.list_all_ticket_states() do
+      records when is_list(records) -> {:ok, records}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -38,15 +51,22 @@ defmodule SymphonyElixir.TicketRecord do
   def fetch_many(ids, opts \\ []) when is_list(ids) do
     store = Keyword.get(opts, :store, RunStore)
 
+    with {:ok, found} <- records_by_id(store, ids),
+         {:ok, records} <- if(found == [], do: {:ok, []}, else: all_records(store)) do
+      {:ok, Enum.map(found, &described(&1, records))}
+    end
+  end
+
+  defp records_by_id(store, ids) do
     Enum.reduce_while(ids, {:ok, []}, fn id, {:ok, acc} ->
       case by_id(store, id) do
-        {:ok, record} -> {:cont, {:ok, [Candidates.issue_from_record(record) | acc]}}
+        {:ok, record} -> {:cont, {:ok, [record | acc]}}
         {:error, :ticket_record_not_found} -> {:cont, {:ok, acc}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
     |> case do
-      {:ok, issues} -> {:ok, Enum.reverse(issues)}
+      {:ok, found} -> {:ok, Enum.reverse(found)}
       error -> error
     end
   end

@@ -47,7 +47,27 @@ defmodule SymphonyElixir.TicketRecordTest do
     assert {:ok, []} = TicketRecord.fetch_many([])
   end
 
+  test "a parent's sub-issues are in the phase their own records hold, and one filed later joins them" do
+    # The parent's record kept the state its sub-ticket was filed with, and never heard of the other.
+    record!("rec-parent", "TP-920", %{phase: "Waiting on sub-tickets", sub_issues: [%{id: "rec-child", identifier: "TP-921", state: "Todo"}]})
+    record!("rec-child", "TP-921", %{phase: "Done"})
+    record!("rec-later", "TP-922", %{phase: "In Progress", parent: %{identifier: "TP-920"}})
+
+    expected = [%{id: "rec-child", identifier: "TP-921", state: "Done"}, %{id: "rec-later", identifier: "TP-922", state: "In Progress"}]
+    assert {:ok, %Issue{sub_issues: ^expected}} = TicketRecord.fetch("rec-parent")
+    assert {:ok, [%Issue{sub_issues: ^expected}, %Issue{id: "rec-child", sub_issues: []}]} = TicketRecord.fetch_many(["rec-parent", "rec-child"])
+  end
+
+  defmodule HalfFailingStore do
+    def get_ticket_state("rec-1"), do: SymphonyElixir.TicketState.new("default", "rec-1", %{issue_identifier: "TP-901", phase: "Todo"})
+    def list_all_ticket_states, do: {:error, :store_down}
+  end
+
   test "returns the store's error when the records can't be read" do
+    # The ticket's own record was read, but its sub-issues' records could not be.
+    assert {:error, :store_down} = TicketRecord.fetch("rec-1", store: HalfFailingStore)
+    assert {:error, :store_down} = TicketRecord.fetch_many(["rec-1"], store: HalfFailingStore)
+
     assert {:error, :store_down} = TicketRecord.fetch("rec-1", store: FailingStore)
     assert {:error, :store_down} = TicketRecord.fetch("TP-901", store: ListFailingStore)
     assert {:error, :store_down} = TicketRecord.fetch_many(["rec-1"], store: FailingStore)
@@ -102,6 +122,8 @@ defmodule SymphonyElixir.TicketRecordTest do
       record!("sym-local", "QA-300", %{references: [@jira_ref]})
 
       assert TicketRecord.linear_id("sym-104") == {:ok, "lin-uuid-7"}
+      # By its own identifier too, as `fetch/2` resolves a key.
+      assert TicketRecord.linear_id("QA-104") == {:ok, "lin-uuid-7"}
       assert TicketRecord.linear_id("sym-local") == :none
       assert TicketRecord.linear_id("lin-unfiled") == {:ok, "lin-unfiled"}
       assert TicketRecord.linear_id("sym-104", store: FailingStore) == {:ok, "sym-104"}
