@@ -452,8 +452,8 @@ defmodule SymphonyElixir.Config.MigrationTest do
                ])
 
       migrated = File.read!(path)
-      # The change had no ticket: the comment names none.
-      assert migrated =~ "no breakdown run starts. The file as it was: "
+      # The comment left in the file names the change that removed the key.
+      assert migrated =~ "no breakdown run starts (#1163). The file as it was: "
       refute migrated =~ ~r/^\s*(plan_review|breakdown):/m
 
       document = YamlElixir.read_from_file!(path)

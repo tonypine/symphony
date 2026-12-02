@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Config.Migration do
   Rewrites the keys of a `symphony.yml` that a release renamed or removed, so an update that changes
   the file's shape needs nothing from the operator. `@migrations` is the table: every key some
   release changed, the sibling it became (or `nil` when it is simply gone), the ticket that changed
-  it (`nil` for a change made without one) and the release that first shipped the change. A row with `move_to` moves the key's value to
+  it and the release that first shipped the change. A row with `move_to` moves the key's value to
   another section's key (`execution.providers.anthropic.reserve`): the old line goes, as for a
   removal, and the new key is written where it belongs (`LineEditor`), unless it is already set. A key that moved in a way the table can't say
   stays in `SystemSchema`'s removed keys and is refused.
@@ -123,28 +123,28 @@ defmodule SymphonyElixir.Config.Migration do
     Map.merge(@rename_defaults, %{
       key: "issues.states.plan_review",
       to: nil,
-      ticket: nil,
+      ticket: "#1163",
       release: "0.0.1.1186",
       why: "the Plan Review state is retired: the Conductor plans every ticket and nobody approves a plan"
     }),
     Map.merge(@rename_defaults, %{
       key: "runs.breakdown",
       to: nil,
-      ticket: nil,
+      ticket: "#1163",
       release: "0.0.1.1186",
       why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
     }),
     Map.merge(@rename_defaults, %{
       key: "repositories[].runs.breakdown",
       to: nil,
-      ticket: nil,
+      ticket: "#1163",
       release: "0.0.1.1186",
       why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
     }),
     Map.merge(@rename_defaults, %{
       key: "phases.breakdown",
       to: nil,
-      ticket: nil,
+      ticket: "#1163",
       release: "0.0.1.1186",
       why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
     })
@@ -408,12 +408,8 @@ defmodule SymphonyElixir.Config.Migration do
 
   defp comment(migration, entry, entries, backup) do
     note = note(migration, target_set?(migration, entry, entries))
-    String.duplicate(" ", entry.column) <> "# Symphony: #{note}#{ticket_suffix(migration.ticket)}. The file as it was: #{backup}."
+    String.duplicate(" ", entry.column) <> "# Symphony: #{note} (#{migration.ticket}). The file as it was: #{backup}."
   end
-
-  # The ticket the comment names, when the change had one.
-  defp ticket_suffix(nil), do: ""
-  defp ticket_suffix(ticket), do: " (#{ticket})"
 
   defp note(%{move_to: to} = migration, true) when is_binary(to) do
     "v#{migration.release} moved `#{migration.key}` to `#{to}`; your `#{to}` stays and the old key is gone"
