@@ -32,7 +32,8 @@ defmodule SymphonyElixir.PrDecision.Facts do
   the default). `:open_checks`: a check of the current plan the next step owes is open (in Merging,
   or in CI Fix on the way back to it, any check, unless every open one is a `:ci_checks` one; before
   it, a check a test or an attachment proves). `:rewritten`: a plan version was written after the newest
-  coding run started, and no steer delivered that version to the run, so the code and any approval of
+  coding run started, no steer delivered that version to the run, and it changed a check the code step
+  owes (not one only QA proves), so the code and any approval of
   it are for an older plan. `:held`: the
   Conductor held the merge since that run (`SymphonyElixir.TicketJourney.outdated/1`).
   `:ci_checks`: in Merging, the only open checks are ones the pull request's own CI run proves
