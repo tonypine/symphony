@@ -2630,10 +2630,10 @@ The QA agent:
 - The PR QA prompt MUST list the agent-protected paths (`WORKFLOW.md`, `.agents/skills`, the project
   `.claude` settings and the rest an agent's sandbox denies writes to) and tell the agent to mark a
   criterion that only a change to one of them can meet `skipped`, naming the follow-up ticket, when
-  a sub-issue or the workpad hands it to a person. A criterion a change elsewhere could meet, such as
+  a sub-issue or a `note` on the ticket's record hands it to a person. A criterion a change elsewhere could meet, such as
   under `docs/`, MUST NOT be skipped this way.
-- Each pass rewrites one `## Symphony QA Report` issue comment (an exception to the
-  single-workpad rule, written by Symphony only) and records a run with `kind: "qa"`, tokens and
+- Each pass rewrites one `## Symphony QA Report` issue comment (written by
+  Symphony only) and records a run with `kind: "qa"`, tokens and
   runtime in the run store.
 
 #### 5.4.18 `notifications` (object)
@@ -2667,7 +2667,7 @@ Rendering requirements:
 - Unknown filters MUST fail rendering.
 - Before the rendered issue template or PR template, prepend a managed Symphony runtime context.
   That context MUST cover workspace-only execution, untrusted Linear/GitHub/CI/tool-output
-  handling, scoped Linear/GitHub tool preference, workpad usage, obvious secret paths, never
+  handling, scoped Linear/GitHub tool preference, obvious secret paths, never
   launching an app or window on the host (UI screenshots come from offscreen rendering or the QA
   pass), and final response expectations. Repo `WORKFLOW.md` templates SHOULD NOT be required to restate these
   Symphony-owned rules.
@@ -2679,8 +2679,7 @@ Playbook line:
   playbook partials, each as a `{% render %}` line on its slot (continuation_context 10,
   issue_context 20, default_posture 30, scoped_tools 40, status_map 50, ticket_types 52,
   pr_feedback_sweep 60, ci_triage 70, escape_hatches 80, parent_tickets 90, review_brief 95,
-  completion_bar 100, guardrails 110, out_of_scope_backlog 120, dependency_guardrail 130,
-  workpad_template 140), merged with the repo's instruction files, ordered by number. Sections are
+  completion_bar 100, guardrails 110, out_of_scope_backlog 120, dependency_guardrail 130), merged with the repo's instruction files, ordered by number. Sections are
   joined with a blank line. `ticket_types` renders with a left-trimming tag (`{%- render %}`), so it
   adds nothing, not even a blank line, for an untyped ticket.
 - The expansion MUST put the sections that read no ticket first, in slot order, then a line
@@ -2734,8 +2733,6 @@ Template input variables:
   - `kind`: the run's harness (`codex` or `claude`).
   - `display_name`: human-facing agent name (`Codex` or `Claude`).
   - `update_label`: dashboard/update label such as `Codex update` or `Claude update`.
-  - `workpad_heading`: Linear workpad heading such as `## Codex Workpad` or
-    `## Claude Workpad`.
 - `repo_key` (string or null)
   - Matched repo route name when known.
 - `reviewer_comments` (list)
@@ -3231,19 +3228,18 @@ Important nuance:
   not count: such a run parks again. The rule above, back to QA, wins over it.
 
   `Rework` continues the current attempt. Its run MUST NOT close the pull request, cut a branch
-  from scratch or supersede the workpad: those belong to `Restart` (below). The post-PR state is
+  from scratch: those belong to `Restart` (below). The post-PR state is
   the configured Code Review state, so the new head is
   reviewed again — the review or QA verdict that sent the issue to `Rework` bound to the head it
   judged and does not carry over to a new one.
 - `Restart` is a person's move, made from the Director app's Inbox through the control API, and
   never by an agent. It performs the full reset in this order: close every open pull request of the
   issue; remove the issue's workspaces, which deletes the worktree and its branch, so the next
-  dispatch creates the branch again from the repo's configured base branch; supersede the workpad
-  comment, moving the prior `Plan`, `Acceptance Criteria` and `Validation` under a
-  `### Superseded — attempt <n>` heading and writing a fresh set below it; then move the issue to
-  `In Progress`. Each step is idempotent, so a second `Restart` with nothing left to do still
-  succeeds, and the move is made only after the reset has succeeded — a reset that GitHub or Linear
-  refuses leaves the issue where it is and reports which step failed. The guard refuses an agent's
+  dispatch creates the branch again from the repo's configured base branch; then move the issue to
+  `In Progress`. The ticket's record keeps the events of the attempt, and no Linear comment is
+  rewritten. Each step is idempotent, so a second `Restart` with nothing left to do still
+  succeeds, and the move is made only after the reset has succeeded — a reset that GitHub or the
+  workspace removal refuses leaves the issue where it is and reports which step failed. The guard refuses an agent's
   request to enter `In Progress` from `Rework`, the Code Review state, the QA state or `Merging`: on
   those phases the request can only mean a full reset, which is not the agent's to make.
 - Outside `Rework` and `Merging`, an issue whose attached PR's head is the workspace `HEAD`, where
@@ -4862,7 +4858,7 @@ Part B: Tracker state refresh
   - If tracker state is terminal: terminate worker and clean workspace.
     - Exception: when the worker was last seen in `Merging` (landing its own PR), an
       integration such as "PR merged -> Done" can make the issue terminal before the agent
-      posts its final workpad update. Implementations SHOULD let that worker keep running for
+      ends its last turn. Implementations SHOULD let that worker keep running for
       a bounded grace period (5 minutes in this implementation) and only then terminate and
       clean up. A worker that exits on its own during the grace follows the normal exit path,
       whose continuation check sees the terminal state and cleans the workspace.
@@ -5355,12 +5351,12 @@ Startup MUST follow the configured adapter contract. Symphony additionally requi
   context that triggered the run (reviewer comments, CI failure details, or PR conflict metadata),
   truncating bulky payloads such as CI log excerpts instead of dropping them.
 - Before the first issue-mode turn, the runtime MUST perform deterministic tracker bootstrap outside
-  the model turn: move `Todo` issues to `In Progress`, then ensure a single workpad comment exists
-  using `agent.workpad_heading`. If a `## Codex Workpad` or `## Claude Workpad` comment already
-  exists, the runtime MUST reuse it instead of creating a duplicate.
+  the model turn: move `Todo` issues to `In Progress`. The runtime MUST NOT create, read or rewrite a
+  progress comment on the issue: the ticket's record is where a run's steps,
+  proofs and notes live.
 - Start later in-worker continuation turns on the same live thread when the configured adapter
   exposes persistent thread/session context. Adapters without persistent continuation support SHOULD
-  send continuation guidance and rely on workspace, workpad, and tracker state instead of assuming
+  send continuation guidance and rely on workspace state, the ticket's record and tracker state instead of assuming
   model-thread history is available.
 - Supply the implementation's documented approval and sandbox policy using fields supported by the
   targeted protocol.
@@ -5381,7 +5377,7 @@ Current Elixir adapter behavior:
   until the worker run ends.
 - Claude Code is launched as a CLI stream-json `--print` turn with prompt input on stdin. The current
   adapter does not pass a Symphony-managed resume/thread id between continuation turns, so
-  continuation quality depends on workspace state, the issue workpad, tracker state, and the
+  continuation quality depends on workspace state, the ticket's record, tracker state, and the
   continuation prompt.
 
 ### 10.3 Streaming Turn Processing
@@ -5594,12 +5590,8 @@ Scoped Linear tool extension contract:
   The description's `Proved by:` lines MUST be a projection of those events, rendered between
   `<!-- symphony:proofs:start -->` and `<!-- symphony:proofs:end -->` at the end of the walkthrough in
   the pause projector's description pass, the walkthrough ending at the next heading or at a line
-  opening with a Symphony marker, and never inside another Symphony block. The workpad's `### Plan` and `### Validation` MUST be
-  rendered from the run's `step.*` events between their own markers, leaving every other byte of the
-  workpad as it is, again after each such event whether the step runner or the agent's
-  `ticket_record` records it, one projection of a ticket at a time; an agent's own write of the
-  workpad MUST take the same per-ticket turn and carry the projected sections, so neither write
-  replaces the other's newer text; the summary block's changelog
+  opening with a Symphony marker, and never inside another Symphony block. A run's `step.*` events MUST NOT be
+  projected into a Linear comment; the summary block's changelog
   MUST carry a line per `attempt.pushed` and `verdict.recorded` event, written when the event is
   recorded. `linear_update_issue_summary`
   MUST only write the Symphony summary block between `<!-- symphony:summary:start -->` and
@@ -5947,8 +5939,8 @@ Orchestrator behavior on tracker errors:
 - Transient errors (a rate limit, a transport error such as a timeout or refused connection, or an
   HTTP 429/5xx answer) on a Linear call a run makes do not fail the run: the call waits for Linear
   (until the pause ends, or 5 s doubling up to 60 s) and retries in the same run and session, for at
-  most five minutes. This covers the workpad bootstrap (the Todo → In Progress
-  move, the workpad read and create), the dependency-approval move, the
+  most five minutes. This covers the run's claim (the Todo → In Progress
+  move), the dependency-approval move, the
   move after a finished rework or a pushed head with CI running or green, the idle park and its note, and the parent
   walkthrough's parent read, QA report, gap tickets and final state move (the verdict is kept while
   that move waits, for up to 30 minutes rather than five, since a lost verdict means running the
@@ -6079,7 +6071,7 @@ requests, which it reports (`POST /api/v1/control/audit/linear`). It holds `time
 `operation` (the GraphQL operation name; `anonymous:<field>` for an unnamed document, `fileUpload`,
 `fileDownload`), `access` (`read` or `write`), `transport` (`graphql`, `upload`, `download`),
 `caller` (`orchestrator`, `ci_poller`, `pr_review_poller`, `human_actions`, `plan_brief`,
-`conductor`, `agent:<identifier>`, `mac_app`, `workpad`, `pause_projector`, `setup`, `pr_watcher`,
+`conductor`, `agent:<identifier>`, `mac_app`, `pause_projector`, `setup`, `pr_watcher`,
 `linear_webhook`, `other`; `other` only for code that names no caller), `tool` (the agent tool,
 when one made it),
 `issue_id` and `issue_identifier` (the ticket the request concerns), `repo_key`,
@@ -6099,8 +6091,7 @@ request about several tickets (the read by ids) is still one record: it names th
 `issue_ids` (with no `issue_id`) and the ones Symphony held a record of in `filed_issue_ids`, and
 it is `filed` when one of them is.
 
-A request names the caller that knows it made it, whatever process runs it: the workpad rewrite of a
-step's outcome is `workpad` and names its ticket and repo; the pause projector's labels, description
+A request names the caller that knows it made it, whatever process runs it: the pause projector's labels, description
 and comments are `pause_projector` and name their ticket; the setup checks' team, label and project
 reads are `setup`; the PR watcher's moves are `pr_watcher`; the observation of a webhook delivery is
 `linear_webhook`. Each keeps the caller of the run or process that asked for it when that one names
@@ -7541,7 +7532,7 @@ Minimum endpoints:
     | --- | --- | --- | --- |
     | `approve_plan` | a plan in `Plan Review` | the waiting state | none; Symphony promotes its `Backlog` sub-tickets as for a person's approval |
     | `rework` | a plan in `Plan Review` | `Rework` | `reason` (required), posted before the move |
-    | `restart` | any open ticket | `In Progress`, after the reset | `reason` (required), posted before the move; the reset (close the pull requests, remove the workspaces, supersede the workpad) runs first, and a reset that fails answers `502` `restart_incomplete` and makes no move |
+    | `restart` | any open ticket | `In Progress`, after the reset | `reason` (required), posted before the move; the reset (close the pull requests, remove the workspaces) runs first, and a reset that fails answers `502` `restart_incomplete` and makes no move |
     | `decisions` | a plan in `Plan Review` | `Rework` through `plan_revise` for a plan under review (its revision), no move for an approved plan | each pick naming its `question_id` or its `request_comment_id` answers that Question first, then is posted as a reply under its request, the rest in one comment; `picks` are required (`[{"question", "answer", "text", "question_id", "request_comment_id"}]`) |
     | `changes` | a plan in `Plan Review` | as `decisions` | `reason` (required), posted before the move |
     | `backlog` | any open ticket | `Backlog` | `note` (optional), posted before the move |
@@ -7558,7 +7549,7 @@ Minimum endpoints:
   - `undo` takes back the last move on the ticket within 10 seconds of it, only while the ticket is
     still where the move put it and, for an approved plan, before Symphony promoted its sub-tickets;
     otherwise it answers `409`. A comment the move posted stays. A `restart` is never undoable: it
-    closed the pull request, removed the workspace and superseded the workpad, none of which comes
+    closed the pull request and removed the workspace, neither of which comes
     back, so `undo` answers `409` and the ticket stays in `In Progress`.
   - `decide` reads the ticket from its record, so it answers with Linear down: the Question is
     answered (`question.answered`), the hold clears, and the Inbox drops the request's row at once.

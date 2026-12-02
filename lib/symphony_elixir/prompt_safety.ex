@@ -12,17 +12,14 @@ defmodule SymphonyElixir.PromptSafety do
   # (30, each with its statement, its walk and the test that proved it) is under 75,000 characters,
   # and `SymphonyElixir.TicketJourney.plan_text/1` fits the ask and the plan's text into the rest.
   @ticket_plan_limit 100_000
-  # Symphony's own workpad is read back and rewritten whole by the agent, so a cut here
-  # deletes the tail from Linear on the next update.
-  @workpad_comment_limit 50_000
-  # A document is read back and rewritten whole like the workpad, so it gets the same limit.
+  # A document is read back and rewritten whole by the agent, so a cut here deletes the tail
+  # from Linear on the next update.
   @document_limit 50_000
   @truncation_marker_pattern ~r/\[\.\.\. truncated by Symphony: \w+ exceeded \d+ characters \.\.\.\]/
   # Tags an issue field or comment body could open or close to step out of its boundary:
   # Symphony's own `<linear_*>` and `<github_pr_*>` boundaries, and chat role tags.
   @comment_tag_name "\\s*\\/?\\s*(?:linear_\\w*|github_pr_\\w*|system|developer|assistant|user)\\b"
   @comment_tag_open ~r/<(?=#{@comment_tag_name})/i
-  @escaped_comment_tag_open ~r/&lt;(?=#{@comment_tag_name})/i
   @state_limit 100
   @acceptance_criteria_limit 10_000
   @ci_log_excerpt_limit 20_000
@@ -63,24 +60,11 @@ defmodule SymphonyElixir.PromptSafety do
   @spec linear_issue_comment_body(String.t()) :: String.t()
   def linear_issue_comment_body(value), do: copyable_block(value, "linear_issue_comment_body", @comment_limit)
 
-  @doc """
-  Wraps a workpad comment like `linear_issue_comment_body/1`, with a limit large enough
-  that the agent reads the whole workpad before rewriting it.
-  """
-  @spec linear_workpad_comment_body(String.t()) :: String.t()
-  def linear_workpad_comment_body(value), do: copyable_block(value, "linear_issue_comment_body", @workpad_comment_limit)
-
   @spec linear_document_title(String.t()) :: String.t()
   def linear_document_title(value), do: copyable_block(value, "linear_document_title", @title_limit)
 
   @spec linear_document_content(String.t()) :: String.t()
   def linear_document_content(value), do: copyable_block(value, "linear_document_content", @document_limit)
-
-  @doc """
-  Reverses the escaping `linear_issue_comment_body/1` applies to a comment body.
-  """
-  @spec unescape_comment_body(String.t()) :: String.t()
-  def unescape_comment_body(value) when is_binary(value), do: Regex.replace(@escaped_comment_tag_open, value, "<")
 
   @doc """
   True when `value` carries the marker `truncate_linear_text/3` appends, i.e. it was copied
@@ -119,7 +103,7 @@ defmodule SymphonyElixir.PromptSafety do
   end
 
   # The agent copies issue titles, descriptions and comments into what it writes back (a
-  # ticket's `Validation` section into the workpad, a workpad rewritten whole), so the
+  # ticket's `Validation` section into a comment, a comment rewritten whole), so the
   # escaping has to survive a verbatim copy: escaping every `&`, `<` and `>` would store the
   # entities, and add a layer to a comment on each read and rewrite. Only the `<` that opens
   # a boundary or role tag is escaped, which still keeps the text from closing its boundary.

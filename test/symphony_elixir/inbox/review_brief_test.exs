@@ -83,7 +83,7 @@ defmodule SymphonyElixir.Inbox.ReviewBriefTest do
 
   test "tells a review brief comment from another" do
     assert ReviewBrief.brief?("  ## Review brief\n")
-    refute ReviewBrief.brief?("## Symphony Workpad")
+    refute ReviewBrief.brief?("## Progress")
     refute ReviewBrief.brief?(nil)
   end
 end

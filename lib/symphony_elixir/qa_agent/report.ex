@@ -2,9 +2,8 @@ defmodule SymphonyElixir.QaAgent.Report do
   @moduledoc """
   Renders and publishes the `## Symphony QA Report` Linear comment.
 
-  Symphony keeps one QA report per issue and rewrites it on every QA pass. This is
-  the documented exception to the single-workpad rule: the report is written by
-  Symphony, never by an agent, so it cannot collide with the workpad.
+  Symphony keeps one QA report per issue and rewrites it on every QA pass. The report is
+  written by Symphony, never by an agent.
   """
 
   require Logger
@@ -354,8 +353,7 @@ defmodule SymphonyElixir.QaAgent.Report do
   @doc """
   Where the artifact `id` is published (`t:link/0`): its `linear_url` projection when it has one;
   else, with `upload?`, its URL once uploaded to `issue` on Linear (kept as its projection, so it
-  is uploaded once); else no URL. The QA report and the workpad's Validation
-  (`SymphonyElixir.Workpad.Projection`) link a file this way.
+  is uploaded once); else no URL. The QA report links a file this way.
   """
   @spec artifact_link(Issue.t(), String.t(), boolean(), keyword()) :: link()
   def artifact_link(issue, id, upload?, opts) do

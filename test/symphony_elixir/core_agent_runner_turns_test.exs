@@ -181,7 +181,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       assert length(turn_texts) == 2
       assert Enum.at(turn_texts, 0) =~ "First prompt MT-247"
-      assert Enum.at(turn_texts, 0) =~ "## Symphony Workpad"
+      refute Enum.at(turn_texts, 0) =~ ~r/workpad/i
       assert Enum.at(turn_texts, 0) =~ "link=MT-248"
       assert Enum.at(turn_texts, 0) =~ "Unaddressed reviewer comments:"
       assert Enum.at(turn_texts, 0) =~ "lib/example.ex:42"

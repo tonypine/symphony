@@ -212,58 +212,32 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert_receive {:linear_client_opts, "SymphonyAgentAddComment", []}
     end
 
-    test "reads a workpad past the ordinary comment limit whole, so a rewrite keeps its tail" do
-      {:ok, registry} = Linear.CommentRegistry.start_link()
-      Linear.CommentRegistry.record(registry, "workpad")
-      context = %{issue_id: "issue-current", comment_registry: registry}
-      workpad = "## Symphony Workpad\n\n### Notes\n\n" <> String.duplicate("note ", 1_600) <> "\n- TAIL-NOTE past 5000"
-      other = String.duplicate("b", 8_000)
-      assert String.length(workpad) > 8_000
+    test "reads every comment past the comment limit cut, whatever its heading" do
+      context = %{issue_id: "issue-current"}
+      long = "## Progress\n\n### Notes\n\n" <> String.duplicate("note ", 1_600)
 
-      assert {:ok, [read_other, read_workpad]} =
-               Linear.get_comments(context, 2,
+      assert {:ok, [read]} =
+               Linear.get_comments(context, 1,
                  linear_client: fn _query, _variables, _opts ->
-                   {:ok,
-                    %{
-                      "data" => %{
-                        "issue" => %{
-                          "comments" => %{"nodes" => [%{"id" => "workpad", "body" => workpad}, %{"id" => "other", "body" => other}]}
-                        }
-                      }
-                    }}
+                   {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [%{"id" => "c-1", "body" => long}]}}}}}
                  end
                )
 
-      assert read_other["body"] =~ "linear_issue_comment_body exceeded 5000 characters"
-      refute PromptSafety.truncated?(read_workpad["body"])
-
-      rewrite =
-        read_workpad["body"]
-        |> String.replace_prefix("<linear_issue_comment_body>\n", "")
-        |> String.replace_suffix("\n</linear_issue_comment_body>", "")
-        |> Kernel.<>("\n- new note from this run")
-
-      assert {:ok, _response} =
-               Linear.update_comment(context, "workpad", rewrite,
-                 linear_client: fn _query, variables, _opts ->
-                   assert variables.body =~ "TAIL-NOTE past 5000"
-                   assert String.starts_with?(variables.body, workpad)
-                   {:ok, %{"data" => %{"commentUpdate" => %{"success" => true}}}}
-                 end
-               )
+      assert read["body"] =~ "linear_issue_comment_body exceeded 5000 characters"
+      assert PromptSafety.truncated?(read["body"])
     end
 
-    test "a verbatim rewrite of a read workpad stores its <, > and & as written, read after read" do
+    test "a verbatim rewrite of a read comment stores its <, > and & as written, read after read" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
-      Linear.CommentRegistry.record(registry, "workpad")
+      Linear.CommentRegistry.record(registry, "c-1")
       context = %{issue_id: "issue-current", comment_registry: registry}
-      workpad = "## Symphony Workpad\n\n### Validation\n\n- [ ] targeted tests: `<pending>`\n- a & b, x > y"
+      original = "## Evidence\n\n### Validation\n\n- [ ] targeted tests: `<pending>`\n- a & b, x > y"
 
       read_and_rewrite = fn stored ->
         assert {:ok, [read]} =
                  Linear.get_comments(context, 1,
                    linear_client: fn _query, _variables, _opts ->
-                     {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [%{"id" => "workpad", "body" => stored}]}}}}}
+                     {:ok, %{"data" => %{"issue" => %{"comments" => %{"nodes" => [%{"id" => "c-1", "body" => stored}]}}}}}
                    end
                  )
 
@@ -275,7 +249,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
         parent = self()
 
         assert {:ok, _response} =
-                 Linear.update_comment(context, "workpad", rewrite,
+                 Linear.update_comment(context, "c-1", rewrite,
                    linear_client: fn _query, variables, _opts ->
                      send(parent, {:stored, variables.body})
                      {:ok, %{"data" => %{"commentUpdate" => %{"success" => true}}}}
@@ -286,9 +260,9 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
         body
       end
 
-      once = read_and_rewrite.(workpad)
-      assert once == workpad
-      assert read_and_rewrite.(once) == workpad
+      once = read_and_rewrite.(original)
+      assert once == original
+      assert read_and_rewrite.(once) == original
     end
 
     test "a comment section copied verbatim into a comment stores its <, > and & as written" do
@@ -307,15 +281,15 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       parent = self()
 
       assert {:ok, _response} =
-               Linear.add_comment(context, "## Symphony Workpad\n\n" <> copied,
+               Linear.add_comment(context, "## Evidence\n\n" <> copied,
                  linear_client: fn _query, variables, _opts ->
                    send(parent, {:stored, variables.body})
-                   {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "workpad"}}}}}
+                   {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "c-1"}}}}}
                  end
                )
 
       assert_receive {:stored, stored}
-      assert stored == "## Symphony Workpad\n\n" <> validation
+      assert stored == "## Evidence\n\n" <> validation
     end
 
     test "a comment body cannot close its boundary tag" do

@@ -118,7 +118,7 @@ defmodule SymphonyElixir.Orchestrator do
   @stop_session_cleanup_timeout_ms 5_000
   @fresh_dispatch_state_grace_ms 120_000
   # A landing session can see its issue turn terminal (for example Linear's
-  # "PR merged -> Done" automation) before it posts its final workpad update.
+  # "PR merged -> Done" automation) before it ends its last turn.
   @merging_state "merging"
   # The dispatch-skipped reason of a ticket Linear created a moment ago (`Dispatch.Settle`).
   @settle_reason "waiting for its relations: Linear created it a moment ago"
@@ -5224,7 +5224,7 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A ticket in Todo is claimed first, as a run's workpad bootstrap claims it, so the run starts on
+  # A ticket in Todo is claimed first, as a run's start claims it (`SymphonyElixir.RunClaim`), so the run starts on
   # a ticket already in progress.
   defp claim_for_start(%Issue{state: state} = issue) do
     if normalize_issue_state(state) == "todo" do

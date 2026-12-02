@@ -19,7 +19,7 @@ steps.
   component and pauses the ticket on a `Blocked` hold that clears by itself when the fix
   lands. Nothing waits on a person or a supervisor.
 - When the work turns out to be done already (another ticket shipped it), say so
-  in the workpad with the commits, and hand over the call to close it as a
+  in a `note` with `ticket_record`, with the commits, and hand over the call to close it as a
   decision; never as steps.
 - When only a person can decide (a product call, a missing secret or permission:
   add it or drop what needs it, an account to set up), ask with
@@ -86,11 +86,11 @@ Use this only when completion is blocked by missing required tools or
 auth/permissions that cannot be resolved in-session.
 
 - GitHub is **not** a valid blocker by default: try fallbacks first (alternate
-  remote/auth mode, then continue the publish/review flow) and document the
-  attempts in the workpad before invoking this hatch.
+  remote/auth mode, then continue the publish/review flow) and record the
+  attempts in a `note` with `ticket_record` before invoking this hatch.
 - Otherwise — a non-GitHub required tool/auth/permission is unavailable, or
   sandbox/tooling startup blocks all required local work — post one short Linear
-  blocker comment (an exception to the single-workpad rule) stating what is
+  blocker comment stating what is
   missing, why it blocks required acceptance/validation, and the exact human
   action needed to unblock. When a person can unblock it (a missing secret or
   permission, an account to set up, a product decision), post it with
@@ -102,7 +102,7 @@ auth/permissions that cannot be resolved in-session.
   self-heal lane. The tool sets the `Needs Decision` hold, which pauses the ticket in
   its phase — no state moves, so the ticket never looks like a validated PR review — and
   the run ends shortly after: first push your committed work (open or update the PR if
-  the rest of the ticket is done) and record the blocker in the workpad, then call it,
+  the rest of the ticket is done) and record the blocker in a `note` with `ticket_record`, then call it,
   so the person finds the PR waiting with the ticket. Never add a label to say a person
   must act: `Needs Decision` is set by the tool, not by you.
 - Before requesting a human action for slow or stuck CI, compute the job's age
@@ -116,7 +116,7 @@ auth/permissions that cannot be resolved in-session.
   continues in place.
 - After a `linear_request_human_action` request, leave the review brief (see
   `Review brief`) pointing to the request, or edit the existing one in place.
-- Record the blocker comment URL in the workpad and stop. Do not move the ticket:
+- Stop. Do not move the ticket:
   the hold pauses it where it stands, and the person finds it, and its request, on
   the same ticket. The request stays open until the person answers it or you
   withdraw it; a reply that is not a withdrawal is the answer.
@@ -131,8 +131,7 @@ acceptance criteria.
    decision: one question in `decision`, 2 to 4 options, each with what it does,
    one of them recommended. Ask it as the specification call it is — "which of
    these readings is right?" is the decision; do not hand over a runbook.
-2. Record in the workpad: the unanswered questions, why planning could not proceed,
-   and the URL of the request comment from step 1.
+2. Record in a `note` with `ticket_record` why planning could not proceed.
 3. Stop. Do not guess or implement against a half-spec. The `Needs Decision` hold
    pauses the ticket in its phase, and the answer that picks a reading clears it, so
    the run continues from here.

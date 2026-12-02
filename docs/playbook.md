@@ -15,7 +15,7 @@ Place a render tag wherever that block belongs in your flow:
 
 ```liquid
 {% render "pr_feedback_sweep" %}
-{% render "workpad_bootstrap", agent: agent %}
+{% render "issue_context", issue: issue %}
 {% render "dependency_guardrail", lockfile: "pnpm-lock.yaml" %}
 ```
 
@@ -27,10 +27,10 @@ than rendering blank, and an unknown partial name raises `template_render_error`
 
 This catalog is a menu, not a checklist: a repo renders only the blocks it wants.
 Some partials are intentionally left unrendered by a given repo — for example,
-symphony's own `WORKFLOW.md` authors richer, repo-specific versions of
-`workpad_bootstrap` and `reproduce_and_blast_radius` inline in its Step 1 (with
-coverage-gate and `pull`-evidence detail), so it skips those two renders while
-leaner repos still use them. An unrendered partial is available, not dead.
+symphony's own `WORKFLOW.md` authors a richer, repo-specific version of
+`reproduce_and_blast_radius` inline in its Step 1 (with
+coverage-gate and `pull`-evidence detail), so it skips that render while
+leaner repos still use it. An unrendered partial is available, not dead.
 
 This catalog is kept in sync with `priv/playbook/` by
 `test/symphony_elixir/playbook_catalog_test.exs` — edit the partial's
@@ -78,7 +78,6 @@ The slots:
 | 110 | `guardrails` |
 | 120 | `out_of_scope_backlog` |
 | 130 | `dependency_guardrail` (only with `playbook.lockfile`) |
-| 140 | `workpad_template` |
 
 The instruction files are the `NNN-name.md` files in `.symphony/instructions/`, next to
 `WORKFLOW.md`. `NNN` places the file: `041-command-and-output-hygiene.md` comes after
@@ -87,7 +86,7 @@ comes right after that partial. Other files in the directory, such as a `README.
 are left out, and so are symlinks and directories with such a name: an instruction
 file must be a regular file. Each file goes in as written, with a blank line between sections, so it
 uses the same Liquid variables as a `WORKFLOW.md` body (`{{ issue.identifier }}`,
-`{{ agent.workpad_heading }}`) and may render a partial itself. A file must not hold
+`{{ agent.display_name }}`) and may render a partial itself. A file must not hold
 the `{% render "playbook" %}` line.
 
 The front matter's `playbook` map shapes the rest. It stays in `WORKFLOW.md`, so a
@@ -100,7 +99,7 @@ playbook:
   partials:
     ci_triage: false                     # drop a partial
     status_map: 45                       # move one to another slot
-    workpad_bootstrap: 52                # add one the playbook leaves out
+    reproduce_and_blast_radius: 52       # add one the playbook leaves out
 ```
 
 A partial Symphony adds to this list reaches every repo that uses the line, with no
@@ -134,7 +133,7 @@ that still sets the key loads with a deprecation warning. Instruction files stil
 | `ci_triage` | — | Triage protocol for red CI checks at any push gate, and the CI Fix lane. |
 | `completion_bar` | — | Baseline bar that must be satisfied before the handoff to Code Review; repos append their own criteria after the render. |
 | `continuation_context` | `attempt` | Retry-attempt guidance shown when Symphony re-activates an issue that is still in an active state. |
-| `default_posture` | — | General operating posture for an unattended issue run: autonomy, status-first routing, single workpad, planning rigor, and when to stop. |
+| `default_posture` | — | General operating posture for an unattended issue run: autonomy, status-first routing, planning rigor, and when to stop. |
 | `dependency_guardrail` | `lockfile` | Justify dependency changes and keep the lock file diff scoped to the current ticket. |
 | `escape_hatches` | — | What goes to a person (decisions with options) and where a check an agent can't run goes (CI or a QA playbook), then the blocked-access and in-execution clarification escape hatches. A decision request holds the ticket in its phase, which never moves. |
 | `guardrails` | — | Cross-cutting safety and process guardrails for an issue run; repos append repo-specific guardrails after the render. |
@@ -148,8 +147,6 @@ that still sets the key loads with a deprecation warning. Instruction files stil
 | `scoped_tools` | — | How to discover and use the scoped linear_* and github_* tools Symphony injects for the current issue. |
 | `status_map` | — | Canonical Symphony issue state machine and what each state means for the agent. |
 | `ticket_types` | `issue` | Per-type steps for a ticket labelled type:bug, type:feature or plan, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket. |
-| `workpad_bootstrap` | `agent` | Find, reuse, or create the single persistent Linear workpad comment and reconcile it before new work. |
-| `workpad_template` | `agent` | Canonical structure for the persistent workpad comment. |
 
 The plan flow in `parent_tickets` (plan run, single plan review, approval
 through `Waiting on sub-tickets`, epic review) is the base of the Director workflow:
@@ -159,7 +156,7 @@ and where a plan's artifacts live.
 `parent_tickets`, `escape_hatches`, `completion_bar` and `default_posture` ask for the
 review brief at their handoffs, so render `review_brief` in any workflow that renders
 them; `{% render "playbook" %}` already does. The brief is the one comment written for
-the person reviewing; the workpad stays the agent's log.
+the person reviewing.
 
 `plan_pipeline` adds the plan stages to `parent_tickets` for a plan ticket written from the
 Plan template: a domain brief, user journeys, a Kano feature map, screens (a Linear document plus
@@ -224,12 +221,11 @@ You are working on a Linear ticket `{{ issue.identifier }}`
 {% render "review_brief" %}
 {% render "out_of_scope_backlog" %}
 {% render "dependency_guardrail", lockfile: "<your-lock-file>" %}
-{% render "workpad_template", agent: agent %}
 ```
 
-Leaner repos can also render `workpad_bootstrap` and `reproduce_and_blast_radius`
-instead of authoring those steps inline; repos with richer, repo-specific Step 1
-detail (pull/sync evidence, coverage planning) keep them inline and interleave the
+Leaner repos can also render `reproduce_and_blast_radius`
+instead of authoring that step inline; repos with richer, repo-specific Step 1
+detail (pull/sync evidence, coverage planning) keep it inline and interleave the
 repo-specific prose.
 
 ## Extending a block

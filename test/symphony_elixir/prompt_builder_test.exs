@@ -43,7 +43,8 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     assert issue_prompt =~ "Symphony runtime context:"
     assert issue_prompt =~ "Work only in the prepared repository workspace"
-    assert issue_prompt =~ "Use the single `## Symphony Workpad` Linear workpad comment"
+    refute issue_prompt =~ ~r/workpad/i
+    refute pr_prompt =~ ~r/workpad/i
     assert issue_prompt =~ "Issue PR-123"
     assert issue_prompt =~ "Never push to a remote other than the workspace's configured `origin`."
 
@@ -898,10 +899,10 @@ defmodule SymphonyElixir.PromptBuilderTest do
     assert flat =~ "Apply this whenever a ticket adds or changes a screen or pane."
     assert flat =~ "Viewports are inputs to any layout change; the repo's `WORKFLOW.md` names them with a goal each"
     assert flat =~ "Where a repo names none, the macOS app's QA target window (2560×1440 pt by default) is the functional viewport."
-    assert flat =~ "Design before code, recorded in the workpad under `### Design`"
+    assert flat =~ "Design before code, recorded in a `note` with `ticket_record`"
     assert flat =~ "3. Responsiveness pass, answered in writing: Is horizontal scroll needed, and where?"
     assert flat =~ "5. Accessibility pass: AX labels on every control; contrast per the repo's design system."
-    assert flat =~ "where it doesn't (`Table`, `NavigationSplitView`, `Form`), say so in the workpad and leave the sight check to QA"
+    assert flat =~ "where it doesn't (`Table`, `NavigationSplitView`, `Form`), say so in a `note` with `ticket_record` and leave the sight check to QA"
 
     assert flat =~
              "Viewports (see `Visual work`) for the Director's `macos_app`: laptop 1440×900 pt `functional`, desktop 2560×1440 pt `optimize`."
@@ -910,15 +911,29 @@ defmodule SymphonyElixir.PromptBuilderTest do
   test "prompt builder renders a partial with passed variables" do
     write_workflow_file!(Workflow.workflow_file_path(),
       agent_kind: "codex",
-      prompt: "{% render \"workpad_bootstrap\", agent: agent %}"
+      prompt: "{% render \"dependency_guardrail\", lockfile: \"mix.lock\" %}"
     )
 
-    issue = %Issue{identifier: "MT-WP", title: "Workpad", state: "In Progress"}
+    issue = %Issue{identifier: "MT-PV", title: "Partial variables", state: "In Progress"}
 
     prompt = PromptBuilder.build_prompt(issue)
 
-    assert prompt =~ "## Workpad bootstrap and reconciliation"
-    assert prompt =~ "Search the issue's active (unresolved) comments for the marker header\n   `## Symphony Workpad`"
+    assert prompt =~ "verify the `mix.lock` diff includes only changes relevant to the current"
+  end
+
+  test "a workflow that still names the removed workpad partials or heading fails as any unknown name does" do
+    issue = %Issue{identifier: "MT-WP", title: "Workpad", state: "In Progress"}
+
+    for partial <- ["workpad_bootstrap", "workpad_template"] do
+      write_workflow_file!(Workflow.workflow_file_path(), prompt: "{% render \"#{partial}\", agent: agent %}")
+
+      assert_raise RuntimeError, ~r/template_render_error:.*unknown playbook partial `#{partial}`/s, fn ->
+        PromptBuilder.build_prompt(issue)
+      end
+    end
+
+    write_workflow_file!(Workflow.workflow_file_path(), prompt: "{{ agent.workpad_heading }}")
+    assert_raise Solid.RenderError, ~r/Undefined variable agent.workpad_heading/, fn -> PromptBuilder.build_prompt(issue) end
   end
 
   test "prompt builder fails loud when a workflow references an unknown partial" do

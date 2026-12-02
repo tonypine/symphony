@@ -9,7 +9,7 @@ defmodule SymphonyElixir.PlaybookTest do
 
   @workflow_path Path.expand(Path.join([__DIR__, "..", "..", "WORKFLOW.md"]))
   @ticket_types_tag ~s({%- render "ticket_types", issue: issue %})
-  @ticket_types_anchor "The `Todo` -> `In Progress` transition and the workpad still apply."
+  @ticket_types_anchor "The `Todo` -> `In Progress` transition still applies."
   @plan_pipeline_tag ~s({%- render "plan_pipeline", issue: issue %})
   @plan_description """
   ## Vision
@@ -44,8 +44,6 @@ defmodule SymphonyElixir.PlaybookTest do
     scoped_tools
     status_map
     ticket_types
-    workpad_bootstrap
-    workpad_template
   )
 
   test "names/0 lists the embedded playbook partials, sorted" do
@@ -237,7 +235,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assert flat =~ "withdraw it with `linear_withdraw_human_action`"
 
     assert flat =~
-             "the run ends shortly after: first push your committed work (open or update the PR if the rest of the ticket is done) and record the blocker in the workpad, then call it, so the person finds the PR waiting with the ticket."
+             "the run ends shortly after: first push your committed work (open or update the PR if the rest of the ticket is done) and record the blocker in a `note` with `ticket_record`, then call it, so the person finds the PR waiting with the ticket."
 
     assert flat =~ "Never add a label to say a person must act: `Needs Decision` is set by the tool, not by you."
   end
@@ -261,7 +259,6 @@ defmodule SymphonyElixir.PlaybookTest do
 
     refute flat =~ "flaky/retryable"
     refute flat =~ "rerun of a flaky check"
-    refute flat =~ "document it in the workpad"
 
     assert {:ok, status_map} = Playbook.fetch("status_map")
     assert status_map =~ "every red check is fixed, never rerun"
@@ -272,7 +269,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assert {:ok, body} = Playbook.fetch("review_brief")
     flat = String.replace(body, ~r/\s+/, " ")
 
-    assert flat =~ "The workpad is the agent's log, and nobody reviewing needs to read it."
+    assert flat =~ "At every handoff, leave one comment written for whoever judges the work next"
     assert flat =~ "One brief per ticket."
 
     assert flat =~
@@ -330,7 +327,7 @@ defmodule SymphonyElixir.PlaybookTest do
     flat = String.replace(prompt, ~r/\s+/, " ")
 
     # The brief's own section, with the plan's brief covering every artifact, decision and sub-ticket.
-    assert prompt =~ "\n## Review brief\n\nThe workpad is the agent's log"
+    assert prompt =~ "\n## Review brief\n\nAt every handoff, leave one comment"
     assert flat =~ "link every artifact (each document or artifact comment, the HTML screens), list every sub-ticket"
     assert flat =~ "link each request the plan run raised for a choice it leaves open under `Decisions needed`"
     assert flat =~ "Ask each choice the plan leaves open with `linear_request_human_action`, one request per choice, before the handoff"
@@ -363,9 +360,6 @@ defmodule SymphonyElixir.PlaybookTest do
     # Human-action handoffs.
     assert flat =~ "After a `linear_request_human_action` request, leave the review brief (see `Review brief`) pointing to the request"
 
-    # The workpad points to the brief.
-    assert flat =~ "The workpad is the agent's log: plan, checklist, validation evidence and notes."
-    assert flat =~ "The person reviewing reads the `## Review brief` comment instead"
     assert flat =~ "The one comment written for the person is the review brief, edited in place at each handoff."
   end
 
@@ -471,7 +465,7 @@ defmodule SymphonyElixir.PlaybookTest do
       assert_sends_back(prompt)
       assert prompt =~ "First, write a test that reproduces the bug"
       assert prompt =~ "fails on the current code the way `Observed` describes"
-      assert prompt =~ "record the failing command and its output in the workpad `Notes` as the reproduction signal, before changing the code under test"
+      assert prompt =~ "record the failing command and its output in a `note` with `ticket_record` as the reproduction signal, before changing the code under test"
       assert prompt =~ "The same test now passes and stays in the PR"
       refute prompt =~ "## Ticket type: feature"
       refute prompt =~ "## Ticket type: plan"
@@ -702,7 +696,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assert prompt =~
              "When a required section is missing, do not guess: use the in-execution clarification escape hatch with one comment that names every missing section"
 
-    assert prompt =~ "move the ticket to `Backlog` and stop, without a branch, a commit or a PR."
+    assert prompt =~ "Move the ticket to `Backlog` and stop, without a branch, a commit or a PR."
     assert prompt =~ "Skip the check when a PR is already attached to the ticket."
   end
 
@@ -746,7 +740,7 @@ defmodule SymphonyElixir.PlaybookTest do
     assigns = %{
       "issue" => issue,
       "attempt" => nil,
-      "agent" => %{"workpad_heading" => "## Symphony Workpad"},
+      "agent" => %{"kind" => "claude"},
       "run" => %{"kind" => nil, "step_runner" => false},
       "state_machine" => "designed",
       "ticket_marker" => "<!-- symphony:ticket -->"

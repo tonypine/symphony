@@ -101,7 +101,7 @@ mix specs.check
 ## PR Requirements
 
 - PR body must follow `.github/pull_request_template.md`. There is no test plan
-  section; validation evidence lives in the Linear workpad.
+  section; validation evidence lives on the ticket's record.
 - `## References` (required, bullets): only links that exist: Ticket, design
   decision thread, design review, Loom. Drop a line rather than write "n/a".
 - `## This PR` (required): short, behaviour in plain words. Open with

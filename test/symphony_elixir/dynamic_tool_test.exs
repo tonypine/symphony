@@ -1889,7 +1889,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("linear_create_document", args, Keyword.put(opts, :linear_client, client.(document, {:error, :linear_down})))
       assert %{"error" => %{"code" => "document_attach_failed", "document" => ^document, "message" => message}} = Jason.decode!(response["output"])
-      assert message =~ "record its id and URL in the workpad, where later runs find it"
+      assert message =~ "record its id and URL in a `note` with `ticket_record`, where later runs find it"
 
       response = DynamicTool.execute("linear_create_document", args, Keyword.put(opts, :linear_client, client.(nil, nil)))
       assert %{"error" => %{"code" => "document_not_returned"}} = Jason.decode!(response["output"])
@@ -2332,7 +2332,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     CommentRegistry.record(registry, "comment-owned")
 
     truncated_read =
-      "## Symphony Workpad\n" <>
+      "## Review brief\n" <>
         String.duplicate("a", 100) <>
         "\n[... truncated by Symphony: linear_issue_comment_body exceeded 5000 characters ...]"
 

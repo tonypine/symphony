@@ -1686,7 +1686,7 @@ defmodule SymphonyElixir.McpServerTest do
                      "name" => "linear_update_comment",
                      "arguments" => %{
                        "comment_id" => "abc",
-                       "body" => "workpad — “quoted” 多位元組內容"
+                       "body" => "note — “quoted” 多位元組內容"
                      }
                    }
                  })

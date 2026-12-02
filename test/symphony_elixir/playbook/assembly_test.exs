@@ -49,7 +49,6 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
                  ~s({% render "out_of_scope_backlog" %}),
                  "## Priority\n\nBody.",
                  ~s({% render "dependency_guardrail", lockfile: "mix.lock" %}),
-                 ~s({% render "workpad_template", agent: agent %}),
                  "{{ ticket_marker }}",
                  "You are working on `{{ issue.identifier }}`",
                  ~s({% render "continuation_context", attempt: attempt %}),
@@ -72,13 +71,13 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
   test "front matter settings move, add and drop partials and leave out dependency_guardrail without a lock file" do
     settings = %{
       "instructions" => "prompt",
-      "partials" => %{"status_map" => 45, "workpad_bootstrap" => 47, "ci_triage" => false}
+      "partials" => %{"status_map" => 45, "reproduce_and_blast_radius" => 47, "ci_triage" => false}
     }
 
     reader = fn "prompt" -> {:ok, [{"046-after-status-map.md", "Routing."}]} end
     expanded = expand!(~s({% render "playbook" %}), settings, reader)
 
-    assert expanded =~ ~s({% render "scoped_tools" %}\n\n{% render "status_map" %}\n\nRouting.\n\n{% render "workpad_bootstrap", agent: agent %})
+    assert expanded =~ ~s({% render "scoped_tools" %}\n\n{% render "status_map" %}\n\nRouting.\n\n{% render "reproduce_and_blast_radius" %})
     refute expanded =~ "ci_triage"
     refute expanded =~ "dependency_guardrail"
   end
@@ -111,7 +110,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
     refute before =~ "## Review brief"
 
     prompt = render.(Playbook.aggregate())
-    assert prompt =~ "## Review brief\n\nThe workpad is the agent's log"
+    assert prompt =~ "## Review brief\n\nAt every handoff, leave one comment"
     assert prompt =~ ~r/## Review brief.*## Completion bar.*- Repo bar item\./s
   end
 
@@ -132,7 +131,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
       assert Assembly.validate_settings(%{
                "instructions" => "docs/agent",
                "lockfile" => "pnpm-lock.yaml",
-               "partials" => %{"ci_triage" => false, "workpad_bootstrap" => 0}
+               "partials" => %{"ci_triage" => false, "reproduce_and_blast_radius" => 0}
              }) == :ok
     end
 

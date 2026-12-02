@@ -38,8 +38,6 @@ defmodule SymphonyElixir.Playbook do
     scoped_tools
     status_map
     ticket_types
-    workpad_bootstrap
-    workpad_template
   )
 
   # The partials `{% render "playbook" %}` renders, in canonical order, each on a slot.
@@ -62,8 +60,7 @@ defmodule SymphonyElixir.Playbook do
     {"completion_bar", 100},
     {"guardrails", 110},
     {"out_of_scope_backlog", 120},
-    {"dependency_guardrail", 130},
-    {"workpad_template", 140}
+    {"dependency_guardrail", 130}
   ]
 
   @source_root Path.expand(Path.join([__DIR__, "..", "..", "priv", "playbook"]))

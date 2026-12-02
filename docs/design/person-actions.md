@@ -98,14 +98,14 @@ rg -n -i -e 'in linear|by hand' \
   - `issue_not_in_merging_state` and `merging_requires_human_approval`: fixed. A person approves the
     merge in the Director: Decide on the merge Question (manual review), or Move to… Merging.
   - `blocked_by_relation_failed` and `add_blocked_by_failed` ("for a human to add"): fixed. The
-    agent adds the link with `linear_add_blocked_by`, or records it in the workpad for a person, who
+    agent adds the link with `linear_add_blocked_by`, or records it in a `note` for a person, who
     adds a blocker from the ticket page in the Director (TP-1354's move).
   - `remove_blocked_by_failed` ("for a human to remove"): fixed, a person removes a blocker from the
     ticket page in the Director (TP-1354's move).
   - `subissue_not_in_backlog` ("a person promoted it"): fixed, "the plan's approval or a person's Move
     to… promoted it".
   - `document_attach_failed` ("for a human to attach"): fixed. No person attaches it: the run records
-    the document's id and URL in the workpad, where later runs find it.
+    the document's id and URL in a `note`, where later runs find it.
   - `issue_has_no_project` ("ask a person to add the issue to a project"): stays. A ticket's project is
     Linear's (TP-1359), so a person sets it in Linear and it is not drift.
 - `director_rulings.ex` (`write_failure/2`, found by TP-1362's epic review), Record a decision's
@@ -181,8 +181,7 @@ Report what happened, or tell the agent rather than a person: `ticket_events/sum
 `codex/dynamic_tool.ex:1905` (the agent's blocker comment); `prompt_builder.ex:969`,
 `093-step-4-rework.md:10`, `:11`, `status_map.liquid:11` (the agent must not move it by hand;
 Restart is already a Director move); `escape_hatches.liquid:11`, `:16`; `review_brief.liquid:78`,
-`parent_tickets.liquid:58`, `:165`, `:178` (no person's move); `scoped_tools.liquid:27`;
-`workpad_template.liquid:8`.
+`parent_tickets.liquid:58`, `:165`, `:178` (no person's move); `scoped_tools.liquid:27`.
 
 Module and function docs whose text the filter can't tell from code (a `@moduledoc` or `@doc`
 body), describing behaviour to a developer: `agent_tools/github.ex:183`, `agent_tools/linear.ex:990`,

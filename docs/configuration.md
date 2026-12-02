@@ -317,7 +317,7 @@ issues:
   Three ways a plan moves forward besides approval, and when each applies:
   - **Resume:** a parent in `Todo` or `In Progress` whose open sub-tickets are all still in
     `Backlog` (and none `Done`) was never approved, so it is neither held nor moved here: it gets
-    a plan run that picks the plan up from its workpad, keeps every artifact and sub-ticket
+    a plan run that picks the plan up from the ticket's record, keeps every artifact and sub-ticket
     already made, files what is left and hands the parent over to `states.plan_review`. Use it after a plan run
     stopped midway, for example on Linear's usage limit.
   - **Revise:** a person's comment on a parent in `states.plan_review` whose plan is not approved
@@ -1731,7 +1731,7 @@ asking for an automated harness; a judgment by sight, or a step that needs a QA 
 `Proved by: QA`. A plan never puts one journey both in a sub-ticket's walkthrough and in an
 end-to-end ticket: the end-to-end ticket owns it. The implementation instructions (the feature
 ticket type, the start, execution and rework steps) have the implementer plan a test for every step
-code can drive and record each with `linear_record_walkthrough_proofs` before the handoff push,
+code can drive and record each with `linear_record_walkthrough_proofs` before the code step ends, once its test passes,
 naming only tests in its PR.
 
 **OpenRouter in QA.** QA never uses a real, paid OpenRouter or OpenCode Go key. OpenRouter flows (Test
@@ -1766,14 +1766,13 @@ project `.claude` settings, hooks and skills, `mise.toml`, `.tool-versions`, `.g
 workflows and actions, `CODEOWNERS`, dependabot), `config/settings_ui_exempt.yml`): its sandbox denies the
 writes and the `protected-paths` CI job fails a PR whose own commits touch them. The executor hands
 a criterion that only such a change can meet to a person, in a sub-issue or a follow-up ticket
-named in its workpad. The PR QA prompt lists these paths, and the agent marks such a handed-off
+named in a `note` on the ticket's record. The PR QA prompt lists these paths, and the agent marks such a handed-off
 criterion `skipped` with the follow-up ticket's identifier instead of failing the PR on it. Without
 a hand-off it is still `fail`, and a criterion a change elsewhere could meet (under `docs/`, in
 `README.md`) is never skipped this way. The epic review still fails a missing change to these
 paths, since it tests the merged result.
 
-Every pass rewrites one `## Symphony QA Report` comment on the issue (Symphony's only comment
-besides the agent workpad) and records a run with `kind: "qa"`, its tokens and wall time in the
+Every pass rewrites one `## Symphony QA Report` comment on the issue and records a run with `kind: "qa"`, its tokens and wall time in the
 run store, which the dashboard's run history shows. The `QA` state applies the verdict; see
 [`design/state-machine.md`](design/state-machine.md):
 
@@ -4038,7 +4037,7 @@ lists:
   belongs to CI or a QA playbook. The update lists the question and the options, the recommended
   one marked. The tool leaves the issue in its phase and sets the **Needs Decision** hold; the hold
   ends the run shortly after, so the agent first pushes its committed work (and opens or updates
-  the PR when the rest of the ticket is done) and updates its workpad. A request whose title
+  the PR when the rest of the ticket is done) and records what a later run needs in a `note`. A request whose title
   matches one still open on the issue is not posted again. An agent that finds its request is not
   needed after all withdraws it with `linear_withdraw_human_action` (`reason`, optional `title`):
   Symphony replies `## Action withdrawn` with the reason under the request, which closes it. The
@@ -4708,7 +4707,7 @@ winning (see [`auto_review`](#auto_review) for playbooks).
 
 The body is the repo-specific issue prompt template. `prompts.pr` is used for explicit PR runs.
 Before either rendered template, Symphony injects a managed runtime context with workspace,
-untrusted-input, scoped-tool, workpad, secret-handling, and final-response rules. `WORKFLOW.md`
+untrusted-input, scoped-tool, secret-handling, and final-response rules. `WORKFLOW.md`
 should add repository commands, conventions, validation gates, and handoff policy rather than
 duplicating those Symphony-owned rules. The repo workflow front matter is intentionally small;
 operator/runtime settings belong in `symphony.yml`.

@@ -52,6 +52,7 @@ defmodule SymphonyElixir.AgentRunner do
     QaVerification,
     Questions,
     RuleActions,
+    RunClaim,
     RunKind,
     RunStore,
     SetupBlock,
@@ -66,7 +67,6 @@ defmodule SymphonyElixir.AgentRunner do
     TransitionGuard,
     UsageLimit,
     Verification,
-    Workpad,
     Workspace,
     WorkspaceCleanup,
     WorkspaceHead,
@@ -272,22 +272,13 @@ defmodule SymphonyElixir.AgentRunner do
                        Verification.start_dev_server(verification, workspace, settings: settings) do
                   remember_verification_dev_server(dev_server_pid)
 
-                  # Start the comment registry before workpad bootstrap so the
-                  # bootstrap comment is recorded as run-owned at creation time
-                  # instead of relying on the post-hoc Linear re-query, which can
-                  # miss a just-created comment (read lag).
+                  # The registry of the comments this run owns starts here, so the reviews a run
+                  # can turn into (code review, QA, epic review) share it with the agent's turns.
                   with {:ok, linear_comment_registry} <- CommentRegistry.start_link([]),
-                       {:ok, bootstrapped_issue} <-
-                         Workpad.bootstrap(
-                           issue,
-                           workspace,
-                           opts
-                           |> Keyword.put(:worker_host, worker_host)
-                           |> Keyword.put(:comment_registry, linear_comment_registry)
-                         ) do
+                       {:ok, claimed_issue} <- RunClaim.ensure_in_progress(issue, opts) do
                     run_issue(
                       workspace,
-                      bootstrapped_issue,
+                      claimed_issue,
                       codex_update_recipient,
                       Keyword.put(opts, :linear_comment_registry, linear_comment_registry),
                       worker_host
@@ -661,9 +652,8 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp send_agent_session_info(_recipient, _issue, _agent_module, _session), do: :ok
 
-  # Reuse the registry started before workpad bootstrap (it already owns the
-  # bootstrap comment) and merge in ids recovered from Linear; fall back to a
-  # fresh registry for callers that skip the bootstrap path.
+  # Reuse the registry started with the run and merge in ids recovered from Linear; fall back to
+  # a fresh registry for callers that start the turns themselves.
   defp ensure_comment_registry(opts, seed_ids) do
     case Keyword.get(opts, :linear_comment_registry) do
       pid when is_pid(pid) ->
@@ -1693,7 +1683,7 @@ defmodule SymphonyElixir.AgentRunner do
 
     - The previous #{agent_name} turn completed normally, but the Linear issue is still in an active state.
     - This is continuation turn ##{turn_number} of #{max_turns} for the current agent run.
-    - Resume from the current workspace and workpad state instead of restarting from scratch.
+    - Resume from the current workspace state instead of restarting from scratch.
     - The original task instructions and prior turn context are already present in this thread, so do not restate them before acting.
     - Focus on the remaining ticket work and do not end the turn while the issue stays active unless you are truly blocked.
     """

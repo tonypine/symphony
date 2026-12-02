@@ -8,7 +8,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   require Logger
 
-  alias SymphonyElixir.AgentLabels
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.SecretScanner
@@ -2100,7 +2099,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp wrap_comment(comment) when is_map(comment) do
     comment
     |> redact_string_field("body")
-    |> wrap_string_field("body", &wrap_comment_body/1)
+    |> wrap_string_field("body", &PromptSafety.linear_issue_comment_body/1)
   end
 
   defp wrap_comment(comment), do: comment
@@ -2108,18 +2107,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp wrap_comment(comment, context, tool, opts) when is_map(comment) do
     comment
     |> redact_string_field("body", context, tool, opts)
-    |> wrap_string_field("body", &wrap_comment_body/1)
+    |> wrap_string_field("body", &PromptSafety.linear_issue_comment_body/1)
   end
 
   defp wrap_comment(comment, _context, _tool, _opts), do: comment
-
-  # The workpad is detected the way `Workpad` finds it, and read back whole so the agent's
-  # rewrite does not drop the text past the ordinary comment limit.
-  defp wrap_comment_body(body) do
-    if Enum.any?(AgentLabels.known_workpad_markers(), &String.contains?(body, &1)),
-      do: PromptSafety.linear_workpad_comment_body(body),
-      else: PromptSafety.linear_issue_comment_body(body)
-  end
 
   # A comment opening with `Decision:` or `Ruling:` reads as a person's ruling. Symphony records none
   # (answers come from the Director), but agents post as the operator's Linear user, so an agent

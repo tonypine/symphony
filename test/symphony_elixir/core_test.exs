@@ -774,7 +774,7 @@ defmodule SymphonyElixir.CoreTest do
       agent_kind: "claude",
       agent_command: "claude",
       agent_approval_policy: nil,
-      prompt: "kind={{ agent.kind }} name={{ agent.display_name }} update={{ agent.update_label }} workpad={{ agent.workpad_heading }}"
+      prompt: "kind={{ agent.kind }} name={{ agent.display_name }} update={{ agent.update_label }}"
     )
 
     issue = %Issue{
@@ -791,7 +791,7 @@ defmodule SymphonyElixir.CoreTest do
     prompt = PromptBuilder.build_prompt(issue, settings: Config.for_run(settings, Config.run(settings, :implementation)))
 
     assert prompt =~ "Symphony runtime context:"
-    assert prompt =~ "kind=claude name=Claude update=Claude update workpad=## Symphony Workpad"
+    assert prompt =~ "kind=claude name=Claude update=Claude update"
   end
 
   test "prompt builder takes repo_key from the ticket's record, never from the issue map (TP-1708)" do
@@ -1366,7 +1366,7 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "This is an unattended orchestration session."
     assert prompt =~ "Only stop early for a true blocker"
     assert prompt =~ "Do not include next steps for the user"
-    assert prompt =~ "## Symphony Workpad"
+    refute prompt =~ ~r/workpad/i
     assert prompt =~ "open and follow `.agents/skills/land/SKILL.md`"
     assert prompt =~ "Do not call `gh pr merge` directly"
     assert prompt =~ "Continuation context:"
@@ -1395,7 +1395,6 @@ defmodule SymphonyElixir.CoreTest do
     assert prompt =~ "`## User walkthrough` section"
     assert prompt =~ "## Dependency-change guardrail"
     assert prompt =~ "verify the `mix.lock` diff includes only changes relevant"
-    assert prompt =~ "## Workpad template"
 
     # Repo-specific extension authored inline after the `guardrails` render.
     assert prompt =~ "the lock file for this repo is `mix.lock`"
@@ -1403,7 +1402,7 @@ defmodule SymphonyElixir.CoreTest do
     linked_issue = %{
       issue
       | comments: [
-          %{author: "Codex", body: "## Codex Workpad\nExisting plan", created_at: ~U[2026-05-05 02:00:00Z]}
+          %{author: "Codex", body: "## Earlier notes\nExisting plan", created_at: ~U[2026-05-05 02:00:00Z]}
         ],
         linked_issues: [
           %{relation: "related", identifier: "MT-617", title: "Design decision", state: "Todo"}

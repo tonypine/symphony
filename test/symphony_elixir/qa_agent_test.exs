@@ -1644,7 +1644,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ ~r/Agents cannot change these paths: the sandbox denies the writes and CI fails a PR whose own\s+commits touch them: `WORKFLOW.md`, /
       assert prompt =~ "`.agents/skills`"
       assert prompt =~ "`.claude/settings.json`"
-      assert prompt =~ ~r/it files a sub-issue or names the follow-up ticket in its\s+`## Symphony Workpad` comment\./
+      assert prompt =~ ~r/it files a sub-issue or names the follow-up ticket in a\s+`note` on the ticket's record\./
 
       assert prompt =~
                ~r/When\s+such a hand-off exists, the criterion is out of this PR's scope: mark its step `skipped`, name the\s+follow-up ticket's identifier in `details`, and do not fail the verdict on it\./
@@ -3484,7 +3484,7 @@ defmodule SymphonyElixir.QaAgentTest do
         end
       end
 
-      assert :ok = Report.publish(issue(), "## Symphony QA Report\n\nnew", linear_client: client.([%{"id" => "w", "body" => "## Symphony Workpad"}, %{"body" => nil}]))
+      assert :ok = Report.publish(issue(), "## Symphony QA Report\n\nnew", linear_client: client.([%{"id" => "w", "body" => "## Progress"}, %{"body" => nil}]))
       assert_receive {:linear, create, %{body: "## Symphony QA Report\n\nnew"}}
       assert create =~ "commentCreate"
 
