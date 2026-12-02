@@ -58,8 +58,8 @@ defmodule SymphonyElixir.PlanBriefTest do
     settings
   end
 
-  # The plan's record: a ticket labelled `plan` with its two sub-issues, each with a record of its own
-  # (filed in landing order: TP-91 before TP-92).
+  # The plan's record: a ticket labelled `plan`, and its two sub-tickets, whose records name it as
+  # parent (filed in landing order: TP-91 before TP-92).
   defp put_record(phase, attrs \\ %{}) do
     put_sub_ticket("sub-92", "TP-92", "Card screens", ~U[2026-10-02 10:00:00Z], "Backlog")
     put_sub_ticket("sub-91", "TP-91", "Card model", ~U[2026-10-01 10:00:00Z], "Todo")
@@ -67,15 +67,16 @@ defmodule SymphonyElixir.PlanBriefTest do
     plan = %{
       phase: phase,
       issue_identifier: "TP-90",
-      labels: ["plan"],
-      sub_issues: [%{id: "sub-92", identifier: "TP-92", state: "Backlog"}, %{id: "sub-91", identifier: "TP-91", state: "Backlog"}]
+      labels: ["plan"]
     }
 
     :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, @issue_id, Map.merge(plan, attrs)))
   end
 
   defp put_sub_ticket(issue_id, identifier, title, created_at, phase) do
-    attrs = %{issue_identifier: identifier, title: title, url: "https://linear.app/acme/issue/" <> identifier, created_at: created_at, phase: phase}
+    url = "https://linear.app/acme/issue/" <> identifier
+    filed = %{issue_identifier: identifier, title: title, url: url, created_at: created_at, phase: phase}
+    attrs = Map.put(filed, :parent, %{identifier: "TP-90"})
     :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, issue_id, attrs))
   end
 
@@ -130,29 +131,24 @@ defmodule SymphonyElixir.PlanBriefTest do
       assert PlanBrief.from_record(record()) == brief
     end
 
-    test "a sub-issue Symphony keeps no record of comes last, as its link names it" do
-      sub_issues = [
-        %{identifier: "TP-99", state: "Todo"},
-        %{id: "elsewhere", identifier: "TP-98"},
-        %{id: "sub-91", identifier: "TP-91"}
-      ]
+    test "a list of sub-issues an older build stored on the plan's record is not read, and a store that can't be read gives none" do
+      put_record("Plan Review", %{sub_issues: [%{identifier: "TP-99", state: "Todo"}, %{id: "sub-91", identifier: "TP-91", state: "Backlog"}]})
 
-      put_record("Plan Review", %{sub_issues: sub_issues})
+      assert {:ok, %{sub_tickets: sub_tickets}} = PlanBrief.capture(@ticket, opts())
+      assert [%{identifier: "TP-91", title: "Card model", state: "Todo"}, %{identifier: "TP-92"}] = sub_tickets
 
-      assert {:ok, %{sub_tickets: [%{identifier: "TP-91", title: "Card model"}, unknown, unlinked]}} =
-               PlanBrief.capture(@ticket, opts())
-
-      assert Enum.sort([unknown.identifier, unlinked.identifier]) == ["TP-98", "TP-99"]
-      assert %{title: nil, url: nil} = unknown
+      # One with no creation time comes last.
+      :ok = RunStore.update_ticket_state("sub-91", %{created_at: nil})
+      assert {:ok, %{sub_tickets: [%{identifier: "TP-92"}, %{identifier: "TP-91"}]}} = PlanBrief.capture(@ticket, opts())
     end
 
     test "a revision's capture replaces the brief" do
       put_record("Plan Review")
       {:ok, _first} = PlanBrief.capture(@ticket, [now: @read_at] ++ opts())
 
+      # The revision cancelled TP-92 (its record is gone) and filed TP-93.
       put_sub_ticket("sub-93", "TP-93", "Card emails", ~U[2026-10-03 10:00:00Z], "Backlog")
-      sub_issues = [%{id: "sub-93", identifier: "TP-93"}, %{id: "sub-91", identifier: "TP-91"}]
-      :ok = RunStore.update_ticket_state(@issue_id, %{sub_issues: sub_issues})
+      :ok = RunStore.delete_ticket_state("sub-92")
       revised = plan_node([%{"id" => "brief", "body" => String.replace(@brief, "The gift card plan.", "The revised plan.")}])
 
       later = DateTime.add(@read_at, 60)

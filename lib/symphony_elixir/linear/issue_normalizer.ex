@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
   delivery reads as nothing, never a raise.
   """
 
-  alias SymphonyElixir.{AgentLabels, IssueSummary, Linear.Issue}
+  alias SymphonyElixir.{AgentLabels, Connected, IssueSummary, Linear.Issue}
 
   @comment_limit 3
   @comment_body_limit 800
@@ -54,7 +54,9 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
   def created_issue_fields, do: String.trim(@created_issue_fields)
 
   @doc """
-  The `Issue` for a GraphQL issue node, or nil for anything else. `assigned_to_worker` is true
+  The `Issue` for a GraphQL issue node, or nil for anything else. Its `parent` is the issue the node
+  says it is a sub-issue of (identifier and title), nil when it has none: the read that files a
+  ticket puts it on the ticket's record, the one place that says which ticket it is under. `assigned_to_worker` is true
   without an `assignee_filter`, else whether the node's assignee is one it matches; candidate queries
   filter by assignee server-side, so the by-id refresh is where it matters.
   """
@@ -76,6 +78,8 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
       url: issue["url"],
       assignee_id: assignee_field(assignee, "id"),
       sub_issues: extract_sub_issues(issue),
+      # The ticket it is a sub-ticket of: what its record keeps (`SymphonyElixir.TicketState`).
+      parent: Connected.parent(issue["parent"]),
       labels: extract_labels(issue),
       comments: comments(issue),
       assigned_to_worker: assigned_to_worker?(assignee, assignee_filter),

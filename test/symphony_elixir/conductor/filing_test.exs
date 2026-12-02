@@ -339,8 +339,10 @@ defmodule SymphonyElixir.Conductor.FilingTest do
 
       from = ctx.identifier
       assert [%{source: "parent", from: ^from, text: "## Problem" <> _rest}] = TicketPlan.ask("new-id")
-      # The parent lists it on its record; nothing read either back.
-      assert [%{id: "new-id", identifier: "TP-2000"}] = RunStore.get_ticket_state(ctx.issue_id).sub_issues
+      # Its record names the parent, which is what makes it the parent's sub-ticket; nothing read either back.
+      sub_tickets = SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), ctx.identifier)
+      assert [%{id: "new-id", identifier: "TP-2000"}] = sub_tickets
+      assert RunStore.get_ticket_state(ctx.issue_id).sub_issues == []
       assert [%{payload: %{kind: "split_off", identifier: "TP-2000"}}] = events(ctx.issue_id, "ticket.filed")
       assert [%{payload: %{from: ^from}}] = events("new-id", "ticket.filed_from")
 

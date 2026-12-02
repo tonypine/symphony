@@ -464,7 +464,12 @@ defmodule SymphonyElixir.BreakdownReviewTest do
       ])
 
       put_history("parent-poll", [approval()], [history_sub("c1", "Backlog"), history_sub("c2", "Done")])
-      :ok = RunStore.update_ticket_state("c2", %{phase: "Done"})
+
+      # Each sub-ticket's own record names the parent and holds its state; the poll returns the parent alone.
+      for {id, phase} <- [{"c1", "Backlog"}, {"c2", "Done"}] do
+        filed = %{issue_identifier: "MT-#{id}", phase: phase, parent: %{identifier: "MT-1"}, observed_at: DateTime.utc_now()}
+        :ok = RunStore.put_ticket_state(TicketState.new("default", id, filed))
+      end
 
       orchestrator_name = Module.concat(__MODULE__, :ReviewOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)

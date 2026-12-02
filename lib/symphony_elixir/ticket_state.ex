@@ -12,8 +12,8 @@ defmodule SymphonyElixir.TicketState do
   it last read of the PR for the ticket read (`pull_request`, kept once the watch ends), and
   the sequence number of the last event in its event stream (`event_seq`, `SymphonyElixir.TicketEvents`),
   and what the read that filed the ticket found in Linear (`observe/4`): its title, description,
-  team, project, labels, priority, assignee, sub-issues (each by id, identifier and state, kept
-  current from the sub-tickets' own records by `SymphonyElixir.TicketSignals.sync_parent/1`), parent,
+  team, project, labels, priority, assignee, parent (the ticket it is a sub-ticket of: the one
+  place that says so, `sub_tickets/2` derives a ticket's sub-tickets from it),
   URL, creation time and the tracker's last update time (`source_updated_at`), with when it was observed and which read filed it
   (`observed_from`), and, on a record an older build kept, when a webhook said the ticket was removed
   (`removed_at`; no build writes it any more), and the projections to Linear that failed and wait for the reconciler
@@ -318,6 +318,12 @@ defmodule SymphonyElixir.TicketState do
   """
   @type external_reference :: %{system: String.t(), id: String.t() | nil, key: String.t() | nil, url: String.t() | nil}
 
+  @typedoc """
+  A ticket's record. `sub_issues` is no longer kept: it is the list a read of Linear once copied onto
+  a parent's record, which only a record written by an older build still holds and only the one-time
+  repair reads (`SymphonyElixir.TicketSignals.backfill_listed_parents/1`). A ticket's sub-tickets are
+  the records whose `parent` names it (`sub_tickets/2`), each in the phase its own record holds.
+  """
   @type t :: %{
           repo_key: String.t() | nil,
           issue_id: String.t() | nil,
@@ -397,7 +403,7 @@ defmodule SymphonyElixir.TicketState do
   @kept_when_missing [:issue_identifier, :phase, :parent, :created_at, :source_updated_at]
 
   # The fields an observation of the ticket in Linear writes (`observe/4`).
-  @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee sub_issues parent url created_at source_updated_at)a
+  @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee parent url created_at source_updated_at)a
 
   @linear "linear"
 
@@ -522,11 +528,93 @@ defmodule SymphonyElixir.TicketState do
     }
   end
 
+  @typedoc "A sub-ticket as its own record gives it: its id, identifier and `state` (its phase)."
+  @type sub_ticket :: %{id: String.t(), identifier: String.t() | nil, state: String.t() | nil}
+
+  # What a sub-ticket Linear removed, or no longer finds, reads as when its record's phase is not an
+  # ended one already: the tracker's cancelled state, which every reader counts as ended.
+  @gone_state "Canceled"
+
+  @doc """
+  Every ticket's sub-tickets among `records`, by the parent's identifier: the records whose `parent`
+  names it, oldest first (by creation time, one with none last, then by identifier), each as
+  `t:sub_ticket/0`. The one derivation of "which sub-tickets does a ticket have, and in which
+  state": nothing about them is stored on the parent's record. A reader that holds the records
+  indexes them once with this; `sub_tickets/2` answers for one ticket.
+
+  A sub-ticket never stops being one: a record a webhook marked removed, or one Linear no longer
+  finds (`not_found_at`), stays listed and counted under its parent. It is ended, whatever phase it
+  last held: its `state` is that phase when it is one of the tracker's default terminal states
+  (a ticket removed after it was Done stays Done), else `Canceled`, so no reader that asks whether
+  a sub-ticket is still open waits on it. That is decided here and nowhere else.
+  """
+  @spec sub_tickets_by_parent([map()]) :: %{String.t() => [sub_ticket()]}
+  def sub_tickets_by_parent(records) when is_list(records) do
+    records
+    |> sub_ticket_records()
+    |> Map.new(fn {parent, children} -> {parent, Enum.map(children, &sub_ticket/1)} end)
+  end
+
+  @doc """
+  The sub-tickets of the ticket `identifier` among `records`, as `sub_tickets_by_parent/1` gives them
+  for it, from one pass over the records; none for nil.
+  """
+  @spec sub_tickets([map()], String.t() | nil) :: [sub_ticket()]
+  def sub_tickets(records, identifier) when is_list(records) and is_binary(identifier) do
+    records
+    |> Enum.filter(&(sub_ticket_record?(&1) and &1.parent.identifier == identifier))
+    |> Enum.sort_by(&created_order/1)
+    |> Enum.map(&sub_ticket/1)
+  end
+
+  def sub_tickets(records, _identifier) when is_list(records), do: []
+
+  @doc """
+  The records under each parent, by the parent's identifier, in the order of
+  `sub_tickets_by_parent/1`. The record of a sub-ticket Linear removed or no longer finds is given
+  with the ended state `sub_tickets_by_parent/1` gives it as its `phase`, so a view built from the
+  records counts it as ended too.
+  """
+  @spec sub_ticket_records([map()]) :: %{String.t() => [map()]}
+  def sub_ticket_records(records) when is_list(records) do
+    records
+    |> Enum.filter(&sub_ticket_record?/1)
+    |> Enum.sort_by(&created_order/1)
+    |> Enum.group_by(&Map.get(&1, :parent).identifier, &ended_when_gone/1)
+  end
+
+  defp sub_ticket_record?(%{issue_id: id, parent: %{identifier: parent}}) when is_binary(id) and is_binary(parent), do: true
+  defp sub_ticket_record?(_record), do: false
+
+  defp sub_ticket(record), do: %{id: record.issue_id, identifier: Map.get(record, :issue_identifier), state: sub_ticket_state(record)}
+
+  defp ended_when_gone(record) do
+    state = sub_ticket_state(record)
+    if state == Map.get(record, :phase), do: record, else: Map.put(record, :phase, state)
+  end
+
+  defp sub_ticket_state(record) do
+    phase = Map.get(record, :phase)
+
+    cond do
+      is_nil(Map.get(record, :removed_at)) and is_nil(Map.get(record, :not_found_at)) -> phase
+      is_binary(phase) and MapSet.member?(@queue_terminal_phases, phase |> String.trim() |> String.downcase()) -> phase
+      true -> @gone_state
+    end
+  end
+
+  defp created_order(record) do
+    case map_datetime(record, :created_at) do
+      nil -> {true, nil, Map.get(record, :issue_identifier)}
+      at -> {false, DateTime.to_unix(at, :microsecond), Map.get(record, :issue_identifier)}
+    end
+  end
+
   @doc """
   Files the ticket from what Linear says of it (`issue`, a `SymphonyElixir.Linear.Issue`), the read
   that first observes it: its state as the `phase` (unless the record already holds one, which a move
   of Symphony's wrote before the ticket was filed), identifier, title, description, team, project,
-  labels, priority, assignee, sub-issues, parent, URL, `created_at` and `updated_at` as
+  labels, priority, assignee, parent, URL, `created_at` and `updated_at` as
   `source_updated_at` (a record whose own id is not the issue's and that holds an identifier keeps
   that identifier: a Symphony-issued one is never replaced by Linear's key), its `linear`
   reference (the issue's id, identifier and URL, replacing the one
@@ -682,13 +770,12 @@ defmodule SymphonyElixir.TicketState do
       labels: issue.labels,
       priority: issue.priority,
       assignee: issue.assignee_id,
-      sub_issues: issue.sub_issues,
       parent: issue.parent,
       url: issue.url,
       created_at: issue.created_at,
       source_updated_at: issue.updated_at
     ]
-    |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in @kept_when_missing) end)
+    |> Enum.reject(fn {field, value} -> is_nil(value) and field in @kept_when_missing end)
     |> Map.new()
   end
 

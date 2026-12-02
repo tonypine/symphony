@@ -5,8 +5,9 @@ defmodule SymphonyElixir.Connected do
   `blocked_by`, `blocks` and `related`, in the shape of the Inbox's `context`
   (`SymphonyElixir.Inbox.References`).
 
-  It is built from what the orchestrator already holds, so serving it reads no Linear: each poll's
-  `sub_issues` (identifier and state; the poll reads no titles), a record's stored dependencies
+  It is built from what the orchestrator already holds, so serving it reads no Linear: the issue's
+  `sub_issues` (identifier and state, derived from the records that name it as parent,
+  `SymphonyElixir.TicketState.sub_tickets/2`), a record's stored dependencies
   (`depends_on`) as `blocked_by`, and the parent and `related` links the issue carries
   (`linked/1`), with their titles. Linear's blocker links are not read, so
   `blocks` is empty here: `SymphonyElixir.Connected.Read` completes it, and `blocked_by`, from the
@@ -40,9 +41,9 @@ defmodule SymphonyElixir.Connected do
   @type linked :: %{parent: parent() | nil, linked_issues: [map()]}
 
   @doc """
-  The ticket's connections: its sub-tickets from `issue` (or a ticket's record, whose stored
-  dependencies are its `blocked_by`), its parent and related links from `linked` (the issue's own
-  when nil).
+  The ticket's connections: its sub-tickets from `issue` (an issue's `sub_issues`, derived from the
+  records that name it as parent; a ticket's record stores none, and gives its stored dependencies
+  as `blocked_by`), its parent and related links from `linked` (the issue's own when nil).
   """
   @spec build(Issue.t() | map(), linked() | nil) :: t()
   def build(issue, linked) when is_map(issue) do
@@ -50,12 +51,15 @@ defmodule SymphonyElixir.Connected do
 
     %{
       parent: parent,
-      sub_tickets: tickets(Map.get(issue, :sub_issues)),
+      sub_tickets: issue |> sub_issues() |> tickets(),
       blocked_by: tickets(Map.get(issue, :depends_on)),
       blocks: [],
       related: links(linked_issues, "related")
     }
   end
+
+  defp sub_issues(%Issue{sub_issues: sub_issues}), do: sub_issues
+  defp sub_issues(_record), do: []
 
   @doc "What an issue knows beyond the poll: its parent and its links."
   @spec linked(Issue.t() | map()) :: linked()

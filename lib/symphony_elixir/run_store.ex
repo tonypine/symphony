@@ -2292,8 +2292,7 @@ defmodule SymphonyElixir.RunStore do
     |> Map.new(&{&1.issue_id, slot_holder(&1)})
   end
 
-  # A ticket's parent as its own record names it, else as its parent's record lists it among its
-  # sub-issues (`SymphonyElixir.Dispatch.Queue.parents/1`).
+  # A ticket's parent as its own record names it (`SymphonyElixir.Dispatch.Queue.parents/1`).
   defp parent_map(records), do: Queue.parents(records)
 
   defp id_map(records) do
@@ -2315,8 +2314,7 @@ defmodule SymphonyElixir.RunStore do
   @doc """
   What the dispatch pass orders its candidates by, from every repository's records in one read:
   each queued ticket's place (`places`, as `queue_places/0`), the identifier of each ticket's
-  parent (`parents`, by issue id: as the ticket's record names it, else as its parent's record lists
-  it among its sub-issues) and each ticket's issue id (`ids`, by identifier), from which the
+  parent (`parents`, by issue id: as the ticket's record names it) and each ticket's issue id (`ids`, by identifier), from which the
   slots tell which ticket a sub-ticket runs through (`SymphonyElixir.Dispatch.Slots`); when the
   store can't be read, its error.
   """

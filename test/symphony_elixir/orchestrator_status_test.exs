@@ -828,12 +828,15 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
       identifier: "MT-WATCH-CONN",
       title: "Watch connected",
       state: "In Progress",
-      sub_issues: [%{id: "sub-1", identifier: "MT-SUB", state: "Todo"}]
+      sub_issues: [%{id: "sub-1", identifier: "MT-SUB", state: "Backlog"}]
     }
 
-    # Each poll's issue carries sub-tickets, never the parent, links or blocker links.
+    # A ticket read from its record carries its sub-tickets (the records that name it as parent),
+    # never the links or blocker links.
     watched_issue = %{running_issue | state: "In Review"}
     tracked!([watched_issue])
+    sub = %{issue_identifier: "MT-SUB", phase: "Backlog", parent: %{identifier: "MT-WATCH-CONN"}, observed_at: DateTime.utc_now()}
+    :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new(Config.repo_key!(), "sub-1", sub))
 
     orchestrator_name = Module.concat(__MODULE__, :WatchingConnectedOrchestrator)
     {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
@@ -881,7 +884,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     assert running_connected == %{
              parent: parent,
-             sub_tickets: [%{identifier: "MT-SUB", title: nil, state: "Todo"}],
+             sub_tickets: [%{identifier: "MT-SUB", title: nil, state: "Backlog"}],
              # Linear's blocker links are not read, from the poll or the run's enrichment.
              blocked_by: [],
              blocks: [],
@@ -4357,9 +4360,10 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
         issue_identifier: "MT-PLAN",
         title: "Plan",
         phase: "Done",
-        phase_at: DateTime.utc_now(),
-        sub_issues: [%{id: issue_id, identifier: issue_identifier, state: "Done"}]
+        phase_at: DateTime.utc_now()
       })
+
+    :ok = RunStore.update_ticket_state(issue_id, %{parent: %{identifier: "MT-PLAN"}})
 
     {:ok, _event} = SymphonyElixir.TicketEvents.record(Config.repo_key!(), "issue-MT-PLAN", "ticket.filed", %{identifier: issue_identifier, kind: "split_off"})
 

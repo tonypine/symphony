@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Home do
       terminal: MapSet.new(live.terminal_states, &normalize/1),
       priority_filter: Keyword.get(opts, :priority_filter),
       moves: Keyword.get(opts, :moves),
-      children: children(records),
+      children: TicketState.sub_ticket_records(records),
       holders: Slots.holder_ids(order && Map.get(order, :slots))
     }
 
@@ -179,7 +179,7 @@ defmodule SymphonyElixir.Home do
 
   defp epic_node({identifier, title}, kids, situations, ctx) do
     epic = Map.get(ctx.by_identifier, identifier)
-    counts = epic_counts(identifier, epic, situations, ctx)
+    counts = epic_counts(identifier, situations, ctx)
 
     node = %{
       kind: "epic",
@@ -195,17 +195,9 @@ defmodule SymphonyElixir.Home do
     {kids |> List.first() |> order_key(ctx), node}
   end
 
-  # The epic's tickets by state: its records naming it as parent, and the sub-issues its own record
-  # lists that have none. A cancelled ticket counts in none.
-  defp epic_counts(identifier, epic, situations, ctx) do
-    records = Map.get(ctx.children, identifier, [])
-    known = MapSet.new(records, & &1.issue_identifier)
-    links = if epic, do: Enum.reject(epic.sub_issues, &MapSet.member?(known, &1.identifier)), else: []
-
-    states =
-      Enum.map(records, &record_state(&1, situations, ctx)) ++
-        Enum.map(links, &link_state(&1.state, ctx))
-
+  # The epic's tickets by state: the records naming it as parent. A cancelled ticket counts in none.
+  defp epic_counts(identifier, situations, ctx) do
+    states = ctx.children |> Map.get(identifier, []) |> Enum.map(&record_state(&1, situations, ctx))
     zero = Map.new(@count_keys, &{&1, 0})
     states |> Enum.reject(&(&1 == :cancelled)) |> Enum.reduce(zero, &Map.update!(&2, &1, fn n -> n + 1 end))
   end
@@ -422,14 +414,8 @@ defmodule SymphonyElixir.Home do
 
   # -- Epics -----------------------------------------------------------------------------------
 
-  # The records that name each identifier as their parent.
-  defp children(records) do
-    records
-    |> Enum.filter(&match?(%{parent: %{identifier: identifier}} when is_binary(identifier), &1))
-    |> Enum.group_by(& &1.parent.identifier)
-  end
-
-  defp epic?(record, ctx), do: record.sub_issues != [] or Map.has_key?(ctx.children, record.issue_identifier)
+  # An epic is a ticket some record names as its parent (`ctx.children`, `TicketState.sub_ticket_records/1`).
+  defp epic?(record, ctx), do: Map.has_key?(ctx.children, record.issue_identifier)
 
   # The epic a ticket sits under, as `{identifier, title}`: its parent's record's title, else the one
   # the ticket's record keeps.

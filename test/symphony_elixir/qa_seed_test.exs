@@ -175,7 +175,7 @@ defmodule SymphonyElixir.QaSeedTest do
       terminal_states: terminal_states
     }
 
-    status = Situation.compute(waiting, [], live)
+    status = Situation.compute(waiting, [], live, RunStore.list_all_ticket_states())
     assert %{kind: "waiting_on_sub_tickets", waits_on: %{sub_tickets: ["QA-115"]}} = status
     refute status.cause =~ "epic review"
 

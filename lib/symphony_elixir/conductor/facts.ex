@@ -295,10 +295,11 @@ defmodule SymphonyElixir.Conductor.Facts do
   # The tickets under `record`, at any depth: its sub-tickets, each with its own sub-tickets. The
   # first level is whole; a deeper one is compact (no asks, no notes) to keep the document small.
   # A ticket already on the path is not entered again, so a cycle in the records ends.
-  defp family(record, records), do: family(record, records, MapSet.new([record.issue_identifier]))
+  defp family(record, records), do: family(record, TicketState.sub_ticket_records(records), MapSet.new([record.issue_identifier]))
 
-  defp family(record, records, path) do
-    for %{identifier: identifier} = sub <- List.wrap(record.sub_issues), do: sub_ticket(sub, Enum.find(records, &(&1.issue_identifier == identifier)), records, path)
+  # `children` are the records under each parent (`TicketState.sub_ticket_records/1`), indexed once.
+  defp family(record, children, path) when is_map(children) do
+    for sub <- Map.get(children, record.issue_identifier, []), do: sub_ticket(sub, children, path)
   end
 
   # A groomed ticket's conversation with the person: what was asked, each message and its reply.
@@ -359,25 +360,23 @@ defmodule SymphonyElixir.Conductor.Facts do
     %{identifier: record.issue_identifier, title: record.title, phase: record.phase, pull_request: pull_request}
   end
 
-  # A sub-ticket as the parent's record lists it, with what its own record and events hold when Symphony tracks it.
-  defp sub_ticket(sub, %{issue_id: issue_id} = record, records, path) when is_binary(issue_id) do
+  # A sub-ticket (a record that names the ticket as parent), with what its record and events hold.
+  defp sub_ticket(%{issue_id: issue_id} = record, children, path) do
     plan = TicketPlan.current(issue_id)
     whole = if MapSet.size(path) == 1, do: %{notes: tagged_notes(issue_id), asks: asks(issue_id)}, else: %{}
 
     record
     |> family_ticket()
-    |> Map.merge(%{state: Map.get(sub, :state), plan: plan && plan.summary, checks: checks(issue_id)})
+    |> Map.merge(%{state: record.phase, plan: plan && plan.summary, checks: checks(issue_id)})
     |> Map.merge(whole)
-    |> put_sub_tickets(record, records, path)
+    |> put_sub_tickets(record, children, path)
   end
 
-  defp sub_ticket(sub, _untracked, _records, _path), do: %{identifier: sub.identifier, state: Map.get(sub, :state)}
-
-  defp put_sub_tickets(facts, %{sub_issues: [_ | _], issue_identifier: identifier} = record, records, path) do
-    if MapSet.member?(path, identifier), do: facts, else: Map.put(facts, :sub_tickets, family(record, records, MapSet.put(path, identifier)))
+  defp put_sub_tickets(facts, %{issue_identifier: identifier} = record, children, path) do
+    if MapSet.member?(path, identifier) or not Map.has_key?(children, identifier),
+      do: facts,
+      else: Map.put(facts, :sub_tickets, family(record, children, MapSet.put(path, identifier)))
   end
-
-  defp put_sub_tickets(facts, _record, _records, _path), do: facts
 
   defp asks(ticket), do: for(ask <- TicketPlan.ask(ticket), do: drop_nil(%{event_id: ask.event_id, source: ask.source, from: ask.from, text: cut(ask.text, @plan_text_max)}))
 
@@ -460,8 +459,12 @@ defmodule SymphonyElixir.Conductor.Facts do
   defp pass_step(_event), do: []
 
   # A ticket with sub-tickets: every turn on it may change them, so it sees them as the tree's turn does.
-  defp put_family(facts, %{sub_issues: [_ | _]} = record, opts), do: Map.put(facts, :sub_tickets, family(record, Keyword.get_lazy(opts, :records, &records/0)))
-  defp put_family(facts, _record, _opts), do: facts
+  defp put_family(facts, record, opts) do
+    case family(record, Keyword.get_lazy(opts, :records, &records/0)) do
+      [] -> facts
+      family -> Map.put(facts, :sub_tickets, family)
+    end
+  end
 
   # Before the merge of a groomed ticket's own pull request, the checks nobody proved or waived.
   defp put_open_checks(facts, junction) when junction in ["before_merge", "before_park"] do
@@ -549,9 +552,9 @@ defmodule SymphonyElixir.Conductor.Facts do
   end
 
   # The sub-tickets the ticket already has, each with the title its own record holds.
-  defp sub_tickets(%{sub_issues: sub_issues}, records) do
-    titles = Map.new(records, &{&1.issue_identifier, &1.title})
-    for %{identifier: identifier} = sub <- List.wrap(sub_issues), do: %{identifier: identifier, title: titles[identifier], state: Map.get(sub, :state)}
+  defp sub_tickets(record, records) do
+    for sub <- records |> TicketState.sub_ticket_records() |> Map.get(record.issue_identifier, []),
+        do: %{identifier: sub.issue_identifier, title: sub.title, state: sub.phase}
   end
 
   defp parent_record(%{parent: %{identifier: identifier}}, records), do: Enum.find(records, &(&1.issue_identifier == identifier and is_binary(&1.issue_id)))

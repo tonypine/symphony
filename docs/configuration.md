@@ -3272,8 +3272,8 @@ requests. Symphony receives its deliveries at `POST /api/v1/linear/webhook` and 
 ticket Symphony already holds changes nothing, whatever it carries (a state, labels, priority,
 assignee or a removal). A ticket no repository has a record of yet (a new one) is filed at once under
 the one repository whose poll would return it, decided from the delivery's team, project, labels and
-assignee as that repository's poll filters them, from a by-id read of the ticket (a delivery carries
-no sub-issues). The new record runs a dispatch cycle, so a new Todo ticket starts within seconds
+assignee as that repository's poll filters them, from a by-id read of the ticket (a delivery does
+not carry the identifier and title of the ticket's parent, which its record keeps). The new record runs a dispatch cycle, so a new Todo ticket starts within seconds
 instead of at the next poll. A ticket two
 repositories' polls would both return, or one whose scope its delivery can't settle (`assignee: me`
 before a poll learned whose key it is, a team named by its id), is left to the poll.
@@ -3312,8 +3312,8 @@ In the macOS app, Settings' Dispatch group holds the shadow window's control.
 **Dispatching from the record.** Each poll cycle builds its candidates from every repository's
 ticket records: a record that says the ticket is in an
 active state, assigned to the worker (the route's `assignee`, else `tracker.assignee`) and not
-terminal is a candidate, rebuilt with the record's state, priority, labels, assignee, open blockers,
-sub-issues and parent. The record keeps no comments, so a candidate the last poll also returned
+terminal is a candidate, rebuilt with the record's state, priority, labels, assignee, open blockers
+and parent, and with its sub-issues derived from the records that name it as parent. The record keeps no comments, so a candidate the last poll also returned
 takes its text from the poll, with its team, project, branch and the `updatedAt` they were read at:
 the dispatch gates (holds, the review flow, the slots) and the quality gate
 then run on it as on a polled ticket. Just before its run starts the ticket is checked against its
@@ -3328,9 +3328,11 @@ tickets Symphony has not seen; a ticket the record has and the last poll did not
 dispatched, and one the poll returned whose record is gone is not. Nothing dispatches after a start
 until every repository's first poll has answered, so a ticket filed while Symphony was down has its
 record first. A repository whose records can't be read gives no candidates that cycle. A parent's
-sub-issues follow its children's records: each takes its child's phase, and a child filed later
-joins them, so a parent waiting on its sub-tickets is parked, closed and tended without a read of
-the parent from Linear.
+sub-issues are derived from its sub-tickets' records: the tickets whose record names it as parent
+(in any repository), each in the phase its own record holds. Nothing about them is stored on the
+parent's record, so a parent waiting on its sub-tickets is parked, closed and tended without a read
+of the parent from Linear, and never from a copy that can go stale. A ticket a person files in
+Linear under a parent gets its parent on its record from the read that files it.
 
 A change to a record outside the poll cycle (a new ticket filed by a webhook delivery or the PR and
 CI watcher, a move Symphony or the Director makes) asks for a cycle of the ticket's repository at

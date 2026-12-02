@@ -118,20 +118,20 @@ defmodule SymphonyElixir.Connected.ReadTest do
       assert {counts["done"], counts["total"]} == {1, 2}
     end
 
-    test "a plan the Initiatives don't hold comes from the parent's record, in creation order, without what was canceled" do
+    test "a plan the Initiatives don't hold comes from the records that name the parent, in creation order, without what was canceled" do
       parent = %{identifier: "MT-1", title: "The plan", done: 0, total: 9, children: []}
 
-      states = [{"MT-5", "Todo"}, {"MT-2", "Done"}, {"MT-3", "Todo"}, {"MT-4", "Canceled"}]
-      sub_issues = for {identifier, state} <- states, do: %{id: identifier, identifier: identifier, state: state}
-
-      ticket("MT-1", "Waiting on sub-tickets", %{sub_issues: sub_issues})
+      # A list an older build stored on the parent's record is not read.
+      ticket("MT-1", "Waiting on sub-tickets", %{sub_issues: [%{id: "MT-7", identifier: "MT-7", state: "Todo"}]})
+      ticket("MT-5", "Todo", %{parent: parent})
       ticket("MT-2", "Done", %{parent: parent, created_at: ~U[2026-11-01 10:00:00Z]})
       ticket("MT-3", "In Progress", %{parent: parent, created_at: ~U[2026-11-02 10:00:00Z]})
+      ticket("MT-4", "Canceled", %{parent: parent})
 
       assert %{identifier: "MT-1", title: "The plan", done: 1, total: 3, incomplete: false, tickets: tickets} = read("MT-3").epic
 
       assert [
-               %{identifier: "MT-5", state: "Todo", current: false, situation: nil},
+               %{identifier: "MT-5", state: "Todo", current: false},
                %{identifier: "MT-2", state: "Done", current: false, situation: "done"},
                %{identifier: "MT-3", state: "In Progress", current: true}
              ] = tickets
@@ -148,9 +148,9 @@ defmodule SymphonyElixir.Connected.ReadTest do
     end
 
     test "the parent comes from Symphony's records, never from what the run's enrichment read" do
-      subs = [%{id: "MT-3", identifier: "MT-3", state: "Todo"}, %{id: "MT-4", identifier: "MT-4", state: "Done"}]
-      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: subs})
-      ticket("MT-3", "Todo")
+      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan"})
+      ticket("MT-3", "Todo", %{parent: %{identifier: "MT-1"}, created_at: ~U[2026-11-01 10:00:00Z]})
+      ticket("MT-4", "Done", %{parent: %{identifier: "MT-1"}, created_at: ~U[2026-11-02 10:00:00Z]})
       ticket("MT-9", "Todo")
 
       known = %{Connected.build(%{}, nil) | parent: %{identifier: "MT-8", title: "Read at dispatch", done: 0, total: 9, children: []}}
@@ -166,14 +166,13 @@ defmodule SymphonyElixir.Connected.ReadTest do
 
   describe "the tree" do
     test "a sub-ticket no run worked on names its parent and its epic, whether a split filed it, a person did, or a split adopted it" do
-      subs = for id <- ["MT-2", "MT-3", "MT-4"], do: %{id: id, identifier: id, state: "Todo"}
-      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: subs})
-      # Filed by a split: the parent's record lists it and its ledger says so.
-      ticket("MT-2", "Todo", %{title: "Split off"})
+      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan"})
+      # Filed by a split: its record names the parent and its ledger says so.
+      ticket("MT-2", "Todo", %{title: "Split off", parent: %{identifier: "MT-1"}})
       {:ok, _event} = TicketEvents.record(@repo, "MT-1", "ticket.filed", %{identifier: "MT-2", kind: "split_off"})
       {:ok, _event} = TicketEvents.record(@repo, "MT-2", "ticket.filed_from", %{from: "MT-1", by: "conductor", kind: "split_off"})
-      # Filed by a person as a sub-issue: only the parent's record lists it.
-      ticket("MT-3", "Todo", %{title: "By hand"})
+      # Filed by a person as a sub-issue: the read that filed it put the parent on its record.
+      ticket("MT-3", "Todo", %{title: "By hand", parent: %{identifier: "MT-1"}})
       # Adopted by a split: its own record names the parent too.
       ticket("MT-4", "Todo", %{title: "Adopted", parent: %{identifier: "MT-1", title: "The plan"}})
 
@@ -185,9 +184,9 @@ defmodule SymphonyElixir.Connected.ReadTest do
     end
 
     test "a ticket two levels down names its own parent, which names its epic, and lists its sub-tickets" do
-      ticket("MT-1", "Waiting on sub-tickets", %{title: "The epic", sub_issues: [%{id: "MT-2", identifier: "MT-2", state: "Waiting on sub-tickets"}]})
-      ticket("MT-2", "Waiting on sub-tickets", %{title: "The middle", sub_issues: [%{id: "MT-3", identifier: "MT-3", state: "Todo"}]})
-      ticket("MT-3", "Todo", %{title: "The leaf"})
+      ticket("MT-1", "Waiting on sub-tickets", %{title: "The epic"})
+      ticket("MT-2", "Waiting on sub-tickets", %{title: "The middle", parent: %{identifier: "MT-1"}})
+      ticket("MT-3", "Todo", %{title: "The leaf", parent: %{identifier: "MT-2"}})
 
       assert %{parent: %{identifier: "MT-1"}, epic: epic, sub_tickets: subs} = read("MT-2")
       assert %{identifier: "MT-1", tickets: [%{identifier: "MT-2", current: true}]} = epic
@@ -195,36 +194,30 @@ defmodule SymphonyElixir.Connected.ReadTest do
       assert %{parent: %{identifier: "MT-2", title: "The middle"}, epic: %{identifier: "MT-2"}, sub_tickets: []} = read("MT-3")
     end
 
-    test "the sub-tickets: done ones first, oldest first, then the open ones in queue order, then the unrecorded ones; cancelled ones left out" do
-      subs =
-        for {id, state} <- [{"MT-2", "Todo"}, {"MT-3", "Done"}, {"MT-4", "Todo"}, {"MT-5", "Canceled"}, {"MT-6", "Done"}, {"MT-7", "Todo"}, {"MT-8", "Done"}] do
-          %{id: id, identifier: id, state: state}
-        end
-
-      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: subs})
-      ticket("MT-2", "Todo", %{title: "Second in line"})
-      ticket("MT-4", "Todo", %{title: "First in line"})
-      ticket("MT-3", "Done", %{title: "Done last", phase_at: @at})
-      ticket("MT-5", "Canceled")
-      ticket("MT-6", "Done", %{title: "Done first", phase_at: DateTime.add(@at, -60)})
+    test "the sub-tickets: done ones first, oldest first, then the open ones in queue order; cancelled ones left out, and a stored list not read" do
+      parent = %{identifier: "MT-1"}
+      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: [%{id: "MT-8", identifier: "MT-8", state: "Done"}]})
+      ticket("MT-2", "Todo", %{title: "Second in line", parent: parent})
+      ticket("MT-4", "Todo", %{title: "First in line", parent: parent})
+      ticket("MT-3", "Done", %{title: "Done last", phase_at: @at, parent: parent})
+      ticket("MT-5", "Canceled", %{parent: parent})
+      ticket("MT-6", "Done", %{title: "Done first", phase_at: DateTime.add(@at, -60), parent: parent})
       :ok = RunStore.move_in_queue("MT-4", :top)
 
       assert [
-               %{identifier: "MT-8", title: nil, state: "Done", situation: nil},
                %{identifier: "MT-6", title: "Done first", state: "Done", situation: "done"},
                %{identifier: "MT-3", title: "Done last", state: "Done"},
                %{identifier: "MT-4", title: "First in line", state: "Todo", situation: "waiting_for_slot"},
-               %{identifier: "MT-2", title: "Second in line", state: "Todo"},
-               %{identifier: "MT-7", title: nil, state: "Todo", situation: nil}
+               %{identifier: "MT-2", title: "Second in line", state: "Todo"}
              ] = read("MT-1").sub_tickets
     end
 
     test "an open sub-ticket holding no queue place follows the placed ones, and a done one with no time of its move leads" do
-      subs = for {id, state} <- [{"MT-2", "Todo"}, {"MT-3", "Todo"}, {"MT-4", "Done"}], do: %{id: id, identifier: id, state: state}
-      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: subs})
-      ticket("MT-2", "Todo", %{title: "No place"})
-      ticket("MT-3", "Todo", %{title: "Placed"})
-      ticket("MT-4", "Done", %{title: "Done, no time"})
+      parent = %{identifier: "MT-1"}
+      ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan"})
+      ticket("MT-2", "Todo", %{title: "No place", parent: parent})
+      ticket("MT-3", "Todo", %{title: "Placed", parent: parent})
+      ticket("MT-4", "Done", %{title: "Done, no time", parent: parent})
 
       records =
         Enum.map(RunStore.list_all_ticket_states(), fn
@@ -282,8 +275,8 @@ defmodule SymphonyElixir.Connected.ReadTest do
   end
 
   test "read_all reads each ticket in order, sub-tickets from the tree and related from the tracked links with what the records know" do
-    ticket("MT-2", "Todo", %{sub_issues: [%{id: "MT-3", identifier: "MT-3", state: "Backlog"}]})
-    ticket("MT-3", "Todo", %{title: "Known"})
+    ticket("MT-2", "Todo")
+    ticket("MT-3", "Todo", %{title: "Known", parent: %{identifier: "MT-2"}})
 
     tracked = %{Connected.build(%{}, nil) | related: [%{identifier: "MT-3", title: nil, state: "Backlog"}, %{identifier: "MT-9", title: "Not known", state: "Done"}]}
 
@@ -294,8 +287,8 @@ defmodule SymphonyElixir.Connected.ReadTest do
   end
 
   test "facts takes the plans the Initiatives read over the same records by default" do
-    ticket("MT-2", "Todo")
-    ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan", sub_issues: [%{id: "MT-2", identifier: "MT-2", state: "Todo"}]})
+    ticket("MT-2", "Todo", %{parent: %{identifier: "MT-1"}})
+    ticket("MT-1", "Waiting on sub-tickets", %{title: "The plan"})
     {:ok, _event} = TicketEvents.record(@repo, "MT-1", "ticket.filed", %{identifier: "MT-2", kind: "split_off"})
 
     assert %{initiatives: [%{identifier: "MT-1"}]} = Read.facts(RunStore.list_all_ticket_states(), Situation.live_facts(%{running: [], retrying: []}))

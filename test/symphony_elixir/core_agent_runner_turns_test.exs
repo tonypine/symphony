@@ -684,15 +684,20 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
   defp assert_agent_runner_stops_after_one_turn(refreshed_state, labels, sub_issues, depends_on \\ [], turns \\ 1) do
     :ok = RunStore.clear()
 
-    # The record holds the parent's state and sub-issues as its turns leave them.
-    :ok =
-      RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", "issue-parent-hold", %{issue_identifier: "MT-249", phase: refreshed_state, sub_issues: sub_issues}))
+    # The record holds the parent's state as its turns leave it.
+    :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", "issue-parent-hold", %{issue_identifier: "MT-249", phase: refreshed_state}))
 
     if depends_on != [] do
       for %{id: id, identifier: identifier, state: state} <- depends_on do
         :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", id, %{issue_identifier: identifier, phase: state}))
         :ok = RunStore.add_dependency("issue-parent-hold", id, :done)
       end
+    end
+
+    # Each sub-ticket's own record names the parent and holds its state.
+    for %{id: id, identifier: identifier, state: state} <- sub_issues do
+      sub = %{issue_identifier: identifier, phase: state, parent: %{identifier: "MT-249"}}
+      :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("default", id, sub))
     end
 
     test_root =
