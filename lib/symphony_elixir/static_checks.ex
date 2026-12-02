@@ -205,9 +205,14 @@ defmodule SymphonyElixir.StaticChecks do
     cond do
       status == 127 or (status != 0 and Regex.match?(@not_found, output)) -> {:unavailable, []}
       status == 0 and not (lists? and String.trim(output) != "") -> {:ok, []}
-      true -> {:findings, findings(tool.parse.(output), output, dirs)}
+      true -> {:findings, findings(tool.parse.(output), unparsed(output, tool), dirs)}
     end
   end
+
+  # The output a tool's own parser found nothing in, without the lines the tool prints while it
+  # works (its `progress`), so the last lines kept are the ones that say what failed.
+  defp unparsed(output, %{progress: progress}), do: output |> String.split(["\r\n", "\n"]) |> Enum.reject(&Regex.match?(progress, String.trim(&1))) |> Enum.join("\n")
+  defp unparsed(output, _tool), do: output
 
   defp findings([], output, _dirs), do: output |> TestRunner.error_lines() |> Enum.take(-@fallback_lines)
   defp findings(parsed, _output, dirs), do: parsed |> Enum.map(&line(&1, dirs)) |> Enum.uniq()

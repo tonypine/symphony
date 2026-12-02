@@ -104,6 +104,16 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert StaticChecks.report(outcome) =~ "go vet (tools): ok\nNo findings.\n"
   end
 
+  test "a failed compile nothing parses in keeps what failed, without the build's progress lines", ctx do
+    groups = StaticChecks.group_by_project("default", ctx.workspace, ctx.files)
+    output = "==> finch\nCompiling 23 files (.ex)\nGenerated finch app\n==> symphony_elixir\nCompiling 498 files (.ex)\n** (CompileError) lib/app.ex: cannot compile module App\n"
+
+    outcome = StaticChecks.fix_and_check(ctx.workspace, groups, command_runner: runner([{"mix compile", {:ok, {output, 1}}}]))
+    by_name = Map.new(outcome.results, &{&1.name, &1})
+
+    assert by_name["mix compile"].findings == ["** (CompileError) lib/app.ex: cannot compile module App"]
+  end
+
   test "a failed tool's findings are file:line lines relative to the workspace, or its last 30 lines when nothing parses", ctx do
     groups = StaticChecks.group_by_project("default", ctx.workspace, ctx.files)
     macos = Path.join(ctx.workspace, "macos")

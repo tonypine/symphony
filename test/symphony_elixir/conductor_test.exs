@@ -458,6 +458,8 @@ defmodule SymphonyElixir.ConductorTest do
       # Symphony's own tools only: Claude's built-in tools and skills stay out.
       assert session_opts[:builtin_tools] == false
       refute Keyword.has_key?(session_opts, :issue)
+      # The session names its ticket, so the ticket tools read the ticket the turn is about.
+      assert session_opts[:issue_id] == ctx.issue_id
       refute File.exists?(folder)
       assert_received {:turn, prompt, turn_opts}
       assert prompt =~ "The junction now: after_coding"

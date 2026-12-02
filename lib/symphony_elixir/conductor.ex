@@ -1899,8 +1899,10 @@ defmodule SymphonyElixir.Conductor do
   defp head(plan), do: with(%{commit_sha: head} <- CiPoller.observed_head(plan.issue_id, repo_key: plan.repo_key), do: head)
 
   # One turn in a harness session of `runs.conductor`'s profile, in an empty folder under the
-  # workspace root, with Symphony's read-only tools alone and no issue: its text candidates and its
-  # tokens. A Grooming turn runs in the ticket's workspace when it has one, which is kept, with
+  # workspace root, with Symphony's read-only tools alone: its text candidates and its tokens. The
+  # session names its ticket by id, so the ticket tools (`ticket_events`, `ticket_plan`,
+  # `ticket_repo`) read the ticket the turn is about; it carries no issue copy. A Grooming turn runs
+  # in the ticket's workspace when it has one, which is kept, with
   # Claude's own tools too, and is not held to one model turn, so it can read the code before it
   # answers.
   defp harness_turn(plan, issue, run_id, prompt, agent_module) do
@@ -1915,7 +1917,8 @@ defmodule SymphonyElixir.Conductor do
     on_message = fn message -> send(owner, {:conductor_message, message}) end
     common = [settings: settings, repo_key: plan.repo_key, run_id: run_id, tool_scope: :read_only]
     tools = [read_only: true, builtin_tools: plan.junction == @grooming]
-    session_opts = [worker_host: nil, run_profile: plan.run_profile] ++ tools ++ common
+    ticket = [issue_id: issue && Map.get(issue, :id)]
+    session_opts = [worker_host: nil, run_profile: plan.run_profile] ++ ticket ++ tools ++ common
     turn_opts = [on_message: on_message, run_kind: "conductor"] ++ common
 
     try do
