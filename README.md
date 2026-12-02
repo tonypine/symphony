@@ -165,7 +165,6 @@ branch name Linear suggests for the ticket; a PR on a branch with any other name
   agent picks one per step and the report names it (`fixture: update-paused`, `live: seed`); a
   `qa:live` or `qa:fixture` label overrides the choice. See
   [Two environments](docs/configuration.md#two-environments-fixtures-and-a-live-server).
-- **Docker runner** — host Symphony with mounted repos, state, logs, and agent credentials.
 - **macOS menu bar app** — start, stop, pause, and resume Symphony from the menu bar, with its status in
   the icon, the Linear key in a file only you can read, optional launch at login, and updates from the menu. See
   [macos/README.md](macos/README.md).
@@ -585,11 +584,6 @@ show `Holding new runs: Anthropic at its 90% reserve, resets ~14:05`. Claude onl
 about 75%, so a lower reserve acts as if set there. Only a provider whose usage Symphony reads takes a
 reserve. Changing the reserve decides the hold again at once from the usage last read, and Lift hold
 on Home lifts it for the rest of its window.
-
-### Docker
-
-The Docker runtime mounts your operator config, repositories, credentials, and agent command into
-the service. See [docker/README.md](docker/README.md).
 
 ## Writing tickets
 
