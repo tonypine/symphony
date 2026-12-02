@@ -2,9 +2,9 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketJourney}
-  alias SymphonyElixir.{TicketPlan, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Message, Steer}
   alias SymphonyElixir.Config.{Cache, Schema}
+  alias SymphonyElixir.{TicketPlan, TicketState}
 
   @on %Schema.Conductor{enabled: true}
 
@@ -394,7 +394,8 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       Steer.create_table()
       run_id = "run-coding-#{ctx.n}"
       put_dispatch("default", ctx.issue_id, kind: :implementation, run_id: run_id)
-      working = fn kind -> fn _id -> %{run_id: run_id, issue_id: ctx.issue_id, run_profile: %{harness: "codex", kind: kind}} end end
+      profile = fn kind -> %{harness: "codex", kind: kind} end
+      working = fn kind -> fn _id -> %{run_id: run_id, issue_id: ctx.issue_id, run_profile: profile.(kind)} end end
       turn = fn replies, more -> answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => replies}, more)) end
 
       # The plan alone steers the run: the new version, its checks and a line saying to work from it.
