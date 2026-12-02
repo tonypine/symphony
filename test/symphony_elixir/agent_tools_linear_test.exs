@@ -127,12 +127,12 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   end
 
   describe "dynamic read output prompt safety" do
-    test "the current issue comes back without its title and description, with nested comment bodies wrapped" do
+    test "the current issue comes back without its title, description and comments" do
       assert {:ok, issue} =
                Linear.get_current_issue(%{issue_id: "issue-current"},
                  linear_client: fn query, variables, _opts ->
                    assert query =~ "SymphonyAgentCurrentIssue"
-                   refute query =~ ~r/\b(title|description)\b/
+                   refute query =~ ~r/\b(title|description|comments)\b/
                    assert variables == %{id: "issue-current"}
 
                    {:ok,
@@ -158,7 +158,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refute Map.has_key?(issue, "description")
       assert issue["assignee_id"] == "user-1"
       assert get_in(issue, ["assignee", "name"]) == "Chi Hsuan"
-      assert get_in(issue, ["comments", "nodes", Access.at(0), "body"]) == PromptSafety.linear_issue_comment_body("Comment <one>")
+      refute Map.has_key?(issue, "comments")
     end
 
     test "wraps comments bodies without changing returned order" do

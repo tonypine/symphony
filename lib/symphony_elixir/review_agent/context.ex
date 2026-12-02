@@ -4,8 +4,8 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   files around it.
 
   The validation evidence is the ticket's record (`SymphonyElixir.TicketEvents`): the `evidence`,
-  `tests.ran` and `step.completed` events its runs recorded, newest last, each with the head it was
-  recorded on.
+  `tests.ran`, `step.completed`, `note` and `check.proved` events recorded on it, newest last, each
+  with the head it was recorded on.
   """
 
   require Logger
@@ -21,7 +21,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   @per_file_min 12
   @per_file_max 160
   @max_evidence_file_bytes 200_000
-  @evidence_types ["evidence", "tests.ran", "step.completed"]
+  @evidence_types ["evidence", "tests.ran", "step.completed", "note", "check.proved"]
   @max_evidence_items 40
   @evidence_text_limit 20_000
   @lock_files ~w[
@@ -684,7 +684,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
 
   defp render_validation_evidence(evidence) do
     """
-    Validation evidence (the ticket's record: evidence, test runs and steps, oldest first):
+    Validation evidence (the ticket's record: evidence, test runs, steps, notes and proved checks, oldest first):
     #{evidence.text}
     """
   end
@@ -934,6 +934,16 @@ defmodule SymphonyElixir.ReviewAgent.Context do
       end
 
     "Evidence: #{field(payload, :caption)}#{proof}"
+  end
+
+  defp evidence_text("note", payload) do
+    tag = if is_binary(field(payload, :tag)), do: " (#{field(payload, :tag)})", else: ""
+    "Note#{tag}: #{field(payload, :text)}"
+  end
+
+  defp evidence_text("check.proved", payload) do
+    how = [field(payload, :test), field(payload, :details)] |> Enum.filter(&is_binary/1) |> Enum.map_join("", &(": " <> &1))
+    "Check #{field(payload, :check_id)} proved by #{field(payload, :by)}#{how}"
   end
 
   # A payload validated on write has atom keys; a stored record may have kept strings.
