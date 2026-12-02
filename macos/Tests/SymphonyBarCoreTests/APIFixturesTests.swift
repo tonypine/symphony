@@ -12,7 +12,8 @@ final class APIFixturesTests: XCTestCase {
         try Data(#"{"counts":{"running":2}}"#.utf8).write(to: directory.appendingPathComponent("state.json"))
         fixtures = APIFixtures(
             directory: root.appendingPathComponent("fixtures"),
-            requestLog: root.appendingPathComponent("qa/api-requests.jsonl")
+            requestLog: root.appendingPathComponent("qa/api-requests.jsonl"),
+            bundledBase: nil
         )
     }
 
@@ -129,11 +130,35 @@ final class APIFixturesTests: XCTestCase {
     }
 
     func testAPagesOwnReadOfOneTicketAndTheReadsThatAreNoViewsStill404() {
-        for path in ["api/v1/SHOP-999", "api/v1/repos/web-shop/tickets/SHOP-999/events", "api/v1/pull_requests/web-shop/9", "api/v1/drain", "api/v1/health", "api/v1/stream", "elsewhere"] {
+        for path in [
+            "api/v1/SHOP-999", "api/v1/repos/web-shop/tickets/SHOP-999/events", "api/v1/repos/web-shop/workflow", "api/v1/pull_requests/web-shop/9",
+            "api/v1/issues/SHOP-999/transcript", "api/v1/artifacts/abc", "api/v1/drain", "api/v1/health", "api/v1/stream", "elsewhere",
+        ] {
             let (data, response) = fixtures.answer(request(path))
             XCTAssertEqual(response.statusCode, 404, path)
             XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("not_found"), path)
         }
+    }
+
+    func testANestedViewsReadNeitherHoldsIsAFixtureFaultToo() throws {
+        let (data, response) = fixtures.answer(request(AuditVerification.path))
+        XCTAssertEqual(response.statusCode, 500)
+        let message = ((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any])?["message"] as? String
+        XCTAssertTrue(message?.contains("/api/v1/audit/verify") == true, message ?? "no message")
+        try writeBase(["api/v1/audit/verify.json": #"{"days":[]}"#])
+        XCTAssertEqual(fixtures.answer(request(AuditVerification.path)).1.statusCode, 200)
+    }
+
+    func testTheBaseTheAppCarriesAnswersWhenNoBaseIsShippedWithTheFixture() throws {
+        let carried = try writeBase(["api/v1/inbox.json": #"{"items":["carried"]}"#], at: root.appendingPathComponent("bundle/QAFixturesBase"))
+        let app = APIFixtures(directory: fixtures.directory, requestLog: fixtures.requestLog, bundledBase: carried)
+        XCTAssertEqual(String(decoding: app.answer(request("api/v1/inbox")).0, as: UTF8.self), #"{"items":["carried"]}"#)
+        XCTAssertNil(app.base?.base, "the carried base has no base of its own")
+        // A base shipped with the fixture, or beside it, answers before the one the app carries.
+        try writeBase(["api/v1/inbox.json": #"{"items":["beside"]}"#])
+        XCTAssertEqual(String(decoding: app.answer(request("api/v1/inbox")).0, as: UTF8.self), #"{"items":["beside"]}"#)
+        // The app's own bundle is where the carried base is looked for by default.
+        XCTAssertEqual(APIFixtures.bundledBaseDirectory?.lastPathComponent, APIFixtures.bundledBaseName)
     }
 
     /// A shared base beside the fixtures, with `files` by path under it.

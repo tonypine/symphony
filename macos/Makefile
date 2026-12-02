@@ -119,6 +119,9 @@ qa-app:
 	cp "$(GALLERY)" "$(APP)/Contents/Helpers/SymphonyGallery"
 	codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(APP)/Contents/Helpers/SymphonyGallery"
 	$(MAKE) gallery-resources GALLERY_RESOURCES="$(APP)/Contents/Resources/GalleryResources"
+	@# The Director fixtures' shared base, which the app reads itself on a QA host whose Symphony ships none (APIFixtures).
+	rm -rf "$(APP)/Contents/Resources/QAFixturesBase"
+	cp -R Tests/Fixtures/director-app/_base "$(APP)/Contents/Resources/QAFixturesBase"
 	codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(APP)"
 	codesign --verify --strict "$(APP)"
 

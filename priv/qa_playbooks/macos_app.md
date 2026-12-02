@@ -13,8 +13,8 @@ worktree's configured app and on apps you launched. They are {{tools}}. What eac
   to the checkout (for example `macos/Tests/Fixtures/director-app/running`), and Symphony copies
   it to the QA VM and launches the app with `SYMPHONY_BAR_QA_API_FIXTURES`
   pointing at the copy (returned as `api_fixtures`). The shared base beside the directory
-  (`_base`) goes with it and answers every read the fixture does not state, so every page of the
-  window loads. The directory may hold only regular files, at most 5 MB, inside the checkout. Optional stand-ins, see "Stand-ins for GitHub, Linear, updates
+  (`_base`) goes with it, and the QA build carries its own copy too, so it answers every read the
+  fixture does not state and every page of the window loads. The directory may hold only regular files, at most 5 MB, inside the checkout. Optional stand-ins, see "Stand-ins for GitHub, Linear, updates
   and the folder picker" below: `gh_stub_port`, `linear_stub_port`, `open_panel_dir`,
   `update_feed_port`, `update_check_interval_seconds`. The app draws in the QA target's
   appearance (dark by default) whatever the host's, for any AppKit app (Symphony injects a library

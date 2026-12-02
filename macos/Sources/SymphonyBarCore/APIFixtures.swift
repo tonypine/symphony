@@ -5,13 +5,14 @@ import Foundation
 /// (a filtered read); without one it answers `<path>.png` or `<path>.jpg` with its
 /// image type (a screenshot's bytes), `<path>.txt` as plain text (a step's output), `<path>.410.json` with a 410 (a
 /// file Symphony no longer keeps). A GET the directory has none of them for is answered from the shared base,
-/// `_base` beside the fixtures (or inside the QA host's copy of one), with the same files: a fixture states only what
+/// `_base` inside the QA host's copy of a fixture, else beside the fixtures, else the copy the QA build carries in its
+/// bundle (`QAFixturesBase`, from `make qa-app`), with the same files: a fixture states only what
 /// its story needs, and the base answers every other read the window makes, so each page draws as a real Symphony's
 /// would. The base's Tickets list holds a row for each ticket file the fixture has (`api/v1/<identifier>.json`). A new
-/// view's read is added to the base in the change that adds the view. A view's read neither holds is a fixture fault:
+/// view's read is added to the base in the change that adds the view. A view's read neither holds, nested or not, is a fixture fault:
 /// a 500 whose message names the read and the fixture, logged with it in the read log, never the 404 that draws
 /// "Update Symphony" (a live Symphony's answer that it predates the read). The 404 stays for the live channel (so the
-/// app reads after each state poll), the drain and health reads, and a page's own read of one ticket, pull request or file; each POST is
+/// app reads after each state poll), the drain and health reads, and a page's own read of one ticket, repository, pull request or file; each POST is
 /// appended to the request log as one JSON line and answered 200, with `<dir>/<path>.json` when there is one, or 409
 /// with `<path>.409.json` when only that is there (Symphony refusing the move). A POST
 /// whose answer changes from one request to the next reads `<path>.1.json` the first time, `<path>.2.json` the second,
@@ -50,10 +51,14 @@ public struct APIFixtures: Equatable {
 
     public let directory: URL
     public let requestLog: URL
+    /// The base the app carries itself (`make qa-app` copies `_base` into the bundle), the last place `base` looks:
+    /// a QA host whose Symphony predates the driver's shipping of `_base` still answers every read.
+    public let bundledBase: URL?
 
-    public init(directory: URL, requestLog: URL) {
+    public init(directory: URL, requestLog: URL, bundledBase: URL? = APIFixtures.bundledBaseDirectory) {
         self.directory = directory.standardizedFileURL
         self.requestLog = requestLog
+        self.bundledBase = bundledBase
     }
 
     /// The read log beside `requestLog`.
@@ -138,28 +143,43 @@ public struct APIFixtures: Equatable {
     /// The error code of a fixture fault's answer.
     static let faultCode = "fixture_missing"
 
+    /// The name of the base's copy in the app's bundle, under `Contents/Resources` (`make qa-app`).
+    public static let bundledBaseName = "QAFixturesBase"
+    /// The base's copy in the running app's bundle, nil outside a bundle.
+    public static var bundledBaseDirectory: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent(bundledBaseName, isDirectory: true)
+    }
+
     /// The shared base the fixtures fall back to for a GET they have no file for: `_base` inside the directory (the
-    /// copy the QA driver ships), else `_base` beside it (the checkout). Nil without one, and for the base itself.
+    /// copy the QA driver ships), else `_base` beside it (the checkout), else the copy the app carries
+    /// (`bundledBase`). Nil without one, and for the base itself.
     public var base: APIFixtures? {
         guard directory.lastPathComponent != Self.baseDirectoryName else { return nil }
         let candidates = [
             directory.appendingPathComponent(Self.baseDirectoryName, isDirectory: true),
             directory.deletingLastPathComponent().appendingPathComponent(Self.baseDirectoryName, isDirectory: true),
-        ]
-        var isDirectory: ObjCBool = false
-        return candidates.first { FileManager.default.fileExists(atPath: $0.path, isDirectory: &isDirectory) && isDirectory.boolValue }
-            .map { APIFixtures(directory: $0, requestLog: requestLog) }
+        ] + (bundledBase.map { [$0] } ?? [])
+        return candidates.first { url in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+        .map { APIFixtures(directory: $0, requestLog: requestLog, bundledBase: nil) }
     }
 
+    /// The reads under `api/v1` whose 404 stays one: the status machine's (the live channel, the drain, health), and
+    /// the families of a page's own read of one ticket, repository, pull request or file, whose 404 says it is unknown.
+    static let ownReadRoots: Set<String> = [
+        String(EventStream.path.dropFirst("api/v1/".count)), "drain", "health", "artifacts", "issues", "pull_requests", "repos", "control",
+    ]
+
     /// Why a GET of `path` that neither the fixture nor the base answers is the fixture's fault, naming the read and
-    /// the fixture; nil for a 404 that stays one: a read that is not a view's (the live channel, the drain), and a
-    /// page's own read of one ticket, pull request or file, whose 404 says it is unknown. The live channel, the drain
-    /// and the health read are the status machine's, not a view's.
+    /// the fixture: any view's read under `api/v1`, nested ones (`api/v1/audit/verify`) too. Nil for a 404 that stays
+    /// one: a read of `ownReadRoots`, and any read that names a ticket (`api/v1/SHOP-410`).
     static func fault(path: String, fixture: String) -> String? {
         let parts = path.split(separator: "/").map(String.init)
-        guard parts.count == 3, parts[0] == "api", parts[1] == "v1",
-              ![EventStream.path, "api/v1/drain", "api/v1/health"].contains(parts.joined(separator: "/")),
-              !isIdentifier(parts[2])
+        guard parts.count >= 3, parts[0] == "api", parts[1] == "v1",
+              !ownReadRoots.contains(parts[2]),
+              !parts.dropFirst(2).contains(where: isIdentifier)
         else { return nil }
         return "The fixture \(fixture) has no answer for GET \(path), and the shared base (\(baseDirectoryName)) has none either."
     }
