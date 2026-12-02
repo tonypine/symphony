@@ -36,6 +36,7 @@ defmodule SymphonyElixir.UsageLimitTest do
     assert UsageLimit.limit_label(%{provider: "anthropic", window: "seven_day"}) == "Claude weekly limit"
     assert UsageLimit.limit_label(%{provider: "anthropic", window: "seven_day_opus"}) == "Claude weekly Opus limit"
     assert UsageLimit.limit_label(%{provider: "anthropic", window: "seven_day_sonnet"}) == "Claude weekly Sonnet limit"
+    assert UsageLimit.limit_label(%{provider: "anthropic", window: "seven_day_fable"}) == "Claude weekly Fable limit"
     assert UsageLimit.limit_label(%{window: nil}) == "Claude usage limit"
     assert UsageLimit.limit_label(%{provider: "openrouter", window: "daily"}) == "OpenRouter daily limit"
     assert UsageLimit.limit_label(%{provider: "openai", window: "five_hour"}) == "OpenAI 5-hour limit"
@@ -757,6 +758,9 @@ defmodule SymphonyElixir.UsageLimitTest do
     test "scope_for_window holds the weekly model windows to their model family" do
       assert UsageLimit.scope_for_window("seven_day_opus") == "opus"
       assert UsageLimit.scope_for_window("seven_day_sonnet") == "sonnet"
+      assert UsageLimit.scope_for_window("seven_day_fable") == "fable"
+      assert UsageLimit.scope_for_window("seven_day_") == :all
+      assert UsageLimit.scope_for_window("seven_day") == :all
       assert UsageLimit.scope_for_window("five_hour") == :all
       assert UsageLimit.scope_for_window(nil) == :all
     end

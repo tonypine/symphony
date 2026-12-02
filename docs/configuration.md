@@ -844,11 +844,14 @@ execution:
   `0.9`): where new runs on that provider stop, as a share of any of its usage windows, so the rest
   of the limit is left for your own sessions. Factory › Providers sets it ("Stop new runs at") and
   draws each usage meter's stop mark there. Only a provider whose usage Symphony reads takes a
-  reserve: `anthropic`, whose windows Claude Code reports, and `opencode-go`, whose windows its
-  usage API reports (below). Any other provider is refused, naming the key (`` `execution.providers.openai.reserve` is not accepted: Symphony can't
+  reserve: `anthropic`, whose windows the Claude Code CLI reports (its usage request, and its runs),
+  and `opencode-go`, whose windows its usage API reports (below). Any other provider is refused, naming the key (`` `execution.providers.openai.reserve` is not accepted: Symphony can't
   read OpenAI's usage ``), and so is a provider no harness reaches.
-  - When a running Claude agent reports a window at or above the reserve, Anthropic is at its
-    reserve until that window resets (plus `resume_margin_seconds`). It is unavailable for new runs
+  - Symphony reads Anthropic's usage from the Claude Code CLI's usage request (no model turn, no
+    tokens) each time the state is asked for, at start, and before a run starts on Anthropic, so a
+    run past the reserve is held even right after a restart. A per-model weekly limit counts as
+    that model family's week and holds only its runs. When that read, or a running Claude agent,
+    reports a window at or above the reserve, Anthropic is at its reserve until that window resets (plus `resume_margin_seconds`). It is unavailable for new runs
     the way a paused provider is: a new run starts on the first fallback of its kind of run that can
     take it, and a ticket with no free fallback reads `Waiting: Anthropic is at its 90% reserve`.
   - Runs in flight and their continuations keep going, and landing runs (`Merging`) still start.
@@ -861,15 +864,15 @@ execution:
   - The state's `providers` list gives each provider's `reserve` and `at_reserve`. Factory › Runs
     says `Anthropic is at its 90 % reserve` on a line on it, and the menu bar
     `Holding new runs: Claude at its 90% reserve, resets ~14:05`.
-  - Limitation: the Claude CLI only reports utilization once it passes its own warning threshold
-    (seen at `0.75`), so a lower reserve behaves as if it were set at that point.
+  - A running Claude agent only reports utilization once it passes its own warning threshold (seen
+    at `0.75`); the usage read above reports it at any level.
   - It replaces `usage_limit.headroom_utilization`, which v0.0.1.998 moves to
     `providers.anthropic.reserve` when Symphony starts (TP-1535).
   - OpenCode Go (TP-1642): Symphony reads its usage from its usage API,
     `GET https://opencode.ai/inference/go/v1/usage` with `OPENCODE_API_KEY` as a bearer token: the
     5-hour (`five_hour`), weekly (`seven_day`) and monthly (`monthly`) windows, each with the share
-    used and its reset. It reads at start, when a run on OpenCode Go starts and ends, and on that
-    run's updates while it works, at most once a minute; there is no poller, and it only reads.
+    used and its reset. It reads each time the state is asked for, at start, before a run on
+    OpenCode Go starts and when one ends; there is no poller, and it only reads.
     The windows show on OpenCode Go's Providers entry as Anthropic's do, and a window at or above
     `providers.opencode-go.reserve` holds it at its reserve the same way, a used-up window too. A
     read that fails (no key, a 401, a 403 for a key Go doesn't cover, no network) keeps the last

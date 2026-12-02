@@ -105,12 +105,6 @@ Application.put_env(:symphony_elixir, :opencode_go_usage_request, fn _url, _opts
   {:error, :network_disabled_in_tests}
 end)
 
-# Tests never start the real claude CLI to read Anthropic's plan usage: a test that needs it
-# passes `:request_fun` or stubs this.
-Application.put_env(:symphony_elixir, :claude_code_usage_request, fn _command, _request, _opts ->
-  {:error, :network_disabled_in_tests}
-end)
-
 # The ticket pull request lookup a repo poll starts never reaches GitHub in tests: a test that
 # needs it passes `:gh_runner` itself.
 Application.put_env(:symphony_elixir, :ticket_pull_request_gh_runner, fn _args, _opts -> {"gh is offline in tests", 1} end)

@@ -79,6 +79,8 @@ defmodule SymphonyElixir.Application do
           # Before the task supervisor too: the Conductor turns its tasks run enter and leave it.
           SymphonyElixir.ConductorGate,
           {Task.Supervisor, name: SymphonyElixir.TaskSupervisor},
+          # After the task supervisor, where it runs each read.
+          SymphonyElixir.ProviderUsage,
           SymphonyElixir.WorkspaceCleanup,
           {SymphonyElixir.Config.Cache, config_watch(system_config, env)},
           SymphonyElixir.AuditLog.Writer,

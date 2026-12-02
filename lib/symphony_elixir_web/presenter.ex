@@ -18,6 +18,8 @@ defmodule SymphonyElixirWeb.Presenter do
     ModelNames,
     Orchestrator,
     Pauses,
+    Providers,
+    ProviderUsage,
     PrWatch,
     Quality,
     ReleaseBuild,
@@ -71,9 +73,11 @@ defmodule SymphonyElixirWeb.Presenter do
   def state_payload(orchestrator, snapshot_timeout_ms, stray_processes \\ StrayProcesses, inbox \\ Inbox, setup \\ Setup, github_updates \\ []) do
     now = DateTime.utc_now()
     generated_at = now |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    usage_reads = read_provider_usage()
 
     case Orchestrator.snapshot(orchestrator, snapshot_timeout_ms) do
       %{} = snapshot ->
+        usage = Task.await_many(usage_reads, :infinity)
         run_history = Map.get(snapshot, :run_history, [])
         blocked = Map.get(snapshot, :blocked, [])
         shipped_today = Map.get(snapshot, :shipped_today, [])
@@ -126,7 +130,7 @@ defmodule SymphonyElixirWeb.Presenter do
           conductor_runs: ConductorGate.status().running,
           repositories: Enum.map(repositories, &repository_payload/1),
           all_repositories_paused: repositories != [] and Enum.all?(repositories, & &1.pause),
-          providers: snapshot |> Map.get(:providers, []) |> Enum.map(&provider_state_payload/1),
+          providers: snapshot |> Map.get(:providers, []) |> Enum.map(&(&1 |> with_usage(usage) |> provider_state_payload())),
           usage_limits: snapshot |> Map.get(:usage_limits, []) |> Enum.map(&usage_limit_payload(&1, now)),
           stray_processes: stray_processes |> StrayProcesses.warnings() |> Enum.map(&Map.delete(&1, :start_time)),
           budget: normalize_budget(Map.get(snapshot, :budget)),
@@ -671,6 +675,20 @@ defmodule SymphonyElixirWeb.Presenter do
   @spec provider_payload(%{provider: String.t(), pause: map() | nil}) :: map()
   def provider_payload(%{provider: provider} = status) do
     %{provider: provider, name: AgentProviders.display_name(provider), paused: not is_nil(status.pause), pause: pause_payload(status)}
+  end
+
+  # Each provider's usage, read from the provider when the state is asked for, in this process and
+  # beside the orchestrator's snapshot, never inside it (`SymphonyElixir.ProviderUsage.windows/2`:
+  # a read in flight is joined, and one that fails or is slow answers the latest reading).
+  defp read_provider_usage do
+    for provider <- ProviderUsage.providers(), do: Task.async(fn -> {provider, ProviderUsage.windows(provider)} end)
+  end
+
+  defp with_usage(%{provider: provider} = entry, usage) do
+    case List.keyfind(usage, provider, 0) do
+      {^provider, windows} -> Providers.put_usage_windows(entry, windows)
+      nil -> entry
+    end
   end
 
   @doc """

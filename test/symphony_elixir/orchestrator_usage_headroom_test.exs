@@ -51,9 +51,9 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
     )
   end
 
-  defp start_orchestrator(ctx, name) do
+  defp start_orchestrator(ctx, name, opts \\ []) do
     clock = ctx.clock
-    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, name), clock: fn -> Agent.get(clock, & &1) end)
+    {:ok, pid} = Orchestrator.start_link([name: Module.concat(__MODULE__, name), clock: fn -> Agent.get(clock, & &1) end] ++ opts)
 
     on_exit(fn ->
       try do
@@ -625,43 +625,27 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
       assert log =~ "HTTP 403"
     end
 
-    test "it is read at boot, when a run on it starts and ends, and while it works at most once a minute", ctx do
+    test "it is read at boot and when a run on it ends; a working run's updates read nothing", ctx do
       test = self()
       windows = go_windows(ctx, 0.5)
 
-      Application.put_env(:symphony_elixir, :provider_usage_reader, fn provider ->
+      reader = fn provider ->
         send(test, {:usage_read, provider})
-        {:ok, windows}
-      end)
+        if provider == "opencode-go", do: {:ok, windows}, else: {:error, :rate_limits_unavailable}
+      end
 
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :provider_usage_reader) end)
       go_workflow!(ctx, %{"opencode-go": %{reserve: 0.9}})
-      pid = start_orchestrator(ctx, :GoTriggersOrchestrator)
+      pid = start_orchestrator(ctx, :GoTriggersOrchestrator, provider_usage: start_reader!(reader))
 
-      # Boot.
+      # Boot: both providers.
+      assert_receive {:usage_read, "anthropic"}, 5_000
       assert_receive {:usage_read, "opencode-go"}, 5_000
       wait_until(fn -> :sys.get_state(pid).usage_windows[{"opencode-go", "five_hour"}] end)
 
-      # A run on Anthropic reads nothing of OpenCode Go's.
-      claude = issue("issue-go-claude", "MT-GO-CLAUDE")
-      start_run!(pid, claude, %{run_profile: %{@go_run | provider: "anthropic"}})
-      send(pid, {:codex_worker_update, claude.id, %{event: :notification, timestamp: DateTime.utc_now(), payload: "working"}})
-      :sys.get_state(pid)
-      refute_receive {:usage_read, _provider}, 200
-
-      # A run on OpenCode Go working: its first update within the minute after boot reads nothing;
-      # a minute later it reads, and once more only after another minute.
+      # A run on OpenCode Go working reads nothing.
       go = issue("issue-go-run", "MT-GO-RUN")
       {worker_pid, worker_ref} = start_run!(pid, go, %{run_profile: @go_run})
-      update = %{event: :notification, timestamp: DateTime.utc_now(), payload: "working"}
-      send(pid, {:codex_worker_update, go.id, update})
-      :sys.get_state(pid)
-      refute_receive {:usage_read, _provider}, 200
-
-      set_clock(ctx, DateTime.add(ctx.now, 61))
-      send(pid, {:codex_worker_update, go.id, update})
-      send(pid, {:codex_worker_update, go.id, update})
-      assert_receive {:usage_read, "opencode-go"}, 5_000
+      send(pid, {:codex_worker_update, go.id, %{event: :notification, timestamp: DateTime.utc_now(), payload: "working"}})
       :sys.get_state(pid)
       refute_receive {:usage_read, _provider}, 200
 
@@ -671,6 +655,336 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
         assert_receive {:usage_read, "opencode-go"}, 5_000
         :sys.get_state(pid)
       end)
+    end
+  end
+
+  describe "a fresh read before a run starts (TP-1735)" do
+    # A reader whose reads wait for the test's answer: each read tells the test it started.
+    defp gated_reader do
+      test = self()
+
+      fn provider ->
+        send(test, {:usage_read, provider, self()})
+
+        receive do
+          {:answer, result} -> result
+        after
+          15_000 -> {:error, :timeout}
+        end
+      end
+    end
+
+    defp failed_read(_provider), do: {:error, :timeout}
+
+    defp anthropic_windows(ctx, weekly) do
+      %{"seven_day" => %{status: "allowed", utilization: weekly, resets_at: DateTime.add(ctx.now, 3 * 86_400)}}
+    end
+
+    # Starts the orchestrator with one ticket ready on Anthropic, right after a start with no run
+    # having reported usage: the first walk finds the boot read of Anthropic still in flight, so the
+    # ticket waits for it. OpenCode Go's boot read answers no key. Returns the orchestrator, the
+    # ticket and the Anthropic read, which the test answers.
+    defp waiting_for_read!(ctx, name) do
+      write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+      ticket = issue("issue-fresh-#{name}", "MT-FRESH-#{name}", %{state: "Todo"})
+      tracked!([ticket])
+      pid = start_orchestrator(ctx, name, provider_usage: start_reader!(gated_reader()))
+
+      assert_receive {:usage_read, "opencode-go", go_reader}, 5_000
+      send(go_reader, {:answer, {:error, :no_key}})
+      assert_receive {:usage_read, "anthropic", reader}, 5_000
+
+      state = wait_until(fn -> Map.has_key?(:sys.get_state(pid).slot_waiting, ticket.id) and :sys.get_state(pid) end)
+      assert state.slot_waiting[ticket.id].reason == "reading Anthropic's usage before the run starts"
+      assert {:pending, _since} = state.usage_reads["anthropic"]
+      {pid, ticket, reader}
+    end
+
+    defp runs_for(issue_id), do: Enum.filter(RunStore.list_runs(:all), &(&1.issue_id == issue_id))
+
+    test "right after a start, a ticket whose fresh read is at the reserve is held, not started", ctx do
+      capture_log(fn ->
+        {pid, ticket, reader} = waiting_for_read!(ctx, :FreshHeldOrchestrator)
+
+        # The read is in flight and the orchestrator still answers; no run starts, and a walk meanwhile
+        # asks for no second read.
+        assert %{running: []} = GenServer.call(pid, :snapshot)
+        send(pid, :tick)
+        await_boot_poll(pid)
+        assert {:pending, _since} = :sys.get_state(pid).usage_reads["anthropic"]
+        refute_received {:usage_read, "anthropic", _reader}
+        assert runs_for(ticket.id) == []
+
+        send(reader, {:answer, {:ok, anthropic_windows(ctx, 0.95)}})
+        wait_until(fn -> :sys.get_state(pid).usage_limits[@anthropic] end)
+        hold = :sys.get_state(pid).usage_limits[@anthropic]
+        assert %{phase: :headroom, window: "seven_day", utilization: 0.95, reserve: 0.9} = hold
+        wait_until(fn -> match?(%{rule: :usage_limit}, :sys.get_state(pid).dispatch_skipped[ticket.id]) end)
+        assert runs_for(ticket.id) == []
+
+        # A ticket the hold holds is skipped before the read check: a walk asks for no read.
+        send(pid, :tick)
+        await_boot_poll(pid)
+        refute_receive {:usage_read, "anthropic", _reader}, 300
+        assert match?(%{rule: :usage_limit}, :sys.get_state(pid).dispatch_skipped[ticket.id])
+      end)
+    end
+
+    # A failure retry Symphony kept from before the restart, due at once: it comes due right after the
+    # start, while the boot read of Anthropic is in flight, and waits for that read with its attempt.
+    defp retry_waiting_for_read!(ctx, name) do
+      write_headroom_workflow!(ctx, poll_interval_ms: 60_000)
+      ticket = issue("issue-retry-#{name}", "MT-RETRY-#{name}")
+      tracked!([ticket])
+      due_at = DateTime.add(DateTime.utc_now(), -60, :second)
+      persisted = %{repo_key: Config.repo_key!(), issue_id: ticket.id, identifier: ticket.identifier, attempt: 2, due_at: due_at, error: "agent exited: :boom"}
+      :ok = RunStore.put_retry(persisted)
+      on_exit(fn -> RunStore.delete_retry(persisted.repo_key, ticket.id) end)
+
+      pid = start_orchestrator(ctx, name, provider_usage: start_reader!(gated_reader()))
+      assert_receive {:usage_read, "opencode-go", go_reader}, 5_000
+      send(go_reader, {:answer, {:error, :no_key}})
+      assert_receive {:usage_read, "anthropic", reader}, 5_000
+
+      waiting = wait_until(fn -> :sys.get_state(pid).slot_waiting[ticket.id] end)
+      assert %{attempt: 2, reason: "reading Anthropic's usage before the run starts"} = waiting
+      assert runs_for(ticket.id) == []
+      {pid, ticket, reader}
+    end
+
+    test "right after a start, a retry waits for the fresh read: held at the reserve, started below it or on a failed read", ctx do
+      capture_log(fn ->
+        {pid, ticket, reader} = retry_waiting_for_read!(ctx, :RetryHeldOrchestrator)
+
+        # The retry joined the read in flight: no second read.
+        refute_receive {:usage_read, "anthropic", _reader}, 300
+
+        send(reader, {:answer, {:ok, anthropic_windows(ctx, 0.95)}})
+        state = wait_until(fn -> match?(%{usage_limit_key: @anthropic}, :sys.get_state(pid).retry_attempts[ticket.id]) and :sys.get_state(pid) end)
+        assert %{attempt: 2} = state.retry_attempts[ticket.id]
+        assert MapSet.member?(state.claimed, ticket.id)
+        assert runs_for(ticket.id) == []
+
+        # The held retry asks for no read when a walk passes it.
+        send(pid, :tick)
+        await_boot_poll(pid)
+        refute_receive {:usage_read, "anthropic", _reader}, 300
+        GenServer.stop(pid)
+
+        # The next starts begin with no hold and no retry kept from this one.
+        RunStore.put_usage_limits(%{})
+        RunStore.delete_retry(Config.repo_key!(), ticket.id)
+
+        answers = [
+          {:RetryBelowOrchestrator, {:ok, anthropic_windows(ctx, 0.5)}},
+          {:RetryFailedOrchestrator, {:error, :timeout}}
+        ]
+
+        for {name, answer} <- answers do
+          {pid, ticket, reader} = retry_waiting_for_read!(ctx, name)
+          send(reader, {:answer, answer})
+          wait_until(fn -> runs_for(ticket.id) != [] end)
+          assert :sys.get_state(pid).usage_limits == %{}
+          GenServer.stop(pid)
+        end
+      end)
+    end
+
+    test "a continuation retry starts without waiting for a read", ctx do
+      write_headroom_workflow!(ctx)
+      pid = start_orchestrator(ctx, :ContinuationReadOrchestrator, provider_usage: start_reader!(&failed_read/1))
+      continuing = issue("issue-fresh-continue", "MT-FRESH-CONTINUE")
+      tracked!([continuing])
+      state = %{:sys.get_state(pid) | usage_reads: %{}}
+      assert Orchestrator.usage_read_gate_for_test(state, continuing) == "anthropic"
+
+      metadata = %{identifier: continuing.identifier, continuation: true}
+      assert {:noreply, state} = Orchestrator.handle_retry_issue_for_test(state, continuing.id, 1, metadata, fn _ids -> {:ok, [continuing]} end)
+      assert Map.has_key?(state.running, continuing.id)
+      refute Map.has_key?(state.slot_waiting, continuing.id)
+    end
+
+    test "with the fresh read below the reserve, or a failed read, the ticket starts", ctx do
+      capture_log(fn ->
+        answers = [
+          {:FreshBelowOrchestrator, {:ok, anthropic_windows(ctx, 0.5)}},
+          {:FreshFailedOrchestrator, {:error, :timeout}}
+        ]
+
+        for {name, answer} <- answers do
+          {pid, ticket, reader} = waiting_for_read!(ctx, name)
+          assert runs_for(ticket.id) == []
+
+          send(reader, {:answer, answer})
+          wait_until(fn -> runs_for(ticket.id) != [] end)
+          assert :sys.get_state(pid).usage_limits == %{}
+          GenServer.stop(pid)
+        end
+      end)
+    end
+
+    test "a read that never answers holds nothing past its wait, and the next start asks again", ctx do
+      capture_log(fn ->
+        {pid, ticket, reader} = waiting_for_read!(ctx, :FreshStuckOrchestrator)
+        {:pending, ref} = :sys.get_state(pid).usage_reads["anthropic"]
+
+        # The end of an earlier wait is ignored.
+        send(pid, {:usage_read_wait_over, "anthropic", make_ref()})
+        assert {:pending, ^ref} = :sys.get_state(pid).usage_reads["anthropic"]
+        assert runs_for(ticket.id) == []
+
+        # The wait runs out: the ticket starts, as on a failed read.
+        send(pid, {:usage_read_wait_over, "anthropic", ref})
+        wait_until(fn -> runs_for(ticket.id) != [] end)
+
+        # The next ticket asks for a read again and waits for it, here joining the read still in
+        # flight; its answer at the reserve holds the ticket.
+        next = issue("issue-fresh-next", "MT-FRESH-NEXT", %{state: "Todo"})
+        tracked!([ticket, next])
+        send(pid, :tick)
+        waiting = wait_until(fn -> :sys.get_state(pid).slot_waiting[next.id] end)
+        assert waiting.reason == "reading Anthropic's usage before the run starts"
+        assert {:pending, new_ref} = :sys.get_state(pid).usage_reads["anthropic"]
+        assert new_ref != ref
+
+        send(reader, {:answer, {:ok, anthropic_windows(ctx, 0.95)}})
+        wait_until(fn -> match?(%{rule: :usage_limit}, :sys.get_state(pid).dispatch_skipped[next.id]) end)
+        assert runs_for(next.id) == []
+      end)
+    end
+
+    test "the wait for a read ends by itself: a read that never answers lets the run start", ctx do
+      capture_log(fn ->
+        write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+        ticket = issue("issue-fresh-timer", "MT-FRESH-TIMER", %{state: "Todo"})
+        tracked!([ticket])
+        reader = start_reader!(gated_reader())
+        pid = start_orchestrator(ctx, :FreshTimerOrchestrator, provider_usage: reader, usage_read_wait_ms: 200)
+
+        assert_receive {:usage_read, "anthropic", _reader}, 5_000
+        wait_until(fn -> runs_for(ticket.id) != [] end)
+        assert :sys.get_state(pid).usage_limits == %{}
+      end)
+    end
+
+    # A reader that starts after the orchestrator subscribed, or never did: the read before a start
+    # still answers the orchestrator, and its answer at the reserve holds the ticket.
+    defp held_by_a_later_reader!(ctx, pid, reader_name, ticket_name) do
+      start_supervised!({SymphonyElixir.ProviderUsage, name: reader_name, reader: gated_reader()}, id: reader_name)
+      assert :sys.get_state(reader_name).subscribers == %{}
+
+      ticket = issue("issue-#{ticket_name}", "MT-#{ticket_name}", %{state: "Todo"})
+      tracked!([ticket])
+      send(pid, :tick)
+      assert_receive {:usage_read, "anthropic", reader}, 5_000
+      send(reader, {:answer, {:ok, anthropic_windows(ctx, 0.95)}})
+
+      wait_until(fn -> match?(%{rule: :usage_limit}, :sys.get_state(pid).dispatch_skipped[ticket.id]) end)
+      assert %{phase: :headroom, utilization: 0.95} = :sys.get_state(pid).usage_limits[@anthropic]
+      assert runs_for(ticket.id) == []
+    end
+
+    test "a reader that restarts after boot still answers the read before a start, and holds at the reserve", ctx do
+      capture_log(fn ->
+        write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+        tracked!([])
+        name = Module.concat(__MODULE__, RestartedReader)
+        start_supervised!({SymphonyElixir.ProviderUsage, name: name, reader: &failed_read/1}, id: name)
+        pid = start_orchestrator(ctx, :RestartedReaderOrchestrator, provider_usage: name)
+        assert Map.has_key?(:sys.get_state(name).subscribers, pid)
+
+        # The new reader does not know the orchestrator subscribed to the one before it.
+        :ok = stop_supervised(name)
+        held_by_a_later_reader!(ctx, pid, name, "RESTARTED")
+      end)
+    end
+
+    test "a reader not running at boot that starts later answers the read before a start, and holds at the reserve", ctx do
+      capture_log(fn ->
+        write_headroom_workflow!(ctx, tracker_active_states: ["Todo", "In Progress"], poll_interval_ms: 60_000)
+        tracked!([])
+        name = Module.concat(__MODULE__, LateReader)
+        pid = start_orchestrator(ctx, :LateReaderOrchestrator, provider_usage: name)
+        held_by_a_later_reader!(ctx, pid, name, "LATE")
+      end)
+    end
+
+    test "a landing run, a provider with no reserve and one Symphony can't read start without a read", ctx do
+      write_headroom_workflow!(ctx)
+      pid = start_orchestrator(ctx, :FreshGateOrchestrator, provider_usage: start_reader!(&failed_read/1))
+      state = :sys.get_state(pid)
+
+      assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-new", "MT-NEW", %{state: "Todo"})) == "anthropic"
+      assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-land", "MT-LAND", %{state: "Merging"})) == nil
+      assert Orchestrator.usage_read_gate_for_test(%{state | usage_reads: %{"anthropic" => :read}}, issue("issue-fresh-read", "MT-READ")) == nil
+
+      # A ticket of a repo whose settings do not load is left to the dispatch, which revalidates it first.
+      assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-unknown", "MT-UNKNOWN", %{repo_key: "no-such-repo"})) == nil
+
+      write_headroom_workflow!(ctx, execution_providers: nil)
+      assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-none", "MT-NONE")) == nil
+
+      openrouter = %{"implementation" => %{"provider" => "openrouter", "model" => "acme/model"}}
+      write_headroom_workflow!(ctx, agent_run_profiles: openrouter)
+      assert Orchestrator.usage_read_gate_for_test(state, issue("issue-fresh-openrouter", "MT-OPENROUTER")) == nil
+    end
+
+    test "with no usage reader running, the orchestrator starts and says so", ctx do
+      write_headroom_workflow!(ctx)
+
+      log =
+        capture_log(fn ->
+          pid = start_orchestrator(ctx, :NoReaderOrchestrator, provider_usage: Module.concat(__MODULE__, NoReader))
+          assert Process.alive?(pid)
+        end)
+
+      assert log =~ "Provider usage reader not running; usage is read from runs only"
+    end
+
+    test "a reading a run sends counts at its time: it shows in the state and holds at the reserve", ctx do
+      write_headroom_workflow!(ctx)
+      Application.put_env(:symphony_elixir, :provider_usage_reader, fn _provider -> {:error, :timeout} end)
+
+      on_exit(fn ->
+        Application.delete_env(:symphony_elixir, :provider_usage_reader)
+        :sys.replace_state(SymphonyElixir.ProviderUsage, &%{&1 | latest: %{}})
+      end)
+
+      capture_log(fn ->
+        pid = start_orchestrator(ctx, :RunReadingOrchestrator)
+        running = issue("issue-run-reading", "MT-RUN-READING")
+        start_run!(pid, running)
+        resets_at = DateTime.add(ctx.now, 3600)
+        send(pid, {:codex_worker_update, running.id, warning_update(0.92, resets_at)})
+        assert %{phase: :headroom, window: "five_hour"} = :sys.get_state(pid).usage_limits[@anthropic]
+
+        # The state's read fails: the run's reading is shown, not an empty list.
+        :sys.get_state(SymphonyElixir.ProviderUsage)
+        payload = SymphonyElixirWeb.Presenter.state_payload(Module.concat(__MODULE__, :RunReadingOrchestrator), 15_000)
+        anthropic = Enum.find(payload.providers, &(&1.provider == "anthropic"))
+        assert anthropic.usage_windows == [%{name: "five_hour", utilization: 0.92, resets_at: DateTime.to_iso8601(resets_at)}]
+      end)
+    end
+
+    test "a per-model weekly window at the reserve holds that model's runs, not the others", ctx do
+      write_headroom_workflow!(ctx)
+      pid = start_orchestrator(ctx, :ScopedWeekOrchestrator, provider_usage: start_reader!(&failed_read/1))
+
+      windows = %{
+        "seven_day" => %{status: "allowed", utilization: 0.61, resets_at: DateTime.add(ctx.now, 5 * 86_400)},
+        "seven_day_opus" => %{status: "allowed", utilization: 0.93, resets_at: DateTime.add(ctx.now, 5 * 86_400)}
+      }
+
+      capture_log(fn ->
+        send(pid, {:provider_usage_read, "anthropic", {:ok, windows}})
+        :sys.get_state(pid)
+      end)
+
+      state = :sys.get_state(pid)
+      assert %{phase: :headroom, scope: "opus", window: "seven_day_opus", utilization: 0.93} = state.usage_limits[{"anthropic", "opus"}]
+      refute Map.has_key?(state.usage_limits, @anthropic)
+      assert UsageLimit.holding(state.usage_limits, %{provider: "anthropic", model: "claude-opus-5-5"})
+      refute UsageLimit.holding(state.usage_limits, %{provider: "anthropic", model: "claude-sonnet-5-5"})
     end
   end
 
@@ -854,6 +1168,13 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
       assert RunStore.put_headroom_lifts(%{}) == :ok
       assert RunStore.get_headroom_lifts() == %{}
     end
+  end
+
+  # A usage reader of the test's own (`SymphonyElixir.ProviderUsage`), reading with `reader`.
+  defp start_reader!(reader) do
+    name = Module.concat(__MODULE__, "Reader#{System.unique_integer([:positive])}")
+    start_supervised!({SymphonyElixir.ProviderUsage, name: name, reader: reader}, id: name)
+    name
   end
 
   # The tickets Linear returns, each filed in Symphony's record, which dispatch and a retry read.

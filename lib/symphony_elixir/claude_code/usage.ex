@@ -40,7 +40,12 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   The captured answer also holds a `limits` list beside the named windows (`weekly_all`, and
   `weekly_scoped` with a `scope.model`). A per-model weekly limit is only there: that answer gave
   `weekly_scoped` at 71% while `seven_day` read 61%, and `seven_day_opus` and `seven_day_sonnet`
-  were `null`. This read keeps the named windows only; reading `limits` is for TP-1735.
+  were `null`. So the read also takes each `weekly_scoped` entry (TP-1735), as the window
+  `seven_day_<family>` of its model's family (`claude-opus-4-5` fills `seven_day_opus`), with its
+  `percent` (the same 0-100 scale) and `resets_at`; when a named window of that family is there
+  too, the higher utilization is kept. `weekly_all` is `seven_day` and is not read twice. A
+  `seven_day_<family>` window holds only that family's runs at the reserve
+  (`SymphonyElixir.UsageLimit.scope_for_window/1`).
 
   ## Why this way
 
@@ -68,14 +73,15 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   with a utilization outside 0 to 100 or a `resets_at` that is not ISO 8601, is left out; an answer with no readable window is
   `{:error, :invalid_body}`, and one without a plan login `{:error, :rate_limits_unavailable}`.
 
-  Tests swap the outside call with the `:claude_code_usage_request` app env or the `:request_fun`
-  option, a `(command, request, opts) -> {:ok, answer} | {:error, reason}` function given the CLI
+  In QA mode no Claude process is started: the read is answered locally
+  (`default_request/1`). Tests swap the outside call with the `:claude_code_usage_request` app env
+  or the `:request_fun` option, a `(command, request, opts) -> {:ok, answer} | {:error, reason}` function given the CLI
   command, the control request and the read's options, answering the control response's
   `response` map. `request/3` is the real call; a crash while it runs the CLI comes back as an
   error tuple, never as an exit of the caller.
   """
 
-  alias SymphonyElixir.AgentEnv
+  alias SymphonyElixir.{AgentEnv, OpenRouter}
 
   @command "claude"
   @args ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
@@ -102,12 +108,34 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   """
   @spec read(keyword()) :: {:ok, windows()} | {:error, term()}
   def read(opts \\ []) do
-    request_fun = Keyword.get(opts, :request_fun) || Application.get_env(:symphony_elixir, :claude_code_usage_request, &request/3)
+    request_fun = Keyword.get(opts, :request_fun) || Application.get_env(:symphony_elixir, :claude_code_usage_request) || default_request(System.get_env())
     request_id = "symphony-usage-" <> Integer.to_string(System.unique_integer([:positive]))
 
     case safe_request(request_fun, Keyword.get(opts, :command, @command), control_request(request_id), opts) do
       {:ok, answer} -> parse(answer)
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  A stand-in for the CLI call that never starts a process and answers as a CLI with no plan login
+  does. The test config sets it, so the app's boot read never starts the real CLI: `mix test`
+  boots the app before the test helper runs.
+  """
+  @spec signed_out_request(String.t(), map(), keyword()) :: {:ok, map()}
+  def signed_out_request(_command, _request, _opts), do: {:ok, %{"rate_limits_available" => false, "rate_limits" => nil}}
+
+  @doc """
+  The outside call a read makes with no other set: in QA mode
+  (`SymphonyElixir.OpenRouter.qa_base_url/1`) a local answer
+  (`SymphonyElixir.OpenRouter.Stub.claude_code_usage/1`), so QA never starts a Claude process or
+  calls Anthropic; else `request/3`, the CLI.
+  """
+  @spec default_request(%{optional(String.t()) => String.t()}) :: request_fun()
+  def default_request(env) do
+    case OpenRouter.qa_base_url(env) do
+      nil -> &__MODULE__.request/3
+      _qa -> fn _command, _request, _opts -> {:ok, OpenRouter.Stub.claude_code_usage(DateTime.utc_now())} end
     end
   end
 
@@ -141,7 +169,8 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   end
 
   def parse(%{"rate_limits" => %{} = rate_limits}) do
-    windows = for name <- @window_names, window = window(Map.get(rate_limits, name)), into: %{}, do: {name, window}
+    named = for name <- @window_names, window = window(Map.get(rate_limits, name)), into: %{}, do: {name, window}
+    windows = rate_limits |> Map.get("limits") |> scoped_windows() |> Enum.reduce(named, &put_higher/2)
     if windows == %{}, do: {:error, :invalid_body}, else: {:ok, windows}
   end
 
@@ -221,6 +250,33 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   end
 
   defp window(_window), do: nil
+
+  # A per-model weekly limit (`kind: weekly_scoped` with a `scope.model`) as the window of its
+  # model's family, `seven_day_<family>`: the family is the model id's first word after `claude-`
+  # (`claude-opus-4-5` is `opus`). `percent` has the same 0-100 scale as a named window's
+  # `utilization`. An entry whose model names no family, or whose values can't be read, is left out.
+  defp scoped_windows(limits) when is_list(limits) do
+    for %{"kind" => "weekly_scoped", "scope" => %{"model" => %{"id" => model_id}}, "percent" => percent, "resets_at" => resets_at} <- limits,
+        family = model_family(model_id),
+        window = window(%{"utilization" => percent, "resets_at" => resets_at}),
+        do: {"seven_day_" <> family, window}
+  end
+
+  defp scoped_windows(_limits), do: []
+
+  defp model_family(model_id) when is_binary(model_id) do
+    case Regex.run(~r/^(?:claude-)?([a-z]+)(?:-|$)/, String.downcase(model_id)) do
+      [_match, family] when family != "claude" -> family
+      _none -> nil
+    end
+  end
+
+  defp model_family(_model_id), do: nil
+
+  # A family named by both a window and a scoped limit keeps the higher utilization.
+  defp put_higher({name, window}, windows) do
+    Map.update(windows, name, window, fn named -> if window.utilization > named.utilization, do: window, else: named end)
+  end
 
   # The answer gives no status: a window is spent once it reaches 100%.
   defp status(utilization) when utilization == 100, do: "rejected"

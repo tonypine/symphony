@@ -4689,15 +4689,28 @@ operator's own sessions: the provider is at its reserve.
   moved out or raised. Emit one `usage_limit_headroom` notification when it is created and one
   `usage_limit_resumed` when it clears.
 
-OpenCode Go's windows come from its usage API instead of a run's events (TP-1642):
-`GET https://opencode.ai/inference/go/v1/usage` with the provider's key, whose `rolling`, `weekly`
-and `monthly` meters (`status` `ok` or `rate-limited`, `percent`, `resetsAt`) become the windows
-`five_hour`, `seven_day` and `monthly` (`utilization = percent / 100`). Symphony reads it at startup,
-when a run on `opencode-go` starts or ends, and on that run's worker updates at most once a minute,
-never on a timer of its own, and only reads. The windows are kept under `opencode-go`, and with
-`execution.providers.opencode-go.reserve` set a window at or above it creates the headroom hold
-above under that provider, counting a `rate-limited` window too. A failed read keeps the last
-windows and holds or fails no run.
+Symphony also reads each provider's usage from the provider itself when it is asked for
+(TP-1642, TP-1735), never on a timer and never from a copy:
+- Anthropic: the Claude Code CLI's `get_usage` control request (no model turn, no tokens), whose
+  `five_hour`, `seven_day`, `seven_day_opus` and `seven_day_sonnet` windows give `utilization` as a
+  percentage; each per-model weekly limit in its `rate_limits.limits` (`kind: weekly_scoped` with a
+  `scope.model`) is the window `seven_day_<family>` of that model's family, keeping the higher
+  utilization when a named window of the family is there too. A `seven_day_<family>` window holds
+  only that family's runs. In QA mode the read is answered locally, with no Claude process.
+- OpenCode Go: its usage API, `GET https://opencode.ai/inference/go/v1/usage` with the provider's
+  key, whose `rolling`, `weekly` and `monthly` meters (`status` `ok` or `rate-limited`, `percent`,
+  `resetsAt`) become the windows `five_hour`, `seven_day` and `monthly` (`utilization = percent /
+  100`). It only reads.
+- A read is made each time the state is built, at startup, when a run on the provider ends, and
+  before a run starts on a provider that has a reserve. Calls that arrive while a read of the same
+  provider is in flight share it. The read runs apart from the orchestrator, which never waits on
+  it: a run about to start waits in its place (keeping the slot it would take) until the read
+  answers, then starts or is held by the hold the read placed. A read that fails, or does not answer
+  within a minute, holds nothing by itself.
+- With `execution.providers.<provider>.reserve` set, a window read at or above it creates the
+  headroom hold above under that provider, counting a used-up window too. A run's own
+  `rate_limit_event` still counts as a reading at its time. When a read fails, the latest reading
+  from either path is shown; a provider read and reported by no run shows no window.
 - Show it in the status surfaces as `Holding new runs: Anthropic at its 90% reserve, resets ~14:05`,
   and as a blocker line `Anthropic at its 90% reserve: holding new runs`.
 - The Claude CLI only reports utilization once it passes its own warning threshold (seen at
@@ -6081,10 +6094,10 @@ SHOULD return:
 - `providers` (every provider some harness reaches, in use first, then not in use), each with
   `provider`, `name`, `in_use` (a kind of run or one of its fallbacks names it), `paused` and
   `paused_since` (the Director's pause of the provider), `held` and `held_until` (a usage limit
-  holds it, until the latest resume time of its holds), `usage_windows` (each window Symphony read
-  for it from its runs or its usage API: `name`, `utilization` from 0 to 1, `resets_at`; shortest
-  first: `five_hour`, the `seven_day` weeks, `monthly`, then any other by name; empty when it can
-  read none), `harnesses` (those that reach it), `kinds` and `fallback_for` (the kinds of run whose own
+  holds it, until the latest resume time of its holds), `usage_windows` (each window read from
+  the provider when the state is asked for, or the latest reading from a read or a run when that
+  read fails: `name`, `utilization` from 0 to 1, `resets_at`; shortest first: `five_hour`, the
+  `seven_day` weeks, `monthly`, then any other by name; empty when it has none), `harnesses` (those that reach it), `kinds` and `fallback_for` (the kinds of run whose own
   choice, or one of whose fallbacks, is on it), `working` (runs working on it now),
   `tokens_today` (its runs' tokens on the daily budget's UTC day), `reserve` (its
   `execution.providers.<provider>.reserve`, null when it has none or Symphony can't read its usage)
