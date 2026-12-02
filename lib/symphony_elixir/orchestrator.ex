@@ -7569,11 +7569,26 @@ defmodule SymphonyElixir.Orchestrator do
   # needs a free slot takes it only when no candidate of the last cycle is ahead of it in the queue
   # and could take it too; else it waits for a slot with its attempt and asks for a cycle, whose pass
   # gives the slot to the first ticket in queue order that can start (TP-1660).
+  #
+  # A retry that would start on a provider whose fresh read it needs first (`usage_read_gate/2`)
+  # waits for a slot the same way, with its attempt, and asks for the read: the cycle the answer asks
+  # for gives it to the dispatch walk, which starts it or holds it at the reserve. A continuation goes
+  # out without the read, since a reserve hold lets it through.
   defp retry_or_take_turn(%State{} = state, %Issue{} = issue, attempt, metadata) do
-    if behind_in_queue?(state, issue),
-      do: state |> wait_for_slot(issue, attempt, metadata, @queue_turn_reason) |> request_cycle(),
-      else: dispatch_retry(state, issue, attempt, metadata)
+    cond do
+      behind_in_queue?(state, issue) ->
+        state |> wait_for_slot(issue, attempt, metadata, @queue_turn_reason) |> request_cycle()
+
+      provider = retry_usage_read_gate(state, issue, metadata) ->
+        state |> ask_usage_read(provider) |> wait_for_slot(issue, attempt, metadata, usage_read_reason(provider))
+
+      true ->
+        dispatch_retry(state, issue, attempt, metadata)
+    end
   end
+
+  defp retry_usage_read_gate(_state, _issue, %{continuation: true}), do: nil
+  defp retry_usage_read_gate(%State{} = state, %Issue{} = issue, _metadata), do: usage_read_gate(state, issue)
 
   defp behind_in_queue?(%State{} = state, %Issue{id: issue_id} = issue) do
     others = for %Issue{id: id} = other <- state.dispatch_candidates || [], id != issue_id, do: other
@@ -11222,7 +11237,11 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A run about to start on a provider whose usage Symphony reads and that has a reserve waits for a
   # fresh read of it first, so a run past the reserve is held even right after a restart, before any
-  # run reported usage. The provider when the run must wait, nil when it may start: no reserve, no
+  # run reported usage. Both ways a run starts pass here: the dispatch walk
+  # (`start_or_wait_for_usage_read/3`) and a retry that comes due (`retry_or_take_turn/4`), which
+  # hands itself to the walk while the read runs. A ticket a reserve hold already holds never gets
+  # here: the walk and the retry skip it on the hold first, so a hold asks for no read.
+  # The provider when the run must wait, nil when it may start: no reserve, no
   # usage source, a run a reserve hold lets through (a landing run), a read that answered since the
   # last dispatch walk, or one asked for more than `@usage_read_wait_ms` ago that never answered (a
   # read that does not come back holds nothing, as a failed one).
@@ -11262,19 +11281,23 @@ defmodule SymphonyElixir.Orchestrator do
 
   # The ticket keeps its place and the slot it would take while the read runs.
   defp wait_for_usage_read(%State{} = state, %Issue{} = issue, waiting, provider) do
-    state =
-      case Map.get(state.usage_reads, provider) do
-        {:pending, _since} ->
-          state
-
-        _none ->
-          ProviderUsage.request(provider, server: state.provider_usage)
-          %{state | usage_reads: Map.put(state.usage_reads, provider, {:pending, System.monotonic_time(:millisecond)})}
-      end
-
-    reason = "reading #{AgentProviders.display_name(provider)}'s usage before the run starts"
-    %{put_slot_waiting(state, issue, waiting, reason) | usage_read_waits: [issue.id | state.usage_read_waits]}
+    state = ask_usage_read(state, provider)
+    %{put_slot_waiting(state, issue, waiting, usage_read_reason(provider)) | usage_read_waits: [issue.id | state.usage_read_waits]}
   end
+
+  # One read per provider at a time: a read already asked for is joined.
+  defp ask_usage_read(%State{} = state, provider) do
+    case Map.get(state.usage_reads, provider) do
+      {:pending, _since} ->
+        state
+
+      _none ->
+        ProviderUsage.request(provider, server: state.provider_usage)
+        %{state | usage_reads: Map.put(state.usage_reads, provider, {:pending, System.monotonic_time(:millisecond)})}
+    end
+  end
+
+  defp usage_read_reason(provider), do: "reading #{AgentProviders.display_name(provider)}'s usage before the run starts"
 
   # A read answered is used by one dispatch walk: the walk after it reads again.
   defp used_usage_reads(%State{} = state) do

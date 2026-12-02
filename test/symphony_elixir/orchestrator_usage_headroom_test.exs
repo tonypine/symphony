@@ -721,7 +721,87 @@ defmodule SymphonyElixir.OrchestratorUsageHeadroomTest do
         assert %{phase: :headroom, window: "seven_day", utilization: 0.95, reserve: 0.9} = hold
         wait_until(fn -> match?(%{rule: :usage_limit}, :sys.get_state(pid).dispatch_skipped[ticket.id]) end)
         assert runs_for(ticket.id) == []
+
+        # A ticket the hold holds is skipped before the read check: a walk asks for no read.
+        send(pid, :tick)
+        await_boot_poll(pid)
+        refute_receive {:usage_read, "anthropic", _reader}, 300
+        assert match?(%{rule: :usage_limit}, :sys.get_state(pid).dispatch_skipped[ticket.id])
       end)
+    end
+
+    # A failure retry Symphony kept from before the restart, due at once: it comes due right after the
+    # start, while the boot read of Anthropic is in flight, and waits for that read with its attempt.
+    defp retry_waiting_for_read!(ctx, name) do
+      write_headroom_workflow!(ctx, poll_interval_ms: 60_000)
+      ticket = issue("issue-retry-#{name}", "MT-RETRY-#{name}")
+      tracked!([ticket])
+      due_at = DateTime.add(DateTime.utc_now(), -60, :second)
+      persisted = %{repo_key: Config.repo_key!(), issue_id: ticket.id, identifier: ticket.identifier, attempt: 2, due_at: due_at, error: "agent exited: :boom"}
+      :ok = RunStore.put_retry(persisted)
+      on_exit(fn -> RunStore.delete_retry(persisted.repo_key, ticket.id) end)
+
+      pid = start_orchestrator(ctx, name, provider_usage: start_reader!(gated_reader()))
+      assert_receive {:usage_read, "opencode-go", go_reader}, 5_000
+      send(go_reader, {:answer, {:error, :no_key}})
+      assert_receive {:usage_read, "anthropic", reader}, 5_000
+
+      waiting = wait_until(fn -> :sys.get_state(pid).slot_waiting[ticket.id] end)
+      assert %{attempt: 2, reason: "reading Anthropic's usage before the run starts"} = waiting
+      assert runs_for(ticket.id) == []
+      {pid, ticket, reader}
+    end
+
+    test "right after a start, a retry waits for the fresh read: held at the reserve, started below it or on a failed read", ctx do
+      capture_log(fn ->
+        {pid, ticket, reader} = retry_waiting_for_read!(ctx, :RetryHeldOrchestrator)
+
+        # The retry joined the read in flight: no second read.
+        refute_receive {:usage_read, "anthropic", _reader}, 300
+
+        send(reader, {:answer, {:ok, anthropic_windows(ctx, 0.95)}})
+        state = wait_until(fn -> match?(%{usage_limit_key: @anthropic}, :sys.get_state(pid).retry_attempts[ticket.id]) and :sys.get_state(pid) end)
+        assert %{attempt: 2} = state.retry_attempts[ticket.id]
+        assert MapSet.member?(state.claimed, ticket.id)
+        assert runs_for(ticket.id) == []
+
+        # The held retry asks for no read when a walk passes it.
+        send(pid, :tick)
+        await_boot_poll(pid)
+        refute_receive {:usage_read, "anthropic", _reader}, 300
+        GenServer.stop(pid)
+
+        # The next starts begin with no hold and no retry kept from this one.
+        RunStore.put_usage_limits(%{})
+        RunStore.delete_retry(Config.repo_key!(), ticket.id)
+
+        answers = [
+          {:RetryBelowOrchestrator, {:ok, anthropic_windows(ctx, 0.5)}},
+          {:RetryFailedOrchestrator, {:error, :timeout}}
+        ]
+
+        for {name, answer} <- answers do
+          {pid, ticket, reader} = retry_waiting_for_read!(ctx, name)
+          send(reader, {:answer, answer})
+          wait_until(fn -> runs_for(ticket.id) != [] end)
+          assert :sys.get_state(pid).usage_limits == %{}
+          GenServer.stop(pid)
+        end
+      end)
+    end
+
+    test "a continuation retry starts without waiting for a read", ctx do
+      write_headroom_workflow!(ctx)
+      pid = start_orchestrator(ctx, :ContinuationReadOrchestrator, provider_usage: start_reader!(&failed_read/1))
+      continuing = issue("issue-fresh-continue", "MT-FRESH-CONTINUE")
+      tracked!([continuing])
+      state = %{:sys.get_state(pid) | usage_reads: %{}}
+      assert Orchestrator.usage_read_gate_for_test(state, continuing) == "anthropic"
+
+      metadata = %{identifier: continuing.identifier, continuation: true}
+      assert {:noreply, state} = Orchestrator.handle_retry_issue_for_test(state, continuing.id, 1, metadata, fn _ids -> {:ok, [continuing]} end)
+      assert Map.has_key?(state.running, continuing.id)
+      refute Map.has_key?(state.slot_waiting, continuing.id)
     end
 
     test "with the fresh read below the reserve, or a failed read, the ticket starts", ctx do
