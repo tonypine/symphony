@@ -259,9 +259,9 @@ defmodule SymphonyElixir.Tracker.Memory do
     with :ok <- next_result(:memory_tracker_create_issue_result) do
       number = length(issue_entries()) + 1
       created = %{id: "memory-issue-#{number}", identifier: "#{Map.get(attrs, :team) || "MEM"}-#{9000 + number}", url: nil}
-      put_created_issue(created, attrs)
+      issue = put_created_issue(created, attrs)
       send_event({:memory_tracker_issue_created, created.id, attrs})
-      {:ok, created}
+      {:ok, Map.put(created, :issue, issue)}
     end
   end
 
@@ -445,36 +445,42 @@ defmodule SymphonyElixir.Tracker.Memory do
   end
 
   # The new issue where the issues come from; its parent, when it names one, lists it as a sub-issue.
+  # Returns the issue as Linear's create answers it: no parent, which the answer does not carry.
   defp put_created_issue(created, attrs) do
     parent_id = Map.get(attrs, :parent_id)
     state = Map.get(attrs, :state) || "Todo"
 
+    issue = %Issue{
+      id: created.id,
+      identifier: created.identifier,
+      title: attrs.title,
+      description: Map.get(attrs, :description),
+      state: state,
+      priority: Map.get(attrs, :priority),
+      assignee_id: Map.get(attrs, :assignee_id),
+      team: created_team(Map.get(attrs, :team))
+    }
+
     case Application.fetch_env(:symphony_elixir, :memory_tracker_issues) do
       {:ok, issues} ->
         parent = Enum.find(issues, &match?(%Issue{id: ^parent_id}, &1))
-
-        issue = %Issue{
-          id: created.id,
-          identifier: created.identifier,
-          title: attrs.title,
-          description: Map.get(attrs, :description),
-          state: state,
-          priority: Map.get(attrs, :priority),
-          assignee_id: Map.get(attrs, :assignee_id),
-          team: parent && parent.team,
-          project: parent && parent.project,
-          parent: parent && %{identifier: parent.identifier, title: parent.title}
-        }
+        issue = if parent, do: %{issue | team: parent.team, project: parent.project}, else: issue
+        listed = if parent, do: %{issue | parent: %{identifier: parent.identifier, title: parent.title}}, else: issue
 
         sub_issue = %{id: created.id, identifier: created.identifier, state: state}
-        Application.put_env(:symphony_elixir, :memory_tracker_issues, Enum.map(issues, &with_sub_issue(&1, parent_id, sub_issue)) ++ [issue])
+        Application.put_env(:symphony_elixir, :memory_tracker_issues, Enum.map(issues, &with_sub_issue(&1, parent_id, sub_issue)) ++ [listed])
+        issue
 
       :error ->
         entry = %{"id" => created.id, "identifier" => created.identifier, "state" => state, "title" => attrs.title}
         entry = entry |> Map.put("description", Map.get(attrs, :description)) |> Map.put("priority", Map.get(attrs, :priority))
         append_file_issue(entry, parent_id)
+        issue
     end
   end
+
+  defp created_team(key) when is_binary(key), do: %{key: key, name: nil}
+  defp created_team(_key), do: nil
 
   defp with_sub_issue(%Issue{id: parent_id, sub_issues: sub_issues} = parent, parent_id, sub_issue) when is_list(sub_issues),
     do: %{parent | sub_issues: sub_issues ++ [sub_issue]}

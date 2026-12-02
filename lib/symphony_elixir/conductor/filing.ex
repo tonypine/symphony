@@ -339,9 +339,10 @@ defmodule SymphonyElixir.Conductor.Filing do
 
   defp with_url(filed, existing), do: Map.merge(%{url: existing && existing.url}, filed)
 
-  # A sub-ticket just created under a groomed ticket: its ask is recorded on it from its parent,
-  # Symphony's records take it now, not at a poll, and one that comes after gets a stored dependency
-  # on its parent (`SymphonyElixir.Conductor.Tree.start/5`), so it waits on its parent's merge.
+  # A sub-ticket just created under a groomed ticket, already on Symphony's records with its parent
+  # (`SymphonyElixir.SelfHeal.Fixer` files it there from the create's answer): its ask is recorded on
+  # it from its parent, and one that comes after gets a stored dependency on its parent
+  # (`SymphonyElixir.Conductor.Tree.start/5`), so it waits on its parent's merge.
   defp sub_ticket(%{existing: false, id: id, identifier: identifier} = filed, relation, description, route, context, opts)
        when relation != @unparented and is_binary(id) do
     %{issue: issue, repo_key: repo_key} = context
@@ -350,8 +351,7 @@ defmodule SymphonyElixir.Conductor.Filing do
 
     attempts = [
       {"record its ask", fn -> TicketPlan.record_ask(route.repo, id, String.slice(description, 0, 20_000), source: "parent", from: from, idempotency: "ask.recorded:parent") end},
-      {"put it on Symphony's records", fn -> Tree.observed(repo_key, issue.id, [child], Keyword.take(opts, [:tracker, :observe])) end},
-      {"start it", fn -> if(relation == "after", do: Tree.start(child, [%{id: issue.id, identifier: from}], issue, repo_key, Keyword.take(opts, [:tracker, :observe])), else: :ok) end}
+      {"start it", fn -> if(relation == "after", do: Tree.start(child, [%{id: issue.id, identifier: from}], issue, repo_key, Keyword.take(opts, [:tracker])), else: :ok) end}
     ]
 
     for {what, attempt} <- attempts, {:error, reason} <- [attempt.()] do

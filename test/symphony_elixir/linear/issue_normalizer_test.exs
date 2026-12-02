@@ -154,4 +154,18 @@ defmodule SymphonyElixir.Linear.IssueNormalizerTest do
       assert IssueNormalizer.comments(%{}) == []
     end
   end
+
+  describe "the fields a create asks of the issue it creates" do
+    test "are the ones the record is built from, so the new ticket is never read back" do
+      fields = IssueNormalizer.created_issue_fields()
+
+      for field <- ~w(id identifier title description priority branchName url createdAt updatedAt) do
+        assert fields =~ ~r/^\s*#{field}$/m, "#{field} is not asked"
+      end
+
+      for selection <- ["state { name }", "team { key name }", "project { id name slugId }", "assignee { id }", "labels { nodes { name } }"] do
+        assert fields =~ selection
+      end
+    end
+  end
 end

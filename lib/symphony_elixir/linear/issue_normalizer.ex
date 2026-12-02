@@ -28,6 +28,31 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
           created_at: DateTime.t() | nil
         }
 
+  @created_issue_fields """
+  id
+        identifier
+        title
+        description
+        priority
+        state { name }
+        team { key name }
+        project { id name slugId }
+        branchName
+        url
+        assignee { id }
+        labels { nodes { name } }
+        createdAt
+        updatedAt
+  """
+
+  @doc """
+  The fields an `issueCreate` asks of the issue it creates: the ones `from_graphql_node/2` reads,
+  so the new ticket's record is built from the create's answer and never read back. A new issue has
+  no children and no comments, so they are not asked.
+  """
+  @spec created_issue_fields() :: String.t()
+  def created_issue_fields, do: String.trim(@created_issue_fields)
+
   @doc """
   The `Issue` for a GraphQL issue node, or nil for anything else. `assigned_to_worker` is true
   without an `assignee_filter`, else whether the node's assignee is one it matches; candidate queries

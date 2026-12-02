@@ -132,7 +132,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   alias SymphonyElixir.Dispatch.{Candidates, Slots}
   alias SymphonyElixir.GitHub.{PullRequest, RelaySupervisor}
-  alias SymphonyElixir.Linear.{Client, Issue}
+  alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, CiProof, Competitors, Fetch, Health, Ingest, Release, SilentWait, StalledRun}
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
@@ -239,6 +239,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
   @impl true
   def init(opts) do
     repo_key = Keyword.fetch!(opts, :repo_key)
+    # The moves and reads it makes in Linear, and the tasks it starts, are audited as the PR watcher's.
+    Usage.put_caller(:pr_watcher)
 
     state = %{
       repo_key: repo_key,

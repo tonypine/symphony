@@ -81,6 +81,17 @@ defmodule SymphonyElixir.Linear.Usage do
     end
   end
 
+  @doc """
+  Runs `fun` tagged as `caller` when the current process has no caller of its own or inherited
+  (it would count as `other`), else under the caller it has: code that knows what it is (the
+  workpad's projection, the pause projector) names itself, and keeps the run or the server that
+  started it when there is one.
+  """
+  @spec with_default_caller(caller(), (-> result)) :: result when result: term()
+  def with_default_caller(caller, fun) when is_function(fun, 0) do
+    if current_caller() == :other, do: with_caller(caller, fun), else: fun.()
+  end
+
   @doc "The caller the current process's Linear requests count against."
   @spec current_caller() :: caller()
   def current_caller do
