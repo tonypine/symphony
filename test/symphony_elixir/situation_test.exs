@@ -202,6 +202,42 @@ defmodule SymphonyElixir.SituationTest do
     end
   end
 
+  describe "names_wait?/3 (TP-1675)" do
+    test "every wait kind names a wait; working, done, cancelled and not known name none" do
+      for kind <- Situation.kinds() do
+        :ok = RunStore.clear()
+        :ok = RunStore.put_ticket_state(%{repo_key: @repo, issue_id: @id, issue_identifier: "TP-1", phase: "In Progress"})
+        facts = live(arrange(kind))
+
+        assert Situation.read(stored_record(), facts).kind == kind
+        names_wait? = kind not in ~w(working done cancelled unknown)
+        assert Situation.names_wait?(stored_record(), facts) == names_wait?, kind
+      end
+    end
+
+    test "a provider at its reserve, or one no agent can sign in to, names a wait; so does a slot in line" do
+      reserve = %{since: @at, reason: "Anthropic at its 70% reserve", rule: :usage_limit, provider: "anthropic", reserve: 70}
+      assert Situation.names_wait?(record(), live(%{skipped: %{@id => reserve}}))
+
+      sign_in = %{provider: "anthropic", cause: :sign_in, error: "Invalid API key", sign_in_since: @at}
+      retry = %{attempt: 2, error: "the agent could not sign in", delay_type: :usage_limit, due_at: @later, sign_in: sign_in}
+      assert Situation.names_wait?(record(), live(%{retrying: %{@id => retry}}))
+
+      assert Situation.names_wait?(record(), live(%{order: %{@id => %{position: 2, wait: nil, behind: "TP-9"}}}))
+    end
+
+    test "a ticket nothing holds names no wait, even once the watcher found it silent: Not started is no wait" do
+      decision = %{kind: :dispatch, rule: "R26", reason: "The rework run is next", decided_at: @at, outcome: :none}
+      silent = %{since: @at, ticks: 3, bound: nil, reason: "R26 decided `dispatch`, but no run started and no wait is recorded"}
+      pr_watch = watch(%{phase: :rework, ci: :green}, %{decision: decision, silent: silent})
+      quiet = record(%{phase: "Rework", pr_watch: pr_watch})
+
+      refute Situation.names_wait?(record(), live())
+      refute Situation.names_wait?(quiet, live())
+      refute Situation.names_wait?(nil, live())
+    end
+  end
+
   describe "headline/3" do
     # The events whose time is a kind's since: a run's end, the step a run works on, a push, a cancel.
     defp ledger! do
