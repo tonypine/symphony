@@ -282,16 +282,11 @@ defmodule SymphonyElixir.TicketSignals do
 
   defp link_listed_sub_tickets(terminal) do
     records = for record <- List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])), do: TicketState.normalize(record)
-    by_id = Map.new(records, &{&1.issue_id, &1})
-    by_identifier = Map.new(records, &{&1.issue_identifier, &1})
-
-    # Its own record, found by its id, else by its identifier; nil when Symphony holds none.
-    own = fn sub -> (sub.id && Map.get(by_id, sub.id)) || (sub.identifier && Map.get(by_identifier, sub.identifier)) end
 
     listed =
       for %{issue_identifier: parent_identifier} = parent when is_binary(parent_identifier) <- records,
           sub <- parent.sub_issues,
-          do: {parent, sub, own.(sub)}
+          do: {parent, sub, listed_record(records, sub)}
 
     # In the order the sub-tickets hold in the queue now (then by identifier), which each keeps among
     # the sub-tickets of its parent as its record joins them.
@@ -302,6 +297,18 @@ defmodule SymphonyElixir.TicketSignals do
     end)
     |> Enum.count(&link_listed(&1, terminal))
   end
+
+  # The listed sub-ticket's own record; nil when Symphony holds none. The list holds what a read of
+  # Linear said: Linear's id and key, which a ticket with a Symphony-issued id and identifier holds
+  # as its `linear` reference. So it is found by that reference's id or its own id, else by its own
+  # identifier or a key it is known as.
+  defp listed_record(records, sub), do: listed_by_id(records, sub.id) || listed_by_key(records, sub.identifier)
+
+  defp listed_by_id(_records, nil), do: nil
+  defp listed_by_id(records, id), do: Enum.find(records, &(TicketState.linear_id(&1) == id)) || Enum.find(records, &(&1.issue_id == id))
+
+  defp listed_by_key(_records, nil), do: nil
+  defp listed_by_key(records, key), do: Enum.find(records, &(&1.issue_identifier == key)) || Enum.find(records, &TicketState.known_as?(&1, key))
 
   # Its record names no parent: it takes this one.
   defp link_listed({parent, _sub, %{parent: nil} = record}, _terminal),

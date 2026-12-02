@@ -467,7 +467,9 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   parent's record as changed, so dispatch considers the parent at once; nothing is written on it.
 - The first start of the release that derives sub-tickets repairs the records once, before anything
   derives them: each sub-ticket a parent's record still listed (the copy an older release kept)
-  whose own record names no parent gets the parent's identifier and title. A listed sub-ticket
+  whose own record names no parent gets the parent's identifier and title. The list holds Linear's
+  ids and keys, so a listed sub-ticket is found by its `linear` reference as well as by its own id
+  and identifier, and the parent is named by its own identifier. A listed sub-ticket
   Symphony holds no record of gets a record that names its parent, so the parent's sub-tickets and
   their count do not shrink: an open one is filed from a by-id read at the next poll; one the list
   says ended takes that state as its phase and counts as filed, so it is not read from Linear, is

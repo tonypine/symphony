@@ -302,7 +302,9 @@ defmodule SymphonyElixir.TicketSignalsTest do
       listed = [
         %{id: "second", identifier: "MT-3", state: "Todo"},
         %{id: "first", identifier: "MT-2", state: "Todo"},
-        %{id: "ended", identifier: "MT-7", state: "Done"}
+        %{id: "ended", identifier: "MT-7", state: "Done"},
+        # Listed by its id alone.
+        %{id: "unnamed", identifier: nil, state: "Done"}
       ]
 
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", phase: "Waiting on sub-tickets", sub_issues: listed}))
@@ -310,8 +312,9 @@ defmodule SymphonyElixir.TicketSignalsTest do
       :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "second", %{issue_identifier: "MT-3", phase: "Todo"}))
 
       # The ended one Symphony held no record of is kept: the parent's total is the old list's length.
-      assert TicketSignals.backfill_listed_parents() == 3
+      assert TicketSignals.backfill_listed_parents() == 4
       assert %{phase: "Done", sort_key: nil} = RunStore.get_ticket_state("ended")
+      assert %{phase: "Done", issue_identifier: nil} = RunStore.get_ticket_state("unnamed")
       assert length(sub_tickets("MT-1")) == length(listed)
       assert %{sort_key: first} = RunStore.get_ticket_state("first")
       assert %{sort_key: second} = RunStore.get_ticket_state("second")

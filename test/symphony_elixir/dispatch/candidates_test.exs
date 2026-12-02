@@ -287,7 +287,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       there = issue("there", "OT-1", "In Progress", team: %{key: "OT", name: "Other"}, parent: %{identifier: "MT-1"}, created_at: ~U[2026-10-02 09:00:00Z])
 
       for {repo_key, ticket} <- [{"default", epic}, {"default", here}, {"secondary", there}] do
-        assert {:ok, :updated} = TicketObservation.observe(repo_key, ticket, source: :poll)
+        assert {:ok, :updated} = observe_existing(repo_key, ticket, source: :poll)
       end
 
       assert {:ok, [%Issue{identifier: "MT-1", sub_issues: sub_issues}]} = Candidates.issues_in_phases(["Code Review"])

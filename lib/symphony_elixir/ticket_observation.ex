@@ -554,27 +554,18 @@ defmodule SymphonyElixir.TicketObservation do
   # by Linear's key, which a ticket with a Symphony identifier holds only in its `linear` reference.
   # The sub-ticket's record is the one place that says which ticket it is under, so the name it
   # keeps is the one the parent's sub-tickets are derived by.
-  defp own_links(%Issue{parent: %{} = parent} = issue) do
-    case RunStore.list_all_ticket_states() do
-      records when is_list(records) ->
-        records = records |> Enum.map(&TicketState.normalize/1) |> Enum.filter(&(&1.removed_at == nil))
-        %{issue | parent: own_parent(parent, records)}
+  defp own_links(%Issue{parent: %{identifier: key} = parent} = issue) when is_binary(key) do
+    # A store that can't be read names no one: the parent keeps the key the read gave.
+    records = for record <- List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])), do: TicketState.normalize(record)
+    held = Enum.filter(records, &(&1.removed_at == nil))
 
-      _unreadable ->
-        issue
+    case Enum.find(held, &(&1.issue_identifier == key)) || Enum.find(held, &TicketState.known_as?(&1, key)) do
+      %{issue_identifier: own} when is_binary(own) -> %{issue | parent: %{parent | identifier: own}}
+      _none -> issue
     end
   end
 
   defp own_links(issue), do: issue
-
-  defp own_parent(%{identifier: key} = parent, records) when is_binary(key) do
-    case Enum.find(records, &(&1.issue_identifier == key)) || Enum.find(records, &TicketState.known_as?(&1, key)) do
-      %{issue_identifier: identifier} when is_binary(identifier) -> %{parent | identifier: identifier}
-      _none -> parent
-    end
-  end
-
-  defp own_parent(parent, _records), do: parent
 
   defp filed?(nil), do: false
   defp filed?(stored), do: TicketState.normalize(stored).observed_at != nil

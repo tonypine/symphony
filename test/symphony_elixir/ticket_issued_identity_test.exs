@@ -153,10 +153,11 @@ defmodule SymphonyElixir.TicketIssuedIdentityTest do
       assert record_for("lin-9").issue_identifier == "#{prefix}-2"
     end
 
-    test "a sub-issue the read names with no id is kept as the read gives it" do
-      sub_issues = [%{identifier: "ACME-11", state: "Todo"}]
+    test "the sub-issues a read lists are not kept on the ticket's record: its sub-tickets are the records that name it" do
+      sub_issues = [%{identifier: "ACME-11", state: "Todo"}, %{id: "lin-11", identifier: "ACME-12", state: "Todo"}]
       assert {:ok, :updated} = observe(linear_issue(%{sub_issues: sub_issues}))
-      assert [%{id: nil, identifier: "ACME-11", state: "Todo"}] = record_for("lin-7").sub_issues
+      assert record_for("lin-7").sub_issues == []
+      assert {:ok, %Issue{sub_issues: []}} = TicketRecord.fetch(record_for("lin-7").issue_id)
     end
 
     test "a store that refuses the filing files nothing and is an error" do
@@ -340,6 +341,49 @@ defmodule SymphonyElixir.TicketIssuedIdentityTest do
       assert record_for("lin-c").parent.identifier == parent_identifier
       assert {:ok, %Issue{sub_issues: [entry]}} = TicketRecord.fetch(parent_identifier)
       assert %{id: ^child_id, identifier: ^child_identifier} = entry
+    end
+
+    test "a parent with a Symphony identifier lists the sub-ticket a person filed in Linear under its Linear key" do
+      {:ok, :updated} = observe(issue("lin-p", "ACME-1", %{state: "Waiting on sub-tickets"}))
+      %{issue_id: parent_id, issue_identifier: parent_identifier} = record_for("lin-p")
+      refute parent_identifier == "ACME-1"
+
+      # The read that files the sub-ticket names its parent by Linear's key; its record keeps the
+      # parent's own identifier, which is what the parent's sub-tickets are derived by.
+      {:ok, :updated} = observe(issue("lin-c", "ACME-2", %{state: "In Progress", parent: parent_link("ACME-1")}))
+      %{issue_id: child_id, issue_identifier: child_identifier} = child = record_for("lin-c")
+      assert child.parent.identifier == parent_identifier
+
+      listed = [%{id: child_id, identifier: child_identifier, state: "In Progress"}]
+      assert {:ok, %Issue{sub_issues: ^listed}} = TicketRecord.fetch(parent_id)
+      assert {:ok, %Issue{sub_issues: ^listed}} = TicketRecord.fetch("ACME-1")
+      assert TicketState.sub_tickets(RunStore.list_all_ticket_states(), parent_identifier) == listed
+
+      # Its move is seen by the next read of the parent.
+      :ok = SymphonyElixir.TicketSignals.record_phase(Config.repo_key!(), child_id, "Done")
+      assert {:ok, %Issue{sub_issues: [%{state: "Done"}]}} = TicketRecord.fetch(parent_identifier)
+    end
+
+    test "the one-time repair finds a listed sub-ticket by its Linear id and key when its own id and identifier are Symphony's" do
+      {:ok, :updated} = observe(issue("lin-c", "ACME-2", %{state: "Done"}))
+      {:ok, :updated} = observe(issue("lin-k", "ACME-3", %{state: "Todo"}))
+      %{issue_id: child_id, issue_identifier: child_identifier} = record_for("lin-c")
+      %{issue_id: keyed_id} = record_for("lin-k")
+      refute child_id == "lin-c"
+
+      # What an older build stored on the parent's record: Linear's ids and keys, one by key alone.
+      stale = [%{id: "lin-c", identifier: "ACME-2", state: "Todo"}, %{id: nil, identifier: "ACME-3", state: "Todo"}]
+      put_record!("epic", %{issue_identifier: "TP-1", title: "The epic", phase: "Waiting on sub-tickets", sub_issues: stale})
+
+      assert SymphonyElixir.TicketSignals.backfill_listed_parents(terminal_states: ["Done"]) == 2
+      assert %{parent: %{identifier: "TP-1", title: "The epic"}} = stored(child_id)
+      assert %{parent: %{identifier: "TP-1"}} = stored(keyed_id)
+      # No record was made under the Linear id.
+      assert RunStore.get_ticket_state("lin-c") == nil
+
+      assert {:ok, %Issue{sub_issues: sub_issues}} = TicketRecord.fetch("TP-1")
+      assert length(sub_issues) == length(stale)
+      assert %{id: child_id, identifier: child_identifier, state: "Done"} in sub_issues
     end
 
     test "dependencies and queue places work in both directions" do
