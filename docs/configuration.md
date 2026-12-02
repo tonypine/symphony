@@ -1191,6 +1191,9 @@ the harness signs in to it by itself, and Symphony passes no key. `openrouter` n
 environment. A provider that needs a key starts runs on the local host only, so it is a config
 error with `workers.ssh_hosts`.
 
+- Every `claude` run starts with `CLAUDE_CODE_FORK_SUBAGENT=0`: a run never forks itself. A fork
+  is a copy of the session with its whole context, on the same model, so each of its calls reads
+  that context again. A sub-agent started from a brief stays available.
 - `claude` starts with `--model <model>` and, when an effort resolves, `--effort <effort>`,
   appended after Symphony's own flags. On `anthropic` Symphony sets no provider env. On
   `openrouter` it sets:

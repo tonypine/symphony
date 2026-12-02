@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{GitHub, Linear, QaPictures, RunChecks, RunTests, TicketLedger}
+  alias SymphonyElixir.AgentTools.{CodeLookup, GitHub, Linear, QaPictures, RunChecks, RunTests, TicketLedger}
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
@@ -543,6 +543,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # changed files (`SymphonyElixir.AgentTools.RunChecks`): a coding run's tools, never the
   # reviewer's or QA's.
   @tool_schemas @tool_schemas ++ [RunTests.tool_spec(), RunChecks.tool_spec()]
+
+  # The Conductor's look at the code (`SymphonyElixir.AgentTools.CodeLookup`), listed and allowed
+  # only in the `:conductor` scope: every other run reads its workspace with its own tools.
+  @code_lookup_schemas CodeLookup.tool_specs()
+  @code_lookup_tools Enum.map(@code_lookup_schemas, & &1["name"])
 
   # Host-side macOS app tools (`SymphonyElixir.QaDriver`), listed and allowed only in
   # the `:qa` scope.
@@ -1458,6 +1463,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "qa_verdict" => QaVerdict.tool_arguments()
   }
   @allowed_arguments Map.merge(@allowed_arguments, TicketLedger.tool_arguments())
+  @allowed_arguments Map.merge(@allowed_arguments, CodeLookup.tool_arguments())
   @legacy_tool_aliases %{
     "linear.update_state" => "linear_update_state",
     "linear.add_comment" => "linear_add_comment",
@@ -1541,9 +1547,13 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @spec tool_specs() :: [map()]
   def tool_specs, do: @tool_schemas
 
-  @spec tool_specs(:default | :read_only | :qa | nil) :: [map()]
+  @spec tool_specs(:default | :read_only | :conductor | :qa | nil) :: [map()]
   # The reviewer (`SymphonyElixir.ReviewAgent`) reads, and records its verdict with `review_verdict`.
   def tool_specs(:read_only), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ [Verdict.tool_spec()]
+
+  # A Conductor turn reads like the reviewer, records no verdict, and looks at the code through
+  # Symphony (it has no file tool of its own).
+  def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -1587,6 +1597,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp profile_run_kind(_profile), do: nil
 
   defp scope_run_kind(:read_only), do: "code_review"
+  defp scope_run_kind(:conductor), do: "conductor"
   defp scope_run_kind(:qa), do: "qa"
   defp scope_run_kind(_scope), do: "implementation"
 
@@ -1621,6 +1632,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
   defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
   defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
+  defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
+  defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
   defp execute_tool("review_verdict", _context, args, opts), do: Verdict.record(args, Keyword.get(opts, :review_verdict_sink))
 
   defp execute_authorized_tool(tool, context, args, opts) do
@@ -1644,18 +1657,25 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     end
   end
 
-  defp authorize_tool_scope(tool, opts) do
+  defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools do
     case Keyword.get(opts, :tool_scope) do
-      :read_only ->
-        if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :read_only, tool}}
-
-      :qa ->
-        if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
-
-      _scope ->
-        :ok
+      :conductor -> :ok
+      scope -> {:error, {:tool_scope_rejected, scope, tool}}
     end
   end
+
+  defp authorize_tool_scope(tool, opts), do: scope_allows(Keyword.get(opts, :tool_scope), tool)
+
+  # A scoped session calls its scope's tools and the ticket tools, nothing else.
+  defp scope_allows(scope, tool) when scope in [:read_only, :conductor] do
+    if MapSet.member?(@read_only_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, scope, tool}}
+  end
+
+  defp scope_allows(:qa, tool) do
+    if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
+  end
+
+  defp scope_allows(_scope, _tool), do: :ok
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
     Linear.update_state(context, Map.get(args, "state_name_or_id"), opts)
@@ -1943,6 +1963,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:ticket_ledger, error}), do: %{"error" => error}
   defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
   defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
+  defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
     %{
@@ -2011,6 +2032,16 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     }
   end
 
+  defp tool_error_payload({:tool_scope_rejected, _scope, tool}) when tool in @code_lookup_tools do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "#{tool} is the Conductor's look at the code; a run reads its workspace with its own tools.",
+        "tool" => tool
+      }
+    }
+  end
+
   defp tool_error_payload({:tool_scope_rejected, :read_only, tool}) do
     %{
       "error" => %{
@@ -2039,6 +2070,17 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "tool_scope_rejected",
         "message" => "#{tool} drives an Android app on Symphony's emulator for QA and is only available to the QA agent.",
         "tool" => tool
+      }
+    }
+  end
+
+  defp tool_error_payload({:tool_scope_rejected, :conductor, tool}) do
+    %{
+      "error" => %{
+        "code" => "tool_scope_rejected",
+        "message" => "A Conductor turn reads the ticket, its pull request and the code; #{tool} is not available to it.",
+        "tool" => tool,
+        "scope" => "conductor"
       }
     }
   end

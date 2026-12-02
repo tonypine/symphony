@@ -6,6 +6,11 @@ end of this prompt are everything you know.
 
 This turn's junction is `{{junction}}`: {{junction_words}}.
 
+Answer from the facts and the architecture map below, in one message. Your tools read this
+ticket's record (its history, its plan, its pull request) and the repository's code (`code_search`,
+`code_read`, at most 5 lookups in this turn). Look at the code only when your answer depends on
+something the facts and the map don't settle, and say what you could not check.
+
 What you have, in the facts:
 - `message`: the message you answer now. `conversation`: everything said on this ticket before it,
   oldest first: each ask (`kind: ask`, what the person asked for, word for word) and each message
