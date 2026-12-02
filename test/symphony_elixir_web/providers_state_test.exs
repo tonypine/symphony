@@ -27,8 +27,9 @@ defmodule SymphonyElixirWeb.ProvidersStateTest do
   end
 
   # Each state reads the providers' usage through the running reader (`SymphonyElixir.ProviderUsage`)
-  # with `reader`; the reader's latest reading is cleared after the test.
+  # with `reader`; the reader's latest reading is cleared before and after the test.
   defp reading_with(reader) do
+    :sys.replace_state(SymphonyElixir.ProviderUsage, &%{&1 | latest: %{}})
     Application.put_env(:symphony_elixir, :provider_usage_reader, reader)
 
     on_exit(fn ->

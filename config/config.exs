@@ -50,6 +50,11 @@ if config_env() == :test do
     # a task; in tests it would race the events and the state payload a test asserts, so it runs only
     # where a test starts it (`TicketEvents.Backfill.start/1`). Set here, not in `test_helper.exs`:
     # `mix test` boots the app before the helper runs.
+    # Tests never start the real claude CLI to read Anthropic's plan usage, the app's boot read
+    # included: the stand-in answers as a CLI with no plan login. Set here, not in
+    # `test_helper.exs`: `mix test` boots the app, whose orchestrator reads at boot, before the
+    # helper runs. A test that needs another answer passes `:request_fun` or stubs this.
+    claude_code_usage_request: &SymphonyElixir.ClaudeCode.Usage.signed_out_request/3,
     ticket_events_backfill: false,
     # The boot's backfill of tickets parked before parks asked a question
     # (`SymphonyElixir.IdlePark.Backfill`) runs in a task too, and would write questions under the

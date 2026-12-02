@@ -118,6 +118,14 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   end
 
   @doc """
+  A stand-in for the CLI call that never starts a process and answers as a CLI with no plan login
+  does. The test config sets it, so the app's boot read never starts the real CLI: `mix test`
+  boots the app before the test helper runs.
+  """
+  @spec signed_out_request(String.t(), map(), keyword()) :: {:ok, map()}
+  def signed_out_request(_command, _request, _opts), do: {:ok, %{"rate_limits_available" => false, "rate_limits" => nil}}
+
+  @doc """
   The outside call a read makes with no other set: in QA mode
   (`SymphonyElixir.OpenRouter.qa_base_url/1`) a local answer
   (`SymphonyElixir.OpenRouter.Stub.claude_code_usage/1`), so QA never starts a Claude process or
