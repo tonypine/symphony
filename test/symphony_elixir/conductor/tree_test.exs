@@ -1028,11 +1028,13 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert %{identifier: added} = List.last(TicketPlan.current(ctx.issue_id).sub_tickets)
       assert Enum.any?(sub_tickets(ctx), &(&1.identifier == added))
 
-      # Under no repo key, a sub-ticket with no record of its own: nothing can be written.
+      # Under no repo key, with a reason past what an event holds: nothing can be written.
       bare = %Issue{id: "tree-bare-#{System.unique_integer([:positive])}", identifier: "BARE-1", team: %{key: "MT"}, sub_issues: []}
-      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: bare.id, issue_identifier: "BARE-1", sub_issues: [%{id: "bare-child", identifier: "BARE-2", state: "Todo"}]})
+      :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: bare.id, issue_identifier: "BARE-1"})
+      child = %{repo_key: "default", issue_id: "bare-child-#{System.unique_integer([:positive])}", issue_identifier: "BARE-2", phase: "Todo", parent: %{identifier: "BARE-1"}}
+      :ok = RunStore.put_ticket_state(child)
       {:ok, _event} = TicketPlan.write("default", bare.id, Map.merge(plan(two()), %{reason: "Grooming", by: "grooming"}))
-      stop = %{done: false, tree: [%{op: "stop", ticket: "BARE-2", reason: "Stop it."}]}
+      stop = %{done: false, tree: [%{op: "stop", ticket: "BARE-2", reason: String.duplicate("Stop it. ", 200)}]}
       log = capture_log(fn -> assert Tree.apply(stop, ctx_of.(bare, nil), stop: fn _name -> {:ok, %{stopped: true}} end) == :ok end)
       assert log =~ "Could not record conductor.intervention on BARE-2"
       assert log =~ "The plan's new version could not be written issue_id=#{bare.id}"

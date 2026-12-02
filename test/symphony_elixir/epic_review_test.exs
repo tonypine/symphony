@@ -298,6 +298,8 @@ defmodule SymphonyElixir.EpicReviewTest do
     RunStore.list_all_ticket_states()
     |> Enum.map(&SymphonyElixir.TicketState.normalize/1)
     |> Enum.filter(&(match?(%{parent: %{identifier: @issue_id}}, &1) or match?(%{parent: %{identifier: "TP-823"}}, &1)))
+    # A sub-ticket the test put on the record itself (`children!/1`) was not filed: it has no creation time.
+    |> Enum.reject(&is_nil(&1.created_at))
     |> Enum.sort_by(&{&1.created_at, &1.issue_identifier}, fn {a, x}, {b, y} ->
       DateTime.compare(a, b) == :lt or (a == b and x <= y)
     end)
