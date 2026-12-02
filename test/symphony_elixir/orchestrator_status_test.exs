@@ -1644,6 +1644,69 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
     assert snapshot_entry.codex_total_tokens == 14
   end
 
+  test "orchestrator token accounting sums the counts of every turn or session of a run, and counts a repeated count once" do
+    issue_id = "issue-usage-series"
+
+    issue = %Issue{
+      id: issue_id,
+      identifier: "MT-223C",
+      title: "Usage series",
+      description: "A stepped QA pass runs several sessions, each counting from zero",
+      state: "In Progress",
+      url: "https://example.org/issues/MT-223C"
+    }
+
+    {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :UsageSeriesOrchestrator))
+    on_exit(fn -> if Process.alive?(pid), do: stop_process(pid) end)
+
+    initial_state = get_orchestrator_state(pid)
+
+    running_entry = %{
+      pid: self(),
+      ref: make_ref(),
+      identifier: issue.identifier,
+      issue: issue,
+      session_id: nil,
+      codex_total_tokens: 0,
+      started_at: DateTime.utc_now()
+    }
+
+    :sys.replace_state(pid, fn _ ->
+      initial_state
+      |> Map.put(:running, %{issue_id => running_entry})
+      |> Map.put(:claimed, MapSet.put(initial_state.claimed, issue_id))
+    end)
+
+    count = fn series, uncached, cached, cache_creation, output ->
+      usage = %{
+        uncached_input_tokens: uncached,
+        cached_input_tokens: cached,
+        cache_creation_input_tokens: cache_creation,
+        output_tokens: output,
+        total_tokens: uncached + cached + cache_creation + output
+      }
+
+      update = %{event: :token_count, usage: usage, usage_series: series, payload: %{method: "token_count", usage: usage}}
+      send(pid, {:codex_worker_update, issue_id, Map.put(update, :timestamp, DateTime.utc_now())})
+    end
+
+    # Session one counts up to 100; session two is smaller and counts from zero again, and is
+    # reported twice (the second time with more, as a running count is); session three is a
+    # resumed session, a new process with its own count.
+    count.(1, 10, 60, 20, 10)
+    count.(2, 1, 10, 4, 5)
+    count.(2, 2, 20, 8, 10)
+    count.(2, 2, 20, 8, 10)
+    count.(3, 3, 30, 10, 7)
+
+    assert %{running: [entry]} = GenServer.call(pid, :snapshot)
+    assert entry.uncached_input_tokens == 10 + 2 + 3
+    assert entry.cached_input_tokens == 60 + 20 + 30
+    assert entry.cache_creation_input_tokens == 20 + 8 + 10
+    assert entry.output_tokens == 10 + 10 + 7
+    assert entry.total_tokens == 100 + 40 + 50
+  end
+
   test "orchestrator converts legacy last-reported input counters before splitting cached input" do
     issue_id = "issue-legacy-token-usage"
 

@@ -10396,6 +10396,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp integrate_codex_update(running_entry, %{event: event, timestamp: timestamp} = update) do
+    running_entry = start_usage_series(running_entry, update)
     token_delta = extract_token_delta(running_entry, update)
     uncached_input_tokens = entry_uncached_input_tokens(running_entry)
     cached_input_tokens = entry_cached_input_tokens(running_entry)
@@ -10472,6 +10473,32 @@ defmodule SymphonyElixir.Orchestrator do
       token_delta
     }
   end
+
+  # A turn's token counts start from zero, so the first update of a new count (`usage_series`, named
+  # by the harness's turn) is added in full: the high-water marks it is measured against start over.
+  # Updates that name no series (Codex's thread keeps one count) never reset them.
+  defp start_usage_series(running_entry, %{usage_series: series}) when is_integer(series) do
+    if Map.get(running_entry, :usage_series) == series do
+      running_entry
+    else
+      running_entry
+      |> Map.put(:usage_series, series)
+      |> Map.merge(%{
+        last_reported_uncached_input_tokens: 0,
+        last_reported_cached_input_tokens: 0,
+        last_reported_cache_creation_input_tokens: 0,
+        last_reported_output_tokens: 0,
+        last_reported_total_tokens: 0,
+        codex_last_reported_input_tokens: 0,
+        codex_last_reported_cached_input_tokens: 0,
+        codex_last_reported_cache_creation_input_tokens: 0,
+        codex_last_reported_output_tokens: 0,
+        codex_last_reported_total_tokens: 0
+      })
+    end
+  end
+
+  defp start_usage_series(running_entry, _update), do: running_entry
 
   defp last_reported_token(running_entry, :uncached_input) do
     case Map.get(running_entry, :last_reported_uncached_input_tokens) do

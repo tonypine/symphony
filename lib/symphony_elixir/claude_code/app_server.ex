@@ -486,6 +486,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       event: :turn_completed,
       timestamp: DateTime.utc_now(),
       usage: result,
+      usage_series: Map.get(result, :usage_series),
       payload: %{
         method: "turn/completed",
         usage: result
@@ -498,6 +499,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       event: :token_count,
       timestamp: DateTime.utc_now(),
       usage: cumulative,
+      usage_series: Map.get(cumulative, :usage_series),
       payload: %{
         method: "token_count",
         usage: cumulative

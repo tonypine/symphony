@@ -832,6 +832,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                payload: %{method: "token_count", usage: ^usage}
              } = AppServer.event_to_update({:token_usage, usage})
 
+      assert %{usage_series: 7} = AppServer.event_to_update({:token_usage, Map.put(usage, :usage_series, 7)})
+      assert %{usage_series: 7} = AppServer.event_to_update({:turn_completed, Map.put(usage, :usage_series, 7)})
+
       assert %{
                event: :turn_failed,
                timestamp: %DateTime{},
