@@ -1310,8 +1310,8 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       assert message =~ "Not a sub-issue: OPS-9. Nothing was created."
 
-      # The new issue has no record, so its dependency can't be stored.
-      :ok = RunStore.delete_ticket_state("issue-new")
+      # TP-2 already waits on the new issue, so the store refuses the dependency as a cycle.
+      :ok = RunStore.add_dependency("issue-a", "issue-new", :done)
       response = DynamicTool.execute("linear_create_subissue", %{args | "title" => "Slice 2"}, opts)
 
       assert %{"error" => %{"code" => "blocked_by_relation_failed", "identifier" => "TP-3", "blocker" => "TP-2", "message" => message}} =

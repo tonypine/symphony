@@ -1107,7 +1107,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "a ticket that is not a plan files its sub-issue in Todo and waits for it" do
       # Earlier tests file the same new issue under other repos; this one files it afresh.
-      RunStore.delete_ticket_state("issue-new")
+      :ok = RunStore.clear()
       {:ok, registry} = Linear.CommentRegistry.start_link()
       scope = Map.put(split_scope(), "children", %{"nodes" => [%{"id" => "issue-old", "identifier" => "TP-50"}]})
       tracked!(%{"issue-old" => "TP-50", "issue-parent-uuid" => "TP-500"})
@@ -1127,7 +1127,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       # it off, which lists it; nothing reads it back. It depends on its sibling; the issue that split
       # it off depends on it. No Linear relation is written.
       filed = "issue-new" |> RunStore.get_ticket_state() |> TicketState.normalize()
-      assert %{repo_key: "repo-a", issue_identifier: "TP-999", observed_from: :filed, parent: %{identifier: "TP-500"}} = filed
+      assert {filed.repo_key, filed.issue_identifier, filed.observed_from} == {"repo-a", "TP-999", :filed}
+      assert filed.parent.identifier == "TP-500"
       assert Enum.any?(RunStore.get_ticket_state("issue-parent-uuid").sub_issues, &(&1.id == "issue-new"))
       refute_received {:linear_called, "query SymphonyLinearIssuesById" <> _rest, _variables}
       assert depends_on("issue-new") == [{"issue-old", "TP-50"}]
