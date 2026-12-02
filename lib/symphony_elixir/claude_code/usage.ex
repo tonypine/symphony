@@ -8,12 +8,28 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   which the CLI also serves on its SDK control protocol: a `control_request` with subtype
   `get_usage` sent to `claude -p --input-format stream-json --output-format stream-json --verbose`
   is answered by a `control_response` carrying `rate_limits`, with `five_hour`, `seven_day`,
-  `seven_day_opus` and `seven_day_sonnet`, each `{"utilization": 0-100, "resets_at": ISO 8601}`
-  (seen in Claude Code 2.1.334). With `skip_behaviors: true` the CLI skips its scan of local
-  transcripts, which only the dialog's breakdown needs. Without a plan login (an API key, Bedrock,
-  Vertex, or no login at all) it answers `rate_limits_available: false` and `rate_limits: null`.
+  `seven_day_opus` and `seven_day_sonnet`. With `skip_behaviors: true` the CLI skips its scan of
+  local transcripts, which only the dialog's breakdown needs. Without a plan login (an API key,
+  Bedrock, Vertex, or no login at all) it answers `rate_limits_available: false` and
+  `rate_limits: null`.
 
   Behind it the CLI calls `GET /api/oauth/usage` on Anthropic's API with its claude.ai OAuth token.
+
+  ## Where the answer's shape comes from
+
+  The shape is read from the control schema bundled in the installed Claude Code 2.1.334 (the zod
+  schema of the `get_usage` control request's answer, inside the CLI's single binary): its
+  `rate_limits` object lists `five_hour`, `seven_day`, `seven_day_oauth_apps`, `seven_day_opus`
+  and `seven_day_sonnet`, each optional and nullable, and each window is
+  `{utilization: number | null, resets_at: string | null}`, described there as "Percentage of the
+  window used, 0-100." and "ISO 8601 timestamp when the window resets.". The request itself is
+  described as "Experimental — the response shape may change."
+
+  Only the signed-out answer was captured live, from that CLI in the agent sandbox, which has no
+  plan login. The signed-in example the tests read (`signed_in.jsonl`) was written by hand from
+  that schema, not captured. So `parse/1` trusts the schema's scale only inside its documented
+  range: a `utilization` outside 0 to 100 leaves its window out, and an answer left with no window
+  is an error, never a reading on a guessed scale.
 
   ## Why this way
 
@@ -37,14 +53,15 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   `read/1` returns the windows in the shape `SymphonyElixir.OpencodeGo.Usage.read/1` returns, which
   `SymphonyElixir.UsageLimit.remember_windows/3` and `headroom_crossings/4` take: a map of window
   name to `%{status:, utilization:, resets_at:}`, `utilization` from 0 to 1 and `status` `allowed`,
-  or `rejected` once the window is used up. A window the answer lacks, or holds as `null`, is left
-  out; an answer with no readable window is `{:error, :invalid_body}`, and one without a plan login
+  or `rejected` once the window is used up. A window the answer lacks, holds as `null`, or holds
+  with a utilization outside 0 to 100 or a `resets_at` that is not ISO 8601, is left out; an answer with no readable window is `{:error, :invalid_body}`, and one without a plan login
   `{:error, :rate_limits_unavailable}`.
 
   Tests swap the outside call with the `:claude_code_usage_request` app env or the `:request_fun`
   option, a `(command, request, opts) -> {:ok, answer} | {:error, reason}` function given the CLI
   command, the control request and the read's options, answering the control response's
-  `response` map. `request/3` is the real call.
+  `response` map. `request/3` is the real call; a crash while it runs the CLI comes back as an
+  error tuple, never as an exit of the caller.
   """
 
   alias SymphonyElixir.AgentEnv
@@ -98,7 +115,7 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
         timeout_ms = Keyword.get(opts, :timeout_ms, @timeout_ms)
         # The port belongs to a task, so it closes when the task ends and no late output of the
         # CLI ever reaches the caller's mailbox.
-        task = Task.async(fn -> run(executable, control_request, request_id, timeout_ms) end)
+        task = Task.async(fn -> guarded_run(executable, control_request, request_id, timeout_ms) end)
         Task.await(task, :infinity)
     end
   end
@@ -130,6 +147,14 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   def format_reason({:control_error, message}), do: "Claude Code refused the usage request: #{message}"
   def format_reason(%{__exception__: true} = exception), do: Exception.message(exception)
   def format_reason(reason), do: inspect(reason)
+
+  # The task is linked to the caller: a crash inside it is answered as an error, so it never takes
+  # the caller down.
+  defp guarded_run(executable, control_request, request_id, timeout_ms) do
+    run(executable, control_request, request_id, timeout_ms)
+  catch
+    kind, reason -> {:error, Exception.normalize(kind, reason, __STACKTRACE__)}
+  end
 
   defp run(executable, control_request, request_id, timeout_ms) do
     port = Port.open({:spawn_executable, executable}, [:binary, :exit_status, args: @args, cd: System.tmp_dir!(), env: AgentEnv.build()])
@@ -171,10 +196,13 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   defp control_result(%{"subtype" => "error", "error" => message}) when is_binary(message), do: {:error, {:control_error, message}}
   defp control_result(_response), do: {:error, :invalid_body}
 
-  defp window(%{"utilization" => utilization, "resets_at" => resets_at}) when is_number(utilization) and is_binary(resets_at) do
+  # The schema gives utilization as a percentage, 0 to 100: a value outside it means the scale is
+  # not the one documented, so the window is not read.
+  defp window(%{"utilization" => utilization, "resets_at" => resets_at})
+       when is_number(utilization) and utilization >= 0 and utilization <= 100 and is_binary(resets_at) do
     case DateTime.from_iso8601(resets_at) do
       {:ok, resets_at, _offset} ->
-        %{status: status(utilization), utilization: min(max(utilization / 100, 0.0), 1.0), resets_at: resets_at}
+        %{status: status(utilization), utilization: utilization / 100, resets_at: resets_at}
 
       {:error, _reason} ->
         nil
@@ -184,7 +212,7 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   defp window(_window), do: nil
 
   # The answer gives no status: a window is spent once it reaches 100%.
-  defp status(utilization) when utilization >= 100, do: "rejected"
+  defp status(utilization) when utilization == 100, do: "rejected"
   defp status(_utilization), do: "allowed"
 
   defp safe_request(request_fun, command, control_request, opts) do

@@ -12,7 +12,10 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
     "seven_day_sonnet" => %{status: "allowed", utilization: 0.03, resets_at: ~U[2026-12-06 12:00:00.000000Z]}
   }
 
-  # The `response` of the CLI's control response, as `signed_in.jsonl` holds it.
+  # The `response` of the CLI's control response, as `signed_in.jsonl` holds it. That file was
+  # written by hand from the `get_usage` answer schema bundled in Claude Code 2.1.334 (utilization
+  # a percentage, 0-100; resets_at ISO 8601), because the agent sandbox has no plan login to
+  # capture a real one. `signed_out.jsonl` was captured live from that CLI.
   defp signed_in_answer do
     {:ok, %{"response" => %{"response" => answer}}} =
       Path.join(@fixtures, "signed_in.jsonl") |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode()
@@ -80,12 +83,19 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
   end
 
   describe "parse/1" do
-    test "reads the answer decoded or as JSON text, and clamps utilization to 0..1" do
+    test "reads the answer decoded or as JSON text" do
       assert Usage.parse(Jason.encode!(signed_in_answer())) == {:ok, @four_windows}
+    end
 
-      answer = %{"rate_limits" => %{"five_hour" => %{"utilization" => 130, "resets_at" => "2026-12-02T10:00:00Z"}, "seven_day" => %{"utilization" => -5, "resets_at" => "2026-12-05T08:00:00Z"}}}
+    test "a utilization outside the documented 0-100 leaves its window out, and is an error when none is left" do
+      in_range = %{"utilization" => 100, "resets_at" => "2026-12-05T08:00:00Z"}
+      above = %{"utilization" => 130, "resets_at" => "2026-12-02T10:00:00Z"}
+      below = %{"utilization" => -5, "resets_at" => "2026-12-05T08:00:00Z"}
 
-      assert {:ok, %{"five_hour" => %{utilization: 1.0, status: "rejected"}, "seven_day" => %{utilization: +0.0, status: "allowed"}}} = Usage.parse(answer)
+      assert Usage.parse(%{"rate_limits" => %{"five_hour" => above, "seven_day" => in_range}}) ==
+               {:ok, %{"seven_day" => %{status: "rejected", utilization: 1.0, resets_at: ~U[2026-12-05 08:00:00Z]}}}
+
+      assert Usage.parse(%{"rate_limits" => %{"five_hour" => above, "seven_day" => below}}) == {:error, :invalid_body}
     end
 
     test "an answer it can't read is an error, and an unreadable window is left out" do
@@ -148,6 +158,15 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
     test "a CLI that never answers times out", context do
       %{script: script} = fake_cli(context, "IFS= read -r line\nIFS= read -r rest\n")
       assert Usage.read(request_fun: &Usage.request/3, command: script, timeout_ms: 100) == {:error, :timeout}
+    end
+
+    test "a crash while it runs the CLI is an error, not an exit of the caller", context do
+      %{script: script} = fake_cli(context, "IFS= read -r line\n")
+      # A request that can't be encoded raises inside the task that owns the CLI's port.
+      unencodable = Map.put(Usage.control_request("r1"), "bad", {:not, :json})
+
+      assert {:error, %Protocol.UndefinedError{}} = Usage.request(script, unencodable, [])
+      assert Process.alive?(self())
     end
 
     test "a missing CLI is an error" do
