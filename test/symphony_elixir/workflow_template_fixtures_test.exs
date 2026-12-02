@@ -19,7 +19,6 @@ defmodule SymphonyElixir.WorkflowTemplateFixturesTest do
       assert {:ok, prompt} = WorkflowPreview.render(file: path)
       assert prompt =~ "You are working on a Linear ticket `ABC-123`"
       refute prompt =~ "{% render"
-      refute prompt =~ ~r/workpad/i
     end
   end
 

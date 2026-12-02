@@ -65,7 +65,7 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert "issue.title" in source.linear_input_warnings
     end
 
-    test "takes the validation evidence from the evidence, test runs and steps on the ticket's record" do
+    test "takes the validation evidence from the evidence, test runs, steps, notes and proved checks on the ticket's record" do
       repo = changed_repo!("feature.txt", "ok\n")
       agent = {:agent, "run-ctx", "implementation"}
       head = "0123456789abcdef0123456789abcdef01234567"
@@ -81,9 +81,14 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
           actor: agent
         )
 
+      {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "note", %{text: "Kept the old read for the registry."}, actor: agent)
+      {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "note", %{text: "Main fails a flaky test.", tag: "base_fault"}, actor: agent, head_sha: head)
+      {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "check.proved", %{check_id: "c1", by: "test", test: "page_test.exs"}, actor: agent, head_sha: head)
+      {:ok, _} = TicketEvents.record("ctx-repo", "issue-context", "check.proved", %{check_id: "c2", by: "qa"}, actor: agent)
+
       assert {:ok, source} = Context.build(issue(), repo, "origin/main..HEAD", [], git_fun(repo))
 
-      assert source.diff =~ "Validation evidence (the ticket's record: evidence, test runs and steps, oldest first):"
+      assert source.diff =~ "Validation evidence (the ticket's record: evidence, test runs, steps, notes and proved checks, oldest first):"
       assert source.diff =~ "<ticket_validation_evidence>"
       assert source.diff =~ "- Step Write the code: passed [head 01234567]"
       assert source.diff =~ "- Tests ran: 12 passed, 0 failed, 1 skipped [head 01234567]"
@@ -91,8 +96,12 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert source.diff =~ "- Evidence: The page renders. (proves step 2 with page_test.exs) [head 01234567]"
       assert source.diff =~ "- Evidence: A screenshot.\n"
       assert source.diff =~ "- Step Run the tests: skipped (No tests changed.)"
-      assert source.diff =~ "Validation evidence count: 6"
-      assert source.review_coverage.validation_evidence_count == 6
+      assert source.diff =~ "- Note: Kept the old read for the registry.\n"
+      assert source.diff =~ "- Note (base_fault): Main fails a flaky test. [head 01234567]"
+      assert source.diff =~ "- Check c1 proved by test: page_test.exs [head 01234567]"
+      assert source.diff =~ "- Check c2 proved by qa\n"
+      assert source.diff =~ "Validation evidence count: 10"
+      assert source.review_coverage.validation_evidence_count == 10
     end
 
     test "says no validation evidence is recorded when the ticket's record holds none" do

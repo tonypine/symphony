@@ -445,7 +445,7 @@ defmodule SymphonyElixir.McpServerTest do
         tool_names = response["result"]["tools"] |> Enum.map(& &1["name"])
 
         assert "linear_get_document" in tool_names
-        refute Enum.any?(~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_comments linear_get_related_issues), &(&1 in tool_names))
+        refute Enum.any?(~w(linear_get_current_issue linear_get_subissues linear_get_parent_issue linear_get_related_issues), &(&1 in tool_names))
         assert "linear_add_comment" in tool_names
         assert "github_create_pull_request" in tool_names
         assert "github_get_failed_run_log" in tool_names

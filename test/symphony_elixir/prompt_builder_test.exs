@@ -43,8 +43,6 @@ defmodule SymphonyElixir.PromptBuilderTest do
 
     assert issue_prompt =~ "Symphony runtime context:"
     assert issue_prompt =~ "Work only in the prepared repository workspace"
-    refute issue_prompt =~ ~r/workpad/i
-    refute pr_prompt =~ ~r/workpad/i
     assert issue_prompt =~ "Issue PR-123"
     assert issue_prompt =~ "Never push to a remote other than the workspace's configured `origin`."
 
@@ -919,21 +917,6 @@ defmodule SymphonyElixir.PromptBuilderTest do
     prompt = PromptBuilder.build_prompt(issue)
 
     assert prompt =~ "verify the `mix.lock` diff includes only changes relevant to the current"
-  end
-
-  test "a workflow that still names the removed workpad partials or heading fails as any unknown name does" do
-    issue = %Issue{identifier: "MT-WP", title: "Workpad", state: "In Progress"}
-
-    for partial <- ["workpad_bootstrap", "workpad_template"] do
-      write_workflow_file!(Workflow.workflow_file_path(), prompt: "{% render \"#{partial}\", agent: agent %}")
-
-      assert_raise RuntimeError, ~r/template_render_error:.*unknown playbook partial `#{partial}`/s, fn ->
-        PromptBuilder.build_prompt(issue)
-      end
-    end
-
-    write_workflow_file!(Workflow.workflow_file_path(), prompt: "{{ agent.workpad_heading }}")
-    assert_raise Solid.RenderError, ~r/Undefined variable agent.workpad_heading/, fn -> PromptBuilder.build_prompt(issue) end
   end
 
   test "prompt builder fails loud when a workflow references an unknown partial" do

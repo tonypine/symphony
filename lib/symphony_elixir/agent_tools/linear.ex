@@ -376,6 +376,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
+  # Symphony's own read of the ticket's comments, to find the ones it wrote (its comment registry, the
+  # QA report). No agent tool returns it.
   @spec get_comments(context(), integer() | nil, keyword()) :: {:ok, [map()]} | {:error, term()}
   def get_comments(context, limit \\ @comment_limit_default, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
@@ -383,7 +385,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
          {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, body} <- signed_graphql(@comments_query, %{id: linear_id, limit: normalized_limit}, opts),
          {:ok, nodes} <- fetch_path(body, ["data", "issue", "comments", "nodes"], []) do
-      {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_comments", opts))}
+      {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "comment_read", opts))}
     end
   end
 
@@ -1866,18 +1868,16 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp content_type(path), do: MIME.from_path(path)
 
-  # A filed ticket's title and description are not what a run reads: its ask and plan are Symphony's
-  # record (`ticket_plan`). The reads select neither, and drop them at any depth all the same.
-  defp without_ticket_text(%{} = map), do: map |> Map.drop(["title", "description"]) |> Map.new(fn {key, value} -> {key, without_ticket_text(value)} end)
+  # A filed ticket's title, description and comments are not what a run reads: its ask, plan and
+  # history are Symphony's record (`ticket_plan`, `ticket_events`). The reads select none of them,
+  # and drop them at any depth all the same.
+  defp without_ticket_text(%{} = map),
+    do: map |> Map.drop(["title", "description", "comments"]) |> Map.new(fn {key, value} -> {key, without_ticket_text(value)} end)
+
   defp without_ticket_text(list) when is_list(list), do: Enum.map(list, &without_ticket_text/1)
   defp without_ticket_text(value), do: value
 
-  defp wrap_issue(issue) when is_map(issue) do
-    issue
-    |> put_assignee_id()
-    |> wrap_nested_comment_nodes()
-  end
-
+  defp wrap_issue(issue) when is_map(issue), do: put_assignee_id(issue)
   defp wrap_issue(issue), do: issue
 
   defp put_assignee_id(%{"assignee" => %{"id" => assignee_id}} = issue) when is_binary(assignee_id) do
@@ -1885,14 +1885,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp put_assignee_id(issue), do: issue
-
-  defp wrap_comment(comment) when is_map(comment) do
-    comment
-    |> redact_string_field("body")
-    |> wrap_string_field("body", &PromptSafety.linear_issue_comment_body/1)
-  end
-
-  defp wrap_comment(comment), do: comment
 
   defp wrap_comment(comment, context, tool, opts) when is_map(comment) do
     comment
@@ -1926,17 +1918,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     if PromptSafety.truncated?(body), do: {:error, :truncated_comment_body}, else: :ok
   end
 
-  defp redact_string_field(map, key) when is_map(map) and is_binary(key) do
-    case Map.fetch(map, key) do
-      {:ok, value} when is_binary(value) ->
-        {redacted, _patterns} = SecretScanner.redact(value)
-        Map.put(map, key, redacted)
-
-      _missing_or_non_string ->
-        map
-    end
-  end
-
   defp redact_string_field(map, key, context, tool, opts) when is_map(map) and is_binary(key) do
     case Map.fetch(map, key) do
       {:ok, value} when is_binary(value) ->
@@ -1948,12 +1929,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         map
     end
   end
-
-  defp wrap_nested_comment_nodes(%{"comments" => %{"nodes" => nodes}} = issue) when is_list(nodes) do
-    put_in(issue, ["comments", "nodes"], Enum.map(nodes, &wrap_comment/1))
-  end
-
-  defp wrap_nested_comment_nodes(issue), do: issue
 
   defp wrap_string_field(map, key, fun) when is_map(map) and is_binary(key) and is_function(fun, 1) do
     case Map.fetch(map, key) do
