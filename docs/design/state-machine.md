@@ -22,7 +22,7 @@
 
 ```
 ticket path: Backlog → Todo → In Progress → Code Review → QA → Merging → Done
-epic path:   Backlog → Todo → In Progress → Plan Review → Waiting on sub-tickets → Epic Review → Done
+epic path:   Backlog → Todo → In Progress → Waiting on sub-tickets → Epic Review → Done
 
 phases:      Rework · CI Fix
 overlays:    Blocked · Needs Decision   (labels — tickets stay in their phase)
@@ -35,7 +35,7 @@ CI state is **not** a state: it is an attribute (`running` / `green` / `red`) tr
 | State | Owner | Waits on | Enters from | Exits to |
 |---|---|---|---|---|
 | **Backlog** | Person | A priority decision; parked work, never picked | Person only (deprioritization; an agent may move it only when explicitly asked by a person) | Triage → Todo |
-| **Todo** | Machine | A free slot; the ready queue | Triage from Backlog; sub-tickets promoted by plan approval | Deterministic claim (pre-first-turn) → In Progress; open blockers → paused on them (Blocked) |
+| **Todo** | Machine | A free slot; the ready queue | Triage from Backlog | Deterministic claim (pre-first-turn) → In Progress; open blockers → paused on them (Blocked) |
 | **In Progress** | Agent | First implementation (net-new work on this ticket), and PR review comments addressed on the same PR | Claim from Todo; Restart (fresh re-implementation); PR review comments (the poller's rework, same PR and branch) | Handoff → Code Review; blocked report → paused (Blocked); decision request → Needs Decision hold |
 | **Code Review** | Agent (reviewer) | Implementation judgment on the PR: correctness, scope, criteria, intent | Handoff; Rework done (re-review); CI Fix return | Approve → QA (or → Merging when QA is skipped by policy); rework → Rework; escalate → Needs Decision hold; approve on a red head, or a conflict → CI Fix |
 | **QA** | Agent (QA) | User-journey validation: the change exercised end to end from the user's point of view | Code Review approve | Pass → Merging; fail → Rework; blocked (tooling/env) → bounded retries, then fix ticket + pause on it (Blocked); CI red or conflict → CI Fix |
@@ -48,17 +48,16 @@ Rework and CI Fix run agent work.
 
 | State | Owner | Waits on | Enters from | Exits to |
 |---|---|---|---|---|
-| **Rework** | Agent | Returned-for-changes work; continues the existing PR. Not from scratch | Code Review rework; QA fail; CI Fix (substantive); a conflict back after its fix runs with no PR competing; a PR closed without merging (D5); a return from a Needs Decision hold | Changes done → Code Review (re-review of the new head); for epic parents → Plan Review (revised plan); conflict, or CI red unless a changes verdict stands on the head → CI Fix |
+| **Rework** | Agent | Returned-for-changes work; continues the existing PR. Not from scratch | Code Review rework; QA fail; CI Fix (substantive); a conflict back after its fix runs with no PR competing; a PR closed without merging (D5); a return from a Needs Decision hold | Changes done → Code Review (re-review of the new head); conflict, or CI red unless a changes verdict stands on the head → CI Fix |
 | **CI Fix** | Agent (mechanical lane) | Red checks or a merge conflict; minimal repair only | Any phase whose head goes red or whose PR conflicts with its base (Code Review, QA, Merging, Rework) | Fixed → origin state (returns where it came from; approvals carried forward, unless a plan version was written after the code: then Rework, TP-1589); substantive → Rework; cannot fix → Rework or Needs Decision hold (needs access or a secret); a conflict back after its fix runs → paused on the competing PRs (Blocked), or Rework with none; still red at the backstop → paused on a fix ticket for CI (Blocked) |
 
 ## Epic path
 
-Epic parents (breakdown) have a distinct path: **Backlog → Todo → In Progress → Plan Review → Waiting on sub-tickets → Epic Review → Done**. They skip Code Review and QA — their checks are the plan review (a person) and the epic review (automatic).
+Epic parents have a distinct path: **Backlog → Todo → In Progress → Waiting on sub-tickets → Epic Review → Done**. They skip Code Review and QA — their check is the epic review (automatic).
 
 | State | Owner | Waits on | Enters from | Exits to |
 |---|---|---|---|---|
-| **Plan Review** | Person | The plan: designs, screens, user stories, proposed sub-tickets | Breakdown done (In Progress) | Approve → sub-tickets promoted to Todo, parent → Waiting on sub-tickets; changes → Rework (re-plan) → Plan Review |
-| **Waiting on sub-tickets** | Machine | The children to finish | Plan approved | All children terminal → Epic Review |
+| **Waiting on sub-tickets** | Machine | The children to finish | Grooming's split | All children terminal → Epic Review |
 | **Epic Review** | Machine + agent | Epic integrity: the checks of the epic's plan in Symphony's record, its artifacts, comments and PRs verified against what shipped | Children terminal | Pass → Done; gaps → follow-ups filed in Todo (same epic), parent → Waiting on sub-tickets; blocked → self-heal |
 
 An epic's definition of done is the checks of its plan in Symphony's record, as for any ticket, never
@@ -82,7 +81,6 @@ Holds pause a ticket in its current phase. They are attributes persisted at the 
 | Action | Effect |
 |---|---|
 | **Triage** | Backlog → Todo (the routine human move). |
-| **Approve Plan** | Resolve Plan Review: approve promotes sub-tickets and moves the parent to Waiting on sub-tickets; changes → Rework (re-plan). |
 | **Deprioritize** | Any active phase → Backlog. Never automatic. |
 | **Unblock** | Clear an access, dispatch-loop or CI-wait hold; the ticket continues. |
 | **Decide** | Resolve a Needs Decision hold: it clears and the phase continues, or the decision directs a move. |
@@ -91,11 +89,11 @@ Holds pause a ticket in its current phase. They are attributes persisted at the 
 ## Attributes (not states)
 
 - **CI state** — `running` / `green` / `red` per PR head. Owned by the machinery, derived from GitHub (webhooks primary, slow poll as reconciliation; a delivery writes the coarse state it carries — a moved head, a failed check, a closed PR — at once, while only the poll's rollup read calls a head green). Gates the QA agent, which runs only on a green head, and the merge; a Code Review agent runs whatever CI says, and red routes to CI Fix once a review has approved. Interim visualization: machine-owned `CI green` / `CI red` / `CI running` labels on the ticket.
-- **Manual review** — per repo, `on` / `off`; default `off`. Controls decision authority on the ticket path, not verification: the machine verifies the same way either way — same agents, same evidence. The epic path is unaffected: plan review is always a person, epic review always automatic.
+- **Manual review** — per repo, `on` / `off`; default `off`. Controls decision authority on the ticket path, not verification: the machine verifies the same way either way — same agents, same evidence. The epic path is unaffected: epic review is always automatic.
   - `off` (default): verdicts move the ticket — Code Review approve → QA; QA pass → Merging. The machine stops for a person only on escalations and holds.
   - `on`: the final step into Merging pauses with a Needs Decision hold carrying the summary — recommendation, Code Review reasons, QA result, PR link. Confirming continues into Merging exactly as when off; a redirect directs a move (e.g., → Rework). Everything else runs unchanged: rework verdicts never wait on a person, and CI Fix and holds behave the same.
 - **Verdict binding** — verdicts (Code Review, QA) record against the head SHA. CI Fix preserves; Rework invalidates.
-- **Signals** — the transition vocabulary, e.g.: `claim` (Todo → In Progress), `handoff`, `blocked` / `unblocked`, `review verdict`, `QA verdict`, `fix verdict` (mechanical vs substantive), `plan verdict` (approve / changes), `epic verdict` (pass / gaps), `decision requested` / `decision returned`, `merge settled`, `restart`, `deprioritized`. Emitted mechanically where possible (tool hooks for push/PR events, GitHub webhooks for CI); requested by agents where judgment is involved. The audit ledger is the timeline both the machinery and agents read.
+- **Signals** — the transition vocabulary, e.g.: `claim` (Todo → In Progress), `handoff`, `blocked` / `unblocked`, `review verdict`, `QA verdict`, `fix verdict` (mechanical vs substantive), `epic verdict` (pass / gaps), `decision requested` / `decision returned`, `merge settled`, `restart`. Emitted mechanically where possible (tool hooks for push/PR events, GitHub webhooks for CI); requested by agents where judgment is involved. The audit ledger is the timeline both the machinery and agents read.
 
 ## Workspace
 
@@ -130,7 +128,6 @@ The startup sweep of orphan folders (a folder no ticket, run or retry claims, wh
 - **Repairs iterate on new information.** A recurring block is not a dead end. After each repair lands and the flow retries, the machine compares the new failure against the old one: a changed or narrowed failure is progress — more information, a better hypothesis — and justifies another targeted repair attempt. The machine keeps repairing while it has a clear option to try, and sets a Needs Decision hold only when it is genuinely stuck: the same failure recurs with no new information and no concrete next step. A failure is compared by what stays put when a run rewords it: the machine's own cause, else the steps the QA agent marked blocked and the ticket it named as covering the gap (`covered_by`), and the agent's wording only when it gave neither. The retries are bounded per head: once one head has five blocked runs, a failure that changed again escalates to the Needs Decision hold too, so a run that rewords the same block cannot loop. A block whose `covered_by` names an open ticket waits on that ticket, however many failures were recorded before. A block whose fix belongs to another repo than the last one's (say, the QA agent finds the project's own server missing after a repair to Symphony's QA setup) is a new break: the repair landed where it could not reach it, so the new owner gets its own fix ticket instead of a comparison.
 - **Needs Decision content.** Decisions only, as structured options. Checks are not a decision: a check belongs to CI (automate it) or QA (cover it); one neither can run is a coverage gap to close, never a task handed to a person.
 - **Epic gaps.** Follow-ups for an epic are filed in Todo within the same epic — never Backlog, which freezes the epic without anyone noticing — and inherit the epic's priority, so `tickets.priorities` dispatches them like the epic. Each one must be checkable on its own PR before it merges: a gap whose check needs another unmerged ticket, or the change running in Symphony (a QA tool, orchestrator behaviour on Symphony's own repo), is two follow-ups, the second blocked by the first, so the dependency gate (and the update hold on Symphony's own repo) keeps the second in Todo until the first is in. If all phases pass, the ticket moves on by itself.
-- **Parent handoffs.** Breakdown parents hand off to **Plan Review** — an epic-only state for a person's plan review (approving top-level designs is a person's job). Approval promotes sub-tickets into Todo and moves the parent to Waiting on sub-tickets; changes go back through Rework to re-plan.
 
 ## The review skill, diluted
 
@@ -141,8 +138,7 @@ Every duty the review skill performed has exactly one home. No state is added fo
 | PR judgment: correctness, security, criteria, intent | **Code Review** (inputs: the QA report and the ticket's record) |
 | Approve → merge | **Code Review** verdict → **QA** → **Merging**; the machinery arms auto-merge, and no run touches it by hand |
 | Changes on the same PR | **Rework** |
-| Full reset / re-plan | **Restart** (human); parents re-plan via **Rework** |
-| Epic plan approval | **Plan Review** state — approve promotes sub-tickets; changes → **Rework** |
+| Full reset | **Restart** (human) |
 | Final epic integrity check | **Epic Review** state (automatic) |
 | Person items: product calls, keys, protected files | **Needs Decision** hold (structured decision) |
 | Checks an implementation run can't do (host, device, DB-backed) | **QA** (its VM, emulator, and host driver) or **CI** (write the test) — a coverage gap to close; when it blocks work, the self-heal rule applies |
@@ -161,8 +157,8 @@ The active consequence: QA coverage absorbs the host and device checks the revie
 | Gate `escalate` → In Review / Human Review | Escalations → Needs Decision hold (structured decision); risk rules inform the one review, or ask a person when set to |
 | `Rework` = full reset (close PR, fresh branch) | **Rework** = continue and improve the existing work; full reset becomes **Restart** (human-only) |
 | Blocked → `Backlog` escape hatch; blockers held invisibly in Todo | **Blocked** hold: a label that pauses the ticket in its phase with the reason recorded; clears and resumes automatically. An open blocked-by link holds a ticket in every active phase, not only in Todo |
-| `Human Review` (a state named like a review) | **Needs Decision** hold for decisions; **Plan Review** state for epic plans |
-| Breakdown plans promoted by a supervisor session | **Plan Review** state: the person approves (promotes sub-tickets) or sends to **Rework** to re-plan |
+| `Human Review` (a state named like a review) | **Needs Decision** hold for decisions |
+| Breakdown plans promoted by a supervisor session; the `Plan Review` state, where a person approved them | The Conductor's Grooming plans every ticket and splits it into sub-tickets; nobody approves a plan |
 | Quiet "done" heuristic (infer completion from inactivity) | Explicit **handoff** signal; silence never advances a ticket |
 | `Final verification:` tickets, sign-offs | **Epic Review** state for parents; follow-ups in Todo; no sign-offs |
 | `human-action` label; manual tests handed to a person | Structured decisions (Needs Decision holds); checks are CI's or QA's |
@@ -171,9 +167,9 @@ The active consequence: QA coverage absorbs the host and device checks the revie
 
 Every phase is a board-visible Linear state; holds are labels, not states.
 
-- **New states to create:** `Code Review`, `QA`, `Plan Review`, `Epic Review`, `CI Fix`.
+- **New states to create:** `Code Review`, `QA`, `Epic Review`, `CI Fix`.
 - **States kept:** `Backlog`, `Todo`, `In Progress`, `Rework`, `Waiting on sub-tickets`, `Merging`, `Done` (and the terminal states).
-- **States retired after migration:** `Auto Review`, `In Review`, `Human Review`.
+- **States retired after migration:** `Auto Review`, `In Review`, `Human Review`, `Plan Review`.
 - **Labels (machine-owned):** `Blocked`, `Needs Decision`, plus the CI state labels (`CI green` / `CI red` / `CI running`).
 - Migrating in-flight tickets out of retired states is an implementation concern.
   They drain (D11: no migration command): startup and the dashboard's drain report list every ticket still in one with what it waits on and the hand move that frees it, and log where each one that leaves lands. The states leave the workflow only once that report is empty.

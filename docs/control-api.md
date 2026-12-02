@@ -101,7 +101,7 @@ When more than one holds, the first in this order is the situation:
 
 | `kind` | `word` | `waits_on` |
 | --- | --- | --- |
-| `waiting_on_you` | Waiting on you | `question_id`, or `phase` for a plan in review |
+| `waiting_on_you` | Waiting on you | `question_id` |
 | `retrying` | Retrying | null |
 | `blocked_by_ticket` | Blocked by TP-n | `ticket` |
 | `waiting_on_sub_tickets` | Waiting on its sub-tickets | `sub_tickets`: the open ones' identifiers |
@@ -129,7 +129,6 @@ closest one:
   (`waiting_for_ci`), a build or an update (`waiting_for_build`), its own pause by its reasons, a
   phase that is not active (`paused_by_rule`), and one the pass can't tell apart reads "Not started"
   (`unknown`).
-- A plan in `Plan Review` reads `waiting_on_you`.
 - A parent the dispatch pass held for its sub-tickets, or one in `Waiting on sub-tickets` with one
   still open, reads `waiting_on_sub_tickets`: its cause says how many are done ("2 of 5 done.").
   A ticket that is no plan, which its PR's merge put there and whose sub-tickets all ended, reads
@@ -204,7 +203,7 @@ Rework and CI Fix have no stage of their own; they count as visits of the stage 
 
 A run belongs to the stage the ticket was in when it started, so the work a Rework run does counts in
 Coding. A run that started outside any stage counts in Coding: a first run starts just before
-its move out of Todo, and a plan run or an epic review never enters a stage. A run still working counts
+its move out of Todo, and an epic review never enters a stage. A run still working counts
 its tokens and time so far, so the numbers move while it works; once it ends, its `run.ended` counts
 instead.
 
@@ -213,7 +212,7 @@ Code Review, QA and CI Fix go by the names the repository configures (`issues.st
 same under a renamed phase, and `phase_path` shows the phase's own name. An event naming a phase by a
 name it no longer has counts as a phase outside the stages.
 
-A phase outside the stages (Backlog, Todo, Plan Review, Waiting on sub-tickets, Epic Review, a
+A phase outside the stages (Backlog, Todo, Waiting on sub-tickets, Epic Review, a
 cancelled ticket's) adds to no stage. With nothing current, the stages up to the last one entered
 read `passed` or `skipped`.
 
@@ -269,7 +268,7 @@ and the same words. The older `start` field is `moves.start`, with the same shap
 | Move | Control call | Refused when | Example `reason` |
 | --- | --- | --- | --- |
 | `answer` | `/decide` with the `question_id` of one of `open_questions` | no Question is open | TP-1 is not waiting on a decision |
-| `start` | `/start` | Backlog, closed, its plan waits on a person, it waits on its sub-tickets, a stored dependency is unmet, Symphony or the repository is paused, a Question is open, a run works on it | TP-977 depends on TP-976 and can't start before it is done. |
+| `start` | `/start` | Backlog, closed, it waits on its sub-tickets, a stored dependency is unmet, Symphony or the repository is paused, a Question is open, a run works on it | TP-977 depends on TP-976 and can't start before it is done. |
 | `stop` | `/stop` | no run works on it | No run is working. |
 | `restart` | `/restart` | closed, or no record | The ticket is done. |
 | `cancel` | `/cancel` | closed, no record, or open tickets depend on it | TP-976 can't be cancelled: TP-977 and TP-978 depend on it. Remove those dependencies first. |
@@ -280,10 +279,6 @@ and the same words. The older `start` field is `moves.start`, with the same shap
 | `priority` | `/priority` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't set its priority. |
 | `labels` | `/label` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't change its labels. |
 | `ruling` | `/decision` | no record, or removed in Linear | Symphony doesn't track TP-1, so it can't record a decision on it. |
-| `approve_plan` | `/approve_plan` | not a plan, not in Plan Review, or the waiting state is off | TP-1 is not a plan; approve_plan is for a plan |
-| `rework` | `/rework` | not in Plan Review | TP-1 is In Progress; the Director answers it only from Plan Review |
-| `decisions` | `/decisions` | not a plan, or not in Plan Review | TP-1 is not a plan; decisions is for a plan |
-| `changes` | `/changes` | not a plan, or not in Plan Review | TP-1 is not a plan; changes is for a plan |
 | `backlog` | `/backlog` | closed, already in Backlog, or no record | TP-1 is already in Backlog |
 
 A closed ticket's reason names its phase: `The ticket is done.`, `The ticket is cancelled.`
@@ -914,7 +909,7 @@ Each ticket, in `queue` and in `groups`:
 | Field | What it holds |
 | --- | --- |
 | `issue_id`, `identifier`, `title`, `state`, `repo_key` | The ticket. |
-| `outcome` | `starts` (a pass run now starts it), `waits` (it waits for a slot), `paused` (its gates are open but the whole pass is paused), `held` (a gate keeps it out of the pass), `running` (a run works on it) or `not_a_candidate` (an open ticket the poll does not offer for dispatch: Backlog, a plan in review, a parent waiting on its sub-tickets). |
+| `outcome` | `starts` (a pass run now starts it), `waits` (it waits for a slot), `paused` (its gates are open but the whole pass is paused), `held` (a gate keeps it out of the pass), `running` (a run works on it) or `not_a_candidate` (an open ticket the poll does not offer for dispatch: Backlog, a parent waiting on its sub-tickets). |
 | `position` | Its place in line, 1 for the next one; null for `held`, `running` and `not_a_candidate`. |
 | `reason` | `next: a slot is free`; `next: ` and why it waits (`next: work slots full`); `2nd: a slot is free` for a later one a pass run now starts too; `2nd: behind TP-n` for a later one that waits; the pause's line for a paused one (`dispatch is paused: updating to v0.0.1.825`); the gate's reason for a held one (`Waiting for TP-1399 to finish`); `already running` for a running one; the situation's `cause` for one that is not a candidate. |
 | `wait` | For `waits`: why it waits (`work slots full`, or `no worker host is free` for a ticket that holds its slot). |
