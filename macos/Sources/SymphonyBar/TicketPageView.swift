@@ -1266,8 +1266,11 @@ struct TicketPageHeader: View {
             .accessibilityLabel(linear.spoken)
             .qaPart("linear-reference")
         if let url = linear.url {
+            // The pointing hand, as every click target sets it (`buttonPointer`), registered on the chip itself: the
+            // smallest recorded place under the pointer, so nothing around it in the head sets the chip's pointer.
             Link(destination: url) { chip }
                 .buttonStyle(.plain)
+                .buttonPointer(enabled: true)
         } else {
             chip
         }

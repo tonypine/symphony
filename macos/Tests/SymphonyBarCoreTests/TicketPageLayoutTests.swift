@@ -158,6 +158,16 @@ final class TicketPageLayoutTests: XCTestCase {
         // The state's external keys name it too, which Find a Ticket and the Tickets search match.
         let state = try XCTUnwrap(OverviewState.decode(try data("state.json")))
         XCTAssertEqual(state.externalKeys["SY-12"], ["TP-1800"])
+        // Find a Ticket, typed with nothing else done: the Linear key, in any case, opens the Symphony identifier.
+        // The page's state lists no rows, so the ticket is tracked here with the fixture's own external keys.
+        let tracked = OverviewState(
+            generatedAt: Date(), blocked: [.init(identifier: "SY-12", title: "Ingested ticket", state: "Todo")],
+            externalKeys: state.externalKeys
+        )
+        let list = TicketList(state: tracked, now: Date())
+        XCTAssertEqual(list.row("SY-12")?.externalKeys, ["TP-1800"])
+        XCTAssertEqual(TicketFinder.matches("tp-1800", in: list).map(\.identifier), ["SY-12"])
+        XCTAssertEqual(TicketFinder.target("TP-1800", in: list), "SY-12")
     }
 
     func testATicketNamedByItsLinearKeyOrWithoutReferencesShowsNoLinearKey() {
