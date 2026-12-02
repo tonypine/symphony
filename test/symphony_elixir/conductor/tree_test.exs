@@ -102,7 +102,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
   # Symphony's records take every ticket the tracker holds, as its deliveries and polls put them there.
   defp observe_tracked do
     for issue <- Application.get_env(:symphony_elixir, :memory_tracker_issues),
-        do: {:ok, _outcome} = TicketObservation.observe("default", issue)
+        do: {:ok, _outcome} = observe_existing("default", issue)
 
     :ok
   end
@@ -293,7 +293,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       parent = %{ctx.issue | sub_issues: [%{id: "by-hand", identifier: "MT-50", state: "Backlog"}]}
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [parent, existing])
       # The person's sub-ticket is on Symphony's records, as the delivery of its creation put it.
-      {:ok, _outcome} = TicketObservation.observe("default", existing)
+      {:ok, _outcome} = observe_existing("default", existing)
       entries = [%{key: "s1", title: "The API filter", ask: "Add it.", after: [], identifier: "MT-50"}, %{key: "s2", title: "The list", ask: "Read it.", after: []}]
 
       assert {:error, "its plan was refused: sub-ticket s1 names MT-50" <> _rest} =

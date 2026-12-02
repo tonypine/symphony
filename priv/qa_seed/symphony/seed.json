@@ -1,5 +1,6 @@
 {
   "repository": "symphony",
+  "issued": ["QA-125"],
   "pauses": {
     "symphony": "Paused for the QA seed: resume to let tickets start again",
     "repository": "Paused while the release notes are written"

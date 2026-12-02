@@ -78,7 +78,7 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
     test "a delivery about a ticket Symphony holds is answered, counted and changes nothing, whatever it carries" do
       repo_key = Config.repo_key!()
       Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, orchestrator: self())
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
+      {:ok, :updated} = observe_existing(repo_key, polled_issue(priority: 2))
       :ok = TicketSignals.record_phase(repo_key, "issue-hook", "Code Review")
       stored = RunStore.get_ticket_state("issue-hook")
       events = RunStore.list_ticket_events("issue-hook", [])
@@ -141,7 +141,7 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
         Application.delete_env(:symphony_elixir, :plan_brief_opts)
       end)
 
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(state: "Plan Review"))
+      {:ok, :updated} = observe_existing(repo_key, polled_issue(state: "Plan Review"))
       stored = RunStore.get_ticket_state("issue-hook")
       :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
 
@@ -248,7 +248,7 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
   test "writes one audit entry per delivery: its type, action and ticket, and what Symphony did with it" do
     since = DateTime.utc_now()
     repo_key = Config.repo_key!()
-    {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(priority: 2))
+    {:ok, :updated} = observe_existing(repo_key, polled_issue(priority: 2))
 
     # The test tracker returns no ticket to a by-id read, so a new ticket's filing is stood in for:
     # the delivery about issue-fresh files its record as the observation would; every other one is
@@ -257,11 +257,11 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
 
     observe = fn
       {:issue, _action, %Issue{id: "issue-fresh"}, _updated_at}, _opts ->
-        {:ok, :updated} = TicketObservation.observe(repo_key, polled_issue(id: "issue-fresh", identifier: "ACME-10"))
+        {:ok, :updated} = observe_existing(repo_key, polled_issue(id: "issue-fresh", identifier: "ACME-10"))
         :updated
 
       parsed, _opts ->
-        TicketObservation.observe_delivery(parsed, orchestrator: test_pid)
+        TicketObservation.observe_delivery(parsed, orchestrator: test_pid, identity: :linear)
     end
 
     Application.put_env(:symphony_elixir, :linear_webhook_observation_opts, observe_fun: observe)

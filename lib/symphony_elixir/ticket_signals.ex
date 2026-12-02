@@ -118,20 +118,57 @@ defmodule SymphonyElixir.TicketSignals do
   (`SymphonyElixir.TicketObservation`). A changed parent is announced as a change of its
   `sub_issues`, so dispatch considers it at once. A ticket with no parent, or whose parent Symphony
   holds no record of, changes nothing. Best-effort like every recording here.
+
+  The parent is the ticket whose own identifier is the one the child's record names, else the one
+  holding it as an external reference's key (Linear's key of a ticket with a Symphony identifier).
+  The entry the parent's record keeps of the child under its Linear id (from the parent's read) is
+  replaced by the child's own, so a sub-ticket is listed once whichever scheme each one has.
   """
   @spec sync_parent(String.t()) :: :ok
   def sync_parent(issue_id) when is_binary(issue_id) do
     with %{} = stored <- RunStore.get_ticket_state(issue_id),
          %{parent: %{identifier: parent_identifier}} = child <- TicketState.normalize(stored),
          records when is_list(records) <- RunStore.list_all_ticket_states(),
-         %{} = parent <- Enum.find(records, &(Map.get(&1, :issue_identifier) == parent_identifier)) do
+         %{} = parent <- parent_record(records, parent_identifier) do
       parent = TicketState.normalize(parent)
       entry = %{id: child.issue_id, identifier: child.issue_identifier, state: child.phase}
-      sub_issues = put_sub_issue(parent.sub_issues, entry)
+      sub_issues = put_sub_issue(parent.sub_issues, entry, TicketState.linear_id(child))
       if sub_issues != parent.sub_issues, do: write_sub_issues(parent, sub_issues)
     end
 
     :ok
+  end
+
+  defp parent_record(records, key) do
+    Enum.find(records, &(Map.get(&1, :issue_identifier) == key)) || Enum.find(records, &TicketState.known_as?(&1, key))
+  end
+
+  @doc """
+  Names the ticket `issue_id` by its own identifier on its sub-tickets' records: a sub-ticket filed
+  before it names its parent by the parent's Linear key (what the sub-ticket's read said), which a
+  ticket with a Symphony identifier holds only as its `linear` reference's key. Each such record's
+  parent takes the ticket's own identifier, so its sub-tickets list under it. A ticket whose
+  identifier is its Linear key changes nothing. Best-effort like every recording here.
+  """
+  @spec adopt_sub_tickets(String.t()) :: :ok
+  def adopt_sub_tickets(issue_id) when is_binary(issue_id) do
+    with %{} = stored <- RunStore.get_ticket_state(issue_id),
+         %{issue_identifier: identifier} = parent when is_binary(identifier) <- TicketState.normalize(stored),
+         [_ | _] = keys <- for(%{key: key} <- parent.references, is_binary(key), key != identifier, do: key),
+         records when is_list(records) <- RunStore.list_all_ticket_states() do
+      for record <- records,
+          %{parent: %{identifier: named} = link} = child <- [TicketState.normalize(record)],
+          named in keys do
+        name_parent(child.issue_id, %{link | identifier: identifier})
+      end
+    end
+
+    :ok
+  end
+
+  defp name_parent(issue_id, link) do
+    action = "name the parent #{link.identifier} on the record of issue_id=#{issue_id}"
+    issue_id |> RunStore.update_ticket_state(%{parent: link}) |> log_error(action)
   end
 
   @parents_marker "ticket_signals.parents_backfilled"
@@ -221,9 +258,12 @@ defmodule SymphonyElixir.TicketSignals do
          do: ObservabilityPubSub.broadcast_ticket_record_changed(parent.repo_key, parent.issue_id, [:sub_issues])
   end
 
-  defp put_sub_issue(sub_issues, %{id: id} = entry) do
-    if Enum.any?(sub_issues, &(&1.id == id)),
-      do: Enum.map(sub_issues, &if(&1.id == id, do: entry, else: &1)),
+  # The child's entry, in the place of the one under its own id or its Linear id.
+  defp put_sub_issue(sub_issues, %{id: id} = entry, linear_id) do
+    ids = [id, linear_id]
+
+    if Enum.any?(sub_issues, &(&1.id in ids)),
+      do: sub_issues |> Enum.map(&if(&1.id in ids, do: entry, else: &1)) |> Enum.uniq_by(& &1.id),
       else: sub_issues ++ [entry]
   end
 
@@ -622,6 +662,8 @@ defmodule SymphonyElixir.TicketSignals do
 
   defp projection_written(:ok, _action, _issue_id), do: :ok
   defp projection_written(error, action, issue_id), do: log_error(error, "#{action} a pending projection on issue_id=#{issue_id}")
+
+  defp log_error(:ok, _action), do: :ok
 
   defp log_error({:error, reason}, action) do
     Logger.warning("Failed to #{action}: #{inspect(reason)}")

@@ -141,6 +141,35 @@ final class TicketPageLayoutTests: XCTestCase {
         return TicketPage(identifier: "TP-1", sources: TicketPage.Sources(issue: Data(json.utf8)), timeZone: utc)
     }
 
+    // MARK: - The header's Linear reference (TP-1727)
+
+    func testATicketWithASymphonyIdentifierShowsItsLinearKeyBesideItAsALinkToLinear() throws {
+        let page = try page("SY-12")
+
+        XCTAssertEqual(page.identifier, "SY-12")
+        XCTAssertEqual(page.detailsRead?.ticket?.references, [
+            TicketRecordRead.Reference(system: "linear", key: "TP-1800", url: URL(string: "https://linear.app/tonypine/issue/TP-1800"))
+        ])
+        let linear = try XCTUnwrap(page.linearReference)
+        XCTAssertEqual(linear.key, "TP-1800")
+        XCTAssertEqual(linear.url, URL(string: "https://linear.app/tonypine/issue/TP-1800"))
+        XCTAssertEqual(linear.help, "Open TP-1800 in Linear")
+        XCTAssertEqual(linear.spoken, "Linear TP-1800")
+        // The state's external keys name it too, which Find a Ticket and the Tickets search match.
+        let state = try XCTUnwrap(OverviewState.decode(try data("state.json")))
+        XCTAssertEqual(state.externalKeys["SY-12"], ["TP-1800"])
+    }
+
+    func testATicketNamedByItsLinearKeyOrWithoutReferencesShowsNoLinearKey() {
+        XCTAssertNil(header(#"{"title":"T","references":[{"system":"linear","key":"tp-1","url":"https://linear.app/x/issue/TP-1"}]}"#).linearReference)
+        XCTAssertNil(header(#"{"title":"T","references":[{"system":"jira","key":"J-1"}]}"#).linearReference)
+        XCTAssertNil(header(#"{"title":"T","references":[{"system":"linear","key":" "}]}"#).linearReference)
+        XCTAssertNil(header(#"{"title":"T"}"#).linearReference)
+        XCTAssertEqual(header(#"{"title":"T","references":"junk"}"#).detailsRead?.ticket?.references, [])
+        // A reference without a link falls back to the ticket's own Linear link, here none.
+        XCTAssertEqual(header(#"{"title":"T","references":[{"system":"linear","key":"LIN-7"}]}"#).linearReference, LinearReference(key: "LIN-7", url: nil))
+    }
+
     func testNoPriorityShowsNeitherTheHairlineNorASlot_AndNoLabelsShowsThePriorityAlone() {
         let alone = header(#"{"title":"T","priority":2,"labels":[]}"#)
         XCTAssertEqual(alone.headerPriority, "High")

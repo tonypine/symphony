@@ -307,7 +307,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
 
     wait_for_orchestrator_state(pid, &(is_nil(&1.repo_poll_task_ref) and not &1.poll_check_in_progress), 5_000)
     parked = %Issue{id: "issue-parked", identifier: "MT-PARKED", title: "Parked", state: "Todo", updated_at: ~U[2026-11-30 09:00:00Z]}
-    {:ok, :updated} = SymphonyElixir.TicketObservation.observe(Config.repo_key!(), parked, source: :poll)
+    {:ok, :updated} = observe_existing(Config.repo_key!(), parked, source: :poll)
     # Symphony parked it after the cycle chose it; Linear still says Todo.
     put_ticket_phase(Config.repo_key!(), parked.id, "Backlog")
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [parked])

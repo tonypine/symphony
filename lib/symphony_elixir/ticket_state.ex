@@ -523,7 +523,9 @@ defmodule SymphonyElixir.TicketState do
   that first observes it: its state as the `phase` (unless the record already holds one, which a move
   of Symphony's wrote before the ticket was filed), identifier, title, description, team, project,
   labels, priority, assignee, sub-issues, parent, URL, `created_at` and `updated_at` as
-  `source_updated_at`, its `linear` reference (the issue's id, identifier and URL, replacing the one
+  `source_updated_at` (a record whose own id is not the issue's and that holds an identifier keeps
+  that identifier: a Symphony-issued one is never replaced by Linear's key), its `linear`
+  reference (the issue's id, identifier and URL, replacing the one
   the record held and keeping any other system's), with `observed_at` and `updated_at` set to `observed_at` and `observed_from`
   to the read's `source` (`t:observation_source/0`); `phase_at` too when the phase changed, and
   `phase_owner` to `:external`, as Linear wrote it.
@@ -540,7 +542,7 @@ defmodule SymphonyElixir.TicketState do
     issue = if record.phase, do: %{issue | state: nil}, else: issue
 
     record
-    |> Map.merge(observed_fields(issue))
+    |> Map.merge(observed_fields(issue) |> keep_own_identifier(record, issue))
     |> Map.put(:references, put_reference(record.references, linear_reference(issue)))
     |> normalize()
     |> Map.merge(stamps)
@@ -673,6 +675,14 @@ defmodule SymphonyElixir.TicketState do
     |> Enum.reject(fn {field, value} -> value == :unknown or (is_nil(value) and field in @kept_when_missing) end)
     |> Map.new()
   end
+
+  # A ticket whose id is its own, not the issue's (a Symphony-issued one, or one found through its
+  # `linear` reference), keeps the identifier it holds: Linear's key is its reference's only.
+  defp keep_own_identifier(fields, %{issue_id: issue_id, issue_identifier: identifier}, %Issue{id: linear_id})
+       when is_binary(identifier) and issue_id != linear_id,
+       do: Map.delete(fields, :issue_identifier)
+
+  defp keep_own_identifier(fields, _record, _issue), do: fields
 
   defp linear_reference(%Issue{} = issue), do: %{system: @linear, id: issue.id, key: issue.identifier, url: issue.url}
 

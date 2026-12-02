@@ -267,6 +267,17 @@ extension TicketPage {
         (detailsRead?.ticket?.labels ?? []).map { $0.trimmingWhitespace() }.filter { !$0.isEmpty }
     }
 
+    /// The header's Linear reference beside the identifier (TP-1727): the key of the ticket's Linear issue and its
+    /// link, when the ticket's own identifier is Symphony's and not that key; nil for a ticket named by its Linear key,
+    /// or from a Symphony that sends no references.
+    public var linearReference: LinearReference? {
+        guard let reference = detailsRead?.ticket?.references.first(where: { $0.system == "linear" }),
+              let key = reference.key?.trimmingWhitespace(), !key.isEmpty,
+              key.caseInsensitiveCompare(identifier) != .orderedSame
+        else { return nil }
+        return LinearReference(key: key, url: reference.url ?? url)
+    }
+
     /// What the Action rail links to: the pull request, the ticket in Linear and the run's workspace while it exists.
     public var railLinks: TicketActionRail.Links {
         TicketActionRail.Links(
@@ -286,6 +297,22 @@ extension TicketPage {
     public func moveSheet(to state: String) -> MoveSheet? {
         guard let entry = moveMenu?.entries.first(where: { $0.name.caseInsensitiveCompare(state) == .orderedSame }) else { return nil }
         return moveMenu?.sheet(for: entry)
+    }
+}
+
+/// The ticket's Linear issue as the header names it (TP-1727): its key (`TP-1800`) and its link.
+public struct LinearReference: Equatable {
+    public var key: String
+    public var url: URL?
+
+    /// "Open TP-1800 in Linear": the chip's tooltip.
+    public var help: String { "Open \(key) in Linear" }
+    /// "Linear TP-1800": what VoiceOver says of the chip.
+    public var spoken: String { "Linear \(key)" }
+
+    public init(key: String, url: URL?) {
+        self.key = key
+        self.url = url
     }
 }
 

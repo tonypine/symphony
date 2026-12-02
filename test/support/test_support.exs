@@ -39,6 +39,8 @@ defmodule SymphonyElixir.TestSupport do
           put_ticket_phase: 3,
           file_tickets!: 1,
           file_tickets!: 2,
+          observe_existing: 2,
+          observe_existing: 3,
           put_ticket_record: 1,
           put_ticket_record: 2,
           on_ticket_record: 1,
@@ -455,15 +457,25 @@ defmodule SymphonyElixir.TestSupport do
   `repo_key`, else the test's configured repository), as the repo poll files a ticket it has not
   seen, and returns `issues`. Dispatch, a retry and the reconcile of running tickets read a filed
   ticket from its record only, so a ticket a test only puts in the memory tracker is never seen.
+  Each is filed under its own id and identifier, as a ticket filed before Symphony issued its own
+  (`identity: :linear`), so a test finds it by them.
   """
   def file_tickets!(issues, repo_key \\ nil) when is_list(issues) do
     Enum.each(issues, fn issue ->
       key = repo_key || Map.get(issue, :repo_key) || SymphonyElixir.Config.repo_key!()
-      {:ok, _outcome} = SymphonyElixir.TicketObservation.observe(key, issue)
+      {:ok, _outcome} = SymphonyElixir.TicketObservation.observe(key, issue, identity: :linear)
     end)
 
     issues
   end
+
+  @doc """
+  Observes `issue` into `repo_key`'s records as `SymphonyElixir.TicketObservation.observe/3` does,
+  filing a ticket it has not seen under its own id and identifier, as a ticket filed before Symphony
+  issued its own (`identity: :linear`), so a test finds it by them.
+  """
+  def observe_existing(repo_key, issue, opts \\ []),
+    do: SymphonyElixir.TicketObservation.observe(repo_key, issue, Keyword.put(opts, :identity, :linear))
 
   def ticket_signals(issue_id), do: SymphonyElixir.TicketState.signals(%{issue_id: issue_id})
   def ticket_verdicts(issue_id), do: SymphonyElixir.TicketState.verdicts(%{issue_id: issue_id})

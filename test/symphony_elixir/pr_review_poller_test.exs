@@ -608,7 +608,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       todo = in_review_issue(id: "issue-1782", identifier: "ACME-1782", pr_url: "https://github.com/example/repo/pull/1782", updated_at: now, state: "Todo")
 
       for ticket <- [issue, removed, todo] do
-        assert {:ok, :updated} = TicketObservation.observe(@repo_key, ticket, source: :poll)
+        assert {:ok, :updated} = observe_existing(@repo_key, ticket, source: :poll)
         assert :ok = RunStore.put_run(Map.put(review_run(ticket, "/tmp/workspaces/#{ticket.identifier}", now), :repo_key, @repo_key))
       end
 

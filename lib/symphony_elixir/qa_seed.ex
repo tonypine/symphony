@@ -10,7 +10,13 @@ defmodule SymphonyElixir.QaSeed do
   - `repository`: the configured repository key the seed's tickets belong to;
   - each tracker issue's state becomes its record's phase (`SymphonyElixir.TicketSignals.record_phase/3`),
     and the issue is observed into its record as the poll observes it
-    (`SymphonyElixir.TicketObservation.observe/3`), so the Inbox, read from the records, names it;
+    (`SymphonyElixir.TicketObservation.observe/3`), so the Inbox, read from the records, names it.
+    Each is filed as a ticket that existed before Symphony numbered its own: under the tracker's id
+    and identifier (`QA-101`);
+  - `issued`: the tracker identifiers of the issues Symphony sees for the first time, as a new issue
+    in Linear: each is filed by the poll's path alone, under a Symphony-issued id and the
+    repository's next identifier (`SY-1` on the QA server), with a `linear` reference holding the
+    tracker's id, identifier (`QA-125`) and URL. Nothing else in the seed names them;
   - `pauses.symphony` and `pauses.repository`: the Director's Symphony-wide pause and the
     repository's pause, with their reasons (`SymphonyElixir.Pauses.set/3`);
   - `holds`: a ticket paused for access (`reason`), which only a person's Unblock lifts: the
@@ -119,7 +125,8 @@ defmodule SymphonyElixir.QaSeed do
     with {:ok, seed} <- read_json(Path.join(dir, "seed.json")),
          {:ok, issues} <- read_json(Path.join(dir, "issues.json")),
          {:ok, repo_key} <- repository(seed),
-         :ok <- each(issues, &phase(repo_key, &1)),
+         issued = MapSet.new(Map.get(seed, "issued", [])),
+         :ok <- each(issues, &phase(repo_key, issued, &1)),
          :ok <- pauses(repo_key, Map.get(seed, "pauses", %{})),
          :ok <- each(issues, &observe(repo_key, tracker, now, &1)),
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
@@ -159,9 +166,13 @@ defmodule SymphonyElixir.QaSeed do
     end)
   end
 
-  defp phase(repo_key, %{"id" => id, "state" => state}), do: TicketSignals.record_phase(repo_key, id, state)
+  # An issue first seen under Symphony's numbering has no record before the read that files it.
+  defp phase(repo_key, issued, %{"id" => id, "identifier" => identifier, "state" => state}) do
+    if MapSet.member?(issued, identifier), do: :ok, else: TicketSignals.record_phase(repo_key, id, state)
+  end
+
   # A project or a team of the tracker's file, not an issue.
-  defp phase(_repo_key, _entry), do: :ok
+  defp phase(_repo_key, _issued, _entry), do: :ok
 
   defp observe(repo_key, tracker, now, %{"identifier" => identifier, "state" => _state}) do
     with {:ok, issue} <- issue(tracker, identifier) do

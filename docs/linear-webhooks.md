@@ -88,7 +88,10 @@ Symphony has filed a ticket, its record changes through Symphony only.
   id, or the slug the delivery's project URL ends in), labels and assignee, else the tracker's,
   compared with the delivery as the poll's Linear filter compares them. Its record is written from
   a by-id read of the ticket, since a delivery carries no sub-issues, with `observed_from: webhook`,
-  and its observation is `updated`. A new ticket no repo's poll would return, or several would, or
+  and its observation is `updated`. It is filed as the poll files a new issue: under a
+  Symphony-issued id and the repo's next identifier (`SY-12`), with the issue's id, key and URL as
+  its `linear` reference; a poll that reads the same issue at the same moment finds that ticket and
+  files no second one. A new ticket no repo's poll would return, or several would, or
   one whose scope its delivery can't settle (such as `assignee: me` before a poll learned whose key
   it is, or a team named by its id), or one the by-id read doesn't return, is `unrouted`: nothing is
   written, and the ticket waits for the next poll.

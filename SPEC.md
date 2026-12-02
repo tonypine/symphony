@@ -371,7 +371,7 @@ moment the create answers, from what Symphony sent and the create's answer, with
 `filed`, under its parent when it has one, which lists it at once; nothing reads it back from
 Linear, and a webhook delivery of its creation finds it already filed. The read that files a ticket writes into its
 record the ticket's Linear state as its `phase` (unless the record already holds one, which a move
-of Symphony's wrote), its `issue_identifier`, `title`, description, team, project, `labels`,
+of Symphony's wrote), its `issue_identifier` (see below: Symphony's own for a new ticket), `title`, description, team, project, `labels`,
 `priority`, `assignee` (the assignee's ID), sub-issues, parent, `url`, creation time and Linear's
 `updatedAt` as `source_updated_at`, with `observed_at` and `observed_from` (the read that filed
 it), and its `linear` reference. Filing records no ledger event. Observing adds no request to Linear.
@@ -380,7 +380,7 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   tracker, each by its `system` (`linear` today; any name, so a second tracker needs no change to
   the ticket), that system's `id`, its `key` (`TP-1722`) and its `url`. A ticket may hold none, one
   or several. The read that files a ticket writes (or replaces) its `linear` reference from the
-  issue's id, identifier and URL, and the ticket keeps the identifier Linear gave it. A record
+  issue's id, key and URL. A record
   stored before references existed reads back with one `linear` reference built from its id,
   identifier and URL; one stored with `linear_updated_at` reads it as `source_updated_at`. Nothing
   else in the record names a tracker.
@@ -402,8 +402,25 @@ it), and its `linear` reference. Filing records no ledger event. Observing adds 
   number (`SY-1`, `SY-2`). A number is written before it is returned and never issued twice, under
   concurrent calls or across a restart. The sequence belongs to the repository: after a prefix
   change the numbers continue under the new prefix and identifiers already issued stay as issued. A
-  prefix is never a key of the repository's Linear team, nor another repository's prefix. Existing
-  tickets keep the identifiers they have; nothing yet files a ticket under an issued identifier.
+  prefix is never a key of the repository's Linear team, nor another repository's prefix.
+- A Linear issue a read (the poll, a by-id read, a webhook delivery, the PR watcher's read) shows
+  Symphony for the first time, with no record yet, is filed under an identity the issuer issues for
+  its repository: the record's id is the new internal ticket id and its `issue_identifier` the next
+  identifier (`SY-12`); Linear's id, key (`TP-1800`) and URL are held only in its `linear`
+  reference. The find (by the `linear` reference) and the create are one durable step of the store,
+  under one lock, so two reads of the same new issue at once file one ticket and issue one number.
+  The same issue read again, by any read and after a restart, resolves to that ticket through its
+  reference. A repository whose prefix is refused files nothing for the issue and logs why; the
+  next read tries again.
+- Existing tickets keep their id and identifier: a record that already exists when its issue is read
+  (filed before, or written under Linear's id by a move of Symphony's before any read) is never
+  renumbered, and a ticket whose own id is not its issue's keeps its own identifier whatever
+  Linear's key. A ticket Symphony creates in Linear itself is still filed under Linear's id and key.
+- A filed record names its parent and sub-issues by their tickets' own identifiers and ids where
+  Symphony holds them, through their `linear` references, so links, dependencies and queue places
+  hold between tickets named by a Linear key and tickets named by a Symphony identifier: a
+  sub-ticket's entry on its parent replaces the one the parent's read named by Linear's id, and a
+  parent filed after its sub-tickets is named by its own identifier on their records.
 
 - Once filed (`observed_at` is set), a ticket's record changes through Symphony only. A later read
   of Linear, whatever it says of the ticket's state, labels, priority, assignee, sub-issues, title,
@@ -4843,7 +4860,9 @@ Workspace root:
 
 Per-issue workspace path:
 
-- `<workspaces.root>/<repo_key>/<sanitized_issue_identifier>`
+- `<workspaces.root>/<repo_key>/<sanitized_issue_identifier>`, the identifier being the ticket's own
+  (Symphony's for a ticket filed under an issued identity, never its Linear key), as is the branch
+  `auto/<issue_identifier>`
 
 Workspace persistence:
 

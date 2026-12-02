@@ -162,7 +162,7 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
   defp observe_records do
     for index <- 1..4 do
       issue = %Issue{id: "issue-#{index}", identifier: "TEAM-#{index}", title: "Watched #{index}", state: "Code Review", updated_at: @now}
-      {:ok, :updated} = TicketObservation.observe(@repo_key, issue, source: :poll)
+      {:ok, :updated} = observe_existing(@repo_key, issue, source: :poll)
     end
   end
 
@@ -191,7 +191,7 @@ defmodule SymphonyElixir.PollerLinearRequestsTest do
         updated_at: @now
       }
 
-      {:ok, :updated} = TicketObservation.observe(@repo_key, issue, source: :poll)
+      {:ok, :updated} = observe_existing(@repo_key, issue, source: :poll)
     end
   end
 

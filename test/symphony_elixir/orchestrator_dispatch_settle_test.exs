@@ -129,7 +129,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       state = running(orchestrator_state(), ticket, nil)
 
       # A record change with no dependency leaves the start alone.
-      {:ok, :updated} = TicketObservation.observe("default", ticket, source: :webhook)
+      {:ok, :updated} = observe_existing("default", ticket, source: :webhook)
       {:noreply, state} = Orchestrator.handle_info({:ticket_record, "default", ticket.id, :changed, [:title]}, state)
       assert Map.has_key?(state.running, ticket.id)
 
@@ -148,7 +148,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
     test "a run whose agent session started finishes its turn; a pause change of a starting run is checked too" do
       upstream = upstream!()
       ticket = %{new_ticket() | created_at: nil}
-      {:ok, :updated} = TicketObservation.observe("default", ticket, source: :webhook)
+      {:ok, :updated} = observe_existing("default", ticket, source: :webhook)
       :ok = RunStore.add_dependency(ticket.id, upstream.id, :done)
 
       started = running(orchestrator_state(), ticket, "thread-1")
@@ -197,7 +197,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSettleTest do
       updated_at: DateTime.truncate(DateTime.utc_now(), :second)
     }
 
-    {:ok, _outcome} = TicketObservation.observe("default", upstream, source: :webhook)
+    {:ok, _outcome} = observe_existing("default", upstream, source: :webhook)
     upstream
   end
 

@@ -227,12 +227,12 @@ defmodule SymphonyElixir.Dispatch.QueueTest do
 
       newer = issue("newer", "MT-1", repo_key: repo_key, created_at: ~U[2026-02-01 00:00:00Z], priority: 1, updated_at: now)
       older = issue("older", "MT-2", repo_key: repo_key, created_at: ~U[2026-01-01 00:00:00Z], priority: 4, updated_at: now)
-      assert %{errors: 0} = TicketObservation.observe_routed([newer, older], [])
+      assert %{errors: 0} = TicketObservation.observe_routed([newer, older], identity: :linear)
       assert places() == %{"older" => ["a0"], "newer" => ["a1"]}
 
       later = DateTime.add(now, 60, :second)
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{older | priority: 1, updated_at: later})
-      assert {:ok, :unchanged} = TicketObservation.observe(repo_key, %{newer | priority: 4, updated_at: later})
+      assert {:ok, :unchanged} = observe_existing(repo_key, %{older | priority: 1, updated_at: later})
+      assert {:ok, :unchanged} = observe_existing(repo_key, %{newer | priority: 4, updated_at: later})
 
       assert %{priority: 4, sort_key: "a0"} = RunStore.get_ticket_state("older")
       assert %{priority: 1, sort_key: "a1"} = RunStore.get_ticket_state("newer")

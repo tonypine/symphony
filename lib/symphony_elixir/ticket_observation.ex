@@ -46,6 +46,7 @@ defmodule SymphonyElixir.TicketObservation do
     DirectorMoves,
     Orchestrator,
     RunStore,
+    TicketIssuer,
     TicketRecord,
     TicketSignals,
     TicketState,
@@ -114,6 +115,22 @@ defmodule SymphonyElixir.TicketObservation do
   - `:now` — the observation time, defaulting to now
   - `:source` — the read it came from (`t:SymphonyElixir.TicketState.observation_source/0`),
     defaulting to `:poll`
+  - `:identity` — what a ticket with no record yet is filed under: `:issued` (the default for a
+    read) gives it a Symphony-issued id and the next identifier of the repo's sequence
+    (`SymphonyElixir.TicketIssuer`), Linear's id, key and URL kept in its `linear` reference only,
+    in one step with the find (`SymphonyElixir.RunStore.file_ticket/4`), so the same issue read
+    twice at once files one ticket; `:linear` files it under Linear's id and key, as a ticket that
+    existed before Symphony numbered its own (the default for `source: :filed`, the tickets Symphony
+    creates in Linear itself, and the QA seed's existing tickets)
+  - `:team_keys` — passed to `SymphonyElixir.TicketIssuer.prefix/2`
+
+  A record that already exists keeps its id and its identifier, whatever `:identity` says: nothing
+  is renumbered. A repo whose prefix is refused (`{:error, {:prefix_refused, reason}}`) files
+  nothing, and the next read tries again.
+
+  The filed record names its parent and sub-issues by their tickets' own ids and identifiers where
+  Symphony holds them (through their `linear` references), so links hold between tickets with a
+  Linear-given identifier and tickets with a Symphony one.
 
   Returns `{:ok, :updated}` when the ticket was filed, `{:ok, :unchanged}` when Symphony already
   holds a filed record of it (nothing is written), and `{:error, reason}` when the store refused the
@@ -123,10 +140,11 @@ defmodule SymphonyElixir.TicketObservation do
   def observe(repo_key, %Issue{id: issue_id} = issue, opts \\ []) when is_binary(issue_id) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
     source = Keyword.get(opts, :source, :poll)
+    identity = Keyword.get(opts, :identity, if(source == :filed, do: :linear, else: :issued))
 
     result =
-      with {:ok, stored} <- read(TicketRecord.ticket_id_for_linear(issue_id)) do
-        if filed?(stored), do: {:ok, :unchanged}, else: file(repo_key, stored, issue, {now, source})
+      with {:ok, stored} <- read(held_id(issue_id, opts)) do
+        if filed?(stored), do: {:ok, :unchanged}, else: file(repo_key, stored, issue, {now, source, identity, opts})
       end
 
     count(result)
@@ -284,6 +302,8 @@ defmodule SymphonyElixir.TicketObservation do
   # the dispatch queue in that order (`SymphonyElixir.Dispatch.Queue`). A store error is logged with
   # the issue it was for and counted under `errors`; it never stops the others.
   defp observe_each(repo_key, issues, opts) do
+    opts = Keyword.put_new_lazy(opts, :ticket_ids, &ticket_ids/0)
+
     issues
     |> Enum.sort_by(&created_order/1)
     |> Enum.reduce(empty_summary(), fn issue, acc ->
@@ -449,18 +469,111 @@ defmodule SymphonyElixir.TicketObservation do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  # Files the ticket: a new record, or the observed fields of one a move of Symphony's wrote before
-  # any read observed the ticket, whose phase it keeps (`TicketState.observe/4`).
-  # A stored record keeps its own id: the issue's id is its `linear` reference's.
-  defp file(repo_key, stored, %Issue{id: linear_id} = issue, {now, source}) do
-    observed = (stored || TicketState.new(repo_key, linear_id)) |> TicketState.observe(issue, now, source)
-    issue_id = observed.issue_id
+  # The ticket id of every record by its `linear` reference's id, read once for a whole read of
+  # Linear, so each issue of a poll is not looked for through every record. nil when the store can't
+  # be read: each issue is then looked for on its own.
+  defp ticket_ids do
+    case RunStore.list_all_ticket_states() do
+      records when is_list(records) ->
+        for record <- records, linear_id = TicketState.linear_id(record), is_binary(linear_id), into: %{} do
+          {linear_id, TicketState.normalize(record).issue_id}
+        end
 
-    with {:ok, :updated} = written <- write(stored, observed) do
-      :ok = TicketSignals.sync_parent(issue_id)
-      announce(written, {observed.repo_key, issue_id, changed(stored, observed)}, source)
+      {:error, _reason} ->
+        nil
     end
   end
+
+  # The id of the ticket that stands for the Linear issue: from the read's index, else its own find.
+  # An issue the index lacks is new (or was filed since the index was read, which the filing's own
+  # find catches).
+  defp held_id(linear_id, opts) do
+    case Keyword.get(opts, :ticket_ids) do
+      %{} = ids -> Map.get(ids, linear_id, linear_id)
+      nil -> TicketRecord.ticket_id_for_linear(linear_id)
+    end
+  end
+
+  # A new ticket under a Symphony-issued identity: the find and the create are one step of the
+  # store's, so a record another read filed meanwhile is found, not filed twice.
+  defp file(repo_key, nil, %Issue{id: linear_id} = issue, {now, source, :issued, opts}) do
+    with {:ok, prefix} <- TicketIssuer.prefix(repo_key, Keyword.take(opts, [:team_keys])) do
+      issue = own_links(issue)
+
+      build = fn issued ->
+        repo_key
+        |> TicketState.new(issued.ticket_id, %{issue_identifier: issued.identifier, references: []})
+        |> TicketState.observe(issue, now, source)
+      end
+
+      repo_key
+      |> RunStore.file_ticket(linear_id, {TicketIssuer.new_ticket_id(), prefix}, build)
+      |> file_issued(repo_key, issue, {now, source, :linear, opts})
+    end
+  end
+
+  # Files the ticket under the id it is stored under, or Linear's: the observed fields of a record a
+  # move of Symphony's wrote before any read observed the ticket, whose phase it keeps
+  # (`TicketState.observe/4`), or a new record under Linear's id and key. A stored record keeps its
+  # own id: the issue's id is its `linear` reference's.
+  defp file(repo_key, stored, %Issue{id: linear_id} = issue, {now, source, _identity, _opts}) do
+    observed = (stored || TicketState.new(repo_key, linear_id)) |> TicketState.observe(own_links(issue), now, source)
+
+    with {:ok, :updated} <- write(stored, observed), do: filed(stored, observed, source)
+  end
+
+  defp file_issued({:ok, {:filed, record}}, _repo_key, _issue, {_now, source, _identity, _opts}),
+    do: filed(nil, TicketState.normalize(record), source)
+
+  defp file_issued({:ok, {:held, held}}, repo_key, issue, how), do: file_held(repo_key, held, issue, how)
+  defp file_issued({:error, _reason} = error, _repo_key, _issue, _how), do: error
+
+  # A record another read filed meanwhile is held; one a move wrote before any read is filed now.
+  defp file_held(_repo_key, %{observed_at: %DateTime{}}, _issue, _how), do: {:ok, :unchanged}
+  defp file_held(repo_key, held, issue, how), do: file(repo_key, held, issue, how)
+
+  defp filed(stored, observed, source) do
+    issue_id = observed.issue_id
+    :ok = TicketSignals.sync_parent(issue_id)
+    :ok = TicketSignals.adopt_sub_tickets(issue_id)
+    announce({:ok, :updated}, {observed.repo_key, issue_id, changed(stored, observed)}, source)
+  end
+
+  # The issue's parent and sub-issues named by their tickets' own identifier and id where Symphony
+  # holds them: a read names them by Linear's key and id, which a ticket with a Symphony identifier
+  # holds only in its `linear` reference.
+  defp own_links(%Issue{parent: parent, sub_issues: sub_issues} = issue) do
+    with true <- is_map(parent) or (is_list(sub_issues) and sub_issues != []),
+         records when is_list(records) <- RunStore.list_all_ticket_states() do
+      records = records |> Enum.map(&TicketState.normalize/1) |> Enum.filter(&(&1.removed_at == nil))
+      sub_issues = if is_list(sub_issues), do: Enum.map(sub_issues, &own_sub_issue(&1, records)), else: sub_issues
+      %{issue | parent: own_parent(parent, records), sub_issues: sub_issues}
+    else
+      _none -> issue
+    end
+  end
+
+  defp own_parent(%{identifier: key} = parent, records) when is_binary(key) do
+    case Enum.find(records, &(&1.issue_identifier == key)) || Enum.find(records, &TicketState.known_as?(&1, key)) do
+      %{issue_identifier: identifier} when is_binary(identifier) -> %{parent | identifier: identifier}
+      _none -> parent
+    end
+  end
+
+  defp own_parent(parent, _records), do: parent
+
+  defp own_sub_issue(sub_issue, records) do
+    case held_sub_ticket(records, Map.get(sub_issue, :id)) do
+      %{issue_id: id, issue_identifier: identifier} -> Map.merge(sub_issue, %{id: id, identifier: identifier})
+      nil -> sub_issue
+    end
+  end
+
+  # The ticket, held under an id of its own, whose `linear` reference is `linear_id`.
+  defp held_sub_ticket(records, linear_id) when is_binary(linear_id),
+    do: Enum.find(records, &(&1.issue_id != linear_id and TicketState.linear_id(&1) == linear_id))
+
+  defp held_sub_ticket(_records, _linear_id), do: nil
 
   defp filed?(nil), do: false
   defp filed?(stored), do: TicketState.normalize(stored).observed_at != nil

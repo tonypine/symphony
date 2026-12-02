@@ -333,5 +333,11 @@
       "usage_windows": [],
       "working": 0
     }
+  ],
+  "external_keys": [
+    {
+      "identifier": "SY-12",
+      "key": "TP-1800"
+    }
   ]
 }
