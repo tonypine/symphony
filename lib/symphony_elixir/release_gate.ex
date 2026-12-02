@@ -29,9 +29,9 @@ defmodule SymphonyElixir.ReleaseGate do
 
   The fix ticket is the one thing a red gate lets run (TP-1528):
 
-    * it is filed in Todo, Urgent, and Symphony moves it back to Todo itself whenever it finds it
-      in Backlog or Triage (`failed/2` right after filing, and `reconcile/3` on every poll), so it is
-      dispatched without a person;
+    * it is filed in Todo, Urgent, through Symphony's record (`SymphonyElixir.TicketCreation.file/2`),
+      and Symphony moves it back to Todo itself whenever it finds it in Backlog or Triage (when
+      `failed/2` reuses it, and `reconcile/3` on every poll), so it is dispatched without a person;
     * no update hold waits on it (`fix_ticket?/3`): `SymphonyElixir.UpdateHold` and
       `SymphonyElixir.InstructionsHold` leave it out, since the build they would wait for is the one
       its own fix publishes;
@@ -312,7 +312,6 @@ defmodule SymphonyElixir.ReleaseGate do
       {:ok, %{identifier: identifier}} when is_binary(identifier) ->
         remember(scope, red(identifier, build), opts)
         Logger.warning("The release gate failed on #{build.sha} (#{place(build)}); filed #{identifier} to fix it")
-        ensure_todo(identifier, opts)
         {:filed, identifier}
 
       {:error, reason} ->
@@ -361,16 +360,8 @@ defmodule SymphonyElixir.ReleaseGate do
   defp attempt(%{attempt: attempt}) when is_integer(attempt), do: attempt
   defp attempt(_build), do: nil
 
-  # The fix ticket is dispatched only from Todo: one Linear (or anyone) left in Backlog or Triage is
-  # moved there. One with no record yet, a read or a move that fails is tried again by the next poll
-  # (`reconcile/3`).
-  defp ensure_todo(identifier, opts) do
-    case read(identifier, opts) do
-      {:ok, issue} -> to_todo(issue, opts)
-      {:error, _reason} -> :ok
-    end
-  end
-
+  # The fix ticket is dispatched only from Todo: one a person (or Linear) moved to Backlog or Triage
+  # is moved back there. A move that fails is tried again by the next poll (`reconcile/3`).
   defp to_todo(%{id: id, state: state, identifier: identifier}, opts) when is_binary(id) and is_binary(state) do
     if normalize(state) in @backlog_states do
       case tracker(opts).update_issue_state(id, @todo_state) do

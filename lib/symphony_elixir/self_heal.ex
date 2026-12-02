@@ -547,18 +547,20 @@ defmodule SymphonyElixir.SelfHeal do
   end
 
   @doc """
-  Files a ticket for `issue` through the same filer and hold as a fix ticket: the one way Symphony
-  creates a ticket. `ticket` names the `scope` (the repo key the ticket belongs to), the `title`,
-  the `description`, the `relation` (`blocks` or `follow_up`) and, optionally, the open ticket that
-  already covers it (`existing`, an identifier), the `labels` to set, the id of the ticket it
-  is filed under as a sub-ticket (`parent_id`), and the `state` it is created in when that is not
-  Todo (`Backlog`, for a sub-ticket whose dependency must be stored before it may start).
+  Files a ticket for `issue` through the same filer and hold as a fix ticket, which creates it in
+  Symphony's record (`SymphonyElixir.TicketCreation.file/2`). `ticket` names the `scope` (the repo key
+  the ticket belongs to), the `title`, the `description`, the `relation` (`blocks` or `follow_up`)
+  and, optionally, the open ticket that already covers it (`existing`, an identifier), the `labels`
+  to set, the id of the ticket it is filed under as a sub-ticket (`parent_id`), the dependencies
+  stored with its record (`depends_on`, `{issue_id, kind}` pairs: a sub-ticket to do after its parent
+  waits on it this way, from the start), how its ask is recorded (`ask_opts`) and its
+  `ticket.filed_from` (`filed_from`, `{payload, opts}`).
 
   With `existing`, nothing is created; otherwise the ticket is created in Todo, at `opts[:priority]`
   (default as a fix ticket's), in the scope repo's team and project, assigned as a fix ticket is
   (`SymphonyElixir.SelfHeal.Fixer`). Then `blocks` holds `issue` on it (`hold/3`, with no Linear
-  blocker link), and `follow_up` links the two as related and leaves `issue` as it is. A link that
-  fails is logged and never undoes the filing. A hold that fails once the ticket exists is
+  blocker link); `follow_up` leaves `issue` as it is, and its Linear copy links the two as related
+  (`SymphonyElixir.LinearCopy`). A hold that fails once the ticket exists is
   `{:error, {:hold_failed, reason}, filed}`: the ticket is handed back with the error, so the caller
   still records what it filed. `opts` takes `:repo_key` (`issue`'s repo), and the injectable `:fixer`
   and `:hold` (default `hold/3`).
@@ -584,17 +586,11 @@ defmodule SymphonyElixir.SelfHeal do
   defp filed_or_existing(_issue, _repo_key, %{existing: identifier}, _opts) when is_binary(identifier), do: {:ok, %{identifier: identifier, existing: true}}
 
   defp filed_or_existing(issue, repo_key, ticket, opts) do
-    attrs = %{
-      scope: ticket.scope,
-      issue: issue,
-      repo_key: repo_key,
-      title: ticket.title,
-      description: ticket.description,
-      labels: Map.get(ticket, :labels, []),
-      team: :scope,
-      parent_id: Map.get(ticket, :parent_id),
-      state: Map.get(ticket, :state)
-    }
+    attrs =
+      Map.merge(
+        %{scope: ticket.scope, issue: issue, repo_key: repo_key, title: ticket.title, description: ticket.description, team: :scope},
+        Map.take(ticket, [:labels, :parent_id, :depends_on, :ask_opts, :filed_from])
+      )
 
     case fixer(opts).create(attrs, opts) do
       {:ok, %{identifier: _identifier} = created} -> {:ok, Map.put(created, :existing, false)}
@@ -606,14 +602,7 @@ defmodule SymphonyElixir.SelfHeal do
     Keyword.get(opts, :hold, &hold/3).(repo_key, issue, filed.identifier)
   end
 
-  defp linked("follow_up", issue, _repo_key, filed, opts) do
-    case fixer(opts).relate(issue, filed, opts) do
-      :ok -> :ok
-      {:error, reason} -> Logger.warning("Could not link #{label(issue)} to #{filed.identifier} as related: #{inspect(reason)}")
-    end
-
-    :ok
-  end
+  defp linked("follow_up", _issue, _repo_key, _filed, _opts), do: :ok
 
   # The block in words when the outcome gives them (`SymphonyElixir.SetupBlock`), else its signature.
   defp summary(%{outcome: %{summary: summary}}) when is_binary(summary) and summary != "", do: summary

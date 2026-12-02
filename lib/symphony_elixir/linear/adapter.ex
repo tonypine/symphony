@@ -137,8 +137,8 @@ defmodule SymphonyElixir.Linear.Adapter do
   }
   """
 
-  # The create's answer carries what the new ticket's record holds (`TicketObservation.file_created/4`),
-  # so Symphony never reads the ticket it just filed back from Linear.
+  # The create's answer carries the new issue's key and URL, which `SymphonyElixir.LinearCopy` stores
+  # on the ticket's record, so Symphony never reads the issue it just created back from Linear.
   @create_issue_mutation """
   mutation SymphonyCreateIssue($input: IssueCreateInput!) {
     issueCreate(input: $input) {
