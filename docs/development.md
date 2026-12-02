@@ -251,14 +251,6 @@ green without extra setup:
   rely on profile-provided `PATH` setup such as `mise`. When tests start login shells inside the
   sandbox, `~/.profile: Operation not permitted` on stderr is expected and harmless.
 
-Run the real external end-to-end test only when you want Symphony to create disposable Linear
-resources and launch a real agent session:
-
-```bash
-export LINEAR_API_KEY=...
-make e2e
-```
-
 ## Seatbelt tests
 
 The tests tagged `:seatbelt` run commands under the verification dev server's real

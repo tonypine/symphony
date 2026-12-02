@@ -13,8 +13,8 @@ The Elixir suite is unaffected: `mix test` loads only `*_test.exs` files, and `m
 | `macos_release/` | The signed macOS release N and N+1: the signing identity (`signing.py`), the throwaway minisign key pair (`minisign_keys.py`) and the pair's build (`release_pair.py`). |
 | `tests/` | The helpers' own `unittest` tests. |
 
-The other files here (`test_support.exs`, `snapshot_support.exs`, `dev_server.py`, `appkit_probe/`,
-`live_e2e_docker/`) belong to the Elixir suite.
+The other files here (`test_support.exs`, `snapshot_support.exs`, `dev_server.py`, `appkit_probe/`)
+belong to the Elixir suite.
 
 ## Tests
 
