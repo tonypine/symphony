@@ -372,6 +372,10 @@ defmodule SymphonyElixir.Orchestrator do
     # records that name it as parent, and nothing reads the stored list after this.
     _ = TicketSignals.backfill_parents()
     _ = TicketSignals.backfill_listed_parents()
+    # Once, before the first tick: the release gate's fix ticket kept under the store's older key
+    # becomes the `release` workflow's entry (`SymphonyElixir.MainWorkflows.carry_over/1`), so an
+    # open one keeps its update-hold exemption and the gate's next failure adds to it.
+    _ = MainWorkflows.carry_over()
     # Once, before the first tick: the order Symphony recorded for open sub-tickets becomes stored
     # dependencies, so the dispatch gate holds them (`SymphonyElixir.Dispatch.DependsOn.Backfill`).
     _ = DependsOn.Backfill.run()

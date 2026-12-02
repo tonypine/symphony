@@ -69,6 +69,9 @@ defmodule SymphonyElixir.MainWorkflows do
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
   @key :main_workflow_fixes
+  # Where the release gate kept its one fix ticket per repo before every workflow had its own.
+  @gate_key :release_gate_fix
+  @carry_over_marker "main_workflow_fixes_carry_over_v1"
   @component "main_workflow"
   @branch "main"
   # Linear's priority scale: 1 is Urgent.
@@ -324,6 +327,41 @@ defmodule SymphonyElixir.MainWorkflows do
          true <- terminal?(state, opts) do
       remember(repo_key, workflow, %{fix | red: false}, opts)
       Logger.warning("The fix ticket #{identifier} of #{workflow} on #{@branch} is #{state}; #{workflow} is no longer red in #{repo_key}")
+    end
+  end
+
+  @doc """
+  Once: the release gate's fix ticket a repo kept under the store's older key
+  (`{:release_gate_fix, repo_key}`) becomes the `release` workflow's entry under
+  `{:main_workflow_fixes, repo_key}`, red or not as it was, so a fix ticket open at the upgrade keeps
+  its update-hold exemption and the gate's next failure adds to it. A repo whose `release` entry
+  exists already keeps it. The older key is removed. Run at startup; a marker keeps it from running
+  again, set only once the configured repos were read. Returns how many tickets carried over.
+  `opts`: `:run_store`, `:repos`.
+  """
+  @spec carry_over(keyword()) :: non_neg_integer()
+  def carry_over(opts \\ []) do
+    with nil <- RunStore.get_marker(@carry_over_marker),
+         {:ok, repos} <- Keyword.get_lazy(opts, :repos, &Config.repos/0) do
+      carried = Enum.count(for(%{name: repo_key} when is_binary(repo_key) <- repos, do: carry_over_repo(repo_key, opts)), & &1)
+      _ = RunStore.put_marker(@carry_over_marker, DateTime.utc_now())
+      Logger.info("Carried #{carried} release gate fix ticket(s) over to the release workflow's entry")
+      carried
+    else
+      _done_unreadable_or_no_repos -> 0
+    end
+  end
+
+  defp carry_over_repo(repo_key, opts) do
+    case store(opts).get_github_updates({@gate_key, repo_key}) do
+      %{identifier: identifier} = fix when is_binary(identifier) ->
+        workflow = ReleaseBuild.workflow()
+        :ok = store(opts).update_github_updates(key(repo_key), &Map.put_new(&1 || %{}, workflow, fix))
+        :ok = store(opts).delete_github_updates({@gate_key, repo_key})
+        true
+
+      _none ->
+        false
     end
   end
 

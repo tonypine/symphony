@@ -661,4 +661,39 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert MainWorkflows.red_workflows(opts) == []
     end
   end
+
+  describe "the carry-over from the release gate's older key" do
+    test "an open release gate fix ticket carries over with its ticket, stays exempt, and the next failure adds to it", %{opts: opts} do
+      old = %{identifier: "TP-1520", sha: @sha, step: "Test the update", number: 950, attempt: 1, red: true}
+      :ok = RunStore.put_github_updates({:release_gate_fix, "symphony"}, old)
+      # Cycle's `release` entry exists already and is kept.
+      :ok = RunStore.put_github_updates({:release_gate_fix, "cycle"}, %{identifier: "MOT-1", red: true})
+      :ok = RunStore.put_github_updates({:main_workflow_fixes, "cycle"}, %{"release" => %{identifier: "MOT-2", red: true}})
+
+      # With no configured repos to read, nothing carries over and it runs again later.
+      assert MainWorkflows.carry_over(repos: {:error, :no_config}) == 0
+
+      assert capture_log(fn -> assert MainWorkflows.carry_over(opts) == 2 end) =~ "Carried 2 release gate fix ticket(s) over"
+      assert fix_of("symphony", "release") == old
+      assert fix_of("cycle", "release").identifier == "MOT-2"
+      assert RunStore.get_github_updates({:release_gate_fix, "symphony"}) == nil
+      assert RunStore.get_github_updates({:release_gate_fix, "cycle"}) == nil
+
+      # No update hold waits on it, and the state lists the gate as red with it.
+      assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
+
+      assert [%{repo_key: "cycle", fix_ticket: "MOT-2"}, %{repo_key: "symphony", workflow: "release", fix_ticket: "TP-1520"}] =
+               MainWorkflows.red_workflows(opts)
+
+      # The gate's next failure adds to the same ticket.
+      put_issue("TP-1520", "In Progress")
+      capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(build(%{sha: "1111111122222222333333334444444455555555", attempt: 1, number: 951}), opts) end)
+      assert_received {:attach, "TP-1520", _body}
+      refute_received {:create, _attrs, _opts}
+
+      # Once only.
+      :ok = RunStore.put_github_updates({:release_gate_fix, "symphony"}, old)
+      assert MainWorkflows.carry_over(opts) == 0
+    end
+  end
 end
