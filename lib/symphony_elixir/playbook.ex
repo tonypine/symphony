@@ -21,6 +21,7 @@ defmodule SymphonyElixir.Playbook do
   # wildcard would not — `@external_resource` only tracks changes to listed files,
   # not newly added ones.
   @partial_names ~w(
+    ci_conventions
     ci_triage
     completion_bar
     continuation_context
@@ -56,7 +57,8 @@ defmodule SymphonyElixir.Playbook do
     {"completion_bar", 100},
     {"guardrails", 110},
     {"out_of_scope_backlog", 120},
-    {"dependency_guardrail", 130}
+    {"dependency_guardrail", 130},
+    {"ci_conventions", 140}
   ]
 
   @source_root Path.expand(Path.join([__DIR__, "..", "..", "priv", "playbook"]))

@@ -768,6 +768,24 @@ If you add, remove, or change packages/dependencies:
 - flag any transitive dependency upgrades that were not explicitly intended in
   a `note` with `ticket_record` and in the PR body.
 
+
+## CI conventions
+
+If you create or change a GitHub Actions workflow:
+
+- name each CI after the layer of the system it checks, not the language or the tool:
+  `backend-ci`, `macos-ci`, `android-ci`, `web-ci`. One workflow per layer, once a repo has
+  more than one layer that needs its own checks; until then, one workflow whose jobs are named
+  by layer (`backend-test`, `android`).
+- give each CI workflow a final job with the workflow's own name that passes only when its
+  other jobs pass, and make that job the check a pull request must pass.
+- name the workflow that publishes builds `release`, and any other workflow after what it
+  checks, ending in `-check` (`sandbox-check`, `pr-description-check`).
+- Symphony watches every workflow that runs on `main`, so a workflow there must only fail for a
+  real defect: no step that fails by design, and no check that passes by retrying.
+- never rename an existing workflow or job in a repository you were not asked to change; if its
+  names do not follow this, leave them.
+
 <!-- symphony:ticket -->
 
 This run:

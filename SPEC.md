@@ -2682,7 +2682,7 @@ Playbook line:
   playbook partials, each as a `{% render %}` line on its slot (continuation_context 10,
   issue_context 20, default_posture 30, scoped_tools 40, status_map 50, ticket_types 52,
   pr_feedback_sweep 60, ci_triage 70, escape_hatches 80, review_brief 95,
-  completion_bar 100, guardrails 110, out_of_scope_backlog 120, dependency_guardrail 130), merged with the repo's instruction files, ordered by number. Sections are
+  completion_bar 100, guardrails 110, out_of_scope_backlog 120, dependency_guardrail 130, ci_conventions 140), merged with the repo's instruction files, ordered by number. Sections are
   joined with a blank line. `ticket_types` renders with a left-trimming tag (`{%- render %}`), so it
   adds nothing, not even a blank line, for an untyped ticket.
 - The expansion MUST put the sections that read no ticket first, in slot order, then a line
