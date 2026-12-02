@@ -19,7 +19,12 @@ defmodule SymphonyElixir.StaticChecks.Adapter do
   @type parser :: (String.t() -> [finding()])
 
   @typedoc "A static check: its name, its command as an argv run from the project directory, and the reader of what it prints."
-  @type check :: %{name: String.t(), command: [String.t()], parse: parser()}
+  @type check :: %{
+          required(:name) => String.t(),
+          required(:command) => [String.t()],
+          required(:parse) => parser(),
+          optional(:progress) => Regex.t()
+        }
 
   @typedoc """
   A formatter: its name, the `command` that rewrites the files, the reader of what it prints and,
