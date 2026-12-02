@@ -20,6 +20,7 @@ defmodule SymphonyElixir.TestRunner do
 
   @timeout_ms 600_000
   @error_line_limit 40
+  @named_failures 5
   # In a directory holding more than one marker, the first adapter here wins: a package that lists
   # both runners is a Vitest one.
   @adapters [ExUnit, Gradle, SwiftPackage, GoTest, Vitest, Jest]
@@ -176,6 +177,43 @@ defmodule SymphonyElixir.TestRunner do
     counts = results |> Enum.map(&elem(&1, 0)) |> Enum.reduce(&Map.merge(&1, &2, fn _key, left, right -> left + right end))
     durations = results |> Enum.map(&elem(&1, 2)) |> Enum.reject(&is_nil/1)
     {:ok, {counts, Enum.flat_map(results, &elem(&1, 1)), if(durations == [], do: nil, else: Enum.sum(durations))}}
+  end
+
+  @doc """
+  The failed tests the output of a command names, as the adapters of `repo_key` read their own
+  framework's output (`c:SymphonyElixir.TestRunner.Adapter.failures_in_output/1`), each once, in
+  order. For a command Symphony did not build, which leaves no report: a machine step's. `[]` when
+  no adapter reads a failure in it.
+  """
+  @spec failures_in_output(String.t(), String.t()) :: [Adapter.failure()]
+  def failures_in_output(repo_key, output) when is_binary(output) do
+    plain = String.replace(output, @ansi, "")
+
+    repo_key
+    |> adapters()
+    |> Enum.filter(&(Code.ensure_loaded?(&1) and function_exported?(&1, :failures_in_output, 1)))
+    |> Enum.flat_map(& &1.failures_in_output(plain))
+    |> Enum.uniq_by(& &1.test)
+  end
+
+  @doc """
+  The lines that name `failures` at the end of a command's output: each failed test with where and
+  why, then one line that counts and names them, so the last line says what failed. Empty when
+  there are none.
+  """
+  @spec failures_block([Adapter.failure()]) :: String.t()
+  def failures_block([]), do: ""
+
+  def failures_block(failures) do
+    listed =
+      Enum.map_join(failures, "", fn failure ->
+        where = if failure.location, do: " (#{failure.location})", else: ""
+        "- #{failure.test}#{where}\n" <> Enum.map_join(failure.lines, "", &"    #{&1}\n")
+      end)
+
+    names = failures |> Enum.take(@named_failures) |> Enum.map_join(", ", & &1.test)
+    more = if length(failures) > @named_failures, do: " and #{length(failures) - @named_failures} more", else: ""
+    "\nFailed tests, read from the output above:\n#{listed}#{length(failures)} test(s) failed: #{names}#{more}\n"
   end
 
   @doc "The last #{@error_line_limit} lines of `output` that say something: colours and blank lines left out."

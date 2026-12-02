@@ -827,6 +827,28 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert prompt =~ "<step_output"
     end
 
+    test "a failed command whose framework prints a failure as it happens names the failed tests last, whatever came after", ctx do
+      steps = steps()
+      failure = "/w/Tests/CoreTests/ATests.swift:3: error: -[CoreTests.ATests testOne] : XCTAssertTrue failed\nTest Case '-[CoreTests.ATests testOne]' failed (0.1 seconds).\n"
+      passed = String.duplicate("Test Case '-[CoreTests.BTests testTwo]' passed (0.001 seconds).\n", 12_000)
+      printed = failure <> passed <> "Note: Some test targets reported failures:\n  - CoreTests (XCTest)\n"
+
+      assert {:turn, %Step{id: "code"} = code, %{output: output} = carry} =
+               PhaseSteps.run_machine_steps(steps, step(steps, "build"), context(ctx, %{"make build" => [{:ok, {printed, 1}}]}))
+
+      # More than the step keeps: the output is cut, and still starts at the command that failed.
+      assert byte_size(printed) > 512 * 1024
+      assert byte_size(output) <= 512 * 1024
+      assert String.starts_with?(output, "$ make build\n")
+      assert output =~ "Failed tests, read from the output above:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    XCTAssertTrue failed\n"
+
+      assert [%{payload: payload}] = events("step.completed")
+      assert payload.reason == "`make build` exited 1: 1 test(s) failed: CoreTests.ATests testOne"
+
+      # The next turn's prompt carries the last bytes of the output, which now hold the failure.
+      assert PhaseSteps.prompt_section(code, carry) =~ "XCTAssertTrue failed"
+    end
+
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do
       steps = steps([%{"id" => "code", "mode" => "delegated"}, %{"id" => "lint", "title" => "Lint", "mode" => "machine", "command" => "lint"}])
 

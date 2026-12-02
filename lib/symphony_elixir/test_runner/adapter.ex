@@ -60,4 +60,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   @doc "The results the finished command left, or `:none` when it reached none (a build error, a crash)."
   @callback read_results(finished_command()) :: {:ok, results()} | :none
+
+  @doc """
+  The failed tests the framework's own output names, in order: what a run of the framework prints as
+  it goes, read when there is no report to read (a machine step's command, which Symphony did not
+  build). `[]` when the output names none, or is not this framework's.
+  """
+  @callback failures_in_output(output :: String.t()) :: [failure()]
+
+  @optional_callbacks failures_in_output: 1
 end
