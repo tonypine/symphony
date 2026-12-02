@@ -3894,6 +3894,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         assert traced_command =~ "cleanup_prompt"
         # `claude -p` holds a background command a minute past Symphony's own wait (TP-1570).
         assert traced_command =~ "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=#{EventStream.background_wait_ms() + 60_000}"
+        # A run never forks itself: a fork copies the whole context and reads it again on each call.
+        assert traced_command =~ "CLAUDE_CODE_FORK_SUBAGENT=0"
         refute traced_command =~ "remote task"
         refute traced_argv =~ "remote task"
         assert File.read!(stdin_trace_file) == "remote task"
@@ -4448,6 +4450,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       background_cli!(
         context,
         "printf '%s' \"$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\" > '#{env_file}'\n" <>
+          "printf '%s' \"$CLAUDE_CODE_FORK_SUBAGENT\" > '#{env_file}.fork'\n" <>
           init_line() <>
           task_started("b1") <>
           result_line(11) <>
@@ -4475,6 +4478,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       assert %{outcome: :ended, waited_ms: waited_ms} = result.background_wait
       assert waited_ms >= 400
       assert File.read!(env_file) == Integer.to_string(EventStream.background_wait_ms() + 60_000)
+      # The local run gets forks off too.
+      assert File.read!(env_file <> ".fork") == "0"
 
       messages = collect_messages()
       assert {:notification, "Waiting on a background command"} in messages
