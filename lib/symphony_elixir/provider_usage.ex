@@ -44,7 +44,7 @@ defmodule SymphonyElixir.ProviderUsage do
 
   @doc "Starts the reader. Options: `name` (default this module), `reader`, `supervisor`."
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []) do
+  def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
@@ -79,7 +79,7 @@ defmodule SymphonyElixir.ProviderUsage do
 
   @doc "Starts a read of `provider`'s usage unless one is in flight, without waiting. Options: `server`."
   @spec request(String.t() | nil, keyword()) :: :ok
-  def request(provider, opts \\ []) do
+  def request(provider, opts) do
     GenServer.cast(Keyword.get(opts, :server, __MODULE__), {:request, provider})
   end
 
@@ -88,7 +88,7 @@ defmodule SymphonyElixir.ProviderUsage do
   time: merged into the latest, window by window. Options: `server`.
   """
   @spec remember(String.t(), windows(), keyword()) :: :ok
-  def remember(provider, windows, opts \\ []) when is_map(windows) do
+  def remember(provider, windows, opts) when is_map(windows) do
     GenServer.cast(Keyword.get(opts, :server, __MODULE__), {:remember, provider, windows})
   end
 
