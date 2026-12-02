@@ -20,7 +20,7 @@ defmodule SymphonyElixir.CLI do
 
   require Logger
 
-  # Retained so existing scripts (Docker, ops runbooks) that still pass the long
+  # Retained so existing scripts (ops runbooks) that still pass the long
   # flag keep parsing — its value is ignored.
   @acknowledgement_switch :i_understand_that_this_will_be_running_without_the_usual_guardrails
   # Set by the release launcher (`rel/overlays/bin/symphony-app`) before it execs the BEAM.
