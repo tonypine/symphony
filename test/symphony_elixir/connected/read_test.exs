@@ -255,7 +255,8 @@ defmodule SymphonyElixir.Connected.ReadTest do
       tracked = %{Connected.build(%{}, nil) | blocks: links}
 
       assert read("MT-2", tracked).blocks == [
-               %{identifier: "MT-4", title: "Linked too", state: "Todo", situation: "waiting_for_slot"},
+               # MT-4 waits on its open dependency on MT-2 before the gate ever skipped it.
+               %{identifier: "MT-4", title: "Linked too", state: "Todo", situation: "blocked_by_ticket"},
                %{identifier: "MT-7", title: "Unknown", state: "Todo", situation: nil},
                %{identifier: "MT-3", title: "Waits", state: "Todo", situation: "blocked_by_ticket"}
              ]
