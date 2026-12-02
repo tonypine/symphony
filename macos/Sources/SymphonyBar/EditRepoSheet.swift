@@ -155,8 +155,7 @@ private struct EditRoutingForm: View {
     var body: some View {
         Form {
             Section {
-                TextField(EditRepo.prefixTitle, text: $model.draft.prefix, prompt: Text(prefixPlaceholder))
-                    .qaCursor(.iBeam)
+                DirectorTextField(EditRepo.prefixTitle, text: $model.draft.prefix, placeholder: prefixPlaceholder)
                     .accessibilityIdentifier("repo-prefix-field")
                 if let problem = model.prefixProblem {
                     caption(problem.message, problem: true)
