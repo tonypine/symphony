@@ -18,10 +18,7 @@
     ],
     "linear_behind": true
   },
-  "workspace": {
-    "path": null,
-    "host": null
-  },
+  "workspace": null,
   "brief": null,
   "connected": {
     "epic": null,
