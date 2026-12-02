@@ -82,9 +82,10 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
     end
 
     test "on an epic and its parts" do
-      part_1 = issue("part-1", "MT-11", "In Progress", priority: 2)
-      part_2 = issue("part-2", "MT-12", "Todo")
-      part_3 = issue("part-3", "MT-31", "Todo")
+      # A read of Linear names each part's parent, which its record keeps.
+      part_1 = issue("part-1", "MT-11", "In Progress", priority: 2, parent: %{identifier: "MT-10"})
+      part_2 = issue("part-2", "MT-12", "Todo", parent: %{identifier: "MT-10"})
+      part_3 = issue("part-3", "MT-31", "Todo", parent: %{identifier: "MT-30"})
 
       # Two epics of the same priority.
       epic = issue("epic", "MT-10", @waiting, labels: ["plan"], sub_issues: [link(part_1), link(part_2)], created_at: ~U[2026-10-02 09:00:00Z])
@@ -122,7 +123,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert Enum.map(record, & &1.created_at) == Enum.map(cache, & &1.created_at)
     end
 
-    test "on a route whose assignee is not the tracker's, once a webhook reassigns its tickets" do
+    test "on a route whose assignee is not the tracker's, once Symphony reassigns its tickets" do
       workflow!(tracker_assignee: "tracker-worker")
       route = %{name: repo_key(), assignee: "route-worker"}
       [mt_1, mt_2, mt_3] = issues = for n <- 1..3, do: issue("t#{n}", "MT-#{n}", "Todo", assignee_id: "route-worker")
@@ -130,13 +131,13 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       {cache, _record} = assert_same_candidates!(issues, route)
       assert identifiers(cache) == ["MT-1", "MT-2", "MT-3"]
 
-      # A webhook gives MT-2 to the tracker's assignee and unassigns MT-3. The next poll asks Linear for
-      # the route's assignee only, so neither comes back, and the record leaves both out.
+      # MT-2's record goes to the tracker's assignee and MT-3's is unassigned. The next poll asks Linear
+      # for the route's assignee only, so neither comes back, and the record leaves both out.
       later = ~U[2026-10-29 10:00:00Z]
       reassigned = [mt_1, %{mt_2 | assignee_id: "tracker-worker", updated_at: later}, %{mt_3 | assignee_id: nil, updated_at: later}]
 
       for issue <- tl(reassigned) do
-        assert {:ok, :updated} = TicketObservation.observe(repo_key(), issue, source: :webhook)
+        :ok = RunStore.update_ticket_state(issue.id, %{assignee: issue.assignee_id, source_updated_at: later})
       end
 
       cache = poll!(reassigned, route)
@@ -155,7 +156,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
     test "are counted under the reason that leaves each out, and never read from the store" do
       records = [
         observed(issue("candidate", "MT-1", "Todo")),
-        "removed" |> issue("MT-2", "Todo") |> observed() |> TicketState.mark_removed(@observed_at),
+        "removed" |> issue("MT-2", "Todo") |> observed() |> Map.put(:removed_at, @observed_at),
         TicketState.new(repo_key(), "unobserved", %{issue_identifier: "MT-3", phase: "Todo", title: "Held only"}),
         observed(issue("untitled", "MT-4", "Todo", title: nil)),
         observed(issue("done", "MT-5", "Done")),
@@ -171,8 +172,8 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert Enum.sum(Map.values(excluded)) + 1 == length(records)
     end
 
-    test "a record without linear_updated_at is never a candidate, whatever else it holds" do
-      record = %{observed(issue("todo", "MT-1", "Todo")) | linear_updated_at: nil}
+    test "a record never filed (no observed_at) is never a candidate, whatever else it holds" do
+      record = %{observed(issue("todo", "MT-1", "Todo")) | observed_at: nil}
 
       assert %{candidates: [], excluded: %{unobserved: 1}} = from_records([record])
     end
@@ -253,11 +254,11 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
             {"secondary", issue("qa", "OT-1", "QA")},
             {"secondary", issue("done", "OT-2", "Done")}
           ] do
-        assert {:ok, :updated} = TicketObservation.observe(repo_key, issue, source: :poll)
+        assert {:ok, :updated} = observe_existing(repo_key, issue, source: :poll)
       end
 
       # A webhook said MT-4 was removed, and MT-5 was never observed: neither is listed.
-      removed = "removed" |> issue("MT-4", "Code Review") |> observed() |> TicketState.mark_removed(@observed_at)
+      removed = "removed" |> issue("MT-4", "Code Review") |> observed() |> Map.put(:removed_at, @observed_at)
       assert :ok = RunStore.put_ticket_state(removed)
       unobserved = %{issue_identifier: "MT-5", phase: "Code Review", title: "Held"}
       assert :ok = RunStore.put_ticket_state(TicketState.new("default", "unobserved", unobserved))
@@ -279,6 +280,20 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert {:error, :store_down} = Candidates.issues_in_phases(["Code Review"], store: FailingStore)
     end
 
+    test "a ticket's sub-tickets are the records that name it as parent, in any repo" do
+      workflow!(repos: two_repos())
+      epic = issue("epic", "MT-1", "Code Review", team: %{key: "MT", name: "Main"})
+      here = issue("here", "MT-2", "Done", team: %{key: "MT", name: "Main"}, parent: %{identifier: "MT-1"}, created_at: ~U[2026-10-01 09:00:00Z])
+      there = issue("there", "OT-1", "In Progress", team: %{key: "OT", name: "Other"}, parent: %{identifier: "MT-1"}, created_at: ~U[2026-10-02 09:00:00Z])
+
+      for {repo_key, ticket} <- [{"default", epic}, {"default", here}, {"secondary", there}] do
+        assert {:ok, :updated} = observe_existing(repo_key, ticket, source: :poll)
+      end
+
+      assert {:ok, [%Issue{identifier: "MT-1", sub_issues: sub_issues}]} = Candidates.issues_in_phases(["Code Review"])
+      assert sub_issues == [%{id: "here", identifier: "MT-2", state: "Done"}, %{id: "there", identifier: "OT-1", state: "In Progress"}]
+    end
+
     test "with assignee me, the read fails until a Linear read learned the viewer, then lists the viewer's tickets" do
       on_exit(&Client.reset_viewer_cache_for_test/0)
       Client.reset_viewer_cache_for_test()
@@ -286,7 +301,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
 
       for {id, assignee} <- [{"mine", "viewer"}, {"theirs", "someone"}] do
         ticket = issue(id, "MT-#{id}", "Code Review", assignee_id: assignee)
-        assert {:ok, :updated} = TicketObservation.observe(repo_key(), ticket, source: :poll)
+        assert {:ok, :updated} = observe_existing(repo_key(), ticket, source: :poll)
       end
 
       assert {:error, :linear_viewer_unknown} = Candidates.issues_in_phases(["Code Review"])
@@ -321,7 +336,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
       assert {rebuilt.description, rebuilt.team, rebuilt.project} == {nil, nil, nil}
     end
 
-    test "rebuilds what the record observed: its sub-issues with their ids and states, its parent and age" do
+    test "rebuilds what the record observed, its parent and age; the sub-issues the read listed are not kept" do
       parent = %{identifier: "MT-1", title: "Epic", done: 1, total: 2, children: ["completed", "started"]}
 
       polled =
@@ -342,7 +357,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
                labels: ["backend"],
                priority: 2,
                assignee_id: "user-1",
-               sub_issues: [%{id: "sub", identifier: "MT-8", state: "Backlog"}],
+               sub_issues: [],
                parent: ^parent,
                url: "https://example.org/issues/MT-7",
                repo_key: repo_key,
@@ -361,6 +376,63 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
 
       refute Map.has_key?(rebuilt, :blocked_by)
       assert Orchestrator.should_dispatch_issue_for_test(rebuilt, orchestrator_state())
+    end
+  end
+
+  describe "a parent's sub-issues" do
+    test "are the tickets whose record names it as parent, each in its own record's phase, oldest first" do
+      # Linear's own list on the parent is not kept: one of its entries has no record.
+      unfiled = %{id: "child-x", identifier: "MT-49", state: "Todo"}
+      child = issue("child-1", "MT-41", "Todo", parent: %{identifier: "MT-40"}, created_at: ~U[2026-10-02 09:00:00Z])
+      parent = issue("parent", "MT-40", @waiting, labels: ["plan"], sub_issues: [link(child), unfiled])
+
+      # The child moved to Done through Symphony after the parent was filed; a second child was filed
+      # under the parent later.
+      later = issue("child-2", "MT-42", "In Progress", parent: %{identifier: "MT-40"}, created_at: ~U[2026-10-03 09:00:00Z])
+      records = [observed(parent), observed(later), %{observed(child) | phase: "Done"}]
+
+      expected = [
+        %{id: "child-1", identifier: "MT-41", state: "Done"},
+        %{id: "child-2", identifier: "MT-42", state: "In Progress"}
+      ]
+
+      parent_issue = Candidates.issue_from_record(observed(parent))
+      assert parent_issue.sub_issues == []
+      assert %Issue{sub_issues: ^expected} = Candidates.with_sub_issues(parent_issue, records)
+      assert [%Issue{sub_issues: ^expected} | _children] = Candidates.issues_from_records(records)
+
+      assert %{candidates: candidates} = from_records(records)
+      assert %Issue{sub_issues: ^expected} = Enum.find(candidates, &(&1.id == "parent"))
+
+      # A caller that read several repos gives the sub-tickets it indexed from all of them.
+      elsewhere = %{"MT-40" => [%{id: "far", identifier: "OT-9", state: "Todo"}]}
+      assert %{candidates: candidates} = from_records(records, sub_tickets: elsewhere)
+      assert %Issue{sub_issues: [%{id: "far"}]} = Enum.find(candidates, &(&1.id == "parent"))
+    end
+
+    test "a parent whose sub-tickets are all Done has no open sub-ticket, though an older build's stored list says Todo" do
+      child = issue("child-1", "MT-41", "Todo", parent: %{identifier: "MT-40"})
+      parent = issue("parent", "MT-40", @waiting, labels: ["plan"])
+      stale = Map.put(observed(parent), :sub_issues, [%{id: "child-1", identifier: "MT-41", state: "Todo"}])
+
+      assert %{candidates: [%Issue{id: "parent"} = waiting]} = from_records([stale, %{observed(child) | phase: "Done"}])
+      assert Issue.open_sub_issues(waiting, terminal_states()) == []
+      refute Issue.waiting_on_sub_issues?(waiting, terminal_states())
+    end
+
+    test "a removed and a not-found sub-ticket are counted under the parent and do not hold it at dispatch" do
+      parent = issue("parent", "MT-40", @waiting, labels: ["plan"])
+      removed = issue("child-1", "MT-41", "In Progress", parent: %{identifier: "MT-40"})
+      # Never filed by a read: Linear no longer finds it.
+      gone = issue("child-2", "MT-42", "Todo", parent: %{identifier: "MT-40"})
+      done = issue("child-3", "MT-43", "Done", parent: %{identifier: "MT-40"})
+      records = [observed(parent), Map.put(observed(removed), :removed_at, @observed_at), Map.merge(observed(gone), %{observed_at: nil, not_found_at: @observed_at}), observed(done)]
+
+      assert %{candidates: [%Issue{id: "parent", sub_issues: sub_issues} = waiting]} = from_records(records)
+      assert Enum.map(sub_issues, & &1.state) == ["Canceled", "Canceled", "Done"]
+      assert Issue.open_sub_issues(waiting, terminal_states()) == []
+      refute Issue.waiting_on_sub_issues?(waiting, terminal_states())
+      assert Issue.close_out_ready?(waiting, terminal_states())
     end
   end
 
@@ -407,12 +479,9 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
 
   # What the poll writes into a ticket's record (`TicketObservation.observe/3`).
   defp observed(%Issue{} = issue) do
-    {record, :changed} =
-      repo_key()
-      |> TicketState.new(issue.id)
-      |> TicketState.observe(issue, @observed_at, :poll)
-
-    record
+    repo_key()
+    |> TicketState.new(issue.id)
+    |> TicketState.observe(issue, @observed_at, :poll)
   end
 
   # A ticket depended on, outside the polled set: only its record, which the gate reads.

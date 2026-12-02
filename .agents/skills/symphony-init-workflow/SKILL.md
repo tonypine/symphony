@@ -72,7 +72,7 @@ The prompt body should tell the agent how to work in this repository:
 
 Do not duplicate Symphony's managed runtime context in `WORKFLOW.md`. Symphony
 already prepends platform-owned guidance for workspace isolation, untrusted
-Linear/GitHub/CI/tool-output handling, scoped tools, workpad usage, obvious
+Linear/GitHub/CI/tool-output handling, scoped tools, obvious
 secret paths, and final-response shape.
 
 ### Compose from shared playbook blocks instead of re-authoring them
@@ -104,8 +104,8 @@ You are working on a Linear ticket `{{ issue.identifier }}`
 <repo: routing skeleton — the order and any repo-specific kickoff steps>
 
 ## Step 1: Start/continue execution
-<repo: plan/workpad steps. Render "workpad_bootstrap" and
- "reproduce_and_blast_radius" here if you don't author richer inline versions.>
+<repo: plan steps. Render "reproduce_and_blast_radius" here if you don't author
+ a richer inline version.>
 
 ## Step 2: Execution phase
 <repo: implement/validate/push/handoff steps and the repo's validation gate>
@@ -125,11 +125,10 @@ You are working on a Linear ticket `{{ issue.identifier }}`
 
 {% render "out_of_scope_backlog" %}
 {% render "dependency_guardrail", lockfile: "<your-lock-file>" %}
-{% render "workpad_template", agent: agent %}
 ```
 
 `{% render %}` uses isolated scope, so pass every variable the partial needs
-(`agent`, `lockfile`, …) explicitly. `completion_bar` and `guardrails` are
+(`issue`, `lockfile`, …) explicitly. `completion_bar` and `guardrails` are
 designed to be *extended*: render the baseline, then add repo-specific bullets on
 the lines right after. See [`docs/playbook.md`](../../docs/playbook.md) for the
 full catalog (names, variables) and the recommended composition. Author only the

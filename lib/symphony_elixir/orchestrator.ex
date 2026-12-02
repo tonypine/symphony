@@ -9,11 +9,11 @@ defmodule SymphonyElixir.Orchestrator do
 
   alias SymphonyElixir.{
     AgentProcesses,
+    AgentProviders,
     AgentRunner,
     AgentTelemetry,
     Artifacts,
     AuditLog,
-    BreakdownReview,
     BuildInfo,
     CiPoller,
     CiWait,
@@ -29,8 +29,6 @@ defmodule SymphonyElixir.Orchestrator do
     InstructionsHold,
     Notifications,
     Pauses,
-    PlanComments,
-    PlanReview,
     Providers,
     ProviderUsage,
     PrReviewPoller,
@@ -59,9 +57,9 @@ defmodule SymphonyElixir.Orchestrator do
     TicketEvents,
     TicketObservation,
     TicketPullRequest,
+    TicketRecord,
     TicketSignals,
     TicketState,
-    TicketStateReconciler,
     TokenBudget,
     Tracker,
     TransitionGuard,
@@ -69,6 +67,7 @@ defmodule SymphonyElixir.Orchestrator do
     UpdateWindow,
     URLUtils,
     UsageLimit,
+    UsageReadings,
     Verification,
     Workspace,
     WorkspaceHead,
@@ -80,7 +79,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.Conductor.Tree, as: ConductorTree
   alias SymphonyElixir.Config.{Cache, Schema}
-  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, Order, Queue, Settings, Settle, Shadow, Slots}
+  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
@@ -88,7 +87,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.QaDriver.DevServerLease
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
-  alias SymphonyElixir.TicketEvents.RunEnds
+  alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @continuation_retry_delay_ms 1_000
@@ -118,7 +117,7 @@ defmodule SymphonyElixir.Orchestrator do
   @stop_session_cleanup_timeout_ms 5_000
   @fresh_dispatch_state_grace_ms 120_000
   # A landing session can see its issue turn terminal (for example Linear's
-  # "PR merged -> Done" automation) before it posts its final workpad update.
+  # "PR merged -> Done" automation) before it ends its last turn.
   @merging_state "merging"
   # The dispatch-skipped reason of a ticket Linear created a moment ago (`Dispatch.Settle`).
   @settle_reason "waiting for its relations: Linear created it a moment ago"
@@ -185,6 +184,9 @@ defmodule SymphonyElixir.Orchestrator do
       watching: %{},
       conflicts: %{},
       repo_poll_cache: %{},
+      # What the poll files a ticket it has not seen under (`TicketObservation.observe/3`'s options):
+      # none, so a new Linear issue gets a Symphony-issued identity. Only the poll's test entry sets it.
+      poll_filing: [],
       repo_poll_due_at_ms: %{},
       repo_poll_forced: MapSet.new(),
       repo_poll_forced_at_ms: %{},
@@ -201,9 +203,6 @@ defmodule SymphonyElixir.Orchestrator do
       budget_daily_paused_logged: false,
       budget_exhausted: MapSet.new(),
       parked_parents: MapSet.new(),
-      breakdown_reviews: %{},
-      plan_comment_checks: %{},
-      plan_comments_since: nil,
       merging_ci_waits: %{},
       # The tickets that hold a dispatch slot, by issue id (`SymphonyElixir.Dispatch.Slots`), with a
       # live run or without one: each one's identifier, state, repository and since when it holds it.
@@ -240,7 +239,6 @@ defmodule SymphonyElixir.Orchestrator do
       # that could not start yet, by issue id; read from the records once, on the first poll.
       conductor_owed: MapSet.new(),
       conductor_owed_read: false,
-      dispatch_refresh: nil,
       usage_limits: %{},
       # The providers the Director paused (`SymphonyElixir.Pauses`, subject `{:provider, provider}`):
       # no new run starts on one, read from the run store at start and changed by Pause and Resume.
@@ -250,9 +248,23 @@ defmodule SymphonyElixir.Orchestrator do
       continuation_dispatch: nil,
       usage_limit_timers: %{},
       usage_windows: %{},
-      # When each provider whose usage Symphony reads from the provider itself last started a read
-      # (`SymphonyElixir.ProviderUsage`), so a working run reads it at most once a minute.
-      provider_usage_read_at: %{},
+      # Each provider's reserve (`execution.providers.<provider>.reserve`) as last read, so a config
+      # reload that changes one decides its reserve holds again (`reserves_changed/2`).
+      reserves: %{},
+      # The reserve holds a person lifted (`try_usage_limit_now/2` on a headroom hold), by hold key,
+      # each with the window and its `resets_at`: the hold is not placed again on that window until
+      # it resets, the provider's reserve changes, or the provider refuses a run.
+      headroom_lifts: %{},
+      # The reader of each provider's usage (`SymphonyElixir.ProviderUsage`), and where each read
+      # this orchestrator waits on stands: `{:pending, ref}` while a run on the provider waits for
+      # it, `:read` once a read answered or its wait ran out, until the next dispatch walk has used
+      # it. How long a run waits for a read before it starts without one.
+      provider_usage: ProviderUsage,
+      usage_reads: %{},
+      usage_read_wait_ms: 60_000,
+      # The tickets (ids) of this dispatch walk waiting for their provider's usage read: each keeps the slot
+      # it would take, so no ticket below it takes that slot in the same walk.
+      usage_read_waits: [],
       api_outages: %{},
       self_heal_opts: [],
       # The update the menu bar app has ready, waiting for the moment Symphony picks for it
@@ -308,7 +320,6 @@ defmodule SymphonyElixir.Orchestrator do
       retry_attempts: retry_attempts,
       completed_run_metadata: completed_run_metadata,
       shipped: ShippedToday.hydrate(recent_runs, DateTime.utc_now()),
-      plan_comments_since: DateTime.utc_now(),
       codex_totals: codex_totals,
       rate_limits: nil,
       tracker_health: empty_tracker_health(config.tracker.kind),
@@ -323,8 +334,12 @@ defmodule SymphonyElixir.Orchestrator do
       paused_providers: persisted_paused_providers(),
       slot_holders: hydrate_slot_holders(),
       self_heal_opts: Keyword.get(opts, :self_heal_opts, []),
+      provider_usage: Keyword.get(opts, :provider_usage, ProviderUsage),
+      usage_read_wait_ms: Keyword.get(opts, :usage_read_wait_ms, 60_000),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
       dispatch_settings: Settings.read(),
+      reserves: read_reserves(),
+      headroom_lifts: persisted_headroom_lifts(),
       config_reload_handler: config_reload_handler
     }
 
@@ -340,14 +355,23 @@ defmodule SymphonyElixir.Orchestrator do
     sync_usage_limit_reasons(state)
 
     mark_interrupted_runs_for_configured_repos(repo_key)
+    # Once, before anything reads a ticket's events: the messages an older Symphony recorded from
+    # Linear descriptions are deleted (`SymphonyElixir.TicketEvents.EchoCleanup`).
+    _ = EchoCleanup.run()
     # Before the first tick, while it holds no run: a run the last Symphony held when it quit (to
     # install an update, say) never got its `run.ended`, and is closed in the ticket's record now.
     RunEnds.close_at_boot()
-    TicketStateReconciler.reconcile_all()
     TicketPullRequest.Backfill.run(configured_repo_keys(repo_key))
     # Once, before the first tick: each ticket's note for the next run becomes a message, so the
     # first run dispatched is given it (`SymphonyElixir.Messages.migrate/1`).
     _ = SymphonyElixir.Messages.migrate()
+    # Once, before the first tick and before anything derives a ticket's sub-tickets: a sub-ticket
+    # Symphony filed before it wrote the parent on the sub-ticket's own record gets it
+    # (`SymphonyElixir.TicketSignals.backfill_parents/0`), and so does one a parent's record listed
+    # (`SymphonyElixir.TicketSignals.backfill_listed_parents/1`): a ticket's sub-tickets are the
+    # records that name it as parent, and nothing reads the stored list after this.
+    _ = TicketSignals.backfill_parents()
+    _ = TicketSignals.backfill_listed_parents()
     # Once, before the first tick: the order Symphony recorded for open sub-tickets becomes stored
     # dependencies, so the dispatch gate holds them (`SymphonyElixir.Dispatch.DependsOn.Backfill`).
     _ = DependsOn.Backfill.run()
@@ -467,34 +491,34 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # A reload of `symphony.yml` or a repository's workflow that changes what dispatch reads (a slot
-  # limit raised, a priority or an active state added, the dispatch source switched) may free a
+  # limit raised, a priority or an active state added) may free a
   # ticket, so it runs a cycle at once. A reload that leaves them as they were runs none.
+  #
+  # A reload that changes a provider's reserve decides that provider's holds again in the same
+  # handling (`reserves_changed/2`): the change is the trigger, no timer or poll waits on it.
   defp handle_info_message({:config_reloaded, _path}, state) do
+    state = reserves_changed(state, read_reserves())
+
     case Settings.read() do
       settings when settings == state.dispatch_settings -> {:noreply, state}
       settings -> {:noreply, request_cycle(%{state | dispatch_settings: settings})}
     end
   end
 
-  # A ticket's record changed outside the poll cycle (`TicketObservation`, a move): with
-  # dispatch from the record, its repo gets a cycle at once, as a move made there does, so a ticket
-  # the change frees is considered within seconds. With dispatch from the poll cache the change waits
-  # for the repo's poll.
+  # A ticket's record changed outside the poll cycle (`TicketObservation` filing a new ticket, a
+  # move): its repo gets a cycle at once, as a move made there does, so a ticket the change frees is
+  # considered within seconds.
   #
-  # A new ticket's settle (`Dispatch.Settle`) ends at its first such change, with its by-id read, and
-  # a run still in its start window whose record now names an open blocker is stopped.
+  # A new ticket's settle (`Dispatch.Settle`) ends at its first such change, and a run still in its
+  # start window whose record now names an open blocker is stopped.
   defp handle_info_message({:ticket_record, repo_key, issue_id, :changed, _fields}, state) do
-    state = state |> settle_dispatch_read(issue_id) |> stop_blocked_start(issue_id)
-
-    case dispatch_source_in_use() do
-      :record -> handle_cast_message({:request_refresh, repo_key, :now}, state)
-      :poll -> {:noreply, state}
-    end
+    state = state |> settle_dispatch(issue_id) |> stop_blocked_start(issue_id)
+    handle_cast_message({:request_refresh, repo_key, :now}, state)
   end
 
-  # The end of a new ticket's settle: its by-id read, then a cycle that dispatches it if unblocked.
+  # The end of a new ticket's settle: a cycle that dispatches it from its record if unblocked.
   defp handle_info_message({:dispatch_settle, issue_id}, state) do
-    {:noreply, settle_dispatch_read(state, issue_id)}
+    {:noreply, settle_dispatch(state, issue_id)}
   end
 
   defp handle_info_message(:publish_snapshot, state) do
@@ -725,7 +749,6 @@ defmodule SymphonyElixir.Orchestrator do
           |> maybe_put_runtime_value(:workspace_path, runtime_info[:workspace_path])
           |> maybe_put_runtime_value(:agent_module, runtime_info[:agent_module])
           |> maybe_put_runtime_value(:agent_session, runtime_info[:agent_session])
-          |> maybe_put_runtime_value(:comment_ids, runtime_info[:comment_ids])
           |> maybe_put_runtime_value(:linked, runtime_info[:linked])
           |> maybe_put_runtime_value(:start_head, runtime_info[:start_head])
           |> Map.put(:last_event_at, last_event_at)
@@ -811,7 +834,6 @@ defmodule SymphonyElixir.Orchestrator do
           |> enforce_issue_budget(issue_id)
           |> clear_usage_limit_on_allowed_canary(issue_id, update)
           |> hold_for_usage_headroom(updated_running_entry, update)
-          |> read_provider_usage(updated_running_entry, false)
           |> persist_running_metadata(issue_id)
 
         notify_transcript(running_repo_key(state, updated_running_entry), issue_id, update)
@@ -820,12 +842,24 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
+  # A usage reading the run reported goes to the history with the run (`SymphonyElixir.UsageReadings`);
+  # the latest windows come from the same event's own update (`remember_usage_windows/2`).
+  defp handle_info_message({:codex_worker_update, issue_id, {:usage_reading, %{} = reading}}, %State{} = state) do
+    run = state.running |> Map.get(issue_id) |> usage_reading_run()
+    :ok = UsageReadings.record(reading, run)
+    {:noreply, state}
+  end
+
   defp handle_info_message({:codex_worker_update, _issue_id, _update}, state), do: {:noreply, state}
 
   defp handle_info_message({:provider_usage_read, provider, result}, %State{} = state) when is_binary(provider) do
     state = handle_provider_usage_read(state, provider, result)
     notify_dashboard()
     {:noreply, state}
+  end
+
+  defp handle_info_message({:usage_read_wait_over, provider, ref}, %State{} = state) do
+    {:noreply, usage_read_wait_over(state, provider, ref)}
   end
 
   # A run walking its step list (`SymphonyElixir.PhaseSteps`) between agent turns: on a machine
@@ -931,7 +965,7 @@ defmodule SymphonyElixir.Orchestrator do
 
       issue_id ->
         {running_entry, state} = pop_running_entry(state, issue_id)
-        state = read_provider_usage(state, running_entry, true)
+        state = read_provider_usage(state, running_entry)
         Verification.release(Map.get(running_entry, :verification), "agent process exit")
         reason = held_exit(reason, running_entry)
         record_dispatch_outcome(running_entry, reason)
@@ -1266,10 +1300,9 @@ defmodule SymphonyElixir.Orchestrator do
     cond do
       pr_run_entry?(running_entry) ->
         # PR runs are explicit operator dispatches keyed by a synthetic
-        # "pr:<repo>:<n>" id that has no Linear backing. Scheduling a retry or
-        # tracking it for Linear watching would push the id through
-        # Tracker.fetch_issue_states_by_ids and mis-tag the audit trail; let the
-        # operator redispatch instead.
+        # "pr:<repo>:<n>" id that has no ticket record. Scheduling a retry or
+        # tracking it for watching would push the id through the ticket reads
+        # and mis-tag the audit trail; let the operator redispatch instead.
         Logger.warning("PR agent task exited for issue_id=#{issue_id} session_id=#{session_id} reason=#{inspect(reason)}; PR runs are not retried")
 
         emit_run_failed(running_entry, error, nil)
@@ -1713,7 +1746,7 @@ defmodule SymphonyElixir.Orchestrator do
       now_ms: now_ms,
       due_repo: due_repo,
       ids: ids,
-      by_id: tick_read_source(state, ids),
+      held: tick_read_source(state, ids),
       update_hold_cache: state.update_hold_cache
     }
 
@@ -1725,12 +1758,12 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp run_repo_poll_task(%{ids: ids} = input) do
     RetiredStates.refresh_if_due()
-    # When Linear was read: the by-id reads below may write newer facts into the records first.
+    # When Linear was read for the due repo's new tickets.
     read_at = DateTime.utc_now()
     repo_result = fetch_due_repo_if_needed(input.due_repo)
     TicketPullRequest.Lookup.start(input.due_repo, repo_result)
     list_records = Map.get(input, :list_records, &RunStore.list_all_ticket_states/0)
-    read = tick_reader(input.by_id, list_records)
+    read = tick_reader(input.held, list_records)
     {running_ids, running_result} = read.(ids.running)
     {watching_ids, watching_result} = read.(ids.watching)
     {stopped_ids, stopped_result} = read.(ids.stopped)
@@ -1750,18 +1783,11 @@ defmodule SymphonyElixir.Orchestrator do
     }
   end
 
-  # Where the tick reads its running, watched and operator-stopped tickets: from Linear by id
-  # under `dispatch.source: poll`, from the ticket records under `record`. The record path takes the
+  # The tick reads its running, watched and operator-stopped tickets from their records, with the
   # text Symphony already holds for each ticket (`with_held_text/2`), read here in the orchestrator.
   defp tick_read_source(%State{} = state, ids) do
-    case dispatch_source_in_use() do
-      :poll ->
-        :poll
-
-      :record ->
-        wanted = ids |> Map.values() |> List.flatten() |> MapSet.new()
-        {:record, Map.filter(held_issues(state), fn {issue_id, _issue} -> MapSet.member?(wanted, issue_id) end)}
-    end
+    wanted = ids |> Map.values() |> List.flatten() |> MapSet.new()
+    Map.filter(held_issues(state), fn {issue_id, _issue} -> MapSet.member?(wanted, issue_id) end)
   end
 
   # The issue Symphony already holds for each ticket, with the text only a Linear read gives: the
@@ -1772,12 +1798,11 @@ defmodule SymphonyElixir.Orchestrator do
     Map.merge(running, polled)
   end
 
-  defp tick_reader(:poll, _list_records), do: &{&1, fetch_issue_states_if_needed(&1)}
-  defp tick_reader({:record, held}, list_records), do: recorded_tick_reader(list_records.(), held)
+  defp tick_reader(held, list_records), do: recorded_tick_reader(list_records.(), held)
 
-  # Each ticket read from its record: one Linear no longer has (a webhook said it was removed) is
-  # left out, as a by-id read leaves it out, so its run stops and its watch or stop ends. One
-  # with no observed record is not judged this tick, as a failed read judges none.
+  # Each ticket read from its record: one whose record is marked removed is left out, so its run
+  # stops and its watch or stop ends. One with no observed record is not judged this tick, as a
+  # failed read judges none.
   defp recorded_tick_reader(records, held) when is_list(records) do
     recorded = recorded_issues(records)
 
@@ -1797,28 +1822,34 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The newest observed record of each ticket across the repos, as the issue it describes, or
-  # `:removed`.
+  # Each filed ticket's record (`observed_at` set), as the issue it describes (its sub-issues as
+  # its children's records say them), or `:removed`.
   defp recorded_issues(records) do
+    records = Enum.map(records, &TicketState.normalize/1)
+    issues = records |> Candidates.issues_from_records() |> Map.new(&{&1.id, &1})
+
     records
-    |> Enum.map(&TicketState.normalize/1)
-    |> Enum.filter(&(is_binary(&1.issue_id) and &1.linear_updated_at != nil))
-    |> Enum.sort_by(& &1.linear_updated_at, DateTime)
+    |> Enum.filter(&(is_binary(&1.issue_id) and &1.observed_at != nil))
     |> Map.new(fn
-      %{removed_at: nil} = record -> {record.issue_id, Candidates.issue_from_record(record)}
+      %{removed_at: nil} = record -> {record.issue_id, Map.fetch!(issues, record.issue_id)}
       record -> {record.issue_id, :removed}
     end)
   end
 
-  defp fetch_issue_states_if_needed([]), do: {:ok, []}
-  defp fetch_issue_states_if_needed(issue_ids), do: fetch_observed_issues_by_ids(issue_ids)
+  # The tickets `issue_ids` as their records describe them, in the shape a by-id read gives: the
+  # ones with no observed record, or whose record is marked removed, are left out. Every read of a
+  # known ticket's state goes here, never to Linear: Symphony's record is where a filed ticket's
+  # state lives.
+  defp recorded_issues_by_ids([]), do: {:ok, []}
 
-  # Every by-id read the poll and dispatch make also writes what it read into the tickets' records,
-  # each under the repo that holds its record, so the record is as fresh as Symphony's newest read.
-  defp fetch_observed_issues_by_ids(issue_ids) do
-    with {:ok, issues} = result when is_list(issues) <- Tracker.fetch_issue_states_by_ids(issue_ids) do
-      TicketObservation.observe_held(issues, source: :by_id)
-      result
+  defp recorded_issues_by_ids(issue_ids) when is_list(issue_ids) do
+    case RunStore.list_all_ticket_states() do
+      records when is_list(records) ->
+        recorded = recorded_issues(records)
+        {:ok, for(issue_id <- issue_ids, %Issue{} = issue <- [Map.get(recorded, issue_id)], do: issue)}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -2072,21 +2103,30 @@ defmodule SymphonyElixir.Orchestrator do
         ) ::
           {:ok, %{dispatchable: [Issue.t()], conflicts: [Issue.t()]}, State.t()}
           | {:error, term(), State.t()}
-  def apply_repo_poll_result_for_test(%State{} = state, repos, repo_result, now_ms),
-    do: apply_repo_poll_result(state, repos, repo_result, now_ms, DateTime.utc_now())
+  def apply_repo_poll_result_for_test(%State{} = state, repos, repo_result, now_ms) do
+    # A test's polled issues are tickets under their own ids and identifiers.
+    state = %{state | poll_filing: [identity: :linear]}
+    {result, buckets, state} = apply_repo_poll_result(state, repos, repo_result, now_ms, DateTime.utc_now())
+    {result, buckets, %{state | poll_filing: []}}
+  end
 
   @doc false
   @spec poll_candidate_issue_buckets_for_test(
           State.t(),
           [term()],
           (term() -> {:ok, [Issue.t()]} | {:error, term()}),
-          integer()
+          integer(),
+          keyword()
         ) ::
           {:ok, %{dispatchable: [Issue.t()], conflicts: [Issue.t()]}, State.t()}
           | {:error, term(), State.t()}
-  def poll_candidate_issue_buckets_for_test(%State{} = state, repos, fetcher, now_ms)
+  def poll_candidate_issue_buckets_for_test(%State{} = state, repos, fetcher, now_ms, opts \\ [])
       when is_list(repos) and is_function(fetcher, 1) and is_integer(now_ms) do
-    poll_candidate_issue_buckets(state, repos, fetcher, now_ms)
+    # A test's polled issues are tickets under their own ids and identifiers, unless it asks for the
+    # poll's own filing (`identity: :issued`).
+    filing = [identity: Keyword.get(opts, :identity, :linear)]
+    {result, buckets, state} = poll_candidate_issue_buckets(%{state | poll_filing: filing}, repos, fetcher, now_ms)
+    {result, buckets, %{state | poll_filing: []}}
   end
 
   @doc false
@@ -2133,20 +2173,18 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp apply_repo_poll_result(state, _repos, result, _now_ms, _read_at), do: {:error, {:invalid_repo_poll_result, result}, state}
 
-  # `read_at` is when Linear was read, taken just before the fetch. The read is written into the
-  # records as of then, so a write the poll made itself is never newer than its own snapshot, and a
-  # write that landed while the poll ran (a move of Symphony's, a webhook, the poll task's by-id
-  # reads) is. Under `dispatch.source: record` the poll is the reconciler: it also projects again what
-  # the records mark as failed and fills the records no read observed (`TicketObservation.reconcile_all/3`).
+  # `read_at` is when Linear was read, taken just before the fetch. The poll files the tickets
+  # Symphony had not seen as of then and projects again what the records mark as failed
+  # (`TicketObservation.reconcile_all/3`).
   defp apply_due_repo_fetch_result(state, repos, repo_name, result, now_ms, read_at) do
     case result do
       {:ok, issues} when is_list(issues) ->
-        observe_repo_poll(repo_name, issues, read_at)
+        observe_repo_poll(repo_name, issues, read_at, state.poll_filing)
         next_due_ms = now_ms + linear_poll_interval_ms(state) + first_poll_offset_ms(state, repos, repo_name)
 
         state =
           state
-          |> put_repo_poll_cache(repo_name, issues, now_ms, read_at)
+          |> put_repo_poll_cache(repo_name, issues, now_ms)
           |> put_repo_next_due(repo_name, next_due_ms)
           |> keep_forced_repo_due(repo_name)
           |> record_tracker_poll_success()
@@ -2172,7 +2210,7 @@ defmodule SymphonyElixir.Orchestrator do
 
             Logger.warning("Linear repo poll failed for #{repo_name} #{failure_count} consecutive times; treating cold cache as empty: #{inspect(reason)}")
 
-            state = put_repo_poll_cache(state, repo_name, [], now_ms, read_at)
+            state = put_repo_poll_cache(state, repo_name, [], now_ms)
             buckets = candidate_buckets_from_cache(state, repos)
             {:ok, buckets, put_conflict_bucket(state, buckets.conflicts)}
 
@@ -2183,18 +2221,25 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The dispatch candidates of the cycle, from the side `dispatch.source` names, read on each cycle so
-  # a change applies at the next one: `poll` from each repo's poll cache, `record` from each repo's
-  # ticket records (`Dispatch.Candidates`), a store read with no Linear read. Either way the cycle
-  # works out the other side too and reports how the two differ (`Dispatch.Shadow`). A repo whose
-  # records can't be read gives no record candidates that cycle. Nothing dispatches until every
-  # repo's cache is warm, so after a start the first poll of each repo has refreshed its records.
+  # The dispatch candidates of the cycle, read on each cycle from each repo's ticket records
+  # (`Dispatch.Candidates`), a store read with no Linear read. A repo whose records can't be read
+  # gives no candidates that cycle. Nothing dispatches until every repo's cache is warm, so after a
+  # start the first poll of each repo has filed the tickets Symphony had not seen.
   defp candidate_buckets_from_cache(%State{} = state, repos) when is_list(repos) do
     settings = Config.settings!()
-    in_use = dispatch_source_in_use()
-    sides = Enum.map(repos, &dispatch_sides(state, &1, settings, in_use))
-    buckets = Client.aggregate_repo_results(for side <- sides, do: {side.repo_key, dispatch_side(side, in_use)})
-    shadow_dispatch(sides, in_use, settings)
+    # One read of every repo's records for the cycle: each repo's candidates come from its own, and
+    # every ticket's sub-tickets are indexed once from all of them (a sub-ticket may be in another repo).
+    records = with records when not is_list(records) <- RunStore.list_all_ticket_states(), do: []
+    by_repo = Enum.group_by(records, &Map.get(&1, :repo_key))
+    sub_tickets = TicketState.sub_tickets_by_parent(records)
+
+    results =
+      for repo <- repos do
+        repo_name = repo_name(repo)
+        {repo_name, record_dispatch_candidates(state, repo, settings, {Map.get(by_repo, repo_name, []), sub_tickets})}
+      end
+
+    buckets = Client.aggregate_repo_results(results)
 
     if repo_poll_cache_warmed?(state, repos) do
       buckets
@@ -2203,69 +2248,24 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp dispatch_source_in_use do
-    case Config.dispatch_source() do
-      "record" -> :record
-      _poll -> :poll
-    end
-  end
-
-  # One repo's two sides: its poll cache with when it was read, and its candidates from the records
-  # (nil when they can't be read) with when each record last changed what makes it a candidate: its
-  # phase, or its removal a webhook delivered (`record_written_at/1`), and when Symphony wrote the
-  # phase of each record it owns. With the poll in use, the records of a repo whose cache is cold
-  # are not read: the shadow leaves it out of the cycle.
-  defp dispatch_sides(%State{} = state, repo, settings, in_use) do
+  defp record_dispatch_candidates(%State{} = state, repo, settings, {records, sub_tickets}) do
     repo_name = repo_name(repo)
-    warm? = repo_poll_cache_warmed?(state, repo_name)
-    entry = Map.get(state.repo_poll_cache, repo_name, %{})
-
-    {record, phase_at, symphony_phase_at} =
-      if warm? or in_use == :record, do: record_candidates(repo, settings), else: {nil, %{}, %{}}
-
-    %{
-      repo_key: repo_name,
-      warm?: warm?,
-      cache: Map.get(entry, :issues, []),
-      read_at: Map.get(entry, :read_at),
-      record: record,
-      phase_at: phase_at,
-      symphony_phase_at: symphony_phase_at
-    }
-  end
-
-  defp record_candidates(repo, settings) do
-    repo_name = repo_name(repo)
-
-    case RunStore.list_ticket_states(repo_name) do
-      records when is_list(records) ->
-        candidates = Candidates.from_records(repo_name, records, settings, shadow_route_opts(repo, settings)).candidates
-        {candidates, Map.new(records, &{Map.get(&1, :issue_id), record_written_at(&1)}), symphony_phase_at(records)}
-
-      _error ->
-        {nil, %{}, %{}}
-    end
-  end
-
-  # When Symphony wrote the phase of each record it owns, for the shadow's own-move rule.
-  defp symphony_phase_at(records) do
-    for record <- records,
-        %{phase_owner: :symphony, issue_id: id, phase_at: %DateTime{} = at} <- [TicketState.normalize(record)],
-        into: %{},
-        do: {id, at}
-  end
-
-  # A record a webhook marked removed leaves the candidates without a phase write, so its removal
-  # counts as the write when it is the later of the two.
-  defp record_written_at(record) do
-    for(key <- [:phase_at, :removed_at], %DateTime{} = at <- [Map.get(record, key)], do: at)
-    |> Enum.max(DateTime, fn -> nil end)
+    polled = state.repo_poll_cache |> Map.get(repo_name, %{}) |> Map.get(:issues, []) |> Map.new(&{&1.id, &1})
+    opts = [sub_tickets: sub_tickets] ++ route_opts(repo, settings)
+    candidates = Candidates.from_records(repo_name, records, settings, opts).candidates
+    # The poll names an issue by Linear's id: a ticket with a Symphony-issued id is the polled
+    # issue its `linear` reference names.
+    linear_ids = Map.new(records, &{TicketState.normalize(&1).issue_id, TicketState.linear_id(&1)})
+    for issue <- candidates, do: with_held_text(issue, Map.get(polled, Map.get(linear_ids, issue.id) || issue.id))
   end
 
   @record_issue_fields [
     :id,
     :identifier,
     :title,
+    :description,
+    :team,
+    :project,
     :state,
     :labels,
     :priority,
@@ -2275,71 +2275,19 @@ defmodule SymphonyElixir.Orchestrator do
     :parent,
     :url,
     :repo_key,
-    :created_at,
-    :last_comment_at
+    :created_at
   ]
 
-  defp dispatch_side(side, :poll), do: side.cache
-
-  defp dispatch_side(side, :record) do
-    polled = Map.new(side.cache, &{&1.id, &1})
-    for issue <- side.record || [], do: with_held_text(issue, Map.get(polled, issue.id))
-  end
-
   # An issue rebuilt from its record (`Candidates.issue_from_record/1`) decides with what its record
-  # says. What only a Linear read gives (the description, comments, rulings, linked issues, team,
-  # project and branch) comes from the issue Symphony already holds for the ticket when it has one
-  # (the poll cache's for a candidate, a run's or the started candidate's for the tick and the
-  # revalidation), with the `updatedAt` it was read at, so the quality gate keys its verdict on the
-  # text it scored and the plan-comment reader sees the comments. A ticket only the records have has
-  # none of it until its repo's poll reads it.
+  # says, its title and description included. What the record does not keep (linked issues and
+  # branch) comes from the issue Symphony already holds for the ticket when it has one (the poll
+  # cache's for a candidate, a run's or the started candidate's for the tick and the revalidation),
+  # with the `updatedAt` it was read at, which the quality gate keys its verdict on.
   defp with_held_text(%Issue{} = issue, nil), do: issue
   defp with_held_text(%Issue{} = issue, %Issue{} = held), do: struct(held, Map.take(issue, @record_issue_fields))
 
-  # Every poll cycle compares, for each repo, the candidates the poll cache gives with the ones the
-  # records give and reports how they differ (`Dispatch.Shadow`), whichever side dispatch reads. It
-  # reads the store and no Linear: `assignee: me` takes the viewer the poll already resolved. A
-  # difference whose record phase was written after the cache was read is the record being newer
-  # (a move of Symphony's, a webhook), counted apart, and so is one whose phase Symphony wrote after
-  # the cached ticket's `updatedAt`: the read came before Linear served the move. A repo whose cache
-  # is still cold, or whose records can't be read, is left out of the cycle.
-  defp shadow_dispatch(sides, in_use, settings) do
-    filter = {active_state_set(settings), terminal_state_set(settings)}
-
-    compared =
-      for %{warm?: true, record: record} = side <- sides,
-          is_list(record),
-          do: side |> shadow_repo_differences(in_use, filter) |> shadow_classify(side)
-
-    if compared != [] do
-      differences = Enum.flat_map(compared, & &1.differences)
-      record_newer = Enum.flat_map(compared, & &1.record_newer)
-      Shadow.record(%{differences: differences, record_newer: record_newer}, Config.dispatch_shadow_window())
-    end
-
-    :ok
-  end
-
-  defp shadow_classify(differences, side) do
-    updated_at = for %Issue{id: id, updated_at: %DateTime{} = at} <- side.cache, into: %{}, do: {id, at}
-    own_moves = [symphony_phase_at: side.symphony_phase_at, updated_at: updated_at]
-    Shadow.classify(differences, side.read_at, side.phase_at, own_moves)
-  end
-
-  defp shadow_repo_differences(side, in_use, {active_states, terminal_states}) do
-    poll =
-      for %Issue{} = issue <- side.cache,
-          candidate_issue?(issue, active_states, terminal_states),
-          do: %{issue | repo_key: side.repo_key}
-
-    case in_use do
-      :poll -> Shadow.compare(poll, side.record, :poll)
-      :record -> Shadow.compare(side.record, poll, :record)
-    end
-  end
-
   # The route's assignee, else the tracker's, as the poll filters by; `me` is the viewer's id.
-  defp shadow_route_opts(repo, settings) do
+  defp route_opts(repo, settings) do
     case String.trim(route_assignee(repo) || settings.tracker.assignee || "") do
       "me" -> [route: repo, assignee_ids: List.wrap(Client.known_viewer_id())]
       _assignee -> [route: repo]
@@ -2462,10 +2410,8 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # `read_at` is when Linear was read for the snapshot. The dispatch shadow holds it against when each
-  # record's phase was written, so only a write after the read is newer than the snapshot.
-  defp put_repo_poll_cache(%State{} = state, repo_name, issues, now_ms, read_at) do
-    cache_entry = %{issues: issues, fetched_at_ms: now_ms, read_at: read_at}
+  defp put_repo_poll_cache(%State{} = state, repo_name, issues, now_ms) do
+    cache_entry = %{issues: issues, fetched_at_ms: now_ms}
     %{state | repo_poll_cache: Map.put(state.repo_poll_cache, repo_name, cache_entry)}
   end
 
@@ -2490,15 +2436,13 @@ defmodule SymphonyElixir.Orchestrator do
     %{state | repo_poll_cache: Map.put(state.repo_poll_cache, repo_name, failure_entry)}
   end
 
-  defp observe_repo_poll(repo_name, issues, read_at) do
-    case dispatch_source_in_use() do
-      :record -> TicketObservation.reconcile_all(repo_name, issues, now: read_at)
-      :poll -> TicketObservation.observe_all(repo_name, issues, now: read_at)
-    end
-  end
+  # The poll files the tickets Symphony has not seen and takes nothing from Linear for one it holds
+  # (`TicketObservation.reconcile_all/3`).
+  defp observe_repo_poll(repo_name, issues, read_at, filing),
+    do: TicketObservation.reconcile_all(repo_name, issues, [now: read_at] ++ filing)
 
-  # A failed poll is tried again after `issues.poll_interval_ms` on either source, so a cold cache,
-  # which holds dispatch back, warms as soon as before.
+  # A failed poll is tried again after `issues.poll_interval_ms`, so a cold cache, which holds
+  # dispatch back, warms as soon as before.
   defp repo_poll_retry_delay_ms(%State{poll_interval_ms: interval_ms}, _repos)
        when is_integer(interval_ms) and interval_ms > 0 do
     interval_ms * RateLimit.poll_interval_multiplier()
@@ -2506,20 +2450,12 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp repo_poll_retry_delay_ms(state, repos), do: repo_poll_stagger_ms(state, repos)
 
-  # When a repo is polled again after a poll that read Linear: `issues.poll_interval_ms`, or under
-  # `dispatch.source: record`, where nothing waits on the poll any more and it only reconciles the
-  # records, `linear.reconcile_interval_ms`. A record change still asks for its repo's poll at once
-  # (`request_refresh/3`). Soft brake: stretch the interval while Linear reports little of the hourly
-  # budget left, so Symphony rarely runs it down to zero.
-  defp linear_poll_interval_ms(%State{poll_interval_ms: interval_ms}) do
-    interval_ms =
-      case dispatch_source_in_use() do
-        :record -> Config.linear_reconcile_interval_ms()
-        :poll -> interval_ms
-      end
-
-    interval_ms * RateLimit.poll_interval_multiplier()
-  end
+  # When a repo is polled again after a poll that read Linear: `linear.reconcile_interval_ms`, since
+  # nothing waits on the poll any more and it only files new tickets and re-projects Symphony's
+  # failed writes. A record change still asks for its repo's cycle at once (`request_refresh/3`).
+  # Soft brake: stretch the interval while Linear reports little of the hourly budget left, so
+  # Symphony rarely runs it down to zero.
+  defp linear_poll_interval_ms(%State{}), do: Config.linear_reconcile_interval_ms() * RateLimit.poll_interval_multiplier()
 
   defp put_conflict_bucket(%State{} = state, conflicts) when is_list(conflicts) do
     conflict_map =
@@ -2614,6 +2550,10 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   @doc false
+  @spec usage_read_gate_for_test(State.t(), Issue.t()) :: String.t() | nil
+  def usage_read_gate_for_test(%State{} = state, %Issue{} = issue), do: usage_read_gate(state, issue)
+
+  @doc false
   @spec run_profile_for_test(State.t(), Issue.t(), boolean()) :: Config.Runs.Run.t()
   def run_profile_for_test(%State{} = state, %Issue{} = issue, continuation?), do: run_profile_for_issue(state, issue, continuation?)
 
@@ -2630,9 +2570,35 @@ defmodule SymphonyElixir.Orchestrator do
   @spec put_dispatch_order_for_test(State.t(), [Issue.t() | term()]) :: State.t()
   def put_dispatch_order_for_test(%State{} = state, issues) when is_list(issues), do: put_dispatch_order(state, issues)
 
+  # The issues a test hands to dispatch stand for candidates, which the cycle builds from their
+  # records: one with no filed record is filed as it is first, so dispatch's read of its record finds
+  # it, under its own id and identifier (`identity: :linear`), so the test's issue is the ticket. A
+  # filed record is left as it is, so a test can move it after the cycle chose the ticket.
   @doc false
   @spec dispatch_chosen_issues_for_test([Issue.t() | term()], State.t()) :: State.t()
-  def dispatch_chosen_issues_for_test(issues, %State{} = state) when is_list(issues), do: issues |> dispatch_chosen_issues(state) |> await_tracker_tasks()
+  def dispatch_chosen_issues_for_test(issues, %State{} = state) when is_list(issues) do
+    Enum.each(issues, &file_candidate_for_test(&1, state))
+    issues |> dispatch_chosen_issues(state) |> await_tracker_tasks()
+  end
+
+  # The candidate is filed as a poll files it, and so is each sub-issue the test gave it: a record of
+  # its own that names the candidate as parent (one with no record yet in the state the test lists
+  # it in), which is where Symphony reads a ticket's sub-tickets from.
+  defp file_candidate_for_test(%Issue{id: issue_id} = issue, %State{} = state) when is_binary(issue_id) do
+    repo_key = issue_repo_key(issue) || state.repo_key || Config.repo_key!()
+    _outcome = TicketObservation.observe(repo_key, issue, identity: :linear)
+
+    for %{id: sub_id} = sub when is_binary(sub_id) <- List.wrap(issue.sub_issues), is_binary(issue.identifier) do
+      new? = is_nil(RunStore.get_ticket_state(sub_id))
+      :ok = TicketSignals.record_parent(repo_key, %{id: sub_id, identifier: Map.get(sub, :identifier)}, %{identifier: issue.identifier, title: issue.title})
+      # One the test filed itself keeps the phase its own record holds.
+      if new? and is_binary(Map.get(sub, :state)), do: RunStore.update_ticket_state(sub_id, %{phase: sub.state})
+    end
+
+    :ok
+  end
+
+  defp file_candidate_for_test(_issue, _state), do: :ok
 
   @doc false
   @spec start_usage_limit_canary_for_test(State.t(), UsageLimit.key(), ([String.t()] -> term())) :: State.t()
@@ -2657,10 +2623,6 @@ defmodule SymphonyElixir.Orchestrator do
   def available_slots_for_test(%State{} = state), do: available_slots(state)
 
   @doc false
-  @spec quality_gate_input_for_test(State.t(), [Issue.t()], term()) :: [Issue.t()]
-  def quality_gate_input_for_test(%State{} = state, issues, context \\ :poll) when is_list(issues), do: with_text_read(issues, state, context)
-
-  @doc false
   @spec put_blocked_for_test(State.t(), [Issue.t()]) :: State.t()
   def put_blocked_for_test(%State{} = state, issues) when is_list(issues), do: put_blocked(state, issues)
 
@@ -2670,15 +2632,6 @@ defmodule SymphonyElixir.Orchestrator do
     {changed, _cache} = sweep_dependencies(repo_name, issues, terminal_states, UpdateHold.empty_cache())
     changed
   end
-
-  @doc false
-  @spec review_breakdown_parents_for_test([Issue.t()], term(), keyword()) :: term()
-  def review_breakdown_parents_for_test(issues, %State{} = state, opts \\ []) when is_list(issues),
-    do: issues |> review_breakdown_parents(state, opts) |> await_tracker_tasks()
-
-  @doc false
-  @spec act_on_plan_comments_for_test(term(), [Issue.t()]) :: term()
-  def act_on_plan_comments_for_test(%State{} = state, issues) when is_list(issues), do: state |> act_on_plan_comments(issues) |> await_tracker_tasks()
 
   @doc false
   @spec tend_owed_turns_for_test(term()) :: term()
@@ -2694,11 +2647,17 @@ defmodule SymphonyElixir.Orchestrator do
 
   @doc false
   @spec close_finished_parents_for_test([Issue.t()], term()) :: term()
-  def close_finished_parents_for_test(issues, %State{} = state) when is_list(issues), do: state |> close_finished_parents(issues) |> await_tracker_tasks()
+  def close_finished_parents_for_test(issues, %State{} = state) when is_list(issues) do
+    Enum.each(issues, &file_candidate_for_test(&1, state))
+    state |> close_finished_parents(issues) |> await_tracker_tasks()
+  end
 
   @doc false
   @spec park_breakdown_parents_for_test([Issue.t()], term()) :: term()
-  def park_breakdown_parents_for_test(issues, %State{} = state) when is_list(issues), do: issues |> park_breakdown_parents(state) |> await_tracker_tasks()
+  def park_breakdown_parents_for_test(issues, %State{} = state) when is_list(issues) do
+    Enum.each(issues, &file_candidate_for_test(&1, state))
+    issues |> park_breakdown_parents(state) |> await_tracker_tasks()
+  end
 
   @doc false
   @spec revalidate_issue_for_dispatch_for_test(Issue.t(), ([String.t()] -> term())) ::
@@ -2717,15 +2676,11 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   @doc false
-  @spec dispatch_refresh_ids_for_test(State.t(), [Issue.t()], term()) :: [String.t()]
-  def dispatch_refresh_ids_for_test(%State{} = state, issues, context) when is_list(issues), do: dispatch_refresh_ids(state, issues, context)
-
-  @doc false
   @spec revalidate_issue_from_record_for_test(Issue.t(), String.t(), boolean()) ::
           {:ok, Issue.t()} | {:skip, Issue.t() | :missing} | {:error, term()}
   def revalidate_issue_from_record_for_test(%Issue{} = issue, repo_key, sticky_route? \\ false) do
-    opts = [sticky_route?: sticky_route?, repo_key: repo_key, source: :record]
-    revalidate_issue_for_dispatch(issue, dispatch_issue_fetcher(nil, :record, repo_key), terminal_state_set(), opts)
+    opts = [sticky_route?: sticky_route?, repo_key: repo_key]
+    revalidate_issue_for_dispatch(issue, dispatch_issue_fetcher(repo_key), terminal_state_set(), opts)
   end
 
   @doc false
@@ -2825,18 +2780,13 @@ defmodule SymphonyElixir.Orchestrator do
         |> terminate_running_issue(issue.id, track_completed_run: true)
         |> release_non_active_slot(issue)
         |> put_watching_issue(issue)
-        |> maybe_emit_awaiting_review(issue, running_entry)
     end
   end
 
   defp reconcile_issue_state(_issue, state, _active_states, _terminal_states), do: state
 
-  # A plan handed to its review waits on the person, so it keeps its slot whether or not a run
-  # was live when the poll saw the move (`release_absent_slot/2` keeps it when none was).
   defp release_non_active_slot(state, %Issue{} = issue) do
-    if PlanReview.in_state?(issue.state),
-      do: state,
-      else: release_slot(state, issue.id, "it moved to #{issue.state}, which is not an active state")
+    release_slot(state, issue.id, "it moved to #{issue.state}, which is not an active state")
   end
 
   defp merging_terminal_grace?(%State{} = state, %Issue{id: issue_id}) do
@@ -2902,7 +2852,6 @@ defmodule SymphonyElixir.Orchestrator do
       terminal_state_set()
     )
     |> reconcile_missing_watching_issue_ids(issue_ids, issues)
-    |> act_on_plan_comments(issues)
   end
 
   defp apply_watching_issue_states_result(%State{} = state, _issue_ids, {:error, reason}) do
@@ -3423,7 +3372,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp start_quality_gate_task(issues, %State{} = state, context, gate_config) do
     cache = state.quality_gate_cache
     comment_keys = state.quality_gate_comment_keys
-    issues = with_text_read(issues, state, context)
 
     case start_async_task(fn ->
            {:quality_gate_result, evaluate_quality_gate_with_comments(issues, gate_config, cache, comment_keys)}
@@ -3439,18 +3387,6 @@ defmodule SymphonyElixir.Orchestrator do
         handle_quality_gate_exit(state, context, reason)
     end
   end
-
-  # The gate scores a ticket's text, which only the poll reads. A poll candidate no repo's poll cache
-  # has (one only the records have, `dispatch.source: record`) waits for its repo's poll, which a
-  # change to its record asks for at once, instead of being scored on an empty description.
-  defp with_text_read(issues, %State{} = state, :poll) do
-    polled = for {_repo, entry} <- state.repo_poll_cache, %Issue{id: id} <- Map.get(entry, :issues, []), into: MapSet.new(), do: id
-    {read, unread} = Enum.split_with(issues, &MapSet.member?(polled, &1.id))
-    if unread != [], do: Logger.debug("Quality gate waits for the poll to read #{Enum.map_join(unread, ", ", &issue_context/1)}")
-    read
-  end
-
-  defp with_text_read(issues, _state, _retry), do: issues
 
   defp evaluate_quality_gate_with_comments(issues, gate_config, cache, comment_keys) do
     questions = quality_gate_questions(issues)
@@ -3842,7 +3778,6 @@ defmodule SymphonyElixir.Orchestrator do
       repo_keys: configured_repo_keys(state.repo_key),
       active_workspace_identifiers_by_repo: active_workspace_identifiers_by_repo(state),
       run_age_gc?: workspace_age_gc_due?(state, now_ms),
-      dispatch_refresh_ids: dispatch_refresh_ids(state, issues, context),
       main_ci: main_ci_candidates(state, issues, context),
       now_ms: now_ms
     }
@@ -3858,29 +3793,6 @@ defmodule SymphonyElixir.Orchestrator do
         Logger.warning("Failed to start async dispatch readiness task: #{inspect(reason)}")
         handle_dispatch_readiness_exit(state, %{kind: context, issues: issues}, reason)
     end
-  end
-
-  # The issues dispatch may start are read from Linear here, in the readiness task, rather than one
-  # by one in `dispatch_issue/4`, which runs inside the orchestrator's callback. A poll reads only
-  # the candidates whose dispatch gates are open now; a retry reads its own issue. Under
-  # `dispatch.source: record` nothing is read: the revalidation reads each issue's record.
-  defp dispatch_refresh_ids(%State{} = state, issues, context) do
-    case dispatch_source_in_use() do
-      :record -> []
-      :poll -> poll_dispatch_refresh_ids(state, issues, context)
-    end
-  end
-
-  defp poll_dispatch_refresh_ids(_state, _issues, {:active_retry, %Issue{id: issue_id}, _attempt, _metadata}), do: [issue_id]
-
-  defp poll_dispatch_refresh_ids(%State{} = state, issues, :poll) do
-    active_states = active_state_set()
-    terminal_states = terminal_state_set()
-
-    for %Issue{id: issue_id} = issue <- issues,
-        is_binary(issue_id),
-        dispatch_gates_open?(issue, state, active_states, terminal_states),
-        do: issue_id
   end
 
   # An epic review the pass may start waits for CI on its base branch first
@@ -3912,7 +3824,6 @@ defmodule SymphonyElixir.Orchestrator do
          repo_keys: repo_keys,
          active_workspace_identifiers_by_repo: active_identifiers_by_repo,
          run_age_gc?: run_age_gc?,
-         dispatch_refresh_ids: dispatch_refresh_ids,
          main_ci: main_ci,
          now_ms: now_ms
        }) do
@@ -3920,7 +3831,6 @@ defmodule SymphonyElixir.Orchestrator do
 
     %{
       now_ms: now_ms,
-      dispatch_refresh: prefetch_dispatch_issues(dispatch_refresh_ids),
       age_gc_result:
         if(run_age_gc?,
           do: {:ran, workspace_age_gc_result(repo_keys, active_identifiers_by_repo)},
@@ -3930,15 +3840,11 @@ defmodule SymphonyElixir.Orchestrator do
     }
   end
 
-  defp prefetch_dispatch_issues([]), do: nil
-  defp prefetch_dispatch_issues(issue_ids), do: %{ids: MapSet.new(issue_ids), result: fetch_observed_issues_by_ids(issue_ids)}
-
   defp handle_dispatch_readiness_result(%State{} = state, %{kind: context, issues: issues}, result) do
     state =
       state
       |> apply_dispatch_readiness_result(result)
       |> continue_after_dispatch_readiness(context, issues)
-      |> Map.put(:dispatch_refresh, nil)
 
     notify_dashboard()
     state
@@ -3961,8 +3867,8 @@ defmodule SymphonyElixir.Orchestrator do
     state
   end
 
-  defp apply_dispatch_readiness_result(%State{} = state, %{now_ms: now_ms, age_gc_result: age_gc_result, quota: quota} = result) do
-    %{state | dispatch_refresh: Map.get(result, :dispatch_refresh)}
+  defp apply_dispatch_readiness_result(%State{} = state, %{now_ms: now_ms, age_gc_result: age_gc_result, quota: quota}) do
+    state
     |> apply_workspace_age_gc_result(age_gc_result, now_ms)
     |> apply_workspace_quota_result(quota)
   end
@@ -3976,8 +3882,6 @@ defmodule SymphonyElixir.Orchestrator do
     state =
       issues
       |> park_breakdown_parents(release_pause_held_retries(state))
-      |> then(&review_breakdown_parents(issues, &1))
-      |> act_on_plan_comments(issues)
       |> check_update_window()
 
     state =
@@ -4017,10 +3921,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A `breakdown` parent left `In Progress` with open sub-issues moves to the waiting state, so
   # `In Progress` only holds issues an agent is working. Candidates come from the repo poll cache,
-  # so a parent stays in `parked_parents` until the cache stops showing it `In Progress`. The cache
-  # can still show `In Progress` for a parent whose breakdown run just moved it to `Plan Review`, so
-  # each one is read again first: moving it on from `Plan Review` would read as approving its plan.
-  # The reads and moves run in a task; the parents it parks join `parked_parents` when it answers.
+  # so a parent stays in `parked_parents` until the cache stops showing it `In Progress`, and each
+  # one is read again first. The reads and moves run in a task; the parents it parks join
+  # `parked_parents` when it answers.
   defp park_breakdown_parents(issues, %State{} = state) do
     settings = Config.settings!()
     terminal_states = terminal_state_set()
@@ -4044,7 +3947,7 @@ defmodule SymphonyElixir.Orchestrator do
     do: issue_claimed_or_running?(state, issue_id) or tracker_task_in_flight?(state, kind, issue_id)
 
   defp still_parkable(issues) do
-    case Tracker.fetch_issue_states_by_ids(Enum.map(issues, & &1.id)) do
+    case recorded_issues_by_ids(Enum.map(issues, & &1.id)) do
       {:ok, fresh_issues} ->
         in_progress = for %Issue{id: id} = fresh <- fresh_issues, SubIssueWait.parked_from?(fresh), into: MapSet.new(), do: id
         Enum.filter(issues, &MapSet.member?(in_progress, &1.id))
@@ -4059,9 +3962,8 @@ defmodule SymphonyElixir.Orchestrator do
   # Done once every sub-issue is terminal; its PR is merged, so no run is needed. It runs on every
   # poll, before the slot check: the move takes no slot, and a close that waited for a dispatch pass
   # waited as long as every slot stayed busy (MOT-93, TP-1560). The first poll after a start closes
-  # one left waiting while Symphony was down. Candidates come from the repo poll cache, so each one
-  # is read again first: a sub-issue filed meanwhile keeps it waiting, and a person may have moved it
-  # on.
+  # one left waiting while Symphony was down. Each candidate's record is read again first: a
+  # sub-issue filed meanwhile keeps it waiting, and a person may have moved it on.
   defp close_finished_parents(%State{} = state, issues) do
     settings = Config.settings!()
     terminal_states = terminal_state_set()
@@ -4080,10 +3982,10 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A read by id carries no repo key, so each fresh issue takes its candidate's: without it the close
-  # would move Linear and not the record, and the drift check would move Linear back (MOT-93, TP-1565).
+  # A fresh issue with no repo key takes its candidate's: without it the close would move Linear and
+  # not the record (MOT-93, TP-1565).
   defp close_finished_parents_fresh(issue_ids, repo_keys, terminal_states, settings) do
-    case Tracker.fetch_issue_states_by_ids(issue_ids) do
+    case recorded_issues_by_ids(issue_ids) do
       {:ok, fresh_issues} ->
         for %Issue{} = fresh <- fresh_issues,
             issue = freeze_issue_repo_key(fresh, issue_repo_key(fresh) || Map.get(repo_keys, fresh.id)),
@@ -4199,7 +4101,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp due_junction(_close_or_none), do: nil
 
   defp tend_fresh(%Issue{id: issue_id} = issue, junction, repo_key, terminal_states, conducting) do
-    with {:ok, [%Issue{} = fresh | _rest]} <- Tracker.fetch_issue_states_by_ids([issue_id]),
+    with {:ok, [%Issue{} = fresh | _rest]} <- recorded_issues_by_ids([issue_id]),
          fresh = %{fresh | repo_key: fresh.repo_key || repo_key},
          ^junction <- tree_junction(fresh, Config.settings!(), terminal_states) do
       Conductor.tend(fresh, junction, repo_key, conducting)
@@ -4210,265 +4112,13 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp close_finished_parent(%Issue{} = issue) do
-    case SubIssueWait.close(issue, Tracker.adapter()) do
+    case SubIssueWait.close(issue, Tracker) do
       :ok ->
         record_signal(issue, "merge settled", %{sub_issues: length(issue.sub_issues)})
 
       {:error, reason} ->
         Logger.warning("Failed to move an issue whose sub-issues are finished to Done; retrying next poll: #{issue_context(issue)} reason=#{inspect(reason)}")
     end
-  end
-
-  # A human's review of a `breakdown` parent's plan: approving it (Plan Review to the waiting state)
-  # promotes its Backlog sub-issues to Todo, rejecting it (Rework) cancels them before the re-plan.
-  # `breakdown_reviews` maps each parent to the Backlog sub-issues last acted on, so a re-poll
-  # showing the same ones does not ask Linear again; a parent that needs nothing is dropped.
-  defp review_breakdown_parents(issues, %State{} = state, opts \\ []) do
-    settings = Config.settings!()
-
-    pending =
-      Enum.flat_map(issues, fn issue ->
-        case BreakdownReview.action(issue, settings) do
-          nil -> []
-          action -> [{issue, action, issue.id}]
-        end
-      end)
-
-    state = %{state | breakdown_reviews: Map.take(state.breakdown_reviews, Enum.map(pending, &elem(&1, 2)))}
-    run_store = Keyword.get(opts, :run_store, RunStore)
-
-    Enum.reduce(pending, state, fn {issue, action, issue_id}, state ->
-      backlog = BreakdownReview.backlog_sub_issue_ids(issue)
-
-      if parent_busy?(state, :breakdown_review, issue_id) or Map.get(state.breakdown_reviews, issue_id) == backlog,
-        do: state,
-        else: start_breakdown_review(state, issue, action, backlog, settings, run_store)
-    end)
-  end
-
-  # Until the review answers, the parent counts as not reviewed, so a re-plan waits for it.
-  defp start_breakdown_review(%State{} = state, %Issue{id: issue_id} = issue, action, backlog, settings, run_store) do
-    review = fn -> {:ok, review_breakdown_parent(issue, action, settings, run_store)} end
-
-    %{state | breakdown_reviews: Map.delete(state.breakdown_reviews, issue_id)}
-    |> start_tracker_task(%{kind: :breakdown_review, issue_ids: [issue_id], backlog: backlog}, review)
-  end
-
-  defp finish_breakdown_review(%State{} = state, %{issue_ids: [issue_id], backlog: backlog}, {:ok, true}),
-    do: %{state | breakdown_reviews: Map.put(state.breakdown_reviews, issue_id, backlog)}
-
-  defp finish_breakdown_review(%State{} = state, _context, _failed), do: state
-
-  defp review_breakdown_parent(%Issue{id: issue_id} = issue, action, settings, run_store) do
-    case Tracker.fetch_breakdown_history(issue_id) do
-      {:ok, history} ->
-        review_breakdown_history(issue, action, history, settings, run_store)
-
-      {:error, reason} ->
-        Logger.warning("Failed to read breakdown parent history: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-    end
-  end
-
-  # When Symphony last moved the parent itself, so its own move is not read as a person's approval.
-  # Without that record nothing is moved; the next poll tries again.
-  defp review_breakdown_history(%Issue{id: issue_id} = issue, action, history, settings, run_store) do
-    case run_store.get_own_state_move(issue_id) do
-      {:error, reason} ->
-        Logger.warning("Failed to read Symphony's own moves of breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-
-      own_move_at ->
-        action
-        |> BreakdownReview.sub_issues_to_move(history, settings, own_move_at)
-        |> Enum.map(&move_breakdown_sub_issue(issue, action, &1))
-        |> log_breakdown_review(issue, action)
-    end
-  end
-
-  defp move_breakdown_sub_issue(issue, action, %{id: sub_issue_id, identifier: identifier}) do
-    case BreakdownReview.move(action, sub_issue_id, Tracker.adapter(), %{repo_key: issue_repo_key(issue)}) do
-      {:ok, state} ->
-        record_breakdown_sub_issue_signal(issue, action, sub_issue_id, identifier, state)
-        {:ok, identifier}
-
-      {:error, reason} ->
-        Logger.warning("Failed to move sub-issue #{identifier} of breakdown parent to #{BreakdownReview.target(action)}: #{issue_context(issue)} reason=#{inspect(reason)}")
-        :error
-    end
-  end
-
-  # A promoted sub-issue carries the plan's approval; a replaced one is the plan's changes, which
-  # cancel the sub-issues it judged. `state` is the one the move entered, the team's own spelling.
-  defp record_breakdown_sub_issue_signal(issue, action, sub_issue_id, identifier, state) do
-    case issue_repo_key(issue) do
-      repo_key when is_binary(repo_key) ->
-        details = %{outcome: breakdown_sub_issue_outcome(action), sub_issue: identifier, to: state}
-        record_signal(repo_key, sub_issue_id, breakdown_sub_issue_signal(action), details)
-
-      _repo_key ->
-        :ok
-    end
-  end
-
-  defp breakdown_sub_issue_signal(:promote), do: "plan verdict"
-  defp breakdown_sub_issue_signal(_action), do: "deprioritized"
-
-  defp breakdown_sub_issue_outcome(:promote), do: "approve"
-  defp breakdown_sub_issue_outcome(_action), do: "changes"
-
-  defp log_breakdown_review([], _issue, _action), do: true
-
-  defp log_breakdown_review(results, issue, action) do
-    moved = for {:ok, identifier} <- results, do: identifier
-
-    if moved != [] do
-      Logger.info("Moved #{length(moved)} sub-issue(s) of breakdown parent to #{BreakdownReview.target(action)} (#{Enum.join(moved, ", ")}): #{issue_context(issue)}")
-      comment_breakdown_review(issue, action, moved)
-    end
-
-    length(moved) == length(results)
-  end
-
-  # One comment per batch records on the parent what Symphony changed, for the reviewer.
-  defp comment_breakdown_review(%Issue{id: issue_id} = issue, action, moved) do
-    case Tracker.create_comment(issue_id, BreakdownReview.comment(action, moved)) do
-      :ok -> :ok
-      {:error, reason} -> Logger.warning("Failed to comment on breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-    end
-  end
-
-  # A person's new comment on a `breakdown` parent's plan (see `PlanComments`): a plan under review
-  # goes to `Rework`, where the plan is revised in place, and an approved plan gets a reply. Parents
-  # waiting for review come from the watching refresh (which watches `Plan Review` like any
-  # non-active state), approved ones from the candidates. Under `dispatch.source: record` a parent in
-  # `Plan Review` is rebuilt from its record, which keeps no comments but the newest one's time, from
-  # a `Comment` delivery (`TicketObservation.observe_delivery/2`): no by-id read is made to see it.
-  # `plan_comment_checks` keeps the newest comment each parent's poll showed once it was acted on,
-  # so Linear is read again only when a newer comment shows up. `plan_comments_since` is when this
-  # orchestrator started: comments on an approved plan from before it get no reply.
-  defp act_on_plan_comments(%State{} = state, issues) do
-    settings = Config.settings!()
-    terminal_states = terminal_state_set()
-
-    Enum.reduce(issues, state, fn issue, state ->
-      with action when not is_nil(action) <- PlanComments.action(issue, terminal_states, settings),
-           false <- parent_busy?(state, :plan_comments, issue.id),
-           %DateTime{} = newest <- newest_comment_at(issue),
-           true <- newer_comment?(newest, Map.get(state.plan_comment_checks, issue.id)) do
-        start_plan_comments_read(state, issue, action, newest)
-      else
-        _skip -> state
-      end
-    end)
-  end
-
-  defp start_plan_comments_read(%State{} = state, %Issue{id: issue_id} = issue, action, newest) do
-    last_run = last_run(state, issue_id)
-    started_at = state.plan_comments_since
-    read = fn -> {:ok, read_plan_comments(issue, action, last_run, started_at)} end
-    start_tracker_task(state, %{kind: :plan_comments, issue_ids: [issue_id], newest: newest}, read)
-  end
-
-  defp finish_plan_comments(%State{} = state, %{issue_ids: [issue_id], newest: newest}, {:ok, true}),
-    do: %{state | plan_comment_checks: Map.put(state.plan_comment_checks, issue_id, newest)}
-
-  defp finish_plan_comments(%State{} = state, _context, _failed), do: state
-
-  defp read_plan_comments(%Issue{id: issue_id} = issue, action, last_run, started_at) do
-    case Tracker.fetch_plan_comments(issue_id) do
-      {:ok, feedback} ->
-        pending = PlanComments.pending(action, feedback, issue.state, last_run, started_at)
-        log_plan_comments_read(issue, action, feedback, pending, last_run, started_at)
-        act_on_pending_plan_comments(issue, action, pending)
-
-      {:error, reason} ->
-        Logger.warning("Failed to read comments on breakdown parent: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-    end
-  end
-
-  # Each read says what it saw, so a person's comment the poll passed over can be traced: an empty
-  # read caches the newest comment, and the parent is not read again until a newer one shows up.
-  defp log_plan_comments_read(issue, action, feedback, pending, last_run, started_at) do
-    since = PlanComments.since(action, feedback, issue.state, last_run, started_at)
-    owned = last_run |> Kernel.||(%{}) |> Map.get(:comment_ids) |> List.wrap() |> length()
-
-    Logger.debug(
-      "Read breakdown parent's plan comments: #{issue_context(issue)} action=#{action} comments=#{length(feedback.comments)} " <>
-        "pending=#{length(pending)} owned=#{owned} since=#{inspect(since)}"
-    )
-  end
-
-  defp act_on_pending_plan_comments(_issue, _action, []), do: true
-
-  defp act_on_pending_plan_comments(%Issue{id: issue_id} = issue, :revise, comments) do
-    # The move is recorded before it is made, so a review reading the parent's history never sees it
-    # without the record that marks it as Symphony's own. The parent goes to `Rework` to be revised
-    # in place, and that record is what keeps `BreakdownReview` from reading
-    # the move as the person's rejection of the plan — which is what cancels its sub-issues.
-    _ = issue_id |> RunStore.put_own_state_move(DateTime.utc_now()) |> log_run_store_error("record breakdown parent move")
-
-    ctx = %{repo_key: issue_repo_key(issue)}
-    to_state = TransitionGuard.target(:plan_revise, ctx)
-
-    case TransitionGuard.perform(issue_id, :plan_revise, ctx) do
-      :ok ->
-        record_signal(issue, "plan verdict", %{outcome: "changes", to: to_state})
-        Logger.info("Moved breakdown parent to #{to_state} to revise its plan from #{length(comments)} new comment(s): #{issue_context(issue)}")
-        true
-
-      {:error, reason} ->
-        Logger.warning("Failed to move breakdown parent to #{to_state} for its plan's comments: #{issue_context(issue)} reason=#{inspect(reason)}")
-        false
-    end
-  end
-
-  defp act_on_pending_plan_comments(%Issue{id: issue_id} = issue, :answer, comments) do
-    comments
-    |> Enum.map(&PlanComments.thread_id/1)
-    |> Enum.uniq()
-    |> Enum.map(fn thread_id ->
-      case Tracker.create_reply(issue_id, thread_id, PlanComments.reply(issue.identifier)) do
-        :ok ->
-          :ok
-
-        {:error, reason} ->
-          Logger.warning("Failed to reply to a comment on an approved breakdown plan: #{issue_context(issue)} comment_id=#{thread_id} reason=#{inspect(reason)}")
-          :error
-      end
-    end)
-    |> Enum.all?(&(&1 == :ok))
-  end
-
-  # The newest comment the issue shows: from its comments when Linear's read carries them, and from
-  # the time its record keeps (`last_comment_at`, a `Comment` delivery's) when it was rebuilt from the
-  # record, as a plan parent in `Plan Review` is under `dispatch.source: record`.
-  defp newest_comment_at(%Issue{comments: comments, last_comment_at: recorded}) do
-    comments
-    |> List.wrap()
-    |> Enum.flat_map(fn
-      %{created_at: %DateTime{} = at} -> [at]
-      _comment -> []
-    end)
-    |> Enum.concat(List.wrap(recorded))
-    |> Enum.max(DateTime, fn -> nil end)
-  end
-
-  defp newer_comment?(_newest, nil), do: true
-  defp newer_comment?(newest, checked), do: DateTime.compare(newest, checked) == :gt
-
-  defp last_run(%State{completed_run_metadata: metadata}, issue_id) do
-    case Map.get(metadata, issue_id) do
-      %{} = run -> %{started_at: Map.get(run, :started_at), ended_at: Map.get(run, :last_ran_at), comment_ids: Map.get(run, :comment_ids)}
-      _unknown -> nil
-    end
-  end
-
-  # A rejected plan is made again only once its Backlog sub-issues are cancelled, so the re-plan
-  # does not duplicate them.
-  defp replan_pending?(%Issue{id: issue_id} = issue, %State{breakdown_reviews: reviews}) do
-    BreakdownReview.action(issue, Config.settings!()) == :replace and not Map.has_key?(reviews, issue_id)
   end
 
   # A landing run that ended on pending checks stays held in `Merging` until the CI poller sees
@@ -4519,14 +4169,9 @@ defmodule SymphonyElixir.Orchestrator do
     MapSet.member?(state.claimed, issue_id) or Map.has_key?(state.running, issue_id)
   end
 
-  # The move is recorded before it is made, so a review reading the parent's history never sees
-  # it without the record that marks it as Symphony's.
   defp park_breakdown_parent(%Issue{id: issue_id} = issue, waiting_state, settings) do
-    issue_id |> RunStore.put_own_state_move(DateTime.utc_now()) |> log_run_store_error("record breakdown parent move")
-
-    case TransitionGuard.perform(issue_id, :plan_approve, %{settings: settings, repo_key: issue_repo_key(issue)}) do
+    case TransitionGuard.perform(issue_id, :parent_park, %{settings: settings, repo_key: issue_repo_key(issue)}) do
       :ok ->
-        record_signal(issue, "plan verdict", %{outcome: "approve", to: waiting_state})
         Logger.info("Moved breakdown parent to #{waiting_state} while its sub-issues are open: #{issue_context(issue)}")
         true
 
@@ -4559,11 +4204,12 @@ defmodule SymphonyElixir.Orchestrator do
     head = queue_head(ordered, state, active_states, terminal_states)
 
     walked =
-      Enum.reduce(ordered, %{state | slot_waiting: %{}, dispatch_skipped: %{}}, fn issue, acc ->
+      Enum.reduce(ordered, %{state | slot_waiting: %{}, dispatch_skipped: %{}, usage_read_waits: []}, fn issue, acc ->
         maybe_dispatch_chosen_issue(issue, acc, previous_waiting, {active_states, terminal_states, head})
       end)
 
     walked
+    |> used_usage_reads()
     |> note_passed_over(ordered, state)
     |> settle_dispatch_skipped(previous_skipped)
     |> recover_usage_limit_canaries()
@@ -4659,24 +4305,15 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # Each ticket's parent, by issue id (`slot_parents`), from the records and from the candidates'
-  # own parent and sub-issues: what tells which ticket a sub-ticket runs through, at any depth
-  # (`SymphonyElixir.Dispatch.Slots`). A sub-ticket that never ran names no parent (Linear's parent is
-  # read when a run starts); its parent lists it among its sub-issues, so the chain to the top holds.
+  # Each ticket's parent, by issue id (`slot_parents`), as each ticket's own record names it (and
+  # the candidates' own parent): what tells which ticket a sub-ticket runs through, at any depth
+  # (`SymphonyElixir.Dispatch.Slots`). A sub-ticket's record names its parent from the read that files it.
   defp refresh_slot_parents(%State{} = state, issues) do
     facts = queue_facts()
     ids = Map.merge(facts.ids, for(%Issue{id: id, identifier: identifier} when is_binary(id) and is_binary(identifier) <- issues, into: %{}, do: {identifier, id}))
-    named = issues |> listed_parents() |> Map.merge(facts.parents) |> Map.merge(own_parents(issues))
+    named = Map.merge(facts.parents, own_parents(issues))
     parents = for {id, parent} <- named, parent_id = Map.get(ids, parent), is_binary(parent_id), parent_id != id, into: %{}, do: {id, parent_id}
     %{state | slot_parents: lend_slots(parents, state, ids)}
-  end
-
-  # Each candidate's sub-issue, by issue id, to the candidate's identifier.
-  defp listed_parents(issues) do
-    for %Issue{identifier: parent, sub_issues: [_ | _] = subs} when is_binary(parent) <- issues,
-        %{id: child} when is_binary(child) <- subs,
-        into: %{},
-        do: {child, parent}
   end
 
   defp own_parents(issues), do: for(%Issue{id: id, parent: %{identifier: parent}} when is_binary(parent) <- issues, into: %{}, do: {id, parent})
@@ -5068,8 +4705,15 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp dispatch_or_wait_for_slot(%State{} = state, %Issue{} = issue, waiting) do
     case slot_decision(state, issue) do
-      :start -> dispatch_waiting_issue(state, issue, waiting)
+      :start -> start_or_wait_for_usage_read(state, issue, waiting)
       {:wait, reason} -> put_slot_waiting(state, issue, waiting, reason)
+    end
+  end
+
+  defp start_or_wait_for_usage_read(%State{} = state, %Issue{} = issue, waiting) do
+    case usage_read_gate(state, issue) do
+      nil -> dispatch_waiting_issue(state, issue, waiting)
+      provider -> wait_for_usage_read(state, issue, waiting, provider)
     end
   end
 
@@ -5192,7 +4836,6 @@ defmodule SymphonyElixir.Orchestrator do
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
       reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
-      replan_pending?(issue, state) -> open_gate("its plan waits to be replaced before it runs again", :replan)
       true -> nil
     end
   end
@@ -5417,29 +5060,14 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # Linear answers an unknown identifier with an "Entity not found" GraphQL error rather than a null issue.
-  defp fetch_issue_by_identifier(identifier) do
-    case Tracker.fetch_issue_by_identifier(identifier) do
-      {:error, {:linear_graphql_errors, errors}} = error ->
-        if Tracker.issue_not_found?({:linear_graphql_errors, errors}), do: {:error, :issue_not_found}, else: error
-
-      result ->
-        result
-    end
-  end
-
-  # A start reads the ticket by identifier, which carries no repo key, so it takes its record's: the
-  # run works in the repository the record holds, never the primary one (MOT-104, TP-1566). A ticket
-  # with no repository on its record keeps none, and `refute_no_repository/1` refuses it after the
-  # Start refusals, in `TicketMoves.check(:start)`'s order.
+  # A start reads the ticket by identifier from its record, never from Linear: the run works in the
+  # repository the record holds, never the primary one (MOT-104, TP-1566). A ticket with no record
+  # is not found.
   defp fetch_issue_to_start(identifier) do
-    with {:ok, %Issue{} = issue} <- fetch_issue_by_identifier(identifier) do
-      {:ok, %{issue | repo_key: issue_repo_key(issue) || RunStore.ticket_repo_key(issue.id)}}
+    case TicketRecord.fetch(identifier) do
+      {:ok, %Issue{} = issue} -> {:ok, issue}
+      {:error, reason} -> if TicketRecord.not_found?(reason), do: {:error, :issue_not_found}, else: {:error, reason}
     end
-  end
-
-  defp refute_no_repository(%Issue{} = issue) do
-    if is_binary(issue_repo_key(issue)), do: :ok, else: {:error, {:start_refused, StartNow.no_repository_reason()}}
   end
 
   # Start now (`start_issue/3`) answers with the same reason the state payload's `start` field
@@ -5490,7 +5118,7 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A ticket in Todo is claimed first, as a run's workpad bootstrap claims it, so the run starts on
+  # A ticket in Todo is claimed first, as a run's start claims it (`SymphonyElixir.RunClaim`), so the run starts on
   # a ticket already in progress.
   defp claim_for_start(%Issue{state: state} = issue) do
     if normalize_issue_state(state) == "todo" do
@@ -5518,7 +5146,11 @@ defmodule SymphonyElixir.Orchestrator do
   # with a run under way (on a machine step and between its turns too) or with none, and every other
   # run under way (a PR run takes a slot while it runs).
   defp occupied_slot_ids(%State{} = state) do
-    state.running |> Map.keys() |> MapSet.new() |> MapSet.union(state.slot_holders |> Map.keys() |> MapSet.new())
+    state.running
+    |> Map.keys()
+    |> MapSet.new()
+    |> MapSet.union(state.slot_holders |> Map.keys() |> MapSet.new())
+    |> MapSet.union(MapSet.new(state.usage_read_waits))
   end
 
   defp holds_slot?(%State{} = state, issue_id), do: Map.has_key?(state.running, issue_id) or Map.has_key?(state.slot_holders, issue_id)
@@ -5664,11 +5296,9 @@ defmodule SymphonyElixir.Orchestrator do
     record = RunStore.get_ticket_state(issue_id)
     phase = if is_map(record), do: Map.get(record, :phase)
 
-    cond do
-      PlanReview.in_state?(phase) -> state
-      terminal_issue_state?(phase, terminal_state_set()) -> finish_slot(state, record_issue(issue_id, record), %{}, "it moved to #{phase}")
-      true -> release_slot(state, issue_id, "it is no longer a dispatch candidate")
-    end
+    if terminal_issue_state?(phase, terminal_state_set()),
+      do: finish_slot(state, record_issue(issue_id, record), %{}, "it moved to #{phase}"),
+      else: release_slot(state, issue_id, "it is no longer a dispatch candidate")
   end
 
   # The issue a ticket record describes, for a ticket the poll no longer offers.
@@ -5876,12 +5506,9 @@ defmodule SymphonyElixir.Orchestrator do
   defp active_retry_issue?(_issue, _terminal_states), do: false
 
   # A paused issue waits for its pause to lift (one in any active phase on its open blockers, see
-  # `SymphonyElixir.Pauses.Dependencies`). A `breakdown` parent waits while its sub-issues are
+  # `SymphonyElixir.Pauses.Dependencies`). A `plan` parent waits while its sub-issues are
   # worked, in the waiting state or, when that
   # is off, in its active state; it is dispatched again for close-out once every sub-issue is terminal.
-  # One whose open sub-issues are all still in Backlog was never approved: outside the waiting state
-  # it runs to finish or revise its plan. In `Rework` its plan was rejected, so it is broken down
-  # again whatever its sub-issues' states.
   #
   # A ticket that waits on a blocker is held the same way on every path that starts a run, as the
   # poll's gate holds it (TP-1692): its open stored dependencies (a ticket its own run filed to block
@@ -5897,8 +5524,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp waiting_on_sub_issues?(issue, terminal_states) do
-    not Issue.replanning?(issue) and
-      (Issue.waiting_on_sub_issues?(issue, terminal_states) or SubIssueWait.held?(issue, terminal_states, Config.settings!()))
+    Issue.waiting_on_sub_issues?(issue, terminal_states) or SubIssueWait.held?(issue, terminal_states, Config.settings!())
   end
 
   # A pause holds the ticket in its phase and lifts when what it waits on does — a blocker or a fix
@@ -5974,7 +5600,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   @doc """
   The machine's active states of `settings` (the dispatch gate and the reconciliation filter), trimmed
-  and lowercased: the configured active states plus the phase states, never `Plan Review`
+  and lowercased: the configured active states plus the phase states
   (`StateMachine.tracker_active_states/1`). Public for the same reason as `terminal_state_set/1`.
   """
   @spec active_state_set(Schema.t()) :: MapSet.t(String.t())
@@ -5987,8 +5613,8 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # A ticket Linear created a moment ago waits for its relations before its first dispatch
-  # (`Dispatch.Settle`): one timer for the end of its settle, and nothing starts until its by-id
-  # read settles it.
+  # (`Dispatch.Settle`): one timer for the end of its settle, and nothing starts until its settle
+  # ends, at that timer or at its record's next change.
   defp dispatch_issue(%State{} = state, issue, attempt, preferred_worker_host) do
     now = DateTime.utc_now()
     settle_ms = Config.dispatch_settle_ms()
@@ -6015,33 +5641,18 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # Reads a settling ticket by id with its relations (observed into its record), settles it and asks
-  # for a cycle. A failed read settles it too: the
-  # dispatch's own revalidation reads it again. A ticket with no settle under way is left alone.
-  defp settle_dispatch_read(%State{} = state, issue_id) do
+  # Settles a settling ticket and asks for a cycle, which judges it from its record. A ticket with no
+  # settle under way is left alone.
+  defp settle_dispatch(%State{} = state, issue_id) do
     case Settle.finish(state.dispatch_settle, issue_id) do
-      {:settling, %{timer: timer, repo_key: repo_key}, settle} ->
+      {:settling, %{timer: timer}, settle} ->
         Process.cancel_timer(timer)
-        sync_settle_read(fetch_observed_issues_by_ids([issue_id]), issue_id, repo_key)
         request_cycle(%{state | dispatch_settle: settle})
 
       :not_settling ->
         state
     end
   end
-
-  defp sync_settle_read({:ok, issues}, issue_id, _repo_key) do
-    case Enum.find(issues, &match?(%Issue{id: ^issue_id}, &1)) do
-      %Issue{} ->
-        :ok
-
-      nil ->
-        Logger.info("Settle read of a new ticket found nothing: issue_id=#{issue_id}")
-    end
-  end
-
-  defp sync_settle_read({:error, reason}, issue_id, _repo_key),
-    do: Logger.warning("Settle read of a new ticket failed: issue_id=#{issue_id}: #{inspect(reason)}")
 
   # A stored dependency that reaches a ticket's record while its run is starting (dispatched, no
   # agent session yet) stops that start: the run is stopped before its first turn, and the dependency
@@ -6065,10 +5676,9 @@ defmodule SymphonyElixir.Orchestrator do
     repo_key = dispatch_repo_key(state, issue)
     sticky_route? = retry_attempt?(attempt)
     terminal_states = terminal_state_set()
-    source = dispatch_source_in_use()
-    issue_fetcher = dispatch_issue_fetcher(state, source, repo_key)
+    issue_fetcher = dispatch_issue_fetcher(repo_key)
 
-    revalidate_opts = [sticky_route?: sticky_route?, repo_key: repo_key, source: source]
+    revalidate_opts = [sticky_route?: sticky_route?, repo_key: repo_key]
 
     case revalidate_issue_for_dispatch(issue, issue_fetcher, terminal_states, revalidate_opts) do
       {:ok, %Issue{} = refreshed_issue} ->
@@ -6113,35 +5723,29 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # Dispatch after a readiness task revalidates with the issues that task read; an issue it did not
-  # read (its gates opened in between, or no readiness task ran) is read from Linear here. Under
-  # `dispatch.source: record` it revalidates with the issue's record in its repo instead.
-  defp dispatch_issue_fetcher(_state, :record, repo_key), do: fn [issue_id] -> recorded_dispatch_issue(repo_key, issue_id) end
-
-  defp dispatch_issue_fetcher(%State{dispatch_refresh: %{ids: prefetched_ids, result: result}}, :poll, _repo_key) do
-    fn [issue_id] = issue_ids ->
-      if MapSet.member?(prefetched_ids, issue_id),
-        do: prefetched_dispatch_issue(result, issue_id),
-        else: fetch_observed_issues_by_ids(issue_ids)
-    end
-  end
-
-  defp dispatch_issue_fetcher(_state, :poll, _repo_key), do: &fetch_observed_issues_by_ids/1
+  # Dispatch revalidates with the issue's record in its repo.
+  defp dispatch_issue_fetcher(repo_key), do: fn [issue_id] -> recorded_dispatch_issue(repo_key, issue_id) end
 
   # The issue's record, through the filter its candidacy went through (`Candidates.from_records/4`:
   # observed, not removed, assigned to the worker, not terminal) with its own phase as the only
   # active one, so the revalidation sees whether it moved. No record, or one the filter leaves out,
-  # reads as an issue Linear no longer returns.
+  # reads as a ticket that is gone.
   defp recorded_dispatch_issue(repo_key, issue_id) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = record ->
-        settings = Config.settings!()
-        record = TicketState.normalize(record)
-        opts = shadow_route_opts(dispatch_route(repo_key), settings) ++ [states: List.wrap(record.phase)]
-        {:ok, Candidates.from_records(repo_key, [record], settings, opts).candidates}
+    # One read: the ticket's record and every ticket's sub-tickets come from the same list.
+    case RunStore.list_all_ticket_states() do
+      records when is_list(records) ->
+        case Enum.find(records, &(Map.get(&1, :issue_id) == issue_id)) do
+          nil ->
+            {:ok, []}
 
-      nil ->
-        {:ok, []}
+          record ->
+            settings = Config.settings!()
+            record = TicketState.normalize(record)
+            opts = route_opts(dispatch_route(repo_key), settings) ++ [states: List.wrap(record.phase)]
+            sub_tickets = %{record.issue_identifier => TicketState.sub_tickets(records, record.issue_identifier)}
+            opts = [sub_tickets: sub_tickets] ++ opts
+            {:ok, Candidates.from_records(repo_key, [record], settings, opts).candidates}
+        end
 
       {:error, reason} ->
         {:error, reason}
@@ -6155,9 +5759,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp prefetched_dispatch_issue({:ok, issues}, issue_id), do: {:ok, Enum.filter(issues, &match?(%Issue{id: ^issue_id}, &1))}
-  defp prefetched_dispatch_issue({:error, _reason} = error, _issue_id), do: error
-
   # A retry reaches dispatch with its retry entry already popped and its claim
   # still held. When dispatch starts nothing, release the claim, or the poll skips
   # the issue as claimed until a restart even after it returns to an active state.
@@ -6167,26 +5768,21 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A retry that skips dispatch here has already left the retry queue while its
   # claim stays; schedule it again so the issue is not stuck claimed with no retry.
+  # The ticket's record could not be read: nothing starts, and a retry is tried again at its next
+  # attempt.
   defp skip_dispatch_after_refresh_failure(%State{} = state, issue, attempt, worker_host, repo_key, reason) do
-    case reason do
-      {:linear_rate_limited, _reset_ms} -> Logger.debug("Skipping dispatch; Linear is rate-limited for #{issue_context(issue)}")
-      reason -> Logger.warning("Skipping dispatch; issue refresh failed for #{issue_context(issue)}: #{inspect(reason)}")
-    end
+    Logger.warning("Skipping dispatch; reading the ticket's record failed for #{issue_context(issue)}: #{inspect(reason)}")
 
     if retry_attempt?(attempt) do
-      metadata =
-        linear_wait_metadata(
-          %{
-            identifier: issue.identifier,
-            title: issue.title,
-            worker_host: worker_host,
-            repo_key: repo_key,
-            error: dispatch_refresh_error(reason)
-          },
-          reason
-        )
+      metadata = %{
+        identifier: issue.identifier,
+        title: issue.title,
+        worker_host: worker_host,
+        repo_key: repo_key,
+        error: "retry issue refresh failed: #{inspect(reason)}"
+      }
 
-      schedule_issue_retry(state, issue.id, retry_attempt_after_refresh_failure(attempt, reason), metadata)
+      schedule_issue_retry(state, issue.id, retry_attempt(attempt) + 1, metadata)
     else
       state
     end
@@ -6256,8 +5852,7 @@ defmodule SymphonyElixir.Orchestrator do
       {:ok, verification} ->
         runner_opts = [
           prompt_mode: :pr,
-          pr_context: Map.get(issue, :pr_context) || pr,
-          issue_state_fetcher: fn _ids -> {:ok, []} end
+          pr_context: Map.get(issue, :pr_context) || pr
         ]
 
         running_attrs = %{
@@ -6517,7 +6112,6 @@ defmodule SymphonyElixir.Orchestrator do
             claimed: MapSet.put(state.claimed, issue.id),
             retry_attempts: Map.delete(state.retry_attempts, issue.id)
         }
-        |> read_provider_usage(running_entry, true)
 
       {:error, reason} ->
         Verification.release(verification, "agent task spawn failed")
@@ -6852,8 +6446,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp revalidate_issue_for_dispatch(issue, _issue_fetcher, _terminal_states), do: {:ok, issue}
 
-  # A by-id read carries no repo key, so the dispatch's goes on the refreshed issue before its gates
-  # are read again: without it its holds would read as none, and a held ticket would dispatch.
+  # A refreshed issue with no repo key takes the dispatch's before its gates are read again: without
+  # it its holds would read as none, and a held ticket would dispatch.
   defp revalidate_issue_for_dispatch(%Issue{id: issue_id} = issue, issue_fetcher, terminal_states, opts)
        when is_binary(issue_id) and is_function(issue_fetcher, 1) and is_list(opts) do
     case issue_fetcher.([issue_id]) do
@@ -6872,32 +6466,21 @@ defmodule SymphonyElixir.Orchestrator do
   defp revalidate_issue_for_dispatch(issue, _issue_fetcher, _terminal_states, _opts), do: {:ok, issue}
 
   defp judge_revalidated_issue(refreshed_issue, issue, terminal_states, opts) do
-    source = Keyword.get(opts, :source, :poll)
-
     if dispatch_revalidated_issue?(refreshed_issue, terminal_states, Keyword.get(opts, :sticky_route?, false)) and
-         unmoved_since?(refreshed_issue, issue, source) do
-      {:ok, revalidated_issue(refreshed_issue, issue, source)}
+         unmoved_since?(refreshed_issue, issue) do
+      {:ok, with_held_text(refreshed_issue, issue)}
     else
       {:skip, refreshed_issue}
     end
   end
 
-  # From the record, the issue starts only when its record still says what the candidate said: the
-  # same phase, and a Linear `updatedAt` no older than the candidate's. A by-id read of Linear is
-  # judged by the gates alone, as it always was.
-  defp unmoved_since?(_refreshed_issue, _issue, :poll), do: true
-
-  defp unmoved_since?(%Issue{} = recorded, %Issue{} = issue, :record) do
-    normalize_issue_state(recorded.state) == normalize_issue_state(issue.state) and not older?(recorded.updated_at, issue.updated_at)
+  # The issue starts only when its record still holds the phase the candidate was chosen in. The
+  # record is the ticket's state: Linear's `updatedAt` is no part of the judgement, since a filed
+  # ticket's record no longer takes it and Symphony's own moves change it. The run starts with the
+  # record's fields over the text the candidate carries, as dispatch from the record builds it.
+  defp unmoved_since?(%Issue{} = recorded, %Issue{} = issue) do
+    normalize_issue_state(recorded.state) == normalize_issue_state(issue.state)
   end
-
-  defp older?(%DateTime{} = recorded_at, %DateTime{} = candidate_at), do: DateTime.compare(recorded_at, candidate_at) == :lt
-  defp older?(_recorded_at, _candidate_at), do: false
-
-  # The issue the run starts with: Linear's read, or under `record` the record's fields over the text
-  # the candidate carries, as dispatch from the record builds it.
-  defp revalidated_issue(refreshed_issue, _issue, :poll), do: refreshed_issue
-  defp revalidated_issue(recorded, issue, :record), do: with_held_text(recorded, issue)
 
   defp dispatch_revalidated_issue?(%Issue{} = issue, terminal_states, true),
     do: active_retry_issue?(issue, terminal_states) and !flow_gated?(issue)
@@ -7001,12 +6584,11 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The issue is read again in a task; its claim stays held until the answer is handled, so no poll
-  # dispatches it meanwhile. The read is written into the ticket's record, as every by-id read is, so
-  # the revalidation from the record under `dispatch.source: record` is not older than it.
+  # The issue's record is read again in a task; its claim stays held until the answer is handled, so
+  # no poll dispatches it meanwhile.
   defp handle_retry_issue(%State{} = state, issue_id, attempt, metadata) do
     context = %{kind: :retry_refresh, issue_ids: [issue_id], attempt: attempt, metadata: metadata}
-    {:noreply, start_tracker_task(state, context, fn -> fetch_observed_issues_by_ids([issue_id]) end)}
+    {:noreply, start_tracker_task(state, context, fn -> recorded_issues_by_ids([issue_id]) end)}
   end
 
   defp handle_retry_refresh_result(%State{} = state, issue_id, attempt, metadata, {:ok, issues}) do
@@ -7042,6 +6624,9 @@ defmodule SymphonyElixir.Orchestrator do
        when is_function(issue_fetcher, 1) do
     case issue_fetcher.([issue_id]) do
       {:ok, issues} ->
+        # The fetcher stands for the read of the ticket's record, which dispatch reads again.
+        Enum.each(issues, &file_candidate_for_test(&1, state))
+
         issues
         |> find_issue_by_id(issue_id)
         |> handle_retry_issue_lookup_sync_for_test(state, issue_id, attempt, metadata)
@@ -7209,14 +6794,6 @@ defmodule SymphonyElixir.Orchestrator do
     %{kind: :environment, waits_on: %{condition: condition}, text: String.slice(text, 0, 300), releasable: true}
   end
 
-  defp dispatch_refresh_error(reason) do
-    if TransientRetry.transient?(reason) do
-      "waiting for Linear before dispatch: #{inspect(reason)}"
-    else
-      "retry issue refresh failed: #{inspect(reason)}"
-    end
-  end
-
   # The removal runs the repo's before_remove hook and git under the repo's fetch lock, which
   # can take minutes, so it is queued with WorkspaceCleanup and the orchestrator moves on. A run
   # of the same issue waits for it before it creates the workspace again.
@@ -7254,18 +6831,36 @@ defmodule SymphonyElixir.Orchestrator do
     RetiredStates.report()
   end
 
-  defp startup_candidate_issues_result do
-    Tracker.fetch_candidate_issues()
+  # The startup cleanup's tickets come from Symphony's records, never from Linear: the ones in the
+  # active states are tracked, the ones in the terminal states have their workspaces removed.
+  defp startup_record_issues do
+    with {:ok, repos} <- Config.repos() do
+      Enum.reduce_while(repos, {:ok, []}, &add_startup_record_issues/2)
+    end
   end
 
-  defp startup_terminal_issues_result do
-    Tracker.fetch_issues_by_states(Config.settings!().tracker.terminal_states)
+  defp add_startup_record_issues(%{name: repo_key}, {:ok, acc}) do
+    case RunStore.list_ticket_states(repo_key) do
+      records when is_list(records) ->
+        filed = Enum.filter(records, &is_nil(Map.get(&1, :removed_at)))
+        {:cont, {:ok, acc ++ Candidates.issues_from_records(filed)}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
+    end
   end
+
+  defp startup_issues_in({:ok, issues}, states) do
+    wanted = MapSet.new(states, &normalize_issue_state/1)
+    {:ok, Enum.filter(issues, &(is_binary(&1.state) and MapSet.member?(wanted, normalize_issue_state(&1.state))))}
+  end
+
+  defp startup_issues_in({:error, _reason} = error, _states), do: error
 
   defp log_startup_terminal_workspace_cleanup_result({:ok, _issues}), do: :ok
 
   defp log_startup_terminal_workspace_cleanup_result({:error, reason}) do
-    Logger.warning("Skipping startup terminal workspace cleanup; failed to fetch terminal issues: #{inspect(reason)}")
+    Logger.warning("Skipping startup terminal workspace cleanup; failed to read the terminal tickets' records: #{inspect(reason)}")
   end
 
   defp run_terminal_workspace_cleanup(repo_key, {:ok, issues}) do
@@ -7286,8 +6881,10 @@ defmodule SymphonyElixir.Orchestrator do
   defp start_startup_workspace_lifecycle_task(repo_keys, now_ms) when is_list(repo_keys) do
     start_async_task(fn ->
       check_tracker_workflow_states()
-      candidate_issues_result = startup_candidate_issues_result()
-      terminal_issues_result = startup_terminal_issues_result()
+      tracker_settings = Config.settings!().tracker
+      record_issues = startup_record_issues()
+      candidate_issues_result = startup_issues_in(record_issues, tracker_settings.active_states)
+      terminal_issues_result = startup_issues_in(record_issues, tracker_settings.terminal_states)
 
       tracked_issue_identifiers_result =
         startup_tracked_issue_identifiers(candidate_issues_result, terminal_issues_result)
@@ -7578,18 +7175,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp maybe_emit_awaiting_review(state, issue, source)
-
-  defp maybe_emit_awaiting_review(%State{} = state, %Issue{state: issue_state} = issue, source) do
-    if PlanReview.in_state?(issue_state) do
-      maybe_emit_lifecycle_event(state, :awaiting_review, issue, source)
-    else
-      state
-    end
-  end
-
-  defp maybe_emit_awaiting_review(state, _issue, _source), do: state
-
   defp maybe_emit_issue_completed(state, issue, source \\ %{})
 
   defp maybe_emit_issue_completed(%State{} = state, %Issue{state: issue_state} = issue, source) do
@@ -7607,8 +7192,6 @@ defmodule SymphonyElixir.Orchestrator do
   # leaves the Initiatives (7 days after it is done).
   defp completion_attrs(%Issue{id: issue_id}), do: put_present(%{}, :initiative, Initiatives.parent_of(issue_id))
 
-  defp maybe_emit_lifecycle_event(state, event, issue, source, opts \\ [])
-
   defp maybe_emit_lifecycle_event(%State{} = state, event, %Issue{id: issue_id} = issue, source, opts)
        when is_binary(issue_id) do
     marker = lifecycle_notification_marker(event)
@@ -7625,8 +7208,6 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp maybe_emit_lifecycle_event(state, _event, _issue, _source, _opts), do: state
-
   # Today's shipped tickets for `/api/v1/state`; entries from an earlier local day are dropped.
   defp maybe_record_shipped(%State{} = state, :issue_completed, %Issue{id: issue_id} = issue, metadata) do
     now = DateTime.utc_now()
@@ -7642,9 +7223,6 @@ defmodule SymphonyElixir.Orchestrator do
     %{state | shipped: ShippedToday.record(state.shipped, entry, now)}
   end
 
-  defp maybe_record_shipped(state, _event, _issue, _metadata), do: state
-
-  defp lifecycle_notification_marker(:awaiting_review), do: :awaiting_review_notified_at
   defp lifecycle_notification_marker(:issue_completed), do: :issue_completed_notified_at
 
   defp lifecycle_event_notified?(metadata, marker) when is_map(metadata), do: present_value?(Map.get(metadata, marker))
@@ -7685,7 +7263,6 @@ defmodule SymphonyElixir.Orchestrator do
     |> put_present(:run_id, Map.get(source, :run_id))
     |> put_present(:session_id, Map.get(source, :session_id))
     |> put_present(:pull_request_url, URLUtils.pull_request_url(source))
-    |> put_present(:awaiting_review_notified_at, Map.get(source, :awaiting_review_notified_at))
     |> put_present(:issue_completed_notified_at, Map.get(source, :issue_completed_notified_at))
     |> put_present(:watch_closed_at, Map.get(source, :watch_closed_at))
     |> put_present(:tokens, lifecycle_tokens(source))
@@ -7870,11 +7447,26 @@ defmodule SymphonyElixir.Orchestrator do
   # needs a free slot takes it only when no candidate of the last cycle is ahead of it in the queue
   # and could take it too; else it waits for a slot with its attempt and asks for a cycle, whose pass
   # gives the slot to the first ticket in queue order that can start (TP-1660).
+  #
+  # A retry that would start on a provider whose fresh read it needs first (`usage_read_gate/2`)
+  # waits for a slot the same way, with its attempt, and asks for the read: the cycle the answer asks
+  # for gives it to the dispatch walk, which starts it or holds it at the reserve. A continuation goes
+  # out without the read, since a reserve hold lets it through.
   defp retry_or_take_turn(%State{} = state, %Issue{} = issue, attempt, metadata) do
-    if behind_in_queue?(state, issue),
-      do: state |> wait_for_slot(issue, attempt, metadata, @queue_turn_reason) |> request_cycle(),
-      else: dispatch_retry(state, issue, attempt, metadata)
+    cond do
+      behind_in_queue?(state, issue) ->
+        state |> wait_for_slot(issue, attempt, metadata, @queue_turn_reason) |> request_cycle()
+
+      provider = retry_usage_read_gate(state, issue, metadata) ->
+        state |> ask_usage_read(provider) |> wait_for_slot(issue, attempt, metadata, usage_read_reason(provider))
+
+      true ->
+        dispatch_retry(state, issue, attempt, metadata)
+    end
   end
+
+  defp retry_usage_read_gate(_state, _issue, %{continuation: true}), do: nil
+  defp retry_usage_read_gate(%State{} = state, %Issue{} = issue, _metadata), do: usage_read_gate(state, issue)
 
   defp behind_in_queue?(%State{} = state, %Issue{id: issue_id} = issue) do
     others = for %Issue{id: id} = other <- state.dispatch_candidates || [], id != issue_id, do: other
@@ -8816,7 +8408,6 @@ defmodule SymphonyElixir.Orchestrator do
         url: nil,
         pull_request_url: URLUtils.pull_request_url(most_recent),
         last_ran_at: Map.get(most_recent, :ended_at) || Map.get(most_recent, :started_at),
-        awaiting_review_notified_at: Map.get(most_recent, :awaiting_review_notified_at),
         issue_completed_notified_at: Map.get(most_recent, :issue_completed_notified_at),
         watch_closed_at: Map.get(most_recent, :watch_closed_at),
         session_id: Map.get(most_recent, :session_id),
@@ -9151,8 +8742,6 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp handle_tracker_task_result(%State{} = state, %{kind: :blocked_hold} = context, result), do: finish_blocked_hold(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :setup_block} = context, result), do: finish_setup_block(state, context, result)
-  defp handle_tracker_task_result(%State{} = state, %{kind: :breakdown_review} = context, result), do: finish_breakdown_review(state, context, result)
-  defp handle_tracker_task_result(%State{} = state, %{kind: :plan_comments} = context, result), do: finish_plan_comments(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :usage_limit_canary} = context, result), do: finish_usage_limit_canary_read(state, context, result)
 
   defp handle_tracker_task_result(%State{} = state, %{kind: :tree_turn, issue_ids: [issue_id]}, result), do: finish_tree_turn(state, issue_id, result)
@@ -9507,6 +9096,18 @@ defmodule SymphonyElixir.Orchestrator do
     if server_available?(server), do: GenServer.call(server, :slots_changed), else: :unavailable
   end
 
+  @doc """
+  Tells the orchestrator that a provider's reserve in `symphony.yml` changed
+  (`SymphonyElixir.ProviderReserves`): in this call it reads the reserves again and decides each
+  changed provider's holds at once (`reserves_changed/2`, as a config reload does), so a state read
+  made after the answer shows the new reserve. Answers the reserves now in force, by provider;
+  `:unavailable` when no orchestrator runs.
+  """
+  @spec reserves_changed(GenServer.server()) :: {:ok, %{optional(String.t()) => float()}} | :unavailable
+  def reserves_changed(server \\ __MODULE__) do
+    if server_available?(server), do: GenServer.call(server, :reserves_changed), else: :unavailable
+  end
+
   @spec pause_dispatch(String.t() | nil) :: {:ok, map()} | :unavailable | {:error, term()}
   def pause_dispatch(reason) do
     pause_dispatch(__MODULE__, reason)
@@ -9571,9 +9172,12 @@ defmodule SymphonyElixir.Orchestrator do
 
   Returns Symphony's pause with the hold as it now stands (`usage_limit`, nil once it cleared:
   nothing was held, so nothing needed a canary). A hold already checking answers as it stands.
-  `{:error, {:usage_limit_not_found, condition}}` when no hold waits on `condition`, and
-  `{:error, {:usage_limit_headroom, condition}}` for a headroom hold, which the provider never
-  refused.
+  `{:error, {:usage_limit_not_found, condition}}` when no hold waits on `condition`.
+
+  A headroom hold (the provider at its reserve, `phase: :headroom`) was never a refusal, so nothing
+  is tried: the person's word lifts it at once, the runs it held dispatch, and the answer carries
+  `lifted_by: "person"`. The hold is not placed again on that window until the window resets, the
+  provider's reserve changes, or the provider refuses a run.
   """
   @spec try_usage_limit_now(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(condition), do: try_usage_limit_now(__MODULE__, condition)
@@ -9758,7 +9362,6 @@ defmodule SymphonyElixir.Orchestrator do
     if server_available?(server) do
       with {:ok, %Issue{} = issue} <- fetch_issue_to_start(identifier),
            :ok <- refute_start(server, issue),
-           :ok <- refute_no_repository(issue),
            {:ok, issue} <- StartNow.follow(issue, fetch: &fetch_issue_to_start/1),
            {:ok, issue} <- claim_for_start(issue) do
         GenServer.call(server, start_message(issue, note, Keyword.get(opts, :slot)))
@@ -10000,15 +9603,17 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_call_message({:try_usage_limit_now, condition}, _from, state) do
     case Enum.find(state.usage_limits, fn {_key, entry} -> UsageLimit.condition(entry) == condition end) do
       {key, %{phase: :paused} = entry} ->
-        state = check_usage_limit_now(state, key, entry, &Tracker.fetch_issue_states_by_ids/1)
+        state = check_usage_limit_now(state, key, entry, &recorded_issues_by_ids/1)
         notify_dashboard()
         {:reply, {:ok, usage_limit_check_payload(state, key)}, state}
 
       {key, %{phase: :canary}} ->
         {:reply, {:ok, usage_limit_check_payload(state, key)}, state}
 
-      {_key, _headroom} ->
-        {:reply, {:error, {:usage_limit_headroom, condition}}, state}
+      {key, %{phase: :headroom} = entry} ->
+        state = lift_usage_headroom(state, key, entry)
+        notify_dashboard()
+        {:reply, {:ok, state |> usage_limit_check_payload(key) |> Map.put(:lifted_by, "person")}, state}
 
       nil ->
         {:reply, {:error, {:usage_limit_not_found, condition}}, state}
@@ -10170,6 +9775,13 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_call_message(:slots_changed, _from, state) do
     state = rewalk_dispatch_order(%{refresh_runtime_config(state) | dispatch_settings: Settings.read()})
     {:reply, {:ok, dispatch_order_slots(state)}, request_cycle(state)}
+  end
+
+  # The reload the write announces (`Config.Cache.invalidate/1`) then finds the reserves unchanged
+  # and decides nothing a second time.
+  defp handle_call_message(:reserves_changed, _from, state) do
+    state = reserves_changed(state, read_reserves())
+    {:reply, {:ok, state.reserves}, state}
   end
 
   defp handle_call_message(:request_refresh, _from, state) do
@@ -11080,7 +10692,6 @@ defmodule SymphonyElixir.Orchestrator do
       url: issue_url(issue),
       pull_request_url: running_entry_pr_url(running_entry),
       last_ran_at: DateTime.utc_now(),
-      comment_ids: Map.get(running_entry, :comment_ids),
       session_id: Map.get(running_entry, :session_id),
       started_at: Map.get(running_entry, :started_at),
       last_event_at: Map.get(running_entry, :last_event_at) || Map.get(running_entry, :last_codex_timestamp),
@@ -11110,13 +10721,6 @@ defmodule SymphonyElixir.Orchestrator do
   defp do_put_watching_issue(%State{} = state, issue_id, %Issue{} = issue) do
     completed_metadata = Map.get(state.completed_run_metadata, issue_id, %{})
     existing = Map.get(state.watching, issue_id, %{})
-
-    state =
-      if existing == %{} do
-        maybe_emit_awaiting_review(state, issue, completed_metadata)
-      else
-        state
-      end
 
     completed_metadata = Map.get(state.completed_run_metadata, issue_id, completed_metadata)
     # The parent and links the last run's enrichment read; each poll's issue carries neither.
@@ -11333,9 +10937,18 @@ defmodule SymphonyElixir.Orchestrator do
     if newly_paused?, do: emit_usage_limit_event(:usage_limit_paused, entry, issue_identifier: identifier)
     log_usage_limit_put(entry, existing || continued_outage, identifier, newly_paused?)
 
-    state = put_usage_limits(state, Map.put(state.usage_limits, key, entry))
+    state = state |> put_usage_limits(Map.put(state.usage_limits, key, entry)) |> end_lift_on_refusal(key, entry)
     ask_about_sign_in(entry, state.clock.())
     {arm_usage_limit_timer(state, key, entry), entry}
+  end
+
+  # The provider refused a run: a reserve hold a person lifted on its key is no longer lifted.
+  defp end_lift_on_refusal(%State{} = state, key, entry) do
+    refusal? = not UsageLimit.api_unreachable?(entry) and not UsageLimit.sign_in_failed?(entry)
+
+    if refusal? and Map.has_key?(state.headroom_lifts, key),
+      do: put_headroom_lifts(state, Map.delete(state.headroom_lifts, key)),
+      else: state
   end
 
   # A hold on an agent that can't sign in asks a person once it has lasted
@@ -11424,7 +11037,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   # `execution.providers.anthropic.reserve`: a window at or above it puts the provider at its reserve,
   # holding new runs on it until the window resets. A pause or canary already in place is left as it
-  # is. The windows a run reports are Anthropic's (Claude Code's rate-limit events).
+  # is. The windows a run reports are Anthropic's (Claude Code's rate-limit events): a reading at its
+  # time, beside the reads `SymphonyElixir.ProviderUsage` makes.
   defp hold_for_usage_headroom(%State{} = state, running_entry, %{usage_windows: %{} = windows}) do
     hold_at_reserve(state, "anthropic", windows, running_entry.identifier, [])
   end
@@ -11435,8 +11049,11 @@ defmodule SymphonyElixir.Orchestrator do
   defp hold_at_reserve(%State{} = state, provider, windows, identifier, opts) do
     case Schema.Execution.reserve(Config.settings!().execution, provider) do
       threshold when is_number(threshold) ->
+        state = drop_reset_headroom_lifts(state)
+
         windows
         |> UsageLimit.headroom_crossings(threshold, state.clock.(), [provider: provider] ++ opts)
+        |> Enum.reject(&Map.has_key?(state.headroom_lifts, UsageLimit.key(&1)))
         |> Enum.reduce(state, &put_usage_headroom(&2, &1, threshold, identifier))
 
       nil ->
@@ -11445,34 +11062,125 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # A read of a provider's usage from the provider itself (`SymphonyElixir.ProviderUsage`): at boot,
-  # when a run on it starts or ends (`force?`), and on its worker updates at most once a minute.
+  # for every provider it reads, when a run on it ends, and before a run on it starts
+  # (`usage_read_gate/2`). Every read it makes, whoever asked, comes back here
+  # (`handle_provider_usage_read/3`); the orchestrator never waits on one.
   defp read_provider_usage_at_boot(%State{} = state) do
-    Enum.reduce(ProviderUsage.providers(), state, fn provider, state ->
-      %{state | provider_usage_read_at: ProviderUsage.request(state.provider_usage_read_at, provider, state.clock.(), force: true)}
-    end)
+    case ProviderUsage.subscribe(state.provider_usage) do
+      :ok -> Enum.each(ProviderUsage.providers(), &ask_provider_usage(state, &1))
+      {:error, :not_running} -> Logger.warning("Provider usage reader not running; usage is read from runs only")
+    end
+
+    state
   end
 
-  defp read_provider_usage(%State{} = state, running_entry, force?) do
+  defp read_provider_usage(%State{} = state, running_entry) do
     case Map.get(running_entry, :run_profile) do
-      %{provider: provider} ->
-        %{state | provider_usage_read_at: ProviderUsage.request(state.provider_usage_read_at, provider, state.clock.(), force: force?)}
+      %{provider: provider} -> ask_provider_usage(state, provider)
+      _no_profile -> :ok
+    end
 
-      _no_profile ->
-        state
+    state
+  end
+
+  # Every ask carries the subscription, so its answer comes back here even from a reader that
+  # restarted, or was not running at boot, since the orchestrator last subscribed.
+  defp ask_provider_usage(%State{} = state, provider) do
+    ProviderUsage.request(provider, server: state.provider_usage, subscriber: self())
+  end
+
+  # The windows read are kept under the provider and hold it at its reserve as a run's do; a
+  # used-up window counts too, since no run's limit event holds the provider for it. A failed read
+  # keeps the last windows and holds nothing. Either way a run waiting for the read goes on: the
+  # cycle it asks for starts it, or the hold the read placed keeps it.
+  defp handle_provider_usage_read(%State{} = state, provider, result) do
+    state =
+      case result do
+        {:ok, windows} ->
+          state = %{state | usage_windows: UsageLimit.remember_windows(state.usage_windows, windows, provider)}
+          hold_at_reserve(state, provider, windows, nil, statuses: ["allowed", "allowed_warning", "rejected"])
+
+        {:error, reason} ->
+          ProviderUsage.log_failure(provider, reason)
+          state
+      end
+
+    waited? = match?({:pending, _ref}, Map.get(state.usage_reads, provider))
+    state = %{state | usage_reads: Map.put(state.usage_reads, provider, :read)}
+    if waited?, do: request_cycle(state), else: state
+  end
+
+  # A run about to start on a provider whose usage Symphony reads and that has a reserve waits for a
+  # fresh read of it first, so a run past the reserve is held even right after a restart, before any
+  # run reported usage. Both ways a run starts pass here: the dispatch walk
+  # (`start_or_wait_for_usage_read/3`) and a retry that comes due (`retry_or_take_turn/4`), which
+  # hands itself to the walk while the read runs. A ticket a reserve hold already holds never gets
+  # here: the walk and the retry skip it on the hold first, so a hold asks for no read.
+  # The provider when the run must wait, nil when it may start: no reserve, no
+  # usage source, a run a reserve hold lets through (a landing run), or a read that answered, or
+  # whose wait ran out (`usage_read_wait_over/3`), since the last dispatch walk.
+  defp usage_read_gate(%State{} = state, %Issue{} = issue) do
+    repo_key = dispatch_repo_key(state, issue)
+
+    # A repo whose settings do not load leaves the start to the dispatch, which revalidates the ticket
+    # first and reports the error there.
+    case Config.settings_for_repo(repo_key) do
+      {:ok, settings} ->
+        usage_read_gate_for_profile(state, run_profile_for_issue(state, issue, false, settings, repo_key))
+
+      {:error, _reason} ->
+        nil
     end
   end
 
-  # The windows read are kept under the provider and hold it at its reserve as Anthropic's do; a
-  # used-up window counts too, since no run's limit event holds the provider for it. A failed read
-  # keeps the last windows.
-  defp handle_provider_usage_read(%State{} = state, provider, {:ok, windows}) do
-    state = %{state | usage_windows: UsageLimit.remember_windows(state.usage_windows, windows, provider)}
-    hold_at_reserve(state, provider, windows, nil, statuses: ["allowed", "allowed_warning", "rejected"])
+  defp usage_read_gate_for_profile(%State{} = state, %{provider: provider} = profile) do
+    cond do
+      provider not in ProviderUsage.providers() -> nil
+      is_nil(Schema.Execution.reserve(Config.settings!().execution, provider)) -> nil
+      to_string(Map.get(profile, :kind)) == "landing" -> nil
+      Map.get(state.usage_reads, provider) == :read -> nil
+      true -> provider
+    end
   end
 
-  defp handle_provider_usage_read(%State{} = state, provider, {:error, reason}) do
-    ProviderUsage.log_failure(provider, reason)
-    state
+  # The ticket keeps its place and the slot it would take while the read runs.
+  defp wait_for_usage_read(%State{} = state, %Issue{} = issue, waiting, provider) do
+    state = ask_usage_read(state, provider)
+    %{put_slot_waiting(state, issue, waiting, usage_read_reason(provider)) | usage_read_waits: [issue.id | state.usage_read_waits]}
+  end
+
+  # One read per provider at a time: a read already asked for is joined. The wait has an end of its
+  # own, so an answer that never comes (a reader that restarted, or is not running) holds nothing.
+  defp ask_usage_read(%State{} = state, provider) do
+    case Map.get(state.usage_reads, provider) do
+      {:pending, _ref} ->
+        state
+
+      _none ->
+        ask_provider_usage(state, provider)
+        ref = make_ref()
+        Process.send_after(self(), {:usage_read_wait_over, provider, ref}, state.usage_read_wait_ms)
+        %{state | usage_reads: Map.put(state.usage_reads, provider, {:pending, ref})}
+    end
+  end
+
+  # The wait for a read ran out with no answer: it counts as a failed read, which holds nothing. One
+  # dispatch walk uses it, and the next start asks for a read again. A wait whose read answered, or
+  # an earlier wait's, is ignored.
+  defp usage_read_wait_over(%State{} = state, provider, ref) do
+    if Map.get(state.usage_reads, provider) == {:pending, ref} do
+      Logger.warning("Provider usage read did not answer in time; starting runs without it provider=#{provider}")
+      request_cycle(%{state | usage_reads: Map.put(state.usage_reads, provider, :read)})
+    else
+      state
+    end
+  end
+
+  defp usage_read_reason(provider), do: "reading #{AgentProviders.display_name(provider)}'s usage before the run starts"
+
+  # A read answered is used by one dispatch walk: the walk after it reads again.
+  defp used_usage_reads(%State{} = state) do
+    %{state | usage_reads: Map.reject(state.usage_reads, fn {_provider, read} -> read == :read end), usage_read_waits: []}
   end
 
   defp put_usage_headroom(%State{} = state, info, threshold, identifier) do
@@ -11517,6 +11225,130 @@ defmodule SymphonyElixir.Orchestrator do
     else
       clear_usage_limit(state, key, entry)
     end
+  end
+
+  # A person lifted a reserve hold: the provider never refused a run, so nothing is tried. The hold
+  # clears as at its reset and the runs it held dispatch; the lift is remembered for the window.
+  defp lift_usage_headroom(%State{} = state, key, entry) do
+    Logger.warning(
+      "Reserve hold lifted by a person condition=#{UsageLimit.condition(entry)} provider=#{entry.provider} " <>
+        "reserve=#{Map.get(entry, :reserve)} window=#{entry.window} resets_at=#{format_optional_datetime(entry.resets_at)}"
+    )
+
+    lift = %{window: entry.window, resets_at: entry.resets_at, lifted_at: state.clock.()}
+
+    state
+    |> put_headroom_lifts(Map.put(state.headroom_lifts, key, lift))
+    |> clear_usage_limit(key, entry)
+  end
+
+  # A lift stands until its window resets.
+  defp drop_reset_headroom_lifts(%State{} = state) do
+    now = state.clock.()
+    kept = Map.filter(state.headroom_lifts, fn {_key, lift} -> lift_standing?(lift, now) end)
+    if kept == state.headroom_lifts, do: state, else: put_headroom_lifts(state, kept)
+  end
+
+  defp lift_standing?(%{resets_at: %DateTime{} = resets_at}, now), do: DateTime.compare(resets_at, now) == :gt
+  defp lift_standing?(_lift, _now), do: false
+
+  defp drop_headroom_lifts(%State{} = state, provider) do
+    kept = Map.reject(state.headroom_lifts, fn {{lift_provider, _scope}, _lift} -> lift_provider == provider end)
+    if kept == state.headroom_lifts, do: state, else: put_headroom_lifts(state, kept)
+  end
+
+  defp put_headroom_lifts(%State{} = state, lifts) do
+    lifts |> RunStore.put_headroom_lifts() |> log_run_store_error("persist lifted reserve holds")
+    %{state | headroom_lifts: lifts}
+  end
+
+  defp persisted_headroom_lifts do
+    case RunStore.get_headroom_lifts() do
+      %{} = lifts ->
+        lifts
+
+      {:error, reason} ->
+        Logger.warning("Failed to restore lifted reserve holds from run store: #{inspect(reason)}")
+        %{}
+    end
+  end
+
+  defp read_reserves do
+    execution = Config.settings!().execution
+
+    (execution.providers || %{})
+    |> Map.keys()
+    |> Enum.map(&{&1, Schema.Execution.reserve(execution, &1)})
+    |> Enum.reject(fn {_provider, reserve} -> is_nil(reserve) end)
+    |> Map.new()
+  end
+
+  # `execution.providers.<provider>.reserve` changed (raised, lowered or removed): each provider whose
+  # reserve changed has its holds decided again with the usage last read, and a lift a person made
+  # on it ends. Under the new reserve a reserve hold clears and the runs it held dispatch; still at or
+  # above it, the hold stays and names the reserve now in force. A hold from the provider's refusal
+  # is checked at once, as Try Now does; one already checking is left to its canary. A reserve
+  # lowered below the usage last read places the hold.
+  defp reserves_changed(%State{reserves: reserves} = state, reserves), do: state
+
+  defp reserves_changed(%State{} = state, reserves) do
+    changed =
+      (Map.keys(state.reserves) ++ Map.keys(reserves))
+      |> Enum.uniq()
+      |> Enum.filter(&(Map.get(state.reserves, &1) != Map.get(reserves, &1)))
+      |> Enum.sort()
+
+    state = Enum.reduce(changed, %{state | reserves: reserves}, &decide_reserve_again/2)
+    notify_dashboard()
+    request_cycle(state)
+  end
+
+  defp decide_reserve_again(provider, %State{} = state) do
+    reserve = Map.get(state.reserves, provider)
+    Logger.info("Reserve changed provider=#{provider} reserve=#{inspect(reserve)}; deciding its holds again")
+    state = drop_headroom_lifts(state, provider)
+
+    state =
+      state.usage_limits
+      |> Enum.filter(fn {_key, entry} -> entry.provider == provider end)
+      |> Enum.sort()
+      |> Enum.reduce(state, fn {key, entry}, acc -> decide_hold_again(acc, key, entry, reserve) end)
+
+    hold_at_reserve(state, provider, remembered_windows(state, provider), nil, [])
+  end
+
+  defp decide_hold_again(%State{} = state, key, %{phase: :headroom} = entry, reserve) do
+    utilization = remembered_utilization(state, entry)
+
+    if is_number(reserve) and is_number(utilization) and utilization >= reserve do
+      entry = Map.merge(entry, %{reserve: reserve, utilization: utilization})
+      Logger.warning("Reserve hold kept provider=#{entry.provider} utilization=#{utilization} reserve=#{reserve} window=#{entry.window}")
+      put_usage_limits(state, Map.put(state.usage_limits, key, entry))
+    else
+      clear_usage_limit(state, key, entry)
+    end
+  end
+
+  defp decide_hold_again(%State{} = state, key, %{phase: :paused} = entry, _reserve) do
+    if UsageLimit.api_unreachable?(entry) or UsageLimit.sign_in_failed?(entry),
+      do: state,
+      else: check_usage_limit_now(state, key, entry, &recorded_issues_by_ids/1)
+  end
+
+  defp decide_hold_again(%State{} = state, _key, _canary, _reserve), do: state
+
+  defp remembered_utilization(%State{} = state, entry) do
+    case Map.get(state.usage_windows, {entry.provider, entry.window}) do
+      %{utilization: utilization} when is_number(utilization) -> utilization
+      _none -> Map.get(entry, :utilization)
+    end
+  end
+
+  # The windows last read for `provider`, as a usage read reports them, for `hold_at_reserve/5`.
+  defp remembered_windows(%State{} = state, provider) do
+    for {{^provider, window}, %{resets_at: %DateTime{} = resets_at, utilization: utilization}} <- state.usage_windows,
+        into: %{},
+        do: {window, %{status: "allowed", utilization: utilization, resets_at: resets_at}}
   end
 
   defp put_usage_limits(%State{} = state, usage_limits) do
@@ -11642,7 +11474,7 @@ defmodule SymphonyElixir.Orchestrator do
     if UsageLimit.remaining_ms(entry, state.clock.()) > 0 do
       arm_usage_limit_timer(state, key, entry)
     else
-      start_usage_limit_canary(state, key, entry, &Tracker.fetch_issue_states_by_ids/1)
+      start_usage_limit_canary(state, key, entry, &recorded_issues_by_ids/1)
     end
   end
 
@@ -11679,7 +11511,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   # At `resume_at` one held run goes out alone as the canary, first in dispatch order, while the
   # hold keeps every other run of the provider back. With nothing held the hold just clears. The
-  # held issues are read in a tracker task to order them; the hold stays as it is until it answers.
+  # held issues are read from their records in a tracker task to order them; the hold stays as it is
+  # until it answers.
   defp start_usage_limit_canary(%State{} = state, key, entry, issue_fetcher) do
     state = %{state | usage_limit_timers: Map.delete(state.usage_limit_timers, key)}
     held = held_usage_limit_retries(state, key)
@@ -11849,7 +11682,7 @@ defmodule SymphonyElixir.Orchestrator do
     |> Enum.filter(fn {_key, entry} -> entry.phase == :canary and not usage_limit_canary_alive?(state, entry.canary_issue_id) end)
     |> Enum.reduce(state, fn {key, entry}, acc ->
       Logger.info("Usage limit canary gone provider=#{entry.provider} scope=#{UsageLimit.scope_label(entry.scope)} issue_id=#{entry.canary_issue_id}; choosing another")
-      start_usage_limit_canary(acc, key, entry, &Tracker.fetch_issue_states_by_ids/1)
+      start_usage_limit_canary(acc, key, entry, &recorded_issues_by_ids/1)
     end)
   end
 
@@ -11936,6 +11769,10 @@ defmodule SymphonyElixir.Orchestrator do
   # first of its fallbacks whose provider is not paused and no usage limit holds for this run.
   defp run_profile_for_issue(%State{} = state, %Issue{} = issue, continuation? \\ false) do
     repo_key = dispatch_repo_key(state, issue)
+    run_profile_for_issue(state, issue, continuation?, Config.settings_for_repo!(repo_key), repo_key)
+  end
+
+  defp run_profile_for_issue(%State{} = state, %Issue{} = issue, continuation?, settings, repo_key) do
     # A continuation stays on its run kind's own choice: it never takes a fallback.
     available? = fn profile ->
       own_choice? = is_nil(profile.fallback)
@@ -11944,14 +11781,20 @@ defmodule SymphonyElixir.Orchestrator do
         is_nil(usage_limit_holding(state, issue, profile, continuation?))
     end
 
-    AgentRunner.run_profile(issue, Config.settings_for_repo!(repo_key), repo_key: repo_key, available?: available?)
+    AgentRunner.run_profile(issue, settings, repo_key: repo_key, available?: available?)
   end
 
+  # A run's reading is also the reader's latest for the provider, so a state asked for while a read
+  # fails still shows it (`SymphonyElixir.ProviderUsage.remember/3`).
   defp remember_usage_windows(%State{} = state, %{usage_windows: %{} = windows}) do
+    ProviderUsage.remember("anthropic", windows, server: state.provider_usage)
     %{state | usage_windows: UsageLimit.remember_windows(state.usage_windows, windows)}
   end
 
   defp remember_usage_windows(%State{} = state, _update), do: state
+
+  defp usage_reading_run(nil), do: nil
+  defp usage_reading_run(%{} = running_entry), do: UsageReadings.run(running_entry)
 
   defp persisted_usage_limits do
     case RunStore.get_usage_limits() do

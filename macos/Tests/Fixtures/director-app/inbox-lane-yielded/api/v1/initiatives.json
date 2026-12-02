@@ -214,7 +214,7 @@
       "issue_id": "i-330",
       "identifier": "SHOP-330",
       "title": "Gift cards at checkout",
-      "state": "Plan Review",
+      "state": "Epic Review",
       "repo_key": "web-shop",
       "url": "https://linear.app/acme/issue/SHOP-330",
       "group": "in_review",

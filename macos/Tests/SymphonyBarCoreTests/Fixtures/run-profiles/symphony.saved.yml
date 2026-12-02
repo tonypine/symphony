@@ -19,7 +19,7 @@ runs:
       # When Anthropic is held.
       - { provider: openrouter, model: acme/flash }  # cheap
   # Plans think hard.
-  breakdown: { effort: xhigh }  # big tickets
+  epic_review: { effort: xhigh }  # big tickets
   qa:
     model: claude-opus-5-5
     fallbacks:

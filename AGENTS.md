@@ -28,6 +28,9 @@ This repository contains the Elixir agent orchestration service that polls Linea
 
 ## Tests and Validation
 
+Inside a Symphony run, tests run as the run's instructions say (the `run_tests` tool and the step
+list); the commands below are for working outside a run.
+
 Split checks by cost. Cheap checks run locally before every push; the full test suite, the
 coverage report and Dialyzer run in CI, which is the gate.
 
@@ -98,7 +101,7 @@ mix specs.check
 ## PR Requirements
 
 - PR body must follow `.github/pull_request_template.md`. There is no test plan
-  section; validation evidence lives in the Linear workpad.
+  section; validation evidence lives on the ticket's record.
 - `## References` (required, bullets): only links that exist: Ticket, design
   decision thread, design review, Loom. Drop a line rather than write "n/a".
 - `## This PR` (required): short, behaviour in plain words. Open with
@@ -125,5 +128,9 @@ If behavior/config changes, update docs in the same PR:
 - `README.md` for project concept, goals, and run instructions.
 - `WORKFLOW.md` for workflow/config contract changes (front matter: hooks, push check, `playbook`
   settings). It is agent-protected.
+- `.symphony/architecture.md` for changes to what the software is made of: a piece added, removed
+  or no longer used, or a main flow that goes another way. One line per piece (yes, no or unused,
+  what it is here, where to start reading). The Conductor reads it at every turn, since it cannot
+  read the code.
 - `.symphony/instructions/NNN-name.md` for changes to the agent instructions themselves. Agents
   may edit these; `symphony workflow preview` shows them assembled into the prompt.

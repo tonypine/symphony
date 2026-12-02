@@ -4,8 +4,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
   `grooming`), before any run works on it. The turn reads what was asked and writes the ticket's
   plan (`SymphonyElixir.TicketPlan`); this module holds what Symphony does around it.
 
-  It is due (`due?/2`) when the run about to start is a ticket's first (an implementation run, or
-  the breakdown run of a ticket labelled `plan`), the ticket holds no `plan.written` and no run
+  It is due (`due?/2`) when the run about to start is a ticket's first (an implementation run), the
+  ticket holds no `plan.written` and no run
   other than the Conductor's ever started or ended on it, and fewer than 2 tries failed. A ticket
   that has a run or a plan is never groomed, so one in flight keeps the behaviour it had. The same
   turn also runs before any dispatch, as soon as a person writes a message on a ticket it is due
@@ -21,9 +21,8 @@ defmodule SymphonyElixir.Conductor.Grooming do
   created, and the ticket waits on them with no run of its own. A first run about to start on a
   ticket whose plan is a split carries the split out again instead (`split_due?/2`), creating only
   what is missing. Where the waiting state is off, a split plan is recorded as a `single` one. A
-  ticket labelled `plan` or
-  `breakdown` is groomed like any other: once its plan is written the label is taken off
-  (`take_over/3`), in the tracker and on the record, so no breakdown run follows.
+  ticket labelled `plan` or `breakdown` is groomed like any other: once its plan is written the
+  label is taken off (`take_over/3`), in the tracker and on the record.
 
   A try that wrote no plan and asked nothing (the turn timed out, failed, answered outside the
   schema, or no provider of `runs.conductor` could take it) is counted (`failed/3`), as a status
@@ -36,14 +35,14 @@ defmodule SymphonyElixir.Conductor.Grooming do
   require Logger
 
   alias SymphonyElixir.Conductor.{Answer, Facts, Tree}
-  alias SymphonyElixir.{Config, RunStore, TicketEvents, TicketPlan, TicketProjection}
+  alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection, TicketRecord}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.{Tracker, Workspace, WorkspaceCleanup}
 
   @max_tries 2
-  # The kinds of a ticket's first run: a breakdown run is the first of a ticket labelled `plan`.
-  @first_kinds ["implementation", "breakdown"]
+  # The kind of a ticket's first run.
+  @first_kinds ["implementation"]
   @try_key "grooming.try:"
   @ask_key "ask.recorded:linear"
   @unplanned_key "grooming.unplanned"
@@ -134,7 +133,9 @@ defmodule SymphonyElixir.Conductor.Grooming do
   @doc """
   Records what was asked on `issue`, once: its description (the issue's, else the `record`'s) with
   Symphony's own blocks taken out, or its title when the description is blank, as an `ask.recorded`
-  from Linear. Nothing when `events` already hold an ask. The words are never cut.
+  from Linear. Nothing when `events` already hold an ask. The words are never cut. Once the ask is
+  recorded, the ticket's design attachments are kept on its record too
+  (`SymphonyElixir.DesignAttachments.store/3`, given `opts`); one that cannot be kept never stops it.
 
   `:ok` when the ticket's ask is on its record. `{:error, reason}` when it is not, and the turn must
   not run then, since its plan would stand in Linear in place of words Symphony does not hold:
@@ -144,12 +145,15 @@ defmodule SymphonyElixir.Conductor.Grooming do
       its record Grooming is never due on it again (`due?/2`), so the run starts.
     * any other reason: the store refused the ask. The try failed (`failed/3`).
   """
-  @spec record_ask(String.t(), Issue.t(), map(), [Event.t()]) :: :ok | {:error, :ask_too_long | term()}
-  def record_ask(repo_key, %Issue{id: issue_id} = issue, record, events) when is_list(events) do
+  @spec record_ask(String.t(), Issue.t(), map(), [Event.t()], keyword()) :: :ok | {:error, :ask_too_long | term()}
+  def record_ask(repo_key, %Issue{id: issue_id} = issue, record, events, opts \\ []) when is_list(events) do
     with [] <- TicketPlan.ask(events),
-         text when is_binary(text) <- ask_text(issue.description || Map.get(record, :description)) || ask_text(issue.title || Map.get(record, :title)) do
-      record_ask_text(repo_key, issue_id, text)
+         text when is_binary(text) <- ask_text(issue.description || Map.get(record, :description)) || ask_text(issue.title || Map.get(record, :title)),
+         :ok <- record_ask_text(repo_key, issue_id, text) do
+      _stored = DesignAttachments.store(repo_key, issue, opts)
+      :ok
     else
+      {:error, _reason} = error -> error
       _recorded_or_none -> :ok
     end
   end
@@ -265,15 +269,12 @@ defmodule SymphonyElixir.Conductor.Grooming do
 
   defp normalize(state), do: state |> String.trim() |> String.downcase()
 
-  # The sub-tickets the ticket already has, each once: the issue's, and its record's.
+  # The sub-tickets the ticket already has, each once: the issue's, and the ones the records name
+  # now, from one read of the store (`TicketRecord.record_and_sub_tickets/2`).
   defp sub_tickets(%Issue{id: issue_id, sub_issues: sub_issues}) do
-    recorded =
-      case RunStore.get_ticket_state(issue_id) do
-        %{sub_issues: recorded} -> recorded
-        _none -> []
-      end
+    {_record, recorded} = TicketRecord.record_and_sub_tickets(issue_id)
 
-    listed = List.wrap(if(is_list(sub_issues), do: sub_issues)) ++ List.wrap(if(is_list(recorded), do: recorded))
+    listed = List.wrap(if(is_list(sub_issues), do: sub_issues)) ++ recorded
     for(%{identifier: identifier} = sub <- listed, is_binary(identifier), do: sub) |> Enum.uniq_by(& &1.identifier)
   end
 
@@ -287,11 +288,10 @@ defmodule SymphonyElixir.Conductor.Grooming do
   def split(repo_key, %Issue{} = issue, opts \\ []), do: Tree.split(repo_key, issue, opts)
 
   @doc """
-  Takes a groomed `issue` out of the old plan flow: a ticket labelled `plan` or `breakdown` loses
-  the label, in the tracker (`opts[:tracker]`, default `SymphonyElixir.Tracker`) and on its record,
-  and a status note says so. `:taken_over` then: the run that was dispatched for it was a breakdown
-  run, which must not start, and the next dispatch starts its first coding run. `:unchanged` for a
-  ticket with no such label.
+  Takes the `plan` (or `breakdown`) label off a groomed `issue`, in the tracker (`opts[:tracker]`,
+  default `SymphonyElixir.Tracker`) and on its record, and a status note says so: the label marked
+  an epic parent before Grooming, which a groomed ticket is not. `:taken_over` then, `:unchanged`
+  for a ticket with no such label.
   """
   @spec take_over(String.t(), Issue.t(), keyword()) :: :taken_over | :unchanged
   def take_over(repo_key, %Issue{id: issue_id, labels: labels} = issue, opts \\ []) do
@@ -304,7 +304,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
       end
 
       _ = RunStore.update_ticket_state(issue_id, %{labels: kept, updated_at: DateTime.utc_now()})
-      text = "Grooming wrote this ticket's plan, so Symphony took the #{Enum.join(plan_labels, " and ")} label off: no separate plan run follows."
+      text = "Grooming wrote this ticket's plan, so Symphony took the #{Enum.join(plan_labels, " and ")} label off."
       _ = TicketEvents.record(repo_key, issue_id, "note", %{text: text, status: true}, idempotency: "grooming.took_over")
       :taken_over
     else

@@ -15,7 +15,7 @@ Place a render tag wherever that block belongs in your flow:
 
 ```liquid
 {% render "pr_feedback_sweep" %}
-{% render "workpad_bootstrap", agent: agent %}
+{% render "issue_context", issue: issue %}
 {% render "dependency_guardrail", lockfile: "pnpm-lock.yaml" %}
 ```
 
@@ -27,10 +27,10 @@ than rendering blank, and an unknown partial name raises `template_render_error`
 
 This catalog is a menu, not a checklist: a repo renders only the blocks it wants.
 Some partials are intentionally left unrendered by a given repo — for example,
-symphony's own `WORKFLOW.md` authors richer, repo-specific versions of
-`workpad_bootstrap` and `reproduce_and_blast_radius` inline in its Step 1 (with
-coverage-gate and `pull`-evidence detail), so it skips those two renders while
-leaner repos still use them. An unrendered partial is available, not dead.
+symphony's own `WORKFLOW.md` authors a richer, repo-specific version of
+`reproduce_and_blast_radius` inline in its Step 1 (with
+coverage-gate and `pull`-evidence detail), so it skips that render while
+leaner repos still use it. An unrendered partial is available, not dead.
 
 This catalog is kept in sync with `priv/playbook/` by
 `test/symphony_elixir/playbook_catalog_test.exs` — edit the partial's
@@ -47,7 +47,18 @@ of `WORKFLOW.md`. Its body is then one line:
 
 Symphony expands that line when it loads the workflow, before Solid parses it. It
 becomes the partials below, each on its slot, with the repo's instruction files
-between them by number:
+between them by number.
+
+The sections that read no ticket come first. The ones that read the ticket follow, after a
+marker line: the partials that take `issue` or `attempt` (`continuation_context`,
+`issue_context`, `ticket_types`), and any instruction file that names
+`issue`, `attempt`, `pr`, `reviewer_comments`, `ci_failure` or `pr_conflict` in a Liquid tag.
+Each group keeps its slot order. The text before the marker is the same for every ticket, so
+the `claude` harness sends it as a system prompt, which the next ticket's session reads from
+the prompt cache instead of paying for it again. Keep ticket variables out of an instruction
+file that should stay in that shared part.
+
+The slots:
 
 | Slot | Partial |
 | --- | --- |
@@ -60,14 +71,11 @@ between them by number:
 | 60 | `pr_feedback_sweep` |
 | 70 | `ci_triage` |
 | 80 | `escape_hatches` |
-| 90 | `parent_tickets` |
-| 94 | `plan_pipeline` (left-trimmed; only for a plan ticket with an `Artifacts wanted` section) |
 | 95 | `review_brief` |
 | 100 | `completion_bar` |
 | 110 | `guardrails` |
 | 120 | `out_of_scope_backlog` |
 | 130 | `dependency_guardrail` (only with `playbook.lockfile`) |
-| 140 | `workpad_template` |
 
 The instruction files are the `NNN-name.md` files in `.symphony/instructions/`, next to
 `WORKFLOW.md`. `NNN` places the file: `041-command-and-output-hygiene.md` comes after
@@ -76,7 +84,7 @@ comes right after that partial. Other files in the directory, such as a `README.
 are left out, and so are symlinks and directories with such a name: an instruction
 file must be a regular file. Each file goes in as written, with a blank line between sections, so it
 uses the same Liquid variables as a `WORKFLOW.md` body (`{{ issue.identifier }}`,
-`{{ agent.workpad_heading }}`) and may render a partial itself. A file must not hold
+`{{ agent.display_name }}`) and may render a partial itself. A file must not hold
 the `{% render "playbook" %}` line.
 
 The front matter's `playbook` map shapes the rest. It stays in `WORKFLOW.md`, so a
@@ -89,7 +97,7 @@ playbook:
   partials:
     ci_triage: false                     # drop a partial
     status_map: 45                       # move one to another slot
-    workpad_bootstrap: 52                # add one the playbook leaves out
+    reproduce_and_blast_radius: 52       # add one the playbook leaves out
 ```
 
 A partial Symphony adds to this list reaches every repo that uses the line, with no
@@ -123,53 +131,30 @@ that still sets the key loads with a deprecation warning. Instruction files stil
 | `ci_triage` | — | Triage protocol for red CI checks at any push gate, and the CI Fix lane. |
 | `completion_bar` | — | Baseline bar that must be satisfied before the handoff to Code Review; repos append their own criteria after the render. |
 | `continuation_context` | `attempt` | Retry-attempt guidance shown when Symphony re-activates an issue that is still in an active state. |
-| `default_posture` | — | General operating posture for an unattended issue run: autonomy, status-first routing, single workpad, planning rigor, and when to stop. |
+| `default_posture` | — | General operating posture for an unattended issue run: autonomy, status-first routing, planning rigor, and when to stop. |
 | `dependency_guardrail` | `lockfile` | Justify dependency changes and keep the lock file diff scoped to the current ticket. |
 | `escape_hatches` | — | What goes to a person (decisions with options) and where a check an agent can't run goes (CI or a QA playbook), then the blocked-access and in-execution clarification escape hatches. A decision request holds the ticket in its phase, which never moves. |
 | `guardrails` | — | Cross-cutting safety and process guardrails for an issue run; repos append repo-specific guardrails after the render. |
-| `issue_context` | `issue` | Standard Linear issue fields, description, recent comments, linked issues, and sub-issues for the agent to act on. |
+| `issue_context` | `issue` | Standard issue fields, description, linked issues, and sub-issues for the agent to act on. |
 | `out_of_scope_backlog` | — | Split work and file out-of-scope improvements as sub-issues of the current issue with linear_create_subissue instead of expanding scope. |
-| `parent_tickets` | — | Plan tickets (label plan, or breakdown, its older name) are groomed into sub-tickets; plan (new, resumed, revised, re-planned) runs never open a PR. The plan handoff waits in Plan Review, a change goes back through Rework, and the epic closes itself in Epic Review. |
-| `plan_pipeline` | `issue` | The stages a plan ticket with an Artifacts wanted section produces before its split (domain brief, journeys, Kano map, screens, decisions, implementation plan), one Linear document each, checked against a rubric per stage and handed over in one review; renders nothing for any other ticket. The split files no Final verification sub-ticket, because the epic closes itself in Epic Review. |
 | `pr_feedback_sweep` | — | Required sweep of all PR feedback channels; every actionable comment must be resolved or answered before the handoff to Code Review. |
 | `reproduce_and_blast_radius` | — | Capture a reproduction/acceptance signal and a blast-radius analysis before the first code edit. |
 | `review_brief` | — | One review brief per ticket, edited in place at every handoff: what to review, what changed, the decisions needed and the move that approves, changes or rejects. |
 | `scoped_tools` | — | How to discover and use the scoped linear_* and github_* tools Symphony injects for the current issue. |
 | `status_map` | — | Canonical Symphony issue state machine and what each state means for the agent. |
-| `ticket_types` | `issue` | Per-type steps for a ticket labelled type:bug, type:feature or plan, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket. |
-| `workpad_bootstrap` | `agent` | Find, reuse, or create the single persistent Linear workpad comment and reconcile it before new work. |
-| `workpad_template` | `agent` | Canonical structure for the persistent workpad comment. |
+| `ticket_types` | `issue` | Per-type steps for a ticket labelled type:bug or type:feature, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket. |
 
-The plan flow in `parent_tickets` (plan run, single plan review, approval
-through `Waiting on sub-tickets`, epic review) is the base of the Director workflow:
-[ADR 0001](adr/0001-director-workflow.md) records the ticket types, the plan stages
-and where a plan's artifacts live.
-
-`parent_tickets`, `escape_hatches`, `completion_bar` and `default_posture` ask for the
+`escape_hatches`, `completion_bar` and `default_posture` ask for the
 review brief at their handoffs, so render `review_brief` in any workflow that renders
 them; `{% render "playbook" %}` already does. The brief is the one comment written for
-the person reviewing; the workpad stays the agent's log.
+the person reviewing.
 
-`plan_pipeline` adds the plan stages to `parent_tickets` for a plan ticket written from the
-Plan template: a domain brief, user journeys, a Kano feature map, screens (a Linear document plus
-one self-contained HTML file) and decisions, each produced only when the ticket checks it under
-`Artifacts wanted`, then the implementation plan. It loads the
-[house standards](standards/house-standards.md), checks each artifact against a rubric and hands
-everything over in one review. [`ticket-templates/examples/plan.md`](ticket-templates/examples/plan.md)
-shows a filled plan ticket and what the run produces. It renders nothing for any other ticket,
-including a plan ticket with no `Artifacts wanted` section, which keeps today's plain split; render
-it with a left-trimming tag right after `parent_tickets`:
-
-```liquid
-{%- render "plan_pipeline", issue: issue %}
-```
-
-`ticket_types` routes a ticket by its type label (`type:bug`, `type:feature` or `plan`) and runs
+`ticket_types` routes a ticket by its type label (`type:bug` or `type:feature`) and runs
 the readiness check on bugs and features. The templates the operator writes those tickets from,
 and the steps to create them in Linear, are in [`ticket-templates/`](ticket-templates/README.md).
-It renders nothing for a ticket with no type label; render it with a left-trimming tag right after
-your Step 0 routing, so an untyped ticket's prompt stays byte-identical. `{% render "playbook" %}`
-already does, on slot 52: number your Step 0 file 51 or lower and your Step 1 file 52 or higher:
+It renders nothing for a ticket with no type label; render it with a left-trimming tag, so an
+untyped ticket's prompt stays byte-identical. `{% render "playbook" %}` already does: it reads the
+ticket, so it comes after the ticket's context, with the other sections that do:
 
 ```liquid
 {%- render "ticket_types", issue: issue %}
@@ -208,17 +193,14 @@ You are working on a Linear ticket `{{ issue.identifier }}`
 {% render "guardrails" %}
 <!-- repo-authored: extra guardrails, e.g. lock-file rule -->
 
-{% render "parent_tickets" %}
-{%- render "plan_pipeline", issue: issue %}
 {% render "review_brief" %}
 {% render "out_of_scope_backlog" %}
 {% render "dependency_guardrail", lockfile: "<your-lock-file>" %}
-{% render "workpad_template", agent: agent %}
 ```
 
-Leaner repos can also render `workpad_bootstrap` and `reproduce_and_blast_radius`
-instead of authoring those steps inline; repos with richer, repo-specific Step 1
-detail (pull/sync evidence, coverage planning) keep them inline and interleave the
+Leaner repos can also render `reproduce_and_blast_radius`
+instead of authoring that step inline; repos with richer, repo-specific Step 1
+detail (pull/sync evidence, coverage planning) keep it inline and interleave the
 repo-specific prose.
 
 ## Extending a block

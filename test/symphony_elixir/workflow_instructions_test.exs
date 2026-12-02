@@ -60,10 +60,12 @@ defmodule SymphonyElixir.WorkflowInstructionsTest do
       {% render "playbook" %}
       """)
 
-    write!(dir, "agents/prompt/045-repo-rules.md", "## Repo rules for `{{ issue.identifier }}`\n")
+    write!(dir, "agents/prompt/045-repo-rules.md", "## Repo rules\n")
+    write!(dir, "agents/prompt/046-ticket-rules.md", "## Rules for `{{ issue.identifier }}`\n")
 
     assert {:ok, preview} = WorkflowPreview.render(file: path)
-    assert preview =~ ~r/## Prerequisite: scoped Linear and GitHub tools.*## Repo rules for `ABC-123`.*## Status map/s
+    # A file that reads the ticket comes after the marker, with the ticket's own sections.
+    assert preview =~ ~r/## Prerequisite: scoped Linear and GitHub tools.*## Repo rules\n.*## Status map.*<!-- symphony:ticket -->.*Issue context:.*## Rules for `ABC-123`/s
     refute preview =~ "Dependency-change guardrail"
   end
 
@@ -71,7 +73,8 @@ defmodule SymphonyElixir.WorkflowInstructionsTest do
     path = write!(dir, "WORKFLOW.md", "Intro\n{% render \"playbook\" %}\n")
 
     assert {:ok, %{prompt: prompt, config: %{}}} = Workflow.load(path)
-    assert prompt =~ ~s(Intro\n{% render "continuation_context", attempt: attempt %})
+    assert prompt =~ ~s(Intro\n{% render "default_posture" %})
+    assert prompt =~ ~s({{ ticket_marker }}\n\n{% render "continuation_context", attempt: attempt %})
   end
 
   # An instruction file is agent-editable, so none of its bytes may reach the config: a

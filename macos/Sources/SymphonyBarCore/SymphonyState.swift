@@ -253,8 +253,6 @@ public struct StateSnapshot: Equatable {
     public struct WaitingTicket: Equatable {
         /// What the operator is asked for.
         public enum Kind: Equatable {
-            /// A plan waiting for approval.
-            case plan
             /// A pull request to review.
             case pr
             /// A decision an agent asked for with `linear_request_human_action`.
@@ -268,7 +266,6 @@ public struct StateSnapshot: Equatable {
 
             public init(_ text: String?) {
                 switch text {
-                case "plan"?: self = .plan
                 case "pr"?: self = .pr
                 case "action"?: self = .action
                 case "clarify"?: self = .clarify
@@ -280,7 +277,6 @@ public struct StateSnapshot: Equatable {
             /// The Inbox kind, nil for one this app doesn't know.
             public var inboxKind: InboxItem.Kind? {
                 switch self {
-                case .plan: .plan
                 case .pr: .pr
                 case .action: .action
                 case .clarify: .clarify
@@ -419,6 +415,10 @@ public struct StateSnapshot: Equatable {
         /// Try Now checks a paused hold before its reset: one held run goes out first. A hold already checking, or a
         /// headroom hold the provider never refused, has nothing to try.
         public var canTryNow: Bool { phase == .paused }
+
+        /// Lift Hold lifts a reserve (headroom) hold at once (TP-1604): the provider never refused a run, so nothing is
+        /// tried, and the hold stays lifted on its window until the window resets or the reserve changes.
+        public var canLift: Bool { phase == .headroom }
 
         public init(
             provider: String = "anthropic",
@@ -630,8 +630,16 @@ public struct DispatchShadowReport: Equatable {
         }
     }
 
-    /// `dispatch.source`: `poll` or `record`.
-    public var source: DispatchSettings.Source
+    /// What the dispatcher read its candidates from when the report was made.
+    public enum Source: String, Equatable {
+        /// The Linear poll's cache.
+        case poll
+        /// Symphony's ticket records.
+        case record
+    }
+
+    /// Where dispatch read its candidates from: `poll` or `record`.
+    public var source: Source
     /// `dispatch.shadow_window`: how many cycles `windowDifferences` counts over.
     public var window: Int
     public var cyclesCompared: Int
@@ -643,7 +651,7 @@ public struct DispatchShadowReport: Equatable {
     public var recent: [Difference]
 
     public init(
-        source: DispatchSettings.Source = .poll,
+        source: Source = .poll,
         window: Int = DispatchSettings.defaultShadowWindow,
         cyclesCompared: Int = 0,
         cyclesWithDifferences: Int = 0,
@@ -689,7 +697,7 @@ public struct DispatchShadowReport: Equatable {
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         guard let wire = (try? decoder.decode(State.self, from: data))?.dispatchShadow else { return nil }
         return DispatchShadowReport(
-            source: wire.source.flatMap(DispatchSettings.Source.init(rawValue:)) ?? .poll,
+            source: wire.source.flatMap(Source.init(rawValue:)) ?? .poll,
             window: wire.window ?? DispatchSettings.defaultShadowWindow,
             cyclesCompared: wire.cyclesCompared ?? 0,
             cyclesWithDifferences: wire.cyclesWithDifferences ?? 0,

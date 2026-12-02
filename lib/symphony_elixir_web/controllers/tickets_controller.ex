@@ -6,7 +6,8 @@ defmodule SymphonyElixirWeb.TicketsController do
       GET /api/v1/tickets?repo=&epic=&phase=&situation=&label=&priority=&since=&columns=&sort=&direction=
 
   answers `{"view": view | null, "filters", "columns": [column], "sort", "count", "tickets": [row]}`:
-  each row the ticket's `issue_id` and the columns asked for, by name. Inline filters take
+  each row the ticket's `issue_id`, its external `references` (`system`, `key`, `url`) and the columns
+  asked for, by name. Inline filters take
   comma-separated values (`SymphonyElixir.Views.query/1`); `view` and inline parameters don't mix.
   An unknown view is `404` `view_not_found`; a malformed query, or `view` with inline parameters,
   is `400` `invalid_query`. The situations come from what the orchestrator holds now: when its

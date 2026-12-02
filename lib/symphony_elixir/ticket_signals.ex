@@ -19,8 +19,7 @@ defmodule SymphonyElixir.TicketSignals do
   the ticket's repo at once (`SymphonyElixir.Orchestrator.request_refresh/2`), and writes the phase it
   entered on the ticket's record before its event (`record_phase/3`), the one place a move writes the
   record's phase. `SymphonyElixir.TransitionGuard` and `SymphonyElixir.DirectorMoves` call it before
-  Linear is asked, so the record holds a move before Linear's board shows it. A phase written into
-  `Plan Review` starts the capture of the plan's brief on the record (`SymphonyElixir.PlanBrief`).
+  Linear is asked, so the record holds a move before Linear's board shows it.
 
   An event that ends what a question belonged to withdraws the questions nobody needs any more once
   it is written (`SymphonyElixir.Questions.withdraw_lapsed/3`): a `merge settled` move, a move into
@@ -30,11 +29,11 @@ defmodule SymphonyElixir.TicketSignals do
 
   require Logger
 
-  alias SymphonyElixir.{Config, Orchestrator, PlanBrief, Questions, RunStore, TicketEvents, TicketState}
+  alias SymphonyElixir.{Config, Orchestrator, Questions, RunStore, TicketEvents, TicketState}
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixirWeb.ObservabilityPubSub
 
-  @phase_signals ["claim", "ci fix return", "rework answered", "review verdict", "merge settled", "restart", "deprioritized"]
+  @phase_signals ["claim", "ci fix return", "rework answered", "review verdict", "merge settled", "restart"]
   @mirrored_signals ["decision requested", "unblocked", "dispatch_loop", "ci_wait"]
   @review_signals ["code_review", "qa", "epic_review"]
   # A review's move signal that pauses the ticket on a decision instead of moving it.
@@ -43,8 +42,7 @@ defmodule SymphonyElixir.TicketSignals do
     "code_review" => "Code Review",
     "qa" => "QA",
     "epic_review" => "Epic Review",
-    "ci_fix" => "CI Fix",
-    "plan_review" => "Plan Review"
+    "ci_fix" => "CI Fix"
   }
   @notes %{
     "ci_wait_started" => "Waiting for CI",
@@ -95,11 +93,11 @@ defmodule SymphonyElixir.TicketSignals do
   @doc """
   Writes `phase` as the record's phase (`TicketState.put_phase/4`), owned by Symphony
   (`phase_owner: :symphony`), creating the record when none exists, and leaves every other field as it
-  is: `linear_updated_at` stays, so a later read of Linear still wins on the facts it owns. A phase
+  is. Its parent, whose sub-tickets are derived from records like this one, is announced as changed
+  (`announce_parent/1`). A phase
   written is announced as a change of the record's `phase`
   (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), so the PR watcher
-  re-decides the ticket at once, and a phase written into `Plan Review` starts the capture of the
-  plan's brief (`SymphonyElixir.PlanBrief.entered/4`). A record already in `phase` only takes the
+  re-decides the ticket at once. A record already in `phase` only takes the
   ownership, keeping when its phase was written, and is announced as nothing new. Best-effort like every
   recording here: a store failure is logged and swallowed. No-ops without a repo key, an issue id or
   a phase.
@@ -109,6 +107,233 @@ defmodule SymphonyElixir.TicketSignals do
     do: write_phase(repo_key, issue_id, phase)
 
   def record_phase(_repo_key, _issue_id, _phase), do: :ok
+
+  @doc """
+  Tells the readers of the ticket `issue_id`'s parent that its sub-tickets changed: the parent's
+  record is announced as a change of its `sub_issues`
+  (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), so dispatch considers
+  it at once when a sub-ticket ends. Nothing is written on the parent: its sub-tickets are derived
+  from the records that name it (`SymphonyElixir.TicketState.sub_tickets/2`), which this ticket's
+  record is one of. A ticket with no parent, or whose parent Symphony holds no record of, announces
+  nothing. Best-effort like every recording here.
+
+  The parent is the ticket whose own identifier is the one the child's record names, else the one
+  holding it as an external reference's key (Linear's key of a ticket with a Symphony identifier).
+  """
+  @spec announce_parent(String.t()) :: :ok
+  def announce_parent(issue_id) when is_binary(issue_id) do
+    with %{} = stored <- RunStore.get_ticket_state(issue_id),
+         %{parent: %{identifier: parent_identifier}} <- TicketState.normalize(stored),
+         records when is_list(records) <- RunStore.list_all_ticket_states(),
+         %{issue_id: parent_id} = parent when is_binary(parent_id) <- parent_record(records, parent_identifier) do
+      ObservabilityPubSub.broadcast_ticket_record_changed(Map.get(parent, :repo_key), parent_id, [:sub_issues])
+    end
+
+    :ok
+  end
+
+  defp parent_record(records, key) do
+    Enum.find(records, &(Map.get(&1, :issue_identifier) == key)) || Enum.find(records, &TicketState.known_as?(&1, key))
+  end
+
+  @doc """
+  Names the ticket `issue_id` by its own identifier on its sub-tickets' records: a sub-ticket filed
+  before it names its parent by the parent's Linear key (what the sub-ticket's read said), which a
+  ticket with a Symphony identifier holds only as its `linear` reference's key. Each such record's
+  parent takes the ticket's own identifier, so its sub-tickets list under it. A ticket whose
+  identifier is its Linear key changes nothing. Best-effort like every recording here.
+  """
+  @spec adopt_sub_tickets(String.t()) :: :ok
+  def adopt_sub_tickets(issue_id) when is_binary(issue_id) do
+    with %{} = stored <- RunStore.get_ticket_state(issue_id),
+         %{issue_identifier: identifier} = parent when is_binary(identifier) <- TicketState.normalize(stored),
+         [_ | _] = keys <- for(%{key: key} <- parent.references, is_binary(key), key != identifier, do: key),
+         records when is_list(records) <- RunStore.list_all_ticket_states() do
+      for record <- records,
+          %{parent: %{identifier: named} = link} = child <- [TicketState.normalize(record)],
+          named in keys do
+        name_parent(child.issue_id, %{link | identifier: identifier})
+      end
+    end
+
+    :ok
+  end
+
+  defp name_parent(issue_id, link) do
+    action = "name the parent #{link.identifier} on the record of issue_id=#{issue_id}"
+    issue_id |> RunStore.update_ticket_state(%{parent: link}) |> log_error(action)
+  end
+
+  @parents_marker "ticket_signals.parents_backfilled"
+
+  @doc """
+  Puts the sub-ticket `child` (its `id` and `identifier`) under `parent` (its `identifier`, and its
+  `title` when known) on the sub-ticket's own record, the one place that says so, and announces the
+  parent as changed (`announce_parent/1`): what `backfill_parents/0` and `backfill_listed_parents/1` do for a sub-ticket Symphony filed before its record
+  named its parent. (A sub-ticket filed now has its parent on the record it is created with,
+  `SymphonyElixir.TicketCreation.file/2`.) The record is created when the ticket has none
+  yet: the read that files it keeps the parent already there. Linear is never read for it.
+  Best-effort like every recording here. No-ops without a repo key, an id or a parent's identifier.
+  """
+  @spec record_parent(String.t() | nil, map(), map()) :: :ok
+  def record_parent(repo_key, %{id: child_id} = child, %{identifier: parent_identifier} = parent)
+      when is_binary(repo_key) and is_binary(child_id) and is_binary(parent_identifier) do
+    link = %{identifier: parent_identifier, title: Map.get(parent, :title)}
+
+    case write_parent(repo_key, child_id, Map.get(child, :identifier), link) do
+      :ok -> announce_parent(child_id)
+      :unchanged -> :ok
+      error -> log_error(error, "write the parent #{parent_identifier} on the record of issue_id=#{child_id}")
+    end
+  end
+
+  def record_parent(_repo_key, _child, _parent), do: :ok
+
+  defp write_parent(repo_key, child_id, child_identifier, link) do
+    case RunStore.get_ticket_state(child_id) do
+      {:error, _reason} = error ->
+        error
+
+      nil ->
+        repo_key
+        |> TicketState.new(child_id, %{issue_identifier: child_identifier, parent: link})
+        |> RunStore.put_ticket_state()
+
+      record ->
+        if same_parent?(record, link.identifier),
+          do: :unchanged,
+          else: RunStore.update_ticket_state(child_id, %{parent: link})
+    end
+  end
+
+  defp same_parent?(record, parent_identifier), do: match?(%{parent: %{identifier: ^parent_identifier}}, TicketState.normalize(record))
+
+  @doc """
+  Once: every sub-ticket Symphony filed before it wrote the parent on the sub-ticket's record
+  (`record_parent/3`) gets it now, from the `ticket.filed` events of kind `split_off` its parent's
+  history holds. A sub-ticket with no record yet, or one that already names a parent, is left as it
+  is. Returns how many records took a parent.
+  """
+  @spec backfill_parents() :: non_neg_integer()
+  def backfill_parents do
+    case RunStore.get_marker(@parents_marker) do
+      nil ->
+        linked = link_filed_sub_tickets()
+        _ = RunStore.put_marker(@parents_marker, DateTime.utc_now())
+        Logger.info("Put #{linked} sub-ticket(s) Symphony filed under their parent on their records")
+        linked
+
+      _done_or_unreadable ->
+        0
+    end
+  end
+
+  defp link_filed_sub_tickets do
+    records = for record <- List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])), do: TicketState.normalize(record)
+    by_id = Map.new(records, &{&1.issue_id, &1})
+    by_identifier = Map.new(records, &{&1.issue_identifier, &1})
+    filed = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_events(types: ["ticket.filed"]), do: []))
+
+    Enum.count(filed, fn event ->
+      with %{kind: "split_off", identifier: identifier} <- event.payload,
+           %{issue_identifier: parent_identifier} = parent when is_binary(parent_identifier) <- Map.get(by_id, event.issue_id),
+           %{parent: nil, issue_id: child_id, repo_key: repo_key} <- Map.get(by_identifier, identifier) do
+        :ok = record_parent(repo_key, %{id: child_id, identifier: identifier}, %{identifier: parent_identifier, title: parent.title})
+        true
+      else
+        _not_a_sub_ticket_to_link -> false
+      end
+    end)
+  end
+
+  @listed_parents_marker "ticket_signals.listed_parents_backfilled"
+
+  @doc """
+  Once: every sub-ticket a parent's record lists (the `sub_issues` a read of Linear once copied onto
+  it, which no build keeps any more) and whose own record names no parent gets it (the parent's
+  identifier and title, `record_parent/3`): a sub-ticket a person filed in Linear under a parent
+  never had it. A listed sub-ticket Symphony holds no record of gets one that names its parent, so
+  the parent's sub-tickets and their count do not shrink. An open one is filed by the next poll's
+  reconcile from a by-id read (`SymphonyElixir.TicketObservation`). One the list says ended (a state
+  in `opts[:terminal_states]`, default the settings') is no new work: its record takes that state
+  as its phase and counts as filed (`observed_at`), so no read of Linear is made for it, dispatch
+  leaves it out as terminal, and it holds no place in the queue. A sub-ticket whose record already
+  names a parent keeps it; one listed with neither a record nor an id can get no record. After this, a ticket's sub-tickets are derived from the sub-tickets' records alone
+  (`SymphonyElixir.TicketState.sub_tickets/2`) and the stored list is read by nothing. Returns how
+  many records took a parent.
+  """
+  @spec backfill_listed_parents(keyword()) :: non_neg_integer()
+  def backfill_listed_parents(opts \\ []) do
+    case RunStore.get_marker(@listed_parents_marker) do
+      nil ->
+        terminal = opts |> Keyword.get_lazy(:terminal_states, fn -> Config.settings!().tracker.terminal_states end) |> MapSet.new(&normalize/1)
+        linked = link_listed_sub_tickets(terminal)
+        _ = RunStore.put_marker(@listed_parents_marker, DateTime.utc_now())
+        Logger.info("Put #{linked} sub-ticket(s) a parent's record listed under their parent on their own records")
+        linked
+
+      _done_or_unreadable ->
+        0
+    end
+  end
+
+  defp link_listed_sub_tickets(terminal) do
+    records = for record <- List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: [])), do: TicketState.normalize(record)
+
+    listed =
+      for %{issue_identifier: parent_identifier} = parent when is_binary(parent_identifier) <- records,
+          sub <- parent.sub_issues,
+          do: {parent, sub, listed_record(records, sub)}
+
+    # In the order the sub-tickets hold in the queue now (then by identifier), which each keeps among
+    # the sub-tickets of its parent as its record joins them.
+    listed
+    |> Enum.sort_by(fn {_parent, sub, record} ->
+      sort_key = record && record.sort_key
+      {is_nil(sort_key), sort_key, sub.identifier}
+    end)
+    |> Enum.count(&link_listed(&1, terminal))
+  end
+
+  # The listed sub-ticket's own record; nil when Symphony holds none. The list holds what a read of
+  # Linear said: Linear's id and key, which a ticket with a Symphony-issued id and identifier holds
+  # as its `linear` reference. So it is found by that reference's id or its own id, else by its own
+  # identifier or a key it is known as.
+  defp listed_record(records, sub), do: listed_by_id(records, sub.id) || listed_by_key(records, sub.identifier)
+
+  defp listed_by_id(_records, nil), do: nil
+  defp listed_by_id(records, id), do: Enum.find(records, &(TicketState.linear_id(&1) == id)) || Enum.find(records, &(&1.issue_id == id))
+
+  defp listed_by_key(_records, nil), do: nil
+  defp listed_by_key(records, key), do: Enum.find(records, &(&1.issue_identifier == key)) || Enum.find(records, &TicketState.known_as?(&1, key))
+
+  # Its record names no parent: it takes this one.
+  defp link_listed({parent, _sub, %{parent: nil} = record}, _terminal),
+    do: put_listed_parent(record.repo_key, record.issue_id, record.issue_identifier, parent)
+
+  # Symphony holds no record of it: it gets one that names its parent. An open one is left for the
+  # reconcile to file; an ended one is filed here, in the state the list says.
+  defp link_listed({parent, %{id: id} = sub, nil}, terminal) when is_binary(id) do
+    if MapSet.member?(terminal, normalize(sub.state)),
+      do: file_ended(parent, sub),
+      else: put_listed_parent(parent.repo_key, id, sub.identifier, parent)
+  end
+
+  # It already names a parent, or it has neither a record nor an id.
+  defp link_listed(_listed, _terminal), do: false
+
+  defp file_ended(parent, sub) do
+    filed = %{issue_identifier: sub.identifier, phase: sub.state, observed_at: DateTime.utc_now()}
+    link = %{identifier: parent.issue_identifier, title: parent.title}
+    written = parent.repo_key |> TicketState.new(sub.id, Map.put(filed, :parent, link)) |> RunStore.put_ticket_state()
+    :ok = if written == :ok, do: announce_parent(sub.id), else: log_error(written, "file the ended sub-ticket issue_id=#{sub.id}")
+    written == :ok
+  end
+
+  defp put_listed_parent(repo_key, id, identifier, parent) do
+    :ok = record_parent(repo_key, %{id: id, identifier: identifier}, %{identifier: parent.issue_identifier, title: parent.title})
+    true
+  end
 
   @doc """
   The phase the ticket's record holds, read before a move writes its target (`record_phase/3`) so
@@ -227,11 +452,10 @@ defmodule SymphonyElixir.TicketSignals do
   signal maps to carries `signal`, the name it mirrors, except a `note`, whose text names it.
 
     * A phase move (`claim`, `ci fix return`, `rework answered`, `review verdict`, `merge settled`, `restart`,
-      `deprioritized`, a `handoff` or `decision returned` that moved the ticket, the idle park's
-      `blocked`, a review's move after its verdict, a sub-issue's `plan verdict`) is
-      `phase.entered`, in the phase it entered.
+      a `handoff` or `decision returned` that moved the ticket, the idle park's
+      `blocked`, a review's move after its verdict) is `phase.entered`, in the phase it entered.
     * A tool hook's or the runner's `handoff` is `attempt.pushed`, keyed by its head.
-    * `fix verdict` and a plan parent's `plan verdict` are `verdict.recorded`.
+    * `fix verdict` is `verdict.recorded`.
     * A held `blocked` or `handoff_missing`, `unblocked`, `dispatch_loop`, `ci_wait`,
       `decision requested`, a review's merge confirmation or escalation, and a Decide that moved
       nothing are `:mirrored`.
@@ -290,12 +514,6 @@ defmodule SymphonyElixir.TicketSignals do
   end
 
   defp map_signal("fix verdict" = name, details), do: verdict("ci_fix", text(details, :outcome), text(details, :head), name)
-
-  defp map_signal("plan verdict" = name, details) do
-    if text(details, :sub_issue),
-      do: phase_entered(name, details),
-      else: verdict("plan_review", text(details, :outcome), nil, name)
-  end
 
   defp map_signal("decision returned" = name, details) do
     if text(details, :move) == "decide" and text(details, :from) == text(details, :to),
@@ -483,7 +701,7 @@ defmodule SymphonyElixir.TicketSignals do
     case moved do
       :ok ->
         :ok = ObservabilityPubSub.broadcast_ticket_record_changed(repo_key, issue_id, [:phase])
-        PlanBrief.entered(repo_key, issue_id, phase)
+        :ok = announce_parent(issue_id)
 
       unchanged when unchanged in [:unchanged, :owned] ->
         :ok
@@ -504,6 +722,8 @@ defmodule SymphonyElixir.TicketSignals do
 
   defp projection_written(:ok, _action, _issue_id), do: :ok
   defp projection_written(error, action, issue_id), do: log_error(error, "#{action} a pending projection on issue_id=#{issue_id}")
+
+  defp log_error(:ok, _action), do: :ok
 
   defp log_error({:error, reason}, action) do
     Logger.warning("Failed to #{action}: #{inspect(reason)}")

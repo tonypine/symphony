@@ -33,6 +33,16 @@ defmodule SymphonyElixir.RunStore do
   @learnings_table :symphony_run_store_learnings
   # The saved views of the Tickets page, by id (`SymphonyElixir.Views`).
   @views_table :symphony_run_store_views
+  # Each repo's ticket sequence (`SymphonyElixir.TicketIssuer`): repo key -> the last number issued,
+  # and every identifier issued, by the internal ticket id it was issued with.
+  @ticket_sequence_table :symphony_run_store_ticket_sequences
+  @issued_identifier_table :symphony_run_store_issued_identifiers
+  # Every usage reading Symphony received (`SymphonyElixir.UsageReadings`), append-only and in time
+  # order: keyed by its received time in microseconds and a unique integer, so two readings of the
+  # same window at the same instant are two rows. Readings older than the retention are dropped at
+  # start and on each append.
+  @usage_readings_table :symphony_run_store_usage_readings
+  @usage_reading_retention_days 90
   @eval_log_attributes [:key, :repo_key, :eval_id, :outcome, :agent_kind, :issue_label, :date, :record]
   @eval_log_indexes [:repo_key, :outcome, :agent_kind, :issue_label, :date]
   @learning_attributes [:key, :repo_key, :created_at, :record]
@@ -53,7 +63,10 @@ defmodule SymphonyElixir.RunStore do
     {@learnings_table, @learning_attributes, [index: @learning_indexes]},
     {@ticket_events_table, @ticket_event_attributes, [type: :bag, index: @ticket_event_indexes]},
     {@artifacts_table, [:key, :repo_key, :issue_id, :record], [index: [:repo_key]]},
-    {@views_table, [:id, :record], []}
+    {@views_table, [:id, :record], []},
+    {@ticket_sequence_table, [:repo_key, :last_number], []},
+    {@issued_identifier_table, [:ticket_id, :repo_key, :record], [index: [:repo_key]]},
+    {@usage_readings_table, [:key, :provider, :window, :record], [type: :ordered_set]}
   ]
   @data_tables Enum.map(@tables, fn {table, _attributes, _opts} -> table end)
   @codex_totals_key :codex_totals
@@ -68,11 +81,15 @@ defmodule SymphonyElixir.RunStore do
   # markers of the one-time placement of the records a release before kept without a place
   # (`place_queue/0`) and of the conversion of those places to sort keys (`key_queue/0`).
   @queue_lock_key :queue_order
+  # The row every filing of a Linear issue under an issued identity locks (`file_ticket/4`), so two
+  # reads of the same new issue at once file one ticket.
+  @ticket_intake_lock_key :ticket_intake
   @queue_tail_key :queue_tail
   @queue_placed_marker "queue_placed_v1"
   @queue_keyed_marker "queue_keys_v1"
   @director %{kind: :person, name: "Director"}
   @usage_limits_key :usage_limits
+  @headroom_lifts_key :headroom_lifts
   @unpaused %{paused: false, reason: nil, paused_at: nil}
   @quality_gate_cache_key :quality_gate_cache
   @quality_gate_comment_keys_key :quality_gate_comment_keys
@@ -530,29 +547,6 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
-  # When Symphony itself last moved an issue's state in Linear. Symphony and the person reviewing
-  # can share one Linear user, so the issue's history alone cannot tell their moves apart.
-  @spec put_own_state_move(String.t(), DateTime.t()) :: :ok | {:error, term()}
-  def put_own_state_move(issue_id, %DateTime{} = at) when is_binary(issue_id) do
-    with :ok <- ensure_started() do
-      durable_transaction(fn ->
-        :mnesia.write({@totals_table, own_state_move_key(issue_id), at})
-        :ok
-      end)
-    end
-  end
-
-  def put_own_state_move(_issue_id, _at), do: {:error, :invalid_own_state_move}
-
-  @spec get_own_state_move(String.t()) :: DateTime.t() | nil | {:error, term()}
-  def get_own_state_move(issue_id) when is_binary(issue_id) do
-    with :ok <- ensure_started() do
-      transaction(fn -> read_own_state_move(issue_id) end)
-    end
-  end
-
-  def get_own_state_move(_issue_id), do: {:error, :invalid_issue_id}
-
   # An issue Symphony moved to the waiting state because its pull request merged with a sub-issue
   # open. Only such an issue is moved to Done once its sub-issues finish (see `SubIssueWait`).
   @spec put_merged_wait(String.t()) :: :ok | {:error, term()}
@@ -877,6 +871,30 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Deletes the ticket's stored events whose `id` is among `ids`, in one durable transaction: a
+  one-time cleanup of events an earlier release wrote (`SymphonyElixir.TicketEvents.EchoCleanup`).
+  Every other event stays as it is, with its `seq`, and an id the ticket does not hold is ignored.
+  """
+  @spec delete_ticket_events(String.t(), [String.t()]) :: :ok | {:error, term()}
+  def delete_ticket_events(_issue_id, []), do: :ok
+
+  def delete_ticket_events(issue_id, ids) when is_binary(issue_id) and is_list(ids) do
+    ids = MapSet.new(ids)
+
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        @ticket_events_table
+        |> :mnesia.read(issue_id, :write)
+        |> Enum.filter(&ticket_event_row_in?(&1, ids))
+        |> Enum.each(&:mnesia.delete_object/1)
+      end)
+    end
+  end
+
+  defp ticket_event_row_in?({@ticket_events_table, _key, _repo_key, _issue_id, _run_id, _type, _seq, record}, ids),
+    do: MapSet.member?(ids, Event.normalize(record).id)
+
+  @doc """
   Adds `artifact_ids` to the artifacts of the ticket's stored event `seq`, in one durable transaction:
   files that exist only after the event was written (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
   Everything else about the event stays, an id it already holds is not added twice, and a `seq` the
@@ -1107,23 +1125,22 @@ defmodule SymphonyElixir.RunStore do
 
   @doc """
   Appends the decisions in `entries` the ticket's record does not hold yet
-  (`TicketState.put_decisions/4`), and returns the record's whole list. A record that holds no
-  decision yet takes the `backfill` ones first. A record is created only when a decision is added.
+  (`TicketState.put_decisions/3`), and returns the record's whole list. A record is created only
+  when a decision is added.
   The read-modify-write runs in one durable transaction, so two writers never record a decision
   twice.
   """
-  @spec record_ticket_decisions(String.t(), String.t(), [map()], [map()]) ::
+  @spec record_ticket_decisions(String.t(), String.t(), [map()]) ::
           {:ok, [TicketState.decision()]} | {:error, term()}
-  def record_ticket_decisions(repo_key, issue_id, entries, backfill)
-      when is_binary(issue_id) and is_list(entries) and is_list(backfill) do
+  def record_ticket_decisions(repo_key, issue_id, entries) when is_binary(issue_id) and is_list(entries) do
     with {:ok, repo_key} <- normalize_repo_key(repo_key),
          :ok <- ensure_started() do
-      durable_transaction(fn -> write_ticket_decisions(repo_key, issue_id, entries, backfill) end)
+      durable_transaction(fn -> write_ticket_decisions(repo_key, issue_id, entries) end)
       |> unwrap_nested_error()
     end
   end
 
-  def record_ticket_decisions(_repo_key, _issue_id, _entries, _backfill), do: {:error, :invalid_issue_id}
+  def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :invalid_issue_id}
 
   @doc """
   Marks the path-unlock grants in `ids` as used by `run_id` in the ticket's record
@@ -1368,6 +1385,59 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Appends one usage reading (`SymphonyElixir.UsageReadings`): a map with at least `received_at` (a
+  `DateTime`), `provider` and `window`. It never replaces another reading, an identical one
+  included. In the same transaction it drops the readings received more than
+  #{@usage_reading_retention_days} days before this one.
+  """
+  @spec append_usage_reading(map()) :: :ok | {:error, term()}
+  def append_usage_reading(%{received_at: %DateTime{} = received_at, provider: provider, window: window} = reading)
+      when is_binary(provider) and is_binary(window) do
+    with :ok <- ensure_started() do
+      key = {DateTime.to_unix(received_at, :microsecond), System.unique_integer([:monotonic, :positive])}
+
+      transaction(fn ->
+        drop_usage_readings_before(received_at)
+        :mnesia.write({@usage_readings_table, key, provider, window, reading})
+      end)
+    end
+  end
+
+  def append_usage_reading(_reading), do: {:error, :invalid_usage_reading}
+
+  @doc """
+  The usage readings kept, oldest first. Options, each optional: `provider`, `window`, and `since`
+  and `until` (`DateTime`s, inclusive bounds on the received time).
+  """
+  @spec list_usage_readings(keyword()) :: [map()] | {:error, term()}
+  def list_usage_readings(opts \\ []) when is_list(opts) do
+    head = {@usage_readings_table, {:"$1", :_}, Keyword.get(opts, :provider) || :_, Keyword.get(opts, :window) || :_, :"$2"}
+    guards = usage_reading_bound(:>=, Keyword.get(opts, :since)) ++ usage_reading_bound(:"=<", Keyword.get(opts, :until))
+
+    with :ok <- ensure_started() do
+      transaction(fn -> :mnesia.select(@usage_readings_table, [{head, guards, [:"$2"]}]) end)
+    end
+  end
+
+  defp usage_reading_bound(_operator, nil), do: []
+  defp usage_reading_bound(operator, %DateTime{} = at), do: [{operator, :"$1", DateTime.to_unix(at, :microsecond)}]
+
+  # The table is ordered by received time, so the old readings are its first keys.
+  defp drop_usage_readings_before(%DateTime{} = now) do
+    cutoff = now |> DateTime.add(-@usage_reading_retention_days * 86_400, :second) |> DateTime.to_unix(:microsecond)
+
+    @usage_readings_table
+    |> :mnesia.first()
+    |> old_usage_reading_keys(cutoff, [])
+    |> Enum.each(&:mnesia.delete({@usage_readings_table, &1}))
+  end
+
+  defp old_usage_reading_keys({received_us, _unique} = key, cutoff, keys) when received_us < cutoff,
+    do: old_usage_reading_keys(:mnesia.next(@usage_readings_table, key), cutoff, [key | keys])
+
+  defp old_usage_reading_keys(_key, _cutoff, keys), do: keys
+
+  @doc """
   Deprecated, kept for one release: the Director's Pause and Resume of all dispatch are reasons of
   Symphony's pause (`SymphonyElixir.Pauses`, subject `:symphony`). `true` sets the reason
   `reason` gives (`Pauses.dispatch_reason/1`); `false` clears the Director's and an update's.
@@ -1610,6 +1680,180 @@ defmodule SymphonyElixir.RunStore do
     with :ok <- ensure_started() do
       transaction(&read_usage_limits/0)
     end
+  end
+
+  @doc """
+  Replaces the reserve holds a person lifted, keyed by `{provider, scope}` like the holds, each with
+  the window it was lifted on and that window's `resets_at`. Kept beside the holds, so a lift
+  outlives a restart as a hold does.
+  """
+  @spec put_headroom_lifts(map()) :: :ok | {:error, term()}
+  def put_headroom_lifts(lifts) when is_map(lifts) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn -> write_pause_entry(@headroom_lifts_key, lifts) end)
+    end
+  end
+
+  @spec get_headroom_lifts() :: map() | {:error, term()}
+  def get_headroom_lifts do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_pause_entry(@headroom_lifts_key) end)
+    end
+  end
+
+  @doc """
+  Issues the next number of `repo_key`'s ticket sequence to `ticket_id`, with the identifier
+  `prefix`, a dash and the number (`SY-3`). The number and the issued identifier are written in one
+  durable transaction before they are returned: two calls at once never get the same number, and a
+  restart continues after the last one issued. The sequence belongs to the repo, so a new prefix
+  continues its numbers, and an identifier already issued is never written again.
+  """
+  @spec issue_ticket_number(String.t(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def issue_ticket_number(repo_key, ticket_id, prefix) when is_binary(ticket_id) and is_binary(prefix) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      issued_at = DateTime.utc_now()
+      durable_transaction(fn -> write_next_ticket_number(repo_key, ticket_id, prefix, issued_at) end)
+    end
+  end
+
+  # Inside the transaction: the sequence's row is read with a write lock, so a call at the same time
+  # waits for this one and reads the number it wrote.
+  defp write_next_ticket_number(repo_key, ticket_id, prefix, issued_at) do
+    number =
+      case :mnesia.read(@ticket_sequence_table, repo_key, :write) do
+        [{@ticket_sequence_table, ^repo_key, last}] -> last + 1
+        [] -> 1
+      end
+
+    issued = %{ticket_id: ticket_id, repo_key: repo_key, number: number, identifier: "#{prefix}-#{number}", issued_at: issued_at}
+    :mnesia.write({@ticket_sequence_table, repo_key, number})
+    :mnesia.write({@issued_identifier_table, ticket_id, repo_key, issued})
+    {:ok, issued}
+  end
+
+  @doc """
+  Files the ticket of the Linear issue `linear_id` under a Symphony-issued identity, unless a record
+  already holds that issue: the find and the create are one durable transaction, under a write lock
+  every filing takes, so two reads of the same new issue at once (a poll and its webhook) file one
+  ticket and issue one number.
+
+  When a record's `linear` reference (or its own id) is `linear_id`, that record is returned as
+  `{:ok, {:held, record}}` and nothing is written or issued. Otherwise the next number of `repo_key`'s
+  sequence is issued with `prefix` to `ticket_id` (`issue_ticket_number/3`), and the record `build`
+  makes from the issued identity (`ticket_id`, `identifier`, `number`) is written under `ticket_id`:
+  `{:ok, {:filed, record}}`.
+  """
+  @spec file_ticket(String.t(), String.t(), {String.t(), String.t()}, (map() -> map())) ::
+          {:ok, {:held | :filed, map()}} | {:error, term()}
+  def file_ticket(repo_key, linear_id, {ticket_id, prefix}, build)
+      when is_binary(linear_id) and is_binary(ticket_id) and is_binary(prefix) and is_function(build, 1) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      issued_at = DateTime.utc_now()
+
+      durable_transaction(fn ->
+        :mnesia.lock({:record, @totals_table, @ticket_intake_lock_key}, :write)
+        file_held_or_new(held_linear_record(linear_id), repo_key, {ticket_id, prefix, issued_at}, build)
+      end)
+    end
+  end
+
+  defp file_held_or_new(%{} = held, _repo_key, _issue, _build), do: {:ok, {:held, held}}
+
+  defp file_held_or_new(nil, repo_key, {ticket_id, prefix, issued_at}, build) do
+    {:ok, issued} = write_next_ticket_number(repo_key, ticket_id, prefix, issued_at)
+    record = issued |> build.() |> Map.merge(%{repo_key: repo_key, issue_id: ticket_id}) |> TicketState.normalize()
+    :ok = write_ticket_record(repo_key, ticket_id, record)
+    {:ok, {:filed, read_ticket_record(nil, ticket_id)}}
+  end
+
+  # The record that stands for the Linear issue `linear_id`: the one stored under it, else the one
+  # whose `linear` reference is it.
+  defp held_linear_record(linear_id) do
+    case read_ticket_record(nil, linear_id, :write) do
+      %{} = record ->
+        record
+
+      nil ->
+        @ticket_index_table
+        |> :mnesia.match_object({@ticket_index_table, :_, :_, :_}, :read)
+        |> Enum.map(fn {_table, _issue_id, _repo_key, record} -> record end)
+        |> Enum.find(&(TicketState.linear_id(&1) == linear_id))
+    end
+  end
+
+  @typedoc "Where `create_ticket/4` places the new ticket in its scope: `:end` (where any new ticket joins), `:top`, or next to a ticket of the same scope, by its id."
+  @type create_place :: :end | :top | {:after, String.t()} | {:before, String.t()}
+
+  @doc """
+  Creates a ticket in Symphony's record, in one durable transaction under the filing lock
+  `file_ticket/4` takes: issues the next number of `repo_key`'s sequence with `prefix` to
+  `ticket_id` (`issue_ticket_number/3`), writes the record `build` makes from the issued identity
+  under `ticket_id` (an open ticket joins the end of its scope in the queue), stores each of
+  `opts[:dependencies]` (`{on_issue_id, kind}`, as `add_dependency/3` stores them) and moves it to
+  `opts[:place]` (`t:create_place/0`, default `:end`) as `move_in_queue/2` moves a ticket.
+
+  Any refusal on the way (a dependency `add_dependency/3` refuses, a neighbour not in the ticket's
+  scope `{:error, :not_neighbours}`, an order that puts the ticket above one it depends on
+  `{:error, {:dependency_order, issue_id, on_issue_id}}`) undoes all of it: no number is issued and
+  nothing is written. Answers `{:ok, record}`, the record as stored.
+  """
+  @spec create_ticket(String.t(), {String.t(), String.t()}, (map() -> map()), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def create_ticket(repo_key, {ticket_id, prefix}, build, opts \\ [])
+      when is_binary(ticket_id) and is_binary(prefix) and is_function(build, 1) and is_list(opts) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      issued_at = DateTime.utc_now()
+
+      durable_transaction(fn -> write_created_ticket(repo_key, {ticket_id, prefix, issued_at}, build, opts) end)
+    end
+  end
+
+  # Inside the transaction: a refusal aborts it, so nothing of the creation is kept.
+  defp write_created_ticket(repo_key, {ticket_id, prefix, issued_at}, build, opts) do
+    :mnesia.lock({:record, @totals_table, @ticket_intake_lock_key}, :write)
+    {:ok, issued} = write_next_ticket_number(repo_key, ticket_id, prefix, issued_at)
+    record = issued |> build.() |> Map.merge(%{repo_key: repo_key, issue_id: ticket_id}) |> TicketState.normalize()
+    :ok = write_ticket_record(repo_key, ticket_id, record)
+    for {on_issue_id, kind} <- Keyword.get(opts, :dependencies, []), do: created_or_abort(store_dependency(ticket_id, on_issue_id, kind))
+    created_or_abort(place_created(ticket_id, Keyword.get(opts, :place, :end)))
+    {:ok, read_ticket_record(nil, ticket_id)}
+  end
+
+  defp created_or_abort({:error, reason}), do: :mnesia.abort(reason)
+  defp created_or_abort(_ok), do: :ok
+
+  defp place_created(_ticket_id, :end), do: :ok
+  defp place_created(ticket_id, :top), do: move_queued(ticket_id, :top)
+
+  # Next to `neighbour`, a ticket of the new ticket's scope; one in another scope is not its neighbour.
+  defp place_created(ticket_id, {side, neighbour}) when side in [:after, :before] do
+    ids = ticket_id |> scope_siblings(Queue.scope(read_ticket_record(nil, ticket_id, :write))) |> Enum.map(&elem(&1, 0))
+
+    case Enum.find_index(ids, &(&1 == neighbour)) do
+      nil -> {:error, :not_neighbours}
+      at -> move_queued(ticket_id, between(ids, if(side == :after, do: at + 1, else: at)))
+    end
+  end
+
+  defp between(ids, index), do: {:between, if(index > 0, do: Enum.at(ids, index - 1)), Enum.at(ids, index)}
+
+  @doc "Every identifier `issue_ticket_number/3` issued for `repo_key`, by number."
+  @spec list_issued_identifiers(String.t()) :: [map()] | {:error, term()}
+  def list_issued_identifiers(repo_key) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      transaction(fn -> read_issued_identifiers(repo_key) end)
+    end
+  end
+
+  defp read_issued_identifiers(repo_key) do
+    @issued_identifier_table
+    |> :mnesia.index_read(repo_key, :repo_key)
+    |> Enum.map(fn {@issued_identifier_table, _ticket_id, _repo_key, issued} -> issued end)
+    |> Enum.sort_by(& &1.number)
   end
 
   @doc "Writes a saved view (`SymphonyElixir.Views`) under its id, replacing the one it had."
@@ -2085,8 +2329,7 @@ defmodule SymphonyElixir.RunStore do
     |> Map.new(&{&1.issue_id, slot_holder(&1)})
   end
 
-  # A ticket's parent as its own record names it, else as its parent's record lists it among its
-  # sub-issues (`SymphonyElixir.Dispatch.Queue.parents/1`).
+  # A ticket's parent as its own record names it (`SymphonyElixir.Dispatch.Queue.parents/1`).
   defp parent_map(records), do: Queue.parents(records)
 
   defp id_map(records) do
@@ -2108,8 +2351,7 @@ defmodule SymphonyElixir.RunStore do
   @doc """
   What the dispatch pass orders its candidates by, from every repository's records in one read:
   each queued ticket's place (`places`, as `queue_places/0`), the identifier of each ticket's
-  parent (`parents`, by issue id: as the ticket's record names it, else as its parent's record lists
-  it among its sub-issues) and each ticket's issue id (`ids`, by identifier), from which the
+  parent (`parents`, by issue id: as the ticket's record names it) and each ticket's issue id (`ids`, by identifier), from which the
   slots tell which ticket a sub-ticket runs through (`SymphonyElixir.Dispatch.Slots`); when the
   store can't be read, its error.
   """
@@ -2316,7 +2558,8 @@ defmodule SymphonyElixir.RunStore do
 
         with :ok <- contract_ticket_key(),
              :ok <- place_queue(),
-             :ok <- key_queue() do
+             :ok <- key_queue(),
+             :ok <- transaction(fn -> drop_usage_readings_before(DateTime.utc_now()) end) do
           :persistent_term.put({__MODULE__, :ready}, self())
           {:ok, %State{dir: dir}}
         else
@@ -3085,10 +3328,10 @@ defmodule SymphonyElixir.RunStore do
     :ok
   end
 
-  defp write_ticket_decisions(repo_key, issue_id, entries, backfill) do
+  defp write_ticket_decisions(repo_key, issue_id, entries) do
     record = read_or_new_ticket_record(repo_key, issue_id)
 
-    case TicketState.put_decisions(record, entries, backfill) do
+    case TicketState.put_decisions(record, entries) do
       ^record ->
         {:ok, record.decisions}
 
@@ -3188,6 +3431,23 @@ defmodule SymphonyElixir.RunStore do
   defp write_usage_limits(usage_limits) do
     :mnesia.write({@pause_table, @usage_limits_key, usage_limits})
     :ok
+  end
+
+  defp write_pause_entry(key, value) when map_size(value) == 0 do
+    :mnesia.delete({@pause_table, key})
+    :ok
+  end
+
+  defp write_pause_entry(key, value) do
+    :mnesia.write({@pause_table, key, value})
+    :ok
+  end
+
+  defp read_pause_entry(key) do
+    case :mnesia.read(@pause_table, key) do
+      [{@pause_table, ^key, value}] when is_map(value) -> value
+      _ -> %{}
+    end
   end
 
   defp read_usage_limits do
@@ -3417,16 +3677,7 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
-  defp own_state_move_key(issue_id), do: {:own_state_move, issue_id}
-
   defp merged_wait_key(issue_id), do: {:merged_wait, issue_id}
-
-  defp read_own_state_move(issue_id) do
-    case :mnesia.read(@totals_table, own_state_move_key(issue_id)) do
-      [{@totals_table, _key, %DateTime{} = at}] -> at
-      _ -> nil
-    end
-  end
 
   defp normalize_update(attrs, immutable_fields) do
     attrs

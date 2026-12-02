@@ -29,13 +29,14 @@ defmodule SymphonyElixir.InitiativesTest do
     )
   end
 
-  defp link(identifier, state), do: %{id: "id-" <> identifier, identifier: identifier, state: state}
+  # A sub-ticket's record: it names its parent, the one place that says which ticket it is under.
+  defp sub(identifier, phase, parent, attrs \\ %{}), do: record(identifier, phase, Map.put(attrs, :parent, %{identifier: parent}))
 
   defp context(settings \\ settings(), started_at \\ nil), do: %{settings: settings, now: @now, started_at: started_at}
 
-  # The initiative of the parent `identifier` in `phase` over the sub-ticket `records` and `links`.
-  defp initiative(identifier, phase, records, links \\ [], attrs \\ %{}, settings \\ settings()) do
-    Initiative.from_record(record(identifier, phase, Map.merge(%{title: "Plan " <> identifier}, attrs)), %{records: records, links: links}, context(settings))
+  # The initiative of the parent `identifier` in `phase` over the sub-ticket `records`.
+  defp initiative(identifier, phase, records, attrs \\ %{}, settings \\ settings()) do
+    Initiative.from_record(record(identifier, phase, Map.merge(%{title: "Plan " <> identifier}, attrs)), %{records: records}, context(settings))
   end
 
   # The stored dependencies `live/2` reads (`:dependencies`): by sub-ticket id, each `{identifier, phase}`
@@ -63,22 +64,23 @@ defmodule SymphonyElixir.InitiativesTest do
       review = %Schema{tracker: %{kind: "memory", plan_review_state: "Plan Review"}}
 
       assert %{group: "active"} = initiative("BIL-1", "Waiting on sub-tickets", [])
-      assert %{group: "in_review"} = initiative("BIL-2", "Plan Review", [], [], %{}, review)
+      # Plan Review is retired: a parent left there is active, not in review.
+      assert %{group: "active"} = initiative("BIL-2", "Plan Review", [], %{}, review)
       assert %{group: "in_review"} = initiative("BIL-3", "Epic Review", [])
-      assert %{group: "done", completed_at: "2026-10-08T00:00:00Z"} = initiative("BIL-4", "Done", [], [], %{phase_at: ~U[2026-10-08 00:00:00Z]})
+      assert %{group: "done", completed_at: "2026-10-08T00:00:00Z"} = initiative("BIL-4", "Done", [], %{phase_at: ~U[2026-10-08 00:00:00Z]})
 
-      assert initiative("BIL-5", "Done", [], [], %{phase_at: ~U[2026-09-01 00:00:00Z]}) == nil
+      assert initiative("BIL-5", "Done", [], %{phase_at: ~U[2026-09-01 00:00:00Z]}) == nil
       assert initiative("BIL-7", "Done", []) == nil
       assert initiative("BIL-8", "Canceled", []) == nil
       assert initiative("BIL-9", "Backlog", []) == nil
       assert initiative("BIL-10", "Triage", []) == nil
-      assert Initiative.from_record(%{issue_identifier: "BIL-11"}, %{records: [], links: []}, context()) == nil
+      assert Initiative.from_record(%{issue_identifier: "BIL-11"}, %{records: []}, context()) == nil
       assert %{group: "active", state: nil, completed_at: nil} = initiative("BIL-12", nil, [])
 
       # The repo's own terminal states say what is done.
       shipped = %Schema{tracker: %{terminal_states: ["Shipped"]}}
-      assert %{group: "done"} = initiative("BIL-13", "Shipped", [], [], %{phase_at: ~U[2026-10-08 00:00:00Z]}, shipped)
-      assert %{group: "active"} = initiative("BIL-14", "Done", [], [], %{phase_at: ~U[2026-10-08 00:00:00Z]}, shipped)
+      assert %{group: "done"} = initiative("BIL-13", "Shipped", [], %{phase_at: ~U[2026-10-08 00:00:00Z]}, shipped)
+      assert %{group: "active"} = initiative("BIL-14", "Done", [], %{phase_at: ~U[2026-10-08 00:00:00Z]}, shipped)
     end
 
     test "keeps when Symphony split the parent and when each sub-ticket landed, from the records" do
@@ -86,7 +88,7 @@ defmodule SymphonyElixir.InitiativesTest do
       parent = record("BIL-1", "In Progress", %{title: "Plan BIL-1"})
 
       assert %{started_at: "2026-10-02T08:00:00Z", completed_at: nil, repo_key: "billing", incomplete: false, sub_tickets: sub_tickets} =
-               Initiative.from_record(parent, %{records: records, links: []}, context(settings(), ~U[2026-10-02 08:00:00.123Z]))
+               Initiative.from_record(parent, %{records: records}, context(settings(), ~U[2026-10-02 08:00:00.123Z]))
 
       assert Enum.map(sub_tickets, &{&1.identifier, &1.state_type, &1.created_at, &1.completed_at}) == [
                {"BIL-2", "completed", "2026-10-01T10:00:00Z", "2026-10-06T09:00:00Z"},
@@ -94,19 +96,18 @@ defmodule SymphonyElixir.InitiativesTest do
              ]
     end
 
-    test "orders the sub-tickets by creation, the records' and the links' Symphony holds no record of" do
+    test "orders the sub-tickets by creation" do
       records = [
         record("BIL-4", "Todo", %{created_at: ~U[2026-10-01 09:00:00Z]}),
         record("BIL-3", "Todo", %{created_at: ~U[2026-10-02 09:00:00Z]}),
         record("BIL-2", "Done", %{created_at: ~U[2026-10-03 09:00:00Z]})
       ]
 
-      initiative = initiative("BIL-1", "In Progress", records, [link("BIL-5", "Backlog")])
+      initiative = initiative("BIL-1", "In Progress", records)
 
       assert Enum.map(initiative.sub_tickets, &{&1.identifier, &1.state_type}) ==
-               [{"BIL-5", "backlog"}, {"BIL-4", "started"}, {"BIL-3", "started"}, {"BIL-2", "completed"}]
+               [{"BIL-4", "started"}, {"BIL-3", "started"}, {"BIL-2", "completed"}]
 
-      assert %{title: nil, url: nil, created_at: nil, completed_at: nil} = hd(initiative.sub_tickets)
       assert Enum.all?(initiative.sub_tickets, &(&1.blocked_by == []))
     end
   end
@@ -127,15 +128,17 @@ defmodule SymphonyElixir.InitiativesTest do
 
     test "lists a parent Symphony split that carries no plan label, and not one that only carries the label (c1, c2)" do
       records = [
-        # Split by Symphony, no label: its sub-tickets name it, or it lists them.
-        record("BIL-1", "Waiting on sub-tickets", %{labels: [], sub_issues: [link("BIL-2", "Todo")]}),
-        record("BIL-2", "Todo"),
+        # Split by Symphony, no label: its sub-ticket names it.
+        record("BIL-1", "Waiting on sub-tickets", %{labels: []}),
+        sub("BIL-2", "Todo", "BIL-1"),
         # Split by its plan, the sub-ticket naming its parent on its own record.
         record("BIL-5", "Waiting on sub-tickets"),
         record("BIL-6", "In Progress", %{parent: %{identifier: "BIL-5", title: "Plan BIL-5"}}),
         # The label, sub-tickets, and no split on its record: not listed.
-        record("BIL-3", "Waiting on sub-tickets", %{labels: ["plan"], sub_issues: [link("BIL-4", "Todo")]}),
-        record("BIL-7", "Waiting on sub-tickets", %{labels: ["breakdown"], sub_issues: [link("BIL-8", "Todo")]}),
+        record("BIL-3", "Waiting on sub-tickets", %{labels: ["plan"]}),
+        sub("BIL-4", "Todo", "BIL-3"),
+        record("BIL-7", "Waiting on sub-tickets", %{labels: ["breakdown"]}),
+        sub("BIL-8", "Todo", "BIL-7"),
         # Split, but no sub-ticket yet: nothing to follow.
         record("BIL-9", "Todo", %{labels: []})
       ]
@@ -153,14 +156,15 @@ defmodule SymphonyElixir.InitiativesTest do
       assert %{identifier: "BIL-5", started_at: "2026-10-04T08:00:00Z", sub_tickets: [%{identifier: "BIL-6"}]} = bil_5
     end
 
-    test "takes each parent's sub-tickets from its record's links: a done one stays and counts as done, a cancelled one is left out (c3)" do
+    test "takes each parent's sub-tickets from the records that name it: a done one stays and counts as done, a cancelled one is left out (c3)" do
       records = [
-        record("BIL-1", "Waiting on sub-tickets", %{
-          sub_issues: [link("BIL-2", "Done"), link("BIL-3", "Todo"), link("BIL-4", "Canceled"), link("BIL-5", "Done"), link("BIL-6", "Duplicate")]
-        }),
-        record("BIL-2", "Done", %{phase_at: ~U[2026-10-06 09:00:00Z]}),
-        record("BIL-3", "Todo"),
-        record("BIL-4", "Canceled")
+        # The list an older build stored on the parent's record is not read.
+        record("BIL-1", "Waiting on sub-tickets", %{sub_issues: [%{id: "id-BIL-9", identifier: "BIL-9", state: "Todo"}]}),
+        sub("BIL-2", "Done", "BIL-1", %{phase_at: ~U[2026-10-06 09:00:00Z]}),
+        sub("BIL-3", "Todo", "BIL-1"),
+        sub("BIL-4", "Canceled", "BIL-1"),
+        sub("BIL-5", "Done", "BIL-1", %{created_at: ~U[2026-09-30 10:00:00Z], phase_at: ~U[2026-10-05 09:00:00Z]}),
+        sub("BIL-6", "Duplicate", "BIL-1")
       ]
 
       # A split event with no time still counts as a split.
@@ -175,8 +179,10 @@ defmodule SymphonyElixir.InitiativesTest do
 
     test "reads a repo's settings from the configuration by default" do
       records = [
-        record("BIL-1", "Plan Review", %{sub_issues: [link("BIL-2", "Todo")]}),
-        %{record("BIL-3", "Todo", %{sub_issues: [link("BIL-4", "Todo")]}) | repo_key: nil}
+        record("BIL-1", "Plan Review"),
+        sub("BIL-2", "Todo", "BIL-1"),
+        %{record("BIL-3", "Todo") | repo_key: nil},
+        sub("BIL-4", "Todo", "BIL-3")
       ]
 
       by_id = %{"id-BIL-1" => [filed("BIL-2")], "id-BIL-3" => [filed("BIL-4")]}
@@ -214,7 +220,7 @@ defmodule SymphonyElixir.InitiativesTest do
 
       settings = %Schema{tracker: %{kind: "memory", plan_review_state: "Plan Review"}}
 
-      initiative = initiative("BIL-1", "In Progress", children, [], %{}, settings)
+      initiative = initiative("BIL-1", "In Progress", children, %{}, settings)
       dependencies = %{"id-BIL-5" => [{"BIL-4", "QA"}, {"BIL-2", "Done"}], "id-BIL-10" => [{"BIL-4", "QA"}]}
       live = live(initiative, settings, dependencies, running: ["id-BIL-3"], you: ["id-BIL-4"])
 
@@ -229,7 +235,7 @@ defmodule SymphonyElixir.InitiativesTest do
                "BIL-7" => "slot",
                "BIL-8" => "you",
                "BIL-10" => "blocker",
-               "BIL-11" => "you"
+               "BIL-11" => "slot"
              }
 
       bil_5 = Enum.find(live.sub_tickets, &(&1.identifier == "BIL-5"))
@@ -240,7 +246,7 @@ defmodule SymphonyElixir.InitiativesTest do
                %{identifier: "BIL-2", state: "Done", open: false, completed_at: "2026-10-06T09:00:00Z"}
              ]
 
-      assert live.counts == %{"done" => 1, "working" => 2, "you" => 3, "queued" => 1, "blocked" => 2, "total" => 9}
+      assert live.counts == %{"done" => 1, "working" => 2, "you" => 2, "queued" => 2, "blocked" => 2, "total" => 9}
       assert Initiative.stages() == ~w(done working you queued blocked)
     end
 
@@ -270,19 +276,18 @@ defmodule SymphonyElixir.InitiativesTest do
     end
   end
 
-  describe "list/4" do
+  describe "list/3" do
     test "lists the initiatives with what runs and what waits on the Director" do
-      records = [record("BIL-1", "In Progress", %{sub_issues: [link("BIL-2", "Todo"), link("BIL-3", "Todo")]}), record("BIL-2", "Todo"), record("BIL-3", "Todo")]
+      records = [record("BIL-1", "In Progress"), sub("BIL-2", "Todo", "BIL-1"), sub("BIL-3", "Todo", "BIL-1")]
       split_off = [%Event{type: "ticket.filed", at: @now, payload: %{kind: "split_off"}}]
       opts = [records: records, events: fn id -> if id == "id-BIL-1", do: split_off, else: [] end, now: @now]
-      settings_fun = fn "billing" -> settings() end
 
       snapshot = %{running: [%{issue_id: "id-BIL-2"}]}
-      assert [%{counts: %{"working" => 1, "queued" => 1}}] = Initiatives.list(snapshot, opts, {:test, make_ref()}, settings_fun)
+      assert [%{counts: %{"working" => 1, "queued" => 1}}] = Initiatives.list(snapshot, opts, {:test, make_ref()})
 
       # A run paused on a Question is not working: it waits for the answer.
       paused = %{running: [%{issue_id: "id-BIL-2", step: %{waiting: "answer"}}]}
-      assert [%{counts: %{"working" => 0}}] = Initiatives.list(paused, opts, {:test, make_ref()}, settings_fun)
+      assert [%{counts: %{"working" => 0}}] = Initiatives.list(paused, opts, {:test, make_ref()})
 
       assert [%{counts: %{"working" => 0}}] = Initiatives.list(%{}, opts, {:test, make_ref()})
       assert Initiatives.list(%{}, records: []) == []

@@ -260,7 +260,9 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     /// Opens the Add Repo sheet, or with `editing` the Edit sheet of that repo's `section`.
     private func showSheet(editing key: String?, section: EditRepo.Section = .routing) {
         guard let model, model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
-        let sheet = AddRepoViewModel(configPath: configPath, secrets: secrets, editing: key, section: section) { [weak self] saved in
+        let sheet = AddRepoViewModel(
+            configPath: configPath, secrets: secrets, editing: key, section: section, prefixes: Self.prefixes(poll)
+        ) { [weak self] saved in
             self?.saved(saved)
         }
         sheet.configCheck = { [secrets] path in await Self.configCheck(path, secrets: secrets) }
@@ -291,6 +293,12 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
         sheet.openDestination = { [weak self] destination in self?.open(destination) }
         sheet.close = { [weak model] in model?.addRepo = nil }
         model.addRepo = sheet
+    }
+
+    /// Each repo's identifier prefix as Symphony last reported it, by key; empty while it isn't answering.
+    private static func prefixes(_ poll: ReposPoll?) -> [String: RepoStatus.Prefix] {
+        guard case let .repos(repos, _)? = poll else { return [:] }
+        return Dictionary(repos.compactMap { repo in repo.prefix.map { (repo.key, $0) } }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Check Again for `repo`, or `fix`, sent to the Symphony running now.

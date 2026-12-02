@@ -62,6 +62,7 @@ defmodule SymphonyElixir.OrchestratorTicketPullRequestTest do
       watched = issue("issue-watched-pr", "In Review")
       :ok = TicketPullRequest.record_created(Config.repo_key!(), watched.id, @pr_url, "auto/MT-1012")
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [watched])
+      file_tickets!([watched])
       {name, pid} = start_orchestrator(:WatchedRecordedPr)
       put_completed(pid, watched.id)
 
@@ -80,6 +81,7 @@ defmodule SymphonyElixir.OrchestratorTicketPullRequestTest do
       :ok = TicketPullRequest.record_created(Config.repo_key!(), watched.id, @pr_url, "auto/MT-1012")
       :ok = TicketPullRequest.mark_finished(Config.repo_key!(), @pr_url, "merged")
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [watched])
+      file_tickets!([watched])
       {name, pid} = start_orchestrator(:WatchedMergedPr)
       put_completed(pid, watched.id)
 

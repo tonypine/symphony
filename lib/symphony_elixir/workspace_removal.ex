@@ -25,7 +25,7 @@ defmodule SymphonyElixir.WorkspaceRemoval do
 
   require Logger
 
-  alias SymphonyElixir.{Config, Tracker, Workspace, WorkspaceCleanup, WorkspaceRebuild}
+  alias SymphonyElixir.{Config, TicketRecord, Workspace, WorkspaceCleanup, WorkspaceRebuild}
 
   @reasons [:terminal, :restart, :age_gc, :orphan]
 
@@ -86,22 +86,18 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   end
 
   @doc """
-  What Symphony knows of the ticket a workspace folder is named after: `:ended` in a terminal
-  state, `:missing` when the tracker has no such ticket (`Tracker.issue_not_found?/1`: Linear's "Entity not
-  found" error included), `:open` in any other state, and `:unknown`
-  when it could not be read.
+  What Symphony's record says of the ticket a workspace folder is named after
+  (`SymphonyElixir.TicketRecord`): `:ended` in a terminal phase, `:missing` when Symphony has no
+  record of it, `:open` in any other phase, and `:unknown` when the record could not be read.
 
-  Options: `:fetch` reads a ticket by its identifier (`Tracker.fetch_issue_by_identifier/1` by
-  default) and `:terminal_states` (the workflow's by default).
+  Options: `:store` (the run store the record is read from, `SymphonyElixir.RunStore` by default)
+  and `:terminal_states` (the workflow's by default).
   """
   @spec ticket_status(String.t(), keyword()) :: ticket_status()
   def ticket_status(identifier, opts \\ []) when is_binary(identifier) do
-    fetch = Keyword.get(opts, :fetch, &Tracker.fetch_issue_by_identifier/1)
-
-    case fetch.(identifier) do
+    case TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
       {:ok, %{state: state}} -> if ended_state?(state, terminal_states(opts)), do: :ended, else: :open
-      {:error, reason} -> if Tracker.issue_not_found?(reason), do: :missing, else: :unknown
-      _unreadable -> :unknown
+      {:error, reason} -> if TicketRecord.not_found?(reason), do: :missing, else: :unknown
     end
   rescue
     error ->

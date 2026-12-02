@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Setup.Checks.Statuses do
   `SymphonyElixir.RepoTeams` resolves it, from one states read per team through the team cache.
 
     * Designed states (S1, error): every state of the ticket machine (`docs/design/state-machine.md`),
-      Todo, In Progress, Code Review, QA, Merging, Rework, Plan Review, Epic Review, Waiting on
+      Todo, In Progress, Code Review, QA, Merging, Rework, Epic Review, Waiting on
       sub-tickets, CI Fix, Done and Canceled, each of its type. The phase states and the waiting
       state go by the names `issues.states.*` give them, and one turned off with `null` is not
       wanted. A missing state has a `create_state` fix: its name, its type and its place on the
@@ -35,9 +35,8 @@ defmodule SymphonyElixir.Setup.Checks.Statuses do
     {{:qa_state, "issues.states.qa"}, "started", "Tickets that pass Code Review can't move on to QA."},
     {["Merging"], "started", "Tickets that pass Code Review or QA can't move on to be merged."},
     {["Rework"], "started", "Work Code Review or QA sends back can't come back for changes."},
-    {{:plan_review_state, "issues.states.plan_review"}, "started", "A plan can't be handed over for your review."},
     {{:epic_review_state, "issues.states.epic_review"}, "started", "An epic whose sub-tickets are all done can't be reviewed, so it never closes."},
-    {{:waiting_on_sub_issues_state, "issues.states.waiting_on_sub_issues"}, "started", "An approved plan can't wait on its sub-tickets, so plan parents stay In Progress."},
+    {{:waiting_on_sub_issues_state, "issues.states.waiting_on_sub_issues"}, "started", "A ticket split into sub-tickets can't wait on them, so it stays In Progress."},
     {{:ci_fix_state, "issues.states.ci_fix"}, "started", "A pull request with red checks or a conflict can't be sent to be repaired."},
     {["Done"], "completed", "Merged tickets can't be closed."},
     {["Canceled", "Cancelled"], "canceled", "Dropped work can't be canceled, so it stays among the open tickets."}

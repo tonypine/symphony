@@ -101,7 +101,7 @@ defmodule SymphonyElixirWeb.ObservabilityPullRequestTest do
     assert payload["ticket"]["waiting_on"] == nil
   end
 
-  test "with GitHub unavailable it answers what Linear and Symphony's records know" do
+  test "with GitHub unavailable it answers what Symphony's records know" do
     start_endpoint!(page_opts(pull_request: fn _url -> {:error, {:gh_failed, ["pr", "view"], 1, "HTTP 502"}} end))
 
     log =
@@ -179,19 +179,10 @@ defmodule SymphonyElixirWeb.ObservabilityPullRequestTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
   end
 
-  # The fake GitHub, Linear and Symphony records behind TP-892's PR #448: Code Review sent it back
-  # twice, and TP-971's open PR #483 changes one of its files.
+  # The fake GitHub and Symphony records behind TP-892's PR #448: Code Review sent it back twice,
+  # and TP-971's open PR #483 changes one of its files.
   defp page_opts(overrides \\ []) do
-    linear = fn _query, %{url: @url}, _opts ->
-      issue = %{
-        "id" => "id-TP-892",
-        "identifier" => "TP-892",
-        "title" => "Retire two old review steps",
-        "state" => %{"name" => "Rework", "type" => "started"}
-      }
-
-      {:ok, %{"data" => %{"attachmentsForURL" => %{"nodes" => [%{"issue" => issue}]}, "issues" => %{"nodes" => [issue]}}}}
-    end
+    ticket = %{repo_key: "symphony", issue_id: "id-TP-892", issue_identifier: "TP-892", title: "Retire two old review steps", phase: "Rework"}
 
     # The ticket's verdicts and signals are its events, which the page reads under its id.
     :ok = put_verdict("symphony", "id-TP-892", "code_review", "c1", "request_changes", %{}, ~U[2026-10-13 05:00:00Z])
@@ -219,7 +210,9 @@ defmodule SymphonyElixirWeb.ObservabilityPullRequestTest do
       [
         github_repos: %{"symphony" => "tonypine/symphony"},
         pull_request: fn @url -> {:ok, pull_request()} end,
-        linear_client: linear,
+        ticket_states: fn "symphony" -> [ticket] end,
+        ticket_pull_requests: fn "symphony" -> [%{issue_id: "id-TP-892", pr_url: @url}] end,
+        settings_fun: fn "symphony" -> {:error, :unknown_repo} end,
         ticket_state: fn "id-TP-892" -> record end,
         pr_reviews: fn "symphony" -> reviews end,
         ttl_ms: 0

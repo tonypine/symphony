@@ -106,9 +106,9 @@ defmodule SymphonyElixir.ProtectedPathsGateTest do
   test "it lands once a person picked an option that unlocks every protected path the PR changes", %{repo: repo, base: base} do
     head = commit!(repo, %{"WORKFLOW.md" => "v2\n", "lib/app.ex" => "v2\n"})
     picked = Decisions.entry("comment-1", ~D[2026-10-20], "Change the workflow settings", "Allow it?", "Allow the change", ["WORKFLOW.md"])
-    {:ok, description} = Decisions.put("Add the hook.", [picked])
+    {:ok, _recorded} = RunStore.record_ticket_decisions("repo-a", @issue_id, [picked])
 
-    assert ProtectedPathsGate.check(@failed, pr(repo, head, base), %{issue([]) | description: description}) == :ok
+    assert ProtectedPathsGate.check(@failed, pr(repo, head, base), issue([])) == :ok
   end
 
   describe "a protected folder reached under several names" do

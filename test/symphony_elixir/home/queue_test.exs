@@ -70,13 +70,15 @@ defmodule SymphonyElixir.Home.QueueTest do
     assert Enum.map(third.dependencies, &{&1.identifier, &1.met}) == [{"MT-1", false}, {"MT-9", true}, {"MT-0", true}]
   end
 
-  test "a sub-ticket sits under its parent and is numbered inside it, at any depth; one that never ran is placed from its parent's sub-issues" do
+  test "a sub-ticket sits under its parent and is numbered inside it, at any depth; one that never ran names its parent on its record too" do
     records = [
       record("MT-1", "Todo", "a1"),
-      # The epic lists MT-5, whose record names no parent: it never ran.
-      record("MT-2", "Todo", "a2", sub_issues: [link("MT-5", "Todo"), link("MT-4", "Done"), link("MT-7", "Canceled"), link("MT-8", "Todo")]),
+      # A list an older build stored on the epic's record is not read.
+      record("MT-2", "Todo", "a2", sub_issues: [link("MT-8", "Todo")]),
       record("MT-3", "Todo", "a1", parent: %{identifier: "MT-2"}),
-      record("MT-5", "Todo", "a2"),
+      # MT-5 never ran: the read that filed it put its parent on its record.
+      record("MT-5", "Todo", "a2", parent: %{identifier: "MT-2"}),
+      record("MT-7", "Canceled", nil, parent: %{identifier: "MT-2"}),
       record("MT-6", "Backlog", "a1", parent: %{identifier: "MT-5"}),
       record("MT-4", "Done", nil, parent: %{identifier: "MT-2"}),
       record("MT-9", "Todo", "a3")
@@ -95,12 +97,12 @@ defmodule SymphonyElixir.Home.QueueTest do
 
     epic = Enum.find(rows, &(&1.identifier == "MT-2"))
     assert epic.path == [2]
-    # MT-3, MT-4 (done) and MT-5 by their records, MT-8 by the link: MT-7 is cancelled.
-    assert epic.sub_tickets == %{done: 1, total: 4}
+    # MT-3, MT-4 (done) and MT-5 by their records: MT-7 is cancelled.
+    assert epic.sub_tickets == %{done: 1, total: 3}
     assert Enum.find(rows, &(&1.identifier == "MT-5")).sub_tickets == %{done: 0, total: 1}
 
-    # Without the parent resolved, the stored order alone puts MT-5 at the top level.
-    assert DispatchQueue.places(records) |> Map.fetch!("id-MT-5") == ["a2"]
+    # The records alone place MT-5 under its parent, with or without the parents resolved first.
+    assert DispatchQueue.places(records) |> Map.fetch!("id-MT-5") == ["a2", "a2"]
     assert DispatchQueue.places(records, DispatchQueue.parents(records)) |> Map.fetch!("id-MT-5") == ["a2", "a2"]
   end
 
@@ -179,7 +181,9 @@ defmodule SymphonyElixir.Home.QueueTest do
     parent = %{identifier: "MT-E"}
 
     records = [
-      record("MT-E", "Todo", "a1", sub_issues: [link("MT-K", "Done"), link("MT-X", "Canceled")]),
+      record("MT-E", "Todo", "a1"),
+      # Done with no time of its move: it leads.
+      record("MT-K", "Done", nil, parent: parent),
       record("MT-2", "Todo", "a2", parent: parent),
       record("MT-1", "Backlog", "a1", parent: parent),
       record("MT-A", "Done", nil, parent: parent, phase_at: ~U[2026-11-24 09:00:00Z]),
@@ -200,7 +204,7 @@ defmodule SymphonyElixir.Home.QueueTest do
     assert epic.sub_tickets == %{done: 3, total: 5}
 
     assert epic.done_sub_tickets == [
-             %{issue_id: "id-MT-K", identifier: "MT-K", title: nil, pull_request_number: nil, done_at: nil},
+             %{issue_id: "id-MT-K", identifier: "MT-K", title: "Ticket MT-K", pull_request_number: nil, done_at: nil},
              %{issue_id: "id-MT-B", identifier: "MT-B", title: "Ticket MT-B", pull_request_number: nil, done_at: ~U[2026-11-24 08:00:00Z]},
              %{issue_id: "id-MT-A", identifier: "MT-A", title: "Ticket MT-A", pull_request_number: 41, done_at: ~U[2026-11-24 09:00:00Z]}
            ]

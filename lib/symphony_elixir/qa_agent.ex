@@ -59,10 +59,12 @@ defmodule SymphonyElixir.QaAgent do
   Each pass also gets a private temp folder of its own (see `tmp_dirs/2`), which a Claude
   session gets as `CLAUDE_CODE_TMPDIR` and a Codex session as `TMPDIR`, so the agent's
   `$TMPDIR` is in it rather than in the `/tmp/claude-<uid>` every Claude session shares or
-  Symphony's own temp folder. The HTML screens and images attached to the ticket and its parent
-  are downloaded into that folder before the agent starts and named in the prompt
+  Symphony's own temp folder. The HTML screens and images attached to the ticket and its parent,
+  which Symphony kept on each ticket's record when it filed it (`SymphonyElixir.DesignAttachments`),
+  are copied into that folder before the agent starts and named in the prompt
   (`SymphonyElixir.QaAgent.Design`), and the `:qa` scope's `linear_get_document` reads the
-  parent's documents too, so the agent judges a UI against the plan's Screens design. Processes
+  parent's documents too, so the agent judges a UI against the plan's Screens design. A
+  sub-ticket's parent (its asks, plan and checks) is read from Symphony's record (`parent/1`). Processes
   the agent left running under the
   worktree or that folder, even detached ones, are stopped before both are removed (see
   `SymphonyElixir.LeftoverProcesses`).
@@ -82,7 +84,7 @@ defmodule SymphonyElixir.QaAgent do
   require Logger
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.{AgentTelemetry, AgentTmpDir, AgentTools, Artifacts, LeftoverProcesses}
+  alias SymphonyElixir.{AgentTelemetry, AgentTmpDir, Artifacts, LeftoverProcesses, RunStore, TicketChecks, TicketPlan}
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution.Mcp.Server, as: McpServer
@@ -132,7 +134,7 @@ defmodule SymphonyElixir.QaAgent do
           required(:status) => String.t(),
           required(:details) => String.t(),
           required(:evidence) => [String.t()],
-          optional(:checklist) => true,
+          optional(:check) => String.t(),
           optional(:gap) => String.t(),
           optional(:blocked_by) => [String.t()],
           optional(:defect) => String.t()
@@ -150,6 +152,8 @@ defmodule SymphonyElixir.QaAgent do
           optional(:needs_dev_server) => true,
           optional(:scope) => :none,
           optional(:app_check) => %{built: boolean(), launched: boolean(), checked: boolean()},
+          # What a stepped pass's Design check judged of the plan's design checks (`QaAgent.Steps`).
+          optional(:design) => %{status: String.t(), checks: [String.t()], details: String.t() | nil},
           optional(:cause) => {:qa_worker, String.t()} | {:qa_host_missing_tool, [String.t()]},
           optional(:follow_ups) => pos_integer(),
           optional(:verdict_retries) => 1
@@ -170,6 +174,7 @@ defmodule SymphonyElixir.QaAgent do
           optional(:live_server_url) => String.t(),
           optional(:host_ports) => [pos_integer()],
           optional(:epic_review) => boolean(),
+          optional(:epic_checks) => [%{id: String.t(), statement: String.t()}],
           optional(:base_ref) => String.t(),
           optional(:journey) => %{
             required(:source) => String.t(),
@@ -337,10 +342,12 @@ defmodule SymphonyElixir.QaAgent do
                  )
 
   @doc """
-  Builds the QA prompt for `job`; `parent` is the parent issue for sub-tickets. A job with
+  Builds the QA prompt for `job`; `parent` is the parent of a sub-ticket as Symphony's record holds
+  it (`parent/1`). A job with
   `:epic_review` is the epic review of a plan parent: `job.issue` is the epic
-  itself, its worktree is at the base branch head, and its own acceptance criteria and user
-  walkthrough are the checklist the review resolves (see `SymphonyElixir.EpicReview`).
+  itself, its worktree is at the base branch head, and the checks of its current plan in Symphony's
+  record (`:epic_checks`) are what the review resolves, each step naming the check it resolves (see
+  `SymphonyElixir.EpicReview`).
   """
   @spec prompt(job(), map() | nil) :: String.t()
   def prompt(job, parent) do
@@ -728,8 +735,7 @@ defmodule SymphonyElixir.QaAgent do
     You are verifying the epic itself, not running a script: the user stories and journeys its
     sub-tickets were meant to deliver, end to end on the merged result, judged with critical
     thinking — what a careful engineer does before closing an epic. Read the epic's plan documents
-    and its comments with your Linear tools (`linear_get_document`, `linear_get_comments`) and
-    verify against what they define.
+    with `linear_get_document` and its plan with `ticket_plan`, and verify against what they define.
     #{epic_journey_text(journey)}
     #{proof_routing(job, journey)}
     #{operator_only_steps()}
@@ -744,8 +750,8 @@ defmodule SymphonyElixir.QaAgent do
     before shipping. Automated end-to-end suites (Playwright and friends) belong to CI: use their
     results as evidence, and walk yourself every step that no named test proves. Where the
     journeys come from the epic plan — this ticket is a sub-ticket —
-    read the parent issue and its plan documents with your Linear tools and verify against the
-    journeys they define.
+    read the parent's plan documents with `linear_get_document` and verify against the journeys
+    they define.
     #{journey_text(source, text)}#{plan_scope(journey)}
     #{proof_routing(job, journey)}
     #{operator_only_steps()}
@@ -958,8 +964,8 @@ defmodule SymphonyElixir.QaAgent do
 
     Agents cannot change these paths: the sandbox denies the writes and CI fails a PR whose own
     commits touch them: #{paths}. The executor hands a criterion that only a change to one of them
-    can meet to a person: it files a sub-issue (read them with `linear_get_subissues`) or names the
-    follow-up ticket in its `## Symphony Workpad` comment (read it with `linear_get_comments`). When
+    can meet to a person: it files a sub-issue or names the follow-up ticket in a
+    `note` on the ticket's record. When
     such a hand-off exists, the criterion is out of this PR's scope: mark its step `skipped`, name the
     follow-up ticket's identifier in `details`, and do not fail the verdict on it. Without a hand-off,
     mark it `fail` and ask for the follow-up ticket in `findings`. Never skip a criterion that a
@@ -969,25 +975,21 @@ defmodule SymphonyElixir.QaAgent do
     """
   end
 
-  # The epic review's checklist is the epic's own: the acceptance criteria and user walkthrough the
-  # plan wrote into its description, which the review resolves row by row. `SymphonyElixir.EpicReview`
-  # counts the `checklist` steps and does not accept a `pass` that skipped them.
+  # The epic's definition of done is the checks of its current plan in Symphony's record, never rows
+  # of its description. Each step names the check it resolves by id, so `SymphonyElixir.EpicReview`
+  # maps the answer back to the checks without matching words, proves each one met and does not
+  # accept a `pass` that left them unresolved.
   defp epic_section(%{epic_review: true} = job) do
     """
-    Epic checklist (#{job.issue.identifier}, this epic's own acceptance criteria and user walkthrough):
-    Every row of the epic's checklist is a required step. Report each row as its own step with
-    `"checklist": true` and the status `pass` or `fail`, with the evidence in `details`. A row the
-    merged result on `#{Map.get(job, :base_ref)}` does not meet is a gap: mark it `fail` and put the
-    gap in `findings`, so Symphony can file it as a follow-up sub-ticket. Expand a row that groups
-    several IDs (such as "UC1 to UC8", or a range of sub-tickets) into one step per ID, named after
-    the ID, with its own verdict. Reuse the evidence that already exists: the merged sub-tickets
-    (`linear_get_subissues`) and their commits in `git log`, the tests that cover the row, the plan
-    documents and the comments, and the code. Mark a row `skipped` only for a reason you state in
-    `details` that this QA host cannot get past, such as a check only a person or a device this host
-    lacks can do, and set `needs_person` when that is why. The number of rows, or not having walked
-    them one by one, is not a reason. Symphony does not accept `pass` when no checklist row is
-    reported or most of them are skipped: it reports the review as `blocked` and hands it to a
-    person.
+    Epic checks (#{job.issue.identifier}, the checks of this epic's plan in Symphony's record):
+    #{epic_checks_text(job)}
+    Reuse the evidence that already exists: the merged sub-tickets' commits in `git log`, the tests
+    that cover a check, the plan documents, and the code. Mark a check `skipped` only for a reason
+    you state in `details` that this QA host cannot get past, such as a check only a person or a
+    device this host lacks can do, and set `needs_person` when that is why. The number of checks, or
+    not having walked them one by one, is not a reason. Symphony does not accept `pass` when no check
+    is resolved or most of them are left unresolved: it reports the review as `blocked` and hands it
+    to a person. Symphony records each check you found met as proved on the epic.
 
     Each gap must be checkable on its own PR, before that PR merges: the QA of a follow-up runs
     against its own PR head, and the QA tools are served by the running Symphony app, not by that
@@ -1012,9 +1014,28 @@ defmodule SymphonyElixir.QaAgent do
 
   defp epic_section(_job), do: ""
 
+  defp epic_checks_text(%{epic_checks: [_ | _] = checks} = job) do
+    """
+    Every check below is a required step. Report each one as its own step with `"check"` set to its
+    id and the status `pass` or `fail`, with the evidence in `details`; several steps may name the
+    same check, and it counts as met only when every one of them passes. A check the merged result
+    on `#{Map.get(job, :base_ref)}` does not meet is a gap: mark it `fail` and put the gap in
+    `findings`, so Symphony can file it as a follow-up sub-ticket.
+
+    #{Enum.map_join(checks, "\n", &"- [#{&1.id}] #{&1.statement}")}
+    """
+  end
+
+  defp epic_checks_text(_job) do
+    """
+    This epic holds no checks in Symphony's record: judge it from its ask, its plan documents and the
+    journeys its sub-tickets delivered, one step per requirement you verify.
+    """
+  end
+
   defp checklist_field(%{epic_review: true}),
     do:
-      ~s(,\n      "checklist": true | false,\n      "gap": "<optional: a short label for a failing step>",\n      "blocked_by": ["<optional: gap labels or epic sub-ticket identifiers it waits on>"],\n      "defect": "<for a failing step: a few words naming the defect it rests on>"])
+      ~s(,\n      "check": "<the id of the epic's check the step resolves, such as c1>",\n      "gap": "<optional: a short label for a failing step>",\n      "blocked_by": ["<optional: gap labels or epic sub-ticket identifiers it waits on>"],\n      "defect": "<for a failing step: a few words naming the defect it rests on>"])
 
   defp checklist_field(_job), do: ""
 
@@ -1040,18 +1061,29 @@ defmodule SymphonyElixir.QaAgent do
   defp parent_section(%{} = parent) do
     """
 
-    Parent issue (this is a sub-ticket; its acceptance criteria apply too):
-    Identifier: #{Map.get(parent, "identifier")}
-    #{PromptSafety.linear_issue_title(Map.get(parent, "title") || "")}
-    #{PromptSafety.linear_issue_body(Map.get(parent, "description") || "")}
+    Parent issue (this is a sub-ticket; its plan and checks apply too), from Symphony's record:
+    Identifier: #{parent.identifier}
+    #{PromptSafety.linear_issue_title(parent.title || "")}
+    What the person asked for:
+    #{parent.asks |> Enum.map_join("\n", &PromptSafety.ticket_plan_body(&1 || "")) |> blank_or("(none recorded)")}
+    Plan:
+    #{parent_plan(parent.plan)}
+    Checks:
+    #{parent.checks |> Enum.map_join("\n", &"- [#{&1.id}] #{&1.kind}, proof: #{&1.proof}, #{&1.state}: #{&1.statement}") |> blank_or("(none)")}
     """
   end
 
   defp parent_section(_parent), do: ""
 
+  defp parent_plan(%{summary: summary, text: text}), do: PromptSafety.ticket_plan_body("#{summary}\n\n#{text}")
+  defp parent_plan(_plan), do: "(none)"
+
+  defp blank_or("", fallback), do: fallback
+  defp blank_or(text, _fallback), do: text
+
   # QA judges a UI by sight against the design (ADR 0003). The design usually sits on the plan
-  # parent, so the parent's documents are readable in this pass and its attached screens were
-  # downloaded before it started (`SymphonyElixir.QaAgent.Design`).
+  # parent, so the parent's documents are readable in this pass and its screens, kept on its record,
+  # were copied in before it started (`SymphonyElixir.QaAgent.Design`).
   defp design_section(job, parent) do
     owners = if is_map(parent), do: "this ticket's and the parent's", else: "this ticket's"
 
@@ -1249,8 +1281,8 @@ defmodule SymphonyElixir.QaAgent do
                :ok <- QaDriver.take_vm(driver, vm_lease_opts(job, opts)),
                {:ok, host_ports} <- host_ports(driver),
                {:ok, job} <- start_qa_host_dev_server(driver, job, settings, opts) do
-            job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, settings, opts)})
-            parent = fetch_parent(job, worktree, settings, opts)
+            job = Map.merge(job, %{host_ports: host_ports, design_files: fetch_design(job, opts)})
+            parent = parent(job.issue)
 
             agent_module
             |> run_pass(job, worktree, qa_settings, parent, opts)
@@ -1907,29 +1939,34 @@ defmodule SymphonyElixir.QaAgent do
     end
   end
 
-  defp fetch_design(job, settings, opts) do
-    Design.fetch(job.issue, Keyword.fetch!(opts, :qa_tmp_dir), settings, Keyword.take(opts, [:linear_client, :download_client]))
+  defp fetch_design(job, opts) do
+    Design.fetch(job.issue, Keyword.fetch!(opts, :qa_tmp_dir))
   end
 
-  defp fetch_parent(job, worktree, settings, opts) do
-    case parent_issue(job.issue, worktree, settings, opts) do
-      {:ok, %{} = parent} ->
-        parent
+  @doc """
+  The parent of a sub-ticket as Symphony's record holds it (`SymphonyElixir.TicketPlan.parent_id/1`):
+  its identifier and title, every ask, its current plan and its checks with where each stands. Nil
+  when the ticket has no parent on the record.
+  """
+  @spec parent(Issue.t()) :: map() | nil
+  def parent(%Issue{id: issue_id}) when is_binary(issue_id) do
+    with parent_id when is_binary(parent_id) <- TicketPlan.parent_id(issue_id),
+         %{} = record <- RunStore.get_ticket_state(parent_id) do
+      events = parent_id |> RunStore.list_ticket_events([]) |> List.wrap()
 
-      {:ok, nil} ->
-        nil
-
-      {:error, reason} ->
-        Logger.warning("QA could not read the parent issue for #{job.issue.identifier}: #{inspect(reason)}")
-        nil
+      %{
+        identifier: Map.get(record, :issue_identifier),
+        title: Map.get(record, :title),
+        asks: Enum.map(TicketPlan.ask(events), & &1.text),
+        plan: TicketPlan.current(events),
+        checks: TicketChecks.list(events)
+      }
+    else
+      _none -> nil
     end
   end
 
-  defp parent_issue(%Issue{} = issue, worktree, %Schema{tracker: %{kind: "linear"}}, opts) do
-    AgentTools.Linear.get_parent_issue(%{issue: issue, workspace: worktree}, Keyword.take(opts, [:linear_client]))
-  end
-
-  defp parent_issue(_issue, _worktree, _settings, _opts), do: {:ok, nil}
+  def parent(_issue), do: nil
 
   defp qa_host_failure({:dev_server_build_failed, :timeout}), do: "did not finish its build_cmd in time"
   defp qa_host_failure({:dev_server_build_failed, status}), do: "failed its build_cmd (exit #{status})"

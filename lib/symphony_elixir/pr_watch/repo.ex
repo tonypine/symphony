@@ -8,12 +8,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   The watch set is read each tick, never from Symphony's runs: every ticket of the repository in
   `In Progress`, `Code Review`, `QA`, `Rework`, `CI Fix` or `Merging`, except a plan parent with no
-  PR, which never opens one. So a ticket a person moved by hand is watched from the next tick. A
-  ticket that leaves the set loses its record. With `dispatch.source: poll` it is read from Linear;
-  with `record`, from the repository's ticket records (`SymphonyElixir.Dispatch.Candidates`, the
-  records' phase in place of Linear's state, the worker's tickets only), so neither the tick nor a
-  confirm read makes a Linear request, and a move Symphony or the Director made, which writes the
-  record first, is watched at the next tick. A ticket rebuilt from its record carries the record's
+  PR, which never opens one. A ticket that leaves the set loses its record. The set is read from
+  the repository's ticket records (`SymphonyElixir.Dispatch.Candidates`, the records' phase, the
+  worker's tickets only), so neither the tick nor a confirm read makes a Linear request, and a move
+  Symphony or the Director made, which writes the record first, is watched at the next tick. A ticket rebuilt from its record carries the record's
   description, team and project, and the decisions Symphony recorded on it (`Decisions.stored/2`: a
   person's answers and rulings, read from the store) in place of the rulings a Linear read gives, so
   R18's question, the protected paths gate and the self-heal lane read them with no Linear request.
@@ -93,7 +91,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   not `stable`, read once a tick). The watcher of the first repository also reads the app
   repository's newest release on each timed tick (`SymphonyElixir.PrWatch.Release.poll/1`).
 
-  With `dispatch.source: record`, a change of a ticket's record that a decision reads (its phase,
+  A change of a ticket's record that a decision reads (its phase,
   blockers, holds or pause, announced by `SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records/0`)
   makes the watcher re-decide that ticket at once, so a move Symphony or the Director made, or an
   answer that cleared a hold, is decided on without waiting for the next tick. The re-decision is a
@@ -103,11 +101,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
   (it just started, the PR changed, or a delivery made the read stale) has that one PR read, as a
   confirm read does. Changes that arrive while a re-decision is queued join it, so a burst is one
   re-decision. A change of any other field (a title, a priority) re-decides nothing.
-
-  With `dispatch.source: poll` a change of a ticket's blockers or pause has its PR read at once. A
-  phase change has it read too, once Linear holds the move: the same read a move or a run's end asks
-  for (`read_ticket/2`), a confirm read of a ticket the watcher follows, with no delay. A ticket it
-  doesn't follow costs no read.
   """
 
   use GenServer
@@ -131,7 +124,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
     RunStore,
     Situation,
     TicketJourney,
-    TicketObservation,
     TicketPullRequest,
     TicketSignals,
     TicketState,
@@ -140,7 +132,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   alias SymphonyElixir.Dispatch.{Candidates, Slots}
   alias SymphonyElixir.GitHub.{PullRequest, RelaySupervisor}
-  alias SymphonyElixir.Linear.{Client, Issue}
+  alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, CiProof, Competitors, Fetch, Health, Ingest, Release, SilentWait, StalledRun}
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
@@ -247,6 +239,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
   @impl true
   def init(opts) do
     repo_key = Keyword.fetch!(opts, :repo_key)
+    # The moves and reads it makes in Linear, and the tasks it starts, are audited as the PR watcher's.
+    Usage.put_caller(:pr_watcher)
 
     state = %{
       repo_key: repo_key,
@@ -347,14 +341,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   def handle_info({:ticket_record, repo_key, issue_id, :changed, fields}, %{repo_key: repo_key} = state) do
-    cond do
-      not Enum.any?(fields, &(&1 in @decided_fields)) -> {:noreply, state}
-      Config.dispatch_source() == "record" -> {:noreply, redecide(state, issue_id)}
-      # Announced before Linear is asked, so a read now would find the old phase: the move's own
-      # `read_ticket/2` follows it.
-      :phase in fields -> {:noreply, state}
-      true -> {:noreply, read_followed(state, issue_id)}
-    end
+    if Enum.any?(fields, &(&1 in @decided_fields)),
+      do: {:noreply, redecide(state, issue_id)},
+      else: {:noreply, state}
   end
 
   def handle_info({:ticket_record, _repo_key, _issue_id, :changed, _fields}, state), do: {:noreply, state}
@@ -615,27 +604,20 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp failures(:all, false, _state), do: 0
   defp failures(_scope, _failed?, state), do: state.failures
 
-  # The repository's tickets in the watched states: from its records under `dispatch.source: record`,
-  # else read from Linear. An error when they couldn't be read, so a missing answer never reads as
-  # tickets that left the set.
+  # The repository's tickets in the watched states, from its records: the records the dispatch
+  # candidates are rebuilt from (`Candidates.from_records/4`), filtered by the watched states instead
+  # of the active ones and by the worker. With `assignee: me` before any poll learned the viewer, no
+  # record could count as assigned, so the tick fails instead of dropping every watched ticket: a
+  # missing answer never reads as tickets that left the set. Its rulings are the decisions the store
+  # recorded on the ticket, which R18's recommendation reads.
   defp watched_issues(state, settings) do
-    case Config.dispatch_source() do
-      "record" -> recorded_issues(state, settings)
-      _poll -> linear_issues(state, settings)
-    end
-  end
-
-  # The records the dispatch candidates are rebuilt from (`Candidates.from_records/4`), filtered by the
-  # watched states instead of the active ones and by the worker as the Linear read is: no Linear read.
-  # With `assignee: me` before any poll learned the viewer, no record could count as assigned, so the
-  # tick fails instead of dropping every watched ticket. The rulings a Linear read gives are the
-  # decisions the store recorded on the ticket, which R18's recommendation and the protected paths
-  # gate's grants (`PathUnlock.grants/1`) read with the record's description.
-  defp recorded_issues(state, settings) do
-    with records when is_list(records) <- store(state).list_ticket_states(state.repo_key),
+    with all when is_list(all) <- store(state).list_all_ticket_states(),
          {:ok, route} <- Config.repo(state.repo_key),
          {:ok, opts} <- assignee_opts(route, settings) do
-      opts = [route: route, states: Enum.map(phases(settings), &elem(&1, 0))] ++ opts
+      # One read: the repository's own records are the watched tickets, and a watched ticket's
+      # sub-tickets are the records that name it as parent, in any repository.
+      records = Enum.filter(all, &(Map.get(&1, :repo_key) == state.repo_key))
+      opts = [route: route, states: Enum.map(phases(settings), &elem(&1, 0)), sub_tickets: TicketState.sub_tickets_by_parent(all)] ++ opts
       %{candidates: issues} = Candidates.from_records(state.repo_key, records, settings, opts)
       {:ok, for(issue <- issues, do: %{issue | rulings: Decisions.stored(issue, repo_key: state.repo_key, store: store(state))})}
     end
@@ -650,19 +632,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   defp viewer_opts(nil), do: {:error, :linear_viewer_unknown}
   defp viewer_opts(viewer_id), do: {:ok, [assignee_ids: [viewer_id]]}
-
-  # The read covers every repo, and every repo's tickets it returned are written into their records.
-  defp linear_issues(state, settings) do
-    tracker = Keyword.get(state.opts, :tracker, Tracker)
-
-    with {:ok, issues, failures} <- tracker.fetch_issues_by_states_with_failures(Enum.map(phases(settings), &elem(&1, 0))) do
-      TicketObservation.observe_routed(issues, source: :watcher)
-
-      if Enum.any?(failures, &(elem(&1, 0) == state.repo_key)),
-        do: {:error, {:linear_read_failed, state.repo_key}},
-        else: {:ok, for(%Issue{repo_key: key} = issue <- issues, key in [nil, state.repo_key], do: issue)}
-    end
-  end
 
   defp watched(issue, settings, {records, reviews}, {running, live}, state) do
     phase = phase(issue.state, settings)
@@ -891,8 +860,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     Enum.uniq(stored ++ for(%{issue_id: id, released: false} <- entry.links, is_binary(id), do: id))
   end
 
-  defp stored_dependencies(%{} = record), do: TicketState.normalize(record).depends_on
-  defp stored_dependencies(_record), do: []
+  defp stored_dependencies(record), do: TicketState.normalize(record).depends_on
 
   # A ticket waiting on its competitors has its wait judged on the open PRs just read; with none read,
   # the wait stays as it was.
@@ -1726,8 +1694,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # The ticket's answers: the recorded decisions with the answered Questions in their place, and the
   # Questions answered since at the end (`SymphonyElixir.Questions.answers/2`), so an answer reads as
   # soon as it is given, once.
-  defp decisions(%{decisions: decisions} = record) when is_list(decisions), do: Questions.answers(decisions, Map.get(record, :questions, []))
-  defp decisions(_record), do: []
+  defp decisions(record), do: Questions.answers(Map.get(record || %{}, :decisions) || [], Map.get(record || %{}, :questions) || [])
 
   # A check red on the base too holds every PR it fails (R23): said once per base and check while it
   # holds any, and once when it no longer does. A tick GitHub's rate limit cut short tells nothing.
@@ -1759,11 +1726,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp base_run(_unknown), do: ""
 
   # The heads the ticket's runs left, which Symphony put there (`TicketState.dispatches/1`).
-  defp run_heads(%{} = record) do
-    for dispatch <- TicketState.dispatches(record), head <- [dispatch.head, dispatch.outcome && dispatch.outcome.head], is_binary(head), uniq: true, do: head
+  defp run_heads(record) do
+    for dispatch <- TicketState.dispatches(record || %{}), head <- [dispatch.head, dispatch.outcome && dispatch.outcome.head], is_binary(head), uniq: true, do: head
   end
-
-  defp run_heads(nil), do: []
 
   # A failure the head no longer has is no longer the fix run's to read.
   defp settle_fix(fix, facts) do
@@ -1883,11 +1848,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
     Logger.warning("PR watch could not write the facts issue_id=#{issue.id} issue_identifier=#{issue.identifier} reason=#{inspect(reason)}")
   end
 
+  # The repository's records by ticket; none when the store can't be read.
   defp ticket_states(state) do
-    case store(state).list_ticket_states(state.repo_key) do
-      records when is_list(records) -> Map.new(records, &{&1.issue_id, TicketState.normalize(&1)})
-      {:error, _reason} -> %{}
-    end
+    records = store(state).list_ticket_states(state.repo_key)
+    if is_list(records), do: Map.new(records, &{&1.issue_id, TicketState.normalize(&1)}), else: %{}
   end
 
   # The PR review poller's records, by issue: the reviewer comments it keeps for each ticket.
@@ -1910,15 +1874,13 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # update (`SymphonyElixir.Pauses`; `counted?` picks the reasons that count).
   defp hold(record, counted? \\ fn _reason -> true end)
 
-  defp hold(%{questions: questions} = record, counted?) do
+  defp hold(record, counted?) do
     cond do
-      Enum.any?(questions, &(&1.state == :open and &1.request == true)) -> :question
+      Enum.any?(Map.get(record || %{}, :questions) || [], &(&1.state == :open and &1.request == true)) -> :question
       record |> TicketState.pause_reasons() |> Enum.any?(&(&1.kind != :build and counted?.(&1))) -> :blocked
       true -> :none
     end
   end
-
-  defp hold(nil, _counted?), do: :none
 
   # The watched Linear states and the phase each is.
   defp phases(settings) do
@@ -1933,12 +1895,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   # The phase a CI Fix stay returns to, from the state name the record keeps.
-  defp origin(%{ci_fix_origin: origin}, settings) do
-    phase = phase(origin, settings)
+  defp origin(record, settings) do
+    phase = phase(Map.get(record || %{}, :ci_fix_origin), settings)
     if phase in [:code_review, :qa, :rework, :merging], do: phase
   end
-
-  defp origin(nil, _settings), do: nil
 
   defp phase(state, settings) when is_binary(state) do
     Enum.find_value(phases(settings), fn {name, phase} -> normalize(name) == normalize(state) && phase end)

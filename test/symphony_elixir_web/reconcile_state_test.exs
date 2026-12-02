@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.ReconcileStateTest do
 
   @endpoint SymphonyElixirWeb.Endpoint
   @phase_at ~U[2026-10-29 09:01:00Z]
-  @moved_at ~U[2026-10-29 09:02:00Z]
+  @filled_at ~U[2026-10-29 09:02:00Z]
   @now ~U[2026-10-29 09:05:00Z]
 
   # Answers `GET /api/v1/state` with an idle snapshot.
@@ -56,20 +56,15 @@ defmodule SymphonyElixirWeb.ReconcileStateTest do
   @idle %{
     "last_run_at" => nil,
     "interval_ms" => 300_000,
-    "applied" => 0,
     "reapplied" => 0,
-    "unobserved_filled" => 0,
-    "detected" => 0,
-    "reverted" => 0,
-    "revert_failed" => 0,
-    "recent" => []
+    "unobserved_filled" => 0
   }
 
-  test "before any drift or reconcile: no counts, nothing recent, and the interval" do
+  test "before any reconcile: no counts, and the interval" do
     assert reconcile_state() == @idle
   end
 
-  test "a reconcile run shows when it ran, the interval, and what it applied, re-applied and filled" do
+  test "a reconcile run shows when it ran, the interval, and what it re-applied and filled" do
     repo_key = Config.repo_key!()
     write_workflow_file!(Workflow.workflow_file_path())
     File.write!(Workflow.symphony_file_path(), File.read!(Workflow.symphony_file_path()) <> "linear:\n  reconcile_interval_ms: 120000\n")
@@ -78,45 +73,17 @@ defmodule SymphonyElixirWeb.ReconcileStateTest do
     moved = repo_key |> TicketState.new("issue-2") |> TicketState.put_phase("Code Review", @phase_at) |> TicketState.mark_projection(:phase, :boom, @phase_at)
     :ok = RunStore.put_ticket_state(moved)
     :ok = RunStore.put_ticket_state(TicketState.new(repo_key, "issue-3", %{issue_identifier: "ACME-3"}))
-    filled = %Issue{id: "issue-3", identifier: "ACME-3", title: "Never observed", state: "Done", updated_at: @moved_at}
+    filled = %Issue{id: "issue-3", identifier: "ACME-3", title: "Never observed", state: "Done", updated_at: @filled_at}
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [filled])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     supervisor = start_supervised!(Task.Supervisor)
     issue = %Issue{id: "issue-1", identifier: "ACME-1", title: "New in Linear", state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]}
-    assert %{updated: 1} = TicketObservation.reconcile_all(repo_key, [issue], now: @now, task_supervisor: supervisor)
+    opts = [now: @now, task_supervisor: supervisor, identity: :linear]
+    assert %{updated: 1} = TicketObservation.reconcile_all(repo_key, [issue], opts)
     :ok = await_follow_up(supervisor)
     assert_received {:memory_tracker_state_update, "issue-2", "Code Review"}
 
-    assert reconcile_state() == %{@idle | "last_run_at" => "2026-10-29T09:05:00Z", "interval_ms" => 120_000, "applied" => 1, "reapplied" => 1, "unobserved_filled" => 1}
-  end
-
-  test "a hand move moved back counts as detected and reverted, with the ticket and both states" do
-    repo_key = Config.repo_key!()
-    issue = %Issue{id: "issue-1", identifier: "ACME-1", title: "Owned", state: "In Progress", updated_at: ~U[2026-10-29 09:00:00Z]}
-    {:ok, :updated} = TicketObservation.observe(repo_key, issue, now: @now)
-    owned = RunStore.get_ticket_state("issue-1") |> TicketState.put_phase("Code Review", @phase_at)
-    :ok = RunStore.put_ticket_state(owned)
-
-    :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_events()
-    hand_move = %{issue | state: "Done", updated_at: @moved_at}
-    {:ok, :updated} = TicketObservation.observe(repo_key, hand_move, now: @now, dispatch_source: "record")
-    # The move back runs in a task of its own and counts itself before it records its outcome.
-    assert_receive {:ticket_event, %{issue_id: "issue-1", type: "drift.reverted"}}, 2_000
-
-    assert reconcile_state() == %{
-             @idle
-             | "detected" => 1,
-               "reverted" => 1,
-               "recent" => [
-                 %{
-                   "identifier" => "ACME-1",
-                   "record_phase" => "Code Review",
-                   "linear_phase" => "Done",
-                   "outcome" => "reverted",
-                   "at" => "2026-10-29T09:05:00Z"
-                 }
-               ]
-           }
+    assert reconcile_state() == %{@idle | "last_run_at" => "2026-10-29T09:05:00Z", "interval_ms" => 120_000, "reapplied" => 1, "unobserved_filled" => 1}
   end
 end

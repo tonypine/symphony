@@ -502,7 +502,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     end
   end
 
-  test "missing running issues stop active agents without cleaning the workspace" do
+  test "a running ticket whose record is marked removed stops its agent without cleaning the workspace" do
     test_root =
       Path.join(
         System.tmp_dir!(),
@@ -564,6 +564,10 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
         |> Map.put(:claimed, MapSet.new([issue_id]))
         |> Map.put(:retry_attempts, %{})
       end)
+
+      # The ticket's record, which an earlier build marked removed: Symphony no longer has it.
+      file_tickets!([%Issue{id: issue_id, identifier: issue_identifier, title: "Missing", state: "In Progress"}])
+      :ok = RunStore.update_ticket_state(issue_id, %{removed_at: DateTime.utc_now()})
 
       send(pid, :tick)
 
@@ -1031,6 +1035,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       Application.delete_env(:symphony_elixir, :memory_tracker_issues)
     end)
 
+    file_tickets!(Application.get_env(:symphony_elixir, :memory_tracker_issues), "designed-repo")
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :PostPrDesignedOrchestrator))
     on_exit(fn -> if Process.alive?(pid), do: Process.exit(pid, :normal) end)
 
@@ -1092,6 +1097,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
     end
 
     defp start_quiet_retry(name, issue_id, completed, quiet_runs) do
+      file_tickets!(Application.get_env(:symphony_elixir, :memory_tracker_issues, []), "designed-repo")
       {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, name))
       on_exit(fn -> if Process.alive?(pid), do: Process.exit(pid, :normal) end)
       retry_token = make_ref()
@@ -1298,6 +1304,9 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
+    # The ticket's record, which its retry reads, filed once it runs.
+    file_tickets!([dispatched])
+
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [
       %{dispatched | updated_at: DateTime.add(last_ran_at, -10, :second)},
       busy
@@ -1348,6 +1357,7 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       Application.delete_env(:symphony_elixir, :memory_tracker_issues)
     end)
 
+    file_tickets!(Application.get_env(:symphony_elixir, :memory_tracker_issues))
     {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :MergingWaitsForCiOrchestrator))
 
     on_exit(fn ->
@@ -1671,13 +1681,13 @@ defmodule SymphonyElixir.CoreOrchestratorTest do
       |> Map.put(:retry_attempts, %{})
     end)
 
-    reason = {:linear_unavailable, {:workpad_bootstrap_state_update_failed, {:linear_rate_limited, 1_791_000_030_000}}}
+    reason = {:linear_unavailable, {:run_claim_failed, {:linear_rate_limited, 1_791_000_030_000}}}
     send(pid, {:DOWN, ref, :process, self(), reason})
     Process.sleep(50)
     state = :sys.get_state(pid)
 
     assert %{attempt: 2, due_at_ms: due_at_ms, delay_type: :linear_wait, error: error} = state.retry_attempts[issue_id]
-    assert error == "agent exited: waiting for Linear: {:workpad_bootstrap_state_update_failed, {:linear_rate_limited, 1791000030000}}"
+    assert error == "agent exited: waiting for Linear: {:run_claim_failed, {:linear_rate_limited, 1791000030000}}"
     assert_due_in_range(due_at_ms, 4_000, 5_500)
   end
 

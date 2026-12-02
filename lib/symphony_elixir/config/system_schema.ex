@@ -11,6 +11,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   alias SymphonyElixir.Config.Runs
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.ManagedClone
+  alias SymphonyElixir.RepoPrefix
   alias SymphonyElixir.Workflow
   alias SymphonyElixir.Workspace
 
@@ -48,10 +49,12 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
   @primary_key false
   @deprecations_key {__MODULE__, :deprecation_warnings}
-  # What replaced the keys of the retired legacy state machine (`drop_retired_key/4`).
+  # What replaced the retired keys (`drop_retired_key/4`): `dispatch.source` and those of the retired
+  # legacy state machine.
+  @retired_dispatch_source "the PR and CI pollers read Symphony's ticket records only, so there is no source to choose"
   @retired_state_machine "there is one ticket state machine (`docs/design/state-machine.md`), so no repository picks a version"
   @retired_human_review_state "the Human Review state (`tracker.human_review_state`) is retired; a decision request pauses " <>
-                                "the ticket on a Needs Decision hold, and a plan waits in `issues.states.plan_review`"
+                                "the ticket on a Needs Decision hold"
   @allowed_keys ~w(
     auto_review code_review conductor dashboard dependency_audit dispatch execution github human_actions issue_gate issues ledger linear
     notifications phases poller pull_requests reports
@@ -93,9 +96,9 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "issues.linear.scope" => ~w(project_slug team labels),
     # `human_review` is retired: it still loads, with a deprecation warning, and is dropped
     # (`drop_retired_key/4`).
-    "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa plan_review epic_review ci_fix),
+    "issues.states" => ~w(active terminal waiting_on_sub_issues human_review code_review qa epic_review ci_fix),
     "tickets" => ~w(priorities),
-    "repositories[]" => ~w(key workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
+    "repositories[]" => ~w(key prefix workflow workflow_source base_branch route workspace default runs acceptance_gate manual_review),
     "repositories[].route" => ~w(team projects labels assignee),
     "repositories[].workspace" => ~w(strategy repo fetch_before_dispatch source),
     "repositories[].acceptance_gate" => @repo_acceptance_gate_keys,
@@ -140,7 +143,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     "ledger" => ~w(artifact_max_bytes prompt_brief_enabled prompt_brief_max_tokens),
     "reports" => ~w(model cadence triggers),
     "reports.triggers" => ~w(ticket_shipped epic_closed ci_fix_loop self_heal_filed release_installed paused_by_rule),
-    "dispatch" => ~w(source shadow_window),
+    "dispatch" => ~w(shadow_window),
     "conductor" => ~w(enabled junctions timeout_ms grooming_timeout_ms final_check_rounds file_tickets max_filed_tickets watch),
     "conductor.watch" => ~w(enabled run_minutes run_tokens min_interval_minutes max_turns_per_run allow_stop),
     # A run kind's step list (`Schema.Phases`); each kind holds one setting, its `steps` list.
@@ -353,7 +356,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
       :default,
       :runs,
       :acceptance_gate,
-      :manual_review
+      :manual_review,
+      :prefix
     ]
 
     defmodule Workspace do
@@ -402,6 +406,9 @@ defmodule SymphonyElixir.Config.SystemSchema do
       # The repo's manual review setting: `on` or `off`. Absent (nil) means "off", the default, unless
       # the deprecated acceptance-gate mode sets it (`manual_review_for_gate_mode/1`).
       field(:manual_review, :string)
+      # The repo's identifier prefix (`SymphonyElixir.RepoPrefix`), uppercase; nil when unset, and
+      # the repo then has its default one.
+      field(:prefix, :string)
       embeds_one(:workspace, Workspace, on_replace: :update)
     end
 
@@ -422,6 +429,15 @@ defmodule SymphonyElixir.Config.SystemSchema do
       |> validate_string(:team)
       |> normalize_string_list(:labels)
       |> normalize_string_list(:projects)
+      |> validate_prefix()
+    end
+
+    defp validate_prefix(changeset) do
+      changeset
+      |> update_change(:prefix, &RepoPrefix.normalize/1)
+      |> validate_change(:prefix, fn :prefix, prefix ->
+        if RepoPrefix.valid_form?(prefix), do: [], else: [prefix: "#{prefix} #{RepoPrefix.form_reason()}"]
+      end)
     end
 
     defp validate_string(changeset, field) do
@@ -582,8 +598,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
   defp no_effect_warning(path, replacement),
     do: deprecation_warning(path, replacement, "symphony.yml `#{path}` is deprecated and has no effect: #{replacement}. Remove it")
 
-  # A key the retired legacy state machine read: it still loads, says once per config that it does
-  # nothing now, and is dropped before the section's keys are checked.
+  # A retired key: it still loads, says once per config that it does nothing now, and is dropped
+  # before the section's keys are checked.
   defp drop_retired_key(section, key, path, replacement) do
     if Map.has_key?(section, key) do
       no_effect_warning("#{path}.#{key}", replacement)
@@ -594,7 +610,8 @@ defmodule SymphonyElixir.Config.SystemSchema do
   end
 
   defp finalize(system_config) do
-    with {:ok, system_config} <- system_config |> finalize_repos() |> validate_runs() do
+    with {:ok, system_config} <- system_config |> finalize_repos() |> validate_runs(),
+         :ok <- validate_prefixes(system_config) do
       merge_repo_acceptance_gates(system_config)
     end
   end
@@ -865,7 +882,6 @@ defmodule SymphonyElixir.Config.SystemSchema do
         |> maybe_put_configured("waiting_on_sub_issues_state", Map.get(states, "waiting_on_sub_issues"), Map.has_key?(states, "waiting_on_sub_issues"))
         |> maybe_put_configured("code_review_state", Map.get(states, "code_review"), Map.has_key?(states, "code_review"))
         |> maybe_put_configured("qa_state", Map.get(states, "qa"), Map.has_key?(states, "qa"))
-        |> maybe_put_configured("plan_review_state", Map.get(states, "plan_review"), Map.has_key?(states, "plan_review"))
         |> maybe_put_configured("epic_review_state", Map.get(states, "epic_review"), Map.has_key?(states, "epic_review"))
         |> maybe_put_configured("ci_fix_state", Map.get(states, "ci_fix"), Map.has_key?(states, "ci_fix"))
 
@@ -927,6 +943,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
       normalized =
         %{}
         |> maybe_put("name", Map.get(repo, "key"))
+        |> maybe_put("prefix", prefix_value(Map.get(repo, "prefix")))
         |> maybe_put("workflow", Map.get(repo, "workflow"))
         |> maybe_put("workflow_source", Map.get(repo, "workflow_source"))
         |> maybe_put("base_branch", Map.get(repo, "base_branch"))
@@ -945,6 +962,11 @@ defmodule SymphonyElixir.Config.SystemSchema do
   end
 
   defp repo_runs_path(key, index), do: repo_path(key, index) <> ".runs"
+
+  # A YAML prefix of digits alone (`prefix: 12`) arrives as a number: kept as text, so the form
+  # check refuses it with the reason.
+  defp prefix_value(value) when is_integer(value), do: Integer.to_string(value)
+  defp prefix_value(value), do: value
 
   defp parse_runs(raw, path) do
     case Runs.parse(raw, path) do
@@ -1412,6 +1434,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
 
   defp normalize_dispatch(config) do
     with {:ok, config} <- section_map(config, "dispatch"),
+         config = drop_retired_key(config, "source", "dispatch", @retired_dispatch_source),
          :ok <- reject_unknown_section_keys(config, section_keys("dispatch"), "dispatch") do
       {:ok, config}
     end
@@ -1617,6 +1640,30 @@ defmodule SymphonyElixir.Config.SystemSchema do
     %{system_config | repos: repos}
   end
 
+  # A set prefix must not be its repo's Linear team key, as far as the config names it (`route.team`,
+  # else the `issues` team), nor another repo's. A team found only through Linear is checked where
+  # it is known: the Setup `prefixes` check and the issuer (`SymphonyElixir.TicketIssuer`).
+  defp validate_prefixes(%__MODULE__{} = system_config) do
+    case RepoPrefix.refusals(system_config.repos, static_team_keys(system_config)) do
+      [] -> :ok
+      refusals -> {:error, {:invalid_symphony_config, Enum.join(refusals, ", ")}}
+    end
+  end
+
+  @doc """
+  The Linear team key each repo's settings name, by repo key: its `route.team`, else the `issues`
+  team. A repo routed by projects alone has none here; `SymphonyElixir.RepoTeams` finds its team.
+  """
+  @spec static_team_keys(t()) :: %{String.t() => [String.t()]}
+  def static_team_keys(%__MODULE__{} = system_config) do
+    for %Repo{name: name, team: team} <- system_config.repos, into: %{} do
+      {name, List.wrap(present_team(team) || present_team(system_config.tracker.team))}
+    end
+  end
+
+  defp present_team(team) when is_binary(team), do: if(String.trim(team) == "", do: nil, else: String.trim(team))
+  defp present_team(_team), do: nil
+
   # Every run kind must resolve what it starts with, for the operator's `runs:` and with each
   # repository's block on top, and the `execution` section must suit the harness it resolves.
   defp validate_runs(%__MODULE__{} = system_config) do
@@ -1764,7 +1811,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
   defp preserve_explicit_nil_path?(["tracker", "waiting_on_sub_issues_state"]), do: true
 
   defp preserve_explicit_nil_path?(["tracker", field])
-       when field in ["code_review_state", "qa_state", "plan_review_state", "epic_review_state", "ci_fix_state"],
+       when field in ["code_review_state", "qa_state", "epic_review_state", "ci_fix_state"],
        do: true
 
   defp preserve_explicit_nil_path?(["watchdog", "stray_process_cpu_minutes"]), do: true

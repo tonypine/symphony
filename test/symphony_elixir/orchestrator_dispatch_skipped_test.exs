@@ -266,8 +266,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
         repo_key: "default",
         issue_id: issue_id,
         issue_identifier: issue.identifier,
-        phase: phase,
-        sub_issues: issue.sub_issues
+        phase: phase
       }
 
       # A paused ticket's record holds its pause already.
@@ -291,9 +290,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
   end
 
   describe "a ticket read of what dispatch skipped" do
-    defp situation(state, issue_id, phase, attrs \\ %{}) do
+    # `tickets` are the other tickets' records, which say which are its sub-tickets.
+    defp situation(state, issue_id, phase, attrs \\ %{}, tickets \\ []) do
       record = TicketState.normalize(Map.merge(%{repo_key: "default", issue_id: issue_id, issue_identifier: issue_id, phase: phase}, attrs))
-      Situation.compute(record, [], Situation.live_facts(snapshot_of(state)))
+      Situation.compute(record, [], Situation.live_facts(snapshot_of(state)), tickets)
     end
 
     test "a running ticket's own skip leaves it working" do
@@ -319,9 +319,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert %{reason: "waiting on its sub-tickets", gate: :sub_tickets} = state.dispatch_skipped["epic"]
 
       assert %{kind: "waiting_on_sub_tickets", word: "Waiting on its sub-tickets", cause: "1 of 2 done.", waits_on: %{sub_tickets: ["MT-72"]}} =
-               situation(state, "epic", @waiting, %{sub_issues: subs})
+               situation(state, "epic", @waiting, %{}, for(sub <- subs, do: TicketState.new("default", sub.id, %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: "epic"}})))
 
-      # The record may know none of them yet: the pass's hold still says what it waits on.
+      # No record may name it as parent yet: the pass's hold still says what it waits on.
       assert %{kind: "waiting_on_sub_tickets", cause: "Its sub-tickets are still open."} = situation(state, "epic", @waiting)
     end
 
@@ -520,17 +520,6 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     assert {:ok, %Issue{repo_key: "default"}} = Orchestrator.revalidate_issue_for_dispatch_for_test(polled, fetcher)
   end
 
-  test "a poll pass that dispatches from the unkeyed by-id read logs no missing repo key" do
-    standalone = issue("standalone", "MT-888", "Todo")
-    unkeyed = %{standalone | repo_key: nil}
-    state = %{orchestrator_state() | dispatch_refresh: %{ids: MapSet.new(["standalone"]), result: {:ok, [unkeyed]}}}
-
-    {state, log} = dispatch_with_log([standalone], state)
-
-    assert Map.has_key?(state.running, "standalone")
-    refute log =~ "with no repo key"
-  end
-
   test "with several repos, an issue with no repo key is not dispatched and says why", ctx do
     write_skipped_workflow!(ctx,
       repos: [
@@ -539,13 +528,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       ]
     )
 
+    # A candidate read from its record carries the record's repo key; one with none is held.
     unkeyed = issue("unkeyed", "MT-UNKEYED", "Todo", repo_key: nil)
 
-    {state, log} = dispatch_with_log([unkeyed], orchestrator_state())
-
-    refute Map.has_key?(state.running, "unkeyed")
-    assert %{reason: "it has no repo key and several repos are configured, so its pause can't be read", rule: :no_repo_key} = state.dispatch_skipped["unkeyed"]
-    refute log =~ "with no repo key;"
     refute Orchestrator.should_dispatch_issue_for_test(unkeyed, orchestrator_state())
     refute Orchestrator.dispatch_revalidated_issue_for_test(unkeyed, true)
   end
@@ -571,9 +556,10 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     state = Orchestrator.dispatch_chosen_issues_for_test([held], held_state)
     assert %{reason: "Claude 5-hour limit reached", rule: :usage_limit} = state.dispatch_skipped["held"]
 
-    # Linear no longer returns the issue when dispatch reads it again.
-    tracked([])
+    # The issue's record, which an earlier build marked removed, when dispatch reads it again.
     gone = issue("gone", "MT-GONE", "Todo")
+    file_tickets!([gone])
+    :ok = RunStore.update_ticket_state(gone.id, %{removed_at: DateTime.utc_now()})
     state = Orchestrator.dispatch_chosen_issues_for_test([gone], orchestrator_state())
 
     assert %{reason: "not started: the issue read again before dispatch was no longer dispatchable, or no worker was free"} =
@@ -708,7 +694,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     # The lift sends the held retry on at once, with the attempt it had. The running entry lives
     # only as long as the fake agent, and `wait_until/2` gives up silently after two seconds on a
     # loaded runner (TP-1325): the run's record, written as it starts, is what stays.
-    tracked([held])
+    file_tickets!([held])
     assert {:ok, %{paused: false}} = Orchestrator.resume_dispatch(pid)
     # A continuation may follow it once it ends; the first run is the retry's.
     assert %{issue_id: "held", attempt: 3} = "default" |> await_issue_runs("held") |> List.last()

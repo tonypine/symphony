@@ -11,11 +11,10 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
   delivery reads as nothing, never a raise.
   """
 
-  alias SymphonyElixir.{AgentLabels, IssueSummary, Linear.Issue}
+  alias SymphonyElixir.{Connected, IssueSummary, Linear.Issue}
 
   @comment_limit 3
   @comment_body_limit 800
-  @workpad_markers AgentLabels.known_workpad_markers()
 
   @typedoc "Whose issues the worker takes: nil for anyone's, else the assignee ids it matches."
   @type assignee_filter :: %{required(:match_values) => MapSet.t(String.t()), optional(atom()) => term()} | nil
@@ -28,8 +27,35 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
           created_at: DateTime.t() | nil
         }
 
+  @created_issue_fields """
+  id
+        identifier
+        title
+        description
+        priority
+        state { name }
+        team { key name }
+        project { id name slugId }
+        branchName
+        url
+        assignee { id }
+        labels { nodes { name } }
+        createdAt
+        updatedAt
+  """
+
   @doc """
-  The `Issue` for a GraphQL issue node, or nil for anything else. `assigned_to_worker` is true
+  The fields an `issueCreate` asks of the issue it creates: the ones `from_graphql_node/2` reads,
+  so the new ticket's record is built from the create's answer and never read back. A new issue has
+  no children and no comments, so they are not asked.
+  """
+  @spec created_issue_fields() :: String.t()
+  def created_issue_fields, do: String.trim(@created_issue_fields)
+
+  @doc """
+  The `Issue` for a GraphQL issue node, or nil for anything else. Its `parent` is the issue the node
+  says it is a sub-issue of (identifier and title), nil when it has none: the read that files a
+  ticket puts it on the ticket's record, the one place that says which ticket it is under. `assigned_to_worker` is true
   without an `assignee_filter`, else whether the node's assignee is one it matches; candidate queries
   filter by assignee server-side, so the by-id refresh is where it matters.
   """
@@ -51,6 +77,8 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
       url: issue["url"],
       assignee_id: assignee_field(assignee, "id"),
       sub_issues: extract_sub_issues(issue),
+      # The ticket it is a sub-ticket of: what its record keeps (`SymphonyElixir.TicketState`).
+      parent: Connected.parent(issue["parent"]),
       labels: extract_labels(issue),
       comments: comments(issue),
       assigned_to_worker: assigned_to_worker?(assignee, assignee_filter),
@@ -99,48 +127,23 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
   def from_webhook_data(_data), do: nil
 
   @doc """
-  The comments an `Issue` keeps from a node's `comments` connection: the workpad, if any, then the
-  newest others, three in all, each body cut to 800 characters. Empty bodies are skipped.
+  The comments an `Issue` keeps from a node's `comments` connection: the newest three, each body
+  cut to 800 characters. Empty bodies are skipped.
   """
   @spec comments(map()) :: [comment()]
   def comments(%{"comments" => %{"nodes" => comments}}) when is_list(comments) do
-    normalized_comments =
-      comments
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {comment, index} ->
-        case normalize_comment(comment, index) do
-          nil -> []
-          normalized -> [normalized]
-        end
-      end)
-      |> Enum.reverse()
-
-    workpad_comment = Enum.find(normalized_comments, & &1.contains_workpad_marker)
-
-    normalized_comments
-    |> select_comments(workpad_comment)
-    |> Enum.map(&Map.take(&1, [:author, :body, :created_at]))
+    comments
+    |> Enum.flat_map(fn comment ->
+      case normalize_comment(comment) do
+        nil -> []
+        normalized -> [normalized]
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.take(@comment_limit)
   end
 
   def comments(_issue), do: []
-
-  @doc """
-  The comment in the `data` of a Linear `Comment` webhook delivery, in the shape an `Issue` holds
-  comments, with its id; nil without an id. The body is cut as `comments/1` cuts it.
-  """
-  @spec comment_from_webhook_data(term()) :: comment() | nil
-  def comment_from_webhook_data(%{"id" => id} = data) when is_binary(id) and id != "" do
-    body = if is_binary(data["body"]), do: data["body"], else: ""
-
-    %{
-      id: id,
-      author: comment_author(data),
-      body: truncate_comment_body(body),
-      created_at: parse_datetime(data["createdAt"])
-    }
-  end
-
-  def comment_from_webhook_data(_data), do: nil
 
   defp assignee_field(%{} = assignee, field) when is_binary(field), do: assignee[field]
   defp assignee_field(_assignee, _field), do: nil
@@ -221,23 +224,21 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
 
   defp extract_sub_issues(_), do: []
 
-  defp normalize_comment(%{"body" => body} = comment, index) when is_binary(body) do
+  defp normalize_comment(%{"body" => body} = comment) when is_binary(body) do
     trimmed_body = String.trim(body)
 
     if trimmed_body == "" do
       nil
     else
       %{
-        index: index,
         author: comment_author(comment),
         body: truncate_comment_body(body),
-        contains_workpad_marker: Enum.any?(@workpad_markers, &String.contains?(body, &1)),
         created_at: parse_datetime(comment["createdAt"])
       }
     end
   end
 
-  defp normalize_comment(_comment, _index), do: nil
+  defp normalize_comment(_comment), do: nil
 
   defp comment_author(%{"user" => %{"name" => name}}) when is_binary(name) do
     case String.trim(name) do
@@ -250,19 +251,6 @@ defmodule SymphonyElixir.Linear.IssueNormalizer do
 
   defp truncate_comment_body(body) when is_binary(body) do
     String.slice(body, 0, @comment_body_limit)
-  end
-
-  defp select_comments(comments, nil) do
-    Enum.take(comments, @comment_limit)
-  end
-
-  defp select_comments(comments, workpad_comment) when is_map(workpad_comment) do
-    recent_comments =
-      comments
-      |> Enum.reject(&(&1.index == workpad_comment.index))
-      |> Enum.take(@comment_limit - 1)
-
-    [workpad_comment | recent_comments]
   end
 
   defp parse_datetime(raw) when is_binary(raw) do

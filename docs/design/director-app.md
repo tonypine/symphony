@@ -18,9 +18,11 @@
     approvals that the next judge upheld (QA, or the Director at the merge when the repo's manual review is on).
     **Change Gate…** reads **Change Review…** and opens the repo's Review sheet with its Manual review checkbox.
     **Disagreements** are tickets where Code Review approved and QA or the Director decided otherwise.
-  - `In Review` and `Human Review` are retired. A plan waits on the Director in `Plan Review`, and an escalation or a
-    merge confirmation waits as a `Needs Decision` hold on the ticket, in whatever phase it is. The Inbox lists both,
-    and still lists a ticket left in a retired state until it drains.
+  - `In Review`, `Human Review` and `Plan Review` are retired. An escalation or a merge confirmation waits as a
+    `Needs Decision` hold on the ticket, in whatever phase it is. The Inbox lists it, and still lists a ticket left in
+    a retired state until it drains.
+  - Plan approval is retired: the Conductor plans every ticket and nobody approves a plan. The Inbox has no plan
+    item, and **Approve Plan…**, **Send Decisions**, **Ask for Changes…** and **Reject Plan…** are gone.
   - `Final verification:` tickets and their sign-off are retired: an epic closes itself through `Epic Review`, and
     neither the Inbox nor the control API knows such a ticket any more.
 

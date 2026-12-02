@@ -114,6 +114,13 @@ defmodule SymphonyElixir.AuditLog.WriterTest do
     assert [%{"event_type" => "pr_opened", "url" => "https://github.com/acme/repo/pull/7"}] = events(audit_dir)
   end
 
+  test "the application's writer records an agent update's events", %{entry: entry, audit_dir: audit_dir} do
+    assert :ok = Writer.record_agent_update(entry, update(), token_delta())
+    assert :ok = Writer.flush()
+
+    assert [%{"event_type" => "token_usage_delta"}] = events(audit_dir)
+  end
+
   test "writes in the caller when the writer isn't running", %{entry: entry, audit_dir: audit_dir} do
     assert :ok = Writer.record_agent_update(entry, update(), token_delta(), :"missing_writer_#{System.unique_integer([:positive])}")
     assert [%{"event_type" => "token_usage_delta"}] = events(audit_dir)

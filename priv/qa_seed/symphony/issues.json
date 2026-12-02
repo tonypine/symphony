@@ -138,7 +138,7 @@
   {
     "id": "qa-seed-109",
     "identifier": "QA-109",
-    "state": "Plan Review",
+    "state": "Backlog",
     "title": "Plan: a live server for the Director's QA",
     "description": "Plan: a live server for the Director's QA.\n\nSeeded for the QA server: no repository holds this work.",
     "labels": [
@@ -406,6 +406,24 @@
     "description": "Show when a cached page was last read.\n\nSeeded for the QA server: no repository holds this work.",
     "labels": [],
     "parentId": "qa-seed-122",
+    "team": {
+      "key": "QA",
+      "name": "QA"
+    },
+    "project": {
+      "id": "qa-seed-project",
+      "name": "Symphony QA seed",
+      "slug_id": "symphony-qa-seed"
+    }
+  },
+  {
+    "id": "qa-seed-125",
+    "identifier": "QA-125",
+    "state": "Todo",
+    "title": "Name a new ticket by its Symphony identifier",
+    "description": "Name a new ticket by its Symphony identifier.\n\nSeeded for the QA server: no repository holds this work. Symphony files it under its own numbering, with this issue as its Linear reference.",
+    "labels": [],
+    "url": "https://linear.app/qa/issue/QA-125",
     "team": {
       "key": "QA",
       "name": "QA"

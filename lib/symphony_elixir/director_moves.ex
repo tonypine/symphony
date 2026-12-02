@@ -3,24 +3,19 @@ defmodule SymphonyElixir.DirectorMoves do
   The Linear moves the Director makes from the Mac app's Inbox, through the control API
   (`POST /api/v1/control/<move>`, decision DD4 in `docs/design/director-app-screens.md`).
 
-  Each move reads the ticket, refuses one the workflow doesn't allow from its current state
+  Each move reads the ticket from its record in Symphony (`SymphonyElixir.TicketRecord`; a ticket with
+  no record is `:issue_not_found`), refuses one the workflow doesn't allow from its current state
   (`{:error, {:conflict, message}}`, a 409, with the reason `SymphonyElixir.TicketMoves` gives the
   ticket read's `moves`), posts its comment when it has one, makes the Linear
   move, writes a `director_move` audit record and a `person.action` event on the ticket (a Decide's
   event is its `decision.recorded`), and answers with the states it moved between:
 
-  - `:approve_plan`: a plan (label `plan` or `breakdown`) in `Plan Review` moves to the waiting
-    state (`Waiting on sub-tickets`). It is a person's move, so Symphony promotes the plan's
-    `Backlog` sub-tickets (`SymphonyElixir.BreakdownReview`);
-  - `:rework`: a plan in `Plan Review` gets the reason as a comment, then moves to `Rework`, which
-    rejects the plan: Symphony cancels its sub-tickets still in `Backlog` and plans again
-    (`SymphonyElixir.BreakdownReview`); the full reset is `:restart`;
   - `:restart`: the full reset, and only a person makes it (design doc D7). A run the ticket has
     is ended first, as `/control/stop` ends it (`SymphonyElixir.Orchestrator.stop_running/2`: the
     stop keeps the workspace and closes no pull request), and the reset waits for its
     agent to exit before it touches the workspace. It closes the ticket's
     pull requests, removes its workspaces — so the next dispatch branches fresh from the configured
-    base branch — and supersedes the workpad, then moves the ticket to `In Progress`
+    base branch — then moves the ticket to `In Progress`
     (`SymphonyElixir.Restart`). The question a dispatch loop or a quiet handoff paused the ticket on
     is answered "Start it over from main" (`SymphonyElixir.DispatchLoop`), since the attempt it held
     is the one thrown away, and an operator's stop is released (`SymphonyElixir.Pauses.stop/2`).
@@ -28,22 +23,10 @@ defmodule SymphonyElixir.DirectorMoves do
     (`SymphonyElixir.Questions.withdraw_lapsed/3`). Its `director_move` audit record and its
     `person.action` event say whether a run was ended (`run_stopped`). A reset that fails after
     the run was ended leaves the ticket stopped, as Stop does, until Restart or Unblock;
-  - `:decisions`: a plan in `Plan Review` gets the Director's answers to its questions, in place:
-    each pick naming its Question (`question_id`, or the `request_comment_id` whose Inbox row names
-    it) answers that Question first (`SymphonyElixir.Questions.answer/4`); each pick naming its
-    `request_comment_id` is replied under that request and written into the
-    Decisions section (`SymphonyElixir.Decisions`); a pick without one goes into one comment with the picked options. The move itself then
-    starts Symphony's plan revision, on every round: a plan under review moves to `Rework` through the
-    `:plan_revise` transition, recorded as Symphony's own move, so the revision run keeps the plan's
-    sub-tickets (`SymphonyElixir.PlanComments` sends a comment written in Linear the same way).
-    Nothing is approved: the plan comes back to `Plan Review`. An approved plan stays where it is;
-  - `:changes`: a plan in `Plan Review` gets the Director's reason as a comment, which starts the same
-    revision the same way: the plan is changed and keeps its sub-tickets. `:rework` is the
-    rejection that cancels them. Neither `:decisions` nor `:changes` is taken back by `undo/2`;
   - `:backlog`: an open ticket gets the note as a comment when there is one, then moves to `Backlog`;
     the questions its run asked are withdrawn with the reason (`SymphonyElixir.Questions.withdraw_lapsed/3`);
   - `:cancel`: an open ticket is dropped for good, a person's decision (principle 6) that a hand
-    move to Canceled can't make on a phase Symphony owns, since that is drift moved back. The
+    move to Canceled in Linear can't make, since no change made in Linear reaches the record. The
     record's phase becomes the team's canceled state first, then Linear follows, through the guard
     (`SymphonyElixir.DecisionMove.perform/4`, which tries `Canceled`, then `Cancelled`). A running
     turn is stopped as `/control/stop` stops it, without the stop's pause; the ticket's open
@@ -51,8 +34,7 @@ defmodule SymphonyElixir.DirectorMoves do
     (`SymphonyElixir.Questions.withdraw_lapsed/3`, "The ticket was cancelled."), and every pause
     reason is cleared. The ticket's events get one `ticket.cancelled` with the note, the stop
     and the pull requests closed; its workspace goes on the usual cleanup of a terminal ticket. A
-    record cancelled this way is terminal: a later Linear state is no drift on it
-    (`SymphonyElixir.TicketObservation`). A ticket other open tickets hold a stored dependency on
+    ticket other open tickets hold a stored dependency on
     is refused, naming them ("TP-976 can't be cancelled: TP-977 and TP-978 depend on it. Remove those
     dependencies first."), until those dependencies are removed. Undo puts the record and Linear back to the phase before;
     the pull request it closed, the run it stopped and the questions it withdrew stay as they are;
@@ -76,8 +58,8 @@ defmodule SymphonyElixir.DirectorMoves do
     of `request_comment_id` names, else the one it waits on), before any Linear request: the ticket
     is read from its record, so a Decide answers with Linear down. The answer ends the Question's
     pause reason, so the ticket continues in its phase. Then come its projections: a reply under the
-    request comment and the answer in the Decisions section of the description
-    (`SymphonyElixir.Decisions`). A reply
+    request comment; the answer is recorded among the ticket's decisions on its record
+    (`SymphonyElixir.Decisions`), never in the description. A reply
     Linear refuses is marked pending on the record, and the reconciler posts it and records the
     section once Linear answers (`project_answer/5`). The optional `:move` names a state the
     decision directs — `rework` or `done` — and the move goes through
@@ -96,12 +78,8 @@ defmodule SymphonyElixir.DirectorMoves do
     with the recorded `answer` and `option`, never a second outcome (a replayed request, a second
     tap).
 
-  - `:move`: the free move. A ticket in a configured repository (one that routes to a repo key)
-    goes to `:to`, whoever set its phase. A ticket Symphony has no record of yet (a Backlog ticket
-    whose webhook delivery was missed: the poll reads active states only) is read from Linear by id
-    first and observed (`SymphonyElixir.TicketObservation.observe/3`, `source: :by_id`), so its
-    record exists before the move; a read that fails or doesn't return it refuses the move and
-    writes nothing (`:tracker`, default `SymphonyElixir.Tracker`, is the module read). It goes to `:to`, any phase the repo's workflow names
+  - `:move`: the free move. A ticket Symphony holds a record of goes to `:to`, whoever set its
+    phase, any phase the repo's workflow names
     (`phases/1`), keeping its workspace, branch and pull request: nothing is reset. The record's
     phase is written first, then Linear (`SymphonyElixir.TransitionGuard`), so the phase is
     Symphony's from then on (`phase_owner: :symphony`) and Linear never moves it back; a move Linear
@@ -126,24 +104,20 @@ defmodule SymphonyElixir.DirectorMoves do
   answer in the Director's own words goes to the ticket's Conductor, which acts on it.
   `run_again/2` is the Unblock the Conductor's answer to those words makes.
 
-  The comments are the Director's: none starts like one of Symphony's own, so the plan comment
-  poll counts them as a person's comment too.
-
   Every move's target becomes the phase of the ticket's record
   (`SymphonyElixir.TicketSignals.record_phase/3`) before Linear's state move, so the record never
-  lags the Director's move. A move that posts its comment with the move (`:rework`, `:restart`,
-  `:backlog`) writes the record before that comment, and `:restart` after its reset; `:decide`
-  writes it after its reply, and `:decisions` and `:changes` after their comments.
+  lags the Director's move. A move that posts its comment with the move (`:restart`, `:backlog`)
+  writes the record before that comment, and `:restart` after its reset; `:decide`
+  writes it after its reply.
 
   When Linear takes the first of a move's two writes and refuses the second, the move answers
   `{:error, {:partial, message}}` saying what was already done, and still writes the audit record of
-  what changed (with `failed` naming the write that didn't happen). A rework or backlog comment
-  posted without its move is remembered, so sending the move again makes the move without posting
-  the comment twice.
+  what changed (with `failed` naming the write that didn't happen). The ticket's record keeps the
+  move, which the reconciler projects to Linear again (`SymphonyElixir.TransitionGuard`), so the
+  move is not sent again: its ticket is already where it went.
 
   `undo/2` takes back the last move on a ticket within 10 s of it, and only while
-  the ticket is still in the state the move put it in, and, for an approved plan, before Symphony
-  promoted its sub-tickets. A Decide that answered a Question is taken back whether or not it moved
+  the ticket is still in the state the move put it in. A Decide that answered a Question is taken back whether or not it moved
   the ticket: its Question is reopened (`SymphonyElixir.Questions.reopen/3`), pausing the ticket on
   it again. The last move per ticket is kept in this module's Agent, so a restart
   forgets it.
@@ -155,7 +129,6 @@ defmodule SymphonyElixir.DirectorMoves do
 
   alias SymphonyElixir.{
     AuditLog,
-    BreakdownReview,
     Config,
     DecisionMove,
     Decisions,
@@ -167,7 +140,6 @@ defmodule SymphonyElixir.DirectorMoves do
     Orchestrator,
     PathUnlock,
     Pauses,
-    PlanComments,
     PrWatch,
     QaBuildHold,
     Questions,
@@ -176,10 +148,9 @@ defmodule SymphonyElixir.DirectorMoves do
     RunStore,
     SignInHold,
     StateMachine,
-    SubIssueWait,
     TicketMoves,
-    TicketObservation,
     TicketPullRequest,
+    TicketRecord,
     TicketSignals,
     TicketState,
     Tracker,
@@ -195,12 +166,8 @@ defmodule SymphonyElixir.DirectorMoves do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PrWatch.Competitors
-  alias SymphonyElixir.Routing.Resolver
 
   @undo_window_ms 10_000
-  # The moves that start a plan's revision. They are not taken back: the app holds them for its own
-  # Undo before sending, and moving the plan back to review would leave the answers unapplied.
-  @revision_moves [:decisions, :changes]
   @in_progress_state "In Progress"
   @merging_state "Merging"
   @rework_state "Rework"
@@ -212,11 +179,7 @@ defmodule SymphonyElixir.DirectorMoves do
   @director {:person, "the Director"}
 
   @type move ::
-          :approve_plan
-          | :rework
-          | :restart
-          | :decisions
-          | :changes
+          :restart
           | :backlog
           | :cancel
           | :unblock
@@ -248,7 +211,7 @@ defmodule SymphonyElixir.DirectorMoves do
           | {:partial, String.t()}
   @type result :: {:ok, map()} | {:error, error()}
 
-  @moves [:approve_plan, :rework, :restart, :decisions, :changes, :backlog, :cancel, :unblock, :decide, :move]
+  @moves [:restart, :backlog, :cancel, :unblock, :decide, :move]
   @decide_targets %{"rework" => @rework_state, "done" => @done_state, "merging" => @merging_state, "todo" => @todo_state}
 
   @spec start_link(keyword()) :: Agent.on_start()
@@ -265,8 +228,8 @@ defmodule SymphonyElixir.DirectorMoves do
   def undo_window_ms, do: @undo_window_ms
 
   @doc """
-  Makes `move` on the ticket `identifier` (its identifier or id). `input` carries the rework
-  `:reason` (required), the backlog, cancel or move `:note` (optional), the move's `:to` (required), the decisions' `:picks` (required) or the
+  Makes `move` on the ticket `identifier` (its identifier or id). `input` carries the restart
+  `:reason` (required), the backlog, cancel or move `:note` (optional), the move's `:to` (required) or the
   decision's `:picks` (required) with the `:request_comment_id` they answer (required) and the
   optional `:move` the decision directs.
 
@@ -282,34 +245,10 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec move(move(), String.t(), input(), keyword()) :: result()
   def move(move, identifier, input, opts \\ []) when move in @moves and is_binary(identifier) and is_map(input) do
     with :ok <- validate_input(move, input),
-         {:ok, issue} <- move_issue(move, identifier) do
+         {:ok, issue} <- fetch_issue(identifier, opts) do
       do_move(move, issue, input, opts)
     end
   end
-
-  # A Decide answers the ticket's Question before any Linear request, so it reads the ticket from its
-  # record (`SymphonyElixir.TicketState`); a ticket the record doesn't hold is read from Linear.
-  defp move_issue(:decide, identifier) do
-    case recorded_issue(identifier) do
-      %Issue{} = issue -> {:ok, issue}
-      nil -> fetch_issue(identifier)
-    end
-  end
-
-  defp move_issue(_move, identifier), do: fetch_issue(identifier)
-
-  defp recorded_issue(identifier) do
-    Enum.find_value(Config.system!().repos, fn repo ->
-      with records when is_list(records) <- RunStore.list_ticket_states(repo.name),
-           %{} = record <- records |> Enum.map(&TicketState.normalize/1) |> Enum.find(&recorded?(&1, identifier)) do
-        %Issue{id: record.issue_id, identifier: record.issue_identifier || record.issue_id, repo_key: repo.name, state: record.phase}
-      else
-        _none -> nil
-      end
-    end)
-  end
-
-  defp recorded?(record, identifier), do: is_binary(record.issue_id) and identifier in [record.issue_id, record.issue_identifier]
 
   # Unblock is not a Linear move: it lifts a hold in place, so no state is resolved.
   defp do_move(:unblock, issue, _input, opts), do: unblock(issue, opts, false)
@@ -340,8 +279,7 @@ defmodule SymphonyElixir.DirectorMoves do
     settings = Config.settings!()
 
     with {:ok, to_state} <- target(move, issue, settings),
-         {:ok, comment} <- apply_move(move, issue, to_state, input, opts),
-         {:ok, to_state} <- start_revision(move, issue, to_state, comment, settings, opts) do
+         {:ok, comment} <- apply_move(move, issue, to_state, input, opts) do
       finish(move, issue, to_state, comment, opts)
     end
   end
@@ -437,7 +375,7 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec answer_held_question(String.t(), String.t(), String.t(), keyword()) :: result()
   def answer_held_question(identifier, question_id, answer, opts) when is_binary(identifier) and is_binary(question_id) do
-    with {:ok, issue} <- fetch_issue(identifier), do: answer_and_act(issue, question_id, answer, Keyword.get(opts, :option), opts)
+    with {:ok, issue} <- fetch_issue(identifier, opts), do: answer_and_act(issue, question_id, answer, Keyword.get(opts, :option), opts)
   end
 
   @doc """
@@ -448,7 +386,7 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec run_again(String.t(), keyword()) :: result()
   def run_again(identifier, opts) when is_binary(identifier) do
-    with {:ok, issue} <- fetch_issue(identifier), do: unblock(issue, opts, true)
+    with {:ok, issue} <- fetch_issue(identifier, opts), do: unblock(issue, opts, true)
   end
 
   defp answer_and_act(issue, question_id, answer, option, opts) when is_binary(answer) do
@@ -561,12 +499,15 @@ defmodule SymphonyElixir.DirectorMoves do
 
     case Questions.answer(ticket, question_id, answer, by: Pauses.director(), option: option, then_pause: &kept_pause(&1, conductor?)) do
       {:ok, question} -> {:ok, question}
-      {:error, :question_not_found} -> conflict("#{issue.identifier} has no question #{question_id}")
       {:error, {:question_not_open, :answered}} -> {:already_decided, Questions.find(ticket, question_id)}
-      {:error, {:question_not_open, state}} -> conflict("#{issue.identifier}'s question #{question_id} is #{state}, not open")
-      {:error, reason} -> {:error, {:store, "couldn't answer the question on #{issue.identifier}: #{inspect(reason)}"}}
+      {:error, reason} -> answer_refused(issue, question_id, reason)
     end
   end
+
+  # Why the Question store refused an answer, in the words a move answers with.
+  defp answer_refused(issue, id, :question_not_found), do: conflict("#{issue.identifier} has no question #{id}")
+  defp answer_refused(issue, id, {:question_not_open, state}), do: conflict("#{issue.identifier}'s question #{id} is #{state}, not open")
+  defp answer_refused(issue, _id, reason), do: {:error, {:store, "couldn't answer the question on #{issue.identifier}: #{inspect(reason)}"}}
 
   @doc """
   Takes back the last move on the ticket `identifier`: moves it back to the state it came from,
@@ -578,7 +519,7 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec undo(String.t(), keyword()) :: result()
   def undo(identifier, opts \\ []) when is_binary(identifier) do
-    with {:ok, issue} <- fetch_issue(identifier),
+    with {:ok, issue} <- fetch_issue(identifier, opts),
          {:ok, last} <- undoable(issue, opts),
          :ok <- undo_state(issue, last),
          :ok <- reopen(issue, last) do
@@ -618,30 +559,10 @@ defmodule SymphonyElixir.DirectorMoves do
   defp reopened({:ok, question}, _issue), do: {:ok, question}
   defp reopened({:error, reason}, issue), do: {:error, {:store, "couldn't reopen the question on #{issue.identifier}: #{inspect(reason)}"}}
 
-  @doc "The comment `:decisions` posts: each question with the option picked."
-  @spec decisions_comment([pick()]) :: String.t()
-  def decisions_comment(picks) when is_list(picks) do
-    lines =
-      picks
-      |> Enum.with_index(1)
-      |> Enum.map(fn {%{question: question, answer: answer}, index} -> "#{index}. #{question}\n   **Pick:** #{answer}" end)
-
-    Enum.join(["Decisions on the plan, from the Director:" | lines], "\n\n")
-  end
-
-  @doc "The comment `:changes` posts with the Director's reason: a person's comment on the plan, which revises it."
-  @spec changes_comment(String.t()) :: String.t()
-  def changes_comment(reason) when is_binary(reason), do: "Changes asked by the Director:\n\n#{reason}"
-
-  @doc "The comment `:rework` posts with the Director's reason."
-  @spec rework_comment(String.t()) :: String.t()
-  def rework_comment(reason) when is_binary(reason), do: "Sent to Rework by the Director:\n\n#{reason}"
-
   @doc "The comment `:restart` posts: what the full reset did, then the Director's reason."
   @spec restart_comment(String.t(), String.t()) :: String.t()
   def restart_comment(identifier, reason) when is_binary(identifier) and is_binary(reason) do
-    "Restarted by the Director: #{identifier} starts again from main — its pull requests are closed, its workspace is gone, " <>
-      "and the workpad's prior attempt is superseded.\n\n#{reason}"
+    "Restarted by the Director: #{identifier} starts again from main — its pull requests are closed and its workspace is gone.\n\n#{reason}"
   end
 
   @doc "The comment `:backlog` posts with the Director's note."
@@ -662,14 +583,6 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec decide_comment([pick()]) :: String.t()
   def decide_comment(picks) when is_list(picks), do: Request.render_decision(picks)
 
-  defp validate_input(:rework, input) do
-    if present?(input[:reason]), do: :ok, else: {:error, {:invalid, "reason is required"}}
-  end
-
-  defp validate_input(:changes, input) do
-    if present?(input[:reason]), do: :ok, else: {:error, {:invalid, "reason is required"}}
-  end
-
   defp validate_input(:restart, input) do
     if present?(input[:reason]), do: :ok, else: {:error, {:invalid, "reason is required"}}
   end
@@ -677,12 +590,6 @@ defmodule SymphonyElixir.DirectorMoves do
   defp validate_input(:move, input) do
     if present?(input[:to]), do: :ok, else: {:error, {:invalid, "to is required"}}
   end
-
-  defp validate_input(:decisions, %{picks: [_ | _] = picks}) do
-    if Enum.all?(picks, &valid_pick?/1), do: :ok, else: invalid_picks()
-  end
-
-  defp validate_input(:decisions, _input), do: invalid_picks()
 
   defp validate_input(:decide, input) do
     cond do
@@ -704,40 +611,19 @@ defmodule SymphonyElixir.DirectorMoves do
   defp valid_pick?(%{question: question, answer: answer}), do: present?(question) and present?(answer)
   defp valid_pick?(_pick), do: false
 
-  defp fetch_issue(identifier) do
-    case Tracker.fetch_issue_by_identifier(identifier) do
-      {:ok, %Issue{} = issue} -> {:ok, with_repo_key(issue)}
-      {:error, :issue_not_found} -> {:error, :issue_not_found}
-      {:error, reason} -> if not_found?(reason), do: {:error, :issue_not_found}, else: {:error, {:linear, reason}}
+  # The ticket as Symphony's record holds it (`SymphonyElixir.TicketRecord`), under its record's repo:
+  # its holds, signals and guard moves live there (TP-1566). A ticket with no record is not found.
+  defp fetch_issue(identifier, opts) do
+    case TicketRecord.fetch(identifier, Keyword.take(opts, [:store])) do
+      {:ok, %Issue{} = issue} -> {:ok, issue}
+      {:error, :ticket_record_not_found} -> {:error, :issue_not_found}
+      {:error, reason} -> {:error, {:store, "couldn't read #{identifier}'s record: #{inspect(reason)}"}}
     end
   end
 
-  # A fetched issue carries no repo key; its holds, signals and guard moves live under its record's
-  # repo, else the repo it routes to (TP-1566). The tracker fetch has just read the same config, so it
-  # is readable here.
-  defp with_repo_key(%Issue{} = issue),
-    do: Resolver.with_repo_key(%{issue | repo_key: issue.repo_key || RunStore.ticket_repo_key(issue.id)}, Config.system!().repos)
-
-  # Linear answers an unknown identifier with an "Entity not found" GraphQL error.
-  defp not_found?({:linear_graphql_errors, errors}), do: Enum.any?(List.wrap(errors), &(is_map(&1) and is_binary(&1["message"]) and &1["message"] =~ ~r/not found/i))
-  defp not_found?(_reason), do: false
-
   # The state a move takes the ticket to (nil when it stays), or why the workflow doesn't allow it.
-  defp target(:approve_plan, issue, settings) do
-    with :ok <- guard(:approve_plan, issue), do: {:ok, SubIssueWait.state(settings)}
-  end
-
-  defp target(:rework, issue, _settings) do
-    with :ok <- guard(:rework, issue), do: {:ok, @rework_state}
-  end
-
   defp target(:restart, issue, _settings) do
     with :ok <- guard(:restart, issue), do: {:ok, @in_progress_state}
-  end
-
-  # The comment goes first, in place; `start_revision/6` then moves a plan under review to its revision.
-  defp target(move, issue, _settings) when move in [:decisions, :changes] do
-    with :ok <- guard(move, issue), do: {:ok, nil}
   end
 
   defp target(:backlog, issue, _settings) do
@@ -753,10 +639,6 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   defp conflict(message), do: {:error, {:conflict, message}}
-
-  # The comment goes before the move, so the run the move starts reads it.
-  defp apply_move(:rework, issue, to_state, %{reason: reason}, opts),
-    do: comment_then_move(:rework, issue, rework_comment(String.trim(reason)), to_state, opts)
 
   # The reset runs before the comment and the move, so a failure stops the move: the Inbox shows
   # what GitHub or Linear refused, and the ticket stays where it is until the person tries again.
@@ -782,154 +664,8 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
-  # Each answer to one of the plan's requests goes under it, as a Decide's does, and the rest in one
-  # comment. The replies and the comment are the Director's, so the plan's revision run starts from
-  # them; the answers are in the Decisions section before it reads the ticket.
-  defp apply_move(:decisions, issue, nil, %{picks: picks}, opts) do
-    picks = Enum.map(picks, &decision_pick(issue, &1, opts))
-
-    with {:ok, picks} <- answer_questions(issue, picks),
-         {answers, loose} = Enum.split_with(picks, &present?(&1.request_comment_id)),
-         {:ok, replies, replied} <- reply_to_requests(issue, answers),
-         {:ok, comment} <- post_loose_picks(issue, loose) do
-      record_answers(issue, replied)
-      {:ok, Enum.join(replies ++ List.wrap(comment), "\n\n")}
-    end
-  end
-
-  defp apply_move(:changes, issue, nil, %{reason: reason}, _opts) do
-    comment = changes_comment(String.trim(reason))
-    with :ok <- post_comment(issue, comment), do: {:ok, comment}
-  end
-
-  defp apply_move(move, issue, to_state, _input, opts), do: comment_then_move(move, issue, nil, to_state, opts)
-
   defp stopped_note(true), do: "; its run was ended, so it stays stopped until you restart or unblock it"
   defp stopped_note(_stopped), do: ""
-
-  # The answers or the changes are posted, so the move itself starts the plan's revision rather than
-  # wait for the comment poll to notice its own comments: the parent goes to `Rework`, as
-  # `PlanComments` sends it there for a comment written in Linear. The move is recorded as
-  # Symphony's own before it is made, so `BreakdownReview` never reads it as the Director's
-  # rejection, which would cancel the plan's sub-tickets. An approved plan is not revised from
-  # comments, so it stays in place.
-  defp start_revision(move, issue, nil, comment, settings, opts) when move in @revision_moves do
-    if PlanComments.action(issue, settings.tracker.terminal_states, settings) == :revise,
-      do: revise(move, issue, comment, opts),
-      else: {:ok, nil}
-  end
-
-  defp start_revision(_move, _issue, to_state, _comment, _settings, _opts), do: {:ok, to_state}
-
-  defp revise(move, issue, comment, opts) do
-    store = Keyword.get(opts, :store, RunStore)
-    _ = log_own_move_error(store.put_own_state_move(issue.id, DateTime.utc_now()), issue)
-    ctx = %{repo_key: issue.repo_key, issue_identifier: issue.identifier}
-    to_state = TransitionGuard.target(:plan_revise, ctx)
-
-    case TransitionGuard.perform(issue.id, :plan_revise, ctx) do
-      :ok ->
-        TicketSignals.record(issue.repo_key, issue.id, "plan verdict", %{outcome: "changes", to: to_state})
-        record_move_signal(issue, move, to_state)
-        Logger.info("Director move #{move} starts the plan's revision issue_id=#{issue.id} issue_identifier=#{issue.identifier} to=#{to_state}")
-        {:ok, to_state}
-
-      {:error, reason} ->
-        record_audit(Atom.to_string(move), issue, issue.state, issue.state, comment, %{failed: "revise"})
-        request_refresh(issue, opts)
-
-        partial(
-          "posted #{sent(move)} on #{issue.identifier}, but Linear refused the move to #{to_state} that starts the plan's revision " <>
-            "(#{inspect(reason)}); #{issue.identifier} stays in #{issue.state} with them not yet applied, so don't approve it yet"
-        )
-    end
-  end
-
-  defp sent(:decisions), do: "your answers"
-  defp sent(:changes), do: "your changes"
-
-  defp log_own_move_error(:ok, _issue), do: :ok
-
-  defp log_own_move_error({:error, reason}, issue),
-    do: Logger.warning("Failed to record Symphony's own move of #{issue.identifier} to revise its plan: #{inspect(reason)}")
-
-  # The replies posted and the answers they carry. A reply Linear refuses to an answer whose
-  # Question is answered is marked pending, as a Decide's is, and the reconciler posts it and
-  # records its Decisions entry once Linear answers (`project_answer/5`); one to a request with no
-  # Question (asked before questions) fails the move, as before.
-  # While the pause projector owns the replies, an answer whose Question is answered was replied to
-  # by its projection, so nothing is posted for it here.
-  defp reply_to_requests(issue, answers) do
-    Enum.reduce_while(answers, {:ok, [], []}, fn answer, {:ok, replies, replied} ->
-      reply = decide_comment([answer])
-
-      case projected_reply(issue, answer, reply) do
-        :ok ->
-          {:cont, {:ok, replies ++ [reply], replied ++ [answer]}}
-
-        {:error, reason} when is_binary(answer.question_id) ->
-          Logger.warning("Answered a question on #{issue.identifier}; Linear refused the reply, posted once Linear answers: #{inspect(reason)}")
-          TicketSignals.mark_projection(issue.repo_key, issue.id, {:question_answer, answer.question_id, answer.request_comment_id}, reason)
-          {:cont, {:ok, replies, replied}}
-
-        {:error, reason} ->
-          {:halt, {:error, {:linear, reason}}}
-      end
-    end)
-  end
-
-  defp projected_reply(issue, answer, reply) do
-    if is_binary(answer.question_id) and Projector.owns?(), do: :ok, else: reply_to_request(issue, answer.request_comment_id, reply)
-  end
-
-  # A plan's pick names the request it answers (`request_comment_id`) or its Question
-  # (`question_id`), and the Inbox row of either names the other.
-  defp decision_pick(issue, pick, _opts) do
-    question_id = blank_to_nil(Map.get(pick, :question_id))
-    comment_id = blank_to_nil(Map.get(pick, :request_comment_id))
-
-    %{
-      question: String.trim(pick.question),
-      answer: String.trim(pick.answer),
-      option: blank_to_nil(Map.get(pick, :option)),
-      question_id: question_id || row_question_id(issue, comment_id),
-      request_comment_id: comment_id || (question_id && row_comment_id(issue, question_id))
-    }
-  end
-
-  # Each pick's Question is answered before any reply: the replies and the Decisions section are its
-  # projections. A Question already answered (a second send) is left as it is;
-  # a pick whose Question the record doesn't hold names none.
-  defp answer_questions(issue, picks) do
-    Enum.reduce_while(picks, {:ok, []}, fn
-      %{question_id: nil} = pick, {:ok, done} ->
-        {:cont, {:ok, done ++ [pick]}}
-
-      pick, {:ok, done} ->
-        case answer_decision(issue, pick.question_id, pick.answer, false, pick.option) do
-          {:ok, nil} -> {:cont, {:ok, done ++ [%{pick | question_id: nil}]}}
-          {:ok, _question} -> {:cont, {:ok, done ++ [pick]}}
-          {:error, {:conflict, _message}} -> {:cont, {:ok, done ++ [pick]}}
-          error -> {:halt, error}
-        end
-    end)
-  end
-
-  defp post_loose_picks(_issue, []), do: {:ok, nil}
-
-  defp post_loose_picks(issue, picks) do
-    comment = decisions_comment(picks)
-    with :ok <- post_comment(issue, comment), do: {:ok, comment}
-  end
-
-  # Best-effort, as a Decide's: the answers are already on the Questions.
-  defp record_answers(_issue, []), do: :ok
-
-  defp record_answers(issue, answers) do
-    entries = for answer <- answers, do: Decisions.entry(answer.request_comment_id, Date.utc_today(), answer.question, answer.question, answer.answer)
-    _ = Decisions.record(issue.id, entries, repo_key: issue.repo_key)
-    :ok
-  end
 
   # The questions the move ends are withdrawn with its reason (`Questions.withdraw_lapsed/3`), their
   # requests answered `## Action withdrawn`.
@@ -1099,17 +835,14 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec phases(Schema.t()) :: [String.t()]
   def phases(%Schema{} = settings), do: for(%{name: name} <- StateMachine.phases(settings), do: name)
 
-  # The free move: the target is checked, then the record, then the record and Linear move. The
-  # phase the ticket leaves is the record's, not the one Linear shows: the two part when Linear
-  # refused a move, and the record is the truth for a ticket Symphony tracks. A move to where the
-  # record is answers it without writing anything.
+  # The free move: the target is checked, then the record and Linear move. The phase the ticket
+  # leaves is the record's (the ticket was read from it), not the one Linear shows: the two part when
+  # Linear refused a move, and the record is the truth. A move to where the record is answers it
+  # without writing anything.
   defp free_move(issue, to, note, opts) do
     settings = Config.settings!()
 
-    with {:ok, to_state} <- repo_phase(issue, to, settings),
-         {:ok, phase} <- require_tracked(issue, opts) do
-      issue = %{issue | state: phase || issue.state}
-
+    with {:ok, to_state} <- repo_phase(issue, to, settings) do
       if same_state?(issue.state, to_state),
         do: {:ok, unmoved(issue)},
         else: make_free_move(issue, to_state, note, settings, opts)
@@ -1124,42 +857,6 @@ defmodule SymphonyElixir.DirectorMoves do
       phase -> {:ok, phase}
     end
   end
-
-  # Any ticket of a configured repository moves, whoever set its phase: the move writes the record
-  # first, so the phase it sets is Symphony's (`phase_owner: :symphony`) either way. A ticket in no
-  # configured repository is refused. A record answers with its phase; a ticket with none yet is
-  # read from Linear by id and observed first, so the move acts from a record like any other.
-  defp require_tracked(%Issue{repo_key: nil} = issue, _opts),
-    do: conflict(TicketMoves.no_repository_reason(issue.identifier))
-
-  defp require_tracked(issue, opts) do
-    case Keyword.get(opts, :store, RunStore).get_ticket_state(issue.id) do
-      %{} = record -> {:ok, TicketState.normalize(record).phase}
-      _none -> observe_untracked(issue, Keyword.get(opts, :tracker, Tracker))
-    end
-  end
-
-  # The by-id read carries blockers and sub-issues, as the reconciler's does, so the record it
-  # writes is the one a webhook delivery would have, and its phase is the state Linear read.
-  defp observe_untracked(issue, tracker) do
-    with {:ok, read} <- read_by_id(tracker, issue.id),
-         {:ok, _outcome} <- TicketObservation.observe(issue.repo_key, read, source: :by_id) do
-      Logger.info("Director move recorded an untracked ticket issue_id=#{issue.id} issue_identifier=#{issue.identifier} repo_key=#{issue.repo_key}")
-      {:ok, read.state}
-    else
-      failure -> conflict("Symphony couldn't read #{issue.identifier} from Linear to record it, so it can't move it: #{untracked_reason(failure)}")
-    end
-  end
-
-  defp read_by_id(tracker, id) do
-    case tracker.fetch_issue_states_by_ids([id]) do
-      {:ok, issues} -> Enum.find_value(issues, :not_found, &(match?(%Issue{id: ^id}, &1) and {:ok, &1}))
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp untracked_reason(:not_found), do: "Linear didn't return it"
-  defp untracked_reason({:error, reason}), do: inspect(reason)
 
   defp unmoved(issue) do
     %{
@@ -1241,8 +938,7 @@ defmodule SymphonyElixir.DirectorMoves do
   defp stops_run?(to_state, settings), do: same_state?(to_state, @backlog_state) or Enum.any?(settings.tracker.terminal_states, &same_state?(&1, to_state))
 
   # A best-effort write that failed is reported with what it was for; the move stands.
-  defp log_failed({:error, reason}, what), do: Logger.warning("#{what}: #{inspect(reason)}")
-  defp log_failed(_written, _what), do: :ok
+  defp log_failed(written, what), do: with({:error, reason} <- written, do: Logger.warning("#{what}: #{inspect(reason)}"))
 
   # Unblock lifts the ticket in place: the question it is paused on is answered with its Unblock
   # option, then every reason the Director may release is cleared (`SymphonyElixir.Pauses`, which
@@ -1339,10 +1035,8 @@ defmodule SymphonyElixir.DirectorMoves do
     do: "Unblocked by the Director: #{identifier} goes back to #{from_state} with its workspace and branch as they are."
 
   defp ticket_signals(issue, opts) do
-    case Keyword.get(opts, :store, RunStore).get_ticket_state(issue.id) do
-      %{} = record -> TicketState.signals(record)
-      _none -> []
-    end
+    record = Keyword.get(opts, :store, RunStore).get_ticket_state(issue.id)
+    if is_map(record), do: TicketState.signals(record), else: []
   end
 
   defp lift(issue, clear, opts), do: lift(issue, clear, unblock_comment(issue.identifier), nil, opts)
@@ -1430,8 +1124,8 @@ defmodule SymphonyElixir.DirectorMoves do
   # the move left to fail with the ticket in place.
   #
   # The answer is the Question's first (`SymphonyElixir.Questions.answer/4`), before any Linear
-  # request; the reply, the Decisions section and the move are its projections. A reply Linear
-  # refuses is marked pending on the record, and the reconciler posts it and records the section
+  # request; the reply, the recorded decision and the move follow from it. A reply Linear
+  # refuses is marked pending on the record, and the reconciler posts it and records the decision
   # once Linear answers (`project_answer/5`).
   defp answer(issue, input, deciding, directed, opts) do
     if match?(%{to: to} when is_binary(to), directed) and String.trim(directed.to) == "" do
@@ -1440,7 +1134,7 @@ defmodule SymphonyElixir.DirectorMoves do
       picks = Enum.map(input.picks, &%{question: String.trim(&1.question), answer: String.trim(&1.answer), option: blank_to_nil(Map.get(&1, :option))})
 
       with {:ok, question} <- answer_deciding(issue, input, deciding, picks) do
-        project_decision(linear_issue(issue), input, question, recorded_option(picks, question), directed, opts)
+        project_decision(issue, input, question, recorded_option(picks, question), directed, opts)
       end
     end
   end
@@ -1474,20 +1168,12 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
-  # Linear's read of the ticket, for its state, when Linear answers; the record's otherwise.
-  defp linear_issue(issue) do
-    case fetch_issue(issue.identifier) do
-      {:ok, %Issue{id: id} = fetched} when id == issue.id -> %{fetched | repo_key: issue.repo_key}
-      _unread -> issue
-    end
-  end
-
   # The Question the request asks, answered with the Director's picks: the one the Inbox row names
   # (`question_id`), else the one the row of the request comment names, else the one the ticket
   # waits on. A Question the record doesn't hold is refused, never answered as nothing.
   defp answer_deciding(issue, input, deciding, picks) do
     id = blank_to_nil(input[:question_id]) || row_question_id(issue, input[:request_comment_id]) || deciding.id
-    answer_decision(issue, id, Enum.map_join(picks, " / ", & &1.answer), true, picked_option(input.picks))
+    answer_decision(issue, id, Enum.map_join(picks, " / ", & &1.answer), picked_option(input.picks))
   end
 
   # The reply names the option the answered Question recorded (its label, whether the pick named it
@@ -1498,13 +1184,10 @@ defmodule SymphonyElixir.DirectorMoves do
   # The option one pick names beside its own words; nil for several picks or none named.
   defp picked_option(picks), do: if(match?([_pick], picks), do: blank_to_nil(Map.get(hd(picks), :option)))
 
-  defp answer_decision(issue, id, text, given?, option) do
+  defp answer_decision(issue, id, text, option) do
     case Questions.answer({:ticket, issue.repo_key, issue.id}, id, text, by: Pauses.director(), option: option) do
       {:ok, question} -> {:ok, question}
-      {:error, :question_not_found} when given? -> conflict("#{issue.identifier} has no question #{id}")
-      {:error, :question_not_found} -> {:ok, nil}
-      {:error, {:question_not_open, state}} -> conflict("#{issue.identifier}'s question #{id} is #{state}, not open")
-      {:error, reason} -> {:error, {:store, "couldn't answer the question on #{issue.identifier}: #{inspect(reason)}"}}
+      {:error, reason} -> answer_refused(issue, id, reason)
     end
   end
 
@@ -1519,8 +1202,8 @@ defmodule SymphonyElixir.DirectorMoves do
 
   # The ticket's request comments, each with the Question it asks, as its record keeps them (the pause
   # projector wrote or found each one): what the Inbox row of the Question names. No Linear read.
-  defp row_question_id(_issue, nil), do: nil
-  defp row_question_id(issue, comment_id), do: issue |> rows() |> Enum.find_value(&(&1.comment_id == comment_id && &1.question_id))
+  # A Decide names its Question or the request comment (`validate_input/2`), so a comment id is here.
+  defp row_question_id(issue, comment_id) when is_binary(comment_id), do: issue |> rows() |> Enum.find_value(&(&1.comment_id == comment_id && &1.question_id))
 
   defp row_comment_id(issue, question_id), do: issue |> rows() |> Enum.find_value(&(&1.question_id == question_id && &1.comment_id))
 
@@ -1540,7 +1223,7 @@ defmodule SymphonyElixir.DirectorMoves do
   Projects the answer to the question `question_id` on the ticket `issue_id` that Linear refused when
   the Director gave it (`move/4`'s `:decide`, marked pending as `{:question_answer, id, comment_id}`):
   the reply under the request comment `comment_id` (a comment on the ticket when nil), then the
-  answer in the Decisions section. Called by the reconciler
+  answer among the ticket's recorded decisions. Called by the reconciler
   (`SymphonyElixir.TicketObservation`) once Linear answers. `opts[:tracker]` overrides the tracker.
   Returns `{:error, reason}` when Linear refuses the reply again. While the pause projector owns the
   replies (`SymphonyElixir.Pauses.Projector.owns?/0`), the ticket's projection is applied instead,
@@ -1648,7 +1331,6 @@ defmodule SymphonyElixir.DirectorMoves do
   defp move_after_comment(move, issue, comment, to_state, opts) do
     case update_state(issue, to_state, move) do
       :ok ->
-        Agent.update(server(opts), &Map.delete(&1, {:posted, issue.id}))
         {:ok, comment}
 
       {:error, {:linear, reason}} when is_binary(comment) ->
@@ -1669,25 +1351,17 @@ defmodule SymphonyElixir.DirectorMoves do
     error
   end
 
-  # A comment posted on this ticket, in this state, by a move whose state change Linear refused
-  # is not posted again.
   defp maybe_post_comment(_issue, nil, _opts), do: :ok
+  defp maybe_post_comment(issue, comment, _opts), do: post_comment(issue, comment)
 
-  defp maybe_post_comment(issue, comment, opts) do
-    if Agent.get(server(opts), &Map.get(&1, {:posted, issue.id})) == {issue.state, comment},
-      do: :ok,
-      else: post_comment(issue, comment)
-  end
-
-  # Linear took the comment and refused the move: the comment is remembered, so sending the move
-  # again doesn't post it twice.
-  defp commented_without_move(move, issue, comment, to_state, reason, opts) do
-    Agent.update(server(opts), &Map.put(&1, {:posted, issue.id}, {issue.state, comment}))
+  # Linear took the comment and refused the move: the record keeps the move, which the reconciler
+  # projects to Linear again.
+  defp commented_without_move(move, issue, comment, to_state, reason, _opts) do
     record_audit(Atom.to_string(move), issue, issue.state, issue.state, comment, %{failed: "move"})
 
     partial(
-      "posted the comment on #{issue.identifier}, but Linear refused the move to #{to_state} (#{inspect(reason)}); " <>
-        "send it again to make the move without posting the comment twice"
+      "posted the comment on #{issue.identifier} and moved it to #{to_state} in Symphony, but Linear refused the move " <>
+        "(#{inspect(reason)}); Symphony moves it in Linear again on its own"
     )
   end
 
@@ -1768,10 +1442,10 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   # An Unblock is not taken back: a parked ticket it moved back is dispatched at once.
-  defp undoable_move?(move, to_state, undo), do: (to_state != nil or undo != %{}) and move not in [:unblock | @revision_moves]
+  defp undoable_move?(move, to_state, undo), do: (to_state != nil or undo != %{}) and move != :unblock
 
   defp remember_move(move, issue, to_state, undo, opts) do
-    entry = %{move: move, from_state: issue.state, to_state: to_state, at_ms: now_ms(opts), backlog: BreakdownReview.backlog_sub_issue_ids(issue)}
+    entry = %{move: move, from_state: issue.state, to_state: to_state, at_ms: now_ms(opts)}
     Agent.update(server(opts), &Map.put(&1, issue.id, Map.merge(entry, undo)))
   end
 
@@ -1780,8 +1454,8 @@ defmodule SymphonyElixir.DirectorMoves do
       nil ->
         conflict("there is no move on #{issue.identifier} to undo")
 
-      # A restart closed the pull request, deleted the workspace and superseded the workpad; none
-      # of that comes back, so moving the ticket to its previous phase would strand it without its work.
+      # A restart closed the pull request and deleted the workspace; neither
+      # comes back, so moving the ticket to its previous phase would strand it without its work.
       %{move: :restart} ->
         conflict("#{issue.identifier} was restarted; the pull request is closed and the workspace is gone, so it can't be undone")
 
@@ -1792,10 +1466,6 @@ defmodule SymphonyElixir.DirectorMoves do
 
           not same_state?(issue.state, last.to_state) ->
             conflict("#{issue.identifier} moved on to #{issue.state} since; use Move to… on the ticket page instead")
-
-          # An approved plan whose sub-tickets Symphony promoted would come back to review approved.
-          BreakdownReview.backlog_sub_issue_ids(issue) != last.backlog ->
-            conflict("Symphony already promoted the sub-tickets of #{issue.identifier}; use Move to… on each sub-ticket's page instead")
 
           true ->
             {:ok, last}
@@ -1821,26 +1491,26 @@ defmodule SymphonyElixir.DirectorMoves do
       {:error, reason} -> Logger.warning("Failed to record director_move audit event: issue_id=#{issue.id} reason=#{inspect(reason)}")
     end
 
-    record_person_action(move, issue, from_state, to_state, Map.take(extra, [:run_stopped]))
+    record_person_action(move, issue, from_state, to_state, Map.take(extra, [:run_stopped, :reason]))
   end
 
   # Each move the audit records is also the Director's action on the ticket's events, best effort.
   # A Decide records none: its answer is the `decision.recorded` that `SymphonyElixir.Decisions`
   # writes, a Cancel's is its `ticket.cancelled` and a free move's its `ticket.moved`. The control API authenticates one shared
   # token, so the actor is the Director.
-  # A restart's also says whether it ended a run (`run_stopped`).
+  # A restart's also says whether it ended a run (`run_stopped`), and an Ask for Changes' or a
+  # Rework's carries the person's `reason`.
   defp record_person_action(move, _issue, _from_state, _to_state, _details) when move in ["decide", "cancel", "move"], do: :ok
 
-  defp record_person_action(move, %Issue{repo_key: repo_key, id: issue_id}, from_state, to_state, details) when is_binary(repo_key) do
+  # The ticket was read from its record, so it names the record's repo.
+  defp record_person_action(move, %Issue{repo_key: repo_key, id: issue_id}, from_state, to_state, details) do
     payload = if move in ["unblock", "restart"], do: %{action: move}, else: %{action: "move", move: move}
     payload = payload |> Map.merge(%{from: from_state, to: to_state}) |> Map.merge(details)
     TicketSignals.record_event(repo_key, issue_id, "person.action", payload, actor: @director)
   end
 
-  defp record_person_action(_move, _issue, _from_state, _to_state, _details), do: :ok
-
   # The orchestrator polls the ticket's repo at once, so the Inbox and the dashboard follow the move
-  # and what it unblocks (an approved plan's first sub-ticket) dispatches on the next cycle. The
+  # and what it unblocks dispatches on the next cycle. The
   # request is a cast: an orchestrator busy with a poll never holds up the move's answer.
   defp request_refresh(%Issue{repo_key: repo_key}, opts) do
     Orchestrator.request_refresh(Keyword.get(opts, :orchestrator, Orchestrator), repo_key, due: :now)

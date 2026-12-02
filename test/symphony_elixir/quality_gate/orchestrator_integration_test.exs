@@ -3,7 +3,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{Inbox, Questions}
+  alias SymphonyElixir.{Inbox, Messages, Questions}
 
   defmodule HeldFirstScoreProvider do
     @behaviour SymphonyElixir.QualityGate.Provider
@@ -114,6 +114,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -161,6 +162,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ClarificationProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -211,6 +213,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ReplyAwareProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -234,24 +237,13 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert_receive {:memory_tracker_comment, "issue-reply-1", body}, 5_000
     assert body =~ "clarification requested"
 
-    answered_issue = %{
-      issue
-      | comments: [
-          %{
-            author: "Operator",
-            body: "Acceptance criteria are clear and the target module is listed.",
-            created_at: ~U[2026-05-05 04:00:00Z]
-          }
-        ]
-    }
-
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [answered_issue])
+    {:ok, _message} = Messages.send_message(Config.repo_key!(), "issue-reply-1", "Acceptance criteria are clear and the target module is listed.")
 
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
     :sys.get_state(pid)
 
-    assert_bootstrap_workpad_comment("issue-reply-1")
+    assert_dispatched("issue-reply-1")
 
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.awaiting_clarification == []
@@ -274,6 +266,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ReplyAwareProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -295,7 +288,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     send(pid, :run_poll_cycle)
 
     assert_receive {:memory_tracker_comment, "issue-inbox-1", body}, 5_000
-    assert body =~ "Answer in the Symphony Inbox, or reply here"
+    assert body =~ "Answer in the Symphony Inbox, or send the ticket a message there"
     wait_for_awaiting_clarification(pid, "issue-inbox-1")
 
     # The Inbox lists the gate's Question, with its questions, for Decide to answer.
@@ -308,7 +301,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     # The Director's answer, in their own words, clears the pause and reaches the gate at once.
     {:ok, _answered} = Questions.answer(ticket, question_id, "Acceptance criteria are clear: the nightly export runs and is listed.")
 
-    assert_bootstrap_workpad_comment("issue-inbox-1")
+    assert_dispatched("issue-inbox-1")
     assert Questions.open(ticket) == []
   end
 
@@ -328,6 +321,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, HeldFirstScoreProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -349,15 +343,14 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     send(pid, :run_poll_cycle)
     assert_receive {:scoring, gate_task}, 5_000
 
-    # The ticket changes while the gate scores what it read before: the next cycle reads the change
-    # and finds the task in flight.
-    reply = %{author: "Operator", body: "Acceptance criteria are clear.", created_at: ~U[2026-05-05 04:00:00Z]}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | comments: [reply]}])
+    # A message reaches the ticket while the gate scores what it read before: the next cycle finds
+    # the task in flight.
+    {:ok, _message} = Messages.send_message(Config.repo_key!(), "issue-deferred-1", "Acceptance criteria are clear.")
 
     # The orchestrator's own startup cycle can still be in flight here and wipe or outlive a single
     # forced cycle, so ask again whenever no cycle is running and the change is not yet read.
     deadline_ms = System.monotonic_time(:millisecond) + 5_000
-    wait_for_deferred_cycle_to_read_change(pid, "issue-deferred-1", deadline_ms)
+    wait_for_deferred_cycle(pid, deadline_ms)
 
     send(gate_task, :release)
 
@@ -365,11 +358,11 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert body =~ "clarification requested"
 
     # The workflow's next poll is 30 seconds away: only the deferred cycle starts the ticket in time.
-    assert_bootstrap_workpad_comment("issue-deferred-1")
+    assert_dispatched("issue-deferred-1")
     refute :sys.get_state(pid).cycle_deferred
   end
 
-  test "a reply in Linear re-scores the ticket and withdraws the gate's open Question" do
+  test "a message to the ticket re-scores it and withdraws the gate's open Question" do
     issue = %Issue{
       id: "issue-linear-reply-1",
       identifier: "MT-LREPLY",
@@ -385,6 +378,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ReplyAwareProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -409,13 +403,12 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     ticket = {:ticket, item.repo_key, "issue-linear-reply-1"}
     assert [%{id: question_id}] = Questions.open(ticket)
 
-    reply = %{author: "Operator", body: "Acceptance criteria are clear and the module is listed.", created_at: ~U[2026-05-05 04:00:00Z]}
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{issue | comments: [reply]}])
+    {:ok, _message} = Messages.send_message(item.repo_key, "issue-linear-reply-1", "Acceptance criteria are clear and the module is listed.")
 
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-linear-reply-1")
+    assert_dispatched("issue-linear-reply-1")
     assert %{state: :withdrawn} = Questions.find(ticket, question_id)
   end
 
@@ -433,6 +426,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, PassProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -451,7 +445,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-pass-1")
+    assert_dispatched("issue-pass-1")
 
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.skipped == []
@@ -471,6 +465,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path())
@@ -481,7 +476,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-default-off-1")
+    assert_dispatched("issue-default-off-1")
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.skipped == []
   end
@@ -520,6 +515,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -532,7 +528,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     send(pid, :run_poll_cycle)
 
-    assert_bootstrap_workpad_comment("issue-off-1")
+    assert_dispatched("issue-off-1")
     snapshot = GenServer.call(pid, :snapshot)
     assert snapshot.skipped == []
   end
@@ -551,6 +547,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ErroringProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -605,6 +602,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -684,6 +682,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [earlier_skip, retry_issue])
+    file_tickets!([earlier_skip, retry_issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -751,6 +750,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [skip_issue])
+    file_tickets!([skip_issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -771,8 +771,9 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     assert_receive {:memory_tracker_comment, "issue-skip-leaves", _}, 5_000
     wait_for_skipped(pid, "issue-skip-leaves")
 
-    # Issue moves out of scope (Done, reassigned, or label change → candidate fetch no longer returns it).
+    # Issue moves out of scope: Symphony moves its record to Done, so the candidates no longer have it.
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
+    put_ticket_phase(Config.repo_key!(), "issue-skip-leaves", "Done")
 
     force_repo_poll_due(pid)
     send(pid, :run_poll_cycle)
@@ -799,6 +800,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ErroringProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -862,16 +864,11 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     end
   end
 
-  defp wait_for_deferred_cycle_to_read_change(pid, issue_id, deadline_ms) do
+  defp wait_for_deferred_cycle(pid, deadline_ms) do
     state = :sys.get_state(pid)
 
-    read_the_change? =
-      Enum.any?(state.repo_poll_cache, fn {_repo, entry} ->
-        Enum.any?(Map.get(entry, :issues, []), &(&1.id == issue_id and &1.comments != []))
-      end)
-
     cond do
-      read_the_change? and state.cycle_deferred and is_nil(state.repo_poll_task_ref) ->
+      state.cycle_deferred and is_nil(state.repo_poll_task_ref) ->
         :ok
 
       System.monotonic_time(:millisecond) > deadline_ms ->
@@ -879,13 +876,13 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
       state.poll_check_in_progress or not is_nil(state.repo_poll_task_ref) ->
         Process.sleep(10)
-        wait_for_deferred_cycle_to_read_change(pid, issue_id, deadline_ms)
+        wait_for_deferred_cycle(pid, deadline_ms)
 
       true ->
         force_repo_poll_due(pid)
         send(pid, :run_poll_cycle)
         Process.sleep(10)
-        wait_for_deferred_cycle_to_read_change(pid, issue_id, deadline_ms)
+        wait_for_deferred_cycle(pid, deadline_ms)
     end
   end
 
@@ -948,12 +945,10 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
     end
   end
 
-  defp assert_bootstrap_workpad_comment(issue_id) do
-    # From the poll to the first comment is four tasks in a row (poll, gate, readiness, the run), so
+  # A Todo ticket that is dispatched is claimed: it moves to In Progress.
+  defp assert_dispatched(issue_id) do
+    # From the poll to the claim is several tasks in a row (poll, gate, readiness, the start), so
     # the bound is generous; a passing test does not wait for it.
-    assert_receive {:memory_tracker_comment, ^issue_id, body}, 15_000
-    assert body =~ "## Symphony Workpad"
-    refute body =~ "skipped"
-    refute body =~ "clarification requested"
+    assert_receive {:memory_tracker_state_update, ^issue_id, "In Progress"}, 15_000
   end
 end

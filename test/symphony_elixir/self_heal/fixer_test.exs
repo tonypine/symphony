@@ -1,17 +1,29 @@
 defmodule SymphonyElixir.SelfHeal.FixerTest do
-  use ExUnit.Case, async: false
+  # TP-1729: a fix ticket (and a ticket the Conductor files through the same filer) is created in
+  # Symphony's record first; its Linear issue is created from the record afterwards.
+  use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Linear, RepoTeams}
-  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.{Linear, RepoTeams, SelfHeal, TicketIssuer, TicketPlan, TicketState}
   alias SymphonyElixir.SelfHeal.Fixer
 
-  @scope "repo-symphony"
   # `issues` settings with no team and no project, whatever the test config names.
   @no_issues_scope %{team: nil, project_slug: nil}
 
-  # The tracker the fixer reads the fix ticket from and comments on.
-  defmodule Tracker do
-    def fetch_issue_by_identifier(identifier), do: Process.get({:fix_ticket, identifier}, {:error, :not_found})
+  # The run store the fixer reads the fix ticket's record from.
+  defmodule Store do
+    def get_ticket_state(_issue_id), do: nil
+    def list_all_ticket_states, do: Process.get(:records, [])
+  end
+
+  # A store that refuses the record's write.
+  defmodule RefusingStore do
+    def create_ticket(_repo_key, _identity, _build, _opts), do: {:error, :disk_full}
+  end
+
+  # The tracker the fixer comments on.
+  defmodule CommentTracker do
+    def set_machine_label(_issue_id, _label), do: :ok
+    def clear_machine_label(_issue_id, _label), do: :ok
 
     def create_comment(issue_id, body) do
       Process.put(:comment, {issue_id, body})
@@ -19,65 +31,12 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     end
   end
 
-  # The Linear client the adapter calls, dispatched on the operation name in the query.
+  # The Linear client the adapter's projects lookup calls.
   defmodule LinearClient do
-    def graphql(query, variables) do
-      Process.put(:graphql_calls, [{query, variables} | Process.get(:graphql_calls, [])])
-
-      cond do
-        query =~ "SymphonyTeams" -> Process.get(:teams_result, {:ok, %{"data" => %{"teams" => %{"nodes" => [%{"id" => "t1", "key" => "TP"}]}}}})
-        query =~ "SymphonyCreateIssueScope" -> Process.get(:scope_result, {:ok, scope_response()})
-        query =~ "SymphonyCreateIssueRelation" -> Process.get(:relation_result, {:ok, %{"data" => %{"issueRelationCreate" => %{"success" => true}}}})
-        query =~ "SymphonyCreateIssue" -> Process.get(:create_result, {:ok, create_response()})
-        query =~ "SymphonyProjectsAndTeams" -> Process.get(:projects_result, {:ok, %{"data" => %{"projects" => %{"nodes" => []}, "teams" => %{"nodes" => []}}}})
-        query =~ "SymphonyIssueId" -> Process.get(:issue_id_result, {:ok, %{"data" => %{"issue" => %{"id" => "blocker-id"}}}})
-        true -> label_query(query)
-      end
-    end
-
-    defp label_query(query) do
-      cond do
-        query =~ "SymphonyResolveIssueLabel" -> Process.get(:label_lookup_result, {:ok, label_lookup_response()})
-        query =~ "SymphonyAddIssueLabel" -> {:ok, %{"data" => %{"issueAddLabel" => %{"success" => true}}}}
-        true -> flunk("unexpected query: #{query}")
-      end
-    end
-
-    defp scope_response do
-      %{
-        "data" => %{
-          "team" => %{
-            "id" => "t1",
-            "states" => %{"nodes" => [%{"id" => "s-todo", "name" => "Todo"}]},
-            "projects" => %{
-              "nodes" => [
-                %{"id" => "p1", "name" => "Fix Project", "slugId" => "a1abb875ac02"},
-                %{"id" => "p2", "name" => "Symphony", "slugId" => "b2"}
-              ]
-            }
-          }
-        }
-      }
-    end
-
-    defp label_lookup_response do
-      %{
-        "data" => %{
-          "issue" => %{"team" => %{"id" => "t1"}, "labels" => %{"nodes" => []}},
-          "issueLabels" => %{"nodes" => [%{"id" => "label-tech-debt", "team" => nil}]}
-        }
-      }
-    end
-
-    defp create_response do
-      %{
-        "data" => %{
-          "issueCreate" => %{
-            "success" => true,
-            "issue" => %{"id" => "i1", "identifier" => "TP-900", "url" => "https://linear.app/acme/issue/TP-900"}
-          }
-        }
-      }
+    def graphql(query, _variables) do
+      if query =~ "SymphonyProjectsAndTeams",
+        do: Process.get(:projects_result),
+        else: flunk("Symphony made a Linear request while filing: #{query}")
     end
   end
 
@@ -86,143 +45,152 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
     Application.put_env(:symphony_elixir, :linear_client_module, LinearClient)
 
     on_exit(fn ->
-      if previous do
-        Application.put_env(:symphony_elixir, :linear_client_module, previous)
-      else
-        Application.delete_env(:symphony_elixir, :linear_client_module)
-      end
+      if previous,
+        do: Application.put_env(:symphony_elixir, :linear_client_module, previous),
+        else: Application.delete_env(:symphony_elixir, :linear_client_module)
     end)
 
-    :ok
+    scope = Config.repo_key!()
+    {:ok, prefix} = TicketIssuer.prefix(scope)
+    %{scope: scope, prefix: prefix}
   end
 
   # The scope repo, and the issue filter its route polls with (no assignee unless a test gives one).
+  # The Linear copy is left to a later reconcile, so nothing reaches Linear.
   defp repo(team, projects, scope_filter \\ {:ok, %{}}) do
-    [repo: fn _scope -> {:ok, %{team: team, projects: projects}} end, scope_filter: fn _repo -> scope_filter end]
+    [
+      repo: fn _scope -> {:ok, %{team: team, projects: projects}} end,
+      scope_filter: fn _repo -> scope_filter end,
+      tracker: CommentTracker,
+      creation: [linear: :later]
+    ]
   end
 
   defp assignee_filter(ids), do: {:ok, %{"assignee" => %{"id" => %{"in" => ids}}}}
 
-  defp created_input do
-    {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-    input
+  defp create_attrs(scope) do
+    %{scope: scope, component: "qa_environment", title: "Self-heal: repair the qa_environment block", description: "the evidence"}
   end
 
-  defp create_attrs do
-    %{scope: @scope, component: "qa_environment", title: "Self-heal: repair the qa_environment block", description: "the evidence"}
-  end
+  defp record(id), do: id |> RunStore.get_ticket_state() |> TicketState.normalize()
 
   describe "create/2" do
-    test "files the fix ticket in Todo, at high priority, in the scope repo's team and project" do
-      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), repo("TP", ["Fix Project"]))
+    test "files the fix ticket in Symphony's record, in Todo, at high priority, in the scope repo's team and project",
+         %{scope: scope, prefix: prefix} do
+      assert {:ok, %{id: id, identifier: identifier, url: nil}} = Fixer.create(create_attrs(scope), repo("TP", ["Fix Project"]))
+      assert identifier == "#{prefix}-1"
 
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert input["teamId"] == "t1"
-      assert input["stateId"] == "s-todo"
-      assert input["projectId"] == "p1"
-      assert input["title"] == "Self-heal: repair the qa_environment block"
-      assert input["priority"] == 2
-      refute Map.has_key?(input, "assigneeId")
+      record = record(id)
+
+      assert %{
+               repo_key: ^scope,
+               issue_identifier: ^identifier,
+               title: "Self-heal: repair the qa_environment block",
+               description: "the evidence",
+               phase: "Todo",
+               priority: 2,
+               assignee: nil,
+               parent: nil,
+               observed_from: :created
+             } = record
+
+      assert %{key: "TP"} = record.team
+      assert %{slug_id: "Fix Project"} = record.project
+      assert TicketState.linear_behind?(record)
+      # No ask is recorded for a fix ticket: Grooming takes its description.
+      assert TicketPlan.ask(id) == []
     end
 
-    test "assigns the fix ticket to the user the scope repo's route polls with, so Symphony picks it up" do
-      opts = [
-        repo: fn _scope -> {:ok, %{team: "TP", projects: ["Fix Project"], assignee: "me"}} end,
-        scope_filter: fn repo ->
-          send(self(), {:scope_filter, repo})
-          assignee_filter(["viewer-id"])
-        end
-      ]
+    test "assigns the fix ticket to the user the scope repo's route polls with, so Symphony picks it up", %{scope: scope} do
+      opts =
+        Keyword.merge(repo("TP", ["Fix Project"]),
+          repo: fn _scope -> {:ok, %{team: "TP", projects: ["Fix Project"], assignee: "me"}} end,
+          scope_filter: fn repo ->
+            send(self(), {:scope_filter, repo})
+            assignee_filter(["viewer-id"])
+          end
+        )
 
-      assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, %Issue{assignee_id: "someone-else"}), opts)
+      assert {:ok, %{id: id}} = Fixer.create(Map.put(create_attrs(scope), :issue, %Issue{assignee_id: "someone-else"}), opts)
 
       assert_received {:scope_filter, %{assignee: "me"}}
-      assert created_input()["assigneeId"] == "viewer-id"
+      assert record(id).assignee == "viewer-id"
     end
 
-    test "a route with no assignee gives the fix ticket the affected ticket's assignee" do
+    test "a route with no assignee gives the fix ticket the affected ticket's assignee", %{scope: scope} do
       issue = %Issue{assignee_id: "affected-assignee"}
 
-      assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, issue), repo("TP", ["Fix Project"]))
-      assert created_input()["assigneeId"] == "affected-assignee"
+      assert {:ok, %{id: id}} = Fixer.create(Map.put(create_attrs(scope), :issue, issue), repo("TP", ["Fix Project"]))
+      assert record(id).assignee == "affected-assignee"
 
-      Process.delete(:graphql_calls)
-      assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, issue), repo("TP", ["Fix Project"], assignee_filter([])))
-      assert created_input()["assigneeId"] == "affected-assignee"
+      assert {:ok, %{id: id}} = Fixer.create(Map.put(create_attrs(scope), :issue, issue), repo("TP", ["Fix Project"], assignee_filter([])))
+      assert record(id).assignee == "affected-assignee"
     end
 
-    test "an assignee that cannot be resolved still files the fix ticket, with the affected ticket's assignee" do
+    test "an assignee that cannot be resolved still files the fix ticket, with the affected ticket's assignee", %{scope: scope} do
       opts = repo("TP", ["Fix Project"], {:error, :missing_linear_api_token})
 
       log =
-        ExUnit.CaptureLog.capture_log(fn ->
+        capture_log(fn ->
           issue = %Issue{id: "affected-id", identifier: "TP-1", assignee_id: "affected-assignee"}
-          assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, issue), opts)
+          assert {:ok, %{id: id}} = Fixer.create(Map.put(create_attrs(scope), :issue, issue), opts)
+          send(self(), {:filed, id})
         end)
 
-      assert log =~ "issue_id=affected-id issue_identifier=TP-1 repo=#{@scope} reason=:missing_linear_api_token"
-      assert created_input()["assigneeId"] == "affected-assignee"
+      assert log =~ "issue_id=affected-id issue_identifier=TP-1 repo=#{scope} reason=:missing_linear_api_token"
+      assert_received {:filed, id}
+      assert record(id).assignee == "affected-assignee"
 
-      Process.delete(:graphql_calls)
+      log =
+        capture_log(fn ->
+          assert {:ok, %{id: id}} = Fixer.create(create_attrs(scope), opts)
+          send(self(), {:filed, id})
+        end)
 
-      log = ExUnit.CaptureLog.capture_log(fn -> assert {:ok, _ticket} = Fixer.create(create_attrs(), opts) end)
-
-      assert log =~ "issue_id= issue_identifier= repo=#{@scope}"
-      refute Map.has_key?(created_input(), "assigneeId")
+      assert log =~ "issue_id= issue_identifier= repo=#{scope}"
+      assert_received {:filed, id}
+      assert record(id).assignee == nil
     end
 
-    test "an Urgent affected ticket files an Urgent fix ticket, so tickets.priorities dispatches it" do
-      assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, %Issue{priority: 1}), repo("TP", ["Fix Project"]))
-
-      assert created_input()["priority"] == 1
-    end
-
-    test "a High affected ticket files a High fix ticket" do
-      assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, %Issue{priority: 2}), repo("TP", ["Fix Project"]))
-
-      assert created_input()["priority"] == 2
-    end
-
-    test "an affected ticket with no priority, or a lower one, files a High fix ticket" do
-      for priority <- [nil, 0, 3, 4] do
-        Process.delete(:graphql_calls)
-
-        assert {:ok, _ticket} = Fixer.create(Map.put(create_attrs(), :issue, %Issue{priority: priority}), repo("TP", ["Fix Project"]))
-
-        assert created_input()["priority"] == 2
+    test "the fix ticket's priority follows the affected ticket's when more urgent than High", %{scope: scope} do
+      for {priority, expected} <- [{1, 1}, {2, 2}, {nil, 2}, {0, 2}, {3, 2}, {4, 2}] do
+        assert {:ok, %{id: id}} = Fixer.create(Map.put(create_attrs(scope), :issue, %Issue{priority: priority}), repo("TP", ["Fix Project"]))
+        assert record(id).priority == expected
       end
     end
 
-    test "an explicit priority and a repo with no project are carried through" do
-      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(Map.merge(create_attrs(), %{issue: %Issue{project: nil}, repo_key: @scope}), repo("TP", []) ++ [priority: 1])
+    test "an explicit priority and a repo with no project are carried through", %{scope: scope} do
+      attrs = Map.merge(create_attrs(scope), %{issue: %Issue{project: nil}, repo_key: scope})
+      assert {:ok, %{id: id}} = Fixer.create(attrs, repo("TP", []) ++ [priority: 1])
 
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert input["priority"] == 1
-      refute Map.has_key?(input, "projectId")
+      assert %{priority: 1, project: nil} = record(id)
     end
 
-    test "a repo routed only by project files in the affected ticket's team and project" do
+    test "a repo routed only by project files in the affected ticket's team and project", %{scope: scope} do
+      issue = %Issue{id: "affected-id", team: %{key: "TP", name: "Tony"}, project: %{id: "p2", name: "Symphony", slug_id: nil}}
+
+      assert {:ok, %{id: id}} = Fixer.create(Map.merge(create_attrs(scope), %{issue: issue, repo_key: scope}), repo(nil, ["a1abb875ac02"]))
+
+      record = record(id)
+      assert %{key: "TP"} = record.team
+      assert %{id: "p2", name: "Symphony"} = record.project
+    end
+
+    test "an affected ticket whose project names nothing files in the repo's routed project", %{scope: scope} do
+      issue = %Issue{id: "affected-id", team: %{key: "TP", name: "Tony"}, project: %{id: nil, name: "", slug_id: nil}}
+
+      assert {:ok, %{id: id}} = Fixer.create(Map.merge(create_attrs(scope), %{issue: issue, repo_key: scope}), repo(nil, ["a1abb875ac02"]))
+      assert %{slug_id: "a1abb875ac02"} = record(id).project
+    end
+
+    test "a fix for another repo files in that repo's routed project, by its slug id", %{scope: scope} do
       issue = %Issue{id: "affected-id", team: %{key: "TP", name: "Tony"}, project: %{id: "p2", name: "Symphony"}}
 
-      assert {:ok, %{identifier: "TP-900"}} =
-               Fixer.create(Map.merge(create_attrs(), %{issue: issue, repo_key: @scope}), repo(nil, ["a1abb875ac02"]))
-
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert input["teamId"] == "t1"
-      assert input["projectId"] == "p2"
+      assert {:ok, %{id: id}} = Fixer.create(Map.merge(create_attrs(scope), %{issue: issue, repo_key: "repo-other"}), repo("", ["a1abb875ac02"]))
+      assert %{slug_id: "a1abb875ac02"} = record(id).project
     end
 
-    test "a fix for another repo files in that repo's routed project, matched by its slug id" do
-      issue = %Issue{id: "affected-id", team: %{key: "TP", name: "Tony"}, project: %{id: "p2", name: "Symphony"}}
-
-      assert {:ok, %{identifier: "TP-900"}} =
-               Fixer.create(Map.merge(create_attrs(), %{issue: issue, repo_key: "repo-other"}), repo("", ["a1abb875ac02"]))
-
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert input["projectId"] == "p1"
-    end
-
-    test "a repo routed only by project files in its project's team when the affected ticket carries none" do
+    test "a repo routed only by project files in its project's team when the affected ticket carries none", %{scope: scope} do
       project = %{"id" => "p1", "name" => "Fix Project", "slugId" => "a1abb875ac02", "teams" => %{"nodes" => [%{"key" => "TP"}]}}
       Process.put(:projects_result, {:ok, %{"data" => %{"projects" => %{"nodes" => [project]}, "teams" => %{"nodes" => []}}}})
 
@@ -231,100 +199,134 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
       routed_teams = &RepoTeams.routed_teams(&1, tracker: @no_issues_scope, projects: lookup)
       opts = Keyword.put(repo(nil, ["a1abb875ac02"]), :routed_teams, routed_teams)
 
-      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(Map.merge(create_attrs(), %{issue: %Issue{id: "affected-id"}}), opts)
-
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert input["teamId"] == "t1"
-      assert input["projectId"] == "p1"
+      assert {:ok, %{id: id}} = Fixer.create(Map.merge(create_attrs(scope), %{issue: %Issue{id: "affected-id"}}), opts)
+      assert %{key: "TP"} = record(id).team
+      assert %{slug_id: "a1abb875ac02"} = record(id).project
     end
 
-    test "the first routed team counts, as `RepoTeams` resolves it" do
+    test "the first routed team counts, as `RepoTeams` resolves it", %{scope: scope} do
       opts = Keyword.put(repo(nil, []), :routed_teams, fn _repo -> ["TP", "OPS"] end)
 
-      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(create_attrs(), opts)
-
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssue("))
-      assert input["teamId"] == "t1"
+      assert {:ok, %{id: id}} = Fixer.create(create_attrs(scope), opts)
+      assert %{key: "TP"} = record(id).team
     end
 
-    test "reports a repo that cannot own a fix ticket, or one that cannot be resolved" do
+    test "reports a repo that cannot own a fix ticket, one that cannot be resolved, and a record that cannot be written",
+         %{scope: scope} do
       # No route team, no `issues` team or project, no project and no polled issue to find one in.
       routed_teams = &RepoTeams.routed_teams(&1, tracker: @no_issues_scope)
       opts = Keyword.put(repo(nil, []), :routed_teams, routed_teams)
-      assert {:error, {:self_heal_team_unknown, @scope}} = Fixer.create(create_attrs(), opts)
+      assert {:error, {:self_heal_team_unknown, ^scope}} = Fixer.create(create_attrs(scope), opts)
 
-      assert {:error, :repo_not_found} = Fixer.create(create_attrs(), repo: fn _scope -> {:error, :repo_not_found} end)
+      assert {:error, :repo_not_found} = Fixer.create(create_attrs(scope), repo: fn _scope -> {:error, :repo_not_found} end)
+
+      refusing = Keyword.put(repo("TP", ["Fix Project"]), :creation, linear: :later, store: RefusingStore)
+      assert {:error, {:store, message}} = Fixer.create(create_attrs(scope), refusing)
+      assert message =~ ":disk_full"
+      assert RunStore.list_all_ticket_states() == []
+    end
+  end
+
+  describe "a fix ticket it files" do
+    test "is on Symphony's records at once, under its parent, so its evidence attaches with no read of Linear", %{scope: scope} do
+      parent = %Issue{id: "affected-id", identifier: "TP-1", title: "The affected ticket"}
+      attrs = Map.merge(create_attrs(scope), %{issue: parent, parent_id: "affected-id", labels: ["Tech Debt"]})
+      assert {:ok, %{id: id, identifier: identifier}} = Fixer.create(attrs, repo("TP", ["Fix Project"]))
+
+      assert %{parent: %{identifier: "TP-1", title: "The affected ticket"}, labels: ["tech debt"]} = record(id)
+
+      assert :ok = Fixer.attach(identifier, "the evidence", tracker: CommentTracker)
+      assert Process.get(:comment) == {id, "the evidence"}
+    end
+
+    test "the next heal finds it on the records and attaches its evidence, with no webhook or poll between", %{scope: scope} do
+      :ok = RunStore.put_ticket_state(TicketState.new(scope, "affected-id", %{issue_identifier: "TP-816", phase: "In Progress"}))
+      issue = %Issue{id: "affected-id", identifier: "TP-816", repo_key: scope}
+      outcome = %{verdict: :blocked, cause: :environment_unreachable, reason: ":environment_unreachable", findings: [], needs_person: false}
+
+      opts =
+        repo("TP", ["Fix Project"]) ++
+          [outcome: outcome, repo_key: scope, symphony_repo_key: scope, terminal_states: ["Done", "Canceled"]]
+
+      # Another ticket blocked by the same failure finds the fix ticket the first one filed.
+      :ok = RunStore.put_ticket_state(TicketState.new(scope, "affected-2", %{issue_identifier: "TP-817", phase: "In Progress"}))
+      other = %Issue{id: "affected-2", identifier: "TP-817", repo_key: scope}
+
+      capture_log(fn ->
+        assert :filed = SelfHeal.heal(issue, opts)
+        assert :filed = SelfHeal.heal(other, opts)
+      end)
+
+      affected = ["affected-id", "affected-2"]
+      records = RunStore.list_all_ticket_states()
+      assert [fix] = for(record <- records, record.issue_id not in affected, do: TicketState.normalize(record))
+      assert fix.title == "Self-heal: repair the qa_environment block"
+      assert {fix_id, evidence} = Process.get(:comment)
+      assert fix_id == fix.issue_id
+      assert evidence =~ ":environment_unreachable"
+    end
+
+    test "a parent_id that is not the affected ticket's files it with no parent", %{scope: scope} do
+      attrs = Map.merge(create_attrs(scope), %{issue: %Issue{id: "affected-id"}, parent_id: "someone-else"})
+      assert {:ok, %{id: id}} = Fixer.create(attrs, repo("TP", ["Fix Project"]))
+      assert record(id).parent == nil
+    end
+  end
+
+  describe "a ticket the Conductor files" do
+    test "carries its dependencies, its ask and where it came from on the record from the start", %{scope: scope} do
+      :ok = RunStore.put_ticket_state(TicketState.new(scope, "parent-id", %{issue_identifier: "TP-1", phase: "In Progress"}))
+      parent = %Issue{id: "parent-id", identifier: "TP-1", title: "The parent"}
+
+      attrs =
+        Map.merge(create_attrs(scope), %{
+          issue: parent,
+          parent_id: "parent-id",
+          depends_on: [{"parent-id", :done}],
+          ask_opts: [source: "parent", from: "TP-1"],
+          filed_from: {%{from: "TP-1", by: "conductor", kind: "follow_up"}, []}
+        })
+
+      assert {:ok, %{id: id}} = Fixer.create(attrs, repo("TP", ["Fix Project"]))
+
+      record = record(id)
+      assert %{phase: "Todo", parent: %{identifier: "TP-1"}} = record
+      assert [%{issue_id: "parent-id"}] = record.depends_on
+      assert [%{text: "the evidence", source: "parent", from: "TP-1"}] = TicketPlan.ask(id)
+      assert [{"ticket.filed_from", %{from: "TP-1", kind: "follow_up"}}] = ticket_events(scope, id, "ticket.filed_from")
+    end
+
+    test "for another repo goes to that repo's team, not the affected ticket's", %{scope: scope} do
+      issue = %Issue{id: "affected-id", team: %{key: "MOT", name: "Cycle"}, project: %{id: "p9", name: "Cycle"}}
+      opts = Keyword.put(repo("TP", ["Fix Project"]), :routed_teams, fn _repo -> ["TP"] end)
+      attrs = create_attrs(scope) |> Map.merge(%{issue: issue, repo_key: "repo-cycle", team: :scope})
+
+      assert {:ok, %{id: id}} = Fixer.create(attrs, opts)
+      assert %{key: "TP"} = record(id).team
+      assert %{slug_id: "Fix Project"} = record(id).project
+
+      # Its own repo's ticket stays in the affected ticket's team and project.
+      own = %{attrs | repo_key: scope, issue: %Issue{issue | team: %{key: "TP", name: "Tony"}, project: %{id: "p2", name: "Symphony"}}}
+      assert {:ok, %{id: id}} = Fixer.create(own, opts)
+      assert %{id: "p2"} = record(id).project
     end
   end
 
   describe "attach/2" do
     test "comments the body on the fix ticket" do
-      Process.put({:fix_ticket, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900"}})
+      Process.put(:records, [TicketState.new("repo-symphony", "fix-id", %{issue_identifier: "TP-900"})])
 
-      assert :ok = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
+      assert :ok = Fixer.attach("TP-900", "the evidence", tracker: CommentTracker, store: Store)
       assert Process.get(:comment) == {"fix-id", "the evidence"}
     end
 
     test "reports an unreadable ticket and a failed comment" do
-      assert {:error, :not_found} = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
+      assert {:error, :ticket_record_not_found} = Fixer.attach("TP-900", "the evidence", tracker: CommentTracker, store: Store)
 
-      Process.put({:fix_ticket, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900"}})
+      Process.put(:records, [TicketState.new("repo-symphony", "fix-id", %{issue_identifier: "TP-900"})])
       Process.put(:comment_result, {:error, :rate_limited})
 
-      assert {:error, :rate_limited} = Fixer.attach("TP-900", "the evidence", tracker: Tracker)
-    end
-  end
-
-  describe "a ticket the Conductor files" do
-    import ExUnit.CaptureLog
-
-    test "carries its labels, set once the ticket exists; a label that cannot be set is logged" do
-      attrs = Map.put(create_attrs(), :labels, ["tech debt"])
-      assert {:ok, %{identifier: "TP-900"}} = Fixer.create(attrs, repo("TP", ["Fix Project"]))
-
-      {_query, variables} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyAddIssueLabel"))
-      assert variables == %{issueId: "i1", labelId: "label-tech-debt"}
-
-      Process.put(:label_lookup_result, {:error, :rate_limited})
-      log = capture_log(fn -> assert {:ok, %{identifier: "TP-900"}} = Fixer.create(attrs, repo("TP", ["Fix Project"])) end)
-      assert log =~ ~s(Could not label TP-900 "tech debt": :rate_limited)
-
-      # A ticket that could not be created gets no label.
-      Process.delete(:graphql_calls)
-      Process.put(:create_result, {:error, :rate_limited})
-      assert {:error, _reason} = Fixer.create(attrs, repo("TP", ["Fix Project"]))
-      refute Enum.any?(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyAddIssueLabel"))
-    end
-
-    test "for another repo goes to that repo's team, not the affected ticket's" do
-      Process.put(:teams_result, {:ok, %{"data" => %{"teams" => %{"nodes" => [%{"id" => "t1", "key" => "TP"}, %{"id" => "t2", "key" => "MOT"}]}}}})
-      issue = %Issue{id: "affected-id", team: %{key: "MOT", name: "Cycle"}, project: %{id: "p9", name: "Cycle"}}
-      opts = Keyword.put(repo("TP", ["Fix Project"]), :routed_teams, fn _repo -> ["TP"] end)
-      attrs = create_attrs() |> Map.merge(%{issue: issue, repo_key: "repo-cycle", team: :scope})
-
-      assert {:ok, _ticket} = Fixer.create(attrs, opts)
-      assert created_input()["teamId"] == "t1"
-      assert created_input()["projectId"] == "p1"
-
-      # Its own repo's ticket stays in the affected ticket's team and project.
-      Process.delete(:graphql_calls)
-      own = %{attrs | repo_key: @scope, issue: %Issue{issue | team: %{key: "TP", name: "Tony"}, project: %{id: "p2", name: "Symphony"}}}
-      assert {:ok, _ticket} = Fixer.create(own, opts)
-      assert created_input()["projectId"] == "p2"
-    end
-
-    test "a follow-up is linked as related, and a link that fails is reported" do
-      assert :ok = Fixer.relate(%Issue{id: "affected-id"}, %{identifier: "TP-900"}, [])
-      {_query, %{input: input}} = Enum.find(Process.get(:graphql_calls), &(elem(&1, 0) =~ "SymphonyCreateIssueRelation"))
-      assert input == %{"issueId" => "blocker-id", "relatedIssueId" => "affected-id", "type" => "related"}
-
-      Process.put(:relation_result, {:error, :rate_limited})
-      assert {:error, :rate_limited} = Fixer.relate(%Issue{id: "affected-id"}, %{identifier: "TP-900"}, [])
-      Process.put(:relation_result, {:ok, %{"data" => %{"issueRelationCreate" => %{"success" => false}}}})
-      assert {:error, :issue_relation_failed} = Fixer.relate(%Issue{id: "affected-id"}, %{identifier: "TP-900"}, [])
-
-      assert {:error, :invalid_related} = Fixer.relate(%Issue{id: nil}, %{identifier: "TP-900"}, [])
-      assert {:error, :invalid_related} = Linear.Adapter.add_related(nil, "affected-id")
+      assert {:error, :rate_limited} = Fixer.attach("TP-900", "the evidence", tracker: CommentTracker, store: Store)
     end
   end
 end

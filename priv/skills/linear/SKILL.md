@@ -1,8 +1,8 @@
 ---
 name: linear
 description: |
-  Use Symphony's scoped Linear dynamic tools for current-issue reads and narrow
-  current-issue writes.
+  Use Symphony's scoped Linear dynamic tools for narrow current-issue writes
+  and the issue's documents.
 ---
 
 # Linear Tools
@@ -11,22 +11,7 @@ Use the scoped `linear_*` tools exposed by Symphony's app-server session. These
 tools inject the current issue id server-side and do not accept issue id
 arguments from prompts.
 
-## Read Tools
-
-- `linear_get_current_issue` with `{}`: full fields for the current issue.
-- `linear_get_subissues` with `{}`: direct children of the current issue.
-- `linear_get_parent_issue` with `{}`: parent issue, or `null`.
-- `linear_get_comments` with optional `{"limit": 50}`: current issue comments,
-  newest first.
-- `linear_get_related_issues` with `{}`: the current issue's family as summaries
-  (relation, id, identifier, title, state): the issues it blocks and is blocked
-  by, its parent, its siblings and its sub-issues. With
-  `{"identifier": "TP-12", "comment_limit": 50}` it reads one of them in full
-  (description, state, labels, `relations`, comments newest first), for example
-  a sibling's QA report or the parent's workpad. Any issue outside the family is
-  refused with `issue_outside_family` and the list of identifiers it can read.
-
-## Write Tools
+## Tools
 
 - `linear_update_state` with `{"state_name_or_id": "Rework"}`: resolves the
   state against the current issue team's workflow. Unknown states are a no-op.
@@ -34,8 +19,7 @@ arguments from prompts.
   or `{"assignee": "<user_id>"}`.
 - `linear_add_comment` with `{"body": "..."}`: adds a comment to the current
   issue and records ownership for this run. Add `"parent_id": "<comment id>"`
-  to reply under a comment on the current issue (`linear_get_comments` shows a
-  reply's thread in `parent.id`).
+  to reply under a comment on the current issue.
 - `linear_update_comment` with `{"comment_id": "...", "body": "..."}`: only for
   comments created earlier by this run.
 - `linear_delete_comment` with `{"comment_id": "..."}`: only for comments
@@ -48,9 +32,8 @@ arguments from prompts.
   intentionally safe to expose through a world-readable Linear CDN URL.
 - `linear_create_subissue` with `{"title": "...", "description": "...", "priority": 3, "blocked_by": ["TP-12"]}`:
   creates a child of the current issue in its team and project, assigned to its
-  assignee. On a plan ticket the sub-issue lands in `Backlog`, where the plan's
-  approval promotes it to `Todo`. On any other ticket it lands in `Todo`, and the
-  current issue is marked blocked by it: the new ticket lands first, and the
+  assignee. It lands in `Todo` whatever ticket files it.
+  The current issue is marked blocked by it: the new ticket lands first, and the
   current issue waits for it. If Linear refuses that link, the tool returns
   `split_link_failed` after the new issue exists: mark the current issue blocked
   by it with `linear_add_blocked_by`. `priority` is optional (0 none, 1 urgent, 2 high,
@@ -59,12 +42,6 @@ arguments from prompts.
   any other identifier is refused before the issue is created. Title and
   description are secret-scanned. At most 10 per run. Use it to split a ticket
   into sub-tickets or to file out-of-scope work.
-- `linear_update_subissue` with `{"identifier": "TP-13", "title": "...", "description": "...", "blocked_by": ["TP-12"]}`
-  or `{"identifier": "TP-13", "cancel_reason": "..."}`: changes a `Backlog`
-  sub-issue of the current issue when a plan run revises its plan.
-  `blocked_by` is the complete list of sibling sub-issues that block it (sibling
-  links left out are removed). `cancel_reason` alone posts the reason on the
-  sub-issue and cancels it. A sub-issue outside `Backlog` is refused. Text fields are secret-scanned.
 - `linear_add_blocked_by` with `{"blocked_by": ["TP-12"]}`: marks the current
   issue blocked by existing issues. Symphony holds an issue in `Todo` until every
   blocker is `Done` or `Canceled`, then runs it again. Unknown identifiers and the
@@ -73,7 +50,7 @@ arguments from prompts.
 - `linear_create_project_update` with `{"body": "...", "health": "onTrack"}`:
   posts an update to the current issue's project. `health` is optional
   (`onTrack`, `atRisk`, `offTrack`). The body is secret-scanned. At most one per
-  run. Use it when a plan ticket (label `plan`) closes out.
+  run.
 - `linear_create_document` with `{"title": "...", "content": "..."}`: creates a
   document in the current issue's project titled `<identifier> · <title>` and
   attaches it to the issue, so later runs on the issue can read and edit it. Use
@@ -105,8 +82,7 @@ arguments from prompts.
   repeats until someone answers), `decision.recommendation_reason` (one line),
   each option's `tradeoffs` (0 to 3 of `{"kind": "good" | "cost" | "risk", "text": "..."}`)
   and `unblocks` are optional. Every field is refused when it holds a secret. A
-  request with the same title still open is not posted again. At most 5 per run,
-  12 on a planning run.
+  request with the same title still open is not posted again. At most 5 per run.
 - `linear_withdraw_human_action` with `{"reason": "...", "title": "..."}`:
   withdraws a human-action request that is no longer needed. It replies with the
   reason under the request and removes the human-action label once no open
@@ -121,8 +97,7 @@ arguments from prompts.
   prompt-supplied issue ids.
 - Create issues only with `linear_create_subissue`; it takes no team, project,
   parent, assignee or state arguments.
-- Do not delete issues, update issue titles/descriptions (except a `Backlog`
-  sub-issue's, with `linear_update_subissue`), move issues between
+- Do not delete issues, update issue titles/descriptions, move issues between
   teams/projects/parents/cycles, or write labels.
 - If a task truly requires a Linear operation outside this surface, stop and
   record the missing capability as a follow-up instead of trying to bypass the

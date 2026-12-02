@@ -91,3 +91,36 @@ extension SymphonyConfigFile {
         try await rewrite({ try ProviderReserve.setting(percent, of: provider, in: $0) }, checkingWith: check)
     }
 }
+
+/// Where a choice in "Stop new runs at" ended (TP-1719): saved, or refused with why. A choice is never dropped.
+public enum ProviderReserveSave: Equatable {
+    /// The reserve is saved; the page shows it until Symphony's state says the same.
+    case saved(Int?)
+    /// The reserve was not saved, and why: the page says so and keeps the reserve in force.
+    case refused(String)
+
+    /// Saves the reserve of `provider` to `percent` (nil for none). With a `file` (the symphony.yml named in Settings) it
+    /// is written there once `check` passes, as before; with none it goes to the connected Symphony, which writes its own
+    /// symphony.yml (`ControlAction.providerReserve`) through `send`.
+    public static func save(
+        _ percent: Int?,
+        of provider: String,
+        file: SymphonyConfigFile?,
+        checkingWith check: (String) async -> ConfigCheckResult,
+        send: (ControlAction) async -> ControlResult
+    ) async -> ProviderReserveSave {
+        guard let file else {
+            let action = ControlAction.providerReserve(provider, name: RunsPage.providerTitle(provider), percent: percent)
+            if case let .failed(message) = await send(action) { return .refused(message) }
+            return .saved(percent)
+        }
+        do {
+            switch try await file.writeProviderReserve(percent, of: provider, checkingWith: check) {
+            case .passed: return .saved(percent)
+            case .failed(let message): return .refused(message)
+            }
+        } catch {
+            return .refused(error.localizedDescription)
+        }
+    }
+}

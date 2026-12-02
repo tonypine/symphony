@@ -43,7 +43,17 @@ defmodule SymphonyElixirWeb.ViewsReadTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
 
     ticket("t-1401", "TP-1401", "Done", 1)
-    ticket("t-1402", "TP-1402", "Plan Review", 2)
+    # A ticket that waits on a person: its run asked a question.
+    ticket("t-1402", "TP-1402", "In Progress", 2)
+
+    :ok =
+      RunStore.update_ticket_state("t-1402", %{
+        pause: %{
+          subject: {:ticket, @repo, "t-1402"},
+          reasons: [%{kind: :question, waits_on: %{question_id: "q-2"}, text: "Waiting for your answer", set_at: ~U[2026-11-10 03:00:00Z]}]
+        }
+      })
+
     ticket("t-1403", "TP-1403", "Todo", 3)
     ticket("t-1404", "TP-1404", "Backlog", 1)
     ticket("t-1405", "TP-1405", "Todo", 1)
@@ -104,7 +114,9 @@ defmodule SymphonyElixirWeb.ViewsReadTest do
     assert Enum.map(read["columns"], & &1["name"]) == ["identifier", "situation", "priority"]
     refute Map.has_key?(read, "error")
 
-    assert read["tickets"] == [
+    assert Enum.map(read["tickets"], & &1["references"]) |> Enum.map(&hd(&1)["key"]) == ["TP-1403", "TP-1402", "TP-1405"]
+
+    assert Enum.map(read["tickets"], &Map.drop(&1, ["references", "linear_behind"])) == [
              %{"issue_id" => "t-1403", "identifier" => "TP-1403", "situation" => "waiting_for_slot", "priority" => 3},
              %{"issue_id" => "t-1402", "identifier" => "TP-1402", "situation" => "waiting_on_you", "priority" => 2},
              %{"issue_id" => "t-1405", "identifier" => "TP-1405", "situation" => "waiting_for_slot", "priority" => 1}
@@ -150,7 +162,7 @@ defmodule SymphonyElixirWeb.ViewsReadTest do
 
     read = tickets(%{epic: "TP-1400", columns: "identifier,situation"}) |> json_response(200)
     assert %{"code" => "snapshot_unavailable"} = read["error"]
-    assert %{"issue_id" => "t-1405", "identifier" => "TP-1405", "situation" => "waiting_for_slot"} in read["tickets"]
+    assert %{"issue_id" => "t-1405", "identifier" => "TP-1405", "situation" => "waiting_for_slot"} in Enum.map(read["tickets"], &Map.drop(&1, ["references", "linear_behind"]))
     assert read["view"] == nil
   end
 end

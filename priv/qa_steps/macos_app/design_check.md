@@ -64,7 +64,8 @@ it in `actual`: never {{status:pass}}, never {{status:fail}}.
 Answer with `status` ({{status:pass}}, {{status:fail}}, {{status:blocked}}, {{status:unprovable}} when the check needs a QA tool, a
 fixture page or the live server this pass does not have, with what it needed in `actual`, or
 {{status:plan_mismatch}} when the plan named a screen that does not exist), `expected` (the designs you compared with, and the appearance and size),
-`actual` (what you saw, entry by entry), `details`, and `evidence` (every screenshot, crop and Gallery
-picture path under `qa-evidence/` you judged), and `measures` when you measured something (one
+`actual` (what you saw, entry by entry), `details`, `evidence` (every screenshot, crop and Gallery
+picture path under `qa-evidence/` you judged), `measures` when you measured something (one
 `{"name", "value", "unit", "expected"}` object per measured value, `expected` only when the design
-gives the number).
+gives the number), and, when Symphony names the plan's design checks below, `checks`: the ids of
+those you judged.

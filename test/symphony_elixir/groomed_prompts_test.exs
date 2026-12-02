@@ -91,19 +91,22 @@ defmodule SymphonyElixir.GroomedPromptsTest do
       assert prompt =~ "issue.description"
     end
 
-    test "the compact prompt points a groomed ticket's run at the ticket_plan tool" do
+    test "the compact prompt points every run at the ticket_plan and ticket_events tools, never at the Linear description" do
+      ask_line = "- Use the `ticket_plan` tool to load the ticket's ask, and its plan and its checks when it has one: work from them."
+      history_line = "- Use the `ticket_events` tool to read the ticket's history: its decisions, findings, notes and earlier runs."
+
       before = PromptBuilder.build_compact_prompt(issue())
-      assert before =~ "- Use the scoped `linear_get_current_issue` tool to load the issue description and current metadata."
-      assert before =~ "request more only if needed for acceptance criteria or reviewer context."
-      refute before =~ "`ticket_plan` tool to load"
+      assert before =~ ask_line
+      assert before =~ history_line
+      refute before =~ "load the issue description"
 
       groom!()
       prompt = PromptBuilder.build_compact_prompt(issue())
 
-      assert prompt =~ "- Use the `ticket_plan` tool to load the ticket's ask, its plan and its checks: work from them, not from the Linear description."
-      assert prompt =~ "- Use the scoped `linear_get_current_issue` tool for the issue's current metadata only."
+      assert prompt =~ ask_line
+      assert prompt =~ history_line
       refute prompt =~ "load the issue description"
-      refute prompt =~ "acceptance criteria or reviewer context"
+      refute prompt =~ "not from the Linear description"
     end
   end
 

@@ -1,18 +1,18 @@
 defmodule SymphonyElixirWeb.LinearWebhookController do
   @moduledoc """
-  Receives the deliveries of Linear's workspace webhook (through a relay), observes an `Issue`
-  delivery into the ticket's record (`SymphonyElixir.TicketObservation.observe_delivery/2`) and
+  Receives the deliveries of Linear's workspace webhook (through a relay), files a ticket Symphony
+  has not seen from its `Issue` delivery (`SymphonyElixir.TicketObservation.observe_delivery/2`) and
   counts each delivery with what that did in `SymphonyElixir.Linear.Webhook.Deliveries`. The
   observation is bounded in time and never changes the answer: an accepted delivery is answered 200
-  whatever it did, so Linear never retries one the record could not take. Nothing dispatches from
-  the record yet: a delivery that changes a record only asks for a poll of its repo at once, and
-  the poll reads Linear. A `Comment` delivery that creates or edits a review brief on a ticket in
-  `Plan Review` starts the capture of the plan's brief on its record
-  (`SymphonyElixir.PlanBrief.observe_delivery/2`), in a task of its own. An `Issue` delivery that
-  changes a parent's sub-issues (a child re-parented, filed, removed or moved to another state:
-  `SymphonyElixir.Linear.Webhook.parent_ids/1`) reads those parents again into their records
-  (`SymphonyElixir.TicketObservation.observe_parents/2`), in a task of its own too, since Linear
-  sends that change to the child only.
+  whatever it did, so Linear never retries one. A delivery about a ticket Symphony already holds is
+  answered, counted and dropped, whatever it changes (its state, labels, priority, assignee, or its
+  removal): Linear is only for creating tickets, and a filed ticket changes through Symphony only.
+  Any other delivery, a `Comment` one included, is answered and counted, and nothing else.
+
+  Every delivery, rejected ones included, is also written to the audit log
+  (`SymphonyElixir.Linear.Audit.record_webhook_delivery/4`) with its type, action, ticket and what
+  Symphony did with it: `acted_on`, `unchanged`, `dropped` or `rejected`. A rejected delivery's
+  payload is unverified, so its entry holds the reason only.
 
   The `Linear-Signature` HMAC is the only authentication, so the route sits outside the
   same-origin and bearer-token pipelines. A rejected delivery is logged by its reason only, never
@@ -24,9 +24,8 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
   require Logger
 
   alias Plug.Conn
-  alias SymphonyElixir.Linear.Webhook
+  alias SymphonyElixir.Linear.{Audit, Webhook}
   alias SymphonyElixir.Linear.Webhook.Deliveries
-  alias SymphonyElixir.PlanBrief
   alias SymphonyElixir.TicketObservation
   alias SymphonyElixirWeb.Plugs.RawBodyReader
 
@@ -37,6 +36,7 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
     if webhooks.enabled do
       handle_delivery(conn, webhooks)
     else
+      Audit.record_webhook_delivery(%{}, :rejected, :webhooks_off)
       error_response(conn, 404, "not_found", "Linear webhooks are off")
     end
   end
@@ -49,31 +49,20 @@ defmodule SymphonyElixirWeb.LinearWebhookController do
     case Webhook.verify(body, conn.req_headers, secret: Webhook.secret(webhooks)) do
       :ok ->
         parsed = Webhook.parse(conn.body_params)
+        # Whether Symphony held the ticket is read from its record before the observation, which
+        # may file it: a delivery that files a new ticket is ingest.
+        filed = Audit.delivery_filed?(conn.body_params)
         observation = TicketObservation.observe_delivery(parsed, observation_opts())
-        PlanBrief.observe_delivery(parsed)
-        observe_parents(conn.body_params)
         Deliveries.accepted(conn.body_params, DateTime.utc_now(), observation)
+        Audit.record_webhook_delivery(conn.body_params, Audit.webhook_outcome(observation), observation, filed: filed)
         conn |> put_status(200) |> json(%{status: "accepted"})
 
       {:error, reason} ->
         Logger.warning("Rejected Linear webhook delivery reason=#{reason}")
         Deliveries.rejected(reason)
+        Audit.record_webhook_delivery(%{}, :rejected, reason)
         error_response(conn, 401, "invalid_signature", "The webhook signature did not verify")
     end
-  end
-
-  defp observe_parents(delivery) do
-    case Webhook.parent_ids(delivery) do
-      [] -> :ok
-      parent_ids -> start_observing_parents(parent_ids)
-    end
-  end
-
-  defp start_observing_parents(parent_ids) do
-    opts = Keyword.drop(observation_opts(), [:timeout_ms, :observe_fun])
-    observe = fn -> TicketObservation.observe_parents(parent_ids, opts) end
-    {:ok, _pid} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, observe)
-    :ok
   end
 
   # Tests set the observation's options (its time bound, or an observation that fails) here.

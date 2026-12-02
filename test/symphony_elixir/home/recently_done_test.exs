@@ -63,8 +63,8 @@ defmodule SymphonyElixir.Home.RecentlyDoneTest do
       record("i1", "APP-1", "app", %{parent: %{identifier: "APP-E", title: "Old title"}}),
       record("i7", "APP-7", "app", %{parent: %{identifier: "APP-X", title: "Kept title"}}),
       record("i2", "WEB-2", "web"),
-      record("e2", "WEB-E", "web", %{title: "Checkout", sub_issues: [%{id: "i4", identifier: "WEB-4", state: "Done"}]}),
-      record("i4", "WEB-4", "web")
+      record("e2", "WEB-E", "web", %{title: "Checkout"}),
+      record("i4", "WEB-4", "web", %{parent: %{identifier: "WEB-E"}})
     ]
   end
 

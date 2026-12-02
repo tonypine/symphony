@@ -55,25 +55,13 @@ defmodule SymphonyElixir.LinearClientTicketReadsTest do
       |> raw_issue("MOT-42")
       |> Map.put("inverseRelations", %{"nodes" => [blocker]})
       |> Map.put("children", %{"nodes" => [%{"id" => "issue-c", "identifier" => "MOT-43", "state" => %{"name" => "Todo"}}]})
-
-    enrichment = %{
-      "description" => "body",
-      "comments" => %{"nodes" => []},
-      "relations" => %{
-        "nodes" => [
-          %{"type" => "blocks", "relatedIssue" => %{"identifier" => "MOT-41", "title" => "Blocker", "state" => %{"name" => "Todo"}}},
-          %{"type" => "related", "relatedIssue" => %{"identifier" => "MOT-44", "title" => "Related", "state" => %{"name" => "Todo"}}}
-        ]
-      },
-      "parent" => nil
-    }
+      |> Map.put("parent", %{"identifier" => "MOT-40", "title" => "The epic"})
 
     graphql_fun =
       graphql(%{
         "SymphonyLinearPoll" => %{"data" => %{"issues" => %{"nodes" => [issue], "pageInfo" => %{"hasNextPage" => false, "endCursor" => nil}}}},
         "SymphonyLinearIssuesById" => %{"data" => %{"issues" => %{"nodes" => [issue]}}},
-        "SymphonyLinearIssueByIdentifier" => %{"data" => %{"issue" => issue}},
-        "SymphonyLinearIssueEnrichment" => %{"data" => %{"issue" => enrichment}}
+        "SymphonyLinearIssueByIdentifier" => %{"data" => %{"issue" => issue}}
       })
 
     assert {:ok, [polled]} = Client.fetch_candidate_issues_for_test(graphql_fun)
@@ -83,24 +71,18 @@ defmodule SymphonyElixir.LinearClientTicketReadsTest do
     for read <- [polled, by_id, by_identifier] do
       refute Map.has_key?(read, :blocked_by)
       assert [%{identifier: "MOT-43"}] = read.sub_issues
+      # The ticket it was filed under, which the record of a ticket filed in Linear by hand keeps.
+      assert %{identifier: "MOT-40", title: "The epic"} = read.parent
     end
 
-    assert {:ok, enriched} = Client.fetch_issue_enrichment_for_test(polled, graphql_fun)
-    assert Enum.map(enriched.linked_issues, & &1.identifier) == ["MOT-44"]
-
-    for operation <- ["SymphonyLinearPoll", "SymphonyLinearIssuesById", "SymphonyLinearIssueByIdentifier", "SymphonyLinearIssueEnrichment"] do
+    for operation <- ["SymphonyLinearPoll", "SymphonyLinearIssuesById", "SymphonyLinearIssueByIdentifier"] do
       assert_received {:linear_query, ^operation, query, variables}
       refute query =~ "inverseRelations"
       refute query =~ "issueRelation"
       assert query =~ "children"
-
-      if operation == "SymphonyLinearIssueEnrichment" do
-        # The parent link is read; `relations` stays for the related links, of which blockers are dropped.
-        assert query =~ ~r/\n\s+parent \{\n\s+identifier/
-      else
-        refute query =~ "relations"
-        refute Map.has_key?(variables, :relationFirst)
-      end
+      assert query =~ ~r/parent \{\s+identifier\s+title\s+\}/
+      refute query =~ "relations"
+      refute Map.has_key?(variables, :relationFirst)
     end
   end
 

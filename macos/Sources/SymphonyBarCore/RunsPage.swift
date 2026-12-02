@@ -1,7 +1,7 @@
 import Foundation
 
 /// Factory › Runs (TP-1538), as the catalog draws it (`runsPage` in `docs/design/catalog/stories.js`): Default and the
-/// ten kinds of run (the catalog's nine and the Conductor's turn), each always open, with one line per choice, the first
+/// nine kinds of run (the catalog's eight and the Conductor's turn), each always open, with one line per choice, the first
 /// choice then each fallback in the order Symphony tries them. Each line has Harness, Provider, Model and Effort. A value the kind takes from Default is
 /// drawn grey, one it sets itself dark. Under them the Harnesses block (TP-1539) sets each harness's command and its
 /// small model per provider. Nothing is applied until Save; the Save bar counts the changes and has Revert.
@@ -162,9 +162,9 @@ public struct RunsPage: Equatable {
         "Small model on \(providerTitle(provider))"
     }
 
-    /// Default first, then the catalog's nine kinds in its order, then the Conductor's turn.
+    /// Default first, then the catalog's eight kinds in its order, then the Conductor's turn.
     public static let kinds: [RunKind?] = [
-        nil, .implementation, .breakdown, .rework, .codeReview, .qa, .ciFix, .reviewFeedback, .landing, .epicReview, .conductor,
+        nil, .implementation, .rework, .codeReview, .qa, .ciFix, .reviewFeedback, .landing, .epicReview, .conductor,
     ]
 
     /// A kind's name on the page, as the workflow's states name them.
@@ -172,7 +172,6 @@ public struct RunsPage: Equatable {
         switch kind {
         case nil: "Default"
         case .implementation: "Implementation"
-        case .breakdown: "Breakdown"
         case .rework: "Rework"
         case .codeReview: "Code Review"
         case .qa: "QA"

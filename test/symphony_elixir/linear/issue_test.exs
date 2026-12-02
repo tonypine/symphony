@@ -27,44 +27,32 @@ defmodule SymphonyElixir.Linear.IssueTest do
     end
   end
 
-  describe "a `plan` parent goes through the same steps as a `breakdown` one" do
+  describe "a `plan` parent is the same as a `breakdown` one" do
     for label <- ["plan", "breakdown"] do
-      test "#{label}: plan run, plan review, approval and close-out" do
+      test "#{label}: waits on its open sub-issues, Backlog ones too, and closes out once all ended" do
         label = unquote(label)
         backlog = [%{id: "c1", identifier: "MT-2", state: "Backlog"}, %{id: "c2", identifier: "MT-3", state: "Backlog"}]
-        approved = [%{id: "c1", identifier: "MT-2", state: "Todo"}, %{id: "c2", identifier: "MT-3", state: "Backlog"}]
         finished = [%{id: "c1", identifier: "MT-2", state: "Done"}, %{id: "c2", identifier: "MT-3", state: "Canceled"}]
 
-        # New plan: no sub-issues yet.
-        new_plan = parent(label, sub_issues: [])
-        assert Issue.breakdown?(new_plan)
-        refute Issue.unapproved_plan?(new_plan, @terminal)
-        refute Issue.waiting_on_sub_issues?(new_plan, @terminal)
-        refute Issue.close_out_ready?(new_plan, @terminal)
+        no_subs = parent(label, sub_issues: [])
+        assert Issue.breakdown?(no_subs)
+        refute Issue.waiting_on_sub_issues?(no_subs, @terminal)
+        refute Issue.close_out_ready?(no_subs, @terminal)
 
-        # Plan under review: every sub-issue still in Backlog.
-        under_review = parent(label, state: "In Review", sub_issues: backlog)
-        assert Issue.unapproved_plan?(under_review, @terminal)
-        refute Issue.waiting_on_sub_issues?(under_review, @terminal)
-
-        # Approved: a sub-issue left Backlog, so the parent waits.
-        waiting = parent(label, state: "Waiting on sub-tickets", sub_issues: approved)
-        refute Issue.unapproved_plan?(waiting, @terminal)
+        # No approval is read: a sub-issue in Backlog is open, and the parent waits on it.
+        waiting = parent(label, state: "Waiting on sub-tickets", sub_issues: backlog)
         assert Issue.waiting_on_sub_issues?(waiting, @terminal)
         refute Issue.close_out_ready?(waiting, @terminal)
 
-        # Close-out: every sub-issue terminal.
         assert Issue.close_out_ready?(parent(label, state: "Waiting on sub-tickets", sub_issues: finished), @terminal)
-
-        # Re-plan: a human rejected the plan.
-        assert Issue.replanning?(parent(label, state: "Rework", sub_issues: approved))
+        refute function_exported?(Issue, :unapproved_plan?, 2)
+        refute function_exported?(Issue, :replanning?, 1)
       end
     end
 
     test "anything but an issue is no parent" do
       refute Issue.breakdown?(nil)
       refute Issue.waiting_on_sub_issues?(nil, @terminal)
-      refute Issue.unapproved_plan?(nil, @terminal)
       refute Issue.close_out_ready?(nil, @terminal)
       assert Issue.open_sub_issues(nil, @terminal) == []
     end
@@ -74,7 +62,6 @@ defmodule SymphonyElixir.Linear.IssueTest do
 
       refute Issue.breakdown?(issue)
       refute Issue.waiting_on_sub_issues?(issue, @terminal)
-      refute Issue.replanning?(%{issue | state: "Rework"})
     end
   end
 end

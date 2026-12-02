@@ -120,7 +120,14 @@ defmodule SymphonyElixir.Home.SlotsTest do
   end
 
   test "a ticket that waits on the person says so, with the move that answers it" do
-    asking = holder("MT-1", "Plan Review", 1, 0)
+    asking =
+      holder("MT-1", "In Progress", 1, 0,
+        pause: %{
+          subject: {:ticket, @repo, "id-MT-1"},
+          reasons: [%{kind: :question, waits_on: %{question_id: "q-1"}, text: "Waiting for your answer", set_at: ~U[2026-11-10 03:00:00Z]}]
+        }
+      )
+
     moves = fn _record -> %{answer: %{allowed: false, reason: "no question"}, unblock: %{allowed: true, reason: nil}} end
 
     assert [%{ticket: %{waits_on_you: true, move: %{name: "unblock", allowed: true}} = card}] =
@@ -131,16 +138,17 @@ defmodule SymphonyElixir.Home.SlotsTest do
 
   test "an epic's slot shows the sub-ticket worked on under it, one and two levels down, and names the epic; never more filled entries than slots" do
     # Slot 1: the epic MT-E took it, its sub-epic MT-M waits on its own sub-ticket MT-L, which a run
-    # works on; MT-M's record names no parent (it never ran), MT-E's record lists it.
-    subs = [link("MT-M", "Waiting on sub-tickets"), link("MT-D", "Done"), link("MT-X", "Canceled"), link("MT-U", "Todo")]
-    epic = holder("MT-E", "Waiting on sub-tickets", 1, 0, sub_issues: subs)
-    mid = holder("MT-M", "Waiting on sub-tickets", 1, 1, sub_issues: [link("MT-L", "In Progress")])
+    # works on; each sub-ticket's record names its parent, MT-U's too, which never ran.
+    epic = holder("MT-E", "Waiting on sub-tickets", 1, 0)
+    mid = holder("MT-M", "Waiting on sub-tickets", 1, 1, parent: %{identifier: "MT-E"})
     leaf = holder("MT-L", "In Progress", 1, 2, parent: %{identifier: "MT-M"})
     done = record("MT-D", "Done", parent: %{identifier: "MT-E"})
+    unstarted = record("MT-U", "Todo", parent: %{identifier: "MT-E"})
+    cancelled = record("MT-X", "Canceled", parent: %{identifier: "MT-E"})
     # Slot 2: the epic MT-F with one sub-ticket in work, none of them running: the one that joined last.
     other = holder("MT-F", "Waiting on sub-tickets", 2, 3)
     sub = holder("MT-S", "Code Review", 2, 4, parent: %{identifier: "MT-F"})
-    records = [epic, mid, leaf, done, other, sub]
+    records = [epic, mid, leaf, done, unstarted, cancelled, other, sub]
 
     live = live(%{running: [%{issue_id: "id-MT-L", run_kind: "implementation", started_at: DateTime.utc_now()}]})
     assert [first, second] = Slots.entries(records, live, total: 2, parents: Queue.parents(records))
@@ -149,7 +157,7 @@ defmodule SymphonyElixir.Home.SlotsTest do
     assert %{identifier: "MT-E", title: "Ticket MT-E", repo_key: @repo} = named
     assert since == at(0) and named.since == at(0)
     assert first.ticket.since == at(2)
-    # MT-M and MT-D under MT-E, and MT-U its record lists: the cancelled one counts in neither.
+    # MT-M, MT-D and MT-U under MT-E: the cancelled one counts in neither.
     assert {named.done, named.total} == {1, 3}
 
     assert %{slot: 2, ticket: %{identifier: "MT-S", working: false}, epic: %{identifier: "MT-F", done: 0, total: 1}} = second
@@ -157,11 +165,12 @@ defmodule SymphonyElixir.Home.SlotsTest do
 
   test "an epic's slot lists its done sub-tickets in order of completion and its open ones in their queue order, the card's left out" do
     # MT-E holds slot 1; MT-W works through it. Done: MT-B (merged PR 12, done first), MT-A (PR 9,
-    # done later), MT-K known by its link alone. Open: MT-2 and MT-1 by their sort keys, MT-U by its
-    # link. MT-X is cancelled.
-    subs = [link("MT-K", "Done"), link("MT-U", "Todo"), link("MT-X", "Canceled")]
-    epic = holder("MT-E", "Waiting on sub-tickets", 1, 0, sub_issues: subs, sort_key: "a1")
+    # done later), MT-K with no time of its move. Open: MT-2 and MT-1 by their sort keys, MT-U with
+    # none. MT-X is cancelled. A list an older build stored on the epic's record is not read.
+    epic = holder("MT-E", "Waiting on sub-tickets", 1, 0, sub_issues: [link("MT-Z", "Todo")], sort_key: "a1")
     parent = %{identifier: "MT-E"}
+    done_untimed = record("MT-K", "Done", parent: parent)
+    unplaced = record("MT-U", "Todo", parent: parent)
     working = holder("MT-W", "In Progress", 1, 1, parent: parent, sort_key: "a0")
     done_late = record("MT-A", "Done", parent: parent, phase_at: at(30))
     done_early = record("MT-B", "Done", parent: parent, phase_at: at(10))
@@ -185,7 +194,7 @@ defmodule SymphonyElixir.Home.SlotsTest do
       :ok = TicketPullRequest.mark_finished(@repo, url, "merged")
     end
 
-    records = [epic, working, done_late, done_early, second, first, cancelled]
+    records = [epic, working, done_late, done_early, done_untimed, unplaced, second, first, cancelled]
     assert [%{slot: 1, ticket: %{identifier: "MT-W"}, epic: named}] = entries(records, total: 1)
 
     # What the entry gave before stays as it was.
@@ -193,7 +202,7 @@ defmodule SymphonyElixir.Home.SlotsTest do
     assert named.since == at(0)
 
     assert named.done_sub_tickets == [
-             %{issue_id: "id-MT-K", identifier: "MT-K", title: nil, pull_request_number: nil, done_at: nil},
+             %{issue_id: "id-MT-K", identifier: "MT-K", title: "Ticket MT-K", pull_request_number: nil, done_at: nil},
              %{issue_id: "id-MT-B", identifier: "MT-B", title: "Ticket MT-B", pull_request_number: 12, done_at: at(10)},
              %{issue_id: "id-MT-A", identifier: "MT-A", title: "Ticket MT-A", pull_request_number: 9, done_at: at(30)}
            ]
@@ -212,7 +221,7 @@ defmodule SymphonyElixir.Home.SlotsTest do
                  %{issue_id: "id-MT-1", identifier: "MT-1", kind: "released", met: false}
                ]
              },
-             %{issue_id: "id-MT-U", identifier: "MT-U", title: nil, phase: "Todo", repo_key: nil, parent: "MT-E", dependencies: []}
+             %{issue_id: "id-MT-U", identifier: "MT-U", title: "Ticket MT-U", phase: "Todo", repo_key: @repo, parent: "MT-E", dependencies: []}
            ]
   end
 

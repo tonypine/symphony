@@ -136,7 +136,9 @@ defmodule SymphonyElixir.QaVerification do
   `opts[:tracker]` override the agent, the skip policy and the tracker (tests, a fake), and
   `opts[:conductor]` the Conductor's turn after a pass that could not judge the change
   (`(Issue.t(), repo_key) -> SymphonyElixir.Conductor.blocked_qa_route()`, default
-  `SymphonyElixir.Conductor.route_blocked_qa/3`).
+  `SymphonyElixir.Conductor.route_blocked_qa/3`), and `opts[:merge_conductor]` the `before_merge`
+  turn of a pass the merge gate holds on open checks (`(Issue.t(), repo_key) ->
+  SymphonyElixir.Conductor.gate_turn()`, default `SymphonyElixir.Conductor.before_merge_held/3`).
   """
   @spec run(Issue.t(), Path.t(), keyword()) :: :skip | :ok | {:error, term()}
   def run(%Issue{} = issue, workspace, opts) when is_binary(workspace) do
@@ -1060,6 +1062,7 @@ defmodule SymphonyElixir.QaVerification do
       cause: Map.get(result, :cause),
       scope: Map.get(result, :scope),
       app_check: Map.get(result, :app_check),
+      design: Map.get(result, :design),
       verdict_retries: Map.get(result, :verdict_retries),
       tokens: tokens,
       playbooks: playbook_kinds(playbooks),
@@ -1123,21 +1126,40 @@ defmodule SymphonyElixir.QaVerification do
     if TransitionGuard.confirmation_required?(signal, %{settings: settings}) do
       confirm_merge(issue, opts, parts)
     else
-      issue |> move(opts, settings, signal, extra) |> checks_open(issue, opts, settings)
+      issue |> move(opts, settings, signal, extra) |> checks_open(issue, opts, settings, {signal, extra})
     end
   end
 
   # A pass the guard refuses to carry into Merging, because checks of the plan are still open (QA
-  # did not prove them, or a test or an attachment did not): the ticket goes to Rework on the
-  # guard's own `:merge_held` edge, with the checks named, instead of sitting in QA where every
-  # read would pass and be refused again.
-  defp checks_open({:error, {:qa_move_failed, _signal, {:open_checks, ids}}}, issue, opts, settings) do
-    reason = "QA passed, but the plan's checks #{Enum.join(ids, ", ")} are still open: the ticket does not merge until they are proved"
-    Logger.warning("#{reason} issue_id=#{issue.id} issue_identifier=#{issue.identifier}")
-    move(issue, opts, settings, :merge_held, %{reason: reason})
+  # did not prove them, or a test or an attachment did not). The `before_merge` Conductor turn runs
+  # first (`Conductor.before_merge_held/3`, `opts[:merge_conductor]`): it may prove a check from the
+  # pass's own record, move the ticket, or name what is missing. Then the guard is asked again:
+  # nothing owed carries the pass into Merging; checks still open send the ticket to Rework on the
+  # guard's own `:merge_held` edge, with the Conductor's words as the reason when it gave some, else
+  # the checks named, instead of sitting in QA where every read would pass and be refused again.
+  defp checks_open({:error, {:qa_move_failed, _signal, {:open_checks, _ids}}}, issue, opts, settings, {signal, extra}) do
+    case Keyword.get(opts, :merge_conductor, &Conductor.before_merge_held/2).(issue, repo_key(issue, opts)) do
+      turn when turn in [:moved, :held] ->
+        Logger.info("QA passed with checks open; the Conductor's before_merge turn routed the ticket issue_id=#{issue.id} issue_identifier=#{issue.identifier}")
+        :ok
+
+      {:none, said} ->
+        issue |> move(opts, settings, signal, extra) |> still_open(issue, opts, settings, said)
+    end
   end
 
-  defp checks_open(result, _issue, _opts, _settings), do: result
+  defp checks_open(result, _issue, _opts, _settings, _move), do: result
+
+  defp still_open({:error, {:qa_move_failed, _signal, {:open_checks, ids}}}, issue, opts, settings, said) do
+    reason = "QA passed, but the plan's checks #{Enum.join(ids, ", ")} are still open: the ticket does not merge until they are proved"
+    Logger.warning("#{reason} issue_id=#{issue.id} issue_identifier=#{issue.identifier}")
+    move(issue, opts, settings, :merge_held, %{reason: conductor_reason(said, reason)})
+  end
+
+  defp still_open(result, _issue, _opts, _settings, _said), do: result
+
+  defp conductor_reason(said, reason) when is_binary(said) and said != "", do: String.slice(reason <> ". The Conductor: " <> String.trim(said), 0, 2_000)
+  defp conductor_reason(_said, reason), do: reason
 
   defp confirm_merge(issue, opts, parts) do
     summary = MergeConfirmation.summary(issue, opts, parts)
@@ -1189,7 +1211,7 @@ defmodule SymphonyElixir.QaVerification do
     if is_binary(repo_key) do
       run_id = qa_run_id(issue, opts, head)
       record_evidence(repo_key, issue, run_id, outcome)
-      record_checks(repo_key, issue, run_id, head, outcome)
+      record_checks(repo_key, issue, run_id, head, verdict, outcome)
       if verdict == "fail", do: record_findings(repo_key, issue, run_id, outcome)
       if verdict == "pass", do: confirm_findings(repo_key, issue, run_id, head)
     end
@@ -1197,10 +1219,22 @@ defmodule SymphonyElixir.QaVerification do
     record_verdict(issue, opts, head, verdict, details, VerdictFacts.qa(outcome))
   end
 
-  # A groomed ticket's check QA saw pass is proved by QA on this head (`TicketJourney.record_walked/4`).
-  defp record_checks(repo_key, issue, run_id, head, outcome) do
+  # A groomed ticket's check QA saw pass is proved by QA on this head (`TicketJourney.record_walked/4`):
+  # each walked check through the step the pass's own plan gave it, and on a pass each design check
+  # the passing Design check judged, resting on that step's own event.
+  defp record_checks(repo_key, issue, run_id, head, verdict, outcome) do
     opts = [actor: {:agent, run_id, @run_kind}, run_id: run_id, head_sha: head]
+    opts = opts ++ design_opts(issue, run_id, verdict, outcome)
     TicketJourney.record_walked(repo_key, issue, Map.get(outcome, :steps, []), opts)
+  end
+
+  defp design_opts(issue, run_id, "pass", %{design: %{} = design}), do: [design: design, design_evidence: design_event(issue.id, run_id)]
+  defp design_opts(_issue, _run_id, _verdict, _outcome), do: []
+
+  # The design check's own `step.completed` in this run, or nil.
+  defp design_event(issue_id, run_id) do
+    events = with {:error, _unreadable} <- RunStore.list_ticket_events(issue_id, types: ["step.completed"]), do: []
+    events |> Enum.reverse() |> Enum.find_value(&(&1.run_id == run_id and Map.get(&1.payload, :step_id) == "design_check" and &1.id))
   end
 
   # Every step is recorded, with its answer in the one shape a QA step's answer has (`result`: its

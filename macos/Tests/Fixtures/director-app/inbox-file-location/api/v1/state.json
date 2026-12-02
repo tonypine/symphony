@@ -164,19 +164,6 @@
   "waiting_on_you": [
     {
       "checks_green": false,
-      "headline": "The plan to redesign the Inbox decision screen.",
-      "issue_id": "i-923",
-      "issue_identifier": "TP-923",
-      "kind": "plan",
-      "repo_key": "symphony",
-      "state": "Plan Review",
-      "title": "Improve decision handling in the app",
-      "url": "https://linear.app/tonypine/issue/TP-923",
-      "waiting_seconds": 8100,
-      "waiting_since": "2026-10-07T12:05:00Z"
-    },
-    {
-      "checks_green": false,
       "decision": true,
       "headline": "Update the old workflow's instructions now, or leave them to TP-891?",
       "issue_id": "i-892",
@@ -241,7 +228,6 @@
       "in_use": true,
       "kinds": [
         "implementation",
-        "breakdown",
         "rework",
         "landing",
         "code_review",

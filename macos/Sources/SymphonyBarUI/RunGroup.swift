@@ -11,6 +11,8 @@ public struct RunGroup: View {
     let unfoldedSteps: Set<String>?
     /// The person's own fold, over the run's default: the run now opens, and folds once it ended, until they fold it.
     @State private var folded: Bool?
+    /// The groups of the run now's conversation a person unfolded, while the run is on no step.
+    @State private var lineFolds = ConversationFolds()
     /// The fold, when the view around it keeps it (the timeline, whose Return folds the selected run).
     let fold: Binding<Bool>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -31,6 +33,9 @@ public struct RunGroup: View {
 
     private var unfolded: Bool { fold?.wrappedValue ?? folded.map { !$0 } ?? run.opensByDefault }
 
+    /// "Show all events" on the meta line: the run is unfolded and walks no steps, with a conversation to draw.
+    private var showsAllToggle: Bool { unfolded && run.hasConversation }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: DesignTokens.Space.s1) {
@@ -42,10 +47,21 @@ public struct RunGroup: View {
                 }
             }
             .padding(.vertical, DesignTokens.Space.s1)
-            if run.meta != nil {
-                RunMetaLine(run: run)
-                    .padding(.leading, Self.metaIndent)
-                    .padding(.bottom, DesignTokens.Space.s1)
+            if run.meta != nil || showsAllToggle {
+                HStack(alignment: .center, spacing: DesignTokens.Space.s2) {
+                    if run.meta != nil {
+                        RunMetaLine(run: run)
+                    }
+                    Spacer(minLength: 0)
+                    // A run that walks no steps unfolds every group of its conversation from here, as a step's header does.
+                    if showsAllToggle {
+                        ShowAllEventsButton(on: lineFolds.showsAll) {
+                            withAnimation(.motion(.standard, reduceMotion: reduceMotion)) { lineFolds.toggleAll() }
+                        }
+                    }
+                }
+                .padding(.leading, Self.metaIndent)
+                .padding(.bottom, DesignTokens.Space.s1)
             }
             if unfolded {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
@@ -56,20 +72,22 @@ public struct RunGroup: View {
                             ConductorRunNote(message: placed.message)
                         }
                     }
-                    // The run now on no step (a QA or Code Review run walks none) has its newest lines here.
+                    // The run now on no step (a QA or Code Review run walks none) has its conversation here; once such
+                    // a run ended, its saved session draws the same notes and fold lines. The facts it recorded outside
+                    // its steps stand in it where recorded, or alone after its steps.
                     if !run.liveLines.isEmpty {
-                        LineList(lines: run.liveLines, live: true)
+                        RunConversationView(entries: RunConversation.entries(run.liveLines, facts: run.facts, live: true), folds: $lineFolds)
+                    } else if let transcript = run.savedConversation {
+                        SavedConversation(transcript: transcript, transcripts: transcripts, groups: $lineFolds, notes: .run, facts: run.facts)
+                    } else if !run.facts.isEmpty {
+                        RunConversationView(entries: RunConversation.entries([], facts: run.facts), folds: $lineFolds)
                     }
-                    if !run.screenshots.isEmpty {
-                        ScreenshotRow(shots: run.screenshots)
+                    let shots = run.screenshots.filter { !run.facts.pictureIDs.contains($0.id) }
+                    if !shots.isEmpty {
+                        ScreenshotRow(shots: shots)
                     }
                     ForEach(run.steers) { steer in
                         RunSteerEntry(steer: steer)
-                    }
-                    if run.steps.isEmpty, run.liveLines.isEmpty, run.screenshots.isEmpty, run.steers.isEmpty, run.conductorMessages.isEmpty {
-                        Text(Self.noSteps)
-                            .font(DesignTokens.TypeStyle.secondary.font)
-                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.leading, DesignTokens.Space.s4)
@@ -101,7 +119,6 @@ public struct RunGroup: View {
         }
     }
 
-    public static let noSteps = "This run recorded no steps."
     /// The meta line starts under the run's title: past the fold's chevron and the run's mark.
     static let metaIndent: CGFloat = 12 + DesignTokens.Space.s2 + TimelineMark.size + DesignTokens.Space.s2
 }
@@ -210,7 +227,7 @@ private struct RunHeaderLabel: View {
             .font(DesignTokens.TypeStyle.body.font.weight(.semibold))
             .lineLimit(1)
             .fixedSize()
-        Badge(status: run.state.status, word: run.word)
+        Badge(status: run.state.status, word: run.word, symbol: run.state.badgeSymbol)
             .fixedSize()
         if !run.steps.isEmpty {
             StepBars(steps: run.steps)

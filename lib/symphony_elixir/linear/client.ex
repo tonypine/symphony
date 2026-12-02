@@ -8,21 +8,18 @@ defmodule SymphonyElixir.Linear.Client do
   alias SymphonyElixir.{
     AuditLog,
     Config,
-    Connected,
-    IssueSummary,
     Linear.Issue,
     Linear.IssueNormalizer,
     Secret,
     StateMachine
   }
 
-  alias SymphonyElixir.Linear.{RateLimit, Usage}
+  alias SymphonyElixir.Linear.{Audit, RateLimit, Usage}
 
   @issue_page_size 50
   # Kept small: every polled issue pays for this nested connection in Linear query complexity.
   @sub_issue_page_size 20
   @enrichment_comment_last 20
-  @enrichment_relation_first 50
   @max_error_body_log_bytes 1_000
   # Upload URLs in descriptions and comments need Linear's key unless the response signs them.
   # Six hours outlasts a run (the default turn timeout is one hour); agent reads re-sign each time.
@@ -73,6 +70,10 @@ defmodule SymphonyElixir.Linear.Client do
               name
             }
           }
+        }
+        parent {
+          identifier
+          title
         }
         children(first: #{@sub_issue_page_size}) {
           nodes {
@@ -138,6 +139,10 @@ defmodule SymphonyElixir.Linear.Client do
             }
           }
         }
+        parent {
+          identifier
+          title
+        }
         children(first: #{@sub_issue_page_size}) {
           nodes {
             id
@@ -197,6 +202,10 @@ defmodule SymphonyElixir.Linear.Client do
           }
         }
       }
+      parent {
+        identifier
+        title
+      }
       children(first: #{@sub_issue_page_size}) {
         nodes {
           id
@@ -222,56 +231,6 @@ defmodule SymphonyElixir.Linear.Client do
   }
   """
 
-  @enrichment_query """
-  query SymphonyLinearIssueEnrichment($id: String!, $commentLast: Int!, $relationFirst: Int!) {
-    issue(id: $id) {
-      description
-      comments(last: $commentLast, orderBy: createdAt) {
-        nodes {
-          body
-          createdAt
-          user {
-            name
-          }
-        }
-      }
-      relations(first: $relationFirst) {
-        nodes {
-          type
-          relatedIssue {
-            identifier
-            title
-            state {
-              name
-            }
-          }
-        }
-      }
-      parent {
-        identifier
-        title
-        children(first: #{@sub_issue_page_size}) {
-          nodes {
-            createdAt
-            state {
-              type
-            }
-          }
-        }
-      }
-    }
-  }
-  """
-
-  @spec fetch_candidate_issues() :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_candidate_issues do
-    with {:ok, context} <- repo_poll_context(),
-         {:ok, repo_results} <-
-           fetch_repo_issue_results(context.repos, dispatch_states_for(context.tracker), context.tracker, &graphql/2) do
-      {:ok, aggregate_repo_results(repo_results).dispatchable}
-    end
-  end
-
   @spec fetch_candidate_issues_for_repo(term()) :: {:ok, [Issue.t()]} | {:error, term()}
   def fetch_candidate_issues_for_repo(repo) do
     with {:ok, context} <- repo_poll_context() do
@@ -286,21 +245,6 @@ defmodule SymphonyElixir.Linear.Client do
   @spec fetch_issue_by_identifier(String.t()) :: {:ok, Issue.t()} | {:error, term()}
   def fetch_issue_by_identifier(identifier) when is_binary(identifier) do
     do_fetch_issue_by_identifier(identifier, &graphql/2)
-  end
-
-  @spec fetch_issues_by_states([String.t()]) :: {:ok, [Issue.t()]} | {:error, term()}
-  def fetch_issues_by_states(state_names) when is_list(state_names) do
-    normalized_states = Enum.map(state_names, &to_string/1) |> Enum.uniq()
-
-    if normalized_states == [] do
-      {:ok, []}
-    else
-      with {:ok, context} <- repo_poll_context(),
-           {:ok, repo_results} <-
-             fetch_repo_issue_results(context.repos, normalized_states, context.tracker, &graphql/2) do
-        {:ok, dedupe_repo_issues(repo_results)}
-      end
-    end
   end
 
   @doc """
@@ -328,13 +272,6 @@ defmodule SymphonyElixir.Linear.Client do
     end
   end
 
-  @spec fetch_issue_enrichment(Issue.t()) :: {:ok, Issue.t()} | {:error, term()}
-  def fetch_issue_enrichment(%Issue{} = issue) do
-    do_fetch_issue_enrichment(issue, &graphql(&1, &2, sign_file_urls: true))
-  end
-
-  def fetch_issue_enrichment(_issue), do: {:error, :invalid_issue}
-
   @doc """
   Runs a Linear GraphQL request with Symphony's key.
 
@@ -348,18 +285,76 @@ defmodule SymphonyElixir.Linear.Client do
     payload = build_graphql_payload(query, variables, Keyword.get(opts, :operation_name))
     request_fun = Keyword.get(opts, :request_fun, &post_graphql_request/2)
     now_ms_fun = Keyword.get(opts, :now_ms_fun, &RateLimit.now_ms/0)
+    operation = Map.get(payload, "operationName") || operation_name(query)
+    started = System.monotonic_time(:millisecond)
 
-    with gate when gate in [:ok, :probe] <- RateLimit.check(now_ms_fun.()),
-         {:ok, headers} <- graphql_headers(Keyword.get(opts, :sign_file_urls, false)) do
-      RateLimit.record_request()
-      Usage.record(Map.get(payload, "operationName") || operation_name(query))
+    {result, audit} =
+      with gate when gate in [:ok, :probe] <- RateLimit.check(now_ms_fun.()),
+           {:ok, headers} <- graphql_headers(Keyword.get(opts, :sign_file_urls, false)) do
+        RateLimit.record_request()
+        Usage.record(operation)
 
-      payload
-      |> request_fun.(headers)
-      |> handle_graphql_response(payload, now_ms_fun.(), gate == :probe)
-    else
-      {:error, {:linear_rate_limited, _retry_ms}} = error -> error
-      {:error, reason} -> graphql_request_failed(reason)
+        response = request_fun.(payload, headers)
+        {handle_graphql_response(response, payload, now_ms_fun.(), gate == :probe), [status: response_status(response)]}
+      else
+        {:error, {:linear_rate_limited, _retry_ms}} = error -> {error, [sent: false]}
+        {:error, reason} -> {graphql_request_failed(reason), [sent: false]}
+      end
+
+    Audit.record_request(
+      audit_operation(operation, query),
+      Audit.access(query),
+      audit_outcome(result),
+      System.monotonic_time(:millisecond) - started,
+      [transport: :graphql, issue_id: variable_issue_id(variables)] ++ audit
+    )
+
+    result
+  end
+
+  @doc """
+  Sends one request to Linear's file storage (`kind` `:upload`, a PUT of a file, or `:download`, a GET
+  of one) through `request_fun`, and writes its audit entry (`SymphonyElixir.Linear.Audit`), so no
+  request to Linear goes unlogged. `request_fun` returns `{:ok, response}` or `{:error, reason}`, as
+  `Req` does; the result is returned as it is. A 2xx status is `ok`, a 429 `rate_limited`, anything
+  else an `error`. The URL, the body and the headers are never logged.
+  """
+  @spec storage(:upload | :download, (-> {:ok, term()} | {:error, term()})) :: {:ok, term()} | {:error, term()}
+  def storage(kind, request_fun) when kind in [:upload, :download] and is_function(request_fun, 0) do
+    started = System.monotonic_time(:millisecond)
+    result = request_fun.()
+    status = response_status(result)
+
+    outcome =
+      case status do
+        status when is_integer(status) and status in 200..299 -> :ok
+        429 -> :rate_limited
+        _other -> :error
+      end
+
+    {operation, access} = if kind == :upload, do: {"fileUpload", :write}, else: {"fileDownload", :read}
+
+    Audit.record_request(operation, access, outcome, System.monotonic_time(:millisecond) - started,
+      transport: kind,
+      status: status
+    )
+
+    result
+  end
+
+  defp response_status({:ok, %{status: status}}) when is_integer(status), do: status
+  defp response_status(_result), do: nil
+
+  defp audit_outcome({:ok, _body}), do: :ok
+  defp audit_outcome({:error, {:linear_rate_limited, _retry_ms}}), do: :rate_limited
+  defp audit_outcome({:error, _reason}), do: :error
+
+  # Symphony's own documents name the ticket a request concerns `issueId`; nothing else in the
+  # variables is read, and nothing of them is logged but that id.
+  defp variable_issue_id(variables) do
+    case Map.get(variables, :issueId) || Map.get(variables, "issueId") do
+      id when is_binary(id) and id != "" -> id
+      _none -> nil
     end
   end
 
@@ -431,16 +426,6 @@ defmodule SymphonyElixir.Linear.Client do
     issue_pages
     |> Enum.reduce([], &prepend_page_issues/2)
     |> finalize_paginated_issues()
-  end
-
-  @doc false
-  @spec fetch_issue_enrichment_for_test(
-          Issue.t(),
-          (String.t(), map() -> {:ok, map()} | {:error, term()})
-        ) :: {:ok, Issue.t()} | {:error, term()}
-  def fetch_issue_enrichment_for_test(%Issue{} = issue, graphql_fun)
-      when is_function(graphql_fun, 2) do
-    do_fetch_issue_enrichment(issue, graphql_fun)
   end
 
   @doc """
@@ -896,41 +881,13 @@ defmodule SymphonyElixir.Linear.Client do
   defp do_fetch_issue_states_page(ids, assignee_filter, graphql_fun, acc_issues, issue_order_index) do
     {batch_ids, rest_ids} = Enum.split(ids, @issue_page_size)
 
-    with {:ok, body} <-
-           graphql_fun.(@query_by_ids, %{
-             ids: batch_ids,
-             first: length(batch_ids),
-             commentLast: @enrichment_comment_last
-           }),
+    variables = %{ids: batch_ids, first: length(batch_ids), commentLast: @enrichment_comment_last}
+
+    # The read concerns every ticket of the batch: its audit entry names them (`Linear.Audit`).
+    with {:ok, body} <- Usage.with_context(%{issue_ids: batch_ids}, fn -> graphql_fun.(@query_by_ids, variables) end),
          {:ok, issues} <- decode_linear_response(body, assignee_filter) do
       updated_acc = prepend_page_issues(issues, acc_issues)
       do_fetch_issue_states_page(rest_ids, assignee_filter, graphql_fun, updated_acc, issue_order_index)
-    end
-  end
-
-  defp do_fetch_issue_enrichment(%Issue{id: issue_id} = issue, graphql_fun)
-       when is_function(graphql_fun, 2) do
-    case normalize_issue_id(issue_id) do
-      nil ->
-        {:error, :missing_issue_id}
-
-      id ->
-        with {:ok, body} <-
-               graphql_fun.(@enrichment_query, %{
-                 id: id,
-                 commentLast: @enrichment_comment_last,
-                 relationFirst: @enrichment_relation_first
-               }),
-             {:ok, enrichment} <- decode_issue_enrichment_response(body) do
-          {:ok,
-           %{
-             issue
-             | description: IssueSummary.strip(Map.get(enrichment, "description", issue.description)),
-               comments: IssueNormalizer.comments(enrichment),
-               linked_issues: extract_linked_issues(enrichment),
-               parent: Connected.parent(enrichment["parent"])
-           }}
-        end
     end
   end
 
@@ -941,14 +898,16 @@ defmodule SymphonyElixir.Linear.Client do
         {:error, :missing_issue_identifier}
 
       id ->
-        with {:ok, body} <-
-               graphql_fun.(@query_by_identifier, %{
-                 id: id,
-                 commentLast: @enrichment_comment_last
-               }) do
+        with {:ok, body} <- read_by_identifier(id, graphql_fun) do
           decode_linear_issue_response(body, nil)
         end
     end
+  end
+
+  # Its audit entry names the ticket, whose identifier Symphony's record resolves.
+  defp read_by_identifier(id, graphql_fun) do
+    variables = %{id: id, commentLast: @enrichment_comment_last}
+    Usage.with_context(%{issue_id: id}, fn -> graphql_fun.(@query_by_identifier, variables) end)
   end
 
   defp normalize_issue_id(issue_id) when is_binary(issue_id) do
@@ -957,8 +916,6 @@ defmodule SymphonyElixir.Linear.Client do
       id -> id
     end
   end
-
-  defp normalize_issue_id(_issue_id), do: nil
 
   defp issue_order_index(ids) when is_list(ids) do
     ids
@@ -1002,6 +959,16 @@ defmodule SymphonyElixir.Linear.Client do
       nil -> nil
     end
   end
+
+  # The audit names a document without an operation name by its first field (`anonymous:viewer`).
+  defp audit_operation(nil, query) do
+    case Regex.run(~r/\{\s*([A-Za-z_][A-Za-z0-9_]*)/, query, capture: :all_but_first) do
+      [field] -> "anonymous:" <> field
+      nil -> nil
+    end
+  end
+
+  defp audit_operation(operation, _query), do: operation
 
   defp linear_error_context(payload, response) when is_map(payload) do
     operation_name =
@@ -1116,18 +1083,6 @@ defmodule SymphonyElixir.Linear.Client do
 
   defp decode_linear_issue_response(_unknown, _assignee_filter), do: {:error, :linear_unknown_payload}
 
-  defp decode_issue_enrichment_response(%{"data" => %{"issue" => issue}}) when is_map(issue) do
-    {:ok, issue}
-  end
-
-  defp decode_issue_enrichment_response(%{"data" => %{"issue" => nil}}), do: {:error, :issue_not_found}
-
-  defp decode_issue_enrichment_response(%{"errors" => errors}) do
-    {:error, {:linear_graphql_errors, errors}}
-  end
-
-  defp decode_issue_enrichment_response(_unknown), do: {:error, :linear_unknown_payload}
-
   defp next_page_cursor(%{has_next_page: true, end_cursor: end_cursor})
        when is_binary(end_cursor) and byte_size(end_cursor) > 0 do
     {:ok, end_cursor}
@@ -1208,42 +1163,4 @@ defmodule SymphonyElixir.Linear.Client do
   end
 
   defp normalize_assignee_match_value(_value), do: nil
-
-  defp extract_linked_issues(%{"relations" => %{"nodes" => relations}}) when is_list(relations) do
-    Enum.flat_map(relations, &normalize_linked_issue/1)
-  end
-
-  defp extract_linked_issues(_issue), do: []
-
-  defp normalize_linked_issue(%{"type" => relation_type, "relatedIssue" => related_issue})
-       when is_binary(relation_type) and is_map(related_issue) do
-    case normalize_relation_type(relation_type) do
-      "related" = relation ->
-        case related_issue["identifier"] do
-          identifier when is_binary(identifier) and identifier != "" ->
-            [
-              %{
-                relation: relation,
-                identifier: identifier,
-                title: related_issue["title"],
-                state: get_in(related_issue, ["state", "name"])
-              }
-            ]
-
-          _ ->
-            []
-        end
-
-      _ ->
-        []
-    end
-  end
-
-  defp normalize_linked_issue(_relation), do: []
-
-  defp normalize_relation_type(relation_type) when is_binary(relation_type) do
-    relation_type
-    |> String.trim()
-    |> String.downcase()
-  end
 end

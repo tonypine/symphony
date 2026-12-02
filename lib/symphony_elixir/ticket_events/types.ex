@@ -35,7 +35,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
       and, once the pull request was reviewed before, `since_last_review` (`changed` or
       `unchanged`); its `comments` (the change request's lines) and the `unread_files`;
     * QA's `summary`, its `steps` (each with its `name`, `status`, `details`, `evidence`,
-      `environment` and an epic review's `checklist`, `gap`, `defect` and `blocked_by`) and its
+      `environment` and an epic review's `check`, `gap`, `defect` and `blocked_by`; a verdict
+      stored before it may carry the older `checklist` flag) and its
       `qa_findings` (each with the one `line` the report reads, and the `summary`, `step`,
       `viewport`, `expected`, `actual` and `evidence` it was given).
 
@@ -71,9 +72,28 @@ defmodule SymphonyElixir.TicketEvents.Types do
   as a Conductor turn's when a person picks its option to send the ticket to Rework,
   `SymphonyElixir.DecisionMove`, and as its own when the QA seed and fixtures on a head miss a QA
   check's walked-on state, `SymphonyElixir.QaState`); `finding.resolved`,
-  `step.started`, `step.completed`, `evidence`, `checklist.answered`, `check.proved` and `note` in any run. Every other type is the
+  `step.started`, `step.completed`, `evidence`, `tests.ran`, `checklist.answered`, `check.proved` and `note` in any run. Every other type is the
   machine's or a person's (a question is asked through the question tool), and a legacy type is
   never an agent's.
+
+  `tests.ran` is a run's test result, recorded as data: how many tests `passed` and how many
+  `failed` (both required), and, when it knows them, how many were `skipped`, how long they took
+  (`duration_ms`) and the test `files` that ran. The `run_tests` tool records it for the run
+  (`SymphonyElixir.AgentTools.RunTests`), with the counts its test framework's results state and the
+  files it ran, which is how it runs each file once per round of the `code` step; a run that ran
+  tests another way records the counts itself, never pasted output.
+
+  `checks.ran` is one call of the `run_checks` tool (`SymphonyElixir.AgentTools.RunChecks`), which
+  records it for the run and never through `ticket_record` (`tool: false`): how many `findings` its
+  static checks returned and how many files it `formatted`. The tool counts them to run at most
+  three times per round of the `code` step.
+
+  `code.looked` is one lookup of a Conductor turn's code tools (`SymphonyElixir.AgentTools.CodeLookup`),
+  which records it for the turn and never through `ticket_record` (`tool: false`): the `tool`
+  (`code_search` or `code_read`), the `ref` it read, the `pattern` or `path`, the lines read
+  (`from_line`, `to_line`) and how much it `found` (matches, lines or folder entries). The tools count
+  them to make at most five lookups per turn. It is bookkeeping: the timeline's default view leaves it
+  out (`SymphonyElixir.TicketEvents.Summary.bookkeeping?/1`).
 
   An `evidence` may carry a `proof`: the walkthrough step it proves and the test. Its files are the
   event's artifacts (the tool's top-level `artifacts`), never a payload field: an evidence payload
@@ -145,9 +165,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   Conductor's turn (an agent of run kind `conductor`) and its note the turn's reason; Symphony
   records it for the turn, and no run records it through `ticket_record` (`tool: false`).
 
-  Drift is machinery-only too: `drift.detected` when Linear shows a state other than the phase
-  Symphony owns, then `drift.reverted` or `drift.revert_failed` for the move back, each with the
-  record's phase and Linear's (`SymphonyElixir.TicketObservation`).
+  Drift is machinery-only too, and kept so ledgers written by older builds still read: those builds
+  recorded `drift.detected` when Linear showed a state other than the phase Symphony owned, then
+  `drift.reverted` or `drift.revert_failed` for the move back, each with the record's phase and
+  Linear's. No build writes them any more: nothing reads a filed ticket's state back from Linear.
 
   A pause is machinery-only as well (`SymphonyElixir.Pauses`): `pause.set` for its first reason,
   `pause.reason_added` for each further one, `pause.reason_cleared` for a reason cleared while
@@ -178,7 +199,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   takes an answer back, after which the question is open again and its next answer is a new
   `question.answered`. `question.not_asked` is the request a run was refused because it reached its
   limit of requests (`cap`), with the `title` and `question` it would have asked: nothing is asked and
-  nothing pauses, and a plan's Inbox item lists it (`SymphonyElixir.TicketState.unasked_choices/1`).
+  nothing pauses.
 
   `situation.changed` is machinery-only: the ticket's situation (`SymphonyElixir.Situation`) took
   another kind, with the old kind (`from`, none on the first), the new one (`to`), the pattern's
@@ -234,7 +255,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   A groomed ticket's four shapes are the ask, the plan, its checks and its notes. `ask.recorded` is
   the machine's or a person's: what a person asked for, word for word (`text`, at most 100,000
   characters), where it came from (`source`: `linear`, the description at entry; `message`, a
-  message that changed what is asked; `parent`, the parent ticket's plan) and the parent ticket or
+  message that changed what is asked; `parent`, the parent ticket's plan; `control`, the ask a ticket
+  was created with through the control API, `SymphonyElixir.TicketCreation`) and the parent ticket or
   the message event it came `from`. `plan.written` is machine-only: one version of the ticket's plan
   (`SymphonyElixir.TicketPlan`), with its `version` (1 for Grooming's), why it was written
   (`reason`, at most 1,000) and `by` what (`grooming`, `recalibration`, `parent`, `run`), its
@@ -297,7 +319,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         }
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
-  @verdict_kinds ~w(code_review qa ci_fix plan_review epic_review)
+  @verdict_kinds ~w(code_review qa ci_fix epic_review)
   @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
@@ -331,6 +353,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
                      since_last_review: {:optional, {:enum, ~w(changed unchanged)}}
                    ]}
   # A QA verdict's step and finding, as the qa_verdict tool takes them (`SymphonyElixir.QaAgent.Verdict`).
+  # `checklist` marked an epic's checklist row in a verdict stored before the epic review named its
+  # plan's checks (`check`); it still loads.
   @qa_step {:map,
             [
               name: :string,
@@ -339,6 +363,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
               evidence: {:optional, {:list, :string}},
               environment: {:optional, {:enum, ~w(fixture live)}},
               checklist: {:optional, :boolean},
+              check: {:optional, :string},
               gap: {:optional, :string},
               defect: {:optional, :string},
               blocked_by: {:optional, {:list, :string}}
@@ -392,7 +417,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @rule_actions ~w(rerun paused parked filed_ticket lifted_pause moved updated_branch auto_merge asked other)
 
   # The junctions of a ticket's life the Conductor runs at (`SymphonyElixir.Config.Schema.Conductor.junctions/0`).
-  @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message during_run)
+  @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message during_run before_park)
   # What made the Conductor's watch look at a running run (`SymphonyElixir.Conductor.Watch`).
   @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens message)
 
@@ -485,7 +510,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, run_kind: :string],
-      optional: [run_number: :non_neg_integer, state: :string, head: :string] ++ @run_profile ++ @signal,
+      # A Conductor turn's `junction` says which junction it ran at.
+      optional:
+        [run_number: :non_neg_integer, state: :string, head: :string, junction: {:enum, @conductor_junctions}] ++
+          @run_profile ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
     # The run a person started at once (`SymphonyElixir.Orchestrator.start_issue/3`), by the
@@ -635,7 +663,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
           blocker: :string,
           kind: {:enum, ~w(done released)},
           label: :string,
-          run_stopped: :boolean
+          run_stopped: :boolean,
+          reason: :string
         ] ++
           @signal,
       idempotency: :writer
@@ -719,6 +748,34 @@ defmodule SymphonyElixir.TicketEvents.Types do
           environment: {:enum, @environments},
           links: {:list, :string}
         ] ++ @signal,
+      idempotency: :writer
+    },
+    # A run's test result: its counts, and the test files `run_tests` ran.
+    "tests.ran" => %{
+      writers: [:agent],
+      run_kinds: :any,
+      required: [passed: :non_neg_integer, failed: :non_neg_integer],
+      optional: [skipped: :non_neg_integer, duration_ms: :non_neg_integer, files: {:list, {:string, 500}, 100}],
+      idempotency: :writer
+    },
+    # A `run_checks` call: how many findings it returned and how many files it formatted. The tool
+    # records it for the run; `ticket_record` never takes it.
+    "checks.ran" => %{
+      writers: [:agent],
+      run_kinds: :any,
+      tool: false,
+      required: [findings: :non_neg_integer, formatted: :non_neg_integer],
+      optional: [],
+      idempotency: :writer
+    },
+    # A Conductor turn's lookup of the code: which tool, what it read and how much it found. The
+    # tools record it for the turn; `ticket_record` never takes it.
+    "code.looked" => %{
+      writers: [:agent],
+      run_kinds: ["conductor"],
+      tool: false,
+      required: [tool: {:enum, ~w(code_search code_read)}, ref: {:string, 300}, found: :non_neg_integer],
+      optional: [pattern: {:string, 200}, path: {:string, 500}, from_line: :non_neg_integer, to_line: :non_neg_integer],
       idempotency: :writer
     },
     "finding.recorded" => %{
@@ -860,6 +917,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [kind: {:enum, ~w(split_off follow_up)}] ++ @signal,
       idempotency: {:fields, [:from]}
     },
+    # The design files attached to the ticket in Linear, kept on its record when Symphony filed it
+    # (`SymphonyElixir.DesignAttachments`): each file's title, extension and artifact, the files on the event.
+    "design.stored" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [files: {:list, {:map, [title: {:string, 300}, extension: {:string, 10}, artifact: :string]}}],
+      optional: [identifier: :string] ++ @signal,
+      idempotency: :writer
+    },
     "conductor.update" => %{
       writers: [:machine],
       run_kinds: [],
@@ -919,7 +985,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:person],
       run_kinds: [],
       required: [text: {:string, 100_000}],
-      optional: [question_id: :string, source: {:enum, ~w(linear_description)}] ++ @signal,
+      optional: [question_id: :string] ++ @signal,
       idempotency: :writer
     },
     "message.read" => %{
@@ -940,7 +1006,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "ask.recorded" => %{
       writers: [:machine, :person],
       run_kinds: [],
-      required: [text: {:string, 100_000}, source: {:enum, ~w(linear message parent)}],
+      required: [text: {:string, 100_000}, source: {:enum, ~w(linear message parent control)}],
       optional: [from: {:string, 200}] ++ @signal,
       idempotency: :writer
     },

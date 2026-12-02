@@ -251,7 +251,6 @@ test/symphony_elixir/lifecycle_test.exs	0.6
 test/symphony_elixir/linear_client_candidates_test.exs	0.4
 test/symphony_elixir/linear_client_state_machine_test.exs	0.0
 test/symphony_elixir/linear_client_ticket_reads_test.exs	0.1
-test/symphony_elixir/linear_query_complexity_test.exs	0.0
 test/symphony_elixir/linear_rate_limit_test.exs	0.4
 test/symphony_elixir/linear_reconcile_config_test.exs	0.1
 test/symphony_elixir/linear_usage_test.exs	0.1
@@ -289,7 +288,6 @@ test/symphony_elixir/orchestrator_dispatch_skipped_test.exs	1.7
 test/symphony_elixir/orchestrator_dispatch_source_test.exs	0.8
 test/symphony_elixir/orchestrator_finishing_test.exs	0.8
 test/symphony_elixir/orchestrator_operator_stop_test.exs	0.3
-test/symphony_elixir/orchestrator_plan_comments_test.exs	0.3
 test/symphony_elixir/orchestrator_poller_test.exs	0.1
 test/symphony_elixir/orchestrator_poller_test.exs	0.2
 test/symphony_elixir/orchestrator_provider_pause_test.exs	0.8
@@ -490,7 +488,6 @@ test/symphony_elixir/ticket_pull_request_test.exs	0.1
 test/symphony_elixir/ticket_pull_request/backfill_test.exs	0.0
 test/symphony_elixir/ticket_pull_request/lookup_test.exs	0.1
 test/symphony_elixir/ticket_signals_test.exs	0.4
-test/symphony_elixir/ticket_state_reconciler_test.exs	0.2
 test/symphony_elixir/ticket_state_test.exs	0.0
 test/symphony_elixir/ticket_state_test.exs	0.4
 test/symphony_elixir/token_budget_test.exs	0.1
@@ -516,8 +513,6 @@ test/symphony_elixir/workflow_preview_test.exs	0.0
 test/symphony_elixir/workflow_preview_test.exs	0.1
 test/symphony_elixir/workflow_source_test.exs	7.4
 test/symphony_elixir/workflow_template_fixtures_test.exs	0.0
-test/symphony_elixir/workpad_test.exs	0.6
-test/symphony_elixir/workpad/projection_test.exs	0.3
 test/symphony_elixir/workspace_cleanup_test.exs	0.5
 test/symphony_elixir/workspace_head_test.exs	8.5
 test/symphony_elixir/workspace_hooks_test.exs	6.9

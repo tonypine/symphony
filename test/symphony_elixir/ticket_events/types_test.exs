@@ -6,13 +6,14 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
   @types ~w(
     phase.entered hold.set hold.cleared run.started run.started_by_person run.ended run.changed attempt.pushed verdict.recorded
     decision.requested decision.withdrawn decision.recorded person.action
-    step.started step.completed evidence finding.recorded finding.resolved finding.confirmed checklist.answered
+    step.started step.completed evidence tests.ran checks.ran code.looked finding.recorded finding.resolved finding.confirmed checklist.answered
     ticket.cancelled ticket.moved drift.detected drift.reverted drift.revert_failed
     pause.set pause.reason_added pause.reason_cleared pause.cleared
     question.asked question.answered question.withdrawn question.reopened question.not_asked park.backfilled workspace.synced workspace.rebuilt workspace.removed situation.changed rule.action ticket.filed ticket.filed_from note.read brief.written report.published note
     message.sent message.read
     conductor.update conductor.instructions conductor.steer conductor.intervention
     ask.recorded plan.written check.proved check.waived
+    design.stored
   )
 
   describe "catalog/0" do
@@ -99,6 +100,49 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:error, {:not_allowed, _reason}} = Types.validate("run.changed", payload, :agent, "implementation")
       copied = %{payload | files: [%{path: "a.ex", status: "copied"}]}
       assert Types.validate("run.changed", copied, :machine, nil) == {:error, {:invalid_payload, [:files]}}
+    end
+
+    test "a run's test result is the run's own fact: its passed and failed counts as numbers, refused without them or in another shape (TP-1697)" do
+      payload = %{passed: 41, failed: 1, skipped: 2, duration_ms: 95_000}
+
+      assert Types.validate("tests.ran", payload, :agent, "implementation") == {:ok, payload}
+      assert Types.validate("tests.ran", %{"passed" => 3, "failed" => 0}, :agent, "qa") == {:ok, %{passed: 3, failed: 0}}
+      assert Types.validate("tests.ran", %{passed: 3}, :agent, "implementation") == {:error, {:invalid_payload, [:failed]}}
+
+      assert Types.validate("tests.ran", %{passed: "41", failed: -1}, :agent, "implementation") ==
+               {:error, {:invalid_payload, [:passed, :failed]}}
+
+      assert Types.validate("tests.ran", %{passed: 1, failed: 0, output: "41 tests, 1 failure"}, :agent, "implementation") ==
+               {:error, {:invalid_payload, [:output]}}
+
+      assert {:error, {:not_allowed, _reason}} = Types.validate("tests.ran", payload, :machine, nil)
+      assert Types.shape("tests.ran") == "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100)}"
+    end
+
+    test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do
+      payload = %{tool: "code_search", ref: "origin/main", pattern: "queue", found: 3}
+
+      assert Types.validate("code.looked", payload, :agent, "conductor") == {:ok, payload}
+      assert {:error, {:not_allowed, _reason}} = Types.validate("code.looked", payload, :agent, "implementation")
+      assert {:error, {:not_allowed, _reason}} = Types.validate("code.looked", payload, :machine, nil)
+      assert {:error, {:invalid_payload, _fields}} = Types.validate("code.looked", %{payload | tool: "code_write"}, :agent, "conductor")
+      refute "code.looked" in Types.agent_types("conductor")
+    end
+
+    test "a run_checks call is its counts, an agent's in any run, and never one ticket_record takes" do
+      payload = %{findings: 2, formatted: 1}
+
+      assert Types.validate("checks.ran", payload, :agent, "implementation") == {:ok, payload}
+      assert Types.validate("checks.ran", %{findings: 2}, :agent, "rework") == {:error, {:invalid_payload, [:formatted]}}
+      assert {:error, {:not_allowed, _reason}} = Types.validate("checks.ran", payload, :machine, nil)
+      refute "checks.ran" in Types.agent_types("implementation")
+      assert Types.shape("checks.ran") == "{findings: integer, formatted: integer}"
+    end
+
+    test "a test result may name the test files that ran" do
+      payload = %{passed: 3, failed: 0, files: ["test/a_test.exs"]}
+      assert Types.validate("tests.ran", payload, :agent, "implementation") == {:ok, payload}
+      assert Types.validate("tests.ran", %{payload | files: [1]}, :agent, "implementation") == {:error, {:invalid_payload, [:files]}}
     end
 
     test "an agent never records a signal: only the machinery's events carry one" do
@@ -387,7 +431,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
   describe "agent_types/1" do
     test "a QA run and a Conductor turn also record findings, the runs that write the code a brief; every other run kind the same agent types; nothing else is an agent's" do
-      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started)
+      every = ~w(check.proved checklist.answered evidence finding.resolved note step.completed step.started tests.ran)
       briefing = ~w(implementation rework review_feedback)
 
       assert Types.agent_types("qa") == Enum.sort(["finding.recorded" | every])

@@ -4,31 +4,21 @@ description: One review brief per ticket, edited in place at every handoff: what
 vars: []
 {% endcomment %}## Review brief
 
-The workpad is the agent's log, and nobody reviewing needs to read it. At every
-handoff, leave one comment written for whoever judges the work next, headed
+At every handoff, leave one comment written for whoever judges the work next, headed
 `## Review brief`. The handoffs are: a PR handed off to `Code Review` (the reviewer
 agent reads it, and with manual review on so does the person confirming the merge),
-a plan handed off to `Plan Review`, and a `linear_request_human_action` decision.
+and a `linear_request_human_action` decision.
 
-- One brief per ticket. Before writing, look for a comment starting `## Review brief`
-  with `linear_get_comments`. When one exists, edit it in place with
-  `linear_update_comment`, never post a second brief. Only the first handoff creates
-  it, with `linear_add_comment`.
+- One brief per ticket. Only the first handoff creates it, with `linear_add_comment`;
+  each later one edits it in place with `linear_update_comment`, never posting a
+  second brief.
 - Write it before the state move that hands the ticket over.
-- Write for a person who has not read the workpad, the PR or the logs: short, plain
+- Write for a person who has not read the ticket's record, the PR or the logs: short, plain
   words, and links instead of pasted content. Never paste a secret, a log or an
   `uploads.linear.app` link.
 - Rewrite the whole brief at each handoff so it describes the ticket as it is now. On
-  a revision (a plan revised from comments, review comments addressed, a re-plan),
+  a revision (review comments addressed),
   fill in `What changed since the last brief`; leave that part out of the first brief.
-- A plan's brief covers the whole plan in one review: link every artifact (each
-  document or artifact comment, the HTML screens), list every sub-ticket with its
-  identifier and one line on what it delivers, and
-  link each request the plan run raised for a choice it leaves open under
-  `Decisions needed`, so the person reviews everything at once. The brief links the
-  requests and never restates them: the person answers each one in the Inbox, by an
-  option or in their own words. A choice the run could not ask because it reached its
-  limit of requests is named there too, as not asked, with why.
 - A PR's brief links the PR and says what to check: the behaviour to try, the user
   journeys QA should walk, and the parts that carry the risk.
 - Next to the brief, update the summary block at the end of the issue description
@@ -37,7 +27,7 @@ a plan handed off to `Plan Review`, and a `linear_request_human_action` decision
   the PR, documents, HTML screens and sub-tickets as `artifacts`, and one
   `changelog_entry` on what this run changed. Symphony dates the entry, keeps the
   older ones below it (trimming the oldest) and leaves the rest of the description
-  as it is. Description reads leave the block out, so never take it as requirements.
+  as it is.
 
 Use this exact format:
 
@@ -66,16 +56,6 @@ Use this exact format:
 Write `None.` under `Decisions needed` when nothing is open. Fill in
 `How to approve / change / reject` with the moves for the ticket's kind:
 
-- **Plan review** (a plan parent in `Plan Review`):
-  - Approve: Approve Plan in the Director, which moves the parent to
-    `Waiting on sub-tickets`; Symphony promotes its `Backlog` sub-tickets to `Todo`.
-  - Change: answer the plan's questions (Send Decisions in the Inbox, or a reply under
-    each request), or ask for changes (Ask for Changes in the Inbox, or a comment on
-    any part of the plan); Symphony moves the parent to `Rework` and a revision run
-    edits the plan in place, keeps its sub-tickets and updates this brief. Nothing is
-    approved until you approve it.
-  - Reject: Reject Plan in the Director, which moves the parent to `Rework`; Symphony cancels
-    its `Backlog` sub-tickets and plans again.
 - **PR review** (a PR in `Code Review`): no person's move is needed. The reviewer
   agent's verdict moves it on: approve to `QA` (or `Merging` when QA is skipped),
   rework to `Rework` on the same PR. With manual review on, the step into `Merging`

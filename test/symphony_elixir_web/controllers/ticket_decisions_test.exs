@@ -12,8 +12,18 @@ defmodule SymphonyElixirWeb.TicketDecisionsTest do
 
   defmodule Tracker do
     @moduledoc false
-    def fetch_issue_description(_issue_id), do: Process.get(:description_reply, {:ok, "Ship the export."})
     def update_issue_description(_issue_id, _description), do: :ok
+  end
+
+  # The run store, refusing to record a decision while the test asks it to.
+  defmodule Store do
+    @moduledoc false
+    def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
+    def update_ticket_state(issue_id, attrs), do: RunStore.update_ticket_state(issue_id, attrs)
+
+    def record_ticket_decisions(repo_key, issue_id, entries) do
+      if Process.get(:store_down), do: {:error, :timeout}, else: RunStore.record_ticket_decisions(repo_key, issue_id, entries)
+    end
   end
 
   setup do
@@ -29,7 +39,7 @@ defmodule SymphonyElixirWeb.TicketDecisionsTest do
     |> put_req_header("content-type", "application/json")
     |> assign(:orchestrator, self())
     |> assign(:audit_log, dir: ctx.tmp_dir)
-    |> assign(:director_rulings, tracker: Tracker, records: RunStore.list_ticket_states(ctx.repo))
+    |> assign(:director_rulings, tracker: Tracker, store: Store, records: RunStore.list_ticket_states(ctx.repo))
     |> Map.put(:params, params)
     |> Map.put(:body_params, params)
     |> ControlApiController.decision(params)
@@ -100,7 +110,7 @@ defmodule SymphonyElixirWeb.TicketDecisionsTest do
     assert body(untracked)["error"]["code"] == "move_not_allowed"
     assert body(untracked)["error"]["message"] =~ "doesn't track NOPE-1"
 
-    Process.put(:description_reply, {:error, :timeout})
+    Process.put(:store_down, true)
 
     capture_log(fn ->
       refused = post_decision(%{"issue_identifier" => ctx.ticket.issue_identifier, "text" => "Keep it"}, ctx)

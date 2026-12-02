@@ -18,10 +18,8 @@ defmodule SymphonyElixir.TicketMoves do
     Config,
     DirectorMoves,
     IdlePark,
-    PlanReview,
     Questions,
     StartNow,
-    SubIssueWait,
     TicketState,
     UpdateHold
   }
@@ -43,10 +41,6 @@ defmodule SymphonyElixir.TicketMoves do
     :priority,
     :labels,
     :ruling,
-    :approve_plan,
-    :rework,
-    :decisions,
-    :changes,
     :backlog
   ]
   @start_facts [:phase, :unmet_dependency, :symphony_pause, :repository_pause, :open_question?, :running?]
@@ -67,10 +61,6 @@ defmodule SymphonyElixir.TicketMoves do
           | :priority
           | :labels
           | :ruling
-          | :approve_plan
-          | :rework
-          | :decisions
-          | :changes
           | :backlog
 
   @typedoc """
@@ -214,21 +204,6 @@ defmodule SymphonyElixir.TicketMoves do
   def check(move, %{tracked?: true}) when move in [:blocker, :priority, :labels, :ruling], do: :ok
   def check(move, facts) when move in [:blocker, :priority, :labels, :ruling], do: {:error, untracked_reason(move, facts.identifier)}
 
-  def check(:approve_plan, facts) do
-    settings = Config.settings!()
-
-    with :ok <- require_plan(facts, "approve_plan"),
-         :ok <- require_plan_review(facts, settings) do
-      if SubIssueWait.enabled?(settings), do: :ok, else: {:error, "the waiting state is turned off, so a plan can't be approved from the app"}
-    end
-  end
-
-  def check(:rework, facts), do: require_plan_review(facts, Config.settings!())
-
-  def check(move, facts) when move in [:decisions, :changes] do
-    with :ok <- require_plan(facts, Atom.to_string(move)), do: require_plan_review(facts, Config.settings!())
-  end
-
   def check(:backlog, facts) do
     with :ok <- require_open(facts) do
       if normalize(facts.phase) == @backlog, do: {:error, "#{facts.identifier} is already in Backlog"}, else: :ok
@@ -288,23 +263,6 @@ defmodule SymphonyElixir.TicketMoves do
   end
 
   defp closed?(phase), do: Enum.any?(Config.settings!().tracker.terminal_states, &(normalize(&1) == normalize(phase)))
-
-  defp require_plan(facts, move) do
-    if Enum.any?(facts.labels, &Issue.breakdown_label?/1), do: :ok, else: {:error, "#{facts.identifier} is not a plan; #{move} is for a plan"}
-  end
-
-  # The Director answers a plan a person is reviewing: one in `Plan Review`.
-  defp require_plan_review(facts, settings) do
-    case PlanReview.state(settings) do
-      nil ->
-        {:error, "the Plan Review state is turned off, so the Director can't answer #{facts.identifier} from the app"}
-
-      plan_review ->
-        if PlanReview.in_state?(facts.phase, settings),
-          do: :ok,
-          else: {:error, "#{facts.identifier} is #{facts.phase || "in no state"}; the Director answers it only from #{plan_review}"}
-    end
-  end
 
   defp record_unblockable?(record, questions) do
     parked?(record) or unblockable?(pause_reasons(record), Enum.any?(questions, &(&1.state == :open and Questions.held_question?(&1))))

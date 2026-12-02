@@ -2,13 +2,17 @@ defmodule SymphonyElixir.TicketSignalsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{Orchestrator, Questions, TicketSignals, TicketState}
+  alias SymphonyElixir.Dispatch.Candidates
+  alias SymphonyElixir.{Orchestrator, Questions, TicketEvents, TicketSignals, TicketState}
 
   @repo_key "repo-a"
 
   setup do
     :ok = RunStore.clear()
   end
+
+  # The sub-tickets of `identifier`, as the records that name it as parent give them.
+  defp sub_tickets(identifier), do: TicketState.sub_tickets(RunStore.list_all_ticket_states(), identifier)
 
   test "records a signal as its event carrying the signal's name and details, and in no field of the record" do
     assert :ok = TicketSignals.record(@repo_key, "issue-1", "handoff", %{to: "Code Review"})
@@ -166,19 +170,200 @@ defmodule SymphonyElixir.TicketSignalsTest do
     refute_received {:polled, "repo-b"}
   end
 
+  describe "record_parent/3" do
+    test "a sub-ticket Symphony files names its parent on its own record, which makes it one of the parent's sub-tickets" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", phase: "Waiting on sub-tickets"}))
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+
+      # No record yet: it is created with the parent, before any read files the ticket.
+      assert :ok = TicketSignals.record_parent(@repo_key, %{id: "child-1", identifier: "MT-2"}, %{identifier: "MT-1", title: "The epic"})
+      assert %{issue_identifier: "MT-2", parent: parent, observed_at: nil} = RunStore.get_ticket_state("child-1")
+      assert %{identifier: "MT-1", title: "The epic"} = parent
+      assert [%{id: "child-1", identifier: "MT-2", state: nil}] = sub_tickets("MT-1")
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
+
+      # A record a read already filed takes the parent and keeps the rest.
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-2", %{issue_identifier: "MT-3", phase: "Todo", title: "Part two"}))
+      assert :ok = TicketSignals.record_parent(@repo_key, %{id: "child-2", identifier: "MT-3"}, %{identifier: "MT-1"})
+      assert %{phase: "Todo", title: "Part two", parent: %{identifier: "MT-1"}} = RunStore.get_ticket_state("child-2")
+      assert [%{id: "child-2", state: "Todo"}, %{id: "child-1"}] = Enum.sort_by(sub_tickets("MT-1"), & &1.id, :desc)
+      # Nothing is stored on the parent's record.
+      assert RunStore.get_ticket_state("parent-1").sub_issues == []
+
+      # The same parent again writes nothing.
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
+      assert :ok = TicketSignals.record_parent(@repo_key, %{id: "child-2", identifier: "MT-3"}, %{identifier: "MT-1"})
+      refute_received {:ticket_record, @repo_key, "parent-1", :changed, _fields}
+    end
+
+    test "nothing is written without a repo key, an id or a parent, or when the store refuses" do
+      assert :ok = TicketSignals.record_parent(nil, %{id: "child-1"}, %{identifier: "MT-1"})
+      assert :ok = TicketSignals.record_parent(@repo_key, %{id: nil}, %{identifier: "MT-1"})
+      assert :ok = TicketSignals.record_parent(@repo_key, %{id: "child-1"}, %{identifier: nil})
+      assert RunStore.get_ticket_state("child-1") == nil
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          ticket_records_unreadable(fn ->
+            assert :ok = TicketSignals.record_parent(@repo_key, %{id: "child-1", identifier: "MT-2"}, %{identifier: "MT-1"})
+          end)
+        end)
+
+      assert log =~ "Failed to write the parent MT-1 on the record of issue_id=child-1"
+    end
+  end
+
+  describe "backfill_parents/0" do
+    test "once, a sub-ticket its parent's history says Symphony filed gets its parent; others are left as they are" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", title: "The epic", phase: "Waiting on sub-tickets"}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-1", %{issue_identifier: "MT-2", phase: "Todo"}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-2", %{issue_identifier: "MT-3", phase: "Todo", parent: %{identifier: "MT-9"}}))
+      {:ok, _event} = TicketEvents.record(@repo_key, "parent-1", "ticket.filed", %{identifier: "MT-2", kind: "split_off", title: "Part one"})
+      # Already under a parent, a follow-up, a ticket with no record, and a parent with no record.
+      {:ok, _event} = TicketEvents.record(@repo_key, "parent-1", "ticket.filed", %{identifier: "MT-3", kind: "split_off", title: "Part two"})
+      {:ok, _event} = TicketEvents.record(@repo_key, "parent-1", "ticket.filed", %{identifier: "MT-2", kind: "follow_up", title: "Later"})
+      {:ok, _event} = TicketEvents.record(@repo_key, "parent-1", "ticket.filed", %{identifier: "MT-404", kind: "split_off", title: "Gone"})
+      {:ok, _event} = TicketEvents.record(@repo_key, "no-record", "ticket.filed", %{identifier: "MT-2", kind: "split_off", title: "Part one"})
+
+      assert TicketSignals.backfill_parents() == 1
+      assert %{parent: %{identifier: "MT-1", title: "The epic"}} = RunStore.get_ticket_state("child-1")
+      assert %{parent: %{identifier: "MT-9"}} = RunStore.get_ticket_state("child-2")
+      assert [%{id: "child-1", identifier: "MT-2", state: "Todo"}] = sub_tickets("MT-1")
+
+      # It ran: a second start does nothing.
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-1", %{issue_identifier: "MT-2", phase: "Todo"}))
+      assert TicketSignals.backfill_parents() == 0
+      assert %{parent: nil} = RunStore.get_ticket_state("child-1")
+    end
+  end
+
+  describe "backfill_listed_parents/1" do
+    @listed [
+      %{id: "child-1", identifier: "MT-2", state: "Todo"},
+      %{id: "child-2", identifier: "MT-3", state: "Todo"},
+      %{id: "child-3", identifier: "MT-4", state: "In Progress"},
+      %{id: "child-4", identifier: "MT-5", state: "Done"},
+      # Listed by identifier alone, as an older build kept some: one with a record, one with none.
+      %{id: nil, identifier: "MT-6", state: "Todo"},
+      %{id: nil, identifier: "MT-7", state: "Todo"}
+    ]
+
+    test "once, a sub-ticket a parent's record listed gets its parent on its own record; the stored list is read by nothing after" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", title: "The epic", phase: "Waiting on sub-tickets", sub_issues: @listed}))
+      # A person filed it in Linear under the epic: its record names no parent, and it is Done.
+      :ok = RunStore.put_ticket_state(TicketState.new("repo-b", "child-1", %{issue_identifier: "MT-2", phase: "Done"}))
+      # Already under a parent: it keeps it.
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-2", %{issue_identifier: "MT-3", phase: "Todo", parent: %{identifier: "MT-9"}}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-5", %{issue_identifier: "MT-6", phase: "In Progress"}))
+      # A record with no identifier lists nothing anyone could name.
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "nameless", %{sub_issues: [%{id: "child-2", identifier: "MT-3", state: "Todo"}]}))
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+
+      # The stale list said the Done sub-ticket was Todo: the derived one says what its record holds.
+      assert sub_tickets("MT-1") == []
+
+      assert TicketSignals.backfill_listed_parents(terminal_states: ["Done", "Canceled"]) == 4
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
+
+      # In its own repo, with the parent's identifier and title.
+      assert %{repo_key: "repo-b", phase: "Done", parent: %{identifier: "MT-1", title: "The epic"}} = RunStore.get_ticket_state("child-1")
+      assert %{parent: %{identifier: "MT-9"}} = RunStore.get_ticket_state("child-2")
+      # An open one Symphony held no record of gets one that names its parent, for the reconcile to
+      # file.
+      filed = RunStore.get_ticket_state("child-3")
+      assert %{repo_key: @repo_key, issue_identifier: "MT-4", parent: %{identifier: "MT-1"}} = filed
+      assert {filed.phase, filed.observed_at} == {nil, nil}
+
+      # An ended one it never tracked gets one too, in the state the list says: filed, so no read of
+      # Linear is made for it, and with no place in the queue.
+      ended = RunStore.get_ticket_state("child-4")
+      assert %{repo_key: @repo_key, issue_identifier: "MT-5", phase: "Done", parent: %{identifier: "MT-1", title: "The epic"}} = ended
+      assert %DateTime{} = ended.observed_at
+      assert {ended.sort_key, ended.phase_at, TicketState.queued?(ended)} == {nil, nil, false}
+      assert %{candidates: [], excluded: %{unobserved: 0}} = Candidates.from_records(@repo_key, [ended], %Schema{})
+
+      # One listed by its identifier alone is found by it; with no record and no id, it gets none.
+      assert %{parent: %{identifier: "MT-1"}} = RunStore.get_ticket_state("child-5")
+
+      assert Enum.sort(sub_tickets("MT-1")) == [
+               %{id: "child-1", identifier: "MT-2", state: "Done"},
+               %{id: "child-3", identifier: "MT-4", state: nil},
+               %{id: "child-4", identifier: "MT-5", state: "Done"},
+               %{id: "child-5", identifier: "MT-6", state: "In Progress"}
+             ]
+
+      # It ran: a second start does nothing.
+      :ok = RunStore.put_ticket_state(TicketState.new("repo-b", "child-1", %{issue_identifier: "MT-2", phase: "Done"}))
+      assert TicketSignals.backfill_listed_parents() == 0
+      assert %{parent: nil} = RunStore.get_ticket_state("child-1")
+    end
+
+    test "the sub-tickets join their parent's in the order they held in the queue, and the settings give the terminal states" do
+      listed = [
+        %{id: "second", identifier: "MT-3", state: "Todo"},
+        %{id: "first", identifier: "MT-2", state: "Todo"},
+        %{id: "ended", identifier: "MT-7", state: "Done"},
+        # Listed by its id alone.
+        %{id: "unnamed", identifier: nil, state: "Done"}
+      ]
+
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", phase: "Waiting on sub-tickets", sub_issues: listed}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "first", %{issue_identifier: "MT-2", phase: "Todo"}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "second", %{issue_identifier: "MT-3", phase: "Todo"}))
+
+      # The ended one Symphony held no record of is kept: the parent's total is the old list's length.
+      assert TicketSignals.backfill_listed_parents() == 4
+      assert %{phase: "Done", sort_key: nil} = RunStore.get_ticket_state("ended")
+      assert %{phase: "Done", issue_identifier: nil} = RunStore.get_ticket_state("unnamed")
+      assert length(sub_tickets("MT-1")) == length(listed)
+      assert %{sort_key: first} = RunStore.get_ticket_state("first")
+      assert %{sort_key: second} = RunStore.get_ticket_state("second")
+      assert first < second
+    end
+  end
+
+  describe "announce_parent/1" do
+    test "a sub-ticket's phase is read from its own record at once, nothing is stored on its parent, and the parent is announced" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "parent-1", %{issue_identifier: "MT-1", phase: "Waiting on sub-tickets"}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "child-1", %{issue_identifier: "MT-2", phase: "Todo", parent: %{identifier: "MT-1"}}))
+      before = RunStore.get_ticket_state("parent-1")
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+
+      assert :ok = TicketSignals.record_phase(@repo_key, "child-1", "Done")
+      assert_received {:ticket_record, @repo_key, "parent-1", :changed, [:sub_issues]}
+      assert [%{id: "child-1", identifier: "MT-2", state: "Done"}] = sub_tickets("MT-1")
+      assert RunStore.get_ticket_state("parent-1") == before
+
+      # A phase written again changes nothing, so nothing is announced.
+      assert :ok = TicketSignals.record_phase(@repo_key, "child-1", "Done")
+      refute_received {:ticket_record, @repo_key, "parent-1", :changed, _fields}
+    end
+
+    test "a ticket with no parent, or whose parent Symphony holds no record of, announces nothing" do
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "orphan", %{issue_identifier: "MT-4", phase: "Todo", parent: %{identifier: "MT-99"}}))
+      :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
+
+      assert :ok = TicketSignals.announce_parent("orphan")
+      assert :ok = TicketSignals.announce_parent("no-record")
+      assert :ok = TicketSignals.record_phase(@repo_key, "lone", "Todo")
+      assert_received {:ticket_record, @repo_key, "lone", :changed, [:phase]}
+      refute_received {:ticket_record, _repo_key, _issue_id, :changed, [:sub_issues]}
+    end
+  end
+
   describe "record_phase/3" do
     test "creates the record in the phase when the ticket has none" do
       assert :ok = TicketSignals.record_phase(@repo_key, "issue-1", "In Progress")
       assert %{phase: "In Progress", updated_at: %DateTime{}} = RunStore.get_ticket_state("issue-1")
     end
 
-    test "moves an existing record and leaves what a read of Linear wrote, so a later read still wins" do
+    test "moves an existing record and leaves what the read that filed it wrote" do
       seen = ~U[2026-10-29 10:00:00Z]
-      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-1", %{phase: "Todo", issue_identifier: "MT-1", title: "Add checkout", linear_updated_at: seen}))
+      :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, "issue-1", %{phase: "Todo", issue_identifier: "MT-1", title: "Add checkout", source_updated_at: seen}))
 
       assert :ok = TicketSignals.record_phase(@repo_key, "issue-1", "In Progress")
 
-      assert %{phase: "In Progress", issue_identifier: "MT-1", title: "Add checkout", linear_updated_at: ^seen, phase_at: %DateTime{} = phase_at} =
+      assert %{phase: "In Progress", issue_identifier: "MT-1", title: "Add checkout", source_updated_at: ^seen, phase_at: %DateTime{} = phase_at} =
                RunStore.get_ticket_state("issue-1")
 
       assert DateTime.compare(phase_at, seen) == :gt
@@ -217,33 +402,6 @@ defmodule SymphonyElixir.TicketSignalsTest do
 
       assert :ok = TicketSignals.record_phase(@repo_key, "issue-1", "Code Review")
       refute_received {:ticket_record, _repo_key, _issue_id, :changed, _fields}
-    end
-
-    test "a move into Plan Review, and a revision's move back into it, read the plan's brief onto the record; a move elsewhere reads nothing" do
-      test_pid = self()
-      {:ok, settings} = Schema.parse(%{"tracker" => %{"kind" => "linear"}})
-      linear = fn _query, %{id: id}, _opts -> send(test_pid, {:plan_read, id}) && {:error, :offline} end
-      Application.put_env(:symphony_elixir, :plan_brief_capture, true)
-      Application.put_env(:symphony_elixir, :plan_brief_opts, linear_client: linear, settings: settings)
-
-      on_exit(fn ->
-        Application.put_env(:symphony_elixir, :plan_brief_capture, false)
-        Application.delete_env(:symphony_elixir, :plan_brief_opts)
-      end)
-
-      ExUnit.CaptureLog.capture_log(fn ->
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "In Progress")
-        refute_received {:plan_read, _id}
-
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "Plan Review")
-        assert_receive {:plan_read, "plan-1"}, 5_000
-
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "Rework")
-        assert :ok = TicketSignals.record_phase(@repo_key, "plan-1", "Plan Review")
-        assert_receive {:plan_read, "plan-1"}, 5_000
-
-        eventually(fn -> match?(%{plan_brief: nil, plan_brief_error: ":offline"}, RunStore.get_ticket_state("plan-1")) end)
-      end)
     end
 
     test "no-ops without a repo key, an issue id or a phase" do
@@ -313,9 +471,6 @@ defmodule SymphonyElixir.TicketSignalsTest do
       {"qa", %{target: "Merging", signal: "merge_confirmation"}, :mirrored},
       {"epic_review", %{target: "Done", signal: "pass"}, "phase.entered"},
       {"fix verdict", %{outcome: "rework", to: "Rework"}, "verdict.recorded"},
-      {"plan verdict", %{outcome: "approve", to: "Waiting on sub-tickets"}, "verdict.recorded"},
-      {"plan verdict", %{outcome: "approve", sub_issue: "TP-2", to: "Todo"}, "phase.entered"},
-      {"deprioritized", %{outcome: "changes", sub_issue: "TP-2", to: "Canceled"}, "phase.entered"},
       {"decision returned", %{move: "decide", from: "Code Review", to: "Code Review"}, :mirrored},
       {"decision returned", %{move: "decide", from: "Code Review", to: "Rework"}, "phase.entered"},
       {"decision returned", %{move: "confirm", to: "Merging"}, "phase.entered"},

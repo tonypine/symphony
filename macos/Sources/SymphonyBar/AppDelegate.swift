@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private lazy var restartNowItem = menuItem(StatusMenu.restartNowTitle, action: #selector(restartNow(_:)))
     /// Try Now, under Resume Dispatch while a usage limit holds runs: Symphony checks the limit at once.
     private lazy var tryNowItem = menuItem(StatusMenu.tryNowTitle, action: #selector(tryUsageLimitNow(_:)))
+    /// Lift Hold, under Try Now while a provider at its reserve holds new runs (TP-1604): the hold lifts at once.
+    private lazy var liftHoldItem = menuItem(StatusMenu.liftHoldTitle, action: #selector(liftReserveHold(_:)))
     private lazy var cancelRestartItem = menuItem(StatusMenu.cancelRestartTitle, action: #selector(cancelRestart(_:)))
     private var detailItems: [NSMenuItem] = []
     /// The "Waiting on you" heading, a row per waiting ticket and "N more…", under the status lines.
@@ -144,6 +146,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         tryNowItem.toolTip = StatusMenu.tryNowHelp
         tryNowItem.isHidden = true
         menu.addItem(tryNowItem)
+        liftHoldItem.toolTip = StatusMenu.liftHoldHelp
+        liftHoldItem.isHidden = true
+        menu.addItem(liftHoldItem)
         menu.addItem(.separator())
         updateAvailableItem.action = #selector(showReleaseNotes(_:))
         updateAvailableItem.target = self
@@ -564,6 +569,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         case #selector(tryUsageLimitNow(_:)):
             if case .tryNow? = controlInFlight { menuItem.title = StatusMenu.tryingNowTitle } else { menuItem.title = StatusMenu.tryNowTitle }
             return controlInFlight == nil && !restarting && StatusMenu.tryNowLimit(machine.status) != nil
+        case #selector(liftReserveHold(_:)):
+            if case .liftHold? = controlInFlight { menuItem.title = StatusMenu.liftingHoldTitle } else { menuItem.title = StatusMenu.liftHoldTitle }
+            return controlInFlight == nil && !restarting && StatusMenu.liftHoldLimit(machine.status) != nil
         case #selector(moveProvider(_:)):
             return controlInFlight == nil
         case #selector(openTerminalDashboard(_:)):
@@ -715,6 +723,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func tryUsageLimitNow(_ sender: Any?) {
         guard let limit = StatusMenu.tryNowLimit(machine.status) else { return }
         send(.tryNow(condition: limit.condition))
+    }
+
+    @objc private func liftReserveHold(_ sender: Any?) {
+        guard let limit = StatusMenu.liftHoldLimit(machine.status) else { return }
+        send(.liftHold(condition: limit.condition))
     }
 
     /// Sends Pause or Resume to Symphony's control API, then polls so the icon and menu follow.
@@ -1301,6 +1314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         restartNowItem.isHidden = !restarter.machine.offersRestartNow
         cancelRestartItem.isHidden = !offersCancel
         tryNowItem.isHidden = StatusMenu.tryNowLimit(status) == nil
+        liftHoldItem.isHidden = StatusMenu.liftHoldLimit(status) == nil
         detailItems = StatusMenu.detailLines(
             status,
             slowToAnswer: machine.slowToAnswer,
@@ -1344,7 +1358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             return item
         }
         providerItems = [.separator(), heading] + rows
-        let start = menu.index(of: tryNowItem) + 1
+        let start = menu.index(of: liftHoldItem) + 1
         for (offset, item) in providerItems.enumerated() {
             menu.insertItem(item, at: start + offset)
         }

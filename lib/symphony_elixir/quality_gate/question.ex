@@ -21,8 +21,8 @@ defmodule SymphonyElixir.QualityGate.Question do
   Question from the ticket's record (`answers/1`) and the gate adds each to the ticket's comments,
   so its cache key changes, it scores the ticket again at once and the provider reads the answer.
 
-  The Linear path stays: the gate's comment is still posted, and a reply under it changes the
-  comment activity the gate keys on. A scoring that ends the round (the ticket passed, was skipped,
+  The gate's comment is still posted in Linear, but the gate reads no comment back from it: a
+  message sent to the ticket in Symphony changes the comment activity the gate keys on. A scoring that ends the round (the ticket passed, was skipped,
   or the gate asks a new round) withdraws the open gate Question (`sync/3`), so nothing pauses the
   ticket on a question nobody needs.
   """
@@ -62,7 +62,7 @@ defmodule SymphonyElixir.QualityGate.Question do
       why:
         "The quality gate reads each ticket before Symphony starts it, and found #{name} unclear: #{sentence(entry.reason)} " <>
           "Your answer is added to what the gate reads, and it scores #{name} again at once; #{name} starts once it passes. " <>
-          "A reply under the gate's comment on the ticket works too.",
+          "A message to the ticket in Symphony works too.",
       if_unanswered: "#{name} waits and Symphony starts no run on it.",
       recommendation_reason: "Answering in your own words is best; with no answer, Backlog keeps an unclear ticket from starting.",
       options: [

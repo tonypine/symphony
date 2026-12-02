@@ -22,19 +22,15 @@ public enum ControlAction: Equatable {
     /// Try Now: the Director says a usage limit is back, so Symphony checks the hold waiting on `condition`
     /// (`usage_limit:anthropic:all`) at once, with one held run as the canary, instead of at its recorded reset.
     case tryNow(condition: String)
+    /// Lift Hold (TP-1604): the Director lifts a reserve hold on `condition` (`usage_limit:anthropic:all`). It is Resume
+    /// with the condition, as Try Now is: on a reserve hold nothing is tried, the hold clears at once and its runs start.
+    case liftHold(condition: String)
     /// Stops the agent running on the ticket.
     case stop(String)
     /// The Director's moves from the Inbox (DD4): each names the ticket; Symphony checks its state.
-    case approvePlan(String)
-    case rework(String, reason: String)
-    /// The full reset (design doc D7): close the pull request, branch fresh from main, supersede the
-    /// workpad, back to In Progress. A person's move; agents cannot ask for it.
+    /// The full reset (design doc D7): close the pull request, branch fresh from main,
+    /// back to In Progress. A person's move; agents cannot ask for it.
     case restart(String, reason: String)
-    /// Answers a plan's questions: each pick goes under the request it names.
-    case decisions(String, picks: [DecisionPick])
-    /// Asks for changes to a plan under review: the reason goes on it as a comment, and Symphony revises the plan
-    /// in place, keeping its sub-tickets. `rework` is the rejection that cancels them.
-    case changes(String, reason: String)
     case backlog(String, note: String?)
     /// Drops an open ticket for good (TP-1440's Cancel Ticket…): Symphony moves it to the team's canceled state, ends
     /// its run and closes its pull request; the note goes on its timeline.
@@ -85,6 +81,10 @@ public enum ControlAction: Equatable {
     case pauseProvider(String, name: String)
     /// Resumes the provider `id`: the runs waiting on it go on at once.
     case resumeProvider(String, name: String)
+    /// Sets where new runs on the provider `id` stop, `percent` of any of its usage windows or none (nil), in the
+    /// server's own symphony.yml (`POST /api/v1/control/providers/:provider/reserve`, TP-1719): "Stop new runs at" when
+    /// the app names no symphony.yml of its own. `name` is its name for a person, for the failure line.
+    case providerReserve(String, name: String, percent: Int?)
     /// Marks that the Director looked at the ticket now (TP-1451), in the repository `repoKey` when known: its next
     /// page shows what came after as new. A view mark, not a move: Symphony records no history for it.
     case looked(String, repoKey: String?)
@@ -92,6 +92,8 @@ public enum ControlAction: Equatable {
     case saveView(TicketViewDraft)
     /// Deletes the saved view `id`, named `name`, for every client.
     case deleteView(id: String, name: String)
+    /// Tells Symphony about a Linear request the app sent itself, so its audit log holds it.
+    case linearRequest(LinearRequestReport)
 
     /// The request a decision answers: its Question, by the id the Inbox row carries (TP-1240), or, from a Symphony
     /// whose row names none, the request comment its answer replies under. Symphony accepts either.
@@ -119,23 +121,14 @@ public enum ControlAction: Equatable {
         }
     }
 
-    /// A decision's question and the option the Director picked, or their own words, as `decisions` posts them; a
-    /// plan's pick also names the request comment it answers, so the answer goes under it.
+    /// A decision's question and the option the Director picked, or their own words, as `decide` posts them.
     public struct DecisionPick: Equatable {
         public var question: String
         public var answer: String
-        public var requestCommentID: String?
 
-        public init(question: String, answer: String, requestCommentID: String? = nil) {
+        public init(question: String, answer: String) {
             self.question = question
             self.answer = answer
-            self.requestCommentID = requestCommentID
-        }
-
-        var body: [String: String] {
-            var body = ["question": question, "answer": answer]
-            if let requestCommentID { body["request_comment_id"] = requestCommentID }
-            return body
         }
     }
 
@@ -147,7 +140,7 @@ public enum ControlAction: Equatable {
         switch self {
         case .pause, .pauseWithReason, .pauseForUpdate:
             return "api/v1/control/pause"
-        case .resume, .resumeUpdate, .tryNow:
+        case .resume, .resumeUpdate, .tryNow, .liftHold:
             return "api/v1/control/resume"
         case .updateReady:
             return "api/v1/control/update_ready"
@@ -155,16 +148,8 @@ public enum ControlAction: Equatable {
             return "api/v1/control/handover"
         case .stop:
             return "api/v1/control/stop"
-        case .approvePlan:
-            return "api/v1/control/approve_plan"
-        case .rework:
-            return "api/v1/control/rework"
         case .restart:
             return "api/v1/control/restart"
-        case .decisions:
-            return "api/v1/control/decisions"
-        case .changes:
-            return "api/v1/control/changes"
         case .backlog:
             return "api/v1/control/backlog"
         case .cancel:
@@ -201,12 +186,16 @@ public enum ControlAction: Equatable {
             return "api/v1/control/providers/\(id)/pause"
         case let .resumeProvider(id, _):
             return "api/v1/control/providers/\(id)/resume"
+        case let .providerReserve(id, _, _):
+            return "api/v1/control/providers/\(id)/reserve"
         case .looked:
             return "api/v1/control/looked"
         case .saveView:
             return "api/v1/control/view"
         case let .deleteView(id, _):
             return "api/v1/control/view/\(id)"
+        case .linearRequest:
+            return "api/v1/control/audit/linear"
         }
     }
 
@@ -226,17 +215,16 @@ public enum ControlAction: Equatable {
     /// The ticket a Director's move names, nil for the other controls.
     public var moveIdentifier: String? {
         switch self {
-        case let .approvePlan(identifier), let .rework(identifier, _),
-             let .restart(identifier, _),
-             let .decisions(identifier, _), let .changes(identifier, _), let .backlog(identifier, _),
+        case let .restart(identifier, _), let .backlog(identifier, _),
              let .cancel(identifier, _),
              let .move(identifier, _, _),
              let .decide(identifier, _, _, _), let .unblock(identifier), let .undo(identifier):
             return identifier
-        case .pause, .pauseWithReason, .pauseForUpdate, .resume, .resumeUpdate, .updateReady, .handover, .tryNow, .stop, .start, .queueMove, .slots,
+        case .pause, .pauseWithReason, .pauseForUpdate, .resume, .resumeUpdate, .updateReady, .handover, .tryNow, .liftHold, .stop, .start,
+             .queueMove, .slots,
              .message, .blocker,
-             .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .looked, .saveView,
-             .deleteView:
+             .priority, .label, .decision, .pauseRepository, .resumeRepository, .pauseProvider, .resumeProvider, .providerReserve, .looked,
+             .saveView, .deleteView, .linearRequest:
             return nil
         }
     }
@@ -258,22 +246,21 @@ public enum ControlAction: Equatable {
             return ["version": version]
         case let .slots(count):
             return ["count": count]
+        case let .providerReserve(_, _, percent):
+            // No reserve is an explicit null: a missing `percent` is refused.
+            return ["percent": percent.map { $0 as Any } ?? NSNull()]
         case let .saveView(draft):
             return draft.body
-        case let .tryNow(condition):
+        case let .tryNow(condition), let .liftHold(condition):
             return ["condition": condition]
         case let .pauseRepository(_, reason):
             // Without one, Symphony gives the pause its own line.
             let reason = reason.trimmingWhitespace()
             return reason.isEmpty ? [:] : ["reason": reason]
-        case let .stop(identifier), let .approvePlan(identifier), let .unblock(identifier), let .undo(identifier):
+        case let .stop(identifier), let .unblock(identifier), let .undo(identifier):
             return ["issue_identifier": identifier]
-        case let .rework(identifier, reason):
+        case let .restart(identifier, reason):
             return ["issue_identifier": identifier, "reason": reason]
-        case let .restart(identifier, reason), let .changes(identifier, reason):
-            return ["issue_identifier": identifier, "reason": reason]
-        case let .decisions(identifier, picks):
-            return ["issue_identifier": identifier, "picks": picks.map(\.body)]
         case let .backlog(identifier, note), let .cancel(identifier, note):
             return note.map { ["issue_identifier": identifier, "note": $0] } ?? ["issue_identifier": identifier]
         case let .start(identifier, note, slot):
@@ -308,6 +295,8 @@ public enum ControlAction: Equatable {
             return ["issue_identifier": identifier, "text": text]
         case let .looked(identifier, repoKey):
             return repoKey.map { ["issue_identifier": identifier, "repo_key": $0] } ?? ["issue_identifier": identifier]
+        case let .linearRequest(report):
+            return report.body
         }
     }
 
@@ -324,18 +313,12 @@ public enum ControlAction: Equatable {
             return "Symphony can't stop yet"
         case .tryNow:
             return "Couldn't check the usage limit"
+        case .liftHold:
+            return "Couldn't lift the hold"
         case let .stop(identifier):
             return "Couldn't stop \(identifier)"
-        case let .approvePlan(identifier):
-            return "Couldn't approve the plan of \(identifier)"
-        case let .rework(identifier, _):
-            return "Couldn't send \(identifier) to Rework"
         case let .restart(identifier, _):
             return "Couldn't restart \(identifier)"
-        case let .decisions(identifier, _):
-            return "Couldn't send the decisions on \(identifier)"
-        case let .changes(identifier, _):
-            return "Couldn't ask for changes to the plan of \(identifier)"
         case let .backlog(identifier, _):
             return "Couldn't move \(identifier) to Backlog"
         case let .cancel(identifier, _):
@@ -372,12 +355,16 @@ public enum ControlAction: Equatable {
             return "Couldn't pause \(name)"
         case let .resumeProvider(_, name):
             return "Couldn't resume \(name)"
+        case let .providerReserve(_, name, percent):
+            return percent.map { "Couldn't stop new runs on \(name) at \($0) %" } ?? "Couldn't remove \(name)'s reserve"
         case let .looked(identifier, _):
             return "Couldn't mark \(identifier) as looked at"
         case let .saveView(draft):
             return draft.id == nil ? "Couldn't save the view “\(draft.name)”" : "Couldn't change the view “\(draft.name)”"
         case let .deleteView(_, name):
             return "Couldn't delete the view “\(name)”"
+        case .linearRequest:
+            return "Couldn't report a Linear request to the audit log"
         }
     }
 }
@@ -503,6 +490,9 @@ public enum ControlAPI {
     public static func result(_ action: ControlAction, statusCode: Int, data: Data) -> ControlResult {
         let prefix = action.failurePrefix
         if action == .handover, statusCode == 409 { return .failed(conductorRunning) }
+        if case .providerReserve = action, statusCode == 404, errorMessage(data) == nil {
+            return .failed("\(prefix): this Symphony is older than the app and can't take a reserve from it. Name its symphony.yml in Settings to change the reserve there.")
+        }
         switch statusCode {
         case 200:
             // Symphony answers 200 with `stopped: false` when no agent runs on the ticket.

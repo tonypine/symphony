@@ -56,7 +56,7 @@ defmodule SymphonyElixirWeb.TicketLabelsTest do
     assert body(added)["action"] == "add_label"
     assert body(added)["issue_identifier"] == ctx.ticket.issue_identifier
     assert on(body(added)) == ["qa:skip"]
-    assert %{"label" => "qa:skip", "title" => "Skip QA", "effect" => _effect, "on" => true} = Enum.at(body(added)["labels"], 3)
+    assert %{"label" => "qa:skip", "title" => "Skip QA", "effect" => _effect, "on" => true} = Enum.at(body(added)["labels"], 2)
     assert labels(ctx) == ["qa:skip"]
 
     removed = post_label(params(ctx, "qa:skip", "remove"), ctx)
@@ -92,9 +92,9 @@ defmodule SymphonyElixirWeb.TicketLabelsTest do
   @tag :capture_log
   test "POST /control/label answers 502 when Linear refuses the write", ctx do
     Process.put(:tracker_reply, {:error, :issue_update_failed})
-    conn = post_label(params(ctx, "plan", "add"), ctx)
+    conn = post_label(params(ctx, "qa:skip", "add"), ctx)
     assert conn.status == 502
-    assert body(conn)["error"] == %{"code" => "linear_error", "message" => "Linear didn't turn on Plan on #{ctx.ticket.issue_identifier}, so nothing changed. Try again in a moment."}
+    assert body(conn)["error"] == %{"code" => "linear_error", "message" => "Linear didn't turn on Skip QA on #{ctx.ticket.issue_identifier}, so nothing changed. Try again in a moment."}
     assert labels(ctx) == []
   end
 
@@ -113,13 +113,13 @@ defmodule SymphonyElixirWeb.TicketLabelsTest do
     assert body(conn)["issue_identifier"] == ctx.ticket.issue_identifier
 
     assert Enum.map(body(conn)["labels"], & &1["label"]) ==
-             ~w(plan type:bug type:feature qa:skip skip-update-hold qa:live qa:fixture needs-human)
+             ~w(type:bug type:feature qa:skip skip-update-hold qa:live qa:fixture needs-human)
 
     assert on(body(conn)) == []
 
     routed = conn(:get, "/api/v1/tickets/#{ctx.ticket.issue_identifier}/labels") |> Router.call(Router.init([]))
     assert routed.status == 200
-    assert hd(body(routed)["labels"])["label"] == "plan"
+    assert hd(body(routed)["labels"])["label"] == "type:bug"
 
     missing = get_labels("ZZZ-404", ctx)
     assert missing.status == 404

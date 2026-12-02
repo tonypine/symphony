@@ -5,22 +5,21 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   (assigned to the worker, in an active state, not terminal), over issues rebuilt from what the
   records observed of Linear (`SymphonyElixir.TicketObservation`).
 
-  A record that was never observed (no `linear_updated_at`) is left out, so a half-populated store
+  A record that was never filed (no `observed_at`) is left out, so a half-populated store
   cannot dispatch from guesswork, and so is one a webhook said was removed. Every record left out is
   counted under the reason it was left out, so the counts explain each ticket missing from the
   candidates.
 
-  The rebuilt issue carries the record's priority, labels and sub-issues (each with its id and
-  state), parent and creation time, so the dispatch gates (a plan parent's wait on its sub-tickets,
+  The rebuilt issue carries the record's priority, labels, parent and creation time, and its
+  sub-issues (each with its id and state) derived from the records that name it as parent
+  (`SymphonyElixir.TicketState.sub_tickets_by_parent/1`), so the dispatch gates (a plan parent's wait on its sub-tickets,
   the priority filter; a ticket's stored dependencies are read from its record by the gate itself) and the dispatch order (the stored queue order, `SymphonyElixir.Dispatch.Queue`, by its creation
   time for a ticket with no place yet) read it as they read a polled issue: the priority filter
   stays a gate because a retry waiting for a slot bypasses it. It also carries the record's description, team and project, equal to the polled
   issue's, for the readers that rebuild a ticket from its record.
 
   `from_records/4` and `issue_from_record/1` are pure: no store read, no Linear read, no process. The
-  orchestrator calls them every poll cycle, to dispatch from them under `dispatch.source: record` and
-  for the shadow (`SymphonyElixir.Dispatch.Shadow`) either way. Under `dispatch.source: record` the PR
-  and CI watcher takes its watched tickets from them too, with its watched states in place of the
+  orchestrator calls them every poll cycle, to dispatch from them. The PR and CI watcher takes its watched tickets from them too, with its watched states in place of the
   active ones, and the PR review poller and the CI poller take theirs from `issues_in_phases/2`, which
   reads every repo's records from the store.
   """
@@ -47,7 +46,7 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   many records each reason left out:
 
   - `removed`: a webhook said the ticket was removed (`removed_at`);
-  - `unobserved`: no read of Linear observed it (`linear_updated_at` is nil);
+  - `unobserved`: it was never filed from a read of Linear (`observed_at` is nil);
   - `incomplete`: it has no identifier, title or state, which a polled issue needs to be a candidate;
   - `unassigned`: its assignee is not the worker's;
   - `terminal`: its state is one of the terminal states;
@@ -64,6 +63,9 @@ defmodule SymphonyElixir.Dispatch.Candidates do
     without it no record counts as assigned.
   - `:states` — the state names a candidate's state must be one of, in place of the active states:
     the PR and CI watcher passes its watched states (`SymphonyElixir.PrWatch.Repo`).
+  - `:sub_tickets` — every ticket's sub-tickets by its identifier
+    (`SymphonyElixir.TicketState.sub_tickets_by_parent/1`), indexed once by a caller that reads several
+    repos, so a sub-ticket in another repo counts. Without it, the sub-tickets among `records`.
   """
   @spec from_records(String.t(), [map()], Schema.t(), keyword()) :: result()
   def from_records(repo_key, records, %Schema{} = settings, opts \\ []) when is_binary(repo_key) and is_list(records) do
@@ -73,12 +75,13 @@ defmodule SymphonyElixir.Dispatch.Candidates do
       terminal: Orchestrator.terminal_state_set(settings)
     }
 
+    records = Enum.map(records, &TicketState.normalize/1)
+    children = Keyword.get_lazy(opts, :sub_tickets, fn -> TicketState.sub_tickets_by_parent(records) end)
+
     {candidates, excluded} =
       Enum.reduce(records, {[], empty_excluded()}, fn record, {candidates, excluded} ->
-        record = TicketState.normalize(record)
-
         case exclusion(record, filter) do
-          nil -> {[%{issue_from_record(record) | repo_key: repo_key} | candidates], excluded}
+          nil -> {[%{with_children(issue_from_record(record), children) | repo_key: repo_key} | candidates], excluded}
           reason -> {candidates, Map.update!(excluded, reason, &(&1 + 1))}
         end
       end)
@@ -87,8 +90,31 @@ defmodule SymphonyElixir.Dispatch.Candidates do
   end
 
   @doc """
+  The issues `issue_from_record/1` gives for `records`, each with its sub-issues as its sub-tickets'
+  records say them (`with_sub_issues/2`): the records are indexed once for all of them.
+  """
+  @spec issues_from_records([map()]) :: [Issue.t()]
+  def issues_from_records(records) when is_list(records) do
+    records = Enum.map(records, &TicketState.normalize/1)
+    children = TicketState.sub_tickets_by_parent(records)
+    Enum.map(records, &with_children(issue_from_record(&1), children))
+  end
+
+  @doc """
+  `issue` with its sub-issues derived from `records`: the tickets whose record names `issue` as
+  parent, each in the phase its own record holds (`SymphonyElixir.TicketState.sub_tickets/2`). Nothing
+  about a ticket's sub-tickets is stored on its own record, so this is what fills `sub_issues` on
+  every issue read from the records.
+  """
+  @spec with_sub_issues(Issue.t(), [map()]) :: Issue.t()
+  def with_sub_issues(%Issue{} = issue, records) when is_list(records),
+    do: %{issue | sub_issues: TicketState.sub_tickets(records, issue.identifier)}
+
+  defp with_children(%Issue{} = issue, children), do: %{issue | sub_issues: Map.get(children, issue.identifier, [])}
+
+  @doc """
   The tickets of every configured repo whose records are in one of `phases`, rebuilt as issues: what
-  the Linear read of those states (`SymphonyElixir.Tracker.fetch_issues_by_states/1`) returns, without
+  the Linear read of those states (`SymphonyElixir.Tracker.fetch_issues_by_states_with_failures/1`) returns, without
   a Linear request. Each repo's records go through `from_records/4` with its route, its settings and
   `phases` in place of the active states, so a record a webhook marked removed, one never observed and
   one assigned to someone else are left out as the Linear read leaves them out.
@@ -103,24 +129,39 @@ defmodule SymphonyElixir.Dispatch.Candidates do
     if phases == [], do: {:ok, []}, else: read_issues_in_phases(phases, Keyword.get(opts, :store, RunStore))
   end
 
+  # Every repo's records are read once, then each repo's tickets take their sub-tickets from all of
+  # them: a sub-ticket in another repo counts.
   defp read_issues_in_phases(phases, store) do
-    with {:ok, repos} <- Config.repos() do
-      Enum.reduce_while(repos, {:ok, []}, &add_repo_issues_in_phases(&1, &2, phases, store))
+    with {:ok, repos} <- Config.repos(),
+         {:ok, read} <- read_repos(repos, store) do
+      sub_tickets = read |> Enum.flat_map(& &1.records) |> TicketState.sub_tickets_by_parent()
+
+      {:ok,
+       Enum.flat_map(read, fn %{route: route, settings: settings, records: records, assignee_opts: assignee_opts} ->
+         from_records(route.name, records, settings, [route: route, states: phases, sub_tickets: sub_tickets] ++ assignee_opts).candidates
+       end)}
     end
   end
 
-  defp add_repo_issues_in_phases(route, {:ok, acc}, phases, store) do
-    case repo_issues_in_phases(route, phases, store) do
-      {:ok, issues} -> {:cont, {:ok, acc ++ issues}}
-      {:error, reason} -> {:halt, {:error, reason}}
+  defp read_repos(repos, store) do
+    repos
+    |> Enum.reduce_while({:ok, []}, fn route, {:ok, acc} ->
+      case read_repo(route, store) do
+        {:ok, read} -> {:cont, {:ok, [read | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, read} -> {:ok, Enum.reverse(read)}
+      error -> error
     end
   end
 
-  defp repo_issues_in_phases(%{name: repo_key} = route, phases, store) do
+  defp read_repo(%{name: repo_key} = route, store) do
     with {:ok, settings} <- Config.settings_for_repo(repo_key),
          {:ok, assignee_opts} <- viewer_assignee_opts(route, settings),
          records when is_list(records) <- store.list_ticket_states(repo_key) do
-      {:ok, from_records(repo_key, records, settings, [route: route, states: phases] ++ assignee_opts).candidates}
+      {:ok, %{route: route, settings: settings, assignee_opts: assignee_opts, records: records}}
     end
   end
 
@@ -137,8 +178,9 @@ defmodule SymphonyElixir.Dispatch.Candidates do
 
   @doc """
   The `SymphonyElixir.Linear.Issue` a ticket record describes: its id, identifier, title, description,
-  team, project, state (the record's `phase`), labels, priority, assignee, sub-issues, parent, URL,
-  repo, creation time, Linear's `updatedAt` and the newest comment's time. It carries no blocker: a
+  team, project, state (the record's `phase`), labels, priority, assignee, parent, URL,
+  repo, creation time and Linear's `updatedAt`. It carries no sub-issue, which no record stores: they
+  are derived from the sub-tickets' records (`with_sub_issues/2`, `issues_from_records/1`). It carries no blocker: a
   ticket's dependencies are the ones Symphony stores on its record (`depends_on`), which the dispatch
   gate reads (`SymphonyElixir.Dispatch.DependsOn`).
   """
@@ -157,20 +199,18 @@ defmodule SymphonyElixir.Dispatch.Candidates do
       labels: record.labels,
       priority: record.priority,
       assignee_id: record.assignee,
-      sub_issues: record.sub_issues,
       parent: record.parent,
       url: record.url,
       repo_key: record.repo_key,
       created_at: record.created_at,
-      updated_at: record.linear_updated_at,
-      last_comment_at: record.last_comment_at
+      updated_at: record.source_updated_at
     }
   end
 
   defp exclusion(record, filter) do
     cond do
       record.removed_at != nil -> :removed
-      record.linear_updated_at == nil -> :unobserved
+      record.observed_at == nil -> :unobserved
       Enum.any?([record.issue_id, record.issue_identifier, record.title, record.phase], &is_nil/1) -> :incomplete
       not assigned?(record.assignee, filter.assignee_ids) -> :unassigned
       MapSet.member?(filter.terminal, normalize_state(record.phase)) -> :terminal

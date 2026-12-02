@@ -4,7 +4,7 @@ defmodule SymphonyElixir.SharedSkillsTest do
   alias SymphonyElixir.SharedSkills
 
   test "names/0 lists the repo-agnostic shared skills" do
-    assert SharedSkills.names() == ["commit", "pull", "linear"]
+    assert SharedSkills.names() == ["commit", "pull"]
   end
 
   test "plugin_name/0 is stable" do
@@ -16,8 +16,7 @@ defmodule SymphonyElixir.SharedSkillsTest do
 
     assert Enum.map(files, fn {path, _contents} -> path end) == [
              "/tmp/codex-home/skills/commit/SKILL.md",
-             "/tmp/codex-home/skills/pull/SKILL.md",
-             "/tmp/codex-home/skills/linear/SKILL.md"
+             "/tmp/codex-home/skills/pull/SKILL.md"
            ]
 
     for {path, contents} <- files do
@@ -36,14 +35,31 @@ defmodule SymphonyElixir.SharedSkillsTest do
     assert pull =~ "`github_sync_base` tool"
   end
 
+  test "the linear guide stays in the repository and reaches no agent session" do
+    root = Path.expand("../..", __DIR__)
+
+    # The guide exists, for a person's own sessions outside the factory.
+    assert File.read!(Path.join(root, ".agents/skills/linear/SKILL.md")) =~ "name: linear"
+
+    # No session gets it: neither Codex's skills home nor Claude's session plugin carries it.
+    paths =
+      Enum.map(SharedSkills.codex_home_files("/tmp/codex-home") ++ SharedSkills.claude_plugin_files("/tmp/plugin"), &elem(&1, 0))
+
+    refute Enum.any?(paths, &String.contains?(&1, "/linear/"))
+    refute SharedSkills.plugin_manifest_json() =~ "linear"
+
+    # And no instruction points a run at it.
+    related = File.read!(Path.join(root, ".symphony/instructions/042-related-skills.md"))
+    refute related =~ "`linear`"
+  end
+
   test "claude_plugin_files/1 includes the manifest and one SKILL.md per skill" do
     files = SharedSkills.claude_plugin_files("/tmp/plugin")
 
     assert Enum.map(files, fn {path, _contents} -> path end) == [
              "/tmp/plugin/.claude-plugin/plugin.json",
              "/tmp/plugin/skills/commit/SKILL.md",
-             "/tmp/plugin/skills/pull/SKILL.md",
-             "/tmp/plugin/skills/linear/SKILL.md"
+             "/tmp/plugin/skills/pull/SKILL.md"
            ]
 
     {_manifest_path, manifest_json} = hd(files)

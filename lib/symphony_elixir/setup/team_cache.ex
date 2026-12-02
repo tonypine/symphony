@@ -9,6 +9,7 @@ defmodule SymphonyElixir.Setup.TeamCache do
   on a refresh and after a Setup fix. A failed read is not cached.
   """
 
+  alias SymphonyElixir.Linear.Usage
   alias SymphonyElixir.Tracker
 
   defstruct [:table, :ttl_ms, :fetch, :clock]
@@ -89,6 +90,7 @@ defmodule SymphonyElixir.Setup.TeamCache do
     end
   end
 
-  defp call(read, :workspace), do: read.()
-  defp call(read, team), do: read.(team)
+  # A read is the setup checks' own, unless the process that asked names its caller.
+  defp call(read, :workspace), do: Usage.with_default_caller(:setup, read)
+  defp call(read, team), do: Usage.with_default_caller(:setup, fn -> read.(team) end)
 end

@@ -34,8 +34,9 @@ defmodule SymphonyElixirWeb.ControlApiController do
   `usage_limit:anthropic:all`) `resume` is Try Now (`SymphonyElixir.Orchestrator.try_usage_limit_now/2`):
   the paused hold starts its canary at once, and the answer is Symphony's pause with the hold as it
   now stands (`usage_limit`, null once it cleared). No hold on `condition` is 404
-  `usage_limit_not_found`; a headroom hold, which the provider never refused, is 409
-  `usage_limit_headroom`.
+  `usage_limit_not_found`. A reserve (headroom) hold, which the provider never refused, is lifted
+  by the person at once: the held runs dispatch, the answer carries `lifted_by: "person"`, and the
+  hold is not placed again on that window until it resets or the reserve setting changes.
 
   `update_ready` (with `version`, a release's version) tells Symphony the menu bar app has that
   update downloaded and verified (`SymphonyElixir.Orchestrator.update_ready/2`): dispatch goes on,
@@ -63,17 +64,31 @@ defmodule SymphonyElixirWeb.ControlApiController do
   `provider_resumed` audit record, and answers 404 `provider_not_found`, naming it, for a provider
   no harness reaches.
 
-  The Director's moves from the Mac app's Inbox (`approve_plan`, `rework`, `restart`, `decisions`,
-  `changes`, `backlog`, `cancel`, `move`, `unblock`, `decide` and `undo`) are made by
+  `providers/:provider/reserve` (with `percent`, a whole percent from 1 to 100, or null for none)
+  sets where new runs on the provider stop (`execution.providers.<provider>.reserve`) in Symphony's
+  own `symphony.yml` (`SymphonyElixir.ProviderReserves`): the Director's "Stop new runs at" when the
+  app names no `symphony.yml` of its own. The orchestrator decides the provider's holds again in the
+  same call, and the answer is the provider with its `reserve` (a share, null for none) and
+  `percent`. A provider whose usage Symphony doesn't read, a missing `percent` or one out of range is
+  422 `invalid_request`, and a file Symphony can't change is 502 `config_error`; either leaves the
+  file as it is.
+
+  `tickets` creates a ticket in Symphony's record (`SymphonyElixir.TicketCreation`): `repo`,
+  `title`, `ask` and `priority`, and optionally `parent`, `depends_on` (a list) and one place in the
+  queue (`position`, `after` or `before`). It answers 201 with the new ticket's `issue_identifier`
+  and `issue_id` once its record is written; its Linear issue is created afterwards. A missing
+  field or an unknown repo, parent, dependency or neighbour is 422 `invalid_request`, a place that
+  breaks the queue 409 `move_not_allowed`, and nothing is written.
+
+  The Director's moves from the Mac app's Inbox (`restart`, `backlog`, `cancel`, `move`, `unblock`,
+  `decide` and `undo`) are made by
   `SymphonyElixir.DirectorMoves`:
   each takes `issue_identifier`, answers 409 when the ticket's state doesn't allow the move, 502
   `move_incomplete` when Linear took one of the move's two writes and refused the other, 502
   `restart_incomplete` when the reset behind `restart` stopped partway, and 200 with the states it
   moved between. `decide` answers a decision request: it takes the `picks`, the `question_id` they
   answer (the Inbox row's) or the `request_comment_id` of its request (still accepted, resolved to
-  its question), and the optional `move` the decision directs. `decisions` takes a plan's `picks`,
-  each with the `question_id` or the `request_comment_id` of the question it answers. Each pick of
-  either is a `question` and its `answer` (an option's label), with an optional `text`: the person's
+  its question), and the optional `move` the decision directs. Each pick is a `question` and its `answer` (an option's label), with an optional `text`: the person's
   own words. A pick with `text` answers in those words, as the Inbox's "Answer in my own words…"
   does: the Question is answered with them and the decision on the ticket shows them. An `answer`
   naming one of the Question's options stays the pick: the option decides what the answer does
@@ -158,6 +173,8 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   use Phoenix.Controller, formats: [:json]
 
+  plug(SymphonyElixirWeb.Plugs.TicketKey)
+
   require Logger
 
   alias Plug.Conn
@@ -170,11 +187,13 @@ defmodule SymphonyElixirWeb.ControlApiController do
     DirectorMoves,
     DirectorPriority,
     DirectorQueue,
-    DirectorRulings
+    DirectorRulings,
+    ProviderReserves
   }
 
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.{ConductorGate, Marks, Messages, Orchestrator, TicketMoves, TicketSignals, UpdateWindow}
+  alias SymphonyElixir.TicketCreation
   alias SymphonyElixir.TicketEvents.Types
   alias SymphonyElixirWeb.{Endpoint, Presenter, TicketEventsController}
 
@@ -231,9 +250,6 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   defp respond_resume(conn, {:error, {:usage_limit_not_found, condition}}),
     do: error_response(conn, 404, "usage_limit_not_found", "No usage limit holds Symphony on #{condition}")
-
-  defp respond_resume(conn, {:error, {:usage_limit_headroom, condition}}),
-    do: error_response(conn, 409, "usage_limit_headroom", "The hold on #{condition} keeps headroom; the provider never refused a run, so there is nothing to try")
 
   defp respond_resume(conn, result), do: respond(conn, result)
 
@@ -338,22 +354,8 @@ defmodule SymphonyElixirWeb.ControlApiController do
     end
   end
 
-  @spec approve_plan(Conn.t(), map()) :: Conn.t()
-  def approve_plan(conn, params), do: director_move(conn, :approve_plan, params, %{})
-
-  @spec rework(Conn.t(), map()) :: Conn.t()
-  def rework(conn, params), do: director_move(conn, :rework, params, %{reason: string_param(params["reason"])})
-
   @spec restart(Conn.t(), map()) :: Conn.t()
   def restart(conn, params), do: director_move(conn, :restart, params, %{reason: string_param(params["reason"])})
-
-  @spec decisions(Conn.t(), map()) :: Conn.t()
-  def decisions(conn, params) do
-    with {:ok, picks} <- own_words_picks(conn, params["picks"]), do: director_move(conn, :decisions, params, %{picks: picks})
-  end
-
-  @spec changes(Conn.t(), map()) :: Conn.t()
-  def changes(conn, params), do: director_move(conn, :changes, params, %{reason: string_param(params["reason"])})
 
   @spec backlog(Conn.t(), map()) :: Conn.t()
   def backlog(conn, params), do: director_move(conn, :backlog, params, %{note: string_param(params["note"])})
@@ -520,10 +522,36 @@ defmodule SymphonyElixirWeb.ControlApiController do
     end
   end
 
+  # A ticket created in Symphony's record, its Linear issue created afterwards (`TicketCreation.create/2`).
+  @spec create_ticket(Conn.t(), map()) :: Conn.t()
+  def create_ticket(conn, params) do
+    opts = [orchestrator: orchestrator(conn)] ++ Map.get(conn.assigns, :ticket_creation, [])
+
+    case TicketCreation.create(params, opts) do
+      {:ok, payload} -> conn |> put_status(201) |> json(payload)
+      {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
+      result -> respond_move(conn, nil, result)
+    end
+  end
+
   @spec slots(Conn.t(), map()) :: Conn.t()
   def slots(conn, params) do
     case DirectorQueue.set_slots(params["count"], [orchestrator: orchestrator(conn)] ++ Map.get(conn.assigns, :director_queue, [])) do
       {:ok, payload} -> json(conn, payload)
+      {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
+      {:error, {:config, message}} -> error_response(conn, 502, "config_error", message)
+    end
+  end
+
+  @spec provider_reserve(Conn.t(), map()) :: Conn.t()
+  def provider_reserve(conn, %{"provider" => provider} = params) do
+    opts = [orchestrator: orchestrator(conn)] ++ Map.get(conn.assigns, :provider_reserves, [])
+
+    with {:ok, percent} <- Map.fetch(params, "percent"),
+         {:ok, payload} <- ProviderReserves.set(provider, percent, opts) do
+      json(conn, payload)
+    else
+      :error -> error_response(conn, 422, "invalid_request", "Setting a reserve needs percent: a whole percent from 1 to 100, or null for none.")
       {:error, {:invalid, message}} -> error_response(conn, 422, "invalid_request", message)
       {:error, {:config, message}} -> error_response(conn, 502, "config_error", message)
     end
@@ -694,7 +722,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
     end
   end
 
-  # A plan's pick also names the Question it answers or the request comment it goes under. A pick's
+  # A pick also names the Question it answers or the request comment it goes under. A pick's
   # `text` is the person's own words: they are the answer, as the Inbox's write-in sends them, so
   # the Question service records them as the answer and the decision on the ticket shows them.
   # Words given with an option's label (not the own-words option) keep that label as the pick's
@@ -740,7 +768,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
   defp respond_move(conn, _identifier, {:error, {:store, message}}), do: error_response(conn, 502, "store_error", message)
 
   defp respond_move(conn, identifier, {:error, :issue_not_found}),
-    do: error_response(conn, 404, "issue_not_found", "#{identifier} was not found in Linear")
+    do: error_response(conn, 404, "issue_not_found", "#{identifier} has no record in Symphony")
 
   defp respond_move(conn, _identifier, {:error, {:linear, reason}}), do: respond_linear_error(conn, reason)
 
@@ -810,7 +838,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
     do: error_response(conn, 422, "invalid_request", "invalid_issue_id")
 
   defp respond_start(conn, identifier, {:error, :issue_not_found}),
-    do: error_response(conn, 404, "issue_not_found", "#{identifier} was not found in Linear")
+    do: error_response(conn, 404, "issue_not_found", "#{identifier} has no record in Symphony")
 
   defp respond_start(conn, _identifier, {:error, {:linear, reason}}),
     do: respond_linear_error(conn, {:linear, reason})

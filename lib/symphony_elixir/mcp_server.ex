@@ -975,6 +975,13 @@ defmodule SymphonyElixir.McpServer do
   # QA tools keep the timeouts their drivers set: a `qa_build` runs as long as its playbook allows.
   defp tool_timeout_ms("qa_" <> _rest, _context), do: :infinity
 
+  # `run_tests` stops its own commands at `TestRunner.timeout_ms/0`, so it outlives them by a minute
+  # and returns what they printed rather than being stopped first.
+  defp tool_timeout_ms("run_tests", _context), do: SymphonyElixir.TestRunner.timeout_ms() + 60_000
+
+  # `run_checks` likewise: its commands stop at `StaticChecks.timeout_ms/0`.
+  defp tool_timeout_ms("run_checks", _context), do: SymphonyElixir.StaticChecks.timeout_ms() + 60_000
+
   defp tool_timeout_ms(_tool, context) do
     Map.get_lazy(context, :mcp_tool_timeout_ms, &Config.mcp_tool_timeout_ms/0)
   end
@@ -1179,6 +1186,9 @@ defmodule SymphonyElixir.McpServer do
 
       {:hold, items, failure} ->
         DependencyGate.react_to_hold(Map.fetch!(context, :dependency_gate), items)
+        failure
+
+      {:refused, _reason, failure} ->
         failure
 
       {:audit_error, reason, failure} ->

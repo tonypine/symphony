@@ -28,18 +28,16 @@ An operation without a reason, or one that misses a field, is left out; you and 
   added, the ones left out are removed. One that would make it wait on itself is refused.
 Only sub-tickets that have not ended (not Done, not Canceled) change; an operation on one that
 ended, or on a ticket that is not a sub-ticket of this one, is not carried out, and you are told.
-Most turns change nothing: then leave `tree` empty.
 
 `plan`: null, or this ticket's whole plan written again (`reason`, `shape`, `layers`, `summary`,
 `text`, `checks`, `size`, as a plan is written), recorded as its next version. It never lists the
 sub-tickets: Symphony keeps that list, and only `tree` changes it. Keep the `id` of every check
-that still stands, give a new check no `id`, and do not rewrite an outcome the asks do not change.
+that still stands, give a new check no `id`, and change an outcome only with the `reason` that says why.
 {{plan_rule}}
 If you do list `sub_tickets` in it, Symphony reads them as the same changes: an entry with an
 `identifier` keeps that sub-ticket (with a new `ask` when you give one, and the `after` you give),
 one with no `identifier` is a new sub-ticket and needs a `title` and an `ask`, and the order of the
 entries is the order you want.
 
-`earlier_tries` in the facts lists what Symphony refused, or did not carry out, from earlier turns
-on this ticket, with the exact reason: never give the same answer again. The limits of how many
+The limits of how many
 sub-tickets a ticket may get, and how deep, are in `limits`.

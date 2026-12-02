@@ -6,7 +6,8 @@
 #
 # It lays the helper out as the QA build does (Contents/Helpers/SymphonyGallery, its fixtures in
 # Contents/Resources/GalleryResources) in a temporary folder, runs it from there, and checks that `--entries`,
-# `--check`, `--shot`, `--shot-all` and `--open`'s lookup read from that copy and nothing else. `make build-gallery` runs it.
+# `--check`, `--shot`, `--shot-all` and `--open`'s lookup read from that copy and nothing else, that Home's screen draws
+# in every variation, and that a picture it cannot write is reported, not a crash. `make build-gallery` runs it.
 set -eu
 
 macos="$(cd "$(dirname "$0")/.." && pwd)"
@@ -64,6 +65,45 @@ assert not too_big, "pictures taller than their window: " + ", ".join(too_big)
 changed = [name for name in drawn if open(os.path.join(first, name), "rb").read() != open(os.path.join(second, name), "rb").read()]
 assert not changed, "drawn otherwise the second time: " + ", ".join(changed)
 EOF
+
+# Home's screen, every variation, in light and in dark, at the laptop's width, the desktop's and a width in points
+# (TP-1684): each a readable PNG no taller than its window (at twice its size at most), as QA's `qa_gallery` asks.
+for width in laptop desktop 1400; do
+  "$helper" --shot home --width "$width" --out "$work/home" > "$work/home-$width.txt" 2> "$work/home-$width.err" ||
+    { cat "$work/home-$width.err" >&2; fail "--shot home --width $width exited $?"; }
+done
+python3 - "$work/entries.json" "$work/home" <<'EOF2' || fail "Home's screen was not drawn in every variation, appearance and width"
+import json, os, sys
+entries, folder = json.load(open(sys.argv[1]))["entries"], sys.argv[2]
+home = next(entry for entry in entries if entry["id"] == "home")
+windows = {"laptop": 900, "desktop": 1440, "1400": 875}
+missing, wrong = [], []
+for variation in home["variations"]:
+    for width, window in windows.items():
+        for appearance in ("light", "dark"):
+            name = f"{variation}-{width}-{appearance}.png"
+            path = os.path.join(folder, name)
+            if not os.path.exists(path):
+                missing.append(name)
+                continue
+            head = open(path, "rb").read(24)
+            w, h = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+            if head[:8] != b"\x89PNG\r\n\x1a\n" or not 0 < w <= 16384 or not 0 < h <= 2 * window:
+                wrong.append(f"{name} ({w}×{h})")
+assert not missing, "not drawn: " + ", ".join(missing)
+assert not wrong, "not a readable picture within its window: " + ", ".join(wrong)
+EOF2
+
+# A picture the gallery cannot write (its folder is a file) ends the run with exit 1 and the picture's name and why,
+# never a Swift fatal error: QA's `qa_gallery` carries that reason into its result.
+touch "$work/not-a-folder"
+status=0
+"$helper" --shot home --variation home-unavailable --width laptop --appearance dark --out "$work/not-a-folder" \
+  > "$work/unwritable.txt" 2>&1 || status=$?
+[ "$status" = 1 ] || { cat "$work/unwritable.txt" >&2; fail "an unwritable picture exited $status, not 1"; }
+grep -q 'Could not write home-unavailable-laptop-dark.png: .*not-a-folder' "$work/unwritable.txt" ||
+  { cat "$work/unwritable.txt" >&2; fail "an unwritable picture was not named with why"; }
+if grep -q 'Fatal error' "$work/unwritable.txt"; then cat "$work/unwritable.txt" >&2; fail "an unwritable picture crashed the gallery"; fi
 
 # `--open` reads every story before it opens its window; an entry it does not know stops it there, with the list.
 if "$helper" --open no-such-entry > "$work/open.txt" 2>&1; then fail "--open no-such-entry opened a window"; fi

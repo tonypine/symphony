@@ -12,7 +12,10 @@ defmodule SymphonyElixir.EpicReviewTest do
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SelfHeal
+  alias SymphonyElixir.TicketChecks
+  alias SymphonyElixir.TicketPlan
   alias SymphonyElixir.TicketSignals
+  alias SymphonyElixirWeb.Presenter
 
   @repo_key "repo-epic-review"
   @issue_id "issue-epic-review"
@@ -20,8 +23,23 @@ defmodule SymphonyElixir.EpicReviewTest do
   @symphony_repo_key "repo-symphony"
   @sha "c0ffee00112233445566778899aabbccddeeff00"
   @workspace "/tmp/workspaces/TP-823"
-  # The epic's checklist row, checked by the review.
-  @checked_row %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], checklist: true}
+  # A step resolving the check `c1` of the epic's plan.
+  @checked_row %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], check: "c1"}
+
+  @plan %{shape: "single", layers: ["engine"], summary: "The epic.", text: "Land it.", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+
+  # The orchestrator the ticket page reads its snapshot from, holding nothing running.
+  defmodule SnapshotOrchestrator do
+    use GenServer
+
+    def start_link(snapshot), do: GenServer.start_link(__MODULE__, snapshot)
+
+    @impl true
+    def init(snapshot), do: {:ok, snapshot}
+
+    @impl true
+    def handle_call(:snapshot, _from, snapshot), do: {:reply, snapshot, snapshot}
+  end
 
   defmodule FakeQaAgent do
     def run(job, settings, opts) do
@@ -34,7 +52,7 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     defp checked_row do
-      %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], checklist: true}
+      %{name: "The settings window opens", status: "pass", details: "Opened it.", evidence: [], check: "c1"}
     end
   end
 
@@ -60,14 +78,38 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
   end
 
+  # Symphony's record, as the follow-ups are created in it (`SymphonyElixir.TicketCreation.file/2`),
+  # refusing the follow-ups whose titles the test names, as a store that is down would.
+  defmodule FilingStore do
+    def create_ticket(repo_key, identity, build, opts) do
+      %{title: title} = build.(%{ticket_id: "probe", identifier: "PROBE-0"})
+
+      if title in Process.get(:epic_refused_titles, []),
+        do: {:error, :store_down},
+        else: RunStore.create_ticket(repo_key, identity, build, opts)
+    end
+  end
+
   setup do
-    write_workflow_file!(Workflow.workflow_file_path())
+    path = Workflow.workflow_file_path()
+
+    # The epic belongs to its own configured repository on its record, as in production: the
+    # follow-up filing finds the repository there (`SymphonyElixir.AgentTools.TicketRepo`).
+    repos =
+      for {name, team} <- [{"default", "Test"}, {@repo_key, "Epic"}],
+          do: %{"name" => name, "path" => Path.dirname(path), "workflow" => Path.basename(path), "team" => team}
+
+    write_workflow_file!(path, repos: repos)
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     for id <- [@issue_id, @other_issue_id] do
       RunStore.delete_ticket_state(id)
       on_exit(fn -> RunStore.delete_ticket_state(id) end)
     end
+
+    :ok = put_ticket_record(@issue_id, @repo_key)
+    # The epic's Urgent priority, which its follow-ups take, is on its record.
+    :ok = RunStore.update_ticket_state(@issue_id, %{priority: 1})
 
     on_exit(fn ->
       Application.delete_env(:symphony_elixir, :memory_tracker_recipient)
@@ -76,6 +118,23 @@ defmodule SymphonyElixir.EpicReviewTest do
 
     :ok
   end
+
+  # Writes a version of the epic's plan in Symphony's record, with these checks.
+  defp plan!(checks, opts \\ []) do
+    {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(@plan, :checks, checks), opts)
+    :ok
+  end
+
+  # A groomed epic reaches its review only through the `Epic Review` state (`SymphonyElixir.RunKind`).
+  defp review_epic(attrs \\ %{}), do: epic(Map.put(attrs, :state, "Epic Review"))
+
+  defp outcome(id, statement), do: %{id: id, kind: "outcome", statement: statement, proof: "test"}
+
+  defp step(check, status, name \\ nil), do: %{name: name || "Step for #{check}", status: status, details: "Checked #{check}.", evidence: [], check: check}
+
+  defp check_states, do: Map.new(TicketChecks.list(@issue_id), &{&1.id, &1.state})
+
+  defp proofs, do: RunStore.list_ticket_events(@issue_id, types: ["check.proved"])
 
   defp settings!(extra \\ %{}) do
     assert {:ok, settings} =
@@ -115,12 +174,9 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
   end
 
-  # Answers the epic's comments, the sub-issue scope, sub-issue creation and the report comment.
+  # Answers the epic's comments and the report comment.
   defp linear_client(opts \\ []) do
     recipient = self()
-    create_result = Keyword.get(opts, :create)
-    states = Keyword.get(opts, :states, [%{"id" => "state-todo", "name" => "Todo", "type" => "unstarted"}])
-    children = Keyword.get(opts, :children, [])
 
     fn query, variables, _opts ->
       send(recipient, {:linear, query, variables})
@@ -131,38 +187,20 @@ defmodule SymphonyElixir.EpicReviewTest do
 
         query =~ "SymphonyAgentAddComment" ->
           {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => "c-#{variables.issueId}"}}}}}
-
-        query =~ "SymphonyAgentSubissueScope" ->
-          {:ok,
-           %{
-             "data" => %{
-               "issue" => %{
-                 "id" => @issue_id,
-                 "priority" => 1,
-                 "team" => %{"id" => "team-1", "states" => %{"nodes" => states}},
-                 "children" => %{"nodes" => children}
-               }
-             }
-           }}
-
-        query =~ "SymphonyAgentCreateSubissue" ->
-          create_answer(create_result, variables.input)
       end
     end
   end
 
-  # The fake's answer to a sub-issue creation: a fresh issue, unless the test names one.
-  defp create_answer(fun, input) when is_function(fun, 1), do: fun.(input) || create_answer(nil, input)
+  # The epic's record lists `children` as its sub-tickets, each on Symphony's records too.
+  defp children!(children) do
+    # A sub-ticket is one whose record names the epic as parent.
+    parent = %{identifier: "TP-823"}
 
-  defp create_answer(nil, _input) do
-    n = System.unique_integer([:positive])
-    created_issue("new-#{n}", "TP-9#{n}")
+    for %{id: id, identifier: identifier} <- children do
+      record = %{repo_key: @repo_key, issue_id: id, issue_identifier: identifier, phase: "Todo", parent: parent}
+      :ok = RunStore.put_ticket_state(record)
+    end
   end
-
-  defp create_answer(result, _input), do: result
-
-  defp created_issue(id, identifier),
-    do: {:ok, %{"data" => %{"issueCreate" => %{"success" => true, "issue" => %{"id" => id, "identifier" => identifier}}}}}
 
   defp verdict_runs do
     for event <- RunStore.list_ticket_events(@issue_id, types: ["verdict.recorded"]) do
@@ -188,7 +226,9 @@ defmodule SymphonyElixir.EpicReviewTest do
       symphony_repo_key: @symphony_repo_key,
       git: git(),
       gh_runner: gh_runner([]),
-      linear_client: linear_client()
+      linear_client: linear_client(),
+      # The follow-ups' Linear issues are left to the reconcile: no Linear create is sent here.
+      creation: [linear: :later, store: FilingStore]
     ]
   end
 
@@ -239,45 +279,41 @@ defmodule SymphonyElixir.EpicReviewTest do
     for {:memory_tracker_comment, issue_id, body} <- messages, do: {issue_id, body}
   end
 
-  # The stored dependencies the follow-ups got, as `{blocker id, blocked id}`, among the tickets
-  # `on_records/1` put on Symphony's records. No Linear blocker link is ever written.
+  # The stored dependencies the follow-ups got, as `{blocker, blocked}`: a follow-up by its title
+  # after "Epic review fails: ", any other ticket by its identifier. No Linear link is ever written.
   defp relations do
     refute Enum.any?(peek(), &match?({:linear, _query, %{input: %{"type" => "blocks"}}}, &1))
+    names = Map.new(created_subissues(), &{&1["id"], short(&1["title"])})
 
-    for id <- Process.get(:on_records, []),
-        %{} = record <- [RunStore.get_ticket_state(id)],
-        %{issue_id: blocker} <- SymphonyElixir.TicketState.normalize(record).depends_on,
-        do: {blocker, id}
+    for follow_up <- created_subissues(),
+        %{issue_id: blocker, identifier: identifier} <- follow_up["depends_on"],
+        do: {Map.get(names, blocker, identifier), short(follow_up["title"])}
   end
 
-  # Puts the tickets `ids` on Symphony's records, as the review's read-back does in production, so a
-  # follow-up's dependency between them can be stored.
-  defp on_records(ids) do
-    for id <- ids do
-      RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: id, issue_identifier: id, phase: "Todo"})
-      on_exit(fn -> RunStore.delete_ticket_state(id) end)
-    end
+  defp short(title), do: String.replace_prefix(title, "Epic review fails: ", "")
 
-    Process.put(:on_records, ids)
-  end
-
-  # Files each follow-up named in `tickets` (title => `{id, identifier}` or an error) as that
-  # ticket, and any other one as the fake's default.
-  defp create_by_title(tickets) do
-    fn %{"title" => title} ->
-      case Map.get(tickets, title) do
-        {:error, _reason} = error -> error
-        {id, identifier} -> created_issue(id, identifier)
-        nil -> nil
-      end
-    end
-  end
-
-  defp created_subissues(messages \\ peek()) do
-    messages
-    |> Enum.flat_map(fn
-      {:linear, query, %{input: input}} -> if query =~ "SymphonyAgentCreateSubissue", do: [input], else: []
-      _message -> []
+  # The follow-ups the review filed under the epic, in the order they were created, as Symphony's
+  # record holds them (`SymphonyElixir.TicketCreation.file/2`).
+  defp created_subissues do
+    RunStore.list_all_ticket_states()
+    |> Enum.map(&SymphonyElixir.TicketState.normalize/1)
+    |> Enum.filter(&(match?(%{parent: %{identifier: @issue_id}}, &1) or match?(%{parent: %{identifier: "TP-823"}}, &1)))
+    # A sub-ticket the test put on the record itself (`children!/1`) was not filed: it has no creation time.
+    |> Enum.reject(&is_nil(&1.created_at))
+    |> Enum.sort_by(&{&1.created_at, &1.issue_identifier}, fn {a, x}, {b, y} ->
+      DateTime.compare(a, b) == :lt or (a == b and x <= y)
+    end)
+    |> Enum.map(fn record ->
+      %{
+        "id" => record.issue_id,
+        "identifier" => record.issue_identifier,
+        "title" => record.title,
+        "description" => record.description,
+        "priority" => record.priority,
+        "state" => record.phase,
+        "linear_behind" => SymphonyElixir.TicketState.linear_behind?(record),
+        "depends_on" => record.depends_on
+      }
     end)
   end
 
@@ -311,9 +347,9 @@ defmodule SymphonyElixir.EpicReviewTest do
       refute EpicReview.epic_review_run?(epic(%{labels: []}), settings!())
       # Every child re-parented to another epic while it waits: none left, so it closes out.
       assert EpicReview.epic_review_run?(epic(%{sub_issues: []}), settings!())
-      # No sub-issues outside the waiting state: no plan yet, the plan run's.
+      # No sub-issues outside the waiting state: not ready for its close.
       refute EpicReview.epic_review_run?(epic(%{state: "In Progress", sub_issues: []}), settings!())
-      refute EpicReview.epic_review_run?(epic(%{state: "Rework"}), settings!())
+      assert EpicReview.epic_review_run?(epic(%{state: "Rework"}), settings!())
       refute EpicReview.epic_review_run?(%Issue{id: "x", state: nil}, settings!())
     end
 
@@ -341,6 +377,7 @@ defmodule SymphonyElixir.EpicReviewTest do
 
   describe "checks/2" do
     test "lists what the review must account for, with attention where there is something to answer" do
+      :ok = plan!([outcome("c1", "The settings window opens.")])
       :ok = SymphonyElixir.TicketPullRequest.record_created(@repo_key, @issue_id, "https://github.com/acme/app/pull/7", "auto/TP-823")
       issue = epic(%{comments: [%{id: "c1", body: "Please check the settings window.", author: "kim"}]})
 
@@ -350,12 +387,12 @@ defmodule SymphonyElixir.EpicReviewTest do
                %{name: :artifacts, status: :ok, detail: "all 1 sub-issue(s) terminal"},
                %{name: :comments, status: :attention, detail: comments_detail},
                %{name: :pull_requests, status: :attention, detail: pr_detail},
-               %{name: :checklist, status: :ok, detail: checklist_detail}
+               %{name: :plan_checks, status: :ok, detail: checks_detail}
              ] = checks
 
       assert comments_detail =~ "1 comment(s) to account for, the newest from kim"
       assert pr_detail =~ "https://github.com/acme/app/pull/7"
-      assert checklist_detail =~ "1 checklist row(s) for the review to resolve"
+      assert checks_detail == "1 check(s) of the epic's plan for the review to resolve, 1 still open"
     end
 
     test "the pull-request check lists the epic's PR from Symphony's record, and none once it merged" do
@@ -372,14 +409,14 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert %{status: :ok} = Enum.find(checks, &(&1.name == :pull_requests))
     end
 
-    test "an epic with nothing recorded and no checklist rows lists all four as evidence to derive" do
+    test "an epic with nothing recorded and no plan on the record lists all four as evidence to derive" do
       issue = epic(%{description: "Just context.", comments: [%{id: "c1"}]})
 
       assert {:ok, checks} = EpicReview.checks(issue, settings!())
 
       assert Enum.map(checks, & &1.status) == [:ok, :attention, :ok, :attention]
       assert Enum.at(checks, 1).detail =~ "the newest from unknown"
-      assert Enum.at(checks, 3).detail =~ "no checklist row in the epic's description"
+      assert Enum.at(checks, 3).detail =~ "the epic holds no checks in Symphony's record"
     end
 
     test "an open sub-issue makes the epic not reviewable yet" do
@@ -389,14 +426,39 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert reason == "sub-issues still open: TP-824, TP-825"
     end
 
-    test "an epic with no description at all counts no checklist rows" do
-      assert {:ok, checks} = EpicReview.checks(epic(%{description: nil}), settings!())
+    test "the plan's checks are what the review resolves, whatever list rows the description holds" do
+      rows = "## Acceptance criteria\n\n- [ ] One\n- [ ] Two\n- [ ] Three\n* Four\n1. Five\n"
 
-      assert Enum.at(checks, 3) == %{
-               name: :checklist,
+      assert {:ok, without_plan} = EpicReview.checks(epic(%{description: rows}), settings!())
+      assert {:ok, ^without_plan} = EpicReview.checks(epic(%{description: nil}), settings!())
+
+      assert Enum.at(without_plan, 3) == %{
+               name: :plan_checks,
                status: :attention,
-               detail: "no checklist row in the epic's description: the review derives them from it"
+               detail: "the epic holds no checks in Symphony's record: the review judges it from its ask, plan documents and journeys"
              }
+
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+      {:ok, _proof} = TicketChecks.prove(@repo_key, @issue_id, %{check_id: "c2", by: "test", test: "export_test.exs"})
+
+      assert {:ok, with_plan} = EpicReview.checks(epic(%{description: rows}), settings!())
+      assert {:ok, ^with_plan} = EpicReview.checks(epic(%{description: nil}), settings!())
+      assert Enum.at(with_plan, 3).detail == "2 check(s) of the epic's plan for the review to resolve, 1 still open"
+
+      agent_result(:pass, %{steps: [step("c1", "pass"), step("c2", "pass")]})
+      assert :ok = run(review_epic(%{description: rows}))
+
+      assert_received {:qa_agent_run, job, _settings, _opts}
+      assert job.epic_checks == [%{id: "c1", statement: "The settings window opens."}, %{id: "c2", statement: "The export works."}]
+      assert [%{outcome: "pass"}] = verdicts()
+    end
+
+    test "a waived check is not one the review has to resolve" do
+      :ok = plan!([outcome("c1", "The settings window opens."), %{id: "c2", kind: "evidence", statement: "A file.", proof: "attached"}])
+      {:ok, _waiver} = TicketChecks.waive(@repo_key, @issue_id, "c2", "Not needed.")
+
+      assert {:ok, checks} = EpicReview.checks(epic(), settings!())
+      assert Enum.at(checks, 3).detail == "1 check(s) of the epic's plan for the review to resolve, 1 still open"
     end
 
     test "a tracker config that names no terminal states leaves every child open" do
@@ -408,7 +470,6 @@ defmodule SymphonyElixir.EpicReviewTest do
   describe "run/3 when the review does not apply" do
     test "skips every other ticket without reading anything" do
       assert :skip = run(epic(%{labels: []}))
-      assert :skip = run(epic(%{state: "Rework"}))
       assert :skip = run(%{}, [])
 
       assert :skip = EpicReview.run(epic(), nil, default_opts())
@@ -539,12 +600,12 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert [%{"title" => "Epic review finding: The export button is absent"}] = created_subissues()
     end
 
-    test "gaps are filed as follow-ups in Todo and the parent goes back to the waiting state" do
+    test "gaps are filed as follow-ups in Todo, under the repository of the epic's record, and the parent goes back to the waiting state (TP-1708)" do
       agent_result(:fail, %{
         summary: "The settings window is missing.",
         steps: [
           %{name: "Open Settings", status: "pass", details: "The window opened.", evidence: []},
-          %{name: "Settings shows the API key field", status: "fail", details: "There is no field.", evidence: ["https://uploads.linear.test/s2.png"], checklist: true}
+          %{name: "Settings shows the API key field", status: "fail", details: "There is no field.", evidence: ["https://uploads.linear.test/s2.png"], check: "c1"}
         ]
       })
 
@@ -552,8 +613,9 @@ defmodule SymphonyElixir.EpicReviewTest do
 
       assert [input] = created_subissues()
 
-      assert input["stateId"] == "state-todo"
-      assert input["parentId"] == @issue_id
+      # Created in Symphony's record, under the epic, its Linear issue left for later.
+      assert input["state"] == "Todo"
+      assert input["linear_behind"]
       # The epic's Urgent priority, so `tickets.priorities: [urgent]` dispatches the follow-up.
       assert input["priority"] == 1
       assert input["title"] == "Epic review fails: Settings shows the API key field"
@@ -566,6 +628,9 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert [%{head_sha: @sha, outcome: "fail"} | _] = verdicts()
 
       assert [%{name: "epic_review", details: %{signal: "epic_review_gaps", filed: 1}} | _] = signals()
+
+      # The filing is handed the epic, not a repo key, and records under its record's repository.
+      assert [%{repo_key: @repo_key}] = RunStore.list_ticket_events(@issue_id, types: ["ticket.filed"])
 
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "**Verdict:** fail → TP-823 Waiting on sub-tickets"
@@ -588,14 +653,15 @@ defmodule SymphonyElixir.EpicReviewTest do
 
     test "gaps none of which could be filed are a block, not a waiting state with nothing to wait on" do
       agent_result(:fail, %{summary: "Missing.", findings: ["The export button is absent"]})
-      down = linear_client(create: {:error, :linear_down})
+      Process.put(:epic_refused_titles, ["Epic review finding: The export button is absent"])
 
       log =
         capture_log(fn ->
-          assert :ok = run(epic(), linear_client: down)
+          assert :ok = run(epic())
         end)
 
-      assert log =~ "Failed to file an epic review follow-up for TP-823: :linear_down"
+      assert log =~ "Failed to file an epic review follow-up for TP-823: {:subissue_not_created"
+      assert log =~ ":store_down"
 
       assert [{@issue_id, "Epic Review"}] = state_updates()
 
@@ -618,13 +684,13 @@ defmodule SymphonyElixir.EpicReviewTest do
             evidence: ["https://uploads.linear.test/today-wide.png"],
             defect: "Split view wider than the window on Today"
           },
-          %{name: "Settings shows the API key field", status: "fail", details: "No field.", evidence: ["https://uploads.linear.test/s2.png"], checklist: true},
+          %{name: "Settings shows the API key field", status: "fail", details: "No field.", evidence: ["https://uploads.linear.test/s2.png"], check: "c1"},
           %{
             name: "Plan level: the overall app wrapper",
             status: "fail",
             details: "Fails on Today (see the design check).",
             evidence: ["https://uploads.linear.test/today-inspector.png"],
-            checklist: true,
+            check: "c1",
             defect: " split view wider than the window on today "
           }
         ]
@@ -687,18 +753,7 @@ defmodule SymphonyElixir.EpicReviewTest do
         ]
       })
 
-      client =
-        linear_client(
-          create:
-            create_by_title(%{
-              "Epic review fails: QA can serve a prepared checkout" => {"tool-id", "TP-950"},
-              "Epic review fails: No walkthrough" => {"walk-id", "TP-951"},
-              "Epic review fails: Check the walkthrough" => {"check-id", "TP-952"}
-            })
-        )
-
-      on_records(["tool-id", "walk-id", "check-id"])
-      assert :ok = run(epic(), linear_client: client)
+      assert :ok = run(epic())
 
       assert Enum.map(created_subissues(), & &1["title"]) == [
                "Epic review fails: QA can serve a prepared checkout",
@@ -706,7 +761,7 @@ defmodule SymphonyElixir.EpicReviewTest do
                "Epic review fails: Check the walkthrough"
              ]
 
-      assert relations() == [{"tool-id", "walk-id"}, {"walk-id", "check-id"}]
+      assert relations() == [{"QA can serve a prepared checkout", "No walkthrough"}, {"No walkthrough", "Check the walkthrough"}]
     end
 
     test "a gap that waits on another gap of the same answer is filed after it, blocked by it" do
@@ -714,22 +769,12 @@ defmodule SymphonyElixir.EpicReviewTest do
         summary: "The walkthrough needs a QA tool that is not there.",
         steps: [
           @checked_row,
-          %{name: "Record the Add Repo walkthrough", status: "fail", details: "No QA run.", evidence: [], checklist: true, gap: "G2", blocked_by: [" g1 "]},
+          %{name: "Record the Add Repo walkthrough", status: "fail", details: "No QA run.", evidence: [], check: "c1", gap: "G2", blocked_by: [" g1 "]},
           %{name: "QA can serve a prepared checkout", status: "fail", details: "No tool.", evidence: [], gap: "G1"}
         ]
       })
 
-      client =
-        linear_client(
-          create:
-            create_by_title(%{
-              "Epic review fails: QA can serve a prepared checkout" => {"tool-id", "TP-950"},
-              "Epic review fails: Record the Add Repo walkthrough" => {"walk-id", "TP-951"}
-            })
-        )
-
-      on_records(["tool-id", "walk-id"])
-      assert :ok = run(epic(), linear_client: client)
+      assert :ok = run(epic())
 
       # The blocker is filed first, whatever order the answer listed them in.
       assert Enum.map(created_subissues(), & &1["title"]) == [
@@ -737,13 +782,15 @@ defmodule SymphonyElixir.EpicReviewTest do
                "Epic review fails: Record the Add Repo walkthrough"
              ]
 
-      assert relations() == [{"tool-id", "walk-id"}]
+      assert relations() == [{"QA can serve a prepared checkout", "Record the Add Repo walkthrough"}]
       assert [{@issue_id, "Epic Review"}, {@issue_id, "Waiting on sub-tickets"}] = state_updates()
       assert [%{name: "epic_review", details: %{signal: "epic_review_gaps", filed: 2}} | _] = signals()
 
+      # Each follow-up is named by the Symphony identifier it was created with.
+      [%{"identifier" => tool}, %{"identifier" => walk}] = created_subissues()
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "- TP-950 Epic review fails: QA can serve a prepared checkout\n"
-      assert report =~ "- TP-951 Epic review fails: Record the Add Repo walkthrough (blocked by TP-950)"
+      assert report =~ "- #{tool} Epic review fails: QA can serve a prepared checkout\n"
+      assert report =~ "- #{walk} Epic review fails: Record the Add Repo walkthrough (blocked by #{tool})"
     end
 
     test "a gap that waits on a ticket of the epic is filed blocked by that ticket" do
@@ -752,18 +799,15 @@ defmodule SymphonyElixir.EpicReviewTest do
         steps: [%{name: "Record the walkthrough", status: "fail", details: "Not yet.", evidence: [], blocked_by: ["tp-824"]}]
       })
 
-      client =
-        linear_client(
-          children: [%{"id" => "child-1", "identifier" => "TP-824"}],
-          create: create_by_title(%{"Epic review fails: Record the walkthrough" => {"walk-id", "TP-951"}})
-        )
-
-      on_records(["child-1", "walk-id"])
-      assert :ok = run(epic(), linear_client: client)
+      children!([%{id: "child-1", identifier: "TP-824", state: "Done"}])
+      # The epic's record names it, so its sub-tickets (the records that name it as parent) are found.
+      epic_record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-823", phase: "Waiting on sub-tickets"}
+      :ok = RunStore.put_ticket_state(epic_record)
+      assert :ok = run(epic())
 
       assert [input] = created_subissues()
       assert input["title"] == "Epic review fails: Record the walkthrough"
-      assert [{"child-1", "walk-id"}] = relations()
+      assert [{"TP-824", "Record the walkthrough"}] = relations()
     end
 
     test "a gap whose blocker is neither in the epic nor in the answer is filed without it, and logged" do
@@ -793,13 +837,10 @@ defmodule SymphonyElixir.EpicReviewTest do
         ]
       })
 
-      client = linear_client(create: create_by_title(%{"Epic review fails: First" => {"first-id", "TP-950"}, "Epic review fails: Second" => {"second-id", "TP-951"}}))
-
-      on_records(["first-id", "second-id"])
-      log = capture_log(fn -> assert :ok = run(epic(), linear_client: client) end)
+      log = capture_log(fn -> assert :ok = run(epic()) end)
 
       assert Enum.map(created_subissues(), & &1["title"]) == ["Epic review fails: First", "Epic review fails: Second"]
-      assert relations() == [{"first-id", "second-id"}]
+      assert relations() == [{"First", "Second"}]
       assert log =~ ~s(names "G2" as its blocker, but the gaps wait on each other)
     end
 
@@ -812,17 +853,17 @@ defmodule SymphonyElixir.EpicReviewTest do
         ]
       })
 
-      client = linear_client(create: create_by_title(%{"Epic review fails: Make the tool" => {:error, :linear_down}}))
+      Process.put(:epic_refused_titles, ["Epic review fails: Make the tool"])
 
-      log = capture_log(fn -> assert :ok = run(epic(), linear_client: client) end)
+      log = capture_log(fn -> assert :ok = run(epic()) end)
 
       assert relations() == []
-      assert log =~ "Failed to file an epic review follow-up for TP-823: :linear_down"
+      assert log =~ "Failed to file an epic review follow-up for TP-823: {:subissue_not_created"
       assert log =~ ~s(names "G1" as its blocker, but its gap could not be filed)
       assert [%{name: "epic_review", details: %{signal: "epic_review_gaps", filed: 1}} | _] = signals()
     end
 
-    test "a ticket of the epic that Linear no longer lists under it is left out, and the gap still filed" do
+    test "a ticket of the epic that its record no longer lists under it is left out, and the gap still filed" do
       agent_result(:fail, %{
         summary: "Missing.",
         steps: [%{name: "Record the walkthrough", status: "fail", details: "", evidence: [], blocked_by: ["TP-824"]}]
@@ -833,82 +874,69 @@ defmodule SymphonyElixir.EpicReviewTest do
       # Refused before anything was created, then filed without the relation.
       assert [_input] = created_subissues()
       assert relations() == []
-      assert log =~ ~s(names "TP-824" as its blocker, but Linear does not list it under TP-823)
+      assert log =~ ~s(names "TP-824" as its blocker, but Symphony's record does not list it under TP-823)
       assert [%{name: "epic_review", details: %{signal: "epic_review_gaps", filed: 1}} | _] = signals()
     end
 
-    test "a follow-up whose dependency could not be stored still counts as filed" do
-      agent_result(:fail, %{
-        summary: "Missing.",
-        steps: [%{name: "Record the walkthrough", status: "fail", details: "", evidence: [], blocked_by: ["TP-824"]}]
-      })
-
-      client =
-        linear_client(
-          children: [%{"id" => "child-1", "identifier" => "TP-824"}],
-          # Neither ticket is on Symphony's records, so the store refuses the dependency.
-          create: create_by_title(%{"Epic review fails: Record the walkthrough" => {"walk-id", "TP-951"}})
-        )
-
-      log = capture_log(fn -> assert :ok = run(epic(), linear_client: client) end)
-
-      assert [_input] = created_subissues()
-      assert log =~ "Filed epic review follow-up TP-951 for TP-823 without its blocker TP-824"
-      assert [%{name: "epic_review", details: %{signal: "epic_review_gaps", filed: 1}} | _] = signals()
-
-      assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "- TP-951 Epic review fails: Record the walkthrough\n"
-    end
-
-    test "a team with no Todo state leaves the gaps unfiled and blocks the run" do
+    test "a follow-up is filed while Linear refuses every create: it is on the record, its Linear copy behind" do
       agent_result(:fail, %{summary: "Missing.", findings: ["The export button is absent"]})
-      states = [%{"id" => "state-backlog", "name" => "Backlog", "type" => "backlog"}]
+      Application.put_env(:symphony_elixir, :memory_tracker_create_issue_result, {:error, :linear_down})
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_create_issue_result) end)
 
-      log =
-        capture_log(fn ->
-          assert :ok = run(epic(), linear_client: linear_client(states: states))
-        end)
+      capture_log(fn -> assert :ok = run(epic(), creation: [linear: :sync]) end)
 
-      assert log =~ "child_state_not_found"
-      assert [{@issue_id, "Epic Review"}] = state_updates()
+      assert [%{"identifier" => identifier, "state" => "Todo", "linear_behind" => true}] = created_subissues()
+      assert [{@issue_id, "Epic Review"}, {@issue_id, "Waiting on sub-tickets"}] = state_updates()
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "- #{identifier} Epic review finding: The export button is absent"
     end
 
-    test "a pass that resolved no checklist row of the epic is blocked, not done" do
+    test "a pass that resolved no check of the epic's plan is blocked, not done" do
+      :ok = plan!([outcome("c1", "The settings window opens.")])
+
       agent_result(:pass, %{summary: "All good.", steps: [%{name: "Look around", status: "pass", details: "Fine.", evidence: []}]})
 
-      assert :ok = run(epic())
+      assert :ok = run(review_epic())
 
-      assert [{@issue_id, "Epic Review"}] = state_updates()
+      assert state_updates() == []
       assert [%{outcome: "blocked"} | _] = verdicts()
 
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "answered pass without a verdict on any row of TP-823's checklist"
+      assert report =~ "answered pass without a verdict on any check of TP-823's plan"
+      assert check_states() == %{"c1" => :open}
+      assert proofs() == []
     end
 
-    test "a pass that skipped most of the epic's checklist rows is blocked with the rows named" do
-      description = """
-      ## Acceptance criteria
-
-      - [ ] One
-      - [ ] Two
-      - [ ] Three
-      """
+    test "a pass that left most of the plan's checks unresolved is blocked with the checks named" do
+      :ok = plan!(for id <- ~w(c1 c2 c3 c4 c5 c6 c7 c8), do: outcome(id, "Check #{id}."))
 
       agent_result(:pass, %{
         summary: "Mostly fine.",
-        steps: [
-          %{name: "One", status: "pass", details: "Fine.", evidence: [], checklist: true},
-          %{name: "Two", status: "skipped", details: "Could not check.", evidence: [], checklist: true},
-          %{name: "Three", status: "blocked", details: "No access.", evidence: [], checklist: true}
-        ]
+        steps: [step("c1", "pass"), step("c2", "fail"), step("c3", "skipped"), step("c4", "blocked"), step("c5", "unprovable")]
       })
 
-      assert :ok = run(epic(%{description: description}))
+      assert :ok = run(review_epic())
 
       assert [%{outcome: "blocked"} | _] = verdicts()
 
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "did not check 2 of the 3 rows of TP-823's checklist: Two; Three"
+      assert report =~ "did not resolve 6 of the 8 checks of TP-823's plan: c3, c4, c5, c6, c7 and 1 more"
+      assert proofs() == []
+    end
+
+    test "a pass that resolved most of the plan's checks proves the ones it found met" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works."), outcome("c3", "The import works.")])
+
+      agent_result(:pass, %{steps: [step("c1", "pass", "Open settings"), step("c1", "pass", "Close settings"), step("c2", "pass"), step("c3", "skipped")]})
+
+      assert :ok = run(review_epic())
+
+      assert [{@issue_id, "Done"}] = state_updates()
+      assert check_states() == %{"c1" => :proved, "c2" => :proved, "c3" => :open}
+
+      assert %{proved_by: proved_by} = Enum.find(TicketChecks.list(@issue_id), &(&1.id == "c1"))
+      assert %{by: "qa", head: @sha, run_id: "run-1"} = proved_by
+      assert proved_by.details == "Epic review on c0ffee001122: Open settings: Checked c1.; Close settings: Checked c1."
     end
 
     test "a move that fails is reported as an error for the next tick" do
@@ -919,13 +947,100 @@ defmodule SymphonyElixir.EpicReviewTest do
       Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result)
     end
 
-    test "an epic with no checklist rows of its own passes without the row rule" do
+    test "an epic with no plan checks passes without the rule, and proves nothing" do
       agent_result(:pass, %{summary: "Nothing to check off."})
 
       assert :ok = run(epic(%{description: "Just context."}))
 
       assert [{@issue_id, "Epic Review"}, {@issue_id, "Done"}] = state_updates()
       assert [%{outcome: "pass"} | _] = verdicts()
+      assert proofs() == []
+    end
+
+    test "a fail proves the checks found met and leaves the others open for their follow-ups" do
+      :ok =
+        plan!([
+          outcome("c1", "The settings window opens."),
+          outcome("c2", "The export works."),
+          outcome("c3", "The import works."),
+          outcome("c4", "The sync works.")
+        ])
+
+      agent_result(:fail, %{
+        summary: "The export is missing.",
+        findings: ["The export button is absent"],
+        steps: [
+          %{step("c1", "pass", "Open settings") | details: ""},
+          step("c2", "fail", "Export"),
+          step("c3", "pass", "Import opens"),
+          step("c3", "fail", "Import saves")
+        ]
+      })
+
+      assert :ok = run(review_epic())
+
+      assert [%{outcome: "fail"}] = verdicts()
+      assert [_followup | _] = created_subissues()
+      assert check_states() == %{"c1" => :proved, "c2" => :open, "c3" => :open, "c4" => :open}
+      assert [%{head_sha: @sha, payload: %{check_id: "c1", by: "qa", details: "Epic review on c0ffee001122: Open settings"}}] = proofs()
+    end
+
+    test "a pass carried on the same commit records no proof a second time" do
+      :ok = plan!([outcome("c1", "The settings window opens.")])
+
+      assert :ok = run(review_epic())
+      assert [%{payload: %{check_id: "c1"}}] = proofs()
+
+      assert :ok = run(review_epic())
+      assert [%{payload: %{check_id: "c1"}}] = proofs()
+      assert [%{outcome: "pass"}] = verdicts()
+    end
+
+    test "a newer version of the plan is the one the review resolves" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+      :ok = plan!([outcome("c1", "The settings window opens on launch."), outcome("c3", "The import works.")], change_outcomes: true)
+
+      agent_result(:pass, %{steps: [step("c1", "pass"), step("c2", "pass"), step("c3", "pass")]})
+
+      assert :ok = run(review_epic())
+
+      assert_received {:qa_agent_run, job, _settings, _opts}
+      assert job.epic_checks == [%{id: "c1", statement: "The settings window opens on launch."}, %{id: "c3", statement: "The import works."}]
+      assert check_states() == %{"c1" => :proved, "c3" => :proved}
+      assert proofs() |> Enum.map(& &1.payload.check_id) |> Enum.sort() == ["c1", "c3"]
+    end
+
+    test "a step that resolves only a check a newer plan dropped resolves nothing" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+      :ok = plan!([outcome("c3", "The import works.")], change_outcomes: true)
+
+      agent_result(:pass, %{steps: [step("c1", "pass"), step("c2", "pass")]})
+
+      assert :ok = run(review_epic())
+
+      assert [%{outcome: "blocked"} | _] = verdicts()
+      assert check_states() == %{"c3" => :open}
+      assert proofs() == []
+    end
+
+    test "the ticket page reads the epic's checks with the proofs its review recorded" do
+      :ok = plan!([outcome("c1", "The settings window opens."), outcome("c2", "The export works.")])
+
+      agent_result(:pass, %{steps: [step("c1", "pass", "Open settings"), step("c2", "skipped")]})
+      assert :ok = run(review_epic())
+
+      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-823", phase: "Done"})
+      snapshot = %{running: [], retrying: [], rate_limits: nil, repositories: [], dispatch_skipped: [], watching: []}
+      orchestrator = start_supervised!({SnapshotOrchestrator, snapshot}, id: make_ref())
+
+      assert {:ok, payload} = Presenter.issue_payload("TP-823", orchestrator, 1_000)
+
+      assert [
+               %{"id" => "c1", "state" => "proved", "proved_by" => %{"by" => "qa", "head" => @sha, "details" => details}},
+               %{"id" => "c2", "state" => "open", "proved_by" => nil}
+             ] = payload |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("checks")
+
+      assert details =~ "Epic review on c0ffee001122: Open settings"
     end
 
     test "an epic with no url files its follow-up without one" do
@@ -943,7 +1058,7 @@ defmodule SymphonyElixir.EpicReviewTest do
         summary: "Missing.",
         reason: "the export button is missing",
         steps: [
-          %{name: "Settings exports the report", status: "fail", details: "There is no button.", evidence: [], checklist: true}
+          %{name: "Settings exports the report", status: "fail", details: "There is no button.", evidence: [], check: "c1"}
         ]
       })
 

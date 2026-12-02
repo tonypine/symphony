@@ -73,16 +73,16 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       refute Orchestrator.should_dispatch_issue_for_test(issue("t", "MT-T", "Todo"), state)
     end
 
-    test "a plan handed to its review waits on the person and keeps its slot, out of the active states", ctx do
+    test "a ticket left in the retired Plan Review holds no slot: nothing waits there on a person", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 1)
       plan = recorded(issue("p", "MT-P", "Plan Review"))
 
       state = Orchestrator.release_slots_for_test(holding(orchestrator_state(1), plan), [], true)
 
-      assert Map.has_key?(state.slot_holders, "p")
+      refute Map.has_key?(state.slot_holders, "p")
     end
 
-    test "a holder whose live run sees its plan moved to Plan Review keeps its slot; a move to Backlog frees it", ctx do
+    test "a holder whose live run sees its ticket moved out of the active states frees its slot, to Plan Review or Backlog", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 2)
       plan = issue("p", "MT-P", "In Progress")
       other = issue("o", "MT-O", "In Progress")
@@ -97,7 +97,7 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       reconciled = Orchestrator.reconcile_issue_states_for_test([%{plan | state: "Plan Review"}, %{other | state: "Backlog"}], state)
 
       refute Map.has_key?(reconciled.running, "p")
-      assert Map.has_key?(reconciled.slot_holders, "p")
+      refute Map.has_key?(reconciled.slot_holders, "p")
       refute Map.has_key?(reconciled.slot_holders, "o")
     end
 
@@ -999,7 +999,7 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
   # The ticket's record, which joins the dispatch queue at its end (or at the end of its parent's
   # sub-tickets), in the order written.
   defp recorded(%Issue{} = issue) do
-    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, linear_updated_at: DateTime.utc_now(), parent: issue.parent, sub_issues: issue.sub_issues}
+    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, source_updated_at: DateTime.utc_now(), parent: issue.parent}
     :ok = RunStore.put_ticket_state(TicketState.new("default", issue.id, attrs))
     issue
   end
@@ -1015,12 +1015,11 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
   defp sub(id, identifier, state, parent), do: issue(id, identifier, state, parent: %{identifier: parent, title: nil, done: 0, total: 1, children: []})
 
   # An epic, a sub-ticket of it that was split and waits on its own sub-tickets, and its leaves. A
-  # leaf that never ran names no parent on its record (Linear's parent is read when a run starts):
-  # only its parent's record lists it, among its sub-issues, as every poll reads them.
+  # leaf that never ran names its parent on its record too: the read that files it writes it.
   defp three_levels(leaves) do
     epic = recorded(epic("e", "MT-E", [{"m", "MT-M", "In Progress"}]))
     middle = recorded(%{epic("m", "MT-M", leaves) | parent: sub("m", "MT-M", "In Progress", "MT-E").parent})
-    {epic, middle, for({id, identifier, state} <- leaves, do: recorded(issue(id, identifier, state)))}
+    {epic, middle, for({id, identifier, state} <- leaves, do: recorded(sub(id, identifier, state, "MT-M")))}
   end
 
   defp holding(state, %Issue{} = issue) do

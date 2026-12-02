@@ -8,13 +8,12 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   require Logger
 
-  alias SymphonyElixir.AgentLabels
   alias SymphonyElixir.AgentSandboxConfig
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.SecretScanner
   alias SymphonyElixir.AgentTools.TicketLedger
+  alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.CiFix
-  alias SymphonyElixir.Conductor.Tree
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Workspace.Attachments
@@ -24,7 +23,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.DescriptionLock
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.HumanActions
-  alias SymphonyElixir.HumanActions.Collector, as: HumanActionsCollector
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.IssueSummary
   alias SymphonyElixir.Linear.{Client, Issue, TransientRetry}
@@ -33,14 +31,15 @@ defmodule SymphonyElixir.AgentTools.Linear do
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.Questions
-  alias SymphonyElixir.RunKind
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.SensitivePath
+  alias SymphonyElixir.TicketCreation
+  alias SymphonyElixir.TicketDescription
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketJourney
+  alias SymphonyElixir.TicketRecord
   alias SymphonyElixir.TicketSignals
   alias SymphonyElixir.TicketState
-  alias SymphonyElixir.Tracker
   alias SymphonyElixir.TransitionGuard
   alias SymphonyElixir.Walkthrough
 
@@ -49,25 +48,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @comment_limit_default 50
   @comment_limit_max 100
   @title_max_length 120
-  @related_issue_first 50
   @public_file_upload_max_bytes 5 * 1024 * 1024
   @private_file_upload_max_bytes 50 * 1024 * 1024
   @default_attachment_allowed_hosts ["github.com"]
   # Moving an issue to `Merging` is how a human approves a merge, so agents may not do it.
-  # A plan run's sub-issues land in Backlog and wait for the plan's approval, which promotes them.
-  @backlog_state "Backlog"
-  # Any other run's sub-issue lands in Todo, in front of the ticket that split it off.
+  # Every sub-issue Symphony files lands in Todo; a sibling it waits on holds it through its stored
+  # dependency.
   @todo_state "Todo"
   # Where a withdrawn request's issue goes back to when its history doesn't say.
-  @subissue_update_fields [{"title", :title}, {"description", :description}, {"blocked_by", :blocked_by}, {"cancel_reason", :cancel_reason}]
   # A project update notifies everyone following the project, so a run may post only one.
   @project_update_cap_per_run 1
   @project_update_healths ["onTrack", "atRisk", "offTrack"]
   # Requests for a human are deduplicated by title, so this only bounds a run that loops.
   @human_action_cap_per_run 5
-  # A plan run asks every choice its plan leaves open in one run: the next run starts only after the
-  # person answered. The cap stops a run asking dozens, not a plan with eight real choices.
-  @human_action_cap_per_plan_run 12
   @human_action_max_tradeoffs 3
   # Documents hold a ticket's long-lived artifacts, edited over several runs; this bounds a run that loops.
   @document_cap_per_run 10
@@ -84,8 +77,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
     issue(id: $id) {
       id
       identifier
-      title
-      description
       priority
       state { id name type }
       team { id key name }
@@ -95,37 +86,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       assignee { id name }
       createdAt
       updatedAt
-    }
-  }
-  """
-
-  @subissues_query """
-  query SymphonyAgentSubissues($id: String!, $first: Int!) {
-    issue(id: $id) {
-      children(first: $first) {
-        nodes {
-          id
-          identifier
-          title
-          state { id name type }
-          url
-        }
-      }
-    }
-  }
-  """
-
-  @parent_issue_query """
-  query SymphonyAgentParentIssue($id: String!) {
-    issue(id: $id) {
-      parent {
-        id
-        identifier
-        title
-        description
-        state { id name type }
-        url
-      }
     }
   }
   """
@@ -147,58 +107,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  # The current issue's family in Linear: its parent, siblings and sub-issues. The tickets it depends
-  # on and those that depend on it are Symphony's own (`related_issues/1`), never Linear's links.
-  @related_issues_query """
-  query SymphonyAgentRelatedIssues($id: String!, $first: Int!) {
-    issue(id: $id) {
-      id
-      parent {
-        id
-        identifier
-        title
-        state { name }
-        children(first: $first) {
-          nodes { id identifier title state { name } }
-        }
-      }
-      children(first: $first) {
-        nodes { id identifier title state { name } }
-      }
-    }
-  }
-  """
-
-  @related_issue_query """
-  query SymphonyAgentRelatedIssue($id: String!, $limit: Int!) {
-    issue(id: $id) {
-      id
-      identifier
-      title
-      description
-      priority
-      state { id name type }
-      labels { nodes { name } }
-      url
-      comments(last: $limit, orderBy: createdAt) {
-        nodes {
-          id
-          body
-          createdAt
-          updatedAt
-          user { id name }
-          parent { id }
-        }
-      }
-    }
-  }
-  """
-
   @team_states_query """
   query SymphonyAgentIssueTeamStates($id: String!) {
     issue(id: $id) {
-      title
-      description
       labels {
         nodes {
           name
@@ -256,14 +167,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         body
         url
       }
-    }
-  }
-  """
-
-  @comment_body_query """
-  query SymphonyAgentCommentBody($id: String!) {
-    comment(id: $id) {
-      body
     }
   }
   """
@@ -344,84 +247,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @subissue_scope_query """
-  query SymphonyAgentSubissueScope($id: String!, $first: Int!) {
-    issue(id: $id) {
-      id
-      identifier
-      priority
-      labels { nodes { name } }
-      team {
-        id
-        states {
-          nodes {
-            id
-            name
-            type
-          }
-        }
-      }
-      project { id }
-      assignee { id }
-      children(first: $first) {
-        nodes { id identifier }
-      }
-    }
-  }
-  """
-
-  @create_subissue_mutation """
-  mutation SymphonyAgentCreateSubissue($input: IssueCreateInput!) {
-    issueCreate(input: $input) {
-      success
-      issue {
-        id
-        identifier
-        url
-        state { id name type }
-      }
-    }
-  }
-  """
-
-  @subissue_update_scope_query """
-  query SymphonyAgentSubissueUpdateScope($id: String!, $first: Int!) {
-    issue(id: $id) {
-      id
-      team {
-        states {
-          nodes {
-            id
-            name
-            type
-          }
-        }
-      }
-      children(first: $first) {
-        nodes {
-          id
-          identifier
-          state { name type }
-        }
-      }
-    }
-  }
-  """
-
-  @update_subissue_mutation """
-  mutation SymphonyAgentUpdateSubissue($id: String!, $input: IssueUpdateInput!) {
-    issueUpdate(id: $id, input: $input) {
-      success
-      issue {
-        id
-        identifier
-        url
-        state { name }
-      }
-    }
-  }
-  """
-
   @project_update_scope_query """
   query SymphonyAgentProjectUpdateScope($id: String!) {
     issue(id: $id) {
@@ -438,24 +263,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         id
         url
         health
-      }
-    }
-  }
-  """
-
-  @human_action_scope_query """
-  query SymphonyAgentHumanActionScope($id: String!) {
-    issue(id: $id) {
-      id
-      description
-      state { name }
-      team { states { nodes { id name } } }
-      labels { nodes { id name } }
-      comments(last: 50, orderBy: createdAt) {
-        nodes { id body createdAt parent { id } }
-      }
-      history(first: 50) {
-        nodes { createdAt fromState { name } toState { name } }
       }
     }
   }
@@ -540,15 +347,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   }
   """
 
-  @issue_description_query """
-  query SymphonyAgentIssueDescription($id: String!) {
-    issue(id: $id) {
-      id
-      description
-    }
-  }
-  """
-
   @update_issue_description_mutation """
   mutation SymphonyAgentUpdateIssueDescription($id: String!, $description: String!) {
     issueUpdate(id: $id, input: { description: $description }) {
@@ -570,98 +368,25 @@ defmodule SymphonyElixir.AgentTools.Linear do
   @spec get_current_issue(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_current_issue(context, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- signed_graphql(@current_issue_query, %{id: issue_id}, opts) do
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- signed_graphql(@current_issue_query, %{id: linear_id}, opts) do
       with {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-        {:ok, wrap_issue(issue)}
+        {:ok, issue |> without_ticket_text() |> wrap_issue()}
       end
     end
   end
 
-  @spec get_subissues(context(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def get_subissues(context, opts \\ []) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- signed_graphql(@subissues_query, %{id: issue_id, first: @related_issue_first}, opts) do
-      with {:ok, nodes} <- fetch_path(body, ["data", "issue", "children", "nodes"], []) do
-        {:ok, Enum.map(nodes, &wrap_issue_summary/1)}
-      end
-    end
-  end
-
-  @spec get_parent_issue(context(), keyword()) :: {:ok, map() | nil} | {:error, term()}
-  def get_parent_issue(context, opts \\ []) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- signed_graphql(@parent_issue_query, %{id: issue_id}, opts) do
-      {:ok, wrap_issue_summary(get_in(body, ["data", "issue", "parent"]))}
-    end
-  end
-
+  # Symphony's own read of the ticket's comments, to find the ones it wrote (its comment registry, the
+  # QA report). No agent tool returns it.
   @spec get_comments(context(), integer() | nil, keyword()) :: {:ok, [map()]} | {:error, term()}
   def get_comments(context, limit \\ @comment_limit_default, opts \\ []) do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, normalized_limit} <- normalize_limit(limit),
-         {:ok, body} <- signed_graphql(@comments_query, %{id: issue_id, limit: normalized_limit}, opts),
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- signed_graphql(@comments_query, %{id: linear_id, limit: normalized_limit}, opts),
          {:ok, nodes} <- fetch_path(body, ["data", "issue", "comments", "nodes"], []) do
       {:ok, nodes |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_comments", opts))}
     end
-  end
-
-  @spec get_related_issues(context(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def get_related_issues(context, opts \\ []) do
-    with {:ok, related} <- fetch_related_issues(context, opts) do
-      {:ok, Enum.map(related, &wrap_issue_summary/1)}
-    end
-  end
-
-  @doc """
-  Reads one issue of the current issue's family (its parent, a sibling, a sub-issue, or an issue
-  it blocks or is blocked by) with its comments, newest first. Any other issue is refused.
-  """
-  @spec get_related_issue(context(), String.t() | nil, integer() | nil, keyword()) :: {:ok, map()} | {:error, term()}
-  def get_related_issue(context, identifier, comment_limit, opts \\ []) do
-    with {:ok, identifier} <- validate_related_identifier(identifier),
-         {:ok, limit} <- normalize_limit(comment_limit),
-         {:ok, related} <- fetch_related_issues(context, opts),
-         {:ok, issue_id, relations} <- family_member(related, identifier),
-         {:ok, body} <- signed_graphql(@related_issue_query, %{id: issue_id, limit: limit}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, wrap_related_issue(issue, relations, context, opts)}
-    end
-  end
-
-  defp fetch_related_issues(context, opts) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- graphql(@related_issues_query, %{id: issue_id, first: @related_issue_first}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, related_issues(issue) ++ family_issues(issue)}
-    end
-  end
-
-  defp validate_related_identifier(identifier) do
-    if non_blank?(identifier), do: {:ok, identifier |> String.trim() |> String.upcase()}, else: {:error, :invalid_related_issue_identifier}
-  end
-
-  defp family_member(related, identifier) do
-    case Enum.filter(related, &(is_binary(&1["identifier"]) and String.upcase(&1["identifier"]) == identifier)) do
-      [] ->
-        {:error, {:issue_outside_family, identifier, related |> Enum.map(& &1["identifier"]) |> Enum.uniq()}}
-
-      [%{"id" => issue_id} | _rest] = matches ->
-        {:ok, issue_id, matches |> Enum.map(&family_relation/1) |> Enum.uniq()}
-    end
-  end
-
-  defp family_relation(%{"relation" => "relation", "type" => type}), do: type
-  defp family_relation(%{"relation" => "inverse_relation"}), do: "blocked_by"
-  defp family_relation(%{"relation" => relation}), do: relation
-
-  defp wrap_related_issue(issue, relations, context, opts) do
-    comments = get_in(issue, ["comments", "nodes"]) || []
-
-    issue
-    |> wrap_issue_summary()
-    |> Map.put("labels", Enum.map(get_in(issue, ["labels", "nodes"]) || [], & &1["name"]))
-    |> Map.put("relations", relations)
-    |> Map.put("comments", comments |> Enum.reverse() |> Enum.map(&wrap_comment(&1, context, "linear_get_related_issues", opts)))
   end
 
   @spec update_state(context(), String.t()) :: {:ok, map()} | {:error, term()}
@@ -669,10 +394,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   @spec update_state(context(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def update_state(context, state_name_or_id, opts) when is_binary(state_name_or_id) do
+    # The repository of the ticket's record is resolved before anything is read from or written to
+    # Linear: a ticket whose record names no configured repository is the tool's error, logged
+    # (`SymphonyElixir.AgentTools.TicketRepo`).
     with {:ok, issue_id} <- current_issue_id(context),
-         result <- resolve_state_id(context, issue_id, state_name_or_id, opts) do
+         {:ok, repo_key} <- TicketRepo.resolve(context),
+         result <- resolve_state_id(context, repo_key, issue_id, state_name_or_id, opts) do
       case result do
-        {:ok, {:state, state_id}, move} -> apply_state(context, issue_id, state_id, move, opts)
+        {:ok, {:state, state_id}, move} -> apply_state(repo_key, issue_id, state_id, move, opts)
         {:hold, kind, attrs} -> apply_hold(context, issue_id, kind, attrs, opts)
         {:error, _reason} = error -> error
       end
@@ -686,14 +415,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # Linear is asked, and a later read of Linear finds no drift to move back
   # (`SymphonyElixir.TicketObservation`). A move Linear doesn't make puts the record's phase back: the
   # agent gets the error and the ticket stays where it was.
-  defp apply_state(context, issue_id, state_id, move, opts) do
-    repo_key = issue_repo_key(context)
+  defp apply_state(repo_key, issue_id, state_id, move, opts) do
     before = TicketSignals.recorded_phase(repo_key, issue_id)
     :ok = TicketSignals.record_phase(repo_key, issue_id, move.to)
 
-    with {:ok, response} <- graphql(@update_issue_state_mutation, %{id: issue_id, stateId: state_id}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(@update_issue_state_mutation, %{id: linear_id, stateId: state_id}, opts),
          {:ok, result} <- check_mutation_success(response, "issueUpdate") do
-      record_fix_verdict(context, issue_id, move)
+      record_fix_verdict(repo_key, issue_id, move)
       {:ok, result}
     else
       error ->
@@ -706,11 +435,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # needs a real change, so the ticket re-enters review instead of returning to its origin
   # (`SymphonyElixir.CiFix`). The move itself is this tool's ordinary validated state request; only
   # the verdict is recorded, and best-effort, like every other ledger write.
-  defp record_fix_verdict(context, issue_id, %{fix_verdict: verdict} = move) when is_binary(verdict) do
-    CiFix.record_verdict(issue_repo_key(context), issue_id, verdict, %{to: move.to})
+  defp record_fix_verdict(repo_key, issue_id, %{fix_verdict: verdict} = move) when is_binary(verdict) do
+    CiFix.record_verdict(repo_key, issue_id, verdict, %{to: move.to})
   end
 
-  defp record_fix_verdict(_context, _issue_id, _move), do: :ok
+  defp record_fix_verdict(_repo_key, _issue_id, _move), do: :ok
 
   # The Backlog escape hatch is retired: the guard paused the ticket instead of moving it
   # (`SymphonyElixir.TransitionGuard`), so it keeps its phase and gains the `Blocked` label with the
@@ -739,9 +468,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          :ok <- reject_ruling(body),
          {:ok, mutation, variables} <- comment_create(issue_id, body, Keyword.get(opts, :parent_id)),
-         :ok <- reject_unlock_answer(variables, opts),
+         :ok <- reject_unlock_answer(issue_id, variables),
          :ok <- SecretScanner.reject_fields_if_secret_pattern([body: body], context, "linear_add_comment", opts),
-         {:ok, response} <- graphql(mutation, variables, opts),
+         {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(mutation, %{variables | issueId: linear_id}, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
       comment_id = get_in(response, ["data", "commentCreate", "comment", "id"])
       CommentRegistry.record(Map.get(context, :comment_registry), comment_id)
@@ -763,19 +493,29 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp comment_create(_issue_id, _body, _parent_id), do: {:error, :invalid_comment_parent}
 
   # A reply under a decision request is the person's answer, and the agent posts as that person: a
-  # reply under a request whose options unlock protected paths would grant them (`PathUnlock`).
-  defp reject_unlock_answer(%{parentId: parent_id}, opts) do
-    with {:ok, response} <- graphql(@comment_body_query, %{id: parent_id}, opts) do
-      if unlocking_request?(get_in(response, ["data", "comment", "body"])), do: {:error, :path_unlock_answer}, else: :ok
-    end
+  # reply under a request whose options unlock protected paths would grant them (`PathUnlock`). The
+  # request comments are the ticket record's: each question's request comment, as the pause
+  # projector kept it from Linear's answer to the write.
+  defp reject_unlock_answer(issue_id, %{parentId: parent_id}) do
+    if parent_id in unlocking_request_comments(issue_id), do: {:error, :path_unlock_answer}, else: :ok
   end
 
-  defp reject_unlock_answer(_variables, _opts), do: :ok
+  defp reject_unlock_answer(_issue_id, _variables), do: :ok
 
-  defp unlocking_request?(body) do
-    case Request.parse(body) do
-      %{unlocks: unlocks} -> Enum.any?(unlocks, &(&1 != []))
-      nil -> false
+  defp unlocking_request_comments(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record ->
+        %{questions: questions, projected: projected} = TicketState.normalize(record)
+        comments = get_in(projected || %{}, [:comments]) || %{}
+
+        for %{id: id, options: options} <- questions,
+            Enum.any?(options, &(&1.unlocks != [])),
+            %{comment: comment} <- [comments[id]],
+            is_binary(comment),
+            do: comment
+
+      _none ->
+        []
     end
   end
 
@@ -861,8 +601,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_attach_url",
              opts
            ),
+         {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, response} <-
-           graphql(@attach_url_mutation, %{issueId: issue_id, url: normalized_url, title: normalized_title}, opts) do
+           graphql(@attach_url_mutation, %{issueId: linear_id, url: normalized_url, title: normalized_title}, opts) do
       check_mutation_success(response, "attachmentLinkURL")
     end
   end
@@ -892,13 +633,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_attach_file",
              opts
            ),
+         {:ok, linear_id} <- linear_issue(issue_id),
          {:ok, upload} <- request_file_upload(path, opts),
          :ok <- put_upload(contents, upload, content_type(path), opts),
          {:ok, asset_url} <- upload_asset_url(upload),
          {:ok, response} <-
            graphql(
              @attachment_create_mutation,
-             %{issueId: issue_id, url: asset_url, title: normalized_title || Path.basename(path)},
+             %{issueId: linear_id, url: asset_url, title: normalized_title || Path.basename(path)},
              opts
            ),
          {:ok, response} <- check_mutation_success(response, "attachmentCreate") do
@@ -916,17 +658,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp report_upload(_sink, _path, _urls), do: :ok
 
   @doc """
-  Creates a child of the current issue in the same team and project, assigned to the same
-  assignee. Where it lands depends on the current issue:
-
-    * a `plan` (or `breakdown`) parent's sub-issue lands in `Backlog`, where it waits for the plan's
-      approval, which promotes it (`SymphonyElixir.BreakdownReview`);
-    * any other issue's sub-issue lands in `Todo`, and the current issue gets a stored dependency on
-      it (`:done`, `SymphonyElixir.RunStore.add_dependency/3`), so the split-off work lands first
-      and the current issue continues once it is done, with no person promoting or linking
-      anything. A dependency the store refuses is reported as
-      `{:split_link_failed, identifier, current, reason}` after the child exists, so the run can
-      retry it with `add_blocked_by/3`.
+  Creates a child of the current issue in Symphony's record (`SymphonyElixir.TicketCreation.file/2`),
+  with a Symphony identifier, the current issue as its parent and its dependencies from the start,
+  scoped from the current issue's record: its Linear issue is created from the record afterwards
+  (`SymphonyElixir.LinearCopy`), in the same team and project, assigned to the same assignee, and no
+  Linear call is made here. The answer, `%{"issue" => %{"id", "identifier", "url", "state",
+  "blockedBy", "blocks"}}`, names the Symphony id and identifier and no URL while the copy is behind.
+  Its description is recorded as its ask (`source: parent`). It lands in `Todo` whatever issue files
+  it: no sub-issue starts in `Backlog`. The current issue
+  then gets a stored dependency on it (`:done`, `SymphonyElixir.RunStore.add_dependency/3`), so the
+  split-off work lands first and the current issue continues once it is done, with no person
+  promoting or linking anything. A
+  dependency the store refuses is reported as `{:split_link_failed, identifier, current, reason}`
+  after the child exists, so the run can retry it with `add_blocked_by/3`.
 
   Only `title`, `description`, `priority`, and `blocked_by` come from the caller;
   everything that scopes the new issue is read from the current issue. Without a `priority`, the
@@ -934,11 +678,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   title this run already filed under the current issue is refused with the earlier sub-issue's
   identifier, so a looping run can't file the same sub-issue again and again.
 
-  `blocked_by` lists identifiers of sibling sub-issues (the current issue's existing children, or
-  sub-issues this run created) that block the new one. Unknown identifiers are refused before
-  anything is created; right after the issue, Symphony's records take the new one (and a sibling it
-  holds no record of yet) and the new one gets a stored `:done` dependency on each. No Linear
-  blocker link is written.
+  `blocked_by` lists identifiers of sibling sub-issues (the current issue's sub-tickets as its record
+  lists them, or sub-issues this run created) that block the new one. Unknown identifiers are refused
+  before anything is created; the new ticket is created with a stored `:done` dependency on each. No
+  Linear blocker link is written.
   """
   @spec create_subissue(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def create_subissue(context, attrs, opts \\ []) when is_map(attrs) do
@@ -946,21 +689,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   @doc """
-  Creates a child of the current issue in the state named `state_name`, scoped exactly like
-  `create_subissue/3`'s child (same team, project, assignee and parent, and the parent's
-  priority unless `attrs` names one) and with the same validation, secret scan and per-run title
-  deduplication.
+  Creates a follow-up child of the current issue, scoped exactly like `create_subissue/3`'s child
+  (same team, project, assignee and parent, the parent's priority unless `attrs` names one, in
+  `Todo`) and with the same validation, secret scan and per-run title deduplication.
 
   This is the machine-side filing path, for a flow that files a child an agent must not: an epic
-  review files each gap it found as a follow-up in `Todo` (`SymphonyElixir.EpicReview`), because a
-  `Backlog` child does not hold its parent and the epic would sit unnoticed until a person promoted
-  it. Unlike `create_subissue/3`'s `Todo` child, it marks no issue blocked by the new one. No tool is
-  registered for this function.
+  review files each gap it found as a follow-up (`SymphonyElixir.EpicReview`). Unlike
+  `create_subissue/3`'s child, it makes no issue depend on the new one, and its `ticket.filed` kind
+  is `follow_up`. No tool is registered for this function.
   """
-  @spec create_subissue_in_state(context(), String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def create_subissue_in_state(context, state_name, attrs, opts \\ [])
-      when is_binary(state_name) and is_map(attrs) do
-    create_child(context, attrs, state_name, opts)
+  @spec create_follow_up(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def create_follow_up(context, attrs, opts \\ []) when is_map(attrs) do
+    create_child(context, attrs, :follow_up, opts)
   end
 
   defp create_child(context, attrs, placement, opts) do
@@ -976,191 +716,29 @@ defmodule SymphonyElixir.AgentTools.Linear do
              "linear_create_subissue",
              opts
            ),
-         :ok <- CommentRegistry.check_subissue_title(registry, issue_id, title) do
+         :ok <- CommentRegistry.check_subissue_title(registry, issue_id, title),
+         {:ok, repo_key} <- TicketRepo.resolve(context) do
       issue_id
       |> create_child_issue(
         {title, description, priority, blocked_by},
         placement,
-        {registry, issue_repo_key(context)},
+        {registry, repo_key},
         opts
       )
-      |> record_filed(context, issue_id, title, placement)
+      |> record_filed({context, repo_key}, issue_id, title, placement)
     end
   end
 
   # The child filed is the ticket's `ticket.filed`: a run's split-off, or an epic review's follow-up.
   # Best-effort, as the ledger's other writes from a tool are.
-  defp record_filed({:ok, response} = created, context, issue_id, title, placement) do
-    identifier = get_in(response, ["data", "issueCreate", "issue", "identifier"])
+  defp record_filed({:ok, response} = created, {context, repo_key}, issue_id, title, placement) do
+    identifier = get_in(response, ["issue", "identifier"])
     kind = if placement == :by_current_issue, do: "split_off", else: "follow_up"
-    _ = TicketEvents.record(issue_repo_key(context), issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
+    _ = TicketEvents.record(repo_key, issue_id, "ticket.filed", %{identifier: identifier, kind: kind, title: String.slice(title, 0, 300)}, run_id: Map.get(context, :run_id))
     created
   end
 
   defp record_filed(error, _context, _issue_id, _title, _placement), do: error
-
-  @doc """
-  Changes a `Backlog` child of the current issue, so a breakdown run can bring its plan in line
-  with review comments. `identifier` names the sub-issue; then either `title` and/or `description`
-  replace its fields and `blocked_by` sets the complete list of sibling sub-issues that block it, as
-  its stored `:done` dependencies (dependencies on siblings left out are removed, those on other
-  tickets stay; no Linear blocker link is written), or `cancel_reason` cancels
-  it after posting the reason on it. A sub-issue outside `Backlog` (promoted by the plan's
-  approval, or filed in `Todo` by a run of a ticket that is not a plan) is refused, as is any
-  issue that is not a child of the current one.
-  """
-  @spec update_subissue(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def update_subissue(context, attrs, opts \\ []) when is_map(attrs) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, identifier, change} <- validate_subissue_update(attrs),
-         :ok <- reject_unlock_grant(Map.get(change, :description)),
-         :ok <-
-           SecretScanner.reject_fields_if_secret_pattern(
-             change |> Map.take([:title, :description, :cancel_reason]) |> Enum.to_list(),
-             context,
-             "linear_update_subissue",
-             opts
-           ),
-         {:ok, body} <- graphql(@subissue_update_scope_query, %{id: issue_id, first: @related_issue_first}, opts),
-         {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, children} <- fetch_path(parent, ["children", "nodes"], []),
-         {:ok, child} <- backlog_child(children, identifier) do
-      apply_subissue_change(parent, children, child, change, issue_repo_key(context), opts)
-    end
-  end
-
-  defp validate_subissue_update(attrs) do
-    identifier = Map.get(attrs, "identifier")
-    change = for {key, field} <- @subissue_update_fields, Map.has_key?(attrs, key), into: %{}, do: {field, attrs[key]}
-
-    with :ok <- check_subissue_identifier(identifier),
-         :ok <- check_subissue_change(change) do
-      {:ok, identifier |> String.trim() |> String.upcase(), normalize_subissue_change(change)}
-    end
-  end
-
-  defp check_subissue_identifier(identifier),
-    do: if(non_blank?(identifier), do: :ok, else: {:error, :invalid_subissue_identifier})
-
-  # A cancel stands alone: it would drop any edit made with it.
-  defp check_subissue_change(change) when map_size(change) == 0, do: {:error, :invalid_subissue_update}
-  defp check_subissue_change(%{cancel_reason: _reason} = change) when map_size(change) > 1, do: {:error, :invalid_subissue_update}
-
-  defp check_subissue_change(change) do
-    Enum.find_value(change, :ok, fn {field, value} ->
-      if valid_subissue_field?(field, value), do: nil, else: {:error, subissue_field_error(field)}
-    end)
-  end
-
-  defp valid_subissue_field?(:description, value), do: is_binary(value)
-  defp valid_subissue_field?(:blocked_by, value), do: valid_blocked_by?(value)
-  defp valid_subissue_field?(_title_or_cancel_reason, value), do: non_blank?(value)
-
-  defp subissue_field_error(:title), do: :invalid_subissue_title
-  defp subissue_field_error(:description), do: :invalid_subissue_description
-  defp subissue_field_error(:blocked_by), do: :invalid_subissue_blocked_by
-  defp subissue_field_error(:cancel_reason), do: :invalid_subissue_cancel_reason
-
-  defp normalize_subissue_change(change) do
-    change
-    |> Map.update(:title, nil, &String.trim/1)
-    |> Map.update(:blocked_by, nil, &normalize_identifiers/1)
-    |> Map.reject(fn {_key, value} -> is_nil(value) end)
-  end
-
-  defp backlog_child(children, identifier) do
-    case Enum.find(children, &(&1["identifier"] == identifier)) do
-      nil ->
-        {:error, {:not_a_subissue, identifier, children |> Enum.map(& &1["identifier"]) |> Enum.sort()}}
-
-      child ->
-        if state_name_matches?(child["state"] || %{}, @backlog_state),
-          do: {:ok, child},
-          else: {:error, {:subissue_not_in_backlog, identifier, get_in(child, ["state", "name"])}}
-    end
-  end
-
-  defp apply_subissue_change(parent, _children, child, %{cancel_reason: reason}, repo_key, opts) do
-    with {:ok, canceled} <- canceled_state(get_in(parent, ["team", "states", "nodes"]) || []),
-         {:ok, response} <- graphql(@add_comment_mutation, %{issueId: child["id"], body: reason}, opts),
-         {:ok, _response} <- check_mutation_success(response, "commentCreate"),
-         ctx = %{target: canceled, repo_key: repo_key},
-         :ok <- TransitionGuard.perform(child["id"], :breakdown_cancel, ctx, tracker: tracker(opts)) do
-      {:ok, %{"identifier" => child["identifier"], "canceled" => true}}
-    end
-  end
-
-  defp apply_subissue_change(parent, children, child, change, repo_key, opts) do
-    input = change |> Map.take([:title, :description]) |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
-
-    with :ok <- update_subissue_fields(child, input, opts),
-         :ok <- set_sibling_blockers({parent["id"], repo_key}, children, child, Map.get(change, :blocked_by), opts) do
-      {:ok, Map.merge(%{"identifier" => child["identifier"], "updated" => Map.keys(input) |> Enum.sort()}, blocked_by_result(change))}
-    end
-  end
-
-  defp blocked_by_result(%{blocked_by: blocked_by}), do: %{"blockedBy" => blocked_by}
-  defp blocked_by_result(_change), do: %{}
-
-  defp update_subissue_fields(_child, input, _opts) when map_size(input) == 0, do: :ok
-
-  defp update_subissue_fields(child, input, opts) do
-    with {:ok, response} <- graphql(@update_subissue_mutation, %{id: child["id"], input: input}, opts),
-         {:ok, _response} <- check_mutation_success(response, "issueUpdate") do
-      :ok
-    end
-  end
-
-  defp set_sibling_blockers(_scope, _children, _child, nil, _opts), do: :ok
-
-  defp set_sibling_blockers({parent_id, repo_key}, children, child, blocked_by, opts) do
-    siblings = children |> Enum.reject(&(&1["id"] == child["id"])) |> Map.new(&{&1["identifier"], &1["id"]})
-
-    case Enum.reject(blocked_by, &Map.has_key?(siblings, &1)) do
-      [] ->
-        current = stored_sibling_blockers(child["id"], siblings)
-        add = blocked_by |> Enum.reject(&Map.has_key?(current, &1)) |> Enum.map(&{&1, Map.fetch!(siblings, &1)})
-        on_records(repo_key, parent_id, [{child["identifier"], child["id"]} | add], opts)
-
-        case depend_on(child["id"], add) do
-          :ok ->
-            current |> Map.drop(blocked_by) |> Map.values() |> Enum.each(&RunStore.remove_dependency(child["id"], &1))
-
-          {:error, {:add_blocked_by_failed, blocker, reason}} ->
-            {:error, {:subissue_blocked_by_failed, child["identifier"], blocker, reason}}
-        end
-
-      unknown ->
-        {:error, {:subissue_blocked_by_not_sibling, unknown, siblings |> Map.keys() |> Enum.sort()}}
-    end
-  end
-
-  # The child's stored dependencies on its siblings, by the sibling's identifier.
-  defp stored_sibling_blockers(child_id, siblings) do
-    by_id = Map.new(siblings, fn {identifier, id} -> {id, identifier} end)
-    on = for %{issue_id: id} <- stored_dependencies(child_id), Map.has_key?(by_id, id), do: id
-    Map.new(on, &{Map.fetch!(by_id, &1), &1})
-  end
-
-  defp stored_dependencies(issue_id) do
-    case RunStore.get_ticket_state(issue_id) do
-      %{} = record -> TicketState.normalize(record).depends_on
-      _none -> []
-    end
-  end
-
-  # The tickets among `tickets` (identifier and id) Symphony holds no record of yet are read and put
-  # on its records under `repo_key`, so a dependency between them is stored and names each. A read
-  # that fails leaves them off, and the dependency the store then refuses says so.
-  defp on_records(repo_key, parent_id, tickets, opts) do
-    with [_ | _] = missing <- Enum.reject(tickets, fn {_identifier, id} -> is_map(RunStore.get_ticket_state(id)) end),
-         true <- is_binary(repo_key) do
-      missing = for {identifier, id} <- missing, do: %{id: id, identifier: identifier}
-      Tree.observed(repo_key, parent_id, missing, Keyword.take(opts, [:tracker, :observe]))
-    end
-
-    :ok
-  end
 
   # Stores that the ticket `issue_id` depends on each of `blockers` (identifier and id) being done.
   defp depend_on(issue_id, blockers) do
@@ -1170,19 +748,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         {:error, reason} -> {:halt, {:error, {:add_blocked_by_failed, blocker, reason}}}
       end
     end)
-  end
-
-  # The name of the team's canceled state: the state `:breakdown_cancel` resolves to for a Backlog
-  # sub-issue, found by name first and then by type.
-  defp canceled_state(states) do
-    state =
-      Enum.find(states, &(state_name_matches?(&1, "Canceled") or state_name_matches?(&1, "Cancelled"))) ||
-        Enum.find(states, &(&1["type"] == "canceled"))
-
-    case state do
-      %{"name" => name} -> {:ok, name}
-      _ -> {:error, {:canceled_state_not_found, states |> Enum.map(& &1["name"]) |> Enum.reject(&is_nil/1)}}
-    end
   end
 
   @doc """
@@ -1259,14 +824,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
   the project's human-action update, and leaves the issue in its phase, paused on the Question it
   asks (`SymphonyElixir.Questions`), whose `Needs Decision` label the pause projector writes. It
   never adds a label itself. The request stays open until a person answers it, or the agent
-  withdraws it. A request with the same title still open on the issue is not posted again. A request whose title
-  or question a person already answered (`SymphonyElixir.Decisions`) is not posted at all: the
-  result carries the recorded answer, which the run applies. Every field is
+  withdraws it. A request with the same title as a Question still open on the ticket's record is
+  not posted again. A request whose title or question a person already answered, as the decisions
+  on the ticket's record say (`SymphonyElixir.Decisions.stored/2`), is not posted at all: the
+  result carries the recorded answer, which the run applies. Nothing is read from Linear. Every field is
   refused when it holds a secret pattern, and when it holds code the Director does not read
   (`SymphonyElixir.HumanActions.PlainWords`): the error names each token and its field. At most
-  #{@human_action_cap_per_run} per run, #{@human_action_cap_per_plan_run} on a plan run. A request over
-  the limit is not asked: it is recorded on the ticket as `question.not_asked`, which the plan's Inbox
-  item lists (`SymphonyElixir.TicketState.unasked_choices/1`).
+  #{@human_action_cap_per_run} per run. A request over
+  the limit is not asked: it is recorded on the ticket as `question.not_asked`.
   """
   @spec request_human_action(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def request_human_action(context, attrs, opts \\ []) when is_map(attrs) do
@@ -1275,9 +840,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, request} <- validate_human_action(attrs),
          :ok <- reject_human_action_secrets(request, context, opts),
-         {:ok, settings} <- human_actions_settings(context, opts),
-         :ok <- reserve_human_action(registry, context, issue_id, request, settings) do
-      case post_human_action(issue_id, issue_repo_key(context), request, settings, opts) do
+         {:ok, repo_key} <- TicketRepo.resolve(context),
+         {:ok, settings} <- human_actions_settings(repo_key, opts),
+         :ok <- reserve_human_action(registry, {context, repo_key}, issue_id, request) do
+      case post_human_action(issue_id, repo_key, request, settings, opts) do
         {:ok, %{"requested" => true}} = result ->
           CommentRegistry.record_human_action_request(registry)
           Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
@@ -1295,25 +861,14 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp reserve_human_action(registry, context, issue_id, request, settings) do
+  defp reserve_human_action(registry, {context, repo_key}, issue_id, request) do
     with {:error, {:human_action_cap_reached, cap}} = refused <-
-           CommentRegistry.reserve_human_action(registry, human_action_cap(context, settings)) do
+           CommentRegistry.reserve_human_action(registry, @human_action_cap_per_run) do
       payload = %{title: request.title, question: request.question, cap: cap}
-      _ = TicketEvents.record(issue_repo_key(context), issue_id, "question.not_asked", payload, run_id: Map.get(context, :run_id))
+      _ = TicketEvents.record(repo_key, issue_id, "question.not_asked", payload, run_id: Map.get(context, :run_id))
       refused
     end
   end
-
-  # By the run's kind as the issue classifies it, not the session's: a Codex session's tools are not
-  # told their run kind.
-  defp human_action_cap(%{issue: %Issue{} = issue}, settings) do
-    case RunKind.classify(issue, settings: settings, terminal_states: settings.tracker.terminal_states) do
-      :breakdown -> @human_action_cap_per_plan_run
-      _other -> @human_action_cap_per_run
-    end
-  end
-
-  defp human_action_cap(_context, _settings), do: @human_action_cap_per_run
 
   defp validate_human_action(attrs) do
     %{"title" => title, "why" => why, "decision" => decision, "unblocks" => unblocks, "if_unanswered" => if_unanswered} =
@@ -1444,54 +999,28 @@ defmodule SymphonyElixir.AgentTools.Linear do
     SecretScanner.reject_fields_if_secret_pattern(fields, context, "linear_request_human_action", opts)
   end
 
-  defp human_actions_settings(context, opts) do
-    settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(issue_repo_key(context)) end)
+  # The settings of the repository the ticket's record belongs to, never the default repository's.
+  defp human_actions_settings(repo_key, opts) do
+    settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
 
     if settings.human_actions.enabled,
       do: {:ok, settings},
       else: {:error, :human_actions_disabled}
   end
 
-  # The run's issue carries its repo key; one read by identifier (a Start from the Director, before
-  # TP-1566) may not, and the ticket's record holds it then, so its questions and events land where
-  # the readers look.
-  defp issue_repo_key(%{issue: %{repo_key: repo_key}}) when is_binary(repo_key) and repo_key != "", do: repo_key
-
-  # A context with no current issue reads `{:error, reason}`, whose atom has no record.
-  defp issue_repo_key(context), do: context |> current_issue_id() |> elem(1) |> RunStore.ticket_repo_key()
-
   defp issue_identifier(%{issue: %{identifier: identifier}}) when is_binary(identifier), do: identifier
   defp issue_identifier(_context), do: nil
 
-  @doc """
-  The open human-action requests on the current issue (`SymphonyElixir.HumanActions.Request`),
-  as `{comment_id, request}`: requests with no withdrawal reply that the issue hasn't moved on
-  from since.
-  """
-  @spec open_human_action_requests(context(), Schema.t(), keyword()) ::
-          {:ok, [{String.t(), Request.t()}]} | {:error, term()}
-  def open_human_action_requests(context, settings, opts \\ []) do
-    with {:ok, issue_id} <- current_issue_id(context),
-         {:ok, body} <- graphql(@human_action_scope_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      {:ok, HumanActionsCollector.open_requests(issue, settings)}
-    end
-  end
-
+  # A question a person already answered is not asked again: the decisions on the ticket's record
+  # (`SymphonyElixir.Decisions.stored/2`). An open question with the same title is the request
+  # already asked, so nothing is asked or posted again.
   defp post_human_action(issue_id, repo_key, request, settings, opts) do
-    with {:ok, body} <- graphql(@human_action_scope_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      case decided(issue, request) do
-        nil -> hold_request(repo_key, issue, open_request_titled(issue, request.title, settings), request, settings, opts)
-        decision -> {:ok, already_decided(decision)}
-      end
-    end
-  end
+    ticket = {:ticket, repo_key, issue_id}
 
-  # A question a person already answered is not asked again: the description's Decisions section
-  # (`SymphonyElixir.Decisions`). A reply under a request answers nothing.
-  defp decided(issue, request) do
-    Decisions.find(Decisions.recorded(issue["description"]), request.title, request.question)
+    case Decisions.find(Decisions.stored(%{id: issue_id}), request.title, request.question) do
+      nil -> hold_request(ticket, open_request_titled(ticket, request.title), request, settings, opts)
+      decision -> {:ok, already_decided(decision)}
+    end
   end
 
   defp already_decided(decision) do
@@ -1507,20 +1036,19 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   # Nothing moves. A new request goes through the one writer (`DecisionRequest.ask/4`), which asks
   # the Question and posts the comment through this tool's Linear client, so the ticket keeps its
-  # phase and the person answers it there. A request the ticket already has on Linear is the one
-  # recorded, so nothing is asked or posted again. A request raised
+  # phase (the one its record holds) and the person answers it there. A request raised
   # from the CI Fix lane is the lane's `cannot_fix` verdict: the repair needs access or a secret,
   # which no run can supply, so the ticket waits for a person in place.
   #
   # An option with `back_to_review` carries its move as data (`DecisionMove.back_to_review/4`): the
   # pull request goes back to Code Review as it is, so picking it starts no rework run. It is refused
   # outside Rework.
-  defp hold_request(repo_key, issue, open, request, settings, opts) do
-    state = get_in(issue, ["state", "name"])
+  defp hold_request({:ticket, repo_key, issue_id} = ticket, open, request, settings, opts) do
+    state = ticket_phase(issue_id)
 
     with {:ok, request} <- back_to_review_moves(request, state, settings),
-         {:ok, result} <- ask_or_project(repo_key, issue, open, request, opts) do
-      record_hold_verdict(repo_key, issue, state, settings)
+         {:ok, result} <- ask_or_project(ticket, state, open, request, opts) do
+      record_hold_verdict(repo_key, issue_id, state, settings)
 
       {:ok,
        result
@@ -1528,6 +1056,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
        |> Map.put("held", true)
        |> Map.put("hold", Projector.question_label())}
     end
+  end
+
+  # The ticket's phase as its record holds it.
+  defp ticket_phase(issue_id) do
+    with %{} = record <- RunStore.get_ticket_state(issue_id), do: TicketState.normalize(record).phase
   end
 
   defp back_to_review_moves(%{options: options} = request, state, settings) do
@@ -1550,27 +1083,26 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp back_to_review_move(option, _state, _settings), do: {:ok, option}
 
   # Best-effort, like every other ledger write: the question pauses the ticket either way.
-  defp record_hold_verdict(repo_key, issue, state, settings) do
+  defp record_hold_verdict(repo_key, issue_id, state, settings) do
     case CiFix.hold_verdict(state, settings) do
       nil -> :ok
-      verdict -> CiFix.record_verdict(repo_key, issue["id"], verdict, %{})
+      verdict -> CiFix.record_verdict(repo_key, issue_id, verdict, %{})
     end
   end
 
-  defp ask_or_project(_repo_key, _issue, {comment_id, _open_request}, _request, _opts),
-    do: {:ok, %{"requested" => false, "reason" => "already_open", "commentId" => comment_id}}
+  defp ask_or_project(_ticket, _state, %{id: question_id}, _request, _opts),
+    do: {:ok, %{"requested" => false, "reason" => "already_open", "questionId" => question_id}}
 
-  defp ask_or_project(repo_key, issue, nil, request, opts) do
-    held = %{id: issue["id"], state: get_in(issue, ["state", "name"]), repo_key: repo_key}
+  defp ask_or_project({:ticket, repo_key, issue_id} = ticket, state, nil, request, opts) do
+    held = %{id: issue_id, state: state, repo_key: repo_key}
 
     # The request already passed `validate_human_action/1`, so the writer's error is the post's or
     # the question's, returned as the tool returned it before.
-    ask_opts = [post: &post_request(issue, &1, opts), asked_by: @asking_run]
+    ask_opts = [post: &post_request(issue_id, &1, opts), asked_by: @asking_run]
 
     # A question open before was asked before, its comment posted or waiting to be. While the pause
     # projector posts the comment, a question not open before is a new request.
-    ticket = {:ticket, repo_key, issue["id"]}
-    projected? = Projector.owns?() and is_binary(repo_key) and repo_key != "" and not Questions.same_open?(ticket, request)
+    projected? = Projector.owns?() and not Questions.same_open?(ticket, request)
 
     case DecisionRequest.ask(held, request, ask_opts) do
       {:ok, result} -> {:ok, result}
@@ -1589,52 +1121,50 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp open_request_titled(issue, title, settings) do
+  # The open question on the ticket's record asked with this title, or nil.
+  defp open_request_titled(ticket, title) do
     title = Request.normalize_title(title)
-    Enum.find(HumanActionsCollector.open_requests(issue, settings), fn {_comment_id, open} -> Request.normalize_title(open.title) == title end)
+    Enum.find(Questions.open(ticket), &(Request.normalize_title(&1.title) == title))
   end
 
   # The comment the writer posts, rendered to say the ticket is not going anywhere.
-  defp post_request(issue, body, opts) do
-    with {:ok, response} <- graphql(@add_comment_mutation, %{issueId: issue["id"], body: body}, opts),
+  defp post_request(issue_id, body, opts) do
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(@add_comment_mutation, %{issueId: linear_id, body: body}, opts),
          {:ok, response} <- check_mutation_success(response, "commentCreate") do
       comment = get_in(response, ["data", "commentCreate", "comment"]) || %{}
       {:ok, %{"requested" => true, "commentId" => comment["id"], "url" => comment["url"]}}
     end
   end
 
-  # The tracker `TransitionGuard.perform/4` writes through. Tests inject a spy; the run uses the
-  # repo's configured tracker.
-  defp tracker(opts), do: Keyword.get(opts, :tracker, Tracker)
-
   @doc """
   Withdraws open human-action requests on the current issue that are no longer needed: the open
-  Questions they were asked as first (`SymphonyElixir.Questions.withdraw/4`, every one or only the
-  one titled `title`), then a reply `## Action withdrawn` with `reason` under each request comment,
-  so the next human-action update drops them. While the pause projector owns the replies
-  (`SymphonyElixir.Pauses.Projector.owns?/0`), the reply under a withdrawn Question's request is its
-  projection, posted when the withdrawal committed, and this tool replies only under the requests no
-  Question carries. A withdrawn Question no longer pauses the ticket, so once no open request is
-  left the ticket continues in place. An issue with no open request is left as it is.
-  The reason is refused when it holds a secret pattern.
+  Questions on the ticket's record (`SymphonyElixir.Questions.withdraw/4`, every one or only the one
+  titled `title`). Each withdrawal makes its projections follow: the `## Action withdrawn` reply
+  with `reason` under its request comment, so the next human-action update drops it. A withdrawn
+  Question no longer pauses the ticket, so once no open request is left the ticket continues in
+  place. An issue with no open request is left as it is. The reason is refused when it holds a
+  secret pattern.
   """
   @spec withdraw_human_action(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def withdraw_human_action(context, attrs, opts \\ []) when is_map(attrs) do
     with {:ok, issue_id} <- current_issue_id(context),
          {:ok, reason, title} <- validate_withdrawal(attrs),
          :ok <- SecretScanner.reject_fields_if_secret_pattern([reason: reason], context, "linear_withdraw_human_action", opts),
-         {:ok, settings} <- human_actions_settings(context, opts) do
-      ticket = {:ticket, issue_repo_key(context), issue_id}
-      withdrawn = withdraw_questions(ticket, reason, title)
+         {:ok, repo_key} <- TicketRepo.resolve(context),
+         {:ok, _settings} <- human_actions_settings(repo_key, opts) do
+      ticket = {:ticket, repo_key, issue_id}
 
-      post_withdrawal(issue_id, reason, title, settings, Keyword.put(opts, :projected, projected_titles(ticket, withdrawn)))
-      |> with_questions(ticket, withdrawn)
-      |> settle_withdrawal(opts)
+      case withdraw_questions(ticket, reason, title) do
+        [] ->
+          {:ok, %{"withdrawn" => false, "reason" => "no_open_request"}}
+
+        ids ->
+          Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
+          {:ok, %{"withdrawn" => true, "questionIds" => ids, "remaining" => length(Questions.open(ticket)), "state" => ticket_phase(issue_id)}}
+      end
     end
   end
-
-  # The Questions go first: they are the truth the requests on Linear project.
-  defp withdraw_questions({:ticket, repo_key, _issue_id}, _reason, _title) when repo_key in [nil, ""], do: []
 
   defp withdraw_questions(ticket, reason, title) do
     for question <- Questions.open(ticket),
@@ -1642,31 +1172,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         match?({:ok, _question}, Questions.withdraw(ticket, question.id, reason, by: @asking_run, cause: "superseded")),
         do: question.id
   end
-
-  # The titles of the requests whose withdrawn Question the pause projector replies under, while it
-  # owns the replies: the tool posts no reply under them.
-  defp projected_titles(ticket, ids) do
-    if Projector.owns?(),
-      do: for(id <- ids, %{title: title} <- [Questions.find(ticket, id)], do: Request.normalize_title(title)),
-      else: []
-  end
-
-  # A Question withdrawn with no request on Linear (its comment never posted) is a withdrawal too.
-  defp with_questions({:ok, %{"withdrawn" => true} = withdrawal}, _ticket, ids), do: {:ok, Map.put(withdrawal, "questionIds", ids)}
-
-  defp with_questions({:ok, %{"withdrawn" => false}}, ticket, [_ | _] = ids),
-    do: {:ok, %{"withdrawn" => true, "questionIds" => ids, "requestCommentIds" => [], "replyCommentIds" => [], "remaining" => length(Questions.open(ticket))}}
-
-  defp with_questions(result, _ticket, _ids), do: result
-
-  # The withdrawal landed: the human-action list is refreshed. Anything else `post_withdrawal`
-  # returned passes through.
-  defp settle_withdrawal({:ok, %{"withdrawn" => true}} = result, opts) do
-    Keyword.get(opts, :refresh_human_actions, &HumanActions.refresh/0).()
-    result
-  end
-
-  defp settle_withdrawal(other, _opts), do: other
 
   defp validate_withdrawal(attrs) do
     reason = Map.get(attrs, "reason")
@@ -1677,52 +1182,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       not (is_nil(title) or non_blank?(title)) -> {:error, {:invalid_human_action_withdrawal, "`title` must be a non-blank string when given."}}
       true -> {:ok, reason, title}
     end
-  end
-
-  defp post_withdrawal(issue_id, reason, title, settings, opts) do
-    with {:ok, body} <- graphql(@human_action_scope_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found) do
-      open = HumanActionsCollector.open_requests(issue, settings)
-      {withdrawing, remaining} = Enum.split_with(open, &withdrawing?(&1, title))
-
-      if withdrawing == [] do
-        {:ok, %{"withdrawn" => false, "reason" => "no_open_request"}}
-      else
-        withdraw_requests(issue, withdrawing, remaining, reason, opts)
-      end
-    end
-  end
-
-  defp withdrawing?(_request, nil), do: true
-  defp withdrawing?({_comment_id, request}, title), do: Request.normalize_title(request.title) == Request.normalize_title(title)
-
-  defp withdraw_requests(issue, withdrawing, remaining, reason, opts) do
-    with {:ok, reply_ids} <- reply_withdrawals(issue["id"], withdrawing, reason, opts) do
-      {:ok,
-       %{
-         "withdrawn" => true,
-         "requestCommentIds" => Enum.map(withdrawing, fn {comment_id, _request} -> comment_id end),
-         "replyCommentIds" => reply_ids,
-         "remaining" => length(remaining),
-         "state" => get_in(issue, ["state", "name"])
-       }}
-    end
-  end
-
-  defp reply_withdrawals(issue_id, withdrawing, reason, opts) do
-    projected = Keyword.get(opts, :projected, [])
-    {_projected, replying} = Enum.split_with(withdrawing, fn {_comment_id, request} -> Request.normalize_title(request.title) in projected end)
-
-    Enum.reduce_while(replying, {:ok, []}, fn {comment_id, _request}, {:ok, ids} ->
-      variables = %{issueId: issue_id, parentId: comment_id, body: Request.render_withdrawal(reason)}
-
-      with {:ok, response} <- graphql(@add_reply_mutation, variables, opts),
-           {:ok, response} <- check_mutation_success(response, "commentCreate") do
-        {:cont, {:ok, ids ++ [get_in(response, ["data", "commentCreate", "comment", "id"])]}}
-      else
-        error -> {:halt, error}
-      end
-    end)
   end
 
   defp validate_project_update_fields(attrs) do
@@ -1737,7 +1196,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp post_project_update(issue_id, body, health, opts) do
-    with {:ok, scope} <- graphql(@project_update_scope_query, %{id: issue_id}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, scope} <- graphql(@project_update_scope_query, %{id: linear_id}, opts),
          {:ok, project_id} <- fetch_path(scope, ["data", "issue", "project", "id"], :issue_has_no_project),
          input = Map.reject(%{"projectId" => project_id, "body" => body, "health" => health}, fn {_key, value} -> is_nil(value) end),
          {:ok, response} <- graphql(@create_project_update_mutation, %{input: input}, opts) do
@@ -1855,7 +1315,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp document_scope(issue_id, opts), do: issue_scope(@document_scope_query, issue_id, opts)
 
   defp issue_scope(query, issue_id, opts) do
-    with {:ok, body} <- graphql(query, %{id: issue_id, first: @document_attachment_first}, opts) do
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- graphql(query, %{id: linear_id, first: @document_attachment_first}, opts) do
       fetch_path(body, ["data", "issue"], :issue_not_found)
     end
   end
@@ -1907,7 +1368,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
       "metadata" => %{@document_metadata_key => document["id"]}
     }
 
-    with {:ok, response} <- graphql(@attach_document_mutation, %{input: input}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, response} <- graphql(@attach_document_mutation, %{input: %{input | "issueId" => linear_id}}, opts),
          {:ok, _response} <- check_mutation_success(response, "attachmentCreate") do
       {:ok, %{"document" => document_summary(document), "attached" => true}}
     else
@@ -1964,10 +1426,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
   Writes the Symphony summary block at the end of the current issue's description: the status, the
   review brief and artifact links, and one new changelog entry dated today (UTC) on top of the
   ones the block holds, with a line for each push and verdict on the ticket's history
-  (`IssueSummary.event_entries/1`), capped. The description is read right before the write, and every byte
-  outside the block stays as it is, so a person's edit between runs survives. The read and the
-  write hold the description's lock (`SymphonyElixir.DescriptionLock`), so the projector, which
-  writes the same description, never writes between them. Fields holding a
+  (`IssueSummary.event_entries/1`), capped. The description is never read from Linear: the block is
+  set in the description Symphony last wrote, else the one the record took at filing
+  (`SymphonyElixir.TicketDescription`), and the whole text is written and kept on the record. That
+  build and write hold the description's lock (`SymphonyElixir.DescriptionLock`), so the projector,
+  which writes the same description, never writes between them. Fields holding a
   secret pattern are refused before any Linear call.
   """
   @spec update_issue_summary(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -1980,13 +1443,18 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
+  # The description is built from the record (`TicketDescription`), never read from Linear, and
+  # kept on it once written. A ticket with no record, or a store that can't be read, writes nothing.
   defp write_issue_summary(issue_id, summary, opts) do
-    with {:ok, body} <- graphql(@issue_description_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, description} <- IssueSummary.put(issue["description"], summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
-         variables = %{id: issue_id, description: description},
+    store = Keyword.get(opts, :store, RunStore)
+
+    with {:ok, base} <- TicketDescription.read(issue_id, store),
+         {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
+         {:ok, linear_id} <- linear_issue(issue_id),
+         variables = %{id: linear_id, description: description},
          {:ok, response} <- graphql(@update_issue_description_mutation, variables, opts),
          {:ok, response} <- check_mutation_success(response, "issueUpdate") do
+      _ = TicketDescription.remember(issue_id, description, store)
       {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
     end
   end
@@ -1995,11 +1463,13 @@ defmodule SymphonyElixir.AgentTools.Linear do
   Records which test proves each walkthrough step the implementer covered: one `evidence` event
   per step on the current ticket's history, with `proof` (the step and the test), through
   `SymphonyElixir.AgentTools.TicketLedger.record/2`, so Symphony fills the run, phase and head. The
-  description is only read here: the proofs are checked against its `## User walkthrough`
-  (`SymphonyElixir.Walkthrough.check_proofs/2`), and the description's `Proved by:` block is then
-  rendered from the events by the projector's description pass. A test naming a check, a step
-  the walkthrough lacks, and a step its author marked `Proved by: QA` are refused before anything is
-  recorded; a test holding a secret pattern before any Linear call.
+  proofs are checked against the `## User walkthrough` of the description the ticket was filed with,
+  as Symphony's record of the ticket holds it (`SymphonyElixir.Walkthrough.check_proofs/2`); nothing
+  is read from Linear, and a ticket whose record holds no walkthrough has its proofs refused. The
+  description's `Proved by:` block is then rendered from the events by the projector's description
+  pass. A test naming a check, a step the walkthrough lacks, and a step its author marked
+  `Proved by: QA` are refused before anything is recorded; a test holding a secret pattern before
+  anything else.
 
   On a groomed ticket (`SymphonyElixir.TicketJourney`) each proof names a check of the plan by its
   id (`check`) instead of a step: it is recorded as a `check.proved` (`by: test`), nothing is read
@@ -2013,19 +1483,24 @@ defmodule SymphonyElixir.AgentTools.Linear do
          :ok <- SecretScanner.reject_fields_if_secret_pattern(proof_secret_fields(proofs), context, "linear_record_walkthrough_proofs", opts) do
       if TicketJourney.groomed?(issue_id),
         do: record_check_proofs(context, issue_id, proofs),
-        else: record_step_proofs(context, issue_id, proofs, opts)
+        else: record_step_proofs(context, issue_id, proofs)
     end
   end
 
-  defp record_step_proofs(context, issue_id, proofs, opts) do
-    with {:ok, body} <- graphql(@issue_description_query, %{id: issue_id}, opts),
-         {:ok, issue} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, entries} <- Walkthrough.check_proofs(issue["description"], proofs),
+  defp record_step_proofs(context, issue_id, proofs) do
+    with {:ok, repo_key} <- TicketRepo.resolve(context),
+         {:ok, entries} <- Walkthrough.check_proofs(filed_description(issue_id), proofs),
          :ok <- find_tests(context, entries, "evidence"),
          {:ok, events} <- record_proof_events(context, entries) do
-      project_proofs(context, issue_id)
+      project_proofs(repo_key, issue_id)
       {:ok, %{"events" => events, "steps" => Enum.map(entries, & &1.step)}}
     end
+  end
+
+  # The description the ticket was filed with, as its record holds it (`SymphonyElixir.TicketState`):
+  # its walkthrough is the one the proofs prove. Nil when the record holds none.
+  defp filed_description(issue_id) do
+    with %{} = record <- RunStore.get_ticket_state(issue_id), do: TicketState.normalize(record).description
   end
 
   # A groomed ticket's proofs name checks of its plan (`SymphonyElixir.TicketJourney.check_proofs/2`):
@@ -2060,12 +1535,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end)
   end
 
-  # The description's `Proved by:` block is rendered from the proof events, in the same pass as the
-  # Decisions section (`SymphonyElixir.Pauses.Projector`). The proofs are recorded already, so a
+  # The description's `Proved by:` block is rendered from the proof events, in the pause
+  # projector's description pass (`SymphonyElixir.Pauses.Projector`). The proofs are recorded already, so a
   # projection that fails is retried by the reconciler and never fails the call.
-  # The ledger recorded them, so the session has the ticket's repo, as the ledger reads it.
-  defp project_proofs(context, issue_id) do
-    repo_key = Enum.find([Map.get(context, :repo_key), Map.get(Map.get(context, :issue) || %{}, :repo_key)], &(is_binary(&1) and &1 != ""))
+  defp project_proofs(repo_key, issue_id) do
     Projector.project_now({:ticket, repo_key, issue_id})
   end
 
@@ -2115,65 +1588,74 @@ defmodule SymphonyElixir.AgentTools.Linear do
     identifiers |> Enum.map(&(&1 |> String.trim() |> String.upcase())) |> Enum.uniq()
   end
 
+  # The child is created in Symphony's record (`SymphonyElixir.TicketCreation.file/2`), scoped from
+  # the current issue's record: its team, project, assignee and priority, under it, with its sibling
+  # dependencies stored with it. Its Linear issue is created from the record afterwards, so the
+  # answer names the Symphony identifier and no URL while that copy is behind.
   defp create_child_issue(issue_id, {title, description, priority, blocked_by}, placement, {registry, repo_key}, opts) do
-    with {:ok, body} <- graphql(@subissue_scope_query, %{id: issue_id, first: @related_issue_first}, opts),
-         {:ok, parent} <- fetch_path(body, ["data", "issue"], :issue_not_found),
-         {:ok, states} <- fetch_path(parent, ["team", "states", "nodes"], []),
-         state_name = child_state_name(placement, parent),
-         {:ok, state_id} <- child_state_id(states, state_name),
+    with {:ok, parent} <- current_record(issue_id),
          {:ok, blockers} <- resolve_blockers(blocked_by, parent, registry),
-         input = subissue_input(parent, state_id, title, description, priority || parent["priority"]),
-         {:ok, response} <- graphql(@create_subissue_mutation, %{input: input}, opts),
-         {:ok, response} <- check_mutation_success(response, "issueCreate"),
-         {:ok, identifier, new_id} <- created_subissue(response) do
-      CommentRegistry.record_subissue(registry, issue_id, title, identifier, new_id)
-
-      on_records(repo_key, issue_id, [{identifier, new_id} | blockers], opts)
-
-      with {:ok, response} <- link_blockers(response, {identifier, new_id}, blockers) do
-        block_current_issue(response, placement, state_name, {identifier, new_id}, parent)
-      end
+         from = parent.issue_identifier || parent.issue_id,
+         fields = %{
+           repo: repo_key,
+           title: title,
+           ask: description,
+           priority: priority || parent.priority,
+           team: parent.team,
+           project: parent.project,
+           assignee: parent.assignee,
+           parent: %{identifier: from, title: parent.title},
+           depends_on: Enum.map(blockers, &{elem(&1, 1), :done}),
+           ask_opts: [source: "parent", from: from, idempotency: "ask.recorded:parent"]
+         },
+         {:ok, record} <- filed_child(fields, opts) do
+      identifier = record.issue_identifier
+      CommentRegistry.record_subissue(registry, issue_id, title, identifier, record.issue_id)
+      issue = %{"id" => record.issue_id, "identifier" => identifier, "url" => nil, "state" => %{"name" => @todo_state}, "blockedBy" => Enum.map(blockers, &elem(&1, 0))}
+      block_current_issue(%{"issue" => issue}, placement, {identifier, record.issue_id}, parent)
     end
   end
 
-  # `create_subissue/3`'s child: a plan parent's waits in Backlog for the plan's approval; any other
-  # issue's goes straight to Todo, in front of the issue that split it off.
-  defp child_state_name(:by_current_issue, parent) do
-    if plan_parent?(parent), do: @backlog_state, else: @todo_state
+  defp current_record(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record -> {:ok, TicketState.normalize(record)}
+      _none -> {:error, :issue_not_found}
+    end
   end
 
-  defp child_state_name(state_name, _parent) when is_binary(state_name), do: state_name
+  defp filed_child(fields, opts) do
+    case TicketCreation.file(fields, Keyword.get(opts, :creation, [])) do
+      {:ok, record} -> {:ok, record}
+      {:error, {_kind, message}} -> {:error, {:subissue_not_created, message}}
+    end
+  end
 
-  # A split-off `Todo` child holds the issue that filed it: the issue depends on the child, so the
-  # `:depends_on` dispatch gate holds it until the child is done and then lets it continue.
-  defp block_current_issue(response, :by_current_issue, @todo_state, {identifier, new_id}, parent) do
-    current = parent["identifier"] || parent["id"]
+  # A split-off child holds the issue that filed it: the issue depends on the child, so the
+  # `:depends_on` dispatch gate holds it until the child is done and then lets it continue. An epic
+  # review's follow-up holds nothing here.
+  defp block_current_issue(response, :by_current_issue, {identifier, new_id}, parent) do
+    current = parent.issue_identifier || parent.issue_id
 
-    case depend_on(parent["id"], [{identifier, new_id}]) do
-      :ok -> {:ok, put_in(response, ["data", "issueCreate", "issue", "blocks"], [current])}
+    case depend_on(parent.issue_id, [{identifier, new_id}]) do
+      :ok -> {:ok, put_in(response, ["issue", "blocks"], [current])}
       {:error, {:add_blocked_by_failed, _blocker, why}} -> {:error, {:split_link_failed, identifier, current, why}}
     end
   end
 
-  defp block_current_issue(response, _placement, _state_name, _created, _parent), do: {:ok, response}
+  defp block_current_issue(response, :follow_up, _created, _parent), do: {:ok, response}
 
-  defp created_subissue(response) do
-    case get_in(response, ["data", "issueCreate", "issue"]) do
-      %{"id" => id, "identifier" => identifier} when is_binary(id) and is_binary(identifier) -> {:ok, identifier, id}
-      _ -> {:error, :subissue_not_returned}
-    end
-  end
-
-  # Only siblings may block the new sub-issue: the parent's children, plus the ones this run created
-  # in case Linear has not listed them yet.
+  # Only siblings may block the new sub-issue: the current issue's sub-tickets (the records that name
+  # it as parent), plus the ones this run created.
   defp resolve_blockers([], _parent, _registry), do: {:ok, []}
 
   defp resolve_blockers(identifiers, parent, registry) do
+    records = with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []) |> List.wrap() |> Enum.map(&TicketState.normalize/1)
+
     siblings =
-      parent
-      |> get_in(["children", "nodes"])
-      |> List.wrap()
-      |> Map.new(&{&1["identifier"], &1["id"]})
+      records
+      |> TicketState.sub_tickets(parent.issue_identifier)
+      |> Enum.filter(&(is_binary(&1.identifier) and is_binary(&1.id)))
+      |> Map.new(&{&1.identifier, &1.id})
       |> Map.merge(CommentRegistry.created_subissues(registry))
 
     case Enum.reject(identifiers, &Map.has_key?(siblings, &1)) do
@@ -2182,79 +1664,22 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  defp link_blockers(response, {identifier, new_id}, blockers) do
-    case depend_on(new_id, blockers) do
-      :ok ->
-        {:ok, put_in(response, ["data", "issueCreate", "issue", "blockedBy"], Enum.map(blockers, &elem(&1, 0)))}
-
-      {:error, {:add_blocked_by_failed, blocker, reason}} ->
-        {:error, {:blocked_by_relation_failed, identifier, blocker, reason}}
-    end
-  end
-
-  # The new child's initial state, by name (case-insensitively), the way the team names it. `Backlog`
-  # also matches the team's backlog-type state, so a plan run's sub-issue lands in the column the
-  # tracker shows as Backlog even when the team renamed it. Any other `state_name` — another run's
-  # split-off `Todo` sub-issue, an epic review's `Todo` follow-up (`SymphonyElixir.EpicReview`) — is
-  # matched by name alone.
-  defp child_state_id(states, state_name) do
-    state =
-      Enum.find(states, &state_name_matches?(&1, state_name)) ||
-        if(state_name_matches?(%{"name" => @backlog_state}, state_name),
-          do: Enum.find(states, &(&1["type"] == "backlog"))
-        )
-
-    case state do
-      %{"id" => state_id} -> {:ok, state_id}
-      _ -> {:error, child_state_error(state_name, states)}
-    end
-  end
-
-  # A team with no `Backlog` keeps the error the agent tool's mapping knows
-  # (`SymphonyElixir.Codex.DynamicTool`), and a machine-side filing names the state it asked for.
-  defp child_state_error(state_name, states) do
-    available = states |> Enum.map(& &1["name"]) |> Enum.reject(&is_nil/1)
-
-    if state_name_matches?(%{"name" => @backlog_state}, state_name) do
-      {:backlog_state_not_found, available}
-    else
-      {:child_state_not_found, state_name, available}
-    end
-  end
-
-  # The one state write outside the guard is sub-issue creation's initial state: the guard resolves
-  # a move of an existing issue (from-state to target), and an `issueCreate` has no from-state to
-  # move from. So sub-issue creation's initial state is outside TransitionGuard's scope: `create_subissue/3`'s
-  # Backlog or Todo child and `create_subissue_in_state/4`'s named one (an epic review's `Todo` follow-up)
-  # both come through here, and this is the only stateId the Linear tool hands Linear without
-  # `TransitionGuard.resolve_request/2`; the state-scanning test in `agent_tools_linear_test.exs`
-  # keeps that list to the two known sites.
-  defp subissue_input(parent, state_id, title, description, priority) do
-    %{
-      "teamId" => get_in(parent, ["team", "id"]),
-      "parentId" => parent["id"],
-      "stateId" => state_id,
-      "title" => title,
-      "description" => description,
-      "projectId" => get_in(parent, ["project", "id"]),
-      "assigneeId" => get_in(parent, ["assignee", "id"]),
-      "priority" => priority
-    }
-    |> Map.reject(fn {_key, value} -> is_nil(value) end)
-  end
-
-  defp resolve_state_id(context, issue_id, state_name_or_id, opts) do
+  defp resolve_state_id(context, repo_key, issue_id, state_name_or_id, opts) do
     normalized = String.trim(state_name_or_id)
 
     if normalized == "" do
       {:error, :invalid_state}
     else
-      settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0)
+      guard_team_state(context, repo_key, issue_id, normalized, opts)
+    end
+  end
 
-      with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts) do
-        ticket = %{ticket: {:ticket, issue_repo_key(context), issue_id}, issue_identifier: issue_identifier(context)}
-        guard_state(state, settings, issue, ticket)
-      end
+  defp guard_team_state(context, repo_key, issue_id, normalized, opts) do
+    with {:ok, state, issue} <- lookup_team_state(issue_id, normalized, opts) do
+      # The guard reads the settings of the ticket's own repository, never the default one's.
+      settings = Keyword.get_lazy(opts, :settings, fn -> Config.settings_for_repo!(repo_key) end)
+      ticket = %{ticket: {:ticket, repo_key, issue_id}, issue_identifier: issue_identifier(context)}
+      guard_state(state, settings, issue, ticket)
     end
   end
 
@@ -2270,7 +1695,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
       Map.merge(ticket, %{
         settings: settings,
         from_state: from_state,
-        plan_parent?: plan_parent?(issue),
         open_blockers: DependsOn.open_identifiers(current_id(ticket))
       })
 
@@ -2297,7 +1721,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
         do: &state_id_matches?(&1, name_or_id),
         else: &state_name_matches?(&1, name_or_id)
 
-    with {:ok, body} <- graphql(@team_states_query, %{id: issue_id}, opts),
+    with {:ok, linear_id} <- linear_issue(issue_id),
+         {:ok, body} <- graphql(@team_states_query, %{id: linear_id}, opts),
          {:ok, states} <- fetch_path(body, ["data", "issue", "team", "states", "nodes"], []) do
       case Enum.find(states, matches?) do
         %{"id" => _} = state ->
@@ -2311,16 +1736,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp current_id(%{ticket: {:ticket, _repo_key, issue_id}}), do: issue_id
-
-  # A `plan` (or `breakdown`) parent: it is groomed into sub-tickets and never opens a pull
-  # request, and it is the ticket whose handoff enters `Plan Review`.
-  defp plan_parent?(issue) do
-    labels = issue |> get_in(["labels", "nodes"]) |> List.wrap() |> Enum.map(&label_name/1)
-    Enum.any?(labels, &Issue.breakdown_label?/1)
-  end
-
-  defp label_name(%{"name" => name}), do: name
-  defp label_name(_label), do: nil
 
   defp state_id_matches?(state, state_id) do
     String.downcase(to_string(state["id"])) == String.downcase(state_id)
@@ -2417,7 +1832,7 @@ defmodule SymphonyElixir.AgentTools.Linear do
       |> Enum.map(fn %{"key" => key, "value" => value} -> {key, value} end)
       |> ensure_content_type_header(content_type)
 
-    case upload_client.(upload_url, headers: headers, body: contents) do
+    case Client.storage(:upload, fn -> upload_client.(upload_url, headers: headers, body: contents) end) do
       {:ok, %{status: status}} when status in 200..299 -> :ok
       {:ok, %{status: status, body: body}} -> {:error, {:file_upload_status, status, body}}
       {:error, reason} -> {:error, {:file_upload_failed, reason}}
@@ -2453,80 +1868,16 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp content_type(path), do: MIME.from_path(path)
 
-  # The tickets the current issue depends on (`blocked_by`) and those that depend on it (`blocks`),
-  # as Symphony stores them (`depends_on`): Linear's blocker links are not read.
-  defp related_issues(%{"id" => issue_id}) when is_binary(issue_id) do
-    blocked_by =
-      case RunStore.dependencies(issue_id) do
-        entries when is_list(entries) ->
-          for {entry, record} <- entries, do: stored_relation("inverse_relation", entry.issue_id, entry.identifier, record)
+  # A filed ticket's title, description and comments are not what a run reads: its ask, plan and
+  # history are Symphony's record (`ticket_plan`, `ticket_events`). The reads select none of them,
+  # and drop them at any depth all the same.
+  defp without_ticket_text(%{} = map),
+    do: map |> Map.drop(["title", "description", "comments"]) |> Map.new(fn {key, value} -> {key, without_ticket_text(value)} end)
 
-        {:error, _reason} ->
-          []
-      end
+  defp without_ticket_text(list) when is_list(list), do: Enum.map(list, &without_ticket_text/1)
+  defp without_ticket_text(value), do: value
 
-    blocks =
-      case RunStore.list_all_ticket_states() do
-        records when is_list(records) ->
-          for record <- records,
-              record = TicketState.normalize(record),
-              Enum.any?(record.depends_on, &(&1.issue_id == issue_id)),
-              do: stored_relation("relation", record.issue_id, record.issue_identifier, record)
-
-        _unreadable ->
-          []
-      end
-
-    blocks ++ blocked_by
-  end
-
-  defp related_issues(_issue), do: []
-
-  defp stored_relation(direction, id, identifier, record) do
-    record = record && TicketState.normalize(record)
-
-    %{
-      "relation" => direction,
-      "type" => "blocks",
-      "id" => id,
-      "identifier" => identifier || (record && record.issue_identifier),
-      "title" => record && record.title,
-      "state" => record && record.phase
-    }
-  end
-
-  # The parent, the parent's other children, and the current issue's own children.
-  defp family_issues(issue) do
-    parent = Map.get(issue, "parent")
-    siblings = Enum.reject(child_nodes(parent), &(&1["id"] == issue["id"]))
-
-    Enum.map(List.wrap(parent), &family_entry(&1, "parent")) ++
-      Enum.map(siblings, &family_entry(&1, "sibling")) ++
-      Enum.map(child_nodes(issue), &family_entry(&1, "sub_issue"))
-  end
-
-  defp child_nodes(%{"children" => %{"nodes" => nodes}}) when is_list(nodes), do: nodes
-  defp child_nodes(_issue), do: []
-
-  defp family_entry(issue, relation), do: Map.put(family_summary(issue), "relation", relation)
-
-  defp family_summary(issue) do
-    %{
-      "id" => issue["id"],
-      "identifier" => issue["identifier"],
-      "title" => issue["title"],
-      "state" => get_in(issue, ["state", "name"])
-    }
-  end
-
-  defp wrap_issue(issue) when is_map(issue) do
-    issue
-    |> put_assignee_id()
-    |> wrap_string_field("title", &PromptSafety.linear_issue_title/1)
-    |> wrap_string_field("description", &PromptSafety.linear_issue_body/1)
-    |> wrap_nested_comment_nodes()
-  end
-
+  defp wrap_issue(issue) when is_map(issue), do: put_assignee_id(issue)
   defp wrap_issue(issue), do: issue
 
   defp put_assignee_id(%{"assignee" => %{"id" => assignee_id}} = issue) when is_binary(assignee_id) do
@@ -2535,37 +1886,13 @@ defmodule SymphonyElixir.AgentTools.Linear do
 
   defp put_assignee_id(issue), do: issue
 
-  defp wrap_issue_summary(issue) when is_map(issue) do
-    issue
-    |> wrap_string_field("title", &PromptSafety.linear_issue_title/1)
-    |> wrap_string_field("description", &PromptSafety.linear_issue_body/1)
-  end
-
-  defp wrap_issue_summary(issue), do: issue
-
-  defp wrap_comment(comment) when is_map(comment) do
-    comment
-    |> redact_string_field("body")
-    |> wrap_string_field("body", &wrap_comment_body/1)
-  end
-
-  defp wrap_comment(comment), do: comment
-
   defp wrap_comment(comment, context, tool, opts) when is_map(comment) do
     comment
     |> redact_string_field("body", context, tool, opts)
-    |> wrap_string_field("body", &wrap_comment_body/1)
+    |> wrap_string_field("body", &PromptSafety.linear_issue_comment_body/1)
   end
 
   defp wrap_comment(comment, _context, _tool, _opts), do: comment
-
-  # The workpad is detected the way `Workpad` finds it, and read back whole so the agent's
-  # rewrite does not drop the text past the ordinary comment limit.
-  defp wrap_comment_body(body) do
-    if Enum.any?(AgentLabels.known_workpad_markers(), &String.contains?(body, &1)),
-      do: PromptSafety.linear_workpad_comment_body(body),
-      else: PromptSafety.linear_issue_comment_body(body)
-  end
 
   # A comment opening with `Decision:` or `Ruling:` reads as a person's ruling. Symphony records none
   # (answers come from the Director), but agents post as the operator's Linear user, so an agent
@@ -2580,7 +1907,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
     end
   end
 
-  # A sub-issue's description is where its Decisions section lives, so it may not hold a grant.
+  # A sub-issue's description may not hold text that reads as a grant: no description grants one,
+  # and an agent posts as the operator.
   defp reject_unlock_grant(text) do
     if PathUnlock.grant_text?(text), do: {:error, :path_unlock_grant_text}, else: :ok
   end
@@ -2588,17 +1916,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
   # A body copied from a cut read would replace the stored comment with its truncated text.
   defp reject_truncated_body(body) do
     if PromptSafety.truncated?(body), do: {:error, :truncated_comment_body}, else: :ok
-  end
-
-  defp redact_string_field(map, key) when is_map(map) and is_binary(key) do
-    case Map.fetch(map, key) do
-      {:ok, value} when is_binary(value) ->
-        {redacted, _patterns} = SecretScanner.redact(value)
-        Map.put(map, key, redacted)
-
-      _missing_or_non_string ->
-        map
-    end
   end
 
   defp redact_string_field(map, key, context, tool, opts) when is_map(map) and is_binary(key) do
@@ -2612,12 +1929,6 @@ defmodule SymphonyElixir.AgentTools.Linear do
         map
     end
   end
-
-  defp wrap_nested_comment_nodes(%{"comments" => %{"nodes" => nodes}} = issue) when is_list(nodes) do
-    put_in(issue, ["comments", "nodes"], Enum.map(nodes, &wrap_comment/1))
-  end
-
-  defp wrap_nested_comment_nodes(issue), do: issue
 
   defp wrap_string_field(map, key, fun) when is_map(map) and is_binary(key) and is_function(fun, 1) do
     case Map.fetch(map, key) do
@@ -2736,6 +2047,15 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp current_issue_id(%{issue: %{id: issue_id}}) when is_binary(issue_id) and issue_id != "", do: {:ok, issue_id}
   defp current_issue_id(%{issue: %{"id" => issue_id}}) when is_binary(issue_id) and issue_id != "", do: {:ok, issue_id}
   defp current_issue_id(_context), do: {:error, :missing_current_issue}
+
+  # The Linear issue of the ticket `issue_id`, by its `linear` reference (`TicketRecord.linear_id/2`):
+  # a ticket with none has no issue in Linear, and the tool makes no Linear call for it.
+  defp linear_issue(issue_id) do
+    case TicketRecord.linear_id(issue_id) do
+      {:ok, linear_id} -> {:ok, linear_id}
+      :none -> {:error, :no_linear_reference}
+    end
+  end
 
   defp workspace(%{workspace: workspace}) when is_binary(workspace) and workspace != "", do: {:ok, workspace}
   defp workspace(_context), do: {:error, :missing_workspace}

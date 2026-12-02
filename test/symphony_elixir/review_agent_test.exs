@@ -753,9 +753,9 @@ defmodule SymphonyElixir.ReviewAgentTest do
           "Defer to TP-891: don't make that change."
         )
 
-      {:ok, description} = SymphonyElixir.Decisions.put("Reviewer findings need quoted evidence.", [decision])
       # Its own ticket: the store keeps a ticket's decisions once they are recorded.
-      %{issue() | id: "issue-review-decided", description: description}
+      {:ok, _decisions} = SymphonyElixir.RunStore.record_ticket_decisions("default", "issue-review-decided", [decision])
+      %{issue() | id: "issue-review-decided", description: "Reviewer findings need quoted evidence."}
     end
 
     defp decided_finding(summary, decision) do
@@ -785,10 +785,8 @@ defmodule SymphonyElixir.ReviewAgentTest do
       end
     end
 
-    # Answers the description read with the node's description and sends the write back.
+    # Sends the description write back.
     defmodule RulingTracker do
-      def fetch_issue_description(_issue_id), do: {:ok, "Reviewer findings need quoted evidence."}
-
       def update_issue_description(issue_id, description) do
         send(self(), {:description_written, issue_id, description})
         :ok
@@ -804,8 +802,9 @@ defmodule SymphonyElixir.ReviewAgentTest do
         ruling = SymphonyElixir.Decisions.entry("ruling-comment-0548", ~D[2026-10-13], "don't make that change.", "Ruling given in a comment.", text)
 
         assert :ok = SymphonyElixir.Decisions.record(issue().id, [ruling], tracker: RulingTracker)
-        assert_received {:description_written, _issue_id, description}
-        assert [%{id: "D1"}] = SymphonyElixir.Decisions.recorded(description)
+        # The ruling lives on the record alone: no description is written for it.
+        refute_received {:description_written, _issue_id, _description}
+        assert [%{id: "D1"}] = SymphonyElixir.Decisions.stored(issue())
 
         repo = git_repo_with_change!(test_root)
         put_sequence_responses!([~s({"verdict":"approve","comments":[]})])

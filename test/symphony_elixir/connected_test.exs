@@ -36,6 +36,8 @@ defmodule SymphonyElixir.ConnectedTest do
 
     assert %{parent: @parent, related: [%{identifier: "MT-6"}], blocks: [], blocked_by: [], sub_tickets: []} = Connected.build(issue, nil)
     assert Connected.build(%{identifier: "MT-2"}, nil) == %{parent: nil, sub_tickets: [], blocked_by: [], blocks: [], related: []}
+    # A ticket's record stores none of its sub-tickets: a list an older build left on it is not read.
+    assert Connected.build(%{identifier: "MT-2", sub_issues: [%{id: "s", identifier: "MT-4", state: "Todo"}]}, nil).sub_tickets == []
   end
 
   test "build reads a ticket's record, whose stored dependencies are its blockers, and not the blockers an older build kept" do

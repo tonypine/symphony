@@ -675,15 +675,28 @@ public final class HomeQueueModel: ObservableObject {
         return HomeRead.QueuePage(rows: rows, count: pager.count, total: pager.total, offset: offset, limit: pager.pageSize)
     }
 
-    /// Home's lines for a provider that refuses the agents' sign-in, one per hold, from `snapshot` (TP-1515): the
-    /// provider's message and since when. A hold its probe is checking (canary) is lifting, so it has no line.
-    public static func notices(_ snapshot: StateSnapshot, reference: Date, timeZone: TimeZone = .current) -> [String] {
-        snapshot.usageLimits.filter { $0.isSignInFailure && $0.phase != .canary }.map { limit in
-            Overview.signInSentence(
-                limit, what: StatusMenu.apiUnreachableName(limit), when: Overview.untilPhrase(limit, reference: reference, timeZone: timeZone),
-                reference: reference, timeZone: timeZone
-            )
+    /// Home's lines for what holds the whole factory, from `snapshot`, one per hold. A provider that refuses the agents'
+    /// sign-in (TP-1515) reads its message and since when. Any other hold (a usage limit the provider reached, a
+    /// provider at its reserve, an API that can't be reached) is announced by `HomeHoldNotice.heldSentence` first, then
+    /// its line as the status menu words it (TP-1604), with Try Now beside a paused one and Lift Hold beside a reserve
+    /// hold. A hold its probe is checking (canary) is lifting, so it has no line.
+    public static func notices(_ snapshot: StateSnapshot, reference: Date, timeZone: TimeZone = .current) -> [HomeHoldNotice] {
+        let holds = snapshot.usageLimits.filter { $0.phase != .canary }
+        let lines = holds.map { limit in
+            if limit.isSignInFailure {
+                return HomeHoldNotice(
+                    text: Overview.signInSentence(
+                        limit, what: StatusMenu.apiUnreachableName(limit), when: Overview.untilPhrase(limit, reference: reference, timeZone: timeZone),
+                        reference: reference, timeZone: timeZone
+                    ),
+                    limit: limit
+                )
+            }
+            let action: HomeHoldNotice.Action? = limit.canLift ? .lift : limit.canTryNow ? .tryNow : nil
+            return HomeHoldNotice(text: StatusMenu.usageLimitLine(limit, now: reference, timeZone: timeZone), limit: limit, action: action)
         }
+        let held = holds.contains { !$0.isSignInFailure }
+        return (held ? [HomeHoldNotice(text: HomeHoldNotice.heldSentence)] : []) + lines
     }
 
     /// What `result`, a Home read that gave no Home to show, tells the page: `unsupported` for an older Symphony's 404,
@@ -696,5 +709,57 @@ public final class HomeQueueModel: ObservableObject {
             }
         }
         return .failed(unreadable)
+    }
+}
+
+/// One line of what holds the whole factory on Home (TP-1515, TP-1604), and the control beside it: Try Now for a hold
+/// the provider's refusal set, Lift Hold for a provider at its reserve.
+public struct HomeHoldNotice: Equatable, Identifiable {
+    public enum Action: Equatable {
+        case tryNow
+        case lift
+    }
+
+    /// The line that opens the holds while any but a sign-in's stands.
+    public static let heldSentence = "New runs are held."
+
+    public var text: String
+    /// The hold the line is about; nil for `heldSentence`.
+    public var limit: StateSnapshot.UsageLimit?
+    public var action: Action?
+
+    public init(text: String, limit: StateSnapshot.UsageLimit? = nil, action: Action? = nil) {
+        self.text = text
+        self.limit = limit
+        self.action = action
+    }
+
+    public var id: String { limit?.condition ?? text }
+
+    /// The control's title and its help.
+    public var actionTitle: String? {
+        switch action {
+        case .tryNow?: StatusMenu.tryNowTitle
+        case .lift?: StatusMenu.liftHoldTitle
+        case nil: nil
+        }
+    }
+
+    public var actionHelp: String? {
+        switch action {
+        case .tryNow?: StatusMenu.tryNowHelp
+        case .lift?: StatusMenu.liftHoldHelp
+        case nil: nil
+        }
+    }
+
+    /// What using the control sends: Resume with the hold's condition, which tries a paused hold and lifts a reserve one.
+    public var controlAction: ControlAction? {
+        guard let limit else { return nil }
+        switch action {
+        case .tryNow?: return .tryNow(condition: limit.condition)
+        case .lift?: return .liftHold(condition: limit.condition)
+        case nil: return nil
+        }
     }
 }

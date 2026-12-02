@@ -193,10 +193,6 @@
       "name": "Rework"
     },
     {
-      "dispatches": false,
-      "name": "Plan Review"
-    },
-    {
       "dispatches": true,
       "name": "Epic Review"
     },
@@ -349,7 +345,6 @@
       "in_use": true,
       "kinds": [
         "implementation",
-        "breakdown",
         "rework",
         "landing",
         "code_review",

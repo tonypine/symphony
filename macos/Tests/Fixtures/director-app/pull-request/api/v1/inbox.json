@@ -3,85 +3,11 @@
     "action": 1,
     "blocked": 0,
     "clarify": 0,
-    "plan": 1,
     "pr": 0,
-    "total": 2
+    "total": 1
   },
   "generated_at": "2026-10-07T14:20:00Z",
   "items": [
-    {
-      "ask": "The plan to redesign the Inbox decision screen.",
-      "context": {
-        "blocked_by": [],
-        "blocks": [],
-        "earlier_decisions": [],
-        "parent": null,
-        "pull_request": null,
-        "related": []
-      },
-      "identifier": "TP-923",
-      "issue_id": "i-923",
-      "kind": "plan",
-      "references": {
-        "TP-947": {
-          "identifier": "TP-947",
-          "kind": "ticket",
-          "parent": {
-            "identifier": "TP-923",
-            "title": "Improve decision handling in the app"
-          },
-          "pull_request": null,
-          "repo_key": "symphony",
-          "state": "Backlog",
-          "summary": "Agents write each decision request in plain words, with trade-offs and what waits if nobody answers.",
-          "title": "Write decisions in the Director's words",
-          "url": "https://linear.app/tonypine/issue/TP-947",
-          "waiting_on": "you"
-        }
-      },
-      "repo_key": "symphony",
-      "review": {
-        "brief": {
-          "decisions": [],
-          "format": "parsed",
-          "headline": "The plan to redesign the Inbox decision screen.",
-          "moves": [
-            {
-              "move": "approve",
-              "text": "move TP-923 to Waiting on sub-tickets; Symphony promotes its sub-tickets to Todo."
-            },
-            {
-              "move": "change",
-              "text": "comment on any part of the plan."
-            },
-            {
-              "move": "reject",
-              "text": "move TP-923 to Rework."
-            }
-          ],
-          "what_changed": [],
-          "what_to_review": [
-            {
-              "links": [],
-              "text": "TP-947: agents write decisions in your words, with trade-offs and what waits."
-            }
-          ]
-        },
-        "sub_tickets": [
-          {
-            "identifier": "TP-947",
-            "state": "Backlog",
-            "title": "Write decisions in the Director's words",
-            "url": "https://linear.app/tonypine/issue/TP-947"
-          }
-        ]
-      },
-      "state": "Plan Review",
-      "title": "Improve decision handling in the app",
-      "url": "https://linear.app/tonypine/issue/TP-923",
-      "waiting_seconds": 8100,
-      "waiting_since": "2026-10-07T12:05:00Z"
-    },
     {
       "ask": "Update the old workflow's instructions now, or leave them to TP-891?",
       "context": {

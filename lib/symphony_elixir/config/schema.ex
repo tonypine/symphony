@@ -115,14 +115,13 @@ defmodule SymphonyElixir.Config.Schema do
       field(:waiting_on_sub_issues_state, :string, default: "Waiting on sub-tickets")
       field(:code_review_state, :string, default: "Code Review")
       field(:qa_state, :string, default: "QA")
-      field(:plan_review_state, :string, default: "Plan Review")
       field(:epic_review_state, :string, default: "Epic Review")
       field(:ci_fix_state, :string, default: "CI Fix")
     end
 
     # The machine-owned phase states `SymphonyElixir.StateProvisioning` creates at startup. They are
     # inert here: nothing dispatches on, enters or reads them yet.
-    @machine_state_fields [:code_review_state, :qa_state, :plan_review_state, :epic_review_state, :ci_fix_state]
+    @machine_state_fields [:code_review_state, :qa_state, :epic_review_state, :ci_fix_state]
 
     @lifecycle_fields [
       :kind,
@@ -708,8 +707,8 @@ defmodule SymphonyElixir.Config.Schema do
 
     @type t :: %__MODULE__{}
 
-    # The repo poll's interval under `dispatch.source: record`, where it only reconciles the record
-    # with Linear (`SymphonyElixir.TicketObservation.reconcile_all/3`).
+    # The repo poll's interval: it only files the tickets Symphony has not seen and projects again
+    # Symphony's failed writes (`SymphonyElixir.TicketObservation.reconcile_all/3`).
     @min_reconcile_interval_ms 60_000
 
     @primary_key false
@@ -2128,10 +2127,11 @@ defmodule SymphonyElixir.Config.Schema do
 
   defmodule Dispatch do
     @moduledoc """
-    `symphony.yml`'s `dispatch` section: where the dispatcher reads its candidates from (`source`:
-    `poll`, the poll cache, or `record`, the ticket records) and how many poll cycles the shadow
-    report's window covers (`shadow_window`, `SymphonyElixir.Dispatch.Shadow`). `record` is accepted
-    and changes nothing yet: dispatch reads the poll cache.
+    `symphony.yml`'s `dispatch` section. `shadow_window` sized the window of a dispatch shadow report
+    that no longer exists; it is still accepted so every symphony.yml loads, and changes nothing.
+    `source` chose where the PR and CI pollers read their tickets; they read Symphony's ticket records
+    only now, so it is retired: a file that still sets it loads with a warning, and the key is dropped
+    before the section is read (`SymphonyElixir.Config.SystemSchema`).
     """
     use Ecto.Schema
     import Ecto.Changeset
@@ -2139,18 +2139,15 @@ defmodule SymphonyElixir.Config.Schema do
     @type t :: %__MODULE__{}
 
     @primary_key false
-    @sources ~w(poll record)
 
     embedded_schema do
-      field(:source, :string, default: "poll")
       field(:shadow_window, :integer, default: 20)
     end
 
     @spec changeset(%__MODULE__{}, map()) :: Ecto.Changeset.t()
     def changeset(schema, attrs) do
       schema
-      |> cast(attrs, [:source, :shadow_window], empty_values: [])
-      |> validate_inclusion(:source, @sources, message: "must be one of: #{Enum.join(@sources, ", ")}")
+      |> cast(attrs, [:shadow_window], empty_values: [])
       |> validate_number(:shadow_window, greater_than: 0)
     end
   end
@@ -2187,6 +2184,7 @@ defmodule SymphonyElixir.Config.Schema do
     @window_tests_command "symphony:window_tests"
     @checks_command "symphony:checks"
     @failed_check_command "symphony:failed_check"
+    @static_checks_command "symphony:static_checks"
     # The checks the CI Fix run's failed-check step can't run outside GitHub (TP-1555): a check, or
     # one step of it, and why. Short on purpose; the Director's Settings › Phases lists them
     # (`PhaseDefaults.ciOnlyChecks`).
@@ -2672,6 +2670,15 @@ defmodule SymphonyElixir.Config.Schema do
     def failed_check_command, do: @failed_check_command
 
     @doc """
+    The machine step command Symphony runs itself for the step that checks the changed files: each
+    formatter's check and each fast static check their projects declare, the ones the `run_checks`
+    tool runs for an agent (`SymphonyElixir.StaticChecks`). It fails with their findings and is
+    skipped when no changed file has one.
+    """
+    @spec static_checks_command() :: String.t()
+    def static_checks_command, do: @static_checks_command
+
+    @doc """
     The checks that only CI can prove (TP-1555): the failed-check step does not run them, says so
     with the check's name, and lets the push go ahead. Each is a check's name (`check`, as GitHub
     names the job), the one step of it when only that step is CI's (`step`, nil for the whole
@@ -2719,9 +2726,9 @@ defmodule SymphonyElixir.Config.Schema do
     @doc """
     A kind's default step list, for a `symphony.yml` that doesn't set `phases.<kind>` (decision 2 of
     TP-1085): `implementation` writes the code (delegated), builds it (`make build` when
-    `macos/` changed; `mix compile --warnings-as-errors` when Elixir files did, `mix.lock` included), checks it (format,
-    specs and credo on the changed source files, only when an Elixir source or test file changed:
-    `elixir_source_changed`), tests it (`mix cover.changed` with the changed test files: one pass
+    `macos/` changed; `mix compile --warnings-as-errors` when Elixir files did, `mix.lock` included), checks it (`checks`,
+    Symphony's own `static_checks_command/0`: the formatters' checks and the fast static checks the
+    changed files' projects declare, skipped when no changed file has one), tests it (`mix cover.changed` with the changed test files: one pass
     runs them and the tests of the changed modules and checks those modules' coverage, never the
     whole suite, only when an Elixir source or test file changed, plus
     `swift test` for the changed targets when `macos/` changed), runs the window tests the change
@@ -2871,10 +2878,9 @@ defmodule SymphonyElixir.Config.Schema do
         },
         %{
           "id" => "checks",
-          "title" => "Format, specs and credo",
+          "title" => "Format and static checks",
           "mode" => "machine",
-          "when" => "elixir_source_changed",
-          "command" => "mix format --check-formatted && mix specs.check && (test -z \"$SYMPHONY_CHANGED_ELIXIR_FILES\" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)",
+          "command" => @static_checks_command,
           "timeout_ms" => 600_000,
           "on_fail" => agent_step
         },
@@ -3365,21 +3371,10 @@ defmodule SymphonyElixir.Config.Schema do
   defp resolve_webhook_secret(%{secret: secret} = webhooks), do: %{webhooks | secret: secret |> resolve_secret_setting(nil) |> Secret.wrap()}
 
   defp validate_finalized_settings(settings) do
-    with :ok <- validate_plan_review_state_inactive(settings),
-         :ok <- validate_runs(settings) do
+    with :ok <- validate_runs(settings) do
       validate_finalized_notification_urls(settings.notifications)
     end
   end
-
-  # Plan parents wait for a person in Plan Review, so dispatching from it would take the handoff
-  # away from them.
-  defp validate_plan_review_state_inactive(%__MODULE__{tracker: %Tracker{plan_review_state: state} = tracker}) when is_binary(state) do
-    if Enum.any?(tracker.active_states, &(String.downcase(String.trim(&1)) == String.downcase(state))),
-      do: {:error, "tracker.plan_review_state must not be an active state"},
-      else: :ok
-  end
-
-  defp validate_plan_review_state_inactive(_settings), do: :ok
 
   # What the `execution` section sets must suit the harness of every run kind that resolves,
   # and a provider whose key reaches the agent through the local subprocess env cannot serve
@@ -3624,7 +3619,7 @@ defmodule SymphonyElixir.Config.Schema do
   defp preserve_explicit_nil_path?(["tracker", "waiting_on_sub_issues_state"]), do: true
 
   defp preserve_explicit_nil_path?(["tracker", field])
-       when field in ["code_review_state", "qa_state", "plan_review_state", "epic_review_state", "ci_fix_state"],
+       when field in ["code_review_state", "qa_state", "epic_review_state", "ci_fix_state"],
        do: true
 
   defp preserve_explicit_nil_path?(["watchdog", "stray_process_cpu_minutes"]), do: true

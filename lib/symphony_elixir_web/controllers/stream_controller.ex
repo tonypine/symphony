@@ -27,6 +27,8 @@ defmodule SymphonyElixirWeb.StreamController do
 
   use Phoenix.Controller, formats: [:json]
 
+  plug(SymphonyElixirWeb.Plugs.TicketKey)
+
   alias Plug.Conn
   alias SymphonyElixirWeb.ObservabilityPubSub
 

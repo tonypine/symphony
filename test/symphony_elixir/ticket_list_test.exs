@@ -13,11 +13,20 @@ defmodule SymphonyElixir.TicketListTest do
        issue_id: "ep-1",
        issue_identifier: "EP-1",
        phase: "Waiting on sub-tickets",
-       priority: 2,
-       sub_issues: [%{id: "ep-2", identifier: "EP-2", state: "Todo"}]
+       priority: 2
      }, "waiting_on_sub_tickets"},
     {%{issue_id: "ep-2", issue_identifier: "EP-2", phase: "Todo", priority: 2, parent: @epic, labels: ["Bug"]}, "waiting_for_slot"},
-    {%{issue_id: "ep-3", issue_identifier: "EP-3", phase: "Plan Review", priority: 1, parent: @epic}, "waiting_on_you"},
+    {%{
+       issue_id: "ep-3",
+       issue_identifier: "EP-3",
+       phase: "In Progress",
+       priority: 1,
+       parent: @epic,
+       pause: %{
+         subject: {:ticket, "symphony", "ep-3"},
+         reasons: [%{kind: :question, waits_on: %{question_id: "q-3"}, text: "Waiting for your answer", set_at: ~U[2026-11-10 03:00:00Z]}]
+       }
+     }, "waiting_on_you"},
     {%{issue_id: "ep-4", issue_identifier: "EP-4", phase: "Backlog", priority: 1, parent: @epic}, "paused_by_rule"},
     {%{issue_id: "ep-5", issue_identifier: "EP-5", phase: "Done", priority: 1, parent: @epic}, "done"},
     {%{issue_id: "ep-10", issue_identifier: "EP-10", phase: "Todo", priority: 3, parent: @epic, labels: ["feature", "bug"]}, "waiting_for_slot"},
@@ -46,7 +55,9 @@ defmodule SymphonyElixir.TicketListTest do
     spec
   end
 
-  defp select(params, records \\ nil), do: TicketList.select(spec!(params), records: records || records(), live: live())
+  # The rows without the references and the Linear mark every row carries, which "every column of a ticket" reads.
+  defp select(params, records \\ nil),
+    do: spec!(params) |> TicketList.select(records: records || records(), live: live()) |> Enum.map(&Map.drop(&1, ["references", "linear_behind"]))
 
   defp identifiers(rows), do: Enum.map(rows, & &1["identifier"])
 
@@ -112,7 +123,7 @@ defmodule SymphonyElixir.TicketListTest do
   test "filters by repo, phase, label and priority, in any case where a value is text" do
     assert select(%{"columns" => ["identifier"], "filters" => [%{"column" => "label", "value" => "BUG"}]}) |> identifiers() == ["EP-2", "EP-10"]
     assert select(%{"columns" => ["identifier"], "filters" => [%{"column" => "priority", "value" => [2, 3]}]}) |> identifiers() == ["EP-1", "EP-2", "EP-10"]
-    assert select(%{"columns" => ["identifier"], "filters" => [%{"column" => "phase", "value" => ["plan review", "Backlog"]}]}) |> identifiers() == ["EP-3", "EP-4"]
+    assert select(%{"columns" => ["identifier"], "filters" => [%{"column" => "phase", "value" => ["in progress", "Backlog"]}]}) |> identifiers() == ["EP-3", "EP-4"]
     assert select(%{"columns" => ["identifier"], "filters" => [%{"column" => "repo", "value" => "elsewhere"}]}) == []
     assert select(%{"columns" => ["identifier"], "filters" => [%{"column" => "epic", "value" => "OT-0"}]}) |> identifiers() == ["OT-1"]
   end
@@ -123,7 +134,7 @@ defmodule SymphonyElixir.TicketListTest do
       issue_id: "full",
       issue_identifier: "TP-1410",
       title: "Saved views",
-      phase: "Plan Review",
+      phase: "Backlog",
       parent: %{identifier: "TP-1400", title: "Epic 6"},
       labels: ["blocked"],
       priority: 1,
@@ -138,12 +149,14 @@ defmodule SymphonyElixir.TicketListTest do
 
     assert row == %{
              "issue_id" => "full",
+             "references" => [%{"system" => "linear", "key" => "TP-1410", "url" => "https://linear.app/t/TP-1410"}],
+             "linear_behind" => false,
              "identifier" => "TP-1410",
              "title" => "Saved views",
              "repo" => "symphony",
              "epic" => "TP-1400",
-             "phase" => "Plan Review",
-             "situation" => "waiting_on_you",
+             "phase" => "Backlog",
+             "situation" => "paused_by_rule",
              "situation_since" => row["situation_since"],
              "labels" => ["blocked"],
              "priority" => 1,

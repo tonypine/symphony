@@ -70,6 +70,82 @@ final class EditRepoTests: XCTestCase {
         }
     }
 
+    // MARK: Identifier prefix
+
+    /// What Symphony reports of the two repos: symphony's team TP is found only through its project.
+    private let prefixes: [String: RepoStatus.Prefix] = [
+        "symphony": RepoStatus.Prefix(effective: "SY", defaultPrefix: "SY", teamKeys: ["TP"]),
+        "web": RepoStatus.Prefix(effective: "WE", defaultPrefix: "WE", teamKeys: ["ENG"]),
+    ]
+
+    func testThePrefixFieldWritesThePrefixUppercaseToSymphonyYml() throws {
+        var draft = EditRepo.draft(for: symphony)
+        XCTAssertEqual(draft.prefix, "")
+        draft.prefix = " sy "
+        let entry = try EditRepo.entry(for: draft, editing: symphony, existing: entries, prefixes: prefixes).get()
+        XCTAssertEqual(entry.prefix, "SY")
+
+        let updated = try RepositoriesConfig.updating("symphony", to: entry, in: config)
+        XCTAssertEqual(updated, config.replacingOccurrences(
+            of: "  - key: symphony\n",
+            with: "  - key: symphony\n    prefix: SY\n"
+        ))
+        let reread = try RepositoriesConfig.entries(in: updated)
+        XCTAssertEqual(reread[0].prefix, "SY")
+        XCTAssertEqual(EditRepo.draft(for: reread[0]).prefix, "SY")
+
+        // Emptying the field removes the key: the repo has its default prefix again.
+        var cleared = EditRepo.draft(for: reread[0])
+        cleared.prefix = ""
+        let back = try EditRepo.entry(for: cleared, editing: reread[0], existing: reread, prefixes: prefixes).get()
+        XCTAssertNil(back.prefix)
+        XCTAssertEqual(try RepositoriesConfig.updating("symphony", to: back, in: updated), config)
+    }
+
+    func testAPrefixEqualToTheRepoLinearTeamKeyIsRefusedAndNotSaved() {
+        var draft = EditRepo.draft(for: symphony)
+        draft.prefix = "tp"
+        let problem = AddRepoProblem(
+            "TP is the key of this repo's Linear team TP. A Symphony number must never read as a Linear one: pick another prefix."
+        )
+        XCTAssertEqual(EditRepo.prefixProblem(draft.prefix, editing: symphony, existing: entries, prefixes: prefixes), problem)
+        XCTAssertEqual(EditRepo.entry(for: draft, editing: symphony, existing: entries, prefixes: prefixes), .failure(problem))
+
+        // The team the entry names is refused even while Symphony isn't answering.
+        var webDraft = EditRepo.draft(for: web)
+        webDraft.prefix = "ENG"
+        XCTAssertEqual(
+            EditRepo.prefixProblem(webDraft.prefix, editing: web, existing: entries, prefixes: [:])?.message,
+            "ENG is the key of this repo's Linear team ENG. A Symphony number must never read as a Linear one: pick another prefix."
+        )
+    }
+
+    func testAPrefixAnotherRepoHasIsRefusedAndNotSaved() throws {
+        let withPrefix = try RepositoriesConfig.updating("web", to: { var web = web; web.prefix = "WB"; return web }(), in: config)
+        let existing = try RepositoriesConfig.entries(in: withPrefix)
+        var draft = EditRepo.draft(for: existing[0])
+        draft.prefix = "wb"
+        let problem = AddRepoProblem("WB is already the prefix of web. Each repo needs its own prefix.")
+        XCTAssertEqual(EditRepo.entry(for: draft, editing: existing[0], existing: existing, prefixes: prefixes), .failure(problem))
+    }
+
+    func testAPrefixMustBeTwoToSixLettersOrDigitsStartingWithALetter() {
+        for bad in ["S", "1SY", "SY-1", "SYMPHONY"] {
+            XCTAssertEqual(
+                EditRepo.prefixProblem(bad, editing: symphony, existing: entries, prefixes: prefixes)?.message,
+                "A prefix is 2 to 6 letters or digits, starting with a letter.",
+                bad
+            )
+        }
+        XCTAssertNil(EditRepo.prefixProblem("SY2", editing: symphony, existing: entries, prefixes: prefixes))
+        XCTAssertNil(EditRepo.prefixProblem("  ", editing: symphony, existing: entries, prefixes: prefixes))
+    }
+
+    func testAnEmptyPrefixFieldShowsTheDefaultPrefixAsItsPlaceholder() {
+        XCTAssertEqual(EditRepo.prefixPlaceholder(key: "web", prefixes: prefixes), "WE")
+        XCTAssertEqual(EditRepo.prefixPlaceholder(key: "web", prefixes: [:]), "Default from the repo's key")
+    }
+
     // MARK: Editing
 
     func testEditingTheProjectChangesOnlyThatEntryAndKeepsComments() throws {

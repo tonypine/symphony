@@ -40,7 +40,41 @@ defmodule SymphonyElixir.WorkflowSource do
 
   @default_branch_refs ["origin/HEAD", "origin/main", "origin/master"]
 
+  @architecture_path ".symphony/architecture.md"
+
   @type refresh_result :: :ok | :unchanged | :skipped | {:error, term()}
+
+  @doc """
+  `repo`'s architecture map, `.symphony/architecture.md` beside its `WORKFLOW.md`: what the software
+  is made of, what it does not have and how its main flows go, for a reader that cannot read the
+  code (`SymphonyElixir.Conductor`). It is read where the workflow is: from the fetched base branch
+  of the workflow's checkout, or from the folder of the file for a repo read from its local file.
+  Nil when the repo has no map, the map is blank or it cannot be read.
+  """
+  @spec architecture(SystemSchema.Repo.t()) :: String.t() | nil
+  def architecture(%SystemSchema.Repo{} = repo) do
+    local_path = SystemSchema.repo_workflow_path(repo)
+
+    read =
+      case ref_checkout(repo, local_path) do
+        {:ok, checkout} -> architecture_at_ref(repo, checkout, Path.relative_to(Path.dirname(local_path), checkout))
+        :local -> File.read(Path.join(Path.dirname(local_path), @architecture_path))
+      end
+
+    with {:ok, text} <- read,
+         text when text != "" <- String.trim(text) do
+      text
+    else
+      _ -> nil
+    end
+  end
+
+  defp architecture_at_ref(repo, checkout, workflow_dir) do
+    with {:ok, ref} <- base_ref(repo, checkout) do
+      path = if workflow_dir == ".", do: @architecture_path, else: Path.join(workflow_dir, @architecture_path)
+      git_show(checkout, "#{ref}:#{path}")
+    end
+  end
 
   @doc """
   Returns the path the workflow loaders read for `repo`: the ref snapshot once one

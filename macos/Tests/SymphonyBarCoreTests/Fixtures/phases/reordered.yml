@@ -25,10 +25,9 @@ phases:
         timeout_ms: 1800000
         on_fail: code
       - id: checks
-        title: Format, specs and credo
+        title: Format and static checks
         mode: machine
-        when: elixir_source_changed
-        command: mix format --check-formatted && mix specs.check && (test -z "$SYMPHONY_CHANGED_ELIXIR_FILES" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)
+        command: symphony:static_checks
         timeout_ms: 600000
         on_fail: code
       - id: window_tests

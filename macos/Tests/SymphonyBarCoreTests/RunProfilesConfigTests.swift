@@ -21,7 +21,7 @@ final class RunProfilesConfigTests: XCTestCase {
             model: claude-sonnet-5-5  # cheap default
             effort: medium
           # Plan carefully.
-          breakdown: { effort: xhigh }  # big tickets
+          epic_review: { effort: xhigh }  # big tickets
           landing:
             effort: low
             # model: claude-haiku-4-5-20251001
@@ -38,7 +38,7 @@ final class RunProfilesConfigTests: XCTestCase {
 
         XCTAssertEqual(profiles.defaults, RunProfile(model: "claude-sonnet-5-5", effort: "medium", harness: "claude"))
         XCTAssertEqual(profiles.kinds, [
-            .breakdown: RunProfile(effort: "xhigh"),
+            .epicReview: RunProfile(effort: "xhigh"),
             .landing: RunProfile(effort: "low"),
         ])
     }
@@ -81,16 +81,16 @@ final class RunProfilesConfigTests: XCTestCase {
     func testRejectsLayoutsItCannotEdit() {
         let cases = [
             "runs: lots\n",
-            "runs:\n  breakdown: high\n",
-            "runs: { breakdown: high }\n",
-            "runs:\n  breakdown: { effort: [high] }\n",
+            "runs:\n  epic_review: high\n",
+            "runs: { epic_review: high }\n",
+            "runs:\n  epic_review: { effort: [high] }\n",
             "runs:\n  default:\n    model: [a, b]\n",
             "runs:\n  default:\n    model:\n      nested: x\n",
             "runs:\n  default:\n    model: \"open\n",
             "runs:\n  default:\n    model: \"a\" b\n",
             "runs:\n  default:\n    model: *alias\n",
-            "runs: { breakdown: { effort high } }\n",
-            "runs: { breakdown: { effort: high }\n",
+            "runs: { epic_review: { effort high } }\n",
+            "runs: { epic_review: { effort: high }\n",
             "runs: { qa: [low\n",
         ]
         for yaml in cases {
@@ -159,11 +159,11 @@ final class RunProfilesConfigTests: XCTestCase {
         XCTAssertTrue(updated.contains("        model: claude-opus-5-5\n        fallbacks:"))
     }
 
-    func testChangingBreakdownEffortChangesOnlyThatLine() throws {
-        let updated = try RunProfilesConfig.setting(.effort, of: .breakdown, to: "high", in: config)
+    func testChangingEpicReviewEffortChangesOnlyThatLine() throws {
+        let updated = try RunProfilesConfig.setting(.effort, of: .epicReview, to: "high", in: config)
 
-        XCTAssertEqual(changedLines(config, updated), ["  breakdown: { effort: high }  # big tickets"])
-        XCTAssertEqual(try RunProfilesConfig.profiles(in: updated)[.breakdown], RunProfile(effort: "high"))
+        XCTAssertEqual(changedLines(config, updated), ["  epic_review: { effort: high }  # big tickets"])
+        XCTAssertEqual(try RunProfilesConfig.profiles(in: updated)[.epicReview], RunProfile(effort: "high"))
     }
 
     func testChangingABlockValueKeepsItsComment() throws {
@@ -176,15 +176,15 @@ final class RunProfilesConfigTests: XCTestCase {
 
     func testSettingTheSameValueLeavesTheTextAlone() throws {
         XCTAssertEqual(try RunProfilesConfig.setting(.effort, of: nil, to: "medium", in: config), config)
-        XCTAssertEqual(try RunProfilesConfig.setting(.effort, of: .breakdown, to: "xhigh", in: config), config)
+        XCTAssertEqual(try RunProfilesConfig.setting(.effort, of: .epicReview, to: "xhigh", in: config), config)
         XCTAssertEqual(try RunProfilesConfig.setting(.model, of: .rework, to: nil, in: config), config)
-        XCTAssertEqual(try RunProfilesConfig.setting(.model, of: .breakdown, to: nil, in: config), config)
+        XCTAssertEqual(try RunProfilesConfig.setting(.model, of: .epicReview, to: nil, in: config), config)
         XCTAssertEqual(try RunProfilesConfig.setting(.model, of: nil, to: nil, in: "issues:\n"), "issues:\n")
     }
 
     func testAddsAFieldToAnExistingEntryInFieldOrder() throws {
-        let flow = try RunProfilesConfig.setting(.model, of: .breakdown, to: "claude-opus-5-5", in: config)
-        XCTAssertEqual(changedLines(config, flow), ["  breakdown: { model: claude-opus-5-5, effort: xhigh }  # big tickets"])
+        let flow = try RunProfilesConfig.setting(.model, of: .epicReview, to: "claude-opus-5-5", in: config)
+        XCTAssertEqual(changedLines(config, flow), ["  epic_review: { model: claude-opus-5-5, effort: xhigh }  # big tickets"])
 
         let block = try RunProfilesConfig.setting(.model, of: .landing, to: "claude-haiku-4-5-20251001", in: config)
         XCTAssertEqual(block, config.replacingOccurrences(
@@ -248,8 +248,8 @@ final class RunProfilesConfigTests: XCTestCase {
         let yaml = "# config\nissues:\n  provider: linear\n"
 
         XCTAssertEqual(
-            try RunProfilesConfig.setting(.effort, of: .breakdown, to: "high", in: yaml),
-            "# config\nissues:\n  provider: linear\nruns:\n  breakdown: { effort: high }\n"
+            try RunProfilesConfig.setting(.effort, of: .epicReview, to: "high", in: yaml),
+            "# config\nissues:\n  provider: linear\nruns:\n  epic_review: { effort: high }\n"
         )
         XCTAssertEqual(
             try RunProfilesConfig.setting(.model, of: nil, to: "claude-opus-5-5", in: yaml),
@@ -292,8 +292,8 @@ final class RunProfilesConfigTests: XCTestCase {
     }
 
     func testUnsettingRemovesAnEntryItEmptied() throws {
-        let flow = try RunProfilesConfig.setting(.effort, of: .breakdown, to: nil, in: config)
-        XCTAssertEqual(flow, config.replacingOccurrences(of: "  breakdown: { effort: xhigh }  # big tickets\n", with: ""))
+        let flow = try RunProfilesConfig.setting(.effort, of: .epicReview, to: nil, in: config)
+        XCTAssertEqual(flow, config.replacingOccurrences(of: "  epic_review: { effort: xhigh }  # big tickets\n", with: ""))
 
         let block = try RunProfilesConfig.setting(.effort, of: .landing, to: nil, in: config)
         XCTAssertEqual(block, config.replacingOccurrences(of: "  landing:\n    effort: low\n", with: ""))
@@ -348,14 +348,14 @@ final class RunProfilesConfigTests: XCTestCase {
         let stripped = try RunProfilesConfig.updating(text, from: profiles, to: RunProfiles(defaults: profiles.defaults))
         XCTAssertEqual(try RunProfilesConfig.profiles(in: stripped), RunProfiles(defaults: profiles.defaults))
         XCTAssertEqual(stripped, config
-            .replacingOccurrences(of: "  breakdown: { effort: xhigh }  # big tickets\n", with: "")
+            .replacingOccurrences(of: "  epic_review: { effort: xhigh }  # big tickets\n", with: "")
             .replacingOccurrences(of: "  landing:\n    effort: low\n", with: ""))
     }
 
     func testUpdatingWritesOnlyChangedFields() throws {
         let old = try RunProfilesConfig.profiles(in: config)
         var new = old
-        new[.breakdown].effort = "high"
+        new[.epicReview].effort = "high"
         new[.qa].model = "claude-haiku-4-5-20251001"
         new[nil].effort = nil
         new[nil].provider = "anthropic"
@@ -367,10 +367,10 @@ final class RunProfilesConfigTests: XCTestCase {
         XCTAssertEqual(
             try RunProfilesConfig.updating(config, from: old, to: {
                 var one = old
-                one[.breakdown].effort = "high"
+                one[.epicReview].effort = "high"
                 return one
             }()),
-            try RunProfilesConfig.setting(.effort, of: .breakdown, to: "high", in: config)
+            try RunProfilesConfig.setting(.effort, of: .epicReview, to: "high", in: config)
         )
     }
 
@@ -381,16 +381,16 @@ final class RunProfilesConfigTests: XCTestCase {
     }
 
     func testKeepsAnEntryThatStillHasAField() throws {
-        let flow = "runs:\n  breakdown: { provider: openrouter, model: x/y }\n"
-        let block = "runs:\n  breakdown:\n    provider: openrouter\n    model: x/y\n"
+        let flow = "runs:\n  epic_review: { provider: openrouter, model: x/y }\n"
+        let block = "runs:\n  epic_review:\n    provider: openrouter\n    model: x/y\n"
         let old = try RunProfilesConfig.profiles(in: flow)
-        XCTAssertEqual(old[.breakdown], RunProfile(model: "x/y", provider: "openrouter"))
+        XCTAssertEqual(old[.epicReview], RunProfile(model: "x/y", provider: "openrouter"))
         XCTAssertEqual(try RunProfilesConfig.profiles(in: block), old)
         var new = old
-        new[.breakdown].model = nil
+        new[.epicReview].model = nil
 
-        XCTAssertEqual(try RunProfilesConfig.updating(flow, from: old, to: new), "runs:\n  breakdown: { provider: openrouter }\n")
-        XCTAssertEqual(try RunProfilesConfig.updating(block, from: old, to: new), "runs:\n  breakdown:\n    provider: openrouter\n")
+        XCTAssertEqual(try RunProfilesConfig.updating(flow, from: old, to: new), "runs:\n  epic_review: { provider: openrouter }\n")
+        XCTAssertEqual(try RunProfilesConfig.updating(block, from: old, to: new), "runs:\n  epic_review:\n    provider: openrouter\n")
     }
 
     // MARK: Model
@@ -426,15 +426,15 @@ final class RunProfilesConfigTests: XCTestCase {
     }
 
     func testEveryKindHasATitleAndTheSettingsOrder() {
-        XCTAssertEqual(RunProfilesConfig.scopes.count, 11)
+        XCTAssertEqual(RunProfilesConfig.scopes.count, 10)
         XCTAssertEqual(RunKind.allCases.map(\.title), [
-            "Breakdown", "Implementation", "Rework", "CI fix",
+            "Implementation", "Rework", "CI fix",
             "Review feedback", "Landing", "Code review", "Epic review", "QA", "Conductor",
         ])
         XCTAssertEqual(RunKind.ciFix.id, "ci_fix")
         // The kinds `SymphonyElixir.RunKind` lists.
         XCTAssertEqual(Set(RunKind.allCases.map(\.rawValue)), [
-            "implementation", "breakdown", "rework", "landing", "code_review", "epic_review", "ci_fix", "review_feedback", "qa", "conductor",
+            "implementation", "rework", "landing", "code_review", "epic_review", "ci_fix", "review_feedback", "qa", "conductor",
         ])
         // The Conductor's turn takes no step list.
         XCTAssertNil(PhaseKind(rawValue: RunKind.conductor.rawValue))
@@ -472,11 +472,11 @@ final class RunProfilesConfigTests: XCTestCase {
 
         let old = try file.readRunProfiles()
         var new = old
-        new[.breakdown].effort = "high"
+        new[.epicReview].effort = "high"
         try file.writeRunProfiles(new, from: old)
 
         let written = try String(contentsOfFile: path, encoding: .utf8)
-        XCTAssertEqual(changedLines(config, written), ["  breakdown: { effort: high }  # big tickets"])
+        XCTAssertEqual(changedLines(config, written), ["  epic_review: { effort: high }  # big tickets"])
         XCTAssertEqual(try file.readRunProfiles(), new)
     }
 

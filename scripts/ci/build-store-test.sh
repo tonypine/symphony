@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests scripts/ci/build-store.sh and scripts/ci/mac-check-groups.sh on made-up inputs: no build.
+# Tests scripts/ci/build-store.sh, scripts/ci/mac-check-groups.sh and scripts/ci/map-only.sh on made-up inputs: no build.
 #   bash scripts/ci/build-store-test.sh
 set -euo pipefail
 
@@ -197,6 +197,14 @@ check "a red gate on main turns every group on" "any build unit sandbox helpers 
 check "so does a change to the checks themselves" "any build unit sandbox helpers driver update smoke installer" "$(groups success .github/workflows/mac-checks.yml)"
 check "and to the desktop lock" "any build unit sandbox helpers driver update smoke installer" "$(groups success scripts/ci/desktop-lock.sh)"
 check "but not to its test alone" "any helpers" "$(groups success scripts/ci/desktop-lock-test.sh)"
+
+# Whether make-all's jobs have anything to check.
+code() { printf '%s\n' "$@" | sh "$here/map-only.sh"; }
+check "the architecture map alone skips make-all's jobs" "code=false" "$(code .symphony/architecture.md)"
+check "the map with any other path does not" "code=true" "$(code .symphony/architecture.md lib/symphony_elixir/orchestrator.ex)"
+check "nor in the other order" "code=true" "$(code README.md .symphony/architecture.md)"
+check "nor another file of that folder" "code=true" "$(code .symphony/instructions/005-ticket.md)"
+check "no path at all runs the checks" "code=true" "$(sh "$here/map-only.sh" < /dev/null)"
 
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "build-store-test: all passed"

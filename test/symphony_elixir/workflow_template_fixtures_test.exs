@@ -14,7 +14,6 @@ defmodule SymphonyElixir.WorkflowTemplateFixturesTest do
 
       assert {:ok, %{prompt_template: template}} = Workflow.parse_repo_workflow(File.read!(path))
       assert template =~ ~s({% render "status_map" %})
-      assert template =~ ~s({% render "workpad_bootstrap", agent: agent %})
       assert template =~ ~s({% render "reproduce_and_blast_radius" %})
 
       assert {:ok, prompt} = WorkflowPreview.render(file: path)

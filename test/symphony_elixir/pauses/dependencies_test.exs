@@ -19,14 +19,10 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
   @merge_sha "aaaaaaa0123456789abcdef0123456789abcdef0"
   @symphony_pr "https://github.com/acme/symphony/pull/12"
 
-  # The tracker the fix tickets and the tickets depended on are read from by identifier.
-  defmodule ReadTracker do
-    def fetch_issue_by_identifier(identifier), do: Process.get({:read, identifier}, {:error, :not_found})
-  end
-
   # Reads go through the real store, but the stale fix-ticket pointer can't be dropped.
   defmodule UnforgettableStore do
     def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
+    def list_all_ticket_states, do: RunStore.list_all_ticket_states()
     def clear_ticket_fix_ticket(_repo_key, _issue_id), do: {:error, :boom}
   end
 
@@ -150,6 +146,15 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
       refute Pauses.paused?(@ticket)
     end
 
+    test "lifts once met when the dependency has no record: no app update is waited for" do
+      {:ok, _pause} = Pauses.set(@ticket, Pauses.ticket_reason(:dependency, "TP-996"), set_by: @run)
+      :ok = RunStore.remove_dependency(@issue_id, "blocker-TP-997")
+
+      assert {2, _cache} = sweep(issue(%{state: "Rework"}), build(), UpdateHold.empty_cache())
+      refute_received :merge_commit_sha
+      refute Pauses.paused?(@ticket)
+    end
+
     test "waits for the running app to include a dependency that fixed Symphony itself, then lifts" do
       merged_blocker()
       depends_on("TP-997", "Done")
@@ -170,16 +175,16 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
       refute Pauses.paused?(@ticket)
     end
 
-    test "lifts at once when the build has no sha, the dependency can't be read, or a skip label opts out" do
+    test "lifts at once when the build has no sha, the dependency has no merged pull request, or a skip label opts out" do
       depends_on("TP-997", "Done")
 
-      for {issue, build, readable?} <- [
-            {issue(%{state: "In Progress"}), build(nil), true},
+      for {issue, build, merged?} <- [
             {issue(%{state: "In Progress"}), build(), false},
+            {issue(%{state: "In Progress"}), build(nil), true},
             {issue(%{state: "In Progress", labels: [UpdateHold.skip_label()]}), build(), true}
           ] do
         {:ok, _pause} = Pauses.set(@ticket, Pauses.ticket_reason(:dependency, "TP-997"), set_by: @run)
-        if readable?, do: merged_blocker(), else: Process.delete({:read, "TP-997"})
+        if merged?, do: merged_blocker(), else: put_read("blocker-TP-997", "TP-997", "Done")
 
         assert {1, _cache} = sweep(issue, build, UpdateHold.empty_cache())
         refute Pauses.paused?(@ticket)
@@ -218,11 +223,11 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
       assert :ok = SymphonyElixir.SelfHeal.hold(@repo_key, issue(%{state: "QA"}), "TP-900")
       assert Pauses.why(@ticket) == [@fix_line]
 
-      Process.put({:read, "TP-900"}, {:ok, %Issue{id: "filed-id", identifier: "TP-900", state: "In Progress"}})
+      put_read("filed-id", "TP-900", "In Progress")
       assert {0, _cache} = sweep(issue(%{state: "QA"}), build(), UpdateHold.empty_cache())
       assert Pauses.paused?(@ticket)
 
-      Process.put({:read, "TP-900"}, {:ok, %Issue{id: "filed-id", identifier: "TP-900", state: "Done"}})
+      put_read("filed-id", "TP-900", "Done")
       assert {1, _cache} = sweep(issue(%{state: "QA"}), build(), UpdateHold.empty_cache())
       refute Pauses.paused?(@ticket)
     end
@@ -245,7 +250,7 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
     end
 
     test "lifts its reason once the fix ticket is terminal, keeping the failure signature" do
-      Process.put({:read, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900", state: "Done"}})
+      put_read("fix-id", "TP-900", "Done")
 
       assert {1, _cache} = sweep(issue(%{state: "QA"}), build(), UpdateHold.empty_cache())
       refute Pauses.paused?(@ticket)
@@ -258,21 +263,21 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
     end
 
     test "stays while the fix ticket is open, or can't be read" do
-      Process.put({:read, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900", state: "In Progress"}})
+      put_read("fix-id", "TP-900", "In Progress")
       assert {0, _cache} = sweep(issue(%{state: "QA"}), build(), UpdateHold.empty_cache())
       assert Pauses.why(@ticket) == [@fix_line]
 
-      Process.delete({:read, "TP-900"})
+      RunStore.delete_ticket_state("fix-id")
       assert {0, _cache} = sweep(issue(%{state: "QA"}), build(), UpdateHold.empty_cache())
       assert Pauses.why(@ticket) == [@fix_line]
     end
 
     test "a stale fix-ticket pointer that can't be dropped is logged, and the reason still lifts" do
-      Process.put({:read, "TP-900"}, {:ok, %Issue{id: "fix-id", identifier: "TP-900", state: "Done"}})
+      put_read("fix-id", "TP-900", "Done")
 
       log =
         capture_log(fn ->
-          assert {1, _cache} = Dependencies.sweep([issue(%{state: "QA"})], @terminal, repo_key: @repo_key, store: UnforgettableStore, tracker: ReadTracker, build: build())
+          assert {1, _cache} = Dependencies.sweep([issue(%{state: "QA"})], @terminal, repo_key: @repo_key, store: UnforgettableStore, build: build())
         end)
 
       assert log =~ "Failed to drop the stale fix ticket"
@@ -313,7 +318,7 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
   end
 
   defp sweep(issue, build, cache, opts \\ []) do
-    Dependencies.sweep([issue], @terminal, [repo_key: @repo_key, tracker: ReadTracker, build: build, update_hold_cache: cache] ++ opts ++ lookups())
+    Dependencies.sweep([issue], @terminal, [repo_key: @repo_key, build: build, update_hold_cache: cache] ++ opts ++ lookups())
   end
 
   # The ticket depends (`:done`) on `identifier`, whose record is in `phase`.
@@ -349,10 +354,17 @@ defmodule SymphonyElixir.Pauses.DependenciesTest do
   defp merged_fix(pr_url \\ @symphony_pr), do: merged("fix-id", "TP-900", pr_url)
 
   defp merged(id, identifier, pr_url) do
-    ticket = %Issue{id: id, identifier: identifier, state: "Done", repo_key: @repo_key}
+    put_read(id, identifier, "Done")
     :ok = TicketPullRequest.record_created(@repo_key, id, pr_url, nil)
     :ok = TicketPullRequest.mark_finished(@repo_key, pr_url, "merged")
-    Process.put({:read, identifier}, {:ok, ticket})
+  end
+
+  # The ticket `identifier` (a fix ticket, or one depended on), whose record is read by its identifier.
+  defp put_read(id, identifier, phase) do
+    case RunStore.get_ticket_state(id) do
+      nil -> :ok = RunStore.put_ticket_state(TicketState.new(@repo_key, id, %{issue_identifier: identifier, phase: phase}))
+      _record -> :ok = RunStore.update_ticket_state(id, %{issue_identifier: identifier, phase: phase})
+    end
   end
 
   defp issue(attrs \\ %{}) do

@@ -262,15 +262,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert %{"SYMPHONY_CHANGED_SWIFT_TEST_FILTER" => "."} = PhaseSteps.step_env(@unchanged)
     end
 
-    test "the default checks give credo only the files the step names, and run no test file when none is selected", ctx do
+    test "the default tests step runs no test file when none is selected", ctx do
       steps = PhaseSteps.steps(:implementation)
-      [checks] = step(steps, "checks").command
       tests = Enum.find(step(steps, "tests").command, &(&1.when == "elixir_source_changed"))
-
-      assert run_with_fake_mix(ctx, checks.run, %{"SYMPHONY_CHANGED_ELIXIR_FILES" => ""}) == ["format --check-formatted", "specs.check"]
-
-      assert run_with_fake_mix(ctx, checks.run, %{"SYMPHONY_CHANGED_ELIXIR_FILES" => "lib/a.ex lib/b.ex"}) ==
-               ["format --check-formatted", "specs.check", "credo --strict lib/a.ex lib/b.ex"]
 
       assert run_with_fake_mix(ctx, tests.run, %{"SYMPHONY_CHANGED_TEST_FILES" => ""}) == ["cover.changed"]
       assert run_with_fake_mix(ctx, tests.run, %{"SYMPHONY_CHANGED_TEST_FILES" => "test/a_test.exs test/b_test.exs"}) == ["cover.changed test/a_test.exs test/b_test.exs"]
@@ -292,24 +286,24 @@ defmodule SymphonyElixir.PhaseStepsTest do
       end
 
       nothing = "no Elixir source or test file changed"
+      unchecked = "no changed file has a formatter or a static check"
 
       assert {["mix compile --warnings-as-errors"], ends, _env} = walk.(["mix.lock"])
-      assert %{"build" => {"passed", nil}, "checks" => {"skipped", ^nothing}, "tests" => {"skipped", reason}} = ends
+      assert %{"build" => {"passed", nil}, "checks" => {"skipped", ^unchecked}, "tests" => {"skipped", reason}} = ends
       assert reason == nothing <> " and nothing in the Mac app changed"
 
       for changed <- [["README.md"], [".github/workflows/ci.yml"]] do
-        assert {[], %{"build" => {"skipped", _}, "checks" => {"skipped", ^nothing}, "tests" => {"skipped", _}}, _env} = walk.(changed)
+        assert {[], %{"build" => {"skipped", _}, "checks" => {"skipped", ^unchecked}, "tests" => {"skipped", _}}, _env} = walk.(changed)
       end
 
-      [checks] = step(steps, "checks").command
       tests = Enum.find(step(steps, "tests").command, &(&1.when == "elixir_source_changed"))
 
-      assert {[_compile, checks_run, tests_run], _ends, [_, _, env]} = walk.(["lib/a.ex"])
-      assert {checks_run, tests_run} == {checks.run, tests.run}
+      assert {[_compile, tests_run], _ends, [_, env]} = walk.(["lib/a.ex"])
+      assert tests_run == tests.run
       assert %{"SYMPHONY_CHANGED_TEST_FILES" => "test/a_test.exs"} = env
 
-      assert {[_compile, _checks, _tests], _ends, [_, _, %{"SYMPHONY_CHANGED_TEST_FILES" => "test/b_test.exs"}]} = walk.(["test/b_test.exs"])
-      assert {[_compile, _checks, _tests], _ends, [_, _, %{"SYMPHONY_CHANGED_TEST_FILES" => ""}]} = walk.(["lib/no_test.ex"])
+      assert {[_compile, _tests], _ends, [_, %{"SYMPHONY_CHANGED_TEST_FILES" => "test/b_test.exs"}]} = walk.(["test/b_test.exs"])
+      assert {[_compile, _tests], _ends, [_, %{"SYMPHONY_CHANGED_TEST_FILES" => ""}]} = walk.(["lib/no_test.ex"])
     end
 
     test "a workspace git can't read changed nothing", ctx do
@@ -320,6 +314,96 @@ defmodule SymphonyElixir.PhaseStepsTest do
         end)
 
       assert log =~ "could not read the changed files"
+    end
+  end
+
+  describe "the static checks step (symphony:static_checks)" do
+    @static [
+      %{"id" => "code", "title" => "Write the code", "mode" => "delegated"},
+      %{"id" => "checks", "title" => "Format and static checks", "mode" => "machine", "command" => "symphony:static_checks", "on_fail" => "code", "timeout_ms" => 60_000},
+      %{"id" => "handoff", "title" => "Hand off", "mode" => "delegated"}
+    ]
+
+    # An Elixir project at the root and a Go module in `tools/`, each with a changed file.
+    defp static_context(ctx, answer) do
+      for path <- ["mix.exs", "lib/a.ex", "tools/go.mod", "tools/cmd/main.go"] do
+        File.mkdir_p!(Path.dirname(Path.join(ctx.workspace, path)))
+        File.write!(Path.join(ctx.workspace, path), "")
+      end
+
+      parent = self()
+
+      listing = "M\tlib/a.ex\nA\ttools/cmd/main.go\nD\tlib/gone.ex\n"
+
+      runner = fn command, env, timeout_ms ->
+        send(parent, {:ran, command, env, timeout_ms})
+        if command =~ "merge-base", do: {:ok, {listing, 0}}, else: answer.(command)
+      end
+
+      context = Map.delete(context(ctx, %{}, %{runner: runner}), :on_step)
+      Map.put(context, :changes, PhaseSteps.changes(context))
+    end
+
+    defp run_static(context) do
+      steps = steps(@static)
+      PhaseSteps.run_machine_steps(steps, step(steps, "checks"), context)
+    end
+
+    test "passes when every formatter's check and static check passes, each run from its project's directory and changing no file", ctx do
+      context = static_context(ctx, fn _command -> {:ok, {"", 0}} end)
+      assert context.changes.static_checks
+      assert Phases.static_checks_command() == "symphony:static_checks"
+
+      assert {:turn, %Step{id: "handoff"}, nil} = run_static(context)
+
+      assert ran_commands([]) |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 =~ "merge-base")) == [
+               "mix format --check-formatted",
+               "mix compile --warnings-as-errors",
+               "cd tools && gofmt -l cmd/main.go",
+               "cd tools && go vet ./cmd"
+             ]
+
+      assert [%{payload: %{step_id: "checks", outcome: "passed"}}] = events("step.completed")
+      assert [%{payload: %{command: "symphony:static_checks"}}] = events("step.started")
+    end
+
+    test "fails back to the code with the findings as its output, and a tool the host lacks fails nothing", ctx do
+      context =
+        static_context(ctx, fn
+          "mix format" <> _files -> {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/a.ex\n", 1}}
+          "cd tools && gofmt" <> _files -> {:ok, {"sh: gofmt: command not found\n", 127}}
+          _command -> {:ok, {"", 0}}
+        end)
+
+      assert {:turn, %Step{id: "code"}, %{output: output}} = run_static(context)
+
+      assert output =~ "mix format (.): failed\n  lib/a.ex: not formatted\n"
+      assert output =~ "mix compile (.): ok\n"
+      assert output =~ "gofmt (tools): unavailable on this host\n"
+      assert output =~ "1 finding.\n\n(exit status 1)"
+
+      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: reason}}] = events("step.completed")
+      assert reason == "`symphony:static_checks` exited 1: 1 finding."
+    end
+
+    test "a tool the step's timeout stops ends the step with no result", ctx do
+      context = static_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
+      steps = steps(@static)
+
+      assert {:again, output} = PhaseSteps.run_machine_step(step(steps, "checks"), context)
+      assert output =~ ~r/go vet \(tools\): no result\n  stopped: no result within \d+ s\n/
+    end
+
+    test "is skipped when no changed file has a formatter or a static check, or the workspace is on a worker host", ctx do
+      context = static_context(ctx, fn _command -> {:ok, {"", 0}} end)
+
+      for changes <- [@changed, PhaseSteps.changes(Map.put(context, :worker_host, "w1"))] do
+        RunStore.clear()
+        refute Map.has_key?(changes, :static_checks)
+        assert {:turn, %Step{id: "handoff"}, nil} = run_static(%{context | changes: changes})
+        assert [%{payload: %{outcome: "skipped", reason: "no changed file has a formatter or a static check"}}] = events("step.completed")
+        refute PhaseSteps.runs_anything?(steps(@static), step(steps(@static), "checks"), changes)
+      end
     end
   end
 
@@ -741,6 +825,28 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert prompt =~ "The `build` step (Build) failed"
       assert prompt =~ "error: undefined function foo/0"
       assert prompt =~ "<step_output"
+    end
+
+    test "a failed command whose framework prints a failure as it happens names the failed tests last, whatever came after", ctx do
+      steps = steps()
+      failure = "/w/Tests/CoreTests/ATests.swift:3: error: -[CoreTests.ATests testOne] : XCTAssertTrue failed\nTest Case '-[CoreTests.ATests testOne]' failed (0.1 seconds).\n"
+      passed = String.duplicate("Test Case '-[CoreTests.BTests testTwo]' passed (0.001 seconds).\n", 12_000)
+      printed = failure <> passed <> "Note: Some test targets reported failures:\n  - CoreTests (XCTest)\n"
+
+      assert {:turn, %Step{id: "code"} = code, %{output: output} = carry} =
+               PhaseSteps.run_machine_steps(steps, step(steps, "build"), context(ctx, %{"make build" => [{:ok, {printed, 1}}]}))
+
+      # More than the step keeps: the output is cut, and still starts at the command that failed.
+      assert byte_size(printed) > 512 * 1024
+      assert byte_size(output) <= 512 * 1024
+      assert String.starts_with?(output, "$ make build\n")
+      assert output =~ "Failed tests, read from the output above:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    XCTAssertTrue failed\n"
+
+      assert [%{payload: payload}] = events("step.completed")
+      assert payload.reason == "`make build` exited 1: 1 test(s) failed: CoreTests.ATests testOne"
+
+      # The next turn's prompt carries the last bytes of the output, which now hold the failure.
+      assert PhaseSteps.prompt_section(code, carry) =~ "XCTAssertTrue failed"
     end
 
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do

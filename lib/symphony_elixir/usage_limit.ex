@@ -28,7 +28,11 @@ defmodule SymphonyElixir.UsageLimit do
   above it puts a hold in `phase: :headroom` on new runs of the provider until the window resets,
   so the rest of the limit is left for interactive sessions: the provider is at its reserve. The
   hold keeps the `reserve` it was set at. It holds no landing run and no continuation, and clears
-  at `resume_at` without a canary.
+  at `resume_at` without a canary. A change of the provider's reserve in the settings decides the
+  hold again at once with the usage last read (the orchestrator, on the config reload): it clears
+  under the new reserve and otherwise takes it, so its text names the reserve in force. A person may
+  lift it (Try Now on a headroom hold), and it stays lifted on that window until the window resets,
+  the reserve changes, or the provider refuses a run.
 
   A run whose agent could not reach the model API at all (`source: :api_unreachable`, reason
   `model_api_unreachable`) holds the provider the same way, with a canary as the probe: the
@@ -291,10 +295,12 @@ defmodule SymphonyElixir.UsageLimit do
     end
   end
 
-  @doc "The hold scope a usage window limits: the weekly model windows hold only that model family."
+  @doc """
+  The hold scope a usage window limits: a weekly model window (`seven_day_<family>`, such as
+  `seven_day_opus`) holds only that model family; every other window holds all models.
+  """
   @spec scope_for_window(String.t() | nil) :: String.t() | :all
-  def scope_for_window("seven_day_opus"), do: "opus"
-  def scope_for_window("seven_day_sonnet"), do: "sonnet"
+  def scope_for_window("seven_day_" <> family) when family != "", do: family
   def scope_for_window(_window), do: :all
 
   @doc "Whether `entry` is a headroom hold; `phase` may be an atom or, from the state API, a string."
@@ -459,8 +465,7 @@ defmodule SymphonyElixir.UsageLimit do
 
   defp window_label("five_hour"), do: "5-hour limit"
   defp window_label("seven_day"), do: "weekly limit"
-  defp window_label("seven_day_opus"), do: "weekly Opus limit"
-  defp window_label("seven_day_sonnet"), do: "weekly Sonnet limit"
+  defp window_label("seven_day_" <> family) when family != "", do: "weekly #{String.capitalize(family)} limit"
   defp window_label(nil), do: "usage limit"
   defp window_label(window), do: "#{window} limit"
 

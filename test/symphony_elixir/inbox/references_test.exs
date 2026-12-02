@@ -429,7 +429,8 @@ defmodule SymphonyElixir.Inbox.ReferencesTest do
       assert waiting_on(%{}, %{running: MapSet.new(["i"])}) == nil
       assert waiting_on(%{}, %{you: MapSet.new(["i"])}) == "you"
       assert waiting_on(%{state: "Backlog", state_type: "backlog"}) == "you"
-      assert waiting_on(%{state: "Plan Review", state_type: "started"}) == "you"
+      # Plan Review is retired: a ticket left there waits on no person by its state.
+      refute waiting_on(%{state: "Plan Review", state_type: "started"}) == "you"
       assert waiting_on(%{open_blockers: ["TP-1", "TP-2"]}) == "a blocker: TP-1, TP-2"
       assert waiting_on(%{state: "Merging", state_type: "started"}) == "CI"
       assert waiting_on(%{state: "CI Fix", state_type: "started"}) == "CI"

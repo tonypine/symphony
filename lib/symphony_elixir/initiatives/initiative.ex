@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Initiatives.Initiative do
 
   `from_record/3` reads it from Symphony's own records: its group (`active`, `in_review` or `done`,
   from its record's phase), when Symphony split it and when it finished, and its sub-tickets (the
-  records under it and the links its record lists, `SymphonyElixir.Home.SubTickets`), each with
+  records under it, `SymphonyElixir.Home.SubTickets`), each with
   when it landed (the time its record entered a terminal phase). A done sub-ticket stays under its
   parent; a cancelled one is left out. `live/2` adds, from what Symphony knows at GET time, the
   tickets each sub-ticket depends on (its stored dependencies, `depends_on`, each open while
@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Initiatives.Initiative do
 
   - `done`: the sub-ticket is completed;
   - `working`: an agent, QA pass or landing runs it;
-  - `you`: it waits on the Director (an Inbox item, `Plan Review`, or Backlog: not promoted yet);
+  - `you`: it waits on the Director (an Inbox item, or Backlog: not promoted yet);
   - `blocker`: an open sub-ticket or ticket it depends on;
   - `ci`: a machine-owned phase (Code Review, QA, Merging, CI Fix) with nothing running yet;
   - `slot`: it can run and waits for a free slot.
@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Initiatives.Initiative do
   """
 
   alias SymphonyElixir.Dispatch.DependsOn
-  alias SymphonyElixir.{PlanReview, RunStore, TicketState}
+  alias SymphonyElixir.{RunStore, TicketState}
 
   @machine_states MapSet.new(["code review", "qa", "merging", "ci fix", "epic review"])
   @stages ~w(done working you queued blocked)
@@ -63,14 +63,12 @@ defmodule SymphonyElixir.Initiatives.Initiative do
         }
 
   @typedoc """
-  What Symphony knows locally at GET time: running and waiting-on-you issue ids, the human-gated
-  states, and optionally each ticket's stored dependencies with the record of the ticket each names
+  What Symphony knows locally at GET time: running and waiting-on-you issue ids, and optionally each ticket's stored dependencies with the record of the ticket each names
   (`:dependencies`, default `SymphonyElixir.RunStore.dependencies/1`).
   """
   @type live :: %{
           required(:running) => MapSet.t(String.t()),
           required(:you) => MapSet.t(String.t()),
-          required(:settings) => term(),
           optional(:dependencies) => (String.t() | nil -> [{TicketState.dependency(), map() | nil}])
         }
 
@@ -80,27 +78,27 @@ defmodule SymphonyElixir.Initiatives.Initiative do
 
   @doc """
   The initiative of the parent `record` (a normalized ticket record, `SymphonyElixir.TicketState`)
-  Symphony split, over its `subs` (`SymphonyElixir.Home.SubTickets.of/2`: the records under it and
-  the links of those Symphony holds no record of, a cancelled one left out), or nil for one outside
+  Symphony split, over its `subs` (`SymphonyElixir.Home.SubTickets.of/2`: the records under it,
+  a cancelled one left out), or nil for one outside
   the three groups (in Backlog or Triage, cancelled, or done more than 7 days before `now`).
-  `context` gives the repo's `settings` (the review and terminal states), `now` and `started_at`,
+  `context` gives the repo's `settings` (the terminal states), `now` and `started_at`,
   when Symphony split it.
   """
   @spec from_record(
           map(),
-          %{records: [map()], links: [map()]},
+          %{records: [map()]},
           %{settings: term(), now: DateTime.t(), started_at: DateTime.t() | nil}
         ) :: t() | nil
-  def from_record(%{issue_id: id} = record, %{records: records, links: links}, %{settings: settings, now: %DateTime{} = now} = context)
+  def from_record(%{issue_id: id} = record, %{records: records}, %{settings: settings, now: %DateTime{} = now} = context)
       when is_binary(id) do
     terminal = terminal(settings)
 
-    case group(record, terminal, settings, now) do
+    case group(record, terminal, now) do
       nil ->
         nil
 
       group ->
-        children = Enum.map(records, &record_sub_ticket(&1, terminal)) ++ Enum.map(links, &link_sub_ticket(&1, terminal))
+        children = Enum.map(records, &record_sub_ticket(&1, terminal))
 
         %{
           id: id,
@@ -124,11 +122,11 @@ defmodule SymphonyElixir.Initiatives.Initiative do
   @cancelled ["canceled", "cancelled", "duplicate"]
   @default_terminal ["closed", "cancelled", "canceled", "duplicate", "done"]
 
-  defp group(record, terminal, settings, now) do
+  defp group(record, terminal, now) do
     case state_type(record.phase, terminal) do
       "completed" -> if recent?(record.phase_at, now), do: "done"
       type when type in ["canceled", "backlog"] -> nil
-      _type -> if in_review?(record.phase, settings), do: "in_review", else: "active"
+      _type -> if normalize(record.phase) == "epic review", do: "in_review", else: "active"
     end
   end
 
@@ -158,10 +156,6 @@ defmodule SymphonyElixir.Initiatives.Initiative do
   defp recent?(%DateTime{} = at, now), do: DateTime.diff(now, at, :second) <= @recent_days * 86_400
   defp recent?(_at, _now), do: false
 
-  defp in_review?(state, settings) do
-    PlanReview.in_state?(state, settings) or normalize(state) == "epic review"
-  end
-
   defp record_sub_ticket(record, terminal) do
     type = state_type(record.phase, terminal)
 
@@ -174,20 +168,6 @@ defmodule SymphonyElixir.Initiatives.Initiative do
       state_type: type,
       created_at: iso8601(record.created_at),
       completed_at: if(type == "completed", do: iso8601(record.phase_at)),
-      blocked_by: []
-    }
-  end
-
-  defp link_sub_ticket(link, terminal) do
-    %{
-      id: link.id,
-      identifier: link.identifier,
-      title: nil,
-      url: nil,
-      state: link.state,
-      state_type: state_type(link.state, terminal),
-      created_at: nil,
-      completed_at: nil,
       blocked_by: []
     }
   end
@@ -277,7 +257,6 @@ defmodule SymphonyElixir.Initiatives.Initiative do
     cond do
       MapSet.member?(live.running, id) -> "working"
       MapSet.member?(live.you, id) or type == "backlog" -> "you"
-      PlanReview.in_state?(state, live.settings) -> "you"
       open_blockers != [] -> "blocker"
       MapSet.member?(@machine_states, normalize(state)) -> "ci"
       true -> "slot"

@@ -66,6 +66,8 @@ public struct RepositoryWorkspace: Equatable {
 /// in the file as they are.
 public struct RepositoryEntry: Equatable {
     public var key: String
+    /// `prefix`, the repo's identifier prefix (`SY` of `SY-12`), as written; nil gives the repo its default prefix.
+    public var prefix: String?
     public var isDefault: Bool?
     public var baseBranch: String?
     public var workflow: String?
@@ -85,9 +87,11 @@ public struct RepositoryEntry: Equatable {
         route: RepositoryRoute = RepositoryRoute(),
         workspace: RepositoryWorkspace = RepositoryWorkspace(),
         manualReview: String? = nil,
-        ticketPatternsBuiltIn: Bool? = nil
+        ticketPatternsBuiltIn: Bool? = nil,
+        prefix: String? = nil
     ) {
         self.key = key
+        self.prefix = prefix
         self.isDefault = isDefault
         self.baseBranch = baseBranch
         self.workflow = workflow
@@ -206,13 +210,14 @@ public enum RepositoriesConfig {
 
     /// Keys of an entry in the order new ones are written.
     static let entryOrder = [
-        "key", "default", "base_branch", "workflow", "manual_review", "route", "workspace",
+        "key", "prefix", "default", "base_branch", "workflow", "manual_review", "route", "workspace",
         "acceptance_gate",
     ]
     static let groups = ["route", "workspace", "acceptance_gate"]
 
     /// The fields the model knows, in the order they are written. Fields of one group stay together.
     fileprivate static let fields: [Field] = [
+        .string(["prefix"], \.prefix),
         .bool(["default"], \.isDefault),
         .string(["base_branch"], \.baseBranch),
         .string(["workflow"], \.workflow),

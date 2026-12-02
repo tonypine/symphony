@@ -5,8 +5,8 @@ defmodule SymphonyElixir.DirectorRulings do
   ticket's Decisions card shows them.
 
   A ruling is the same decision a Decide answer records (`SymphonyElixir.Decisions.record/3`): it
-  goes into the ticket's store record first, then into the Decisions section of its description in
-  Linear, and every later run, review and QA pass reads it among the ticket's decisions
+  goes into the ticket's store record, and nowhere else (never the ticket's Linear description), and
+  every later run, review and QA pass reads it among the ticket's decisions
   (`Decisions.stored/2`, `Decisions.prompt_section/1`). Its key is `ruling-director-<id>`, so the
   record keeps it as a ruling: a later ruling with the same text is skipped. A ruling a person writes
   in a Linear comment is left as it was.
@@ -15,10 +15,11 @@ defmodule SymphonyElixir.DirectorRulings do
   removed, found by identifier or id in every configured repository's records. A ruling is refused
   (`{:error, {:invalid, message}}`) when its text is blank or longer than a decision's answer holds,
   and (`{:error, {:conflict, message}}`, the reason the app shows) when Symphony doesn't track the
-  ticket or the ticket already has a decision with the same text. A write the tracker or the store
-  refuses is `{:error, {:linear, message}}`, the message saying why in the app's words. A Decisions
-  section that lost its end marker refuses nothing: the record holds the ruling, which is what runs,
-  reviews and the Decisions card read, and nobody is asked to repair the section (TP-1369).
+  ticket or the ticket already has a decision with the same text. A write the store refuses is
+  `{:error, {:linear, message}}`, the message saying why in the app's words. The pause projector
+  writes the section to Linear from the record (`SymphonyElixir.Pauses.Projector`), so a write Linear
+  refuses refuses nothing: the record holds the ruling, which is what runs, reviews and the
+  Decisions card read, and the projection is retried.
 
   Once recorded, at once and without waiting for the next read of Linear: the record's change is
   announced (`SymphonyElixirWeb.ObservabilityPubSub.broadcast_ticket_record_changed/3`), the
@@ -126,26 +127,12 @@ defmodule SymphonyElixir.DirectorRulings do
   defp key, do: "ruling-director-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
   defp write(ticket, entry, opts) do
+    # The record takes the ruling; the pause projector writes the section to Linear from it.
     case Decisions.record(ticket.issue_id, [entry], [repo_key: ticket.repo_key] ++ Keyword.take(opts, [:tracker, :store])) do
       :ok -> :ok
-      # The record took the ruling before the section was read, and runs read it from the record.
-      {:error, :decisions_block_unterminated} -> :ok
-      {:error, reason} -> {:error, {:linear, write_failure(ticket, reason)}}
+      {:error, _reason} -> {:error, {:linear, "Symphony couldn't record the decision on #{ticket.issue_identifier}, so nothing changed. Try again in a moment."}}
     end
   end
-
-  # The reason a write failed, in the words the app shows; the raw reason is in the log.
-  defp write_failure(ticket, reason) do
-    if missing_key?(reason) do
-      "Symphony has no Linear API key, so it couldn't record the decision on #{ticket.issue_identifier}."
-    else
-      "Symphony couldn't record the decision on #{ticket.issue_identifier}, so nothing changed. Try again in a moment."
-    end
-  end
-
-  defp missing_key?(:missing_linear_api_token), do: true
-  defp missing_key?({_kind, :missing_linear_api_token}), do: true
-  defp missing_key?(_reason), do: false
 
   defp record_action(ticket, entry, opts) do
     %{

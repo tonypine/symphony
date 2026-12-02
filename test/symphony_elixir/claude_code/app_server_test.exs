@@ -6,6 +6,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.OpenRouter.{Models, Stub}
+  alias SymphonyElixir.Playbook.Assembly
   import Bitwise, only: [band: 2]
 
   defmodule StubSSH do
@@ -309,7 +310,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
 
       assert {:multi,
               [
-                {:tool_use, "bash"},
+                {:tool_use, "bash", %{}},
                 {:token_usage_delta, %{input_tokens: 10, output_tokens: 5, cached_input_tokens: 0}}
               ]} = AppServer.parse_event(line)
     end
@@ -321,9 +322,16 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       assert {:multi,
               [
                 {:agent_text, "Running ls"},
-                {:tool_use, "bash"},
+                {:tool_use, "bash", %{}},
                 {:token_usage_delta, %{input_tokens: 10, output_tokens: 5, cached_input_tokens: 0}}
               ]} = AppServer.parse_event(line)
+    end
+
+    test "a tool result whose tool failed is a failed result" do
+      line =
+        ~s({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t-1","is_error":true,"content":"1 failure"},{"type":"tool_result","tool_use_id":"t-2","content":"ok"}]}})
+
+      assert {:multi, [{:tool_result, "1 failure", :failed}, {:tool_result, "ok"}]} = AppServer.parse_event(line)
     end
 
     test "parses assistant event with multiple tool_use blocks returns multi event" do
@@ -332,8 +340,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
 
       assert {:multi,
               [
-                {:tool_use, "bash"},
-                {:tool_use, "read"},
+                {:tool_use, "bash", %{}},
+                {:tool_use, "read", %{}},
                 {:token_usage_delta, %{input_tokens: 10, output_tokens: 5, cached_input_tokens: 0}}
               ]} = AppServer.parse_event(line)
     end
@@ -789,6 +797,13 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                timestamp: %DateTime{},
                payload: %{method: "item/tool/call", params: %{tool: "bash"}}
              } = AppServer.event_to_update({:tool_use, "bash"})
+
+      # A call with its input carries what it does in short and the file it names; a failed result says so.
+      assert %{event: :tool_use, payload: %{params: %{tool: "Edit", summary: "lib/x.ex", file: "lib/x.ex"}}} =
+               AppServer.event_to_update({:tool_use, "Edit", %{"file_path" => "lib/x.ex", "old_string" => "a"}})
+
+      assert %{event: :tool_result, payload: %{params: %{text: "1 failure", failed: true}}} =
+               AppServer.event_to_update({:tool_result, "1 failure", :failed})
 
       assert %{
                event: :tool_result,
@@ -2666,6 +2681,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                  "--strict-mcp-config",
                  "--plugin-dir",
                  session.plugin_dir,
+                 "--exclude-dynamic-system-prompt-sections",
                  "--verbose",
                  "--output-format",
                  "stream-json",
@@ -2673,6 +2689,78 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                ]
 
         assert File.read!(Path.join(workspace, "stdin.trace")) == "normal run"
+      after
+        File.rm_rf(test_root)
+      end
+    end
+
+    test "a prompt in two parts sends what every ticket shares as a system prompt file and the ticket's part as the message" do
+      test_root = Path.join(System.tmp_dir!(), "symphony-elixir-claude-code-system-prompt-#{System.unique_integer([:positive])}")
+
+      try do
+        workspace_root = Path.join(test_root, "workspaces")
+        workspace = Path.join(workspace_root, "ACME-SYSTEM-PROMPT")
+        fake_claude = Path.join(test_root, "fake-claude")
+        File.mkdir_p!(workspace)
+
+        File.write!(fake_claude, system_prompt_tracing_fake_claude_script("sess-system-prompt"))
+        File.chmod!(fake_claude, 0o755)
+
+        write_workflow_file!(Workflow.workflow_file_path(),
+          workspace_root: workspace_root,
+          agent_kind: "claude",
+          agent_command: fake_claude
+        )
+
+        {:ok, session} = AppServer.start_session(workspace)
+        prompt = "The rules of every ticket.\n\n" <> Assembly.ticket_marker() <> "\n\nThis ticket."
+
+        assert {:ok, _result} = AppServer.run_turn(session, prompt, %{identifier: "ACME-SYSTEM-PROMPT"}, [])
+
+        assert File.read!(Path.join(workspace, "system.trace")) == "The rules of every ticket."
+        assert File.read!(Path.join(workspace, "stdin.trace")) == "This ticket."
+
+        # The file lives beside the message's, for the turn only.
+        system_path = workspace |> Path.join("system_path.trace") |> File.read!()
+        assert Path.basename(system_path) == "system"
+        refute File.exists?(system_path)
+        refute File.exists?(Path.dirname(system_path))
+      after
+        File.rm_rf(test_root)
+      end
+    end
+
+    test "a session without built-in tools starts Claude with Symphony's own tools only, and no skills" do
+      test_root = Path.join(System.tmp_dir!(), "symphony-elixir-claude-code-no-tools-#{System.unique_integer([:positive])}")
+
+      try do
+        workspace_root = Path.join(test_root, "workspaces")
+        workspace = Path.join(workspace_root, "ACME-NO-TOOLS")
+        fake_claude = Path.join(test_root, "fake-claude")
+        File.mkdir_p!(workspace)
+
+        File.write!(fake_claude, argv_tracing_fake_claude_script("sess-no-tools"))
+        File.chmod!(fake_claude, 0o755)
+
+        write_workflow_file!(Workflow.workflow_file_path(),
+          workspace_root: workspace_root,
+          agent_kind: "claude",
+          agent_command: fake_claude
+        )
+
+        {:ok, session} = AppServer.start_session(workspace, builtin_tools: false)
+        assert {:ok, _result} = AppServer.run_turn(session, "Answer from the facts.", %{identifier: "ACME-NO-TOOLS"}, [])
+
+        argv = workspace |> Path.join("argv.trace") |> File.read!() |> String.split("\n")
+        settings = ["--setting-sources", "", "--settings", session.settings_path, "--mcp-config", session.mcp_config_path, "--strict-mcp-config"]
+        assert settings ++ ["--tools", "", "--disable-slash-commands"] == Enum.slice(argv, 0, 10)
+        refute "--plugin-dir" in argv
+
+        {:ok, with_tools} = AppServer.start_session(workspace)
+        assert {:ok, _result} = AppServer.run_turn(with_tools, "Work.", %{identifier: "ACME-NO-TOOLS"}, [])
+        argv = workspace |> Path.join("argv.trace") |> File.read!() |> String.split("\n")
+        assert "--mcp-config" in argv and "--plugin-dir" in argv
+        refute "--tools" in argv
       after
         File.rm_rf(test_root)
       end
@@ -3806,6 +3894,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         assert traced_command =~ "cleanup_prompt"
         # `claude -p` holds a background command a minute past Symphony's own wait (TP-1570).
         assert traced_command =~ "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=#{EventStream.background_wait_ms() + 60_000}"
+        # A run never forks itself: a fork copies the whole context and reads it again on each call.
+        assert traced_command =~ "CLAUDE_CODE_FORK_SUBAGENT=0"
         refute traced_command =~ "remote task"
         refute traced_argv =~ "remote task"
         assert File.read!(stdin_trace_file) == "remote task"
@@ -4360,6 +4450,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       background_cli!(
         context,
         "printf '%s' \"$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\" > '#{env_file}'\n" <>
+          "printf '%s' \"$CLAUDE_CODE_FORK_SUBAGENT\" > '#{env_file}.fork'\n" <>
           init_line() <>
           task_started("b1") <>
           result_line(11) <>
@@ -4387,6 +4478,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       assert %{outcome: :ended, waited_ms: waited_ms} = result.background_wait
       assert waited_ms >= 400
       assert File.read!(env_file) == Integer.to_string(EventStream.background_wait_ms() + 60_000)
+      # The local run gets forks off too.
+      assert File.read!(env_file <> ".fork") == "0"
 
       messages = collect_messages()
       assert {:notification, "Waiting on a background command"} in messages
@@ -4611,6 +4704,23 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
     : > "$PWD/argv.trace"
     for arg in "$@"; do
       printf '%s\\n' "$arg" >> "$PWD/argv.trace"
+    done
+    cat > "$PWD/stdin.trace"
+    printf '%s\\n' '{"type":"system","subtype":"init","session_id":"#{session_id}","cwd":"/tmp","tools":[],"mcp_servers":[],"model":"claude-opus-4-5","permissionMode":"default","apiKeySource":"env"}'
+    printf '%s\\n' '{"type":"result","subtype":"success","duration_ms":500,"duration_api_ms":400,"is_error":false,"num_turns":1,"result":"Done.","session_id":"#{session_id}","total_cost_usd":0.001,"usage":{"input_tokens":6,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"server_tool_use":{"web_search_requests":0}}}'
+    exit 0
+    """
+  end
+
+  defp system_prompt_tracing_fake_claude_script(session_id) do
+    """
+    #!/bin/sh
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "--append-system-prompt-file" ]; then
+        printf '%s' "$2" > "$PWD/system_path.trace"
+        cat "$2" > "$PWD/system.trace"
+      fi
+      shift
     done
     cat > "$PWD/stdin.trace"
     printf '%s\\n' '{"type":"system","subtype":"init","session_id":"#{session_id}","cwd":"/tmp","tools":[],"mcp_servers":[],"model":"claude-opus-4-5","permissionMode":"default","apiKeySource":"env"}'

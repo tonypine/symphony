@@ -11,8 +11,8 @@ final class ControlAPITests: XCTestCase {
     /// TP-1611: force is gone from the engine, so no action the app sends calls `POST /api/v1/control/force`.
     func testNoActionCallsTheRemovedForceRoute() {
         let actions: [ControlAction] = [
-            .pause, .resume, .handover, .stop("TP-1"), .approvePlan("TP-1"), .rework("TP-1", reason: "r"),
-            .restart("TP-1", reason: "r"), .changes("TP-1", reason: "r"), .backlog("TP-1", note: nil),
+            .pause, .resume, .handover, .stop("TP-1"),
+            .restart("TP-1", reason: "r"), .backlog("TP-1", note: nil),
             .cancel("TP-1", note: nil), .move("TP-1", to: "Todo", note: nil), .start("TP-1", note: nil),
             .unblock("TP-1"), .undo("TP-1"), .label("TP-1", label: "expedite", title: "Expedite", on: true),
             .decision("TP-1", text: "t"),
@@ -80,6 +80,18 @@ final class ControlAPITests: XCTestCase {
             ),
             .failed("Couldn't check the usage limit: No usage limit holds Symphony on usage_limit:openai:all (HTTP 404)")
         )
+    }
+
+    /// Lift Hold is Resume with a reserve hold's condition (TP-1604).
+    func testLiftHoldRequestNamesTheHoldsCondition() throws {
+        let action = ControlAction.liftHold(condition: "usage_limit:anthropic:all")
+        let request = ControlAPI.request(action, base: base, token: "secret")
+
+        XCTAssertEqual(request.httpMethod, "POST")
+        XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:4010/api/v1/control/resume")
+        XCTAssertEqual(try json(request), ["condition": "usage_limit:anthropic:all"])
+        XCTAssertNil(action.moveIdentifier)
+        XCTAssertEqual(action.failurePrefix, "Couldn't lift the hold")
     }
 
     /// A Resume that lifts nothing says why, instead of succeeding quietly (TP-1471).
@@ -347,6 +359,35 @@ final class ControlAPITests: XCTestCase {
         XCTAssertEqual(
             ControlAPI.result(.resumeProvider("anthropic", name: "Anthropic"), statusCode: 401, data: Data()),
             .failed("Couldn't resume Anthropic: it rejected the control token (HTTP 401)")
+        )
+    }
+
+    /// "Stop new runs at" with no symphony.yml named (TP-1719) posts the percent, or an explicit null for none, to the
+    /// provider's reserve path, and names what failed when Symphony refuses or is too old to know the route.
+    func testProviderReserveRequestsAndResponses() throws {
+        let set = ControlAPI.request(.providerReserve("anthropic", name: "Anthropic", percent: 95), base: base, token: "secret")
+        XCTAssertEqual(set.httpMethod, "POST")
+        XCTAssertEqual(set.url?.absoluteString, "http://127.0.0.1:4010/api/v1/control/providers/anthropic/reserve")
+        let setBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(set.httpBody)) as? [String: Any])
+        XCTAssertEqual(setBody["percent"] as? Int, 95)
+        let none = ControlAPI.request(.providerReserve("anthropic", name: "Anthropic", percent: nil), base: base, token: "secret")
+        XCTAssertEqual(String(data: try XCTUnwrap(none.httpBody), encoding: .utf8), #"{"percent":null}"#)
+        XCTAssertNil(ControlAction.providerReserve("anthropic", name: "Anthropic", percent: 95).moveIdentifier)
+
+        let action = ControlAction.providerReserve("anthropic", name: "Anthropic", percent: 95)
+        XCTAssertEqual(ControlAPI.result(action, statusCode: 200, data: Data(#"{"reserve":0.95}"#.utf8)), .done)
+        XCTAssertEqual(
+            ControlAPI.result(
+                action, statusCode: 502,
+                data: Data(#"{"error":{"code":"config_error","message":"Symphony couldn't change execution.providers.anthropic.reserve in symphony.yml"}}"#.utf8)
+            ),
+            .failed("Couldn't stop new runs on Anthropic at 95 %: Symphony couldn't change execution.providers.anthropic.reserve in symphony.yml (HTTP 502)")
+        )
+        XCTAssertEqual(
+            ControlAPI.result(.providerReserve("anthropic", name: "Anthropic", percent: nil), statusCode: 404, data: Data("Not Found".utf8)),
+            .failed(
+                "Couldn't remove Anthropic's reserve: this Symphony is older than the app and can't take a reserve from it. Name its symphony.yml in Settings to change the reserve there."
+            )
         )
     }
 

@@ -53,6 +53,7 @@ final class SettingsUIManifestTests: XCTestCase {
         changed.workspace = RepositoryWorkspace(source: "acme/api", fetchBeforeDispatch: false)
         changed.manualReview = "on"
         changed.ticketPatternsBuiltIn = false
+        changed.prefix = "API"
         yaml = try record("updating a repository", { try RepositoriesConfig.updating("api", to: changed, in: $0) }, from: yaml)
 
         let every = RunProfile(model: "claude-opus-5-5", effort: "max", provider: "anthropic", harness: "claude", smallModel: "x/y")
@@ -85,11 +86,11 @@ final class SettingsUIManifestTests: XCTestCase {
         yaml = try record("setting the dispatch-loop limits", {
             try DispatchLoopLimits.updating($0, from: DispatchLoopLimits(), to: loopLimits)
         }, from: yaml)
-        yaml = try record("setting where dispatch reads from, the shadow window and the reconcile interval", {
+        yaml = try record("setting the shadow window and the reconcile interval", {
             try DispatchSettings.updating(
                 $0,
                 from: DispatchSettings(),
-                to: DispatchSettings(source: .record, shadowWindow: 50, reconcileIntervalMs: 600_000)
+                to: DispatchSettings(shadowWindow: 50, reconcileIntervalMs: 600_000)
             )
         }, from: yaml)
         yaml = try record("setting the ledger's artifact size cap and its history summary", {
@@ -128,7 +129,7 @@ final class SettingsUIManifestTests: XCTestCase {
             try WorkflowStates.updating(
                 $0,
                 from: WorkflowStates(),
-                to: WorkflowStates(codeReview: "Review", qa: "Quality", planReview: "Planning", epicReview: "Epic", ciFix: "Fixing")
+                to: WorkflowStates(codeReview: "Review", qa: "Quality", epicReview: "Epic", ciFix: "Fixing")
             )
         }, from: yaml)
         yaml = try record("turning off the built-in ticket patterns", { try BuiltInTicketPatterns.setting(false, in: $0) }, from: yaml)

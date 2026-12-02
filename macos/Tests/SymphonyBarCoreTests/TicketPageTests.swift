@@ -435,22 +435,17 @@ final class TicketPageTests: XCTestCase {
     func testADecisionsPageShowsItsSummaryQuestionStoryAndEarlierDecisions() throws {
         let items = try decisionItems()
         let brief = try XCTUnwrap(TicketPage.Brief(identifier: "TP-892", items: items))
-        let action = try XCTUnwrap(items[1].review.action)
+        let action = try XCTUnwrap(items[0].review.action)
         XCTAssertEqual(brief.title, "Your decision")
         XCTAssertEqual(brief.summary, "PR open, sent back by Code Review twice over old wording.")
         XCTAssertEqual(brief.paragraphs, [try XCTUnwrap(action.question)] + action.whyParagraphs)
         XCTAssertTrue(brief.paragraphs[1].hasPrefix("Code Review sent #448 back twice."))
         XCTAssertEqual(brief.decisions.map(\.answer), ["Remove it with the rest, in TP-880"])
-        XCTAssertEqual(brief.references, items[1].references)
+        XCTAssertEqual(brief.references, items[0].references)
     }
 
     func testEachOtherKindsPageShowsItsBriefFoundOrReason() throws {
         let items = try decisionItems()
-        let plan = try XCTUnwrap(TicketPage.Brief(identifier: "TP-923", items: items))
-        XCTAssertEqual(plan.title, "Review brief")
-        XCTAssertEqual(plan.paragraphs, ["TP-947: agents write decisions in your words, with trade-offs and what waits."])
-        XCTAssertEqual(plan.summary, "The plan to redesign the Inbox decision screen, in ten sub-tickets.")
-
         let pr = try XCTUnwrap(TicketPage.Brief(identifier: "TP-895", items: items))
         XCTAssertEqual(pr.title, "Review brief")
         XCTAssertEqual(pr.paragraphs, [
@@ -477,8 +472,8 @@ final class TicketPageTests: XCTestCase {
         XCTAssertEqual(TicketPage.Brief(identifier: "TP-1", items: [raw])?.paragraphs, ["First TP-2.", "Then #3."])
         XCTAssertNil(TicketPage.Brief(identifier: "TP-1", items: [raw])?.summary, "the item doesn't resolve itself")
 
-        let empty = InboxItem(id: "e", identifier: "TP-1", kind: .plan, ask: "The plan", review: InboxReview(brief: .raw("\n\n")))
-        XCTAssertEqual(TicketPage.Brief(identifier: "TP-1", items: [empty])?.paragraphs, ["The plan"])
+        let empty = InboxItem(id: "e", identifier: "TP-1", kind: .pr, ask: "The pull request", review: InboxReview(brief: .raw("\n\n")))
+        XCTAssertEqual(TicketPage.Brief(identifier: "TP-1", items: [empty])?.paragraphs, ["The pull request"])
         let none = InboxItem(id: "n", identifier: "TP-1", kind: .pr, ask: "Merge it")
         XCTAssertEqual(TicketPage.Brief(identifier: "TP-1", items: [none])?.paragraphs, ["Merge it"])
         let older = InboxItem(id: "o", identifier: "TP-1", kind: .action, ask: "Add the key", review: InboxReview(
@@ -605,7 +600,7 @@ final class TicketPageTests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// The `inbox-decision` fixture's items: the plan TP-923, TP-892's decision, TP-895's pull request, TP-896's
+    /// The `inbox-decision` fixture's items: TP-892's decision, TP-895's pull request, TP-896's
     /// clarify and TP-897's block.
     private func decisionItems() throws -> [InboxItem] {
         let url = fixture().deletingLastPathComponent().appendingPathComponent("inbox-decision/api/v1/inbox.json")

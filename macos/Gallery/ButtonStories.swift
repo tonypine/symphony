@@ -34,6 +34,7 @@ struct ComponentStory {
 var allComponentStories: [ComponentStory] {
     componentStories + badgeStories + rowStories + menuStories + fieldStories + tableStories + foldStories + markStories
         + factoryStories + windowStories + sidebarStatusStories + controlBarStories + settingsStories + homeQueueStories
+        + runConversationStories
 }
 
 /// The component stories' variation names, as `Gallery/component-variations.txt` lists them.
@@ -75,7 +76,7 @@ func buttonKindsAndStates() -> AnyView {
                 GridRow {
                     rowLabel(kind.1)
                     ForEach(states, id: \.1) { state in
-                        ButtonFace(label: Text("Approve Plan"), kind: kind.0, size: .medium, state: state.0, reduceMotion: false).fixedSize()
+                        ButtonFace(label: Text("Approve and Merge"), kind: kind.0, size: .medium, state: state.0, reduceMotion: false).fixedSize()
                     }
                 }
             }
@@ -177,10 +178,10 @@ let componentStories: [ComponentStory] = {
     return [
         // Each of the catalog's stories, in its order (TP-1511), then three composed cells: every kind in every state,
         // the sizes side by side (the catalog's last story), and the cases apart from those.
-        button("primary") { buttonStory("Approve Plan") },
-        button("primary-hover") { buttonStory("Approve Plan", state: .hover) },
-        button("primary-pressed") { buttonStory("Approve Plan", state: .press) },
-        button("primary-focused") { buttonStory("Approve Plan", state: .focus) },
+        button("primary") { buttonStory("Approve and Merge") },
+        button("primary-hover") { buttonStory("Approve and Merge", state: .hover) },
+        button("primary-pressed") { buttonStory("Approve and Merge", state: .press) },
+        button("primary-focused") { buttonStory("Approve and Merge", state: .focus) },
         button("primary-disabled-with-reason", height: 64) { buttonStory("Approve and Merge…", reason: buttonReason) },
         button("secondary") { buttonStory("Open Checks", kind: .secondary) },
         button("secondary-hover") { buttonStory("Open Checks", kind: .secondary, state: .hover) },

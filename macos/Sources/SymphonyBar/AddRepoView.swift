@@ -96,6 +96,8 @@ final class AddRepoViewModel: ObservableObject {
     /// The section of `editing` the sheet edits.
     let section: EditRepo.Section
     private let existing: [RepositoryEntry]
+    /// What Symphony last reported of each repo's identifier prefix, by key; empty while it isn't answering.
+    let prefixes: [String: RepoStatus.Prefix]
     private let secrets: SecretsReader
     /// True once the key was typed, so picking another source no longer replaces it.
     private var keyEdited = false
@@ -118,8 +120,13 @@ final class AddRepoViewModel: ObservableObject {
         secrets: SecretsReader,
         editing key: String? = nil,
         section: EditRepo.Section = .routing,
+        prefixes: [String: RepoStatus.Prefix] = [:],
         linearClient: @escaping (_ apiKey: String) -> LinearClient = {
-            LinearClient(apiKey: $0, endpoint: AppStores.current.linearEndpoint)
+            // Each request the sheet sends Linear is reported to Symphony's audit log.
+            LinearClient(apiKey: $0, endpoint: AppStores.current.linearEndpoint) { report in
+                let stateRoot = StateRoot.locate(environment: AppStores.current.environment)
+                Task { _ = await AppStores.current.sendControl(.linearRequest(report), stateRoot: stateRoot) }
+            }
         },
         gitHubCLI: @escaping () -> GitHubCLI? = {
             GitHubCLI.locate(environment: AppStores.current.environment).map(GitHubCLI.process)
@@ -127,6 +134,7 @@ final class AddRepoViewModel: ObservableObject {
         onSaved: @escaping (Saved) -> Void
     ) {
         self.configPath = configPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.prefixes = prefixes
         self.secrets = secrets
         self.gitHubCLI = gitHubCLI
         self.linearClient = linearClient
@@ -168,7 +176,7 @@ final class AddRepoViewModel: ObservableObject {
     /// The entry Save writes, or what stops it.
     var validation: Result<RepositoryEntry, AddRepoProblem> {
         if let configProblem { return .failure(AddRepoProblem(configProblem)) }
-        if let editing { return EditRepo.entry(for: draft, editing: editing, existing: existing) }
+        if let editing { return EditRepo.entry(for: draft, editing: editing, existing: existing, prefixes: prefixes) }
         return flow.entry
     }
 
@@ -255,6 +263,12 @@ final class AddRepoViewModel: ObservableObject {
             self.draft.gitHubInput = input
             if self.draft.gitHub != before { self.sourceChanged() }
         })
+    }
+
+    /// Why the typed identifier prefix can't be saved, shown under its field; nil while it can.
+    var prefixProblem: AddRepoProblem? {
+        guard let editing else { return nil }
+        return EditRepo.prefixProblem(draft.prefix, editing: editing, existing: existing, prefixes: prefixes)
     }
 
     var baseBranch: Binding<String> {

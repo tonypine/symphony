@@ -26,10 +26,13 @@ defmodule SymphonyElixir.Setup.Checks.StatusUseTest do
 
   defp issue(identifier, state), do: %Issue{id: "id-#{identifier}", identifier: identifier, url: "https://linear.app/t/issue/#{identifier}", state: state}
 
-  # The drain report as the poll leaves it, from the issues in the memory tracker.
+  # The drain report as the poll leaves it, from Symphony's records of the issues.
   defp drain!(issues) do
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, issues)
-    capture_log(fn -> RetiredStates.report(tracker: Memory) end)
+    for issue <- issues do
+      :ok = SymphonyElixir.RunStore.put_ticket_state(%{repo_key: Config.repo_key!(), issue_id: issue.id, issue_identifier: issue.identifier, url: issue.url, phase: issue.state})
+    end
+
+    capture_log(fn -> RetiredStates.report() end)
   end
 
   test "names itself and reads nothing from Linear" do
@@ -56,7 +59,7 @@ defmodule SymphonyElixir.Setup.Checks.StatusUseTest do
     assert problem.severity == "warning"
     assert problem.category == "statuses"
     assert problem.title == ~s(Symphony turned "Waiting on sub-tickets" off)
-    assert problem.consequence =~ ~s(found no "Waiting on sub-tickets" state in team TP, so approved plans stay In Progress)
+    assert problem.consequence =~ ~s(found no "Waiting on sub-tickets" state in team TP, so parents stay In Progress)
     assert problem.consequence =~ "then restart Symphony"
 
     assert problem.details == [

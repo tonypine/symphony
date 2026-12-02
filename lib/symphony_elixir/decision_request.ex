@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.DecisionRequest do
   @moduledoc """
   The one writer of a question for a person, whoever asks it: an agent's
-  `linear_request_human_action`, a plan run's open choices, a rework that failed the same way twice,
+  `linear_request_human_action`, a rework that failed the same way twice,
   and Symphony's own requests (a merge confirmation, a closed or missing pull request, a protected
   file, a dependency change, a check that never reported, a Code Review or QA escalation, a stuck
   self-heal).
@@ -9,7 +9,7 @@ defmodule SymphonyElixir.DecisionRequest do
   `ask/4` checks the request against the standard (`check/1`,
   `docs/standards/decision-writing.md`) and asks it as a Question first
   (`SymphonyElixir.Questions.ask/3`, which records `question.asked` and pauses the ticket on it).
-  The Question is the only truth: the `Needs Decision` label, the Decisions section and the
+  The Question is the only truth: the `Needs Decision` label and the
   `## Decision needed:` comment (`SymphonyElixir.HumanActions.Request`, carrying the question's id
   in a hidden line, `<!-- symphony:question <id> -->`) are its projections
   (`SymphonyElixir.Pauses.Projector`). A request that misses the standard is refused, and the asker

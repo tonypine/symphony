@@ -32,6 +32,8 @@ struct HomeActions {
     var moveInSlot: (Int, Int, Int) -> Void = { _, _, _ in }
     /// Dismisses the line that says why a move didn't go through.
     var dismissNotice: () -> Void = {}
+    /// Try Now or Lift Hold beside a hold's line (TP-1604): what the line's control sends.
+    var hold: (ControlAction) -> Void = { _ in }
     /// Recently done's range control (TP-1644).
     var pickDoneRange: (HomeRead.DoneRange) -> Void = { _ in }
     /// Recently done's head: folds the section or opens it.
@@ -55,8 +57,8 @@ struct HomeView: View {
     @ObservedObject var model: HomeQueueModel
     /// The Tickets page's saved views.
     let views: [TicketView]
-    /// What holds the whole factory, one line each above the sections (TP-1515).
-    let notices: [String]
+    /// What holds the whole factory, one line each above the sections (TP-1515, TP-1604).
+    let notices: [HomeHoldNotice]
     /// Symphony's clock, which the cards' times are measured against.
     let reference: Date
     let actions: HomeActions
@@ -255,7 +257,7 @@ extension HomeQueueDrag.Target {
 struct HomePageContent: View {
     @ObservedObject var model: HomeQueueModel
     let views: [TicketView]
-    let notices: [String]
+    let notices: [HomeHoldNotice]
     let reference: Date
     let actions: HomeActions
     let range: Range<Int>
@@ -273,7 +275,7 @@ struct HomePageContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(notices, id: \.self) { HomeNoticeLine(text: $0) }
+            ForEach(notices) { HomeNoticeLine(notice: $0, act: actions.hold) }
             HomeRecentlyDone(
                 list: model.recentlyDone, reference: reference, pick: actions.pickDoneRange, toggle: actions.toggleRecentlyDone,
                 more: actions.showMoreDone, open: actions.openTicket
@@ -518,21 +520,32 @@ struct HomeStrip: View {
     }
 }
 
-/// A line of what holds the whole factory (TP-1515), in the Waiting for provider kind's glyph and tint.
+/// A line of what holds the whole factory (TP-1515), in the Waiting for provider kind's glyph and tint, with Try Now or
+/// Lift Hold beside a hold that offers it (TP-1604).
 struct HomeNoticeLine: View {
-    let text: String
+    let notice: HomeHoldNotice
+    var act: (ControlAction) -> Void = { _ in }
 
     var body: some View {
-        Label {
-            Text(text)
-                .textStyle(.body)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                .frame(maxWidth: DesignTokens.Measure.reading, alignment: .leading)
-        } icon: {
-            DesignTokens.SituationKind.provider.glyph
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s3) {
+            Label {
+                Text(notice.text)
+                    .textStyle(.body)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .frame(maxWidth: DesignTokens.Measure.reading, alignment: .leading)
+            } icon: {
+                DesignTokens.SituationKind.provider.glyph
+            }
+            .accessibilityElement(children: .combine)
+            if let title = notice.actionTitle, let action = notice.controlAction {
+                Button(title) { act(action) }
+                    .directorButton(size: .small)
+                    .help(notice.actionHelp ?? "")
+                    .accessibilityHint(notice.actionHelp ?? "")
+            }
         }
         .padding(.bottom, DesignTokens.Space.s4)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

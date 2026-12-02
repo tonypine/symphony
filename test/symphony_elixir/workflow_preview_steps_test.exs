@@ -41,8 +41,8 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
                "   - when Elixir files changed: `mix compile --warnings-as-errors`\n"
 
     assert steps =~
-             "3. `checks` Format, specs and credo · machine · when Elixir source files changed · times out after 10 min · on failure returns to `code`\n" <>
-               "   - `mix format --check-formatted && mix specs.check && (test -z \"$SYMPHONY_CHANGED_ELIXIR_FILES\" || mix credo --strict $SYMPHONY_CHANGED_ELIXIR_FILES)`\n"
+             "3. `checks` Format and static checks · machine · times out after 10 min · on failure returns to `code`\n" <>
+               "   - `symphony:static_checks`\n"
 
     assert steps =~ "4. `tests` Tests and coverage · machine · times out after 30 min · on failure returns to `code`\n"
     assert steps =~ "   - when Elixir source files changed: `mix cover.changed $SYMPHONY_CHANGED_TEST_FILES`\n"
@@ -115,7 +115,7 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
 
   test "an unknown run kind is refused with the kinds there are", %{workflow: workflow} do
     assert {:error, message} = WorkflowPreview.render(file: workflow, run_kind: "deploy")
-    assert message =~ "Unknown run kind `deploy`; one of: implementation, breakdown, rework"
+    assert message =~ "Unknown run kind `deploy`; one of: implementation, rework"
   end
 
   test "with no symphony.yml the preview shows the default list", %{workflow: workflow} do

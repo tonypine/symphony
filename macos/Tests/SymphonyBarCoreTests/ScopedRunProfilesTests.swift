@@ -21,7 +21,7 @@ final class ScopedRunProfilesTests: XCTestCase {
         runs:
           default: { harness: claude, provider: anthropic, model: claude-sonnet-5-5 }  # default
           # Plan carefully.
-          breakdown: { effort: xhigh }  # big tickets
+          epic_review: { effort: xhigh }  # big tickets
 
         repositories:
           # The web app.
@@ -33,7 +33,7 @@ final class ScopedRunProfilesTests: XCTestCase {
               default:
                 provider: openrouter  # cheaper
                 model: anthropic/claude-sonnet-4.5
-              breakdown:
+              epic_review:
                 provider: anthropic
                 model: claude-opus-5-5
 
@@ -54,12 +54,12 @@ final class ScopedRunProfilesTests: XCTestCase {
         let profiles = try RunProfilesConfig.scopedProfiles(in: config)
         XCTAssertEqual(profiles.global, RunProfiles(
             defaults: RunProfile(model: "claude-sonnet-5-5", provider: "anthropic", harness: "claude"),
-            kinds: [.breakdown: RunProfile(effort: "xhigh")]
+            kinds: [.epicReview: RunProfile(effort: "xhigh")]
         ))
         XCTAssertEqual(profiles.repositories, [
             "web": RunProfiles(
                 defaults: RunProfile(model: "anthropic/claude-sonnet-4.5", provider: "openrouter"),
-                kinds: [.breakdown: RunProfile(model: "claude-opus-5-5", provider: "anthropic")]
+                kinds: [.epicReview: RunProfile(model: "claude-opus-5-5", provider: "anthropic")]
             ),
             "api": RunProfiles(),
         ])
@@ -145,7 +145,7 @@ final class ScopedRunProfilesTests: XCTestCase {
         new[web][nil].harness = "claude"
         new[web][.landing].provider = "openrouter"
         new[web][.landing].model = "openai/gpt-4o"
-        new[web][.breakdown].model = "claude-opus-4-1"
+        new[web][.epicReview].model = "claude-opus-4-1"
 
         XCTAssertEqual(try RunProfilesConfig.updating(config, from: old, to: new), config.replacingOccurrences(
             of: """
@@ -153,7 +153,7 @@ final class ScopedRunProfilesTests: XCTestCase {
                       default:
                         provider: openrouter  # cheaper
                         model: anthropic/claude-sonnet-4.5
-                      breakdown:
+                      epic_review:
                         provider: anthropic
                         model: claude-opus-5-5
 
@@ -165,7 +165,7 @@ final class ScopedRunProfilesTests: XCTestCase {
                         provider: openrouter  # cheaper
                         model: anthropic/claude-sonnet-4.5
                         effort: high
-                      breakdown:
+                      epic_review:
                         provider: anthropic
                         model: claude-opus-4-1
                       landing:
@@ -180,7 +180,7 @@ final class ScopedRunProfilesTests: XCTestCase {
         let old = try RunProfilesConfig.scopedProfiles(in: config)
         var new = old
         let api = RunProfilesScope.repository("api")
-        new[api][.breakdown] = RunProfile(model: "claude-opus-5-5", provider: "anthropic")
+        new[api][.epicReview] = RunProfile(model: "claude-opus-5-5", provider: "anthropic")
         let text = try RunProfilesConfig.updating(config, from: old, to: new)
 
         XCTAssertTrue(text.contains("""
@@ -188,7 +188,7 @@ final class ScopedRunProfilesTests: XCTestCase {
                 workflow: ./api.md
                 # api notes
                 runs:
-                  breakdown:
+                  epic_review:
                     provider: anthropic
                     model: claude-opus-5-5
 
@@ -216,7 +216,7 @@ final class ScopedRunProfilesTests: XCTestCase {
               route:
                   team: ENG
             - key: api
-              runs: { breakdown: { model: claude-opus-5-5 } }
+              runs: { epic_review: { model: claude-opus-5-5 } }
             """
         var text = try RunProfilesConfig.setting(.effort, of: .landing, to: "low", in: yaml, scope: .repository("web"))
         text = try RunProfilesConfig.setting(.effort, of: .landing, to: "low", in: text, scope: .repository("api"))
@@ -230,7 +230,7 @@ final class ScopedRunProfilesTests: XCTestCase {
                   landing:
                       effort: low
             - key: api
-              runs: { breakdown: { model: claude-opus-5-5 }, landing: { effort: low } }
+              runs: { epic_review: { model: claude-opus-5-5 }, landing: { effort: low } }
             """)
     }
 
@@ -238,10 +238,10 @@ final class ScopedRunProfilesTests: XCTestCase {
         let old = try RunProfilesConfig.scopedProfiles(in: config)
         let web = RunProfilesScope.repository("web")
         var row = old
-        row[web][.breakdown] = RunProfile()
+        row[web][.epicReview] = RunProfile()
 
         XCTAssertEqual(try RunProfilesConfig.updating(config, from: old, to: row), config.replacingOccurrences(
-            of: "      breakdown:\n        provider: anthropic\n        model: claude-opus-5-5\n",
+            of: "      epic_review:\n        provider: anthropic\n        model: claude-opus-5-5\n",
             with: ""
         ))
 
@@ -270,7 +270,7 @@ final class ScopedRunProfilesTests: XCTestCase {
 
         // Writing a value and then the original back gives the same text.
         var changed = profiles
-        changed[.repository("web")][.breakdown].effort = "max"
+        changed[.repository("web")][.epicReview].effort = "max"
         changed[.repository("api")][.qa].harness = "codex"
         changed[.codex].command = "codex app-server"
         changed[.claude].smallModels["openrouter"] = "deepseek/deepseek-flash"
@@ -419,7 +419,7 @@ final class ScopedRunProfilesTests: XCTestCase {
             ),
             repositories: ["web": RunProfiles(
                 defaults: RunProfile(model: "x/y", provider: "openrouter"),
-                kinds: [.breakdown: RunProfile(model: "claude-opus-5-5")]
+                kinds: [.epicReview: RunProfile(model: "claude-opus-5-5")]
             )]
         )
         let web = RunProfilesScope.repository("web")
@@ -441,7 +441,7 @@ final class ScopedRunProfilesTests: XCTestCase {
             RunProfile(model: "x/y", effort: "low", provider: "openrouter", harness: "claude", command: "claude --fast")
         )
         XCTAssertEqual(
-            profiles.inherited(.breakdown, in: .repository("api")),
+            profiles.inherited(.epicReview, in: .repository("api")),
             RunProfile(model: "claude-sonnet-5-5", provider: "anthropic", harness: "claude")
         )
     }

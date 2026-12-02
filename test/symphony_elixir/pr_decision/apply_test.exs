@@ -107,6 +107,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
         title: "Add it",
         state: Keyword.get(attrs, :state, phase_name(phase)),
         url: "https://linear.app/i/TP-7",
+        repo_key: @repo_key,
         description: Keyword.get(attrs, :description),
         rulings: Keyword.get(attrs, :rulings, [])
       },
@@ -675,10 +676,10 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       capture_log(fn -> assert %{outcome: {:error, :not_mergeable}} = Apply.apply(action("R29", :merge_now), ctx(:merging)) end)
     end
 
-    test "merge_now closes the ticket out in the same step, so Linear's own move to Done is no drift (TP-1305)" do
-      # A record Symphony moved into Merging, under `dispatch.source: record`.
+    test "merge_now closes the ticket out in the same step, on its record (TP-1305)" do
+      # A record Symphony moved into Merging.
       merging = %Issue{id: @issue_id, identifier: "TP-7", title: "Add it", state: "Merging", updated_at: DateTime.add(DateTime.utc_now(), -60)}
-      {:ok, :updated} = TicketObservation.observe(@repo_key, merging, dispatch_source: "record")
+      {:ok, :updated} = observe_existing(@repo_key, merging)
       :ok = TicketSignals.record_phase(@repo_key, @issue_id, "Merging")
 
       assert %{outcome: :applied, moved_to: nil} = Apply.apply(action("R29", :merge_now), ctx(:merging))
@@ -686,14 +687,6 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert_received {:move, @issue_id, "Done"}
       assert %{phase: "Done", phase_owner: :symphony} = RunStore.get_ticket_state(@issue_id)
       assert %{state: "merged"} = TicketPullRequest.get(@repo_key, @issue_id)
-
-      # Linear's GitHub automation moves the ticket to Done on the merge: the record already holds it.
-      done = %{merging | state: "Done", updated_at: DateTime.add(DateTime.utc_now(), 60)}
-      assert {:ok, _written} = TicketObservation.observe(@repo_key, done, dispatch_source: "record")
-      refute_received {:move, @issue_id, _state}
-      assert %{phase: "Done", phase_owner: :symphony} = RunStore.get_ticket_state(@issue_id)
-
-      assert ticket_events(@repo_key, @issue_id, ["drift.detected", "drift.reverted", "drift.revert_failed"]) == []
     end
 
     test "merge_now that merged but could not close out leaves the close-out to R2" do

@@ -60,6 +60,7 @@ issues:
     issues_file: $root/issues.json
 repositories:
   - key: symphony
+    prefix: SY
     workflow: $root/WORKFLOW.md
     route:
       team: QA

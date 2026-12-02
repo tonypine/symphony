@@ -121,7 +121,7 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       assert text =~ "Other events, newest first (0):\n- none"
     end
 
-    test "a groomed ticket opens with its asks, its plan and its checks in the brief's place" do
+    test "a groomed ticket names the tool that reads its ask, plan and checks in the brief's place, and writes none of them" do
       checks = [
         %{id: "c1", kind: "outcome", statement: "The page shows the plan.", proof: "test"},
         %{id: "c2", kind: "qa", statement: "The panel folds.\nTo one line.", proof: "qa", action: "Fold it", expect: "One line"},
@@ -155,34 +155,16 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
       text = Brief.build(nil, events).text
 
       assert text =~ """
-             Ask (3):
-             - 2026-10-22T10:00:00Z, from the ticket's description: Show the plan.
-               On the ticket page.
-             - 2026-10-22T10:01:00Z, from the parent ticket TP-1: Only the model.
-             - 2026-10-22T10:02:00Z, from a message: And its checks.
-
-             Plan (version 2, written 2026-10-22T10:05:00Z: The ask changed.):
-             - Shape: single
-             - Layers: screen, api
-             - Summary: The ticket page shows the plan.
-               And its checks.
-
-             Checks (4):
-             - c1, outcome, proved by a test: The page shows the plan.
-             - c2, qa, open, to be proved by QA: The panel folds.
-               To one line.
-             - c3, evidence, waived (Nothing can be attached.): The design was compared.
-             - c4, qa, proved by the design: It matches the story.
+             Ask, plan and checks:
+             - `ticket_plan` reads them.
 
              Decisions (0):
              """
 
-      refute text =~ "Brief (written"
-
-      # A plan that names no layer says so, rather than leaving the line empty.
-      unlayered = Brief.build(nil, [event(0, "plan.written", Map.merge(plan, %{version: 1, layers: []}))]).text
-      assert unlayered =~ "- Layers: none\n"
       refute text =~ "Brief:"
+      refute text =~ "Brief (written"
+      refute text =~ "Show the plan."
+      refute text =~ "The page shows the plan."
 
       # The plan's versions stay in the history; the asks, proofs and waivers are not repeated.
       assert text =~ """
@@ -516,6 +498,26 @@ defmodule SymphonyElixir.TicketEvents.BriefTest do
                - 2026-10-22T10:01:00Z The Director stopped the run
                - 2026-10-22T10:00:00Z Entered QA from Code Review\
                """
+    end
+
+    test "what the ticket waited on and its past pauses are counted on a last line, never listed" do
+      events = [
+        event(0, "phase.entered", %{to: "QA", from: "Code Review"}),
+        event(1, "situation.changed", %{to: "waiting_for_slot", word: "Waiting for a slot", cause: "One run is ahead of it."}),
+        event(2, "pause.cleared", %{cleared: []}),
+        event(3, "situation.changed", %{to: "working", word: "Working", cause: "Run is working on it."})
+      ]
+
+      text = Brief.build(nil, events).text
+
+      assert String.ends_with?(text, """
+             Other events, newest first (1):
+             - 2026-10-22T10:00:00Z Entered QA from Code Review
+             - Not listed: 3 earlier waits and pauses, which `ticket_events` reads when its `types` name them.\
+             """)
+
+      refute text =~ "Waiting for a slot"
+      refute text =~ "Moving again"
     end
 
     test "reads stored records, events without a summary and payloads with string keys" do

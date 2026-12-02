@@ -74,7 +74,7 @@ final class RunsEditorTests: XCTestCase {
             "claude anthropic claude-opus-5-5 low*",
             "claude anthropic claude-haiku-4-5-20251001* low",
         ])
-        XCTAssertEqual(describe(editor.lines(.breakdown)), [
+        XCTAssertEqual(describe(editor.lines(.epicReview)), [
             "claude anthropic claude-opus-5-5 medium",
             "claude openrouter acme/chat medium",
             "codex openai gpt-5.5 medium",
@@ -177,10 +177,10 @@ final class RunsEditorTests: XCTestCase {
     func testUseDefaultsClearsWhatTheKindSetsItself() throws {
         var editor = try editor()
         XCTAssertFalse(editor.canUseDefaults(nil))
-        XCTAssertFalse(editor.canUseDefaults(.breakdown))
+        XCTAssertFalse(editor.canUseDefaults(.epicReview))
         XCTAssertTrue(editor.canUseDefaults(.landing))
         XCTAssertTrue(editor.canUseDefaults(nil, in: web))
-        XCTAssertFalse(editor.useDefaults(.breakdown))
+        XCTAssertFalse(editor.useDefaults(.epicReview))
 
         XCTAssertTrue(editor.useDefaults(.landing))
         XCTAssertEqual(describe(editor.lines(.landing)), [

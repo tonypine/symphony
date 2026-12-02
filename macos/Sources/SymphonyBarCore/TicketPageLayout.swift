@@ -267,6 +267,25 @@ extension TicketPage {
         (detailsRead?.ticket?.labels ?? []).map { $0.trimmingWhitespace() }.filter { !$0.isEmpty }
     }
 
+    /// The header's Linear reference beside the identifier (TP-1727): the key of the ticket's Linear issue and its
+    /// link, when the ticket's own identifier is Symphony's and not that key; nil for a ticket named by its Linear key,
+    /// or from a Symphony that sends no references.
+    public var linearReference: LinearReference? {
+        guard detailsRead?.ticket?.linearBehind != true,
+              let reference = detailsRead?.ticket?.references.first(where: { $0.system == "linear" }),
+              let key = reference.key?.trimmingWhitespace(), !key.isEmpty,
+              key.caseInsensitiveCompare(identifier) != .orderedSame
+        else { return nil }
+        return LinearReference(key: key, url: reference.url ?? url)
+    }
+
+    /// The header's mark beside the identifier while the ticket's Linear copy is behind (TP-1728): the ticket was
+    /// created in Symphony and Linear has not created its issue yet. Nil once the issue exists, when the Linear key chip
+    /// takes its place.
+    public var linearBehind: LinearBehind? {
+        detailsRead?.ticket?.linearBehind == true ? LinearBehind() : nil
+    }
+
     /// What the Action rail links to: the pull request, the ticket in Linear and the run's workspace while it exists.
     public var railLinks: TicketActionRail.Links {
         TicketActionRail.Links(
@@ -287,6 +306,34 @@ extension TicketPage {
         guard let entry = moveMenu?.entries.first(where: { $0.name.caseInsensitiveCompare(state) == .orderedSame }) else { return nil }
         return moveMenu?.sheet(for: entry)
     }
+}
+
+/// The ticket's Linear issue as the header names it (TP-1727): its key (`TP-1800`) and its link.
+public struct LinearReference: Equatable {
+    public var key: String
+    public var url: URL?
+
+    /// "Open TP-1800 in Linear": the chip's tooltip.
+    public var help: String { "Open \(key) in Linear" }
+    /// "Linear TP-1800": what VoiceOver says of the chip.
+    public var spoken: String { "Linear \(key)" }
+
+    public init(key: String, url: URL?) {
+        self.key = key
+        self.url = url
+    }
+}
+
+/// The header's mark for a ticket whose Linear copy is behind (TP-1728): one short chip on the identifier's line.
+public struct LinearBehind: Equatable {
+    /// The chip's words.
+    public let text = "Linear behind"
+    /// The chip's tooltip.
+    public let help = "Linear has not created this ticket's issue yet; Symphony keeps trying"
+    /// What VoiceOver says of the chip.
+    public let spoken = "Linear copy behind"
+
+    public init() {}
 }
 
 /// The header's epic chip (TP-1485): the epic's short name on the chip, cut at a set width, and its whole title in the

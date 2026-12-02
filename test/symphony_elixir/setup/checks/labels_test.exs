@@ -91,16 +91,16 @@ defmodule SymphonyElixir.Setup.Checks.LabelsTest do
     assert %{label: "Scope", value: "workspace label"} in near.details
   end
 
-  test "a label Symphony reads counts in any case, and plan or breakdown will do" do
-    labels!(["plan", "breakdown", "qa:skip"], [team_label("Plan", "TP"), team_label("QA:Skip", "TP")])
+  test "a label Symphony reads counts in any case, and the plan label is not one it wants" do
+    labels!(["qa:skip"], [team_label("QA:Skip", "TP")])
     assert %{problems: []} = check()
 
-    labels!(["plan", "breakdown"])
+    labels!(["qa:skip"])
     assert %{problems: [problem]} = check()
-    assert problem.id == "labels:missing:TP:plan"
+    assert problem.id == "labels:missing:TP:qa:skip"
     assert problem.severity == "warning"
-    assert %{label: "Also accepted", value: "breakdown"} in problem.details
-    assert problem.fix.name == "plan"
+    assert problem.fix.name == "qa:skip"
+    refute Enum.any?(StateProvisioning.machine_labels(["needs-human"]), &("plan" in &1.names or "breakdown" in &1.names))
   end
 
   test "a machine label that is both a team and a workspace label is a duplicate" do

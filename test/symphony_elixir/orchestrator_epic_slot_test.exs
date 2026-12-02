@@ -310,7 +310,7 @@ defmodule SymphonyElixir.OrchestratorEpicSlotTest do
   # The ticket's record, which joins the dispatch queue at its end (or at the end of its parent's
   # sub-tickets), in the order written.
   defp recorded(%Issue{} = issue) do
-    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, linear_updated_at: DateTime.utc_now(), parent: issue.parent, sub_issues: issue.sub_issues}
+    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, source_updated_at: DateTime.utc_now(), parent: issue.parent, sub_issues: issue.sub_issues}
     :ok = RunStore.put_ticket_state(TicketState.new("default", issue.id, attrs))
     issue
   end

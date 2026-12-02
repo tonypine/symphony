@@ -32,6 +32,10 @@ on:
       - main
     tags:
       - "v*"
+    # A merge that changes the architecture map alone changes nothing the app is built from: no
+    # release.
+    paths-ignore:
+      - ".symphony/architecture.md"
   workflow_dispatch:
 
 permissions:

@@ -27,7 +27,7 @@ defmodule SymphonyElixir.Inbox.References do
 
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.SystemSchema
-  alias SymphonyElixir.{Decisions, Handoff, IssueSummary, PlanReview, TicketState}
+  alias SymphonyElixir.{Decisions, Handoff, IssueSummary, TicketState}
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.HumanActions.Request
@@ -228,7 +228,7 @@ defmodule SymphonyElixir.Inbox.References do
   end
 
   defp waits_on_you?(facts, live),
-    do: MapSet.member?(live.you, facts.issue_id) or facts.state_type in ["backlog", "triage"] or PlanReview.in_state?(facts.state)
+    do: MapSet.member?(live.you, facts.issue_id) or facts.state_type in ["backlog", "triage"]
 
   defp state_wait(state) when state in ["merging", "ci fix"], do: "CI"
   defp state_wait(state) when state in ["code review", "qa", "epic review"], do: "a review"

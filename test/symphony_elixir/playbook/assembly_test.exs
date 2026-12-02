@@ -18,11 +18,12 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
     assert expand!(body, %{}, reader) == body
   end
 
-  test "the playbook line becomes the canonical partials with the instruction files between them by number" do
+  test "the playbook line becomes the sections that read no ticket by number, the ticket marker, then the ones that read the ticket" do
     files = [
       {"121-priority.md", "## Priority\n\nBody.\n"},
       {"005-intro.md", "\nYou are working on `{{ issue.identifier }}`\n"},
-      {"041-hygiene.md", "## Hygiene"},
+      {"041-hygiene.md", "## Hygiene\n\n{% if run.step_runner %}Leave the checks.{% endif %} An issue. A pr."},
+      {"093-conflict.md", "{% if pr_conflict %}Resolve it.{% endif %}"},
       {"010-after-continuation.md", "Same slot as a partial: after it."},
       {"README.md", "Not an instruction file."},
       {"notes.txt", "Neither."}
@@ -33,42 +34,48 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
     assert expanded ==
              Enum.join(
                [
-                 "Before\nYou are working on `{{ issue.identifier }}`",
-                 ~s({% render "continuation_context", attempt: attempt %}),
-                 "Same slot as a partial: after it.",
-                 ~s({% render "issue_context", issue: issue %}),
+                 ~s(Before\nSame slot as a partial: after it.),
                  ~s({% render "default_posture" %}),
                  ~s({% render "scoped_tools" %}),
-                 "## Hygiene",
+                 "## Hygiene\n\n{% if run.step_runner %}Leave the checks.{% endif %} An issue. A pr.",
                  ~s({% render "status_map" %}),
-                 ~s({%- render "ticket_types", issue: issue %}),
                  ~s({% render "pr_feedback_sweep" %}),
                  ~s({% render "ci_triage" %}),
                  ~s({% render "escape_hatches" %}),
-                 ~s({% render "parent_tickets" %}),
-                 ~s({%- render "plan_pipeline", issue: issue %}),
                  ~s({% render "review_brief" %}),
                  ~s({% render "completion_bar" %}),
                  ~s({% render "guardrails" %}),
                  ~s({% render "out_of_scope_backlog" %}),
                  "## Priority\n\nBody.",
                  ~s({% render "dependency_guardrail", lockfile: "mix.lock" %}),
-                 ~s({% render "workpad_template", agent: agent %}\nAfter)
+                 "{{ ticket_marker }}",
+                 "You are working on `{{ issue.identifier }}`",
+                 ~s({% render "continuation_context", attempt: attempt %}),
+                 ~s({% render "issue_context", issue: issue %}),
+                 ~s({%- render "ticket_types", issue: issue %}),
+                 "{% if pr_conflict %}Resolve it.{% endif %}\nAfter"
                ],
                "\n\n"
              )
   end
 
+  test "a playbook whose sections all read the ticket, or none of them, is one text with no marker" do
+    no_partials = %{"partials" => Map.new(Playbook.aggregate(), fn {name, _slot} -> {name, false} end)}
+
+    assert expand!(~s({% render "playbook" %}), no_partials, files([{"010-rules.md", "Repo rules."}])) == "Repo rules."
+    assert expand!(~s({% render "playbook" %}), no_partials, files([{"010-ticket.md", "On `{{ issue.identifier }}`."}])) == "On `{{ issue.identifier }}`."
+  end
+
   test "front matter settings move, add and drop partials and leave out dependency_guardrail without a lock file" do
     settings = %{
       "instructions" => "prompt",
-      "partials" => %{"status_map" => 45, "workpad_bootstrap" => 47, "ci_triage" => false}
+      "partials" => %{"status_map" => 45, "reproduce_and_blast_radius" => 47, "ci_triage" => false}
     }
 
     reader = fn "prompt" -> {:ok, [{"046-after-status-map.md", "Routing."}]} end
     expanded = expand!(~s({% render "playbook" %}), settings, reader)
 
-    assert expanded =~ ~s({% render "scoped_tools" %}\n\n{% render "status_map" %}\n\nRouting.\n\n{% render "workpad_bootstrap", agent: agent %})
+    assert expanded =~ ~s({% render "scoped_tools" %}\n\n{% render "status_map" %}\n\nRouting.\n\n{% render "reproduce_and_blast_radius" %})
     refute expanded =~ "ci_triage"
     refute expanded =~ "dependency_guardrail"
   end
@@ -93,7 +100,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
 
     render = fn aggregate ->
       template = expand!(workflow_body, settings, instructions, aggregate)
-      {:ok, result, []} = Solid.render(Solid.parse!(template), %{}, file_system: {Playbook.FileSystem, nil}, strict_variables: true)
+      {:ok, result, []} = Solid.render(Solid.parse!(template), %{"ticket_marker" => "---"}, file_system: {Playbook.FileSystem, nil}, strict_variables: true)
       IO.iodata_to_binary(result)
     end
 
@@ -101,7 +108,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
     refute before =~ "## Review brief"
 
     prompt = render.(Playbook.aggregate())
-    assert prompt =~ "## Review brief\n\nThe workpad is the agent's log"
+    assert prompt =~ "## Review brief\n\nAt every handoff, leave one comment"
     assert prompt =~ ~r/## Review brief.*## Completion bar.*- Repo bar item\./s
   end
 
@@ -122,7 +129,7 @@ defmodule SymphonyElixir.Playbook.AssemblyTest do
       assert Assembly.validate_settings(%{
                "instructions" => "docs/agent",
                "lockfile" => "pnpm-lock.yaml",
-               "partials" => %{"ci_triage" => false, "workpad_bootstrap" => 0}
+               "partials" => %{"ci_triage" => false, "reproduce_and_blast_radius" => 0}
              }) == :ok
     end
 

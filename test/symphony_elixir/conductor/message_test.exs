@@ -1,18 +1,11 @@
 defmodule SymphonyElixir.Conductor.MessageTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Conductor, Messages, Pauses, Questions, TicketChecks, TicketEvents, TicketPlan, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Message, Steer}
   alias SymphonyElixir.Config.{Cache, Schema}
 
   @on %Schema.Conductor{enabled: true}
-
-  # A tracker that refuses the related link, and is the memory tracker for the rest.
-  defmodule NoLink do
-    @moduledoc false
-    defdelegate create_issue(attrs), to: SymphonyElixir.Tracker.Memory
-    def add_related(_related, _issue_id), do: {:error, :linear_down}
-  end
 
   setup do
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
@@ -808,9 +801,30 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       answered_in_state!(ctx, %{phase: "In Progress"}, started, running: running)
     end
 
+    # TP-1700 c6: a message through the control API is how a filed ticket's ask changes: it is
+    # recorded, reaches the Conductor, and its answer records the message as the ask.
+    test "a message through the control API reaches the Conductor, whose answer makes it the ask", ctx do
+      text = "Keep the search text too."
+      params = %{"repo_key" => "default", "issue_identifier" => ctx.record.issue_identifier, "text" => text}
+      answer = reply(%{"ask" => true, "plan" => answered_plan()})
+      more = [settings: @on, turn: turns(%{"message" => answer}), start: fn task -> task.() end]
+
+      conn =
+        Plug.Test.conn(:post, "/api/v1/control/message", Jason.encode!(params))
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> Plug.Conn.assign(:conductor_message, Keyword.put(more, :running, fn _id -> nil end))
+        |> Map.put(:body_params, params)
+        |> SymphonyElixirWeb.ControlApiController.message(params)
+
+      assert %{"event" => %{"id" => message_id, "type" => "message.sent"}} = Jason.decode!(conn.resp_body)
+      assert_received {:turn, "message", _prompt}
+      assert [%{parent: ^message_id}] = events(ctx.issue_id, "conductor.update")
+      assert [_linear, %{source: "message", from: ^message_id, text: "Keep the search text too."}] = TicketPlan.ask(ctx.issue_id)
+    end
+
     test "waiting on sub-tickets", ctx do
-      subs = [%{id: "msg-sub-#{ctx.n}", identifier: "MSG-SUB-#{ctx.n}", state: "Todo"}]
-      answered_in_state!(ctx, %{phase: "Waiting on sub-tickets", sub_issues: subs}, fn _record -> :ok end)
+      ticket!("MSG-SUB-#{ctx.n}", "msg-sub-#{ctx.n}", %{parent: %{identifier: ctx.record.issue_identifier}})
+      answered_in_state!(ctx, %{phase: "Waiting on sub-tickets"}, fn _record -> :ok end)
     end
   end
 
@@ -897,29 +911,39 @@ defmodule SymphonyElixir.Conductor.MessageTest do
           "new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text."}
         })
 
-      assert answer(ctx.record, message, opts(%{"message" => answer}, stop: fn _name -> flunk("a finished ticket has no run") end)) == :ok
+      stop = fn _name -> flunk("a finished ticket has no run") end
+      assert answer(ctx.record, message, opts(%{"message" => answer}, stop: stop, creation: [linear: :sync])) == :ok
 
       assert_received {:turn, "message", prompt}
       assert prompt =~ "This ticket is finished, so nothing on it changes any more."
-      assert_received {:memory_tracker_issue_created, new_id, created}
-      assert %{title: "Keep the search text", description: "Also keep the search text.", priority: 1, state: "Todo", team: "MT", project: "p1", assignee_id: "user-1"} = created
-      refute Map.has_key?(created, :parent_id)
+
+      # The new ticket is in Symphony's record first, then its Linear issue is created from it.
+      assert [%{payload: %{text: text}}] = events(ctx.issue_id, "conductor.update")
+      assert [_all, new_identifier] = Regex.run(~r/\AI read it as a hint and passed it on\.\n\nNew ticket: (\S+)\.\z/, text)
+      {:ok, %Issue{id: new_id}} = SymphonyElixir.TicketRecord.fetch(new_identifier)
+      record = new_id |> RunStore.get_ticket_state() |> TicketState.normalize()
+      assert %{phase: "Todo", parent: nil, observed_from: :created} = record
+
+      assert_received {:memory_tracker_issue_created, new_linear, created}
+      title = "#{new_identifier} Keep the search text"
+      assert %{title: ^title, description: "Also keep the search text.", priority: 1, state: "Todo", team: "MT", project: "p1", assignee_id: "user-1"} = created
+      assert created.parent_id == nil
       identifier = ctx.record.issue_identifier
-      assert_received {:memory_tracker_related_added, ^identifier, ^new_id}
+      # The Linear copy links it to the finished ticket, which reaches Linear as its linear reference's id.
+      linear_id = TicketState.linear_id(ctx.record)
+      assert_received {:memory_tracker_related_added, ^new_linear, ^linear_id}
 
       assert [%{source: "message", from: from, text: "Also keep the search text."}] = TicketPlan.ask(new_id)
       assert from == message.id
       assert [%{payload: %{from: ^identifier, by: "conductor", kind: "follow_up"}}] = events(new_id, "ticket.filed_from")
-
-      assert [%{parent: ^from, payload: %{text: text}}] = events(ctx.issue_id, "conductor.update")
-      assert text =~ ~r/\AI read it as a hint and passed it on\.\n\nNew ticket: MT-\d+\.\z/
+      assert [%{parent: ^from}] = events(ctx.issue_id, "conductor.update")
       assert length(TicketPlan.versions(ctx.issue_id)) == 1
       assert length(TicketPlan.ask(ctx.issue_id)) == 1
       assert events(ctx.issue_id, "conductor.instructions") == []
       assert [%{state: :open}] = TicketChecks.list(ctx.issue_id)
     end
 
-    test "a ticket that can't be created or linked is said in the reply or the log, and a malformed one is dropped", ctx do
+    test "a ticket that can't be created is said in the reply, and a malformed one is dropped", ctx do
       new = %{"new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text.", "repo" => "no-such-repo"}}
 
       log =
@@ -927,24 +951,23 @@ defmodule SymphonyElixir.Conductor.MessageTest do
           assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(new)})) == :ok
           assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(%{"new_ticket" => %{"title" => "No ask"}})})) == :ok
           assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(%{"new_ticket" => "x"})})) == :ok
-          linked = %{"new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text."}}
-          assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(linked)}, tracker: NoLink)) == :ok
+          filed = %{"new_ticket" => %{"title" => "Keep the search text", "ask" => "Also keep the search text."}}
+          assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(filed)}, creation: [linear: :later])) == :ok
         end)
 
       assert log =~ "Conductor's new ticket was not created"
       assert log =~ "`new_ticket` was dropped"
-      assert log =~ "as related to #{ctx.record.issue_identifier}: :linear_down"
 
       assert [refused, plain, plain, filed] = ctx.issue_id |> events("conductor.update") |> Enum.map(& &1.payload.text)
       assert refused =~ "Symphony could not create the new ticket: the repo \"no-such-repo\" has no team Symphony can file in."
       assert plain == "I read it as a hint and passed it on."
-      assert filed =~ "New ticket: MT-"
+      assert filed =~ "New ticket: "
     end
   end
 
   describe "a message on a sub-ticket" do
     setup ctx do
-      parent = ticket!("MSG-P#{ctx.n}", "msg-p-#{ctx.n}", %{phase: "Waiting on sub-tickets", sub_issues: [%{id: ctx.issue_id, identifier: ctx.record.issue_identifier, state: "In Progress"}]})
+      parent = ticket!("MSG-P#{ctx.n}", "msg-p-#{ctx.n}", %{phase: "Waiting on sub-tickets"})
       plan!(parent.issue_id)
       record = ticket!(ctx.record.issue_identifier, ctx.issue_id, %{phase: "In Progress", parent: %{id: parent.issue_id, identifier: parent.issue_identifier}})
       %{record: record, parent: parent}
@@ -976,8 +999,6 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     test "one turn of the parent reads every unread message of its sub-tickets, once each", ctx do
       other = ticket!("MSG-O#{ctx.n}", "msg-o-#{ctx.n}", %{phase: "In Progress", parent: %{id: ctx.parent.issue_id, identifier: ctx.parent.issue_identifier}})
       plan!(other.issue_id)
-      subs = for record <- [ctx.record, other], do: %{id: record.issue_id, identifier: record.issue_identifier, state: "In Progress"}
-      :ok = RunStore.update_ticket_state(ctx.parent.issue_id, %{sub_issues: subs})
       silent = {:ok, [Jason.encode!(%{"update" => nil, "tree" => []})], 100}
       replies = %{"message" => reply(), "child_message" => silent}
 

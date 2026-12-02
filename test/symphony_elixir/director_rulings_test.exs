@@ -9,22 +9,23 @@ defmodule SymphonyElixir.DirectorRulingsTest do
 
   defmodule Tracker do
     @moduledoc false
-    def fetch_issue_description(issue_id) do
-      send(self(), {:tracker, :fetch, issue_id})
-      Process.get(:description_reply, {:ok, "Ship the export."})
-    end
-
     def update_issue_description(issue_id, description) do
       send(self(), {:tracker, :update, issue_id, description})
-      Process.put(:description_reply, {:ok, description})
-      Process.get(:update_reply, :ok)
+      :ok
     end
+  end
+
+  # A run store that reads, and refuses to record a decision.
+  defmodule WriteFailingStore do
+    @moduledoc false
+    def get_ticket_state(issue_id), do: RunStore.get_ticket_state(issue_id)
+    def record_ticket_decisions(_repo_key, _issue_id, _entries), do: {:error, :disk_full}
   end
 
   setup %{tmp_dir: tmp_dir} do
     n = System.unique_integer([:positive])
     repo = "rulings-#{n}"
-    ticket = %{repo_key: repo, issue_id: "issue-#{n}", issue_identifier: "RUL-#{n}", phase: "In Progress", title: "Export"}
+    ticket = %{repo_key: repo, issue_id: "issue-#{n}", issue_identifier: "RUL-#{n}", phase: "In Progress", title: "Export", description: "Ship the export."}
     :ok = RunStore.put_ticket_state(ticket)
 
     records = RunStore.list_ticket_states(repo)
@@ -36,7 +37,7 @@ defmodule SymphonyElixir.DirectorRulingsTest do
 
   defp stored(ticket), do: Decisions.stored(%{id: ticket.issue_id, repo_key: ticket.repo_key, description: nil})
 
-  test "records a ruling: the record, the Decisions section in Linear, the event, the audit and a refresh", ctx do
+  test "records a ruling: the record, no Linear description write, the event, the audit and a refresh", ctx do
     %{ticket: ticket, repo: repo} = ctx
     text = "Keep the old endpoint until TP-1400 lands"
 
@@ -45,10 +46,9 @@ defmodule SymphonyElixir.DirectorRulingsTest do
     assert payload.issue_identifier == ticket.issue_identifier
     assert [%{id: "D1", date: "2026-11-03", title: "Ruling by the Director", answer: ^text, scope: "As answered"}] = payload.decisions
 
-    issue_id = ticket.issue_id
-    assert_received {:tracker, :update, ^issue_id, description}
-    assert description =~ "Ship the export."
-    assert [%{id: "D1", answer: ^text, key: "ruling-director-" <> _id}] = Decisions.recorded(description)
+    # The ruling lives on the record alone: the ticket's Linear description is not written.
+    refute_received {:tracker, :update, _issue_id, _description}
+    assert [%{id: "D1", answer: ^text, key: "ruling-director-" <> _id}] = stored(ticket)
     assert_received {:"$gen_cast", {:request_refresh, ^repo, :now}}
 
     # The record holds it as a decision, so the ticket's next run reads it among its decisions.
@@ -101,42 +101,15 @@ defmodule SymphonyElixir.DirectorRulingsTest do
     assert {:error, {:conflict, _message}} = DirectorRulings.decisions("NOPE-1", ctx.opts)
   end
 
-  test "a write Linear refuses is answered in the app's words", ctx do
-    replies = [
-      {{:error, :missing_linear_api_token}, "Symphony has no Linear API key, so it couldn't record the decision on #{ctx.ticket.issue_identifier}."},
-      {{:error, {:linear_api_request, :missing_linear_api_token}}, "Symphony has no Linear API key"},
-      {{:error, :timeout}, "Symphony couldn't record the decision on #{ctx.ticket.issue_identifier}, so nothing changed. Try again in a moment."}
-    ]
-
-    for {{reply, expected}, index} <- Enum.with_index(replies) do
-      Process.put(:description_reply, reply)
-
-      log =
-        capture_log(fn ->
-          assert {:error, {:linear, message}} = DirectorRulings.record(ctx.ticket.issue_identifier, "Ruling #{index}", ctx.opts)
-          assert message =~ expected
-        end)
-
-      assert log =~ "Failed to record decisions"
-    end
-
-    assert events(ctx.ticket, "decision.recorded") == []
-  end
-
-  test "a Decisions section that lost its end marker still records the ruling, sending nobody to Linear", ctx do
-    Process.put(:description_reply, {:ok, "Text\n\n#{Decisions.start_marker()}\n- lost"})
-
+  test "a ruling the record refuses is answered in the app's words", ctx do
     log =
       capture_log(fn ->
-        assert {:ok, payload} = DirectorRulings.record(ctx.ticket.issue_identifier, "Keep the old endpoint", ctx.opts)
-        assert [%{id: "D1", answer: "Keep the old endpoint"}] = payload.decisions
+        assert {:error, {:linear, message}} = DirectorRulings.record(ctx.ticket.issue_identifier, "Keep it", Keyword.put(ctx.opts, :store, WriteFailingStore))
+        assert message == "Symphony couldn't record the decision on #{ctx.ticket.issue_identifier}, so nothing changed. Try again in a moment."
       end)
 
-    assert log =~ "unterminated"
-    refute log =~ "in Linear"
-    refute_received {:tracker, :update, _issue_id, _description}
-    assert [%{id: "D1", answer: "Keep the old endpoint"}] = stored(ctx.ticket)
-    assert [%{summary: %{title: "The Director ruled"}}] = events(ctx.ticket, "decision.recorded")
+    assert log =~ "Failed to record decisions"
+    assert events(ctx.ticket, "decision.recorded") == []
   end
 
   test "lists the ticket's decisions, a Decide answer and a ruling alike, by identifier or id", ctx do
@@ -153,7 +126,7 @@ defmodule SymphonyElixir.DirectorRulingsTest do
     assert {:error, {:invalid, "A decision needs text"}} = DirectorRulings.record(ctx.ticket.issue_identifier, " ")
 
     entry = %{key: "comment-9", date: "someday", title: "Old", question: "Old?", answer: "Kept", scope: "As answered"}
-    {:ok, _decisions} = RunStore.record_ticket_decisions(ctx.repo, ctx.ticket.issue_id, [entry], [])
+    {:ok, _decisions} = RunStore.record_ticket_decisions(ctx.repo, ctx.ticket.issue_id, [entry])
 
     assert {:ok, %{decisions: [%{id: "D1", date: "someday", answer: "Kept"}]}} = DirectorRulings.decisions(ctx.ticket.issue_identifier)
   end

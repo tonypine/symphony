@@ -82,59 +82,51 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
     assert_received {:remove_path, ^workspace, "worker-01"}
   end
 
+  # The run store a workspace's ticket is read from: the records the test put, and a read that fails
+  # or raises.
+  defmodule Store do
+    def get_ticket_state("MT-RAISE"), do: raise("store down")
+    def get_ticket_state("MT-DOWN"), do: {:error, :mnesia_down}
+    def get_ticket_state(_issue_id), do: nil
+    def list_all_ticket_states, do: Process.get(:records, [])
+  end
+
   test "a workspace's ticket is ended, missing, open or unknown, and only the first two are removable" do
-    issues = %{
-      "MT-DONE" => {:ok, %{state: " done "}},
-      "MT-OPEN" => {:ok, %{state: "In Progress"}},
-      "MT-NO-STATE" => {:ok, %{state: nil}},
-      "MT-GONE" => {:error, :issue_not_found},
-      # Linear answers an unknown identifier with an "Entity not found" GraphQL error.
-      "MT-DELETED" => {:error, {:linear_graphql_errors, [%{"message" => "Entity not found: Issue"}]}},
-      "MT-BAD-QUERY" => {:error, {:linear_graphql_errors, [%{"message" => "Argument Validation Error"}, "unshaped"]}},
-      "MT-DOWN" => {:error, :linear_unavailable},
-      "MT-ODD" => {:ok, nil}
-    }
+    Process.put(:records, [
+      SymphonyElixir.TicketState.new("repo", "id-done", %{issue_identifier: "MT-DONE", phase: " done "}),
+      SymphonyElixir.TicketState.new("repo", "id-open", %{issue_identifier: "MT-OPEN", phase: "In Progress"}),
+      SymphonyElixir.TicketState.new("repo", "id-no-state", %{issue_identifier: "MT-NO-STATE"})
+    ])
 
-    fetch = fn
-      "MT-RAISE" -> raise "tracker down"
-      identifier -> Map.fetch!(issues, identifier)
-    end
-
-    opts = [fetch: fetch, terminal_states: ["Done", "Canceled"]]
+    opts = [store: Store, terminal_states: ["Done", "Canceled"]]
 
     assert WorkspaceRemoval.ticket_status("MT-DONE", opts) == :ended
     assert WorkspaceRemoval.ticket_status("MT-OPEN", opts) == :open
     assert WorkspaceRemoval.ticket_status("MT-NO-STATE", opts) == :open
     assert WorkspaceRemoval.ticket_status("MT-GONE", opts) == :missing
-    assert WorkspaceRemoval.ticket_status("MT-DELETED", opts) == :missing
-    assert WorkspaceRemoval.ticket_status("MT-BAD-QUERY", opts) == :unknown
     assert WorkspaceRemoval.ticket_status("MT-DOWN", opts) == :unknown
-    assert WorkspaceRemoval.ticket_status("MT-ODD", opts) == :unknown
 
     log = capture_log(fn -> assert WorkspaceRemoval.ticket_status("MT-RAISE", opts) == :unknown end)
-    assert log =~ "Couldn't read the ticket of workspace MT-RAISE: tracker down; keeping the workspace"
+    assert log =~ "Couldn't read the ticket of workspace MT-RAISE: store down; keeping the workspace"
 
     assert WorkspaceRemoval.removable_ticket?("MT-DONE", opts)
     assert WorkspaceRemoval.removable_ticket?("MT-GONE", opts)
-    assert WorkspaceRemoval.removable_ticket?("MT-DELETED", opts)
     refute WorkspaceRemoval.removable_ticket?("MT-OPEN", opts)
     refute WorkspaceRemoval.removable_ticket?("MT-DOWN", opts)
   end
 
-  test "without options the ticket is read from the tracker against the workflow's terminal states" do
-    Application.put_env(:symphony_elixir, :memory_tracker_issues, [%Issue{id: "issue-canceled", identifier: "MT-CANCELED", state: "Canceled"}])
-    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+  test "without options the ticket is read from its record against the workflow's terminal states" do
+    :ok =
+      SymphonyElixir.RunStore.put_ticket_state(%{
+        repo_key: Config.repo_key!(),
+        issue_id: "issue-canceled",
+        issue_identifier: "MT-CANCELED",
+        phase: "Canceled"
+      })
 
     assert WorkspaceRemoval.ticket_status("MT-CANCELED") == :ended
     assert WorkspaceRemoval.ticket_status("MT-NOWHERE") == :missing
     assert WorkspaceRemoval.removable_ticket?("MT-CANCELED")
-  end
-
-  test "the tracker says a ticket does not exist with its own reason or Linear's Entity not found error" do
-    assert SymphonyElixir.Tracker.issue_not_found?(:issue_not_found)
-    assert SymphonyElixir.Tracker.issue_not_found?({:linear_graphql_errors, %{"message" => "Entity not found"}})
-    refute SymphonyElixir.Tracker.issue_not_found?({:linear_graphql_errors, [%{"message" => "Rate limited"}]})
-    refute SymphonyElixir.Tracker.issue_not_found?(:linear_unavailable)
   end
 
   test "ended_state? compares trimmed and case-insensitively, and a missing state never ended" do

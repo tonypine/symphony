@@ -92,7 +92,7 @@ final class SharedComponentsTests: XCTestCase {
             XCTAssertEqual([size.glyphSize, size.iconGlyphSize], [[12, 14], [14, 16], [16, 18]][size == .small ? 0 : size == .medium ? 1 : 2])
             for kind in ButtonKind.allCases {
                 for state in states {
-                    let face = ButtonFace(label: Text("Approve Plan"), kind: kind, size: size, glyph: "arrow.clockwise", state: state, reduceMotion: false)
+                    let face = ButtonFace(label: Text("Approve and Merge"), kind: kind, size: size, glyph: "arrow.clockwise", state: state, reduceMotion: false)
                     XCTAssertEqual(fittingSize(face).height, size.height, accuracy: 0.5, "\(kind) \(size) \(state)")
                 }
             }

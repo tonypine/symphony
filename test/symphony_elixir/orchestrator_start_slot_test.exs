@@ -254,8 +254,8 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
       write_slots_workflow!(ctx, 1)
       epic = recorded(epic("e", "MT-E", [{"m", "MT-M", "In Progress"}]))
       recorded(%{epic("m", "MT-M", [{"a", "MT-A", "Todo"}]) | parent: %{identifier: "MT-E", title: nil, done: 0, total: 1, children: []}})
-      # A leaf that never ran names no parent: only its parent's record lists it.
-      a = recorded(issue("a", "MT-A", "Todo"))
+      # A leaf that never ran: its record names its parent since it was filed.
+      a = recorded(sub("a", "MT-A", "Todo", "MT-M"))
       tracked([epic, a])
 
       {:reply, {:ok, reply}, next} = start(holding(orchestrator_state(1), epic, 1, @early), a)
@@ -481,7 +481,7 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
   # The ticket's record, which joins the dispatch queue at its end (or at the end of its parent's
   # sub-tickets), in the order written.
   defp recorded(%Issue{} = issue) do
-    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, linear_updated_at: DateTime.utc_now(), parent: issue.parent, sub_issues: issue.sub_issues}
+    attrs = %{issue_identifier: issue.identifier, title: issue.title, phase: issue.state, source_updated_at: DateTime.utc_now(), parent: issue.parent}
     :ok = RunStore.put_ticket_state(TicketState.new("default", issue.id, attrs))
     issue
   end

@@ -31,7 +31,7 @@ defmodule SymphonyElixir.RunStore.TicketKeyTest do
         fn -> RunStore.put_ticket_pr_watch(@repo_key, issue_id, "ACME-1", %{pr_url: "https://github.com/acme/app/pull/1", head_sha: "abc"}) end,
         fn -> RunStore.mark_ticket_projection(@repo_key, issue_id, :phase, :linear_down) end,
         fn -> RunStore.record_ticket_self_heal(@repo_key, issue_id, %{retries: 1}) end,
-        fn -> RunStore.record_ticket_decisions(@repo_key, issue_id, [decision()], []) end,
+        fn -> RunStore.record_ticket_decisions(@repo_key, issue_id, [decision()]) end,
         fn -> RunStore.claim_path_unlocks(@repo_key, issue_id, ["grant-1"], "run-1") end,
         fn -> RunStore.clear_ticket_fix_ticket(@repo_key, issue_id) end,
         fn -> RunStore.record_ci_state(@repo_key, issue_id, "abc", "green", @at) end,
