@@ -499,7 +499,6 @@ defmodule SymphonyElixir.Conductor.Tree do
     else
       {:error, why} when is_binary(why) -> {:error, why}
       {:error, {_kind, why}} when is_binary(why) -> {:error, why}
-      {:error, reason} -> {:error, inspect(reason)}
     end
   end
 

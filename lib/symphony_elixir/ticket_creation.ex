@@ -120,7 +120,7 @@ defmodule SymphonyElixir.TicketCreation do
   `{:ok, record}` (the new ticket's normalized record) or `{:error, reason}` with nothing written.
   """
   @spec file(map(), keyword()) :: {:ok, TicketState.t()} | {:error, error()}
-  def file(%{repo: repo} = fields, opts \\ []) when is_binary(repo) do
+  def file(%{repo: repo} = fields, opts) when is_binary(repo) do
     request = Map.merge(@filing_defaults, fields)
 
     with {:ok, prefix} <- prefix(repo, opts),

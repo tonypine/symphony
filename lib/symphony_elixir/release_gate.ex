@@ -362,8 +362,8 @@ defmodule SymphonyElixir.ReleaseGate do
 
   # The fix ticket is dispatched only from Todo: one a person (or Linear) moved to Backlog or Triage
   # is moved back there. A move that fails is tried again by the next poll (`reconcile/3`).
-  defp to_todo(%{id: id, state: state, identifier: identifier}, opts) when is_binary(id) and is_binary(state) do
-    if normalize(state) in @backlog_states do
+  defp to_todo(%{id: id, state: state, identifier: identifier}, opts) do
+    if is_binary(id) and is_binary(state) and normalize(state) in @backlog_states do
       case tracker(opts).update_issue_state(id, @todo_state) do
         :ok -> Logger.warning("The release gate's fix ticket #{identifier} was in #{state}; moved it to #{@todo_state} so it is dispatched")
         {:error, reason} -> Logger.warning("Could not move the release gate's fix ticket #{identifier} to #{@todo_state}: #{inspect(reason)}")
@@ -372,8 +372,6 @@ defmodule SymphonyElixir.ReleaseGate do
 
     :ok
   end
-
-  defp to_todo(_issue, _opts), do: :ok
 
   defp remember(repo_key, ticket, opts) do
     case store(opts).put_github_updates(key(repo_key), ticket) do
