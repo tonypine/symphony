@@ -14,7 +14,11 @@ worktree's configured app and on apps you launched. They are {{tools}}. What eac
   it to the QA VM and launches the app with `SYMPHONY_BAR_QA_API_FIXTURES`
   pointing at the copy (returned as `api_fixtures`). The shared base beside the directory
   (`_base`) goes with it, and the QA build carries its own copy too, so it answers every read the
-  fixture does not state and every page of the window loads. The directory may hold only regular files, at most 5 MB, inside the checkout. Optional stand-ins, see "Stand-ins for GitHub, Linear, updates
+  fixture does not state and every page of the window loads, a ticket's per-ticket reads (its
+  decisions, labels, priority, blockers) included. A fixture with a `clock.json` tells its times
+  from the launch, so a run it started eight minutes before its story's moment reads as eight
+  minutes old on any day, and the status bar names the build you launched, never a captured one.
+  The directory may hold only regular files, at most 5 MB, inside the checkout. Optional stand-ins, see "Stand-ins for GitHub, Linear, updates
   and the folder picker" below: `gh_stub_port`, `linear_stub_port`, `open_panel_dir`,
   `update_feed_port`, `update_check_interval_seconds`. The app draws in the QA target's
   appearance (dark by default) whatever the host's, for any AppKit app (Symphony injects a library
