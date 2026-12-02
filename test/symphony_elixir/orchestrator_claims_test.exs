@@ -169,7 +169,7 @@ defmodule SymphonyElixir.OrchestratorClaimsTest do
 
   test "a running ticket whose record Symphony moved to a terminal phase is stopped by the next tick, whatever Linear says" do
     running_issue = %{issue("issue-moved", "MT-MOVED", "In Progress") | updated_at: ~U[2026-10-29 09:00:00Z]}
-    {:ok, :updated} = TicketObservation.observe("default", running_issue)
+    {:ok, :updated} = observe_existing("default", running_issue)
     pid = start_orchestrator!(:MovedOrchestrator)
     # Linear still says In Progress; a by-id read of it would keep the run going.
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [running_issue])

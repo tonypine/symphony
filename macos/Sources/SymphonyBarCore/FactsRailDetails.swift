@@ -4,8 +4,31 @@ import Foundation
 // its `plan`, `checks` and `asks` (a groomed ticket's, read by `PlanPanel.swift`), and the ticket's decisions (`GET /api/v1/tickets/:identifier/decisions`), and what the facts rail's Decisions panel says
 // from them. The brief on top of the page is `BriefPanelModel`'s.
 
-/// The ticket as its record holds it: its title, phase, Linear priority, labels and description.
+/// The ticket as its record holds it: its title, phase, Linear priority, labels, description and external references.
 public struct TicketRecordRead: Equatable, Decodable {
+    /// An issue in another tracker that stands for the ticket: its system (`linear`), its key there (`TP-1800`) and
+    /// its link.
+    public struct Reference: Equatable, Decodable {
+        public var system: String
+        public var key: String?
+        public var url: URL?
+
+        public init(system: String, key: String? = nil, url: URL? = nil) {
+            self.system = system
+            self.key = key
+            self.url = url
+        }
+
+        private enum CodingKeys: String, CodingKey { case system, key, url }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            system = try container.decode(String.self, forKey: .system)
+            key = try container.decodeIfPresent(String.self, forKey: .key)
+            url = try container.decodeIfPresent(String.self, forKey: .url).flatMap(URL.init(string:))
+        }
+    }
+
     public var title: String?
     public var phase: String?
     /// Linear's: 0 none, 1 urgent, 2 high, 3 medium, 4 low; nil when unknown.
@@ -13,16 +36,22 @@ public struct TicketRecordRead: Equatable, Decodable {
     public var labels: [String]
     /// The description as a run receives it, without Symphony's summary block.
     public var description: String?
+    /// The ticket's external references; empty from a Symphony that sends none.
+    public var references: [Reference]
 
-    public init(title: String? = nil, phase: String? = nil, priority: Int? = nil, labels: [String] = [], description: String? = nil) {
+    public init(
+        title: String? = nil, phase: String? = nil, priority: Int? = nil, labels: [String] = [], description: String? = nil,
+        references: [Reference] = []
+    ) {
         self.title = title
         self.phase = phase
         self.priority = priority
         self.labels = labels
         self.description = description
+        self.references = references
     }
 
-    private enum CodingKeys: String, CodingKey { case title, phase, priority, labels, description }
+    private enum CodingKeys: String, CodingKey { case title, phase, priority, labels, description, references }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -31,6 +60,7 @@ public struct TicketRecordRead: Equatable, Decodable {
         priority = try container.decodeIfPresent(Int.self, forKey: .priority)
         labels = try container.decodeIfPresent([String].self, forKey: .labels) ?? []
         description = try container.decodeIfPresent(String.self, forKey: .description)
+        references = (try? container.decodeIfPresent([Reference].self, forKey: .references)) ?? []
     }
 }
 

@@ -58,7 +58,7 @@ defmodule SymphonyElixir.Dispatch.DependsOnTest do
         updated_at: DateTime.utc_now()
       }
 
-      assert {:ok, :updated} = TicketObservation.observe(@repo, issue)
+      assert {:ok, :updated} = observe_existing(@repo, issue)
       assert %{phase: "Todo", title: "Depends", depends_on: [%{issue_id: "a", kind: :done}]} = record("b")
 
       # A caller writing back a record it read before, or naming the field, changes nothing of it.

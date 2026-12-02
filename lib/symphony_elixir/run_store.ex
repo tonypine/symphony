@@ -74,6 +74,9 @@ defmodule SymphonyElixir.RunStore do
   # markers of the one-time placement of the records a release before kept without a place
   # (`place_queue/0`) and of the conversion of those places to sort keys (`key_queue/0`).
   @queue_lock_key :queue_order
+  # The row every filing of a Linear issue under an issued identity locks (`file_ticket/4`), so two
+  # reads of the same new issue at once file one ticket.
+  @ticket_intake_lock_key :ticket_intake
   @queue_tail_key :queue_tail
   @queue_placed_marker "queue_placed_v1"
   @queue_keyed_marker "queue_keys_v1"
@@ -1690,6 +1693,57 @@ defmodule SymphonyElixir.RunStore do
     :mnesia.write({@ticket_sequence_table, repo_key, number})
     :mnesia.write({@issued_identifier_table, ticket_id, repo_key, issued})
     {:ok, issued}
+  end
+
+  @doc """
+  Files the ticket of the Linear issue `linear_id` under a Symphony-issued identity, unless a record
+  already holds that issue: the find and the create are one durable transaction, under a write lock
+  every filing takes, so two reads of the same new issue at once (a poll and its webhook) file one
+  ticket and issue one number.
+
+  When a record's `linear` reference (or its own id) is `linear_id`, that record is returned as
+  `{:ok, {:held, record}}` and nothing is written or issued. Otherwise the next number of `repo_key`'s
+  sequence is issued with `prefix` to `ticket_id` (`issue_ticket_number/3`), and the record `build`
+  makes from the issued identity (`ticket_id`, `identifier`, `number`) is written under `ticket_id`:
+  `{:ok, {:filed, record}}`.
+  """
+  @spec file_ticket(String.t(), String.t(), {String.t(), String.t()}, (map() -> map())) ::
+          {:ok, {:held | :filed, map()}} | {:error, term()}
+  def file_ticket(repo_key, linear_id, {ticket_id, prefix}, build)
+      when is_binary(linear_id) and is_binary(ticket_id) and is_binary(prefix) and is_function(build, 1) do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      issued_at = DateTime.utc_now()
+
+      durable_transaction(fn ->
+        :mnesia.lock({:record, @totals_table, @ticket_intake_lock_key}, :write)
+        file_held_or_new(held_linear_record(linear_id), repo_key, {ticket_id, prefix, issued_at}, build)
+      end)
+    end
+  end
+
+  defp file_held_or_new(%{} = held, _repo_key, _issue, _build), do: {:ok, {:held, held}}
+
+  defp file_held_or_new(nil, repo_key, {ticket_id, prefix, issued_at}, build) do
+    {:ok, issued} = write_next_ticket_number(repo_key, ticket_id, prefix, issued_at)
+    record = issued |> build.() |> Map.merge(%{repo_key: repo_key, issue_id: ticket_id}) |> TicketState.normalize()
+    :ok = write_ticket_record(repo_key, ticket_id, record)
+    {:ok, {:filed, read_ticket_record(nil, ticket_id)}}
+  end
+
+  # The record that stands for the Linear issue `linear_id`: the one stored under it, else the one
+  # whose `linear` reference is it.
+  defp held_linear_record(linear_id) do
+    case read_ticket_record(nil, linear_id, :write) do
+      %{} = record ->
+        record
+
+      nil ->
+        @ticket_index_table
+        |> :mnesia.match_object({@ticket_index_table, :_, :_, :_}, :read)
+        |> Enum.map(fn {_table, _issue_id, _repo_key, record} -> record end)
+        |> Enum.find(&(TicketState.linear_id(&1) == linear_id))
+    end
   end
 
   @doc "Every identifier `issue_ticket_number/3` issued for `repo_key`, by number."

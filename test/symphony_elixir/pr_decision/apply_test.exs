@@ -679,7 +679,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
     test "merge_now closes the ticket out in the same step, on its record (TP-1305)" do
       # A record Symphony moved into Merging.
       merging = %Issue{id: @issue_id, identifier: "TP-7", title: "Add it", state: "Merging", updated_at: DateTime.add(DateTime.utc_now(), -60)}
-      {:ok, :updated} = TicketObservation.observe(@repo_key, merging)
+      {:ok, :updated} = observe_existing(@repo_key, merging)
       :ok = TicketSignals.record_phase(@repo_key, @issue_id, "Merging")
 
       assert %{outcome: :applied, moved_to: nil} = Apply.apply(action("R29", :merge_now), ctx(:merging))

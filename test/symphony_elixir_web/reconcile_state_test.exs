@@ -79,7 +79,8 @@ defmodule SymphonyElixirWeb.ReconcileStateTest do
 
     supervisor = start_supervised!(Task.Supervisor)
     issue = %Issue{id: "issue-1", identifier: "ACME-1", title: "New in Linear", state: "Todo", updated_at: ~U[2026-10-29 09:00:00Z]}
-    assert %{updated: 1} = TicketObservation.reconcile_all(repo_key, [issue], now: @now, task_supervisor: supervisor)
+    opts = [now: @now, task_supervisor: supervisor, identity: :linear]
+    assert %{updated: 1} = TicketObservation.reconcile_all(repo_key, [issue], opts)
     :ok = await_follow_up(supervisor)
     assert_received {:memory_tracker_state_update, "issue-2", "Code Review"}
 

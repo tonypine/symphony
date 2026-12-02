@@ -20,7 +20,9 @@ defmodule SymphonyElixir.OrchestratorPollerTest do
   end
 
   # The records an earlier poll filed for `issues`, each under its repo.
-  defp filed!(issues), do: Enum.each(issues, fn {repo_key, issue} -> {:ok, _outcome} = TicketObservation.observe(repo_key, issue) end)
+  defp filed!(issues), do: Enum.each(issues, fn {repo_key, issue} -> {:ok, _outcome} = observe(repo_key, issue) end)
+
+  defp observe(repo_key, issue), do: TicketObservation.observe(repo_key, issue, identity: :linear)
 
   test "a poll result writes each polled ticket's record, and an identical poll writes nothing" do
     repo_key = "observed-#{System.unique_integer([:positive])}"

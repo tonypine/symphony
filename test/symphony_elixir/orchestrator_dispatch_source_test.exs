@@ -81,7 +81,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
 
       # The poll cache keeps ACME-2, whose record is gone; ACME-3 reaches only the record.
       :ok = RunStore.delete_ticket_state("#{ctx.repo_key}-2")
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
+      {:ok, :updated} = observe_existing(ctx.repo_key, issue(ctx.repo_key, 3), source: :watcher)
 
       {%{dispatchable: dispatchable}, state} = capture_cycle(state, ctx.repos, 50)
       refute_receive {:polled, _repo}
@@ -114,7 +114,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
 
     test "nothing dispatches before every cache is warm, and a repo whose records can't be read gives none", ctx do
       cold_key = "#{ctx.repo_key}-cold"
-      {:ok, :updated} = TicketObservation.observe(cold_key, issue(cold_key, 4), source: :watcher)
+      {:ok, :updated} = observe_existing(cold_key, issue(cold_key, 4), source: :watcher)
       repos = ctx.repos ++ [%{name: cold_key, team: "ACME", labels: ["api"]}]
 
       # Only the first repo is due; the second's cache is cold, so after a start nothing dispatches
@@ -175,7 +175,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     test "a ticket only the record has is a candidate with its record's text", ctx do
       {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [issue(ctx.repo_key, 1)], 0)
       only_record = issue(ctx.repo_key, 3, description: "Filed while the poll was away")
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, only_record, source: :watcher)
+      {:ok, :updated} = observe_existing(ctx.repo_key, only_record, source: :watcher)
 
       {%{dispatchable: dispatchable}, _state} = capture_cycle(state, ctx.repos, 50)
       assert identifiers(dispatchable) == ["ACME-1", "ACME-3"]
@@ -193,7 +193,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       # A ticket Symphony had not seen is filed outside the poll: the record announces it.
       changed = issue(ctx.repo_key, 2)
       new_id = changed.id
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, changed, source: :watcher)
+      {:ok, :updated} = observe_existing(ctx.repo_key, changed, source: :watcher)
       assert_receive {:ticket_record, repo_key, ^new_id, :changed, _fields} = message
       assert repo_key == ctx.repo_key
 
@@ -336,7 +336,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
     test "a record in the candidate's phase starts though Linear's updatedAt is newer than the record's", ctx do
       # Symphony's own move rewrote the ticket in Linear after the record last took Linear's time.
       candidate = issue(ctx.repo_key, 1, updated_at: DateTime.add(@linear_at, 60))
-      {:ok, :updated} = TicketObservation.observe(ctx.repo_key, issue(ctx.repo_key, 1), source: :poll)
+      {:ok, :updated} = observe_existing(ctx.repo_key, issue(ctx.repo_key, 1), source: :poll)
       assert {:ok, %Issue{id: id}} = Orchestrator.revalidate_issue_from_record_for_test(candidate, ctx.repo_key)
       assert id == candidate.id
     end
@@ -356,7 +356,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       repo_key = Config.repo_key!()
       pid = start_orchestrator!(:RetryOrchestrator)
       polled = issue(repo_key, "retry", state: "In Progress")
-      {:ok, :updated} = TicketObservation.observe(repo_key, polled, source: :poll)
+      {:ok, :updated} = observe_existing(repo_key, polled, source: :poll)
 
       # Linear says the ticket moved on, but the record still holds it In Progress.
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{polled | state: "Done", updated_at: DateTime.add(@linear_at, 60)}])
@@ -394,7 +394,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       write_workflow_file!(Workflow.workflow_file_path(), quality_gate: %{enabled: false})
       repo_key = Config.repo_key!()
       held = issue(repo_key, "held", state: "Backlog")
-      {:ok, :updated} = TicketObservation.observe(repo_key, held, source: :poll)
+      {:ok, :updated} = observe_existing(repo_key, held, source: :poll)
 
       # Linear says it moved on while Symphony was down.
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [%{held | state: "Done", updated_at: DateTime.add(@linear_at, 60)}])
@@ -418,7 +418,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
   end
 
   defp observe!(repo_key, tickets, source) do
-    for ticket <- tickets, do: {:ok, :updated} = TicketObservation.observe(repo_key, ticket, source: source)
+    for ticket <- tickets, do: {:ok, :updated} = observe_existing(repo_key, ticket, source: source)
   end
 
   # A cycle with no repo due.

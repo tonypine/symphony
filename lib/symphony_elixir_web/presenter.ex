@@ -541,12 +541,16 @@ defmodule SymphonyElixirWeb.Presenter do
   defp stamped(%{at: at} = entry), do: %{entry | at: at && DateTime.to_iso8601(at)}
 
   # The ticket as its record holds it: the title, the phase, Linear's priority and the labels, the
-  # values the ticket list's columns of the same names serve, and the description as runs receive
-  # it (without Symphony's summary block). A ticket with no record has none.
-  defp ticket_payload(nil), do: %{title: nil, phase: nil, priority: nil, labels: [], description: nil}
+  # values the ticket list's columns of the same names serve, the description as runs receive it
+  # (without Symphony's summary block), and its external references (`system`, `key` and `url`: its
+  # Linear issue's key and link). A ticket with no record has none.
+  defp ticket_payload(nil), do: %{title: nil, phase: nil, priority: nil, labels: [], description: nil, references: []}
 
   defp ticket_payload(record) do
-    record |> Map.take([:title, :phase, :priority, :labels]) |> Map.put(:description, Map.get(record, :description))
+    record
+    |> Map.take([:title, :phase, :priority, :labels])
+    |> Map.put(:description, Map.get(record, :description))
+    |> Map.put(:references, Enum.map(TicketState.normalize(record).references, &Map.take(&1, [:system, :key, :url])))
   end
 
   # Every event of the ticket, oldest first; none for a ticket with no id or a store that can't be read.

@@ -114,6 +114,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -161,6 +162,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ClarificationProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -211,6 +213,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ReplyAwareProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -263,6 +266,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ReplyAwareProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -317,6 +321,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, HeldFirstScoreProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -373,6 +378,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ReplyAwareProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -420,6 +426,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, PassProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -458,6 +465,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path())
@@ -507,6 +515,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -538,6 +547,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ErroringProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -592,6 +602,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -671,6 +682,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [earlier_skip, retry_issue])
+    file_tickets!([earlier_skip, retry_issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -738,6 +750,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, SkipProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [skip_issue])
+    file_tickets!([skip_issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),
@@ -787,6 +800,7 @@ defmodule SymphonyElixir.QualityGate.OrchestratorIntegrationTest do
 
     Application.put_env(:symphony_elixir, :quality_gate_anthropic_module, ErroringProvider)
     Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+    file_tickets!([issue])
     Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
 
     write_workflow_file!(Workflow.workflow_file_path(),

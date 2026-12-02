@@ -547,7 +547,7 @@ defmodule SymphonyElixir.CiPollerTest do
       for issue <- [in_review_issue(), merging, todo, removed] do
         :ok = TicketPullRequest.record_created(@repo_key, issue.id, "https://github.com/example/repo/pull/#{issue.identifier}", "auto/#{issue.identifier}")
         put_run(issue, now, "success", "run-#{issue.id}")
-        assert {:ok, :updated} = TicketObservation.observe(@repo_key, %{issue | updated_at: now}, source: :poll)
+        assert {:ok, :updated} = observe_existing(@repo_key, %{issue | updated_at: now}, source: :poll)
       end
 
       # A webhook said ACME-2404 was removed: its record stays, and it is never listed.

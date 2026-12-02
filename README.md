@@ -42,6 +42,9 @@ Linear issue or PR -> Symphony -> workspace -> agent -> pull request
 ```
 
 1. **Pick up work.** Symphony polls Linear and claims eligible issues (or you hand it a PR directly).
+   An issue it sees for the first time becomes a ticket under Symphony's own identifier, the repo's
+   prefix and next number (`SY-12`); the Linear key (`TP-1800`) stays on the ticket as its Linear
+   reference and still finds it. Tickets filed before keep the identifier they have.
 2. **Isolate it.** Each run gets a fresh workspace — a clean checkout or worktree, never your source repo.
 3. **Run the agent.** It launches the configured agent against that repo's `WORKFLOW.md` prompt.
 4. **Keep it moving.** Failed runs retry with backoff, stalled agents are detected and recovered, and

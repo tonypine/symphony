@@ -1233,6 +1233,7 @@ struct TicketPageHeader: View {
                 .textSelection(.enabled)
                 .frame(height: Chip.height)
                 .qaPart("identifier")
+            if let linear = page.linearReference { linearChip(linear) }
             if let repo = page.repoKey { Chip(repo, kind: .repo).qaPart("repo") }
             if let epic = page.epicChip {
                 Chip(epic.shortName, kind: .epic, maxTextWidth: EpicChip.maxTextWidth, fullText: epic.fullTitle)
@@ -1255,6 +1256,24 @@ struct TicketPageHeader: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilitySortPriority(Self.order.identity)
+    }
+
+    /// The ticket's Linear key beside its Symphony identifier (TP-1727): a plain chip that opens the issue in Linear.
+    @ViewBuilder
+    private func linearChip(_ linear: LinearReference) -> some View {
+        let chip = Chip(linear.key)
+            .help(linear.help)
+            .accessibilityLabel(linear.spoken)
+            .qaPart("linear-reference")
+        if let url = linear.url {
+            // The pointing hand, as every click target sets it (`buttonPointer`), registered on the chip itself: the
+            // smallest recorded place under the pointer, so nothing around it in the head sets the chip's pointer.
+            Link(destination: url) { chip }
+                .buttonStyle(.plain)
+                .buttonPointer(enabled: true)
+        } else {
+            chip
+        }
     }
 }
 

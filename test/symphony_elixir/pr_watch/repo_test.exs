@@ -1310,7 +1310,9 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       for %{pr_watch: %{}, issue_id: id} <- RunStore.list_ticket_states(repo_key), do: id
     end
 
-    defp observed!(repo_key, %Issue{} = issue), do: {:ok, _outcome} = TicketObservation.observe(repo_key, %{issue | updated_at: @now})
+    defp observed!(repo_key, %Issue{} = issue) do
+      {:ok, _outcome} = observe_existing(repo_key, %{issue | updated_at: @now})
+    end
 
     test "a ticket a Director move put in Code Review is watched on the next tick, with no Linear read", %{repo_key: repo_key} do
       workflow!()

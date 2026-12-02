@@ -184,6 +184,9 @@ defmodule SymphonyElixir.Orchestrator do
       watching: %{},
       conflicts: %{},
       repo_poll_cache: %{},
+      # What the poll files a ticket it has not seen under (`TicketObservation.observe/3`'s options):
+      # none, so a new Linear issue gets a Symphony-issued identity. Only the poll's test entry sets it.
+      poll_filing: [],
       repo_poll_due_at_ms: %{},
       repo_poll_forced: MapSet.new(),
       repo_poll_forced_at_ms: %{},
@@ -2077,21 +2080,30 @@ defmodule SymphonyElixir.Orchestrator do
         ) ::
           {:ok, %{dispatchable: [Issue.t()], conflicts: [Issue.t()]}, State.t()}
           | {:error, term(), State.t()}
-  def apply_repo_poll_result_for_test(%State{} = state, repos, repo_result, now_ms),
-    do: apply_repo_poll_result(state, repos, repo_result, now_ms, DateTime.utc_now())
+  def apply_repo_poll_result_for_test(%State{} = state, repos, repo_result, now_ms) do
+    # A test's polled issues are tickets under their own ids and identifiers.
+    state = %{state | poll_filing: [identity: :linear]}
+    {result, buckets, state} = apply_repo_poll_result(state, repos, repo_result, now_ms, DateTime.utc_now())
+    {result, buckets, %{state | poll_filing: []}}
+  end
 
   @doc false
   @spec poll_candidate_issue_buckets_for_test(
           State.t(),
           [term()],
           (term() -> {:ok, [Issue.t()]} | {:error, term()}),
-          integer()
+          integer(),
+          keyword()
         ) ::
           {:ok, %{dispatchable: [Issue.t()], conflicts: [Issue.t()]}, State.t()}
           | {:error, term(), State.t()}
-  def poll_candidate_issue_buckets_for_test(%State{} = state, repos, fetcher, now_ms)
+  def poll_candidate_issue_buckets_for_test(%State{} = state, repos, fetcher, now_ms, opts \\ [])
       when is_list(repos) and is_function(fetcher, 1) and is_integer(now_ms) do
-    poll_candidate_issue_buckets(state, repos, fetcher, now_ms)
+    # A test's polled issues are tickets under their own ids and identifiers, unless it asks for the
+    # poll's own filing (`identity: :issued`).
+    filing = [identity: Keyword.get(opts, :identity, :linear)]
+    {result, buckets, state} = poll_candidate_issue_buckets(%{state | poll_filing: filing}, repos, fetcher, now_ms)
+    {result, buckets, %{state | poll_filing: []}}
   end
 
   @doc false
@@ -2144,7 +2156,7 @@ defmodule SymphonyElixir.Orchestrator do
   defp apply_due_repo_fetch_result(state, repos, repo_name, result, now_ms, read_at) do
     case result do
       {:ok, issues} when is_list(issues) ->
-        observe_repo_poll(repo_name, issues, read_at)
+        observe_repo_poll(repo_name, issues, read_at, state.poll_filing)
         next_due_ms = now_ms + linear_poll_interval_ms(state) + first_poll_offset_ms(state, repos, repo_name)
 
         state =
@@ -2209,7 +2221,10 @@ defmodule SymphonyElixir.Orchestrator do
     case RunStore.list_ticket_states(repo_name) do
       records when is_list(records) ->
         candidates = Candidates.from_records(repo_name, records, settings, route_opts(repo, settings)).candidates
-        for issue <- candidates, do: with_held_text(issue, Map.get(polled, issue.id))
+        # The poll names an issue by Linear's id: a ticket with a Symphony-issued id is the polled
+        # issue its `linear` reference names.
+        linear_ids = Map.new(records, &{TicketState.normalize(&1).issue_id, TicketState.linear_id(&1)})
+        for issue <- candidates, do: with_held_text(issue, Map.get(polled, Map.get(linear_ids, issue.id) || issue.id))
 
       _error ->
         []
@@ -2395,7 +2410,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   # The poll files the tickets Symphony has not seen and takes nothing from Linear for one it holds
   # (`TicketObservation.reconcile_all/3`).
-  defp observe_repo_poll(repo_name, issues, read_at), do: TicketObservation.reconcile_all(repo_name, issues, now: read_at)
+  defp observe_repo_poll(repo_name, issues, read_at, filing),
+    do: TicketObservation.reconcile_all(repo_name, issues, [now: read_at] ++ filing)
 
   # A failed poll is tried again after `issues.poll_interval_ms`, so a cold cache, which holds
   # dispatch back, warms as soon as before.
@@ -2524,7 +2540,8 @@ defmodule SymphonyElixir.Orchestrator do
 
   # The issues a test hands to dispatch stand for candidates, which the cycle builds from their
   # records: one with no filed record is filed as it is first, so dispatch's read of its record finds
-  # it. A filed record is left as it is, so a test can move it after the cycle chose the ticket.
+  # it, under its own id and identifier (`identity: :linear`), so the test's issue is the ticket. A
+  # filed record is left as it is, so a test can move it after the cycle chose the ticket.
   @doc false
   @spec dispatch_chosen_issues_for_test([Issue.t() | term()], State.t()) :: State.t()
   def dispatch_chosen_issues_for_test(issues, %State{} = state) when is_list(issues) do
@@ -2533,7 +2550,8 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   defp file_candidate_for_test(%Issue{id: issue_id} = issue, %State{} = state) when is_binary(issue_id) do
-    _outcome = TicketObservation.observe(issue_repo_key(issue) || state.repo_key || Config.repo_key!(), issue)
+    repo_key = issue_repo_key(issue) || state.repo_key || Config.repo_key!()
+    _outcome = TicketObservation.observe(repo_key, issue, identity: :linear)
     :ok
   end
 

@@ -3240,7 +3240,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
     test "a ticket filed in Todo (phase owner external) moves to Backlog on its record, with no read of Linear", %{opts: opts} do
       RunStore.delete_ticket_state("pr")
       put_issues([%{pr("Todo") | repo_key: "repo-director"}])
-      {:ok, :updated} = SymphonyElixir.TicketObservation.observe("repo-director", %{pr("Todo") | repo_key: "repo-director"})
+      {:ok, :updated} = observe_existing("repo-director", %{pr("Todo") | repo_key: "repo-director"})
       assert %{phase: "Todo", phase_owner: :external} = RunStore.get_ticket_state("pr")
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :linear_down}])
 

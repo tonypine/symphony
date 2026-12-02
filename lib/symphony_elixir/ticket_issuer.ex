@@ -36,12 +36,27 @@ defmodule SymphonyElixir.TicketIssuer do
   """
   @spec issue(String.t(), keyword()) :: {:ok, issued()} | {:error, term()}
   def issue(repo_key, opts \\ []) when is_binary(repo_key) do
-    with {:ok, repo} <- Config.repo(repo_key),
-         {:ok, team_keys} <- team_keys(Keyword.get(opts, :team_keys, &RepoTeams.routed_teams/1)),
-         {:ok, prefix} <- usable_prefix(repo, team_keys) do
-      RunStore.issue_ticket_number(repo.name, Event.ulid(DateTime.utc_now()), prefix)
+    with {:ok, prefix} <- prefix(repo_key, opts) do
+      RunStore.issue_ticket_number(repo_key, new_ticket_id(), prefix)
     end
   end
+
+  @doc """
+  The prefix `repo_key` issues identifiers with now, checked as `issue/2` checks it, without issuing
+  anything. Options: `:team_keys`, a `t:team_keys_fun/0`. `{:error, {:prefix_refused, reason}}` when
+  the repo's prefix is one of its Linear team keys.
+  """
+  @spec prefix(String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def prefix(repo_key, opts \\ []) when is_binary(repo_key) do
+    with {:ok, repo} <- Config.repo(repo_key),
+         {:ok, team_keys} <- team_keys(Keyword.get(opts, :team_keys, &RepoTeams.routed_teams/1)) do
+      usable_prefix(repo, team_keys)
+    end
+  end
+
+  @doc "A new internal ticket id: a ULID made now, derived from no external system's id."
+  @spec new_ticket_id() :: String.t()
+  def new_ticket_id, do: Event.ulid(DateTime.utc_now())
 
   @doc """
   The Linear team keys of every configured repo, by repo key, as `issue/2` checks prefixes against:

@@ -253,7 +253,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
             {"secondary", issue("qa", "OT-1", "QA")},
             {"secondary", issue("done", "OT-2", "Done")}
           ] do
-        assert {:ok, :updated} = TicketObservation.observe(repo_key, issue, source: :poll)
+        assert {:ok, :updated} = observe_existing(repo_key, issue, source: :poll)
       end
 
       # A webhook said MT-4 was removed, and MT-5 was never observed: neither is listed.
@@ -286,7 +286,7 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
 
       for {id, assignee} <- [{"mine", "viewer"}, {"theirs", "someone"}] do
         ticket = issue(id, "MT-#{id}", "Code Review", assignee_id: assignee)
-        assert {:ok, :updated} = TicketObservation.observe(repo_key(), ticket, source: :poll)
+        assert {:ok, :updated} = observe_existing(repo_key(), ticket, source: :poll)
       end
 
       assert {:error, :linear_viewer_unknown} = Candidates.issues_in_phases(["Code Review"])

@@ -30,7 +30,8 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   An entry's optional `"parentId"` names its parent's id: the parent reads it back among its
   `sub_issues` (with its identifier and current state), and the child reads its `parent` as Linear's
-  parent node gives it (`SymphonyElixir.Connected.parent/1`).
+  parent node gives it (`SymphonyElixir.Connected.parent/1`). An entry's optional `"url"` is the
+  issue's URL, as Linear's link to it.
 
   An issue created (`create_issue/1`) joins the issues, in `:memory_tracker_issues` or the issues
   file: its id is `memory-issue-<n>` and its identifier `<team>-<9000 + n>`, `n` being its place
@@ -666,7 +667,8 @@ defmodule SymphonyElixir.Tracker.Memory do
         project: json_map(entry["project"], id: "id", name: "name", slug_id: "slug_id"),
         sub_issues: file_sub_issues(id, entries),
         parent: file_parent(entry["parentId"], entries),
-        priority: file_priority(entry["priority"])
+        priority: file_priority(entry["priority"]),
+        url: file_url(entry["url"])
       }
     ]
   end
@@ -675,6 +677,9 @@ defmodule SymphonyElixir.Tracker.Memory do
 
   defp file_priority(priority) when priority in 0..4, do: priority
   defp file_priority(_priority), do: nil
+
+  defp file_url(url) when is_binary(url), do: url
+  defp file_url(_url), do: nil
 
   # The issues whose `"parentId"` names `id`, each with its identifier and its current state.
   defp file_sub_issues(id, entries) do

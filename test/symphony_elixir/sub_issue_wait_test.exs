@@ -760,6 +760,8 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       }
 
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [waiting])
+      # A ticket filed before Symphony issued its own identifiers keeps Linear's id.
+      file_tickets!([waiting], "default")
       :ok = RunStore.put_merged_wait("waiting-poll")
 
       orchestrator_name = Module.concat(__MODULE__, :ClosingOrchestrator)

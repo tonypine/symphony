@@ -299,6 +299,25 @@ defmodule SymphonyElixir.QaSeedTest do
     refute Map.has_key?(Jason.decode!(last), "at")
   end
 
+  # TP-1727: the seed's tickets stay as they were filed, under their tracker identifiers, and the one
+  # it names `issued` is filed as a new Linear issue is: under the repository's next Symphony
+  # identifier, with its tracker key and URL as its Linear reference.
+  test "an issued seed ticket gets a Symphony identifier with its tracker key as reference; the others keep theirs",
+       %{repo_key: repo_key, dir: dir} do
+    assert QaSeed.load(dir, now: @now) == :ok
+    {:ok, prefix} = SymphonyElixir.TicketIssuer.prefix(repo_key)
+
+    assert {:ok, %{id: ticket_id, identifier: identifier}} = SymphonyElixir.TicketRecord.fetch("QA-125")
+    assert identifier == "#{prefix}-1"
+    refute ticket_id == "qa-seed-125"
+    reference = %{system: "linear", id: "qa-seed-125", key: "QA-125", url: "https://linear.app/qa/issue/QA-125"}
+    assert SymphonyElixir.TicketState.normalize(record(repo_key, ticket_id)).references == [reference]
+    assert SymphonyElixir.TicketRecord.canonical_identifier("QA-125") == identifier
+
+    assert %{issue_identifier: "QA-101"} = record(repo_key, "qa-seed-101")
+    assert [%{identifier: ^identifier}] = RunStore.list_issued_identifiers(repo_key)
+  end
+
   test "a seed with only its repository loads, and the ages count from now", %{repo_key: repo_key} do
     dir = seed_copy(repo_key, fn seed -> Map.take(seed, ["repository"]) end)
     File.write!(Path.join(dir, "seed.json"), Jason.encode!(%{"repository" => repo_key, "runs" => [%{"issue" => "QA-110"}], "pauses" => %{}}))
@@ -368,9 +387,9 @@ defmodule SymphonyElixir.QaSeedTest do
     assert {:error, {:pause, {:repository, " "}, {:invalid_subject, {:repository, " "}}}} =
              QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{"repository" => "x"}})))
 
-    # A ticket with no record yet is filed under the blank repository, which is refused.
+    # A ticket with no record yet is filed under the blank repository, which names no configured repository.
     :ok = RunStore.clear()
-    assert {:error, {{:observe, "QA-101"}, :invalid_repo_key}} = QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
+    assert {:error, {{:observe, "QA-101"}, {:unknown_repo_key, " "}}} = QaSeed.load(seed_copy(repo_key, &Map.merge(&1, %{"repository" => " ", "pauses" => %{}})))
     :ok = RunStore.clear()
     assert :ok = QaSeed.load(seed_copy(repo_key, & &1))
 

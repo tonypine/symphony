@@ -371,7 +371,7 @@ defmodule SymphonyElixir.PlanBriefTest do
       Application.put_env(:symphony_elixir, :plan_brief_opts, opts())
       put_record("Plan Review", %{plan_brief_error: ":timeout"})
 
-      TicketObservation.reconcile_all(@repo_key, [], tracker: SymphonyElixir.Tracker.Memory)
+      TicketObservation.reconcile_all(@repo_key, [], tracker: SymphonyElixir.Tracker.Memory, identity: :linear)
       assert_receive {:linear_read, _query, %{id: @issue_id}}, 5_000
       eventually(fn -> match?(%{plan_brief: %{}, plan_brief_error: nil}, record()) end)
     end

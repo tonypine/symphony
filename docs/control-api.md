@@ -12,7 +12,10 @@ Every route and read that takes a ticket identifier (`GET /api/v1/:issue_identif
 external references: a ticket holds references (`linear` today, with its id, key such as `TP-1722`
 and URL), and a key that is not a ticket's own identifier resolves to the ticket holding it. A
 ticket's own identifier wins over another ticket's external key. The answer names the ticket by its
-own identifier. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), and
+own identifier. A ticket first seen from Linear is filed under Symphony's own identifier (the
+repository's prefix and next number, `SY-12`), with Linear's key (`TP-1800`) as its `linear`
+reference's key: `GET /api/v1/TP-1800` answers the ticket `SY-12`. A ticket filed before keeps the
+identifier it has, which may be its Linear key. `GET /api/v1/tickets` lists each ticket's `references` (`system`, `key`, `url`), and
 `GET /api/v1/state` lists under `external_keys` each reference key that differs from its ticket's
 identifier (`identifier`, `key`), so the app's Tickets search and Find a ticket match them too and
 open the ticket under its own identifier.
@@ -42,10 +45,12 @@ the open page on the next poll, as before. Opening a ticket's page reads both in
 
 The ticket itself, as its record holds it: the same values the ticket list's `title`, `phase`,
 `priority` and `labels` columns serve (`GET /api/v1/tickets`, below), so a client reads one ticket's
-title without listing every ticket, and its description as runs receive it.
+title without listing every ticket, its description as runs receive it, and its external
+references.
 
 ```json
-{ "title": "Undo a Director move within ten seconds", "phase": "Rework", "priority": 1, "labels": ["qa:live"] }
+{ "title": "Undo a Director move within ten seconds", "phase": "Rework", "priority": 1, "labels": ["qa:live"],
+  "references": [{ "system": "linear", "key": "TP-1800", "url": "https://linear.app/acme/issue/TP-1800" }] }
 ```
 
 | Field | What it holds |
@@ -55,6 +60,7 @@ title without listing every ticket, and its description as runs receive it.
 | `priority` | Linear's priority: 0 none, 1 urgent, 2 high, 3 medium, 4 low; null when unknown. |
 | `labels` | The ticket's labels; `[]` when it has none. |
 | `description` | The ticket's description as the last read of Linear gave it, without Symphony's summary block: the text a run receives. The ticket page shows its first section before a run writes a brief, and all of it under the brief's "What was asked". Null when Symphony holds none. |
+| `references` | The ticket's external references, each its `system` (`linear`), its `key` there (`TP-1800`) and its `url`. The ticket page shows the Linear key beside a Symphony identifier, as a link to the issue. `[]` when it holds none. |
 
 ## `situation`
 
