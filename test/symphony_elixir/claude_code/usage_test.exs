@@ -114,6 +114,8 @@ defmodule SymphonyElixir.ClaudeCode.UsageTest do
 
     test "sends the get_usage control request on stream-json and reads the matching answer past other lines", %{script: script, request_file: request_file} do
       assert Usage.read(request_fun: &Usage.request/3, command: script) == {:ok, @four_windows}
+      refute_received {_port, {:data, _data}}
+      refute_received {_port, {:exit_status, _status}}
 
       [request_line, args_line] = request_file |> File.read!() |> String.split("\n", trim: true)
       assert %{"type" => "control_request", "request" => %{"subtype" => "get_usage", "skip_behaviors" => true}} = Jason.decode!(request_line)

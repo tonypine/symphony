@@ -86,7 +86,7 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   @doc """
   Runs the CLI, sends it the control request and answers the matching control response's
   `response` map. The CLI runs with the agent environment, in the system temp directory, and is
-  closed once it answers.
+  closed once it answers: its port belongs to a task that ends with the answer.
   """
   @spec request(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def request(command, %{"request_id" => request_id} = control_request, opts) do
@@ -95,20 +95,11 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
         {:error, {:command_not_found, command}}
 
       executable ->
-        port =
-          Port.open({:spawn_executable, executable}, [
-            :binary,
-            :exit_status,
-            args: @args,
-            cd: System.tmp_dir!(),
-            env: AgentEnv.build()
-          ])
-
-        Port.command(port, Jason.encode!(control_request) <> "\n")
-        deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
-        result = await_answer(port, request_id, "", deadline)
-        close(port)
-        result
+        timeout_ms = Keyword.get(opts, :timeout_ms, @timeout_ms)
+        # The port belongs to a task, so it closes when the task ends and no late output of the
+        # CLI ever reaches the caller's mailbox.
+        task = Task.async(fn -> run(executable, control_request, request_id, timeout_ms) end)
+        Task.await(task, :infinity)
     end
   end
 
@@ -139,6 +130,12 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   def format_reason({:control_error, message}), do: "Claude Code refused the usage request: #{message}"
   def format_reason(%{__exception__: true} = exception), do: Exception.message(exception)
   def format_reason(reason), do: inspect(reason)
+
+  defp run(executable, control_request, request_id, timeout_ms) do
+    port = Port.open({:spawn_executable, executable}, [:binary, :exit_status, args: @args, cd: System.tmp_dir!(), env: AgentEnv.build()])
+    Port.command(port, Jason.encode!(control_request) <> "\n")
+    await_answer(port, request_id, "", System.monotonic_time(:millisecond) + timeout_ms)
+  end
 
   defp await_answer(port, request_id, buffer, deadline) do
     receive do
@@ -173,22 +170,6 @@ defmodule SymphonyElixir.ClaudeCode.Usage do
   defp control_result(%{"subtype" => "success", "response" => %{} = answer}), do: {:ok, answer}
   defp control_result(%{"subtype" => "error", "error" => message}) when is_binary(message), do: {:error, {:control_error, message}}
   defp control_result(_response), do: {:error, :invalid_body}
-
-  defp close(port) do
-    Port.close(port)
-  rescue
-    ArgumentError -> :ok
-  after
-    flush(port)
-  end
-
-  defp flush(port) do
-    receive do
-      {^port, _message} -> flush(port)
-    after
-      0 -> :ok
-    end
-  end
 
   defp window(%{"utilization" => utilization, "resets_at" => resets_at}) when is_number(utilization) and is_binary(resets_at) do
     case DateTime.from_iso8601(resets_at) do
