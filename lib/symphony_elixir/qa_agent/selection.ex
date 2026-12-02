@@ -224,6 +224,12 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp live_checks_reason([id]), do: "the plan's QA check #{id} is set to the live server"
   defp live_checks_reason(ids), do: "the plan's QA checks #{Enum.join(ids, ", ")} are set to the live server"
 
+  @doc "Whether a `qa:<kind>` label on the issue asks for the `kind` playbook."
+  @spec labelled?(Issue.t(), String.t()) :: boolean()
+  def labelled?(%Issue{} = issue, kind) do
+    (@label_prefix <> kind) in Enum.map(Issue.label_names(issue), &normalize_label/1)
+  end
+
   @doc "Whether the issue body has a `## User walkthrough` section, or its plan a QA check (`SymphonyElixir.TicketJourney`)."
   @spec user_walkthrough?(Issue.t()) :: boolean()
   def user_walkthrough?(issue), do: TicketJourney.walkthrough?(issue, &walkthrough_heading?/1)

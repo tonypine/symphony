@@ -15,6 +15,12 @@ defmodule SymphonyElixir.QaPolicy do
   `design`) is open, a `qa:skip` label or a docs-only diff does not skip the run
   (`SymphonyElixir.TicketJourney.owed_by_qa/1`); every enabled playbook runs then.
 
+  A groomed ticket's plan can also spare the pass: when it says nothing on screen changes (its layers
+  hold neither `screen` nor `gallery`), holds no check QA proves and the pass is not asked live, a
+  path match alone does not start the `macos_app` pass (a Swift file that draws nothing). The
+  decision is a skip with the reason; a `qa:macos_app` label still runs it, and another selected
+  playbook runs alone. A ticket with no plan is decided by its paths.
+
   A run can have nothing on screen to judge: a `macos_app` pass selected although no changed path
   matches any selected playbook's `paths` (a `qa:macos_app` label on a backend change, say) and the
   ticket has no `## User walkthrough`. Its `macos_app` playbook is then marked `scope: :none`, so
@@ -42,6 +48,8 @@ defmodule SymphonyElixir.QaPolicy do
   alias SymphonyElixir.TicketJourney
   alias SymphonyElixir.Verification
   alias SymphonyElixir.Workspace
+
+  @plan_spares_macos_app "the plan says nothing on screen changes and has no QA or design check, so there is nothing for QA to judge"
 
   @typedoc """
   Whether the change needs a QA run — and with which playbooks — or skips it, with the recorded
@@ -123,6 +131,28 @@ defmodule SymphonyElixir.QaPolicy do
   end
 
   defp run(issue, playbooks, paths) do
+    case spare_macos_app(issue, playbooks) do
+      {:spared, []} -> {:skip, @plan_spares_macos_app}
+      {:spared, rest} -> run_selected(issue, rest, paths)
+      :kept -> run_selected(issue, playbooks, paths)
+    end
+  end
+
+  # A groomed ticket's plan spares the `macos_app` pass a path match started: it says nothing on
+  # screen changes, holds no check QA proves, and the pass is not asked live. A `qa:macos_app`
+  # label still wins.
+  defp spare_macos_app(issue, playbooks) do
+    {macos_app, rest} = Enum.split_with(playbooks, &(&1.kind == "macos_app"))
+
+    if macos_app != [] and TicketJourney.groomed?(issue) and not Selection.labelled?(issue, "macos_app") and
+         not TicketJourney.on_screen?(issue) and not TicketJourney.qa_checks?(issue) and not elem(Selection.live(issue), 0) do
+      {:spared, rest}
+    else
+      :kept
+    end
+  end
+
+  defp run_selected(issue, playbooks, paths) do
     {playbooks, live_note} = mark_live(issue, playbooks)
 
     if nothing_on_screen?(issue, playbooks, paths) do
