@@ -357,12 +357,16 @@ defmodule SymphonyElixir.Orchestrator do
     # Once, before the first tick: each ticket's note for the next run becomes a message, so the
     # first run dispatched is given it (`SymphonyElixir.Messages.migrate/1`).
     _ = SymphonyElixir.Messages.migrate()
+    # Once, before the first tick and before anything derives a ticket's sub-tickets: a sub-ticket
+    # Symphony filed before it wrote the parent on the sub-ticket's own record gets it
+    # (`SymphonyElixir.TicketSignals.backfill_parents/0`), and so does one a parent's record listed
+    # (`SymphonyElixir.TicketSignals.backfill_listed_parents/1`): a ticket's sub-tickets are the
+    # records that name it as parent, and nothing reads the stored list after this.
+    _ = TicketSignals.backfill_parents()
+    _ = TicketSignals.backfill_listed_parents()
     # Once, before the first tick: the order Symphony recorded for open sub-tickets becomes stored
     # dependencies, so the dispatch gate holds them (`SymphonyElixir.Dispatch.DependsOn.Backfill`).
     _ = DependsOn.Backfill.run()
-    # Once, before the first tick: a sub-ticket Symphony filed before it wrote the parent on the
-    # sub-ticket's own record gets it (`SymphonyElixir.TicketSignals.backfill_parents/0`).
-    _ = TicketSignals.backfill_parents()
     # The ledger's one-time history backfill runs in a task: startup never waits for it. The pause
     # backfill runs in the same task right after it: it reads the events the ledger's backfill writes.
     TicketEvents.Backfill.start(run: &SymphonyElixir.Pauses.Backfill.run_after_ledger/1)
@@ -2204,7 +2208,9 @@ defmodule SymphonyElixir.Orchestrator do
   # start the first poll of each repo has filed the tickets Symphony had not seen.
   defp candidate_buckets_from_cache(%State{} = state, repos) when is_list(repos) do
     settings = Config.settings!()
-    results = for repo <- repos, do: {repo_name(repo), record_dispatch_candidates(state, repo, settings)}
+    # Every ticket's sub-tickets, indexed once for the cycle from every repo's records.
+    sub_tickets = stored_sub_tickets()
+    results = for repo <- repos, do: {repo_name(repo), record_dispatch_candidates(state, repo, settings, sub_tickets)}
     buckets = Client.aggregate_repo_results(results)
 
     if repo_poll_cache_warmed?(state, repos) do
@@ -2214,13 +2220,14 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  defp record_dispatch_candidates(%State{} = state, repo, settings) do
+  defp record_dispatch_candidates(%State{} = state, repo, settings, sub_tickets) do
     repo_name = repo_name(repo)
     polled = state.repo_poll_cache |> Map.get(repo_name, %{}) |> Map.get(:issues, []) |> Map.new(&{&1.id, &1})
 
     case RunStore.list_ticket_states(repo_name) do
       records when is_list(records) ->
-        candidates = Candidates.from_records(repo_name, records, settings, route_opts(repo, settings)).candidates
+        opts = [sub_tickets: sub_tickets] ++ route_opts(repo, settings)
+        candidates = Candidates.from_records(repo_name, records, settings, opts).candidates
         # The poll names an issue by Linear's id: a ticket with a Symphony-issued id is the polled
         # issue its `linear` reference names.
         linear_ids = Map.new(records, &{TicketState.normalize(&1).issue_id, TicketState.linear_id(&1)})
@@ -2549,9 +2556,20 @@ defmodule SymphonyElixir.Orchestrator do
     issues |> dispatch_chosen_issues(state) |> await_tracker_tasks()
   end
 
+  # The candidate is filed as a poll files it, and so is each sub-issue the test gave it: a record of
+  # its own that names the candidate as parent (one with no record yet in the state the test lists
+  # it in), which is where Symphony reads a ticket's sub-tickets from.
   defp file_candidate_for_test(%Issue{id: issue_id} = issue, %State{} = state) when is_binary(issue_id) do
     repo_key = issue_repo_key(issue) || state.repo_key || Config.repo_key!()
     _outcome = TicketObservation.observe(repo_key, issue, identity: :linear)
+
+    for %{id: sub_id} = sub when is_binary(sub_id) <- List.wrap(issue.sub_issues), is_binary(issue.identifier) do
+      new? = is_nil(RunStore.get_ticket_state(sub_id))
+      :ok = TicketSignals.record_parent(repo_key, %{id: sub_id, identifier: Map.get(sub, :identifier)}, %{identifier: issue.identifier, title: issue.title})
+      # One the test filed itself keeps the phase its own record holds.
+      if new? and is_binary(Map.get(sub, :state)), do: RunStore.update_ticket_state(sub_id, %{phase: sub.state})
+    end
+
     :ok
   end
 
@@ -4379,24 +4397,15 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # Each ticket's parent, by issue id (`slot_parents`), from the records and from the candidates'
-  # own parent and sub-issues: what tells which ticket a sub-ticket runs through, at any depth
-  # (`SymphonyElixir.Dispatch.Slots`). A sub-ticket that never ran names no parent (Linear's parent is
-  # read when a run starts); its parent lists it among its sub-issues, so the chain to the top holds.
+  # Each ticket's parent, by issue id (`slot_parents`), as each ticket's own record names it (and
+  # the candidates' own parent): what tells which ticket a sub-ticket runs through, at any depth
+  # (`SymphonyElixir.Dispatch.Slots`). A sub-ticket's record names its parent from the read that files it.
   defp refresh_slot_parents(%State{} = state, issues) do
     facts = queue_facts()
     ids = Map.merge(facts.ids, for(%Issue{id: id, identifier: identifier} when is_binary(id) and is_binary(identifier) <- issues, into: %{}, do: {identifier, id}))
-    named = issues |> listed_parents() |> Map.merge(facts.parents) |> Map.merge(own_parents(issues))
+    named = Map.merge(facts.parents, own_parents(issues))
     parents = for {id, parent} <- named, parent_id = Map.get(ids, parent), is_binary(parent_id), parent_id != id, into: %{}, do: {id, parent_id}
     %{state | slot_parents: lend_slots(parents, state, ids)}
-  end
-
-  # Each candidate's sub-issue, by issue id, to the candidate's identifier.
-  defp listed_parents(issues) do
-    for %Issue{identifier: parent, sub_issues: [_ | _] = subs} when is_binary(parent) <- issues,
-        %{id: child} when is_binary(child) <- subs,
-        into: %{},
-        do: {child, parent}
   end
 
   defp own_parents(issues), do: for(%Issue{id: id, parent: %{identifier: parent}} when is_binary(parent) <- issues, into: %{}, do: {id, parent})
@@ -5805,7 +5814,8 @@ defmodule SymphonyElixir.Orchestrator do
         settings = Config.settings!()
         record = TicketState.normalize(record)
         opts = route_opts(dispatch_route(repo_key), settings) ++ [states: List.wrap(record.phase)]
-        {:ok, repo_key |> Candidates.from_records([record], settings, opts) |> Map.fetch!(:candidates) |> with_children_records()}
+        opts = [sub_tickets: stored_sub_tickets()] ++ opts
+        {:ok, Candidates.from_records(repo_key, [record], settings, opts).candidates}
 
       nil ->
         {:ok, []}
@@ -5815,12 +5825,11 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A parent's sub-issues follow its children's records (`Candidates.with_sub_issues/2`).
-  defp with_children_records([]), do: []
-
-  defp with_children_records(issues) do
+  # Every ticket's sub-tickets, from the records that name it as parent, in any repo
+  # (`TicketState.sub_tickets_by_parent/1`). A store that can't be read gives none.
+  defp stored_sub_tickets do
     records = with records when not is_list(records) <- RunStore.list_all_ticket_states(), do: []
-    Enum.map(issues, &Candidates.with_sub_issues(&1, records))
+    TicketState.sub_tickets_by_parent(records)
   end
 
   defp dispatch_route(repo_key) do

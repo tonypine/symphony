@@ -166,8 +166,12 @@ defmodule SymphonyElixir.Situation do
   @typedoc "A ticket's place in the dispatch order while it waits in line."
   @type place_in_line :: %{position: pos_integer(), wait: String.t() | nil, behind: String.t() | nil}
 
-  @typedoc "The phase of a ticket named by its identifier, when Symphony knows it."
-  @type phase_of :: (String.t() -> String.t() | nil)
+  @typedoc """
+  The other tickets' records, which say the phase of a ticket this one waits on and which tickets
+  are its sub-tickets (`SymphonyElixir.TicketState.sub_tickets/2`): the normalized records, or a
+  function that reads them when a situation needs them.
+  """
+  @type tickets :: [map()] | (-> [map()])
 
   @doc "The closed vocabulary, in the design's precedence."
   @spec kinds() :: [kind()]
@@ -278,7 +282,7 @@ defmodule SymphonyElixir.Situation do
   @spec read(map() | nil, live_facts(), [map()] | nil) :: t()
   def read(record, live, records \\ nil) do
     record = TicketState.normalize(record)
-    compute(record, ledger(record), live, phase_of(records))
+    compute(record, ledger(record), live, tickets(records))
   end
 
   @typedoc "A situation's kind and since when it holds: what a list of tickets shows and sorts by."
@@ -297,7 +301,7 @@ defmodule SymphonyElixir.Situation do
   @spec headline(map() | nil, live_facts(), [map()] | nil) :: headline()
   def headline(record, live, records \\ nil) do
     record = TicketState.normalize(record)
-    ctx = context(record, [], live, phase_of(records))
+    ctx = context(record, [], live, tickets(records))
     kind = Enum.find(@kinds, &holds?(&1, ctx)) || :nothing
     ctx = if ledger_since?(kind, ctx), do: %{ctx | events: ledger(record)}, else: ctx
     situation = situation(kind, ctx)
@@ -314,12 +318,9 @@ defmodule SymphonyElixir.Situation do
     end
   end
 
-  defp phase_of(records) do
-    fn identifier ->
-      (records || stored_records())
-      |> Enum.find_value(&(&1.issue_identifier == identifier && &1.phase))
-    end
-  end
+  # The records the caller already read, else the store's, read only when a situation needs them.
+  defp tickets(nil), do: &stored_records/0
+  defp tickets(records), do: records
 
   defp stored_records, do: RunStore.list_all_ticket_states() |> List.wrap() |> Enum.map(&TicketState.normalize/1)
 
@@ -334,7 +335,7 @@ defmodule SymphonyElixir.Situation do
     record = TicketState.normalize(record)
 
     with events when is_list(events) <- TicketEvents.query(record.issue_id, limit: :all) do
-      situation = compute(record, events, live, phase_of(records))
+      situation = compute(record, events, live, tickets(records))
       last = events |> Enum.filter(&(&1.type == "situation.changed")) |> List.last()
       write_change(record, situation, last)
     end
@@ -384,11 +385,12 @@ defmodule SymphonyElixir.Situation do
 
   @doc """
   The one situation of a normalized `record` holding `events` (oldest first): the first kind of
-  `kinds/0` that holds. `phase_of` names the phase of a ticket it waits on.
+  `kinds/0` that holds. `tickets` (`t:tickets/0`, none by default) say the phase of a ticket it
+  waits on and which tickets are its sub-tickets.
   """
-  @spec compute(TicketState.t(), [Event.t()], live_facts(), phase_of()) :: t()
-  def compute(record, events, live, phase_of \\ fn _identifier -> nil end) do
-    ctx = context(record, events, live, phase_of)
+  @spec compute(TicketState.t(), [Event.t()], live_facts(), tickets()) :: t()
+  def compute(record, events, live, tickets \\ []) do
+    ctx = context(record, events, live, tickets)
 
     (Enum.find(@kinds, &holds?(&1, ctx)) || :nothing)
     |> situation(ctx)
@@ -399,16 +401,16 @@ defmodule SymphonyElixir.Situation do
   Whether Symphony can't tell what a normalized `record` of a ticket in a phase waits on with `live`
   (`live_facts/2`): the "Not known" situation `compute/4` gives it, read by the same derivation
   without its ledger, which only words a situation and never picks one. The Inbox lists such a
-  ticket.
+  ticket. Its sub-tickets are read from the store's records when its phase waits on them.
   """
   @spec not_known?(TicketState.t(), live_facts()) :: boolean()
   def not_known?(record, live) do
-    ctx = context(record, [], live, fn _identifier -> nil end)
+    ctx = context(record, [], live, &stored_records/0)
     watched_or_unskipped? = is_nil(ctx.gate_skip) or ctx.gate_skip[:gate] == :watch
     is_binary(record.phase) and watched_or_unskipped? and not Enum.any?(@kinds, &holds?(&1, ctx)) and next_of(ctx) == :unknown
   end
 
-  defp context(record, events, live, phase_of) do
+  defp context(record, events, live, tickets) do
     issue_id = record.issue_id
     running = Map.get(live.running, issue_id)
 
@@ -416,7 +418,7 @@ defmodule SymphonyElixir.Situation do
       record: record,
       events: events,
       live: live,
-      phase_of: phase_of,
+      tickets: tickets,
       reasons: reasons(record),
       phase: normalized(record.phase),
       running: running,
@@ -523,10 +525,18 @@ defmodule SymphonyElixir.Situation do
   defp plan?(ctx), do: Enum.any?(ctx.record.labels, &Issue.breakdown_label?/1)
 
   # A sub-ticket without a known state counts as open, as the dispatch gate counts it.
-  defp open_sub_issues(ctx) do
+  defp open_sub_issues(ctx), do: open_among(sub_tickets(ctx), ctx)
+
+  defp open_among(subs, ctx) do
     terminal = Enum.map(ctx.live.terminal_states, &normalized/1)
-    Enum.filter(ctx.record.sub_issues, &(normalized(&1.state) not in terminal))
+    Enum.filter(subs, &(normalized(&1.state) not in terminal))
   end
+
+  # The tickets whose record names this one as parent, each in its own record's phase.
+  defp sub_tickets(ctx), do: ctx |> tickets_of() |> TicketState.sub_tickets(ctx.record.issue_identifier)
+
+  defp tickets_of(%{tickets: tickets}) when is_function(tickets, 0), do: tickets.()
+  defp tickets_of(%{tickets: tickets}), do: tickets
 
   # A head handed off waits for its checks whatever else runs on the ticket; a run still writing the
   # next head on a ticket not yet handed off is working, not waiting.
@@ -575,8 +585,8 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp situation("waiting_on_sub_tickets", ctx) do
-    subs = ctx.record.sub_issues
-    open = open_sub_issues(ctx)
+    subs = sub_tickets(ctx)
+    open = open_among(subs, ctx)
     cause = if subs == [], do: "Its sub-tickets are still open.", else: "#{length(subs) - length(open)} of #{length(subs)} done."
     since = (ctx.gate_skip && ctx.gate_skip[:since]) || ctx.record.phase_at
 
@@ -1014,7 +1024,7 @@ defmodule SymphonyElixir.Situation do
   # first that waits for a Symphony update including its Done ticket.
   defp depends_on_blocked(ctx) do
     since = ctx.gate_skip[:since] || ctx.record.phase_at
-    dependencies = Enum.map(ctx.record.depends_on, &{&1, &1.identifier && ctx.phase_of.(&1.identifier)})
+    dependencies = Enum.map(ctx.record.depends_on, &{&1, &1.identifier && phase_of_ticket(&1.identifier, ctx)})
 
     cond do
       waited = Enum.find(dependencies, fn {_dependency, phase} -> normalized(phase) != "done" end) ->
@@ -1037,7 +1047,7 @@ defmodule SymphonyElixir.Situation do
   defp dependency_name(_dependency), do: "another ticket"
 
   # The ticket's own record says its phase.
-  defp phase_of_ticket(identifier, ctx), do: ctx.phase_of.(identifier)
+  defp phase_of_ticket(identifier, ctx), do: ctx |> tickets_of() |> Enum.find_value(&(&1.issue_identifier == identifier && &1.phase))
 
   defp lifts(%{waits_on: %{action: action}}) when is_binary(action), do: "Starts when you #{action} it."
   defp lifts(_reason), do: "Starts when that clears."

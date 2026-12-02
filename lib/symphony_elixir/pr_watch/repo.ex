@@ -612,9 +612,11 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # recorded on the ticket, which R18's recommendation reads.
   defp watched_issues(state, settings) do
     with records when is_list(records) <- store(state).list_ticket_states(state.repo_key),
+         all when is_list(all) <- store(state).list_all_ticket_states(),
          {:ok, route} <- Config.repo(state.repo_key),
          {:ok, opts} <- assignee_opts(route, settings) do
-      opts = [route: route, states: Enum.map(phases(settings), &elem(&1, 0))] ++ opts
+      # A watched ticket's sub-tickets are the records that name it as parent, in any repo.
+      opts = [route: route, states: Enum.map(phases(settings), &elem(&1, 0)), sub_tickets: TicketState.sub_tickets_by_parent(all)] ++ opts
       %{candidates: issues} = Candidates.from_records(state.repo_key, records, settings, opts)
       {:ok, for(issue <- issues, do: %{issue | rulings: Decisions.stored(issue, repo_key: state.repo_key, store: store(state))})}
     end

@@ -253,19 +253,16 @@ defmodule SymphonyElixir.PlanBrief do
     end
   end
 
-  # Plans file their sub-tickets in landing order: each sub-issue of the record, as its own record
-  # holds it, in the order they were filed; one Symphony keeps no record of comes last.
+  # Plans file their sub-tickets in landing order: the tickets whose record names this one as
+  # parent, oldest first (`TicketState.sub_ticket_records/1`). A store error reads as none.
   defp sub_tickets(record) do
-    record.sub_issues
-    |> Enum.map(fn link -> {link, ticket_record(link.id)} end)
-    |> Enum.sort_by(fn {_link, sub} -> filed_at(sub) end)
-    |> Enum.map(fn {link, sub} ->
-      %{identifier: sub.issue_identifier || link.identifier, title: sub.title, url: sub.url, state: sub.phase || link.state}
-    end)
-  end
+    records = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []))
 
-  defp filed_at(%{created_at: %DateTime{} = at}), do: {0, DateTime.to_unix(at, :microsecond)}
-  defp filed_at(_sub), do: {1, 0}
+    for sub <- records |> TicketState.sub_ticket_records() |> Map.get(record.issue_identifier, []) do
+      sub = TicketState.normalize(sub)
+      %{identifier: sub.issue_identifier, title: sub.title, url: sub.url, state: sub.phase}
+    end
+  end
 
   defp store(repo_key, issue_id, {:ok, brief}) do
     case write(repo_key, issue_id, %{plan_brief: brief, plan_brief_error: nil}) do

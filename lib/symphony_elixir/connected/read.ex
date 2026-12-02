@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Connected.Read do
 
     * `parent`: the ticket it is part of, from Symphony's own tree of the records
       (`SymphonyElixir.Dispatch.Queue.parents/1`, the tree the queue orders by): as its record names
-      it, else as the parent's record lists it among its sub-issues. A ticket filed by a split, one a
+      it. A ticket filed by a split, one a
       person filed as a sub-issue and one a split adopted are all found there, whether or not a run
       worked on them; what a run's enrichment read from Linear at dispatch decides nothing. Its count
       is the epic's.
@@ -16,8 +16,8 @@ defmodule SymphonyElixir.Connected.Read do
       it does not list (long done, or not split by Symphony) comes from the tree: the parent's
       sub-tickets in creation order, or only the parent's own count when Symphony has no record of
       it.
-    * `sub_tickets`: the tickets it is the parent of in the same tree, with the sub-issues its poll
-      lists that Symphony holds no record of, in their order inside it: the done ones first, oldest
+    * `sub_tickets`: the tickets it is the parent of in the same tree (the records that name it as
+      parent), in their order inside it: the done ones first, oldest
       first, then the open ones in the stored queue order (`SymphonyElixir.Dispatch.Queue.places/2`),
       each with its situation kind. A sub-ticket that ended without landing (cancelled) is left out,
       as the epic leaves it out.
@@ -102,7 +102,7 @@ defmodule SymphonyElixir.Connected.Read do
         by_id: Map.new(facts.records, &{&1.issue_id, &1}),
         terminal: terminal,
         parents: parents,
-        children: SubTickets.index(facts.records, parents),
+        children: SubTickets.index(facts.records),
         places: SubTickets.places(facts.records, parents, terminal)
       })
 
@@ -119,7 +119,7 @@ defmodule SymphonyElixir.Connected.Read do
     %{
       parent: parent,
       epic: epic(%{record | parent: parent}, context),
-      sub_tickets: record |> family(base.sub_tickets, context) |> in_queue_order(context),
+      sub_tickets: record |> family(context) |> in_queue_order(context),
       blocked_by: blocked_by(record, context),
       blocks: blocks(record, base.blocks, context),
       related: known(base.related, context)
@@ -165,28 +165,22 @@ defmodule SymphonyElixir.Connected.Read do
     end
   end
 
-  defp family(parent_record, context), do: family(parent_record, Connected.build(parent_record, nil).sub_tickets, context)
-
-  # The sub-tickets of `parent_record`: the records the tree puts under it, and the `links` (the
-  # sub-issues its poll lists) Symphony holds no record of. What ended without landing is left out.
-  defp family(parent_record, links, context) do
+  # The sub-tickets of `parent_record`: the records the tree puts under it. What ended without
+  # landing is left out.
+  defp family(parent_record, context) do
     records =
       for child <- Map.get(context.children, parent_record.issue_identifier, []), is_binary(child.issue_identifier) do
         %{identifier: child.issue_identifier, title: child.title, state: child.phase}
       end
 
-    unrecorded = Enum.reject(links, &Map.has_key?(context.by_identifier, &1.identifier))
-
-    Enum.reject(records ++ unrecorded, &(terminal?(&1.state, context) and not done?(&1)))
+    Enum.reject(records, &(terminal?(&1.state, context) and not done?(&1)))
   end
 
   # Their order inside the parent: the done ones, oldest first, then the open ones in the stored
-  # queue order, then the open ones Symphony holds no record of, as the poll lists them.
+  # queue order.
   defp in_queue_order(tickets, context) do
-    Enum.sort_by(tickets, fn ticket -> order_key(ticket, Map.get(context.by_identifier, ticket.identifier), context) end)
+    Enum.sort_by(tickets, fn ticket -> order_key(ticket, Map.fetch!(context.by_identifier, ticket.identifier), context) end)
   end
-
-  defp order_key(ticket, nil, _context), do: if(done?(ticket), do: {0, 0, ""}, else: {3, [], ""})
 
   defp order_key(ticket, record, context) do
     cond do

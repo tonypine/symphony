@@ -99,7 +99,7 @@ defmodule SymphonyElixir.Home.Slots do
   defp epic(%{record: record, since: since}, card, records, live, opts) do
     terminal = MapSet.new(live.terminal_states, &normalize/1)
     parents = Keyword.get(opts, :parents, %{})
-    subs = SubTickets.of(record, SubTickets.index(records, parents))
+    subs = SubTickets.of(record, SubTickets.index(records))
     {done, total} = SubTickets.counts(subs, terminal)
 
     open =

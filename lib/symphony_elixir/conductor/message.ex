@@ -98,7 +98,7 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Steer, Tree, Watch}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketState}
+  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketRecord, TicketState}
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
@@ -214,7 +214,8 @@ defmodule SymphonyElixir.Conductor.Message do
   What the ticket `issue_id` is owed (see the module doc). A ticket with no plan is owed its
   messages with no reply while the Conductor answers them (`due?/2`: it can be groomed now), and
   nothing otherwise.
-  `opts` as `due?/2`'s.
+  `opts` as `due?/2`'s, and `:sub_tickets`: the ticket's sub-tickets when the caller already derived
+  them (`SymphonyElixir.TicketState.sub_tickets_by_parent/1`), else they are read.
   """
   @spec owed(String.t(), keyword()) :: owed()
   def owed(issue_id, opts \\ []) when is_binary(issue_id) do
@@ -246,12 +247,20 @@ defmodule SymphonyElixir.Conductor.Message do
     end)
   end
 
+  # The ticket's sub-tickets: the tickets whose record names it as parent (`TicketRecord.fetch/2`).
+  defp sub_tickets(issue_id) do
+    case TicketRecord.fetch(issue_id) do
+      {:ok, %{sub_issues: sub_issues}} -> sub_issues
+      {:error, _reason} -> []
+    end
+  end
+
   # The messages on the ticket's sub-tickets that their own Conductor replied to and this ticket's
   # has not read, oldest first.
   defp children(issue_id, events, opts) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
-    record = RunStore.get_ticket_state(issue_id)
-    subs = for %{id: id, identifier: identifier} <- List.wrap(is_map(record) && Map.get(record, :sub_issues)), is_binary(id), do: {id, identifier}
+    sub_tickets = Keyword.get_lazy(opts, :sub_tickets, fn -> sub_tickets(issue_id) end)
+    subs = for %{id: id, identifier: identifier} <- sub_tickets, is_binary(id), do: {id, identifier}
     seen = for %Event{type: "note", idempotency: @seen_key <> id} <- events, into: MapSet.new(), do: id
 
     said =
@@ -274,7 +283,14 @@ defmodule SymphonyElixir.Conductor.Message do
   """
   @spec owed_tickets(keyword()) :: [String.t()]
   def owed_tickets(opts \\ []) do
-    for %{issue_id: issue_id} <- List.wrap(RunStore.list_all_ticket_states()), due?(issue_id, opts), owed?(owed(issue_id, opts)), do: issue_id
+    records = List.wrap(RunStore.list_all_ticket_states())
+    # Every ticket's sub-tickets, indexed once for all of them.
+    sub_tickets = TicketState.sub_tickets_by_parent(records)
+
+    for %{issue_id: issue_id} = record <- records,
+        due?(issue_id, opts),
+        owed?(owed(issue_id, [sub_tickets: Map.get(sub_tickets, Map.get(record, :issue_identifier), [])] ++ opts)),
+        do: issue_id
   end
 
   @doc """

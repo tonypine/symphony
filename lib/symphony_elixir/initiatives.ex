@@ -9,8 +9,8 @@ defmodule SymphonyElixir.Initiatives do
     `split` (`SymphonyElixir.TicketPlan.current/1`), or it holds a `ticket.filed` of kind
     `split_off` (a sub-ticket the Conductor or a run filed under it). A Linear label (`plan`,
     `breakdown`) lists nothing: a labelled ticket Symphony did not split is left out.
-  - Its sub-tickets are the stored parent and sub-ticket link (`SymphonyElixir.Dispatch.Queue.parents/1`,
-    shaped by `SymphonyElixir.Home.SubTickets`, as the Home read takes them), which a sub-ticket keeps
+  - Its sub-tickets are the records that name it as parent (`SymphonyElixir.Home.SubTickets.index/1`,
+    as the Home read takes them), a link a sub-ticket keeps
     once done: a done one stays under its parent, a cancelled one is left out.
   - It is listed while open (not in Backlog or Triage) and for 7 days once done.
 
@@ -20,7 +20,6 @@ defmodule SymphonyElixir.Initiatives do
   """
 
   alias SymphonyElixir.{Config, Inbox, RunStore, TicketPlan, TicketState}
-  alias SymphonyElixir.Dispatch.Queue
   alias SymphonyElixir.Home.SubTickets
   alias SymphonyElixir.Inbox.FromRecord
   alias SymphonyElixir.Initiatives.Initiative
@@ -46,11 +45,11 @@ defmodule SymphonyElixir.Initiatives do
     events = Keyword.get(opts, :events, &split_events/1)
     settings = Keyword.get(opts, :settings, &repo_settings/1)
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    index = SubTickets.index(records, Queue.parents(records))
+    index = SubTickets.index(records)
 
     for record <- records,
         is_binary(record.issue_id),
-        Map.has_key?(index, record.issue_identifier) or record.sub_issues != [],
+        Map.has_key?(index, record.issue_identifier),
         # A tuple, as a bare nil (a split with no time) would filter the parent out.
         {:split, started_at} <- [split_at(events.(record.issue_id))],
         context = %{settings: settings.(record.repo_key), now: now, started_at: started_at},

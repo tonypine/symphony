@@ -2,10 +2,10 @@ defmodule SymphonyElixir.TicketRecord do
   @moduledoc """
   The read of one ticket, or of a few by id, from Symphony's record of it (`SymphonyElixir.TicketState`
   in `SymphonyElixir.RunStore`), as the `SymphonyElixir.Linear.Issue` its readers take: its state is
-  the record's phase, its repo the record's repo key, its sub-issues the ones the record keeps
-  (`SymphonyElixir.Dispatch.Candidates.issue_from_record/1`), each in the phase its own record holds
-  and joined by the sub-tickets filed later (`SymphonyElixir.Dispatch.Candidates.with_sub_issues/2`):
-  a sub-ticket's state is read from the sub-ticket, never from the copy its parent's record keeps.
+  the record's phase, its repo the record's repo key (`SymphonyElixir.Dispatch.Candidates.issue_from_record/1`),
+  its sub-issues the tickets whose record names it as parent, each in the phase its own record holds
+  (`SymphonyElixir.Dispatch.Candidates.with_sub_issues/2`): nothing about a ticket's sub-tickets is
+  stored on its own record.
 
   Linear is where a ticket is filed; once filed, Symphony's record is what every reader of the ticket
   reads. A ticket with no record, or one whose record says Linear removed it or the by-id read no

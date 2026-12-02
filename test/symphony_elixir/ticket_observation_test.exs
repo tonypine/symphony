@@ -87,7 +87,8 @@ defmodule SymphonyElixir.TicketObservationTest do
              labels: ["backend"],
              priority: 2,
              assignee: "user-1",
-             sub_issues: [%{id: "issue-c", identifier: "ACME-8", state: "Todo"}],
+             # The read's list of its sub-issues is not kept: they are the records that name it as parent.
+             sub_issues: [],
              parent: nil,
              url: "https://linear.app/acme/issue/ACME-7",
              created_at: @created_at,
@@ -163,17 +164,27 @@ defmodule SymphonyElixir.TicketObservationTest do
     assert %{phase: "Backlog", phase_owner: :symphony, issue_identifier: "ACME-7", observed_at: @now} = RunStore.get_ticket_state("issue-observed")
   end
 
-  # A filed parent's sub-issues follow its sub-tickets' records, not a read of the parent.
-  test "a sub-ticket the poll files reaches its parent's sub-issues, and so does its next phase", %{repo_key: repo_key} do
+  # A ticket a person filed in Linear under a parent: the read that files it names the parent.
+  test "a sub-ticket filed in Linear by hand gets its parent at its first read, and its parent's sub-tickets follow its record", %{repo_key: repo_key} do
     {:ok, :updated} = observe_existing(repo_key, linear_issue(%{state: "Waiting on sub-tickets"}), now: @now)
+    # Linear listed it on the parent, with the state it had then: that list is not kept.
+    assert sub_tickets("ACME-7") == []
+    :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
 
-    child = linear_issue(%{id: "issue-c", identifier: "ACME-8", state: "In Progress", sub_issues: [], parent: %{identifier: "ACME-7"}})
+    parent = %{identifier: "ACME-7", title: "File it once", done: 0, total: 0, children: []}
+    child = linear_issue(%{id: "issue-c", identifier: "ACME-8", state: "In Progress", sub_issues: [], parent: parent})
     assert {:ok, :updated} = observe_existing(repo_key, child, now: @now)
-    assert RunStore.get_ticket_state("issue-observed").sub_issues == [%{id: "issue-c", identifier: "ACME-8", state: "In Progress"}]
+    assert %{parent: ^parent} = RunStore.get_ticket_state("issue-c")
+    assert sub_tickets("ACME-7") == [%{id: "issue-c", identifier: "ACME-8", state: "In Progress"}]
+    assert_received {:ticket_record, ^repo_key, "issue-observed", :changed, [:sub_issues]}
 
     :ok = TicketSignals.record_phase(repo_key, "issue-c", "Done")
-    assert RunStore.get_ticket_state("issue-observed").sub_issues == [%{id: "issue-c", identifier: "ACME-8", state: "Done"}]
+    assert sub_tickets("ACME-7") == [%{id: "issue-c", identifier: "ACME-8", state: "Done"}]
+    assert_received {:ticket_record, ^repo_key, "issue-observed", :changed, [:sub_issues]}
+    assert RunStore.get_ticket_state("issue-observed").sub_issues == []
   end
+
+  defp sub_tickets(identifier), do: TicketState.sub_tickets(RunStore.list_all_ticket_states(), identifier)
 
   test "a repo Symphony has no settings for still gets the record" do
     assert {:ok, :updated} = observe_existing("observation-other-repo", linear_issue())
@@ -248,13 +259,16 @@ defmodule SymphonyElixir.TicketObservationTest do
 
     {:ok, :updated} = observe_existing(repo_key, linear_issue(%{id: "issue-watched"}), now: @now, source: :watcher)
     assert_received {:ticket_record, ^repo_key, "issue-watched", :changed, fields}
-    assert :phase in fields and :title in fields and :sub_issues in fields
+    assert :phase in fields and :title in fields
+    refute :sub_issues in fields
     refute :blockers in fields
   end
 
   test "a ticket the poll files, which announces nothing, is a reason to compute the ticket's situation", %{repo_key: repo_key} do
     waiting = linear_issue(%{state: "Waiting on sub-tickets", labels: ["plan"]})
     {:ok, :updated} = observe_existing(repo_key, waiting, now: @now)
+    child = linear_issue(%{id: "issue-c", identifier: "ACME-8", sub_issues: [], parent: %{identifier: "ACME-7"}})
+    {:ok, :updated} = observe_existing(repo_key, child, now: @now)
 
     recorder = start_supervised!(Recorder)
     Recorder.snapshot_published(%{running: [], retrying: [], slot_waiting: [], dispatch_skipped: []})
@@ -363,7 +377,7 @@ defmodule SymphonyElixir.TicketObservationTest do
     # TP-1712 c5.
     test "a new ticket's create delivery files its record under the one repo whose poll scope takes it, read by id, and asks for a cycle" do
       :ok = SymphonyElixirWeb.ObservabilityPubSub.subscribe_ticket_records()
-      read = linear_issue(%{project: Map.put(@project, :slug_id, "f469eb38bbc5"), title: "Read by id"})
+      read = linear_issue(%{project: Map.put(@project, :slug_id, "f469eb38bbc5"), title: "Read by id", parent: %{identifier: "ACME-1", title: "The epic"}})
       reply(:fetch_issue_states_by_ids, {:ok, [linear_issue(%{id: "issue-other"}), read]})
 
       created = {:issue, :create, elem(delivery(%{project: @project_with_url}), 2), @linear_at}
@@ -372,13 +386,15 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert_received {:tracker, {:fetch_issue_states_by_ids, ["issue-observed"]}}
       assert_receive {:"$gen_cast", {:request_refresh, @project_repo, :now}}
       assert_received {:ticket_record, @project_repo, "issue-observed", :changed, fields}
-      assert :phase in fields and :sub_issues in fields
+      assert :phase in fields and :parent in fields
 
       record = RunStore.get_ticket_state("issue-observed")
       assert %{repo_key: @project_repo, issue_identifier: "ACME-7", phase: "Todo", title: "Read by id", observed_from: :webhook} = record
       assert record.references == [%{system: "linear", id: "issue-observed", key: "ACME-7", url: "https://linear.app/acme/issue/ACME-7"}]
       assert record.project == %{id: "project-harness", name: "Building the harness", slug_id: "f469eb38bbc5"}
-      assert [%{identifier: "ACME-8"}] = record.sub_issues
+      # The by-id read names the parent a person filed it under, which the delivery does not.
+      assert %{identifier: "ACME-1", title: "The epic"} = record.parent
+      assert record.sub_issues == []
     end
 
     test "a ticket a move of Symphony's recorded before any read is filed from its delivery, keeping its phase" do

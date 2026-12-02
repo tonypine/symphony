@@ -28,19 +28,18 @@ defmodule SymphonyElixir.Dispatch.DependsOn.BackfillTest do
   end
 
   # An epic with five sub-tickets: MT-1 done, MT-2 after MT-1, MT-3 after MT-1 and MT-2, MT-4 (done)
-  # after MT-2, MT-6 (no record) after MT-1; MT-5 was filed from a run to do after the epic.
+  # after MT-2, MT-6 (not filed yet) after MT-1; MT-5 was filed from a run to do after the epic.
   defp epic! do
-    subs =
-      for {id, identifier} <- [a: "MT-1", b: "MT-2", c: "MT-3", d: "MT-4", e: "MT-5", g: "MT-6"] do
-        %{id: Atom.to_string(id), identifier: identifier, state: "Todo"}
-      end
-
-    put!("p", "MT-0", "Waiting on sub-tickets", sub_issues: subs)
-    put!("a", "MT-1", "Done")
-    put!("b", "MT-2", "Todo")
-    put!("c", "MT-3", "Backlog")
-    put!("d", "MT-4", "Done")
-    put!("e", "MT-5", "Todo")
+    # Each sub-ticket's record names the epic as its parent.
+    epic = %{identifier: "MT-0"}
+    put!("p", "MT-0", "Waiting on sub-tickets")
+    put!("a", "MT-1", "Done", parent: epic)
+    put!("b", "MT-2", "Todo", parent: epic)
+    put!("c", "MT-3", "Backlog", parent: epic)
+    put!("d", "MT-4", "Done", parent: epic)
+    put!("e", "MT-5", "Todo", parent: epic)
+    # MT-6 has a record no read filed yet: it holds no phase, so it is given none.
+    put!("g", "MT-6", nil, parent: epic)
 
     entries = [
       %{key: "s1", identifier: "MT-1", title: "One", ask: "One.", after: []},
@@ -55,7 +54,8 @@ defmodule SymphonyElixir.Dispatch.DependsOn.BackfillTest do
     # A follow-up that is no sub-ticket (a plain ticket's related one) depends on nothing.
     {:ok, _event} = TicketEvents.record(@repo, "p", "ticket.filed", %{identifier: "MT-77", kind: "follow_up", by: "conductor", title: "Related"})
     # A parent with sub-tickets and no plan gives none.
-    put!("q", "MT-10", "Waiting on sub-tickets", sub_issues: [%{id: "b", identifier: "MT-2", state: "Todo"}])
+    put!("q", "MT-10", "Waiting on sub-tickets")
+    put!("h", "MT-11", "Todo", parent: %{identifier: "MT-10"})
     :ok
   end
 

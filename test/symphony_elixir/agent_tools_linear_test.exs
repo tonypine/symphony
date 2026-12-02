@@ -1124,12 +1124,12 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert_received {:linear_called, _mutation, %{input: %{"stateId" => "state-todo", "parentId" => "issue-parent-uuid"}}}
 
       # The new issue goes on Symphony's records from the create's answer, under the issue that split
-      # it off, which lists it; nothing reads it back. It depends on its sibling; the issue that split
+      # it off, which its record names as parent; nothing reads it back. It depends on its sibling; the issue that split
       # it off depends on it. No Linear relation is written.
       filed = "issue-new" |> RunStore.get_ticket_state() |> TicketState.normalize()
       assert {filed.repo_key, filed.issue_identifier, filed.observed_from} == {"repo-a", "TP-999", :filed}
       assert filed.parent.identifier == "TP-500"
-      assert Enum.any?(RunStore.get_ticket_state("issue-parent-uuid").sub_issues, &(&1.id == "issue-new"))
+      assert [%{id: "issue-new", identifier: "TP-999"}] = TicketState.sub_tickets(RunStore.list_all_ticket_states(), "TP-500")
       refute_received {:linear_called, "query SymphonyLinearIssuesById" <> _rest, _variables}
       assert depends_on("issue-new") == [{"issue-old", "TP-50"}]
       assert depends_on("issue-parent-uuid") == [{"issue-new", "TP-999"}]

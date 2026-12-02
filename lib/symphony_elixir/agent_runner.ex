@@ -1913,16 +1913,22 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp warn_if_pr_url_lost(_refreshed_issue, _run_context), do: :ok
 
+  defp recorded_sub_tickets(record) do
+    records = List.wrap(with({:error, _reason} <- RunStore.list_all_ticket_states(), do: []))
+    TicketState.sub_tickets(records, record.issue_identifier)
+  end
+
   # What the run knows of its ticket after a turn, or once its machine steps ran, is Symphony's record
   # of it: the run keeps the ticket it started with (its repo key, its description, its pull request)
-  # and takes the record's phase as its state and the record's sub-tickets. `:none` for a ticket with
+  # and takes the record's phase as its state and its sub-tickets as their own records say them
+  # (`TicketState.sub_tickets/2`). `:none` for a ticket with
   # no record, such as a pull request's run, one whose record holds no phase, or one whose record
   # can't be read: nothing says it is still active, so the run ends, and the orchestrator dispatches
   # it again from its record.
   defp recorded_issue(%Issue{id: issue_id} = issue) do
     with %{} = record <- RunStore.get_ticket_state(issue_id),
          %{phase: phase} = record when is_binary(phase) <- TicketState.normalize(record) do
-      {:ok, %{issue | state: phase, sub_issues: record.sub_issues}}
+      {:ok, %{issue | state: phase, sub_issues: recorded_sub_tickets(record)}}
     else
       _no_phase -> :none
     end

@@ -3312,7 +3312,6 @@ defmodule SymphonyElixir.DirectorMovesTest do
       title: issue.title,
       phase: issue.state,
       labels: issue.labels,
-      sub_issues: issue.sub_issues,
       parent: issue.parent,
       description: issue.description,
       priority: issue.priority,
@@ -3324,6 +3323,18 @@ defmodule SymphonyElixir.DirectorMovesTest do
       nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: issue.id}, fields))
       _record -> :ok = RunStore.update_ticket_state(issue.id, fields)
     end
+
+    # Each of its sub-issues is a record of its own, which names it as parent and holds its state.
+    for %{id: sub_id} = sub when is_binary(sub_id) <- List.wrap(issue.sub_issues) do
+      child = %{issue_identifier: sub.identifier, phase: sub.state, parent: %{identifier: issue.identifier}}
+
+      case RunStore.get_ticket_state(sub_id) do
+        nil -> :ok = RunStore.put_ticket_state(Map.merge(%{repo_key: repo_key, issue_id: sub_id}, child))
+        _record -> :ok = RunStore.update_ticket_state(sub_id, child)
+      end
+    end
+
+    :ok
   end
 
   defp conductor_ticket!(phase) do

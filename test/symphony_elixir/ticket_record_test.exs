@@ -47,15 +47,35 @@ defmodule SymphonyElixir.TicketRecordTest do
     assert {:ok, []} = TicketRecord.fetch_many([])
   end
 
-  test "a parent's sub-issues are in the phase their own records hold, and one filed later joins them" do
-    # The parent's record kept the state its sub-ticket was filed with, and never heard of the other.
+  test "a parent's sub-issues are the tickets whose record names it as parent, each in its own record's phase" do
+    # A record an older build wrote still holds the list Linear gave, with the state the sub-ticket
+    # was filed in: nothing reads it.
     record!("rec-parent", "TP-920", %{phase: "Waiting on sub-tickets", sub_issues: [%{id: "rec-child", identifier: "TP-921", state: "Todo"}]})
-    record!("rec-child", "TP-921", %{phase: "Done"})
-    record!("rec-later", "TP-922", %{phase: "In Progress", parent: %{identifier: "TP-920"}})
+    record!("rec-child", "TP-921", %{phase: "Done", parent: %{identifier: "TP-920"}, created_at: ~U[2026-10-01 09:00:00Z]})
+    record!("rec-later", "TP-922", %{phase: "In Progress", parent: %{identifier: "TP-920"}, created_at: ~U[2026-10-02 09:00:00Z]})
 
     expected = [%{id: "rec-child", identifier: "TP-921", state: "Done"}, %{id: "rec-later", identifier: "TP-922", state: "In Progress"}]
     assert {:ok, %Issue{sub_issues: ^expected}} = TicketRecord.fetch("rec-parent")
     assert {:ok, [%Issue{sub_issues: ^expected}, %Issue{id: "rec-child", sub_issues: []}]} = TicketRecord.fetch_many(["rec-parent", "rec-child"])
+  end
+
+  test "a parent whose sub-tickets are all Done reads as having no open sub-ticket, and a sub-ticket's move is seen at once" do
+    record!("rec-parent", "TP-920", %{phase: "Waiting on sub-tickets"})
+    record!("rec-a", "TP-921", %{phase: "Done", parent: %{identifier: "TP-920"}})
+    record!("rec-b", "TP-922", %{phase: "Todo", parent: %{identifier: "TP-920"}})
+
+    assert {:ok, parent} = TicketRecord.fetch("rec-parent")
+    assert [%{identifier: "TP-922"}] = Issue.open_sub_issues(parent, ["Done", "Canceled"])
+
+    # The sub-ticket's own record is the only thing written.
+    :ok = SymphonyElixir.TicketSignals.record_phase("default", "rec-b", "Done")
+    assert {:ok, parent} = TicketRecord.fetch("TP-920")
+    assert Issue.open_sub_issues(parent, ["Done", "Canceled"]) == []
+    assert RunStore.get_ticket_state("rec-parent").sub_issues == []
+
+    :ok = SymphonyElixir.TicketSignals.record_phase("default", "rec-a", "Rework")
+    assert {:ok, %Issue{sub_issues: sub_issues}} = TicketRecord.fetch("rec-parent")
+    assert Enum.sort(Enum.map(sub_issues, &{&1.identifier, &1.state})) == [{"TP-921", "Rework"}, {"TP-922", "Done"}]
   end
 
   defmodule HalfFailingStore do

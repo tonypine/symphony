@@ -415,7 +415,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   defp create_or_adopt(entry, {done, failure, left}, _context), do: {done ++ [entry], failure, left}
 
-  # The sub-tickets the ticket's record lists under it, each read from its own record, with the
+  # The ticket's sub-tickets (the tickets whose record names it as parent), each read from its own record, with the
   # title a plan entry would name it by: the one it was filed under from this ticket
   # (`ticket.filed`), else its own.
   defp left_behind(%Issue{id: issue_id}, opts) do
@@ -825,7 +825,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   defp keyed?(event, prefix), do: event.type == "note" and is_binary(event.idempotency) and String.starts_with?(event.idempotency, prefix)
 
   @doc """
-  Whether the ticket `issue_id` has sub-tickets, as its record lists them: then every Conductor turn
+  Whether the ticket `issue_id` has sub-tickets (tickets whose record names it as parent): then every Conductor turn
   on it but Grooming reads the one form that changes them (`SymphonyElixir.Conductor.Answer`'s `tree`).
   """
   @spec family?(String.t()) :: boolean()
@@ -1307,12 +1307,12 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   defp plan_keys(identifiers, entries), do: for(%{identifier: identifier, key: key} <- entries, identifier in identifiers, do: key)
 
-  # The ticket's sub-tickets as its record lists them: each identifier with its id and state.
+  # The ticket's sub-tickets, as the records that name it as parent say them (`TicketRecord.fetch/2`):
+  # each identifier with its id and state.
   defp known_children(issue_id) do
-    record = RunStore.get_ticket_state(issue_id)
-
-    for %{id: id, identifier: identifier} = sub <- List.wrap(is_map(record) && Map.get(record, :sub_issues)), into: %{} do
-      {identifier, %{id: id, state: Map.get(sub, :state)}}
+    case TicketRecord.fetch(issue_id) do
+      {:ok, %Issue{sub_issues: sub_issues}} -> for %{id: id, identifier: identifier} = sub <- sub_issues, into: %{}, do: {identifier, %{id: id, state: Map.get(sub, :state)}}
+      {:error, _reason} -> %{}
     end
   end
 

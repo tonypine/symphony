@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Conductor.Grooming do
   require Logger
 
   alias SymphonyElixir.Conductor.{Answer, Facts, Tree}
-  alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection}
+  alias SymphonyElixir.{Config, DesignAttachments, RunStore, TicketEvents, TicketPlan, TicketProjection, TicketRecord}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.{Tracker, Workspace, WorkspaceCleanup}
@@ -270,15 +270,16 @@ defmodule SymphonyElixir.Conductor.Grooming do
 
   defp normalize(state), do: state |> String.trim() |> String.downcase()
 
-  # The sub-tickets the ticket already has, each once: the issue's, and its record's.
+  # The sub-tickets the ticket already has, each once: the issue's, and the ones the records name
+  # now (`TicketRecord.fetch/2`).
   defp sub_tickets(%Issue{id: issue_id, sub_issues: sub_issues}) do
     recorded =
-      case RunStore.get_ticket_state(issue_id) do
-        %{sub_issues: recorded} -> recorded
-        _none -> []
+      case TicketRecord.fetch(issue_id) do
+        {:ok, %Issue{sub_issues: recorded}} -> recorded
+        {:error, _reason} -> []
       end
 
-    listed = List.wrap(if(is_list(sub_issues), do: sub_issues)) ++ List.wrap(if(is_list(recorded), do: recorded))
+    listed = List.wrap(if(is_list(sub_issues), do: sub_issues)) ++ recorded
     for(%{identifier: identifier} = sub <- listed, is_binary(identifier), do: sub) |> Enum.uniq_by(& &1.identifier)
   end
 

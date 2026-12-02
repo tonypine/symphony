@@ -8,9 +8,9 @@ defmodule SymphonyElixir.Home.Queue do
   - Not in work: it holds no slot, no run works on it, and no ancestor of it does: a ticket under a
     slot's holder runs through that slot (`SymphonyElixir.Dispatch.Slots`), so its slot card holds
     it. Backlog tickets are rows too; the row's `phase` tells them apart.
-  - A ticket's parent is its record's, else the one whose record lists it among its sub-issues
-    (`SymphonyElixir.Dispatch.Queue.parents/1`), so a sub-ticket that never ran sits under its
-    parent and not at the top level.
+  - A ticket's parent is the one its own record names (`SymphonyElixir.Dispatch.Queue.parents/1`),
+    which the read that files it writes, so a sub-ticket that never ran sits under its parent and
+    not at the top level.
   - Each row has its position: `path`, the top-level number and then its number inside each parent
     down to it (`[6, 1]`), `number` the same as text (`"6.1"`), and `parent`, the identifier of the
     row it sits under. The numbers are counted over the whole queue before a filter and a page, so a
@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Home.Queue do
     taken = kept |> Enum.drop(page.offset) |> Enum.take(page.limit)
     next = page.offset + length(taken)
     by_id = Map.new(records, &{&1.issue_id, &1})
-    page_ctx = %{records: records, live: live, moves: Keyword.get(opts, :moves), index: SubTickets.index(records, parents)}
+    page_ctx = %{records: records, live: live, moves: Keyword.get(opts, :moves), index: SubTickets.index(records)}
 
     %{
       rows: Enum.map(taken, &page_row(&1, Map.fetch!(by_id, &1.issue_id), page_ctx)),
@@ -117,7 +117,7 @@ defmodule SymphonyElixir.Home.Queue do
       |> Enum.sort_by(&{Map.fetch!(places, &1.issue_id), &1.issue_identifier || ""})
 
     queued_ids = MapSet.new(queued, & &1.issue_id)
-    ctx = %{by_id: by_id, parent_ids: parent_ids, terminal: terminal, index: SubTickets.index(records, parents)}
+    ctx = %{by_id: by_id, parent_ids: parent_ids, terminal: terminal, index: SubTickets.index(records)}
 
     queued
     |> Enum.map_reduce(%{}, fn record, numbers -> number(record, queued_ids, numbers, ctx) end)
