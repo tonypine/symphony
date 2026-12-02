@@ -185,7 +185,8 @@ defmodule SymphonyElixir.ReleaseGateTest do
   test "the fix ticket it just filed is in Symphony's record at once, in Todo: the next failure is added to it, with no Linear call",
        %{opts: opts} do
     path = Workflow.workflow_file_path()
-    write_workflow_file!(path, repos: [[key: "cycle", workflow: path, team: "MOT", default: true], [key: "symphony", workflow: path, team: "TP"]])
+    repos = [[key: "cycle", workflow: path, team: "MOT", default: true], [key: "symphony", workflow: path, team: "TP"]]
+    write_workflow_file!(path, repos: repos)
 
     opts =
       Keyword.merge(opts,

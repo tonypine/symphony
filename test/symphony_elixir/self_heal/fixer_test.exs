@@ -258,7 +258,8 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
       end)
 
       affected = ["affected-id", "affected-2"]
-      assert [fix] = for(record <- RunStore.list_all_ticket_states(), record.issue_id not in affected, do: TicketState.normalize(record))
+      records = RunStore.list_all_ticket_states()
+      assert [fix] = for(record <- records, record.issue_id not in affected, do: TicketState.normalize(record))
       assert fix.title == "Self-heal: repair the qa_environment block"
       assert {fix_id, evidence} = Process.get(:comment)
       assert fix_id == fix.issue_id

@@ -78,7 +78,6 @@ defmodule SymphonyElixir.TicketCreation do
     depends_on: [],
     dependency_names: %{},
     place: :end,
-    phase: @todo,
     labels: [],
     team: nil,
     project: nil,
@@ -109,14 +108,15 @@ defmodule SymphonyElixir.TicketCreation do
   `fields`, already checked by the caller: `repo`, `title`, `ask` (the description), `priority`
   (Linear's 0 to 4, or nil), and optionally `parent` (its `identifier` and `title`, nil for a ticket
   of its own), `depends_on` (`{issue_id, kind}` pairs stored with the record), `place` (as `create/2`
-  takes it, `:end` by default), `phase` (`Todo` by default; a plan's sub-ticket starts in `Backlog`,
-  where it waits for the plan's approval), `labels` (set on the Linear issue once it exists),
+  takes it, `:end` by default), `labels` (set on the Linear issue once it exists),
   `assignee` (a Linear user id; the user the repo's route polls with by default), `team` and
   `project` (the Linear team, `%{key: key}`, and project, `%{id | slug_id | name: value}`, the issue
   goes to; the repo's first routed ones by default), `ask_opts` (how the ask is recorded,
   `SymphonyElixir.TicketPlan.record_ask/4`'s options, `[source: "control"]` by default; nil records
   none) and `filed_from` (`{payload, opts}`: the new ticket's `ticket.filed_from`, recorded on it
   before its Linear issue is created, so the copy can link a follow-up to the ticket it came from).
+  Every ticket filed starts in `Todo`, whatever ticket files it: none starts in `Backlog`, and a
+  ticket that waits on others is held by its stored dependencies (the `:depends_on` gate).
   `{:ok, record}` (the new ticket's normalized record) or `{:error, reason}` with nothing written.
   """
   @spec file(map(), keyword()) :: {:ok, TicketState.t()} | {:error, error()}
@@ -311,7 +311,7 @@ defmodule SymphonyElixir.TicketCreation do
         observed_from: :created,
         updated_at: now
       })
-      |> TicketState.put_phase(request.phase, now, :symphony)
+      |> TicketState.put_phase(@todo, now, :symphony)
       |> TicketState.mark_projection(:linear_issue, nil, now)
     end
 

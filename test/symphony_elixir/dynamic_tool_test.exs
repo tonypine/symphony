@@ -1230,7 +1230,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
 
       response = DynamicTool.execute("linear.create_subissue", %{title: "Slice", description: "body", priority: 3}, opts)
       assert response["success"] == true
-      assert %{"issue" => %{"identifier" => identifier, "url" => nil, "state" => %{"name" => "Backlog"}}} = Jason.decode!(response["output"])
+      assert %{"issue" => %{"identifier" => identifier, "url" => nil, "state" => %{"name" => "Todo"}}} = Jason.decode!(response["output"])
 
       response = DynamicTool.execute("linear_create_subissue", %{"title" => "Slice", "description" => "body"}, opts)
       assert %{"error" => %{"code" => "duplicate_subissue", "identifier" => ^identifier, "message" => message}} = Jason.decode!(response["output"])

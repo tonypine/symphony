@@ -115,7 +115,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_create_subissue",
       "description" =>
-        "Create a child ticket of the current issue. Symphony creates it in its own record at once, with a Symphony identifier, and creates its Linear issue afterwards, in the current issue's team and project and assigned to its assignee: the answer names the new identifier, and its URL stays empty until the Linear issue exists. On a plan ticket the new ticket lands in Backlog, where the plan's approval promotes it; on any other ticket it lands in Todo and the current issue is marked blocked by it, so the new ticket lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency with the new ticket, and holds it until they are done. A title this run already filed under the current issue is refused.",
+        "Create a child ticket of the current issue. Symphony creates it in its own record at once, with a Symphony identifier, and creates its Linear issue afterwards, in the current issue's team and project and assigned to its assignee: the answer names the new identifier, and its URL stays empty until the Linear issue exists. It lands in Todo whatever ticket files it, a plan ticket included. On any ticket but a plan ticket the current issue is marked blocked by it, so the new ticket lands first and the current one continues once it is done. Without `priority` it inherits the current issue's. Pass `blocked_by` with the identifiers of earlier sibling sub-issues it depends on: Symphony stores each as a dependency with the new ticket, and holds it until they are done. A title this run already filed under the current issue is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -140,7 +140,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "name" => "linear_update_subissue",
       "description" =>
-        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (promoted by the plan's approval, or filed in Todo by a run of a ticket that is not a plan) is refused.",
+        "Change a Backlog sub-issue of the current Linear issue to bring a plan in line with review comments: set `blocked_by` to the complete list of sibling sub-issues that block it, or cancel it with `cancel_reason` (posted on it first). A sub-issue outside Backlog (every sub-issue Symphony files now starts in Todo) is refused.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -1978,7 +1978,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "scope_argument_rejected",
         "message" =>
-          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Backlog for a plan ticket and in Todo otherwise; team, project, parent, assignee, and state arguments are not accepted."
+          "linear_create_subissue always creates a child of the current issue in its team and project, assigned to its assignee, in Todo; team, project, parent, assignee, and state arguments are not accepted."
       }
     }
   end

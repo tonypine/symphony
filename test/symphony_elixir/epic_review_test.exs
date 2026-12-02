@@ -197,7 +197,8 @@ defmodule SymphonyElixir.EpicReviewTest do
     parent = %{identifier: "TP-823"}
 
     for %{id: id, identifier: identifier} <- children do
-      :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: id, issue_identifier: identifier, phase: "Todo", parent: parent})
+      record = %{repo_key: @repo_key, issue_id: id, issue_identifier: identifier, phase: "Todo", parent: parent}
+      :ok = RunStore.put_ticket_state(record)
     end
   end
 
@@ -296,8 +297,10 @@ defmodule SymphonyElixir.EpicReviewTest do
   defp created_subissues do
     RunStore.list_all_ticket_states()
     |> Enum.map(&SymphonyElixir.TicketState.normalize/1)
-    |> Enum.filter(&match?(%{parent: %{identifier: @issue_id}}, &1))
-    |> Enum.sort_by(&{&1.created_at, &1.issue_identifier}, fn {a, x}, {b, y} -> DateTime.compare(a, b) == :lt or (a == b and x <= y) end)
+    |> Enum.filter(&(match?(%{parent: %{identifier: @issue_id}}, &1) or match?(%{parent: %{identifier: "TP-823"}}, &1)))
+    |> Enum.sort_by(&{&1.created_at, &1.issue_identifier}, fn {a, x}, {b, y} ->
+      DateTime.compare(a, b) == :lt or (a == b and x <= y)
+    end)
     |> Enum.map(fn record ->
       %{
         "id" => record.issue_id,
@@ -796,6 +799,9 @@ defmodule SymphonyElixir.EpicReviewTest do
       })
 
       children!([%{id: "child-1", identifier: "TP-824", state: "Done"}])
+      # The epic's record names it, so its sub-tickets (the records that name it as parent) are found.
+      epic_record = %{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-823", phase: "Waiting on sub-tickets"}
+      :ok = RunStore.put_ticket_state(epic_record)
       assert :ok = run(epic())
 
       assert [input] = created_subissues()

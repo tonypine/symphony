@@ -1,10 +1,12 @@
 defmodule SymphonyElixir.Conductor.GroomingTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketIssuer, TicketPlan}
-  alias SymphonyElixir.{TicketRecord, TicketState, Workspace}
+  alias SymphonyElixir.{Conductor, Questions, SubIssueWait, TicketChecks, TicketEvents, TicketPlan, Workspace}
   alias SymphonyElixir.Conductor.{Facts, Grooming}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.TicketIssuer
+  alias SymphonyElixir.TicketRecord
+  alias SymphonyElixir.TicketState
 
   @on %Schema.Conductor{enabled: true}
 

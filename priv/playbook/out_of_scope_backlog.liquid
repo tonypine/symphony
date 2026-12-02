@@ -7,15 +7,16 @@ vars: []
 Use `linear_create_subissue` to file new work. It always creates a child of the
 current issue in Symphony's record at once, with a Symphony identifier, which it
 answers with; its Linear issue is created afterwards, in the same team and
-project, assigned to the same assignee. Where it lands depends on the current
-issue:
+project, assigned to the same assignee. Where it lands, and what it
+holds:
 
-- A plan ticket's sub-issue lands in `Backlog`, where it waits for the plan's
-  approval, which promotes it to `Todo`.
-- Any other ticket's sub-issue lands in `Todo`, and the current issue is marked
-  blocked by it: the new ticket lands first, and the current issue waits for it
-  and then continues in its phase on its own. The turn in flight finishes; the
-  next run waits. If Symphony can't store that dependency, the tool says so after the new
+- Every sub-issue lands in `Todo`, a plan ticket's included; the siblings it
+  names in `blocked_by` are stored as its dependencies, and Symphony holds it
+  until they are done.
+- On any ticket but a plan ticket, the current issue is marked blocked by it:
+  the new ticket lands first, and the current issue waits for it and then
+  continues in its phase on its own. The turn in flight finishes; the next run
+  waits. If Symphony can't store that dependency, the tool says so after the new
   issue exists: mark the current issue blocked by it with
   `linear_add_blocked_by`.
 

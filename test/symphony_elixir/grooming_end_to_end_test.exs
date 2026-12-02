@@ -227,7 +227,9 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     parent_identifier = issue.identifier
     assert %{shape: "split", sub_tickets: [%{identifier: first_identifier}, planned]} = TicketPlan.current(issue_id)
     second_identifier = planned.identifier
-    assert [%{id: first_id}, %{id: second_id}] = SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), RunStore.get_ticket_state(issue_id).issue_identifier)
+    parent_identifier = RunStore.get_ticket_state(issue_id).issue_identifier
+    records = RunStore.list_all_ticket_states()
+    assert [%{id: first_id}, %{id: second_id}] = SymphonyElixir.TicketState.sub_tickets(records, parent_identifier)
     first = first_id |> RunStore.get_ticket_state() |> TicketState.normalize()
     second = second_id |> RunStore.get_ticket_state() |> TicketState.normalize()
     assert %{phase: "Todo", title: "The API", issue_identifier: ^first_identifier, parent: parent} = first
@@ -238,6 +240,7 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     # Their Linear issues are created from the record afterwards, under the parent's, in Todo.
     first_title = "#{first_identifier} The API"
     second_title = "#{second_identifier} The list"
+
     for title <- [first_title, second_title] do
       assert_receive {:memory_tracker_issue_created, _linear_id, %{title: ^title} = attrs}, 2_000
       assert %{parent_id: ^issue_id, state: "Todo"} = attrs
@@ -262,7 +265,12 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
     assert grooming_prompt =~ "this turn is Grooming"
 
     # A dispatch that finds it again holds it: a groomed ticket in the waiting state gets no run.
-    waiting = %{issue | state: @waiting, sub_issues: Enum.map(SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), RunStore.get_ticket_state(issue_id).issue_identifier), &Map.put(&1, :state, "Todo"))}
+    waiting = %{
+      issue
+      | state: @waiting,
+        sub_issues: Enum.map(SymphonyElixir.TicketState.sub_tickets(RunStore.list_all_ticket_states(), RunStore.get_ticket_state(issue_id).issue_identifier), &Map.put(&1, :state, "Todo"))
+    }
+
     assert SubIssueWait.held?(waiting, ["Done", "Canceled"], Config.settings!())
     state = Orchestrator.dispatch_chosen_issues_for_test([waiting], orchestrator_state())
     assert state.running == %{}

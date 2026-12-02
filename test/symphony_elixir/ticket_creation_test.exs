@@ -97,8 +97,8 @@ defmodule SymphonyElixir.TicketCreationTest do
   @scope {:ok, %{"assignee" => %{"id" => %{"in" => ["user-1"]}}}}
   def scope(_repo), do: Application.get_env(:symphony_elixir, :ticket_creation_scope, @scope)
 
-  @env_keys [:ticket_creation_test, :ticket_creation_create, :ticket_creation_by_id, :ticket_creation_update, :ticket_creation_label] ++
-              [:ticket_creation_teams, :ticket_creation_scope, :ticket_creation_during]
+  @env_keys [:ticket_creation_test, :ticket_creation_create, :ticket_creation_by_id, :ticket_creation_update] ++
+              [:ticket_creation_label, :ticket_creation_teams, :ticket_creation_scope, :ticket_creation_during]
 
   setup do
     :ok = RunStore.clear()
@@ -606,10 +606,10 @@ defmodule SymphonyElixir.TicketCreationTest do
     end
 
     test "its Linear issue goes to the team, project and owner on the record, with its labels and state", %{repo_key: repo_key} do
-      fields = filing(repo_key, %{phase: "Backlog", labels: ["tech debt", "infra"], team: %{key: "OPS"}, project: %{id: "proj-7"}, assignee: "user-9", ask_opts: nil})
-      {:ok, %{issue_id: issue_id}} = TicketCreation.file(fields, linear: :sync, linear_opts: @linear_opts)
+      scope = %{labels: ["tech debt", "infra"], team: %{key: "OPS"}, project: %{id: "proj-7"}, assignee: "user-9", ask_opts: nil}
+      {:ok, %{issue_id: issue_id}} = TicketCreation.file(filing(repo_key, scope), linear: :sync, linear_opts: @linear_opts)
 
-      assert_received {:create_issue, %{team: "OPS", project: "proj-7", assignee_id: "user-9", state: "Backlog", priority: 2}}
+      assert_received {:create_issue, %{team: "OPS", project: "proj-7", assignee_id: "user-9", state: "Todo", priority: 2}}
       assert_received {:add_issue_label, ^issue_id, "tech debt"}
       assert_received {:add_issue_label, ^issue_id, "infra"}
       assert TicketPlan.ask(issue_id) == []

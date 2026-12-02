@@ -5,6 +5,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.TicketEvents
@@ -1012,14 +1013,13 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
     end
   end
 
-  describe "create_subissue_in_state/4" do
-    test "files the child in Symphony's record in the named state, its Linear copy behind, and records it like any sub-issue" do
+  describe "create_follow_up/3" do
+    test "files the child in Symphony's record in Todo, its Linear copy behind, and records it like any sub-issue" do
       %{comment_registry: registry} = context = parent!()
 
       assert {:ok, %{"issue" => issue}} =
-               Linear.create_subissue_in_state(
+               Linear.create_follow_up(
                  context,
-                 "Todo",
                  %{"title" => "Epic review fails: the export button is missing", "description" => "What the review found."},
                  @no_linear
                )
@@ -1049,10 +1049,10 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       context = parent!(%{priority: 1})
 
       assert {:ok, %{"issue" => %{"id" => inherited}}} =
-               Linear.create_subissue_in_state(context, "Todo", %{"title" => "No export", "description" => "body"}, @no_linear)
+               Linear.create_follow_up(context, %{"title" => "No export", "description" => "body"}, @no_linear)
 
       assert {:ok, %{"issue" => %{"id" => explicit}}} =
-               Linear.create_subissue_in_state(context, "Todo", %{"title" => "A low one", "description" => "body", "priority" => 4}, @no_linear)
+               Linear.create_follow_up(context, %{"title" => "A low one", "description" => "body", "priority" => 4}, @no_linear)
 
       assert {record!(inherited).priority, record!(explicit).priority} == {1, 4}
     end
@@ -1072,7 +1072,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           assert {:ok, %{"issue" => %{"id" => id, "identifier" => identifier, "url" => nil}}} =
-                   Linear.create_subissue_in_state(context, "Todo", %{"title" => "Export", "description" => "body"}, sync)
+                   Linear.create_follow_up(context, %{"title" => "Export", "description" => "body"}, sync)
 
           send(self(), {:filed, id, identifier})
         end)
@@ -1099,7 +1099,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       refusing = [creation: [linear: :later, store: RefusingStore]] ++ Keyword.take(@no_linear, [:linear_client])
 
       assert {:error, {:subissue_not_created, message}} =
-               Linear.create_subissue_in_state(context, "Todo", %{"title" => "Export", "description" => "body"}, refusing)
+               Linear.create_follow_up(context, %{"title" => "Export", "description" => "body"}, refusing)
 
       assert message =~ "disk_full"
       assert Linear.CommentRegistry.created_subissues(registry) == %{}
@@ -1129,17 +1129,37 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert Linear.CommentRegistry.created_subissues(registry) == %{identifier => child.issue_id}
     end
 
-    test "a plan run's sub-issue lands in Backlog and holds nothing back" do
+    test "a plan ticket's sub-issue lands in Todo, never Backlog, and the plan does not depend on it" do
       for label <- ["plan", "Breakdown"] do
         context = parent!(%{labels: ["type:feature", label]})
 
         assert {:ok, %{"issue" => issue}} = Linear.create_subissue(context, %{"title" => "Slice for #{label}", "description" => "body"}, @no_linear)
 
-        assert record!(issue["id"]).phase == "Backlog"
-        assert issue["state"] == %{"name" => "Backlog"}
+        assert record!(issue["id"]).phase == "Todo"
+        assert issue["state"] == %{"name" => "Todo"}
         refute Map.has_key?(issue, "blocks")
         assert depends_on("issue-parent") == []
       end
+    end
+
+    test "a plan ticket's sub-issue is created in Todo with its blocked_by siblings stored, and the dependency gate holds it until they are done" do
+      first = TicketState.new("repo-a", "issue-first", %{issue_identifier: "TP-51", parent: %{identifier: "TP-500"}})
+      :ok = first |> TicketState.put_phase("Todo") |> RunStore.put_ticket_state()
+      context = parent!(%{labels: ["plan"]})
+
+      assert {:ok, %{"issue" => issue}} =
+               Linear.create_subissue(context, %{"title" => "Second slice", "description" => "After the first.", "blocked_by" => ["TP-51"]}, @no_linear)
+
+      # Created in Todo with the dependency already stored: never in Backlog, never moved later.
+      child = record!(issue["id"])
+      assert child.phase == "Todo"
+      assert child.observed_from == :created
+      assert depends_on(child.issue_id) == [{"issue-first", "TP-51"}]
+      assert [{%{issue_id: "issue-first", kind: :done}, _record}] = DependsOn.open_for(child.issue_id)
+
+      # Once the sibling is done, the gate lets it through.
+      :ok = first |> TicketState.put_phase("Done") |> RunStore.put_ticket_state()
+      assert DependsOn.open_for(child.issue_id) == []
     end
 
     test "names the created issue when the issue that split it off cannot be made to depend on it" do
@@ -1171,7 +1191,7 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert {:ok, %{"issue" => %{"id" => id}}} = Linear.create_subissue(context, %{"title" => "Follow-up", "description" => ""}, @no_linear)
 
       child = record!(id)
-      assert {child.team, child.project, child.assignee, child.priority, child.phase} == {nil, nil, nil, nil, "Backlog"}
+      assert {child.team, child.project, child.assignee, child.priority, child.phase} == {nil, nil, nil, nil, "Todo"}
     end
 
     test "a run whose ticket has no record files nothing" do
@@ -1238,7 +1258,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
 
     test "a breakdown run makes each sub-issue depend on the earlier ones it follows, stored with it" do
       tracked!(%{"issue-old" => "TP-50"})
-      %{comment_registry: registry} = context = parent!(%{labels: ["plan"], sub_issues: [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]})
+      subs = [%{id: "issue-old", identifier: "TP-50", state: "Backlog"}]
+      %{comment_registry: registry} = context = parent!(%{labels: ["plan"], sub_issues: subs})
 
       create = fn title, blocked_by ->
         attrs = %{"title" => title, "description" => "Depends on: #{Enum.join(blocked_by, ", ")}", "blocked_by" => blocked_by}
@@ -1256,7 +1277,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert depends_on(b["id"]) == [{a["id"], a["identifier"]}, {"issue-old", "TP-50"}]
       assert depends_on(final["id"]) == [{a["id"], a["identifier"]}, {b["id"], b["identifier"]}]
 
-      assert Linear.CommentRegistry.created_subissues(registry) == %{a["identifier"] => a["id"], b["identifier"] => b["id"], final["identifier"] => final["id"]}
+      created = %{a["identifier"] => a["id"], b["identifier"] => b["id"], final["identifier"] => final["id"]}
+      assert Linear.CommentRegistry.created_subissues(registry) == created
     end
 
     test "accepts a sub-issue this run created before the parent's record lists it" do
