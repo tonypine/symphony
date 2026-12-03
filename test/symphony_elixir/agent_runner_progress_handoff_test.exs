@@ -772,8 +772,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
       summary: "s",
       text: "t",
       checks: [
-        %{id: "c1", kind: "qa", statement: "The usage windows show.", proof: "qa", action: "Open it", expect: "They show"},
-        %{id: "c2", kind: "outcome", statement: "The usage is read.", proof: "ci"}
+        %{id: "c1", kind: "qa", statement: "The usage windows show.", proof: "qa", action: "Open it", expect: "They show"}
       ],
       size: %{tokens: 1, runs: 1}
     }
