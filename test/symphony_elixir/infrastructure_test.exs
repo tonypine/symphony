@@ -262,14 +262,12 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, {:not_found, "pac_none"}} = Infrastructure.remove_provider_account("pac_none")
 
       host = owned_host!()
-      assert {:error, {:account_in_use, [host_id]}} = Infrastructure.remove_provider_account("pac_owned")
-      assert host_id == host.id
+      assert {:error, {:account_in_use, ["windows-vm"]} = in_use} = Infrastructure.remove_provider_account("pac_owned")
+      assert Infrastructure.refusal_message(in_use) == "windows-vm still uses this account."
 
       domain = cloudflare_account!()
       {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id, domain: %{name: "mayor.com.br", domain_provider_account_id: domain.id}})
-      [environment] = Infrastructure.list_environments("mayor-profile")
-      assert {:error, {:account_in_use, [environment_id]}} = Infrastructure.remove_domain_provider_account(domain.id)
-      assert environment_id == environment.id
+      assert {:error, {:account_in_use, ["mayor-profile production"]}} = Infrastructure.remove_domain_provider_account(domain.id)
 
       {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id})
       assert {:ok, %{id: removed}} = Infrastructure.remove_domain_provider_account(domain.id)
@@ -304,6 +302,34 @@ defmodule SymphonyElixir.InfrastructureTest do
       cloudflare = %{name: "Cloudflare", credentials: %{api_token: @cloudflare_token}, zones: ["mayor.com.br"]}
       {:ok, domain} = Infrastructure.add_domain_provider_account("dpv_cloudflare", cloudflare)
       assert {domain.credential_check, domain.credential_check_reason, domain.zones} == {"refused", "The API token was refused (401).", ["mayor.com.br"]}
+    end
+
+    test "an add that requires an accepted check keeps nothing when the provider refuses, and keeps the account when it accepts" do
+      providers_answer(:refuse)
+      before = {Infrastructure.list_provider_accounts(), Infrastructure.list_domain_provider_accounts(), read(fn -> Store.all(Secret) end)}
+      events = Infrastructure.events()
+
+      attrs = %{name: "Magalu · main", credentials: %{api_key: @magalu_key}, require_accepted_check: true}
+      assert {:error, {:credential_refused, "The API key was refused (401)."} = refused} = Infrastructure.add_provider_account("prv_magalu", attrs)
+      assert Infrastructure.refusal_message(refused) == "The API key was refused (401)."
+
+      domain = %{"name" => "Cloudflare", "credentials" => %{"api_token" => @cloudflare_token}, "require_accepted_check" => true}
+      assert {:error, {:credential_refused, "The API token was refused (401)."}} = Infrastructure.add_domain_provider_account("dpv_cloudflare", domain)
+
+      assert {Infrastructure.list_provider_accounts(), Infrastructure.list_domain_provider_accounts(), read(fn -> Store.all(Secret) end)} == before
+      assert Infrastructure.events() == events
+
+      providers_answer(:accept)
+      assert {:ok, %{credential_check: "ok"} = account} = Infrastructure.add_provider_account("prv_magalu", attrs)
+      refute Map.has_key?(account, :require_accepted_check)
+    end
+
+    test "refusal_message words a refused credential and an account in use, and nothing else" do
+      assert Infrastructure.refusal_message({:credential_refused, "The provider could not be reached."}) == "The provider could not be reached."
+      assert Infrastructure.refusal_message({:account_in_use, ["br-se1-a", "sp-a"]}) == "br-se1-a, sp-a still use this account."
+      assert Infrastructure.refusal_message({:account_in_use, []}) == nil
+      assert Infrastructure.refusal_message({:credential_refused, nil}) == nil
+      assert Infrastructure.refusal_message(:not_yet) == nil
     end
 
     test "a caller cannot set the check's result: the driver's is kept" do
@@ -450,8 +476,11 @@ defmodule SymphonyElixir.InfrastructureTest do
     test "an enrolment token is single use, expires in an hour and trades for a host under the Owned account" do
       before = DateTime.utc_now()
       assert {:ok, minted} = Infrastructure.mint_enrolment_token("pac_owned")
-      %{token: token, secret_id: secret_id, expires_at: expires_at} = minted
+      %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data} = minted
       assert String.starts_with?(token, secret_id <> ".")
+      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert String.starts_with?(user_data, "#cloud-config\n")
+      assert user_data =~ "content: #{token}\n"
       {:ok, expires, 0} = DateTime.from_iso8601(expires_at)
       assert DateTime.diff(expires, before) in 3_599..3_601
 

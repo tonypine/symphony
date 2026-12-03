@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "account_in_use",
+    "message": "br-se1-a, br-se1-b still use this account."
+  }
+}

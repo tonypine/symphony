@@ -17,6 +17,8 @@ struct SettingsView: View {
     var saved = false
     let revert: () -> Void
     let save: () -> Void
+    /// Settings › Infrastructure (SY-8): a page of its own in place of the form's blocks, Save bar and error lines.
+    var infrastructure: InfrastructureSettings?
 
     /// The check interval, moved into range as the field commits, with a note saying so (S1d).
     private var releaseCheckMinutes: Binding<Int> {
@@ -70,23 +72,36 @@ struct SettingsView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
             SectionList(Self.entries(failing: Self.failing(model)), current: section, select: select)
-            VStack(alignment: .leading, spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-                        ForEach(section.blocks, id: \.self) { block in self.block(block) }
-                    }
-                    .frame(maxWidth: DesignTokens.SettingsRow.pageMaxWidth, alignment: .leading)
-                    .padding(DesignTokens.SettingsRow.pageInset)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if section == .infrastructure {
+                if let infrastructure {
+                    InfrastructureContent(settings: infrastructure)
+                } else {
+                    Color.clear
                 }
-                // Another section opens at its top.
-                .id(section)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                errors
-                saveBar
+            } else {
+                form
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// The section's blocks, the error lines and the Save bar.
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
+                    ForEach(section.blocks, id: \.self) { block in self.block(block) }
+                }
+                .frame(maxWidth: DesignTokens.SettingsRow.pageMaxWidth, alignment: .leading)
+                .padding(DesignTokens.SettingsRow.pageInset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Another section opens at its top.
+            .id(section)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            errors
+            saveBar
+        }
     }
 
     /// The section list's rows: each section with its glyph, and the count of its blocks Save refused.

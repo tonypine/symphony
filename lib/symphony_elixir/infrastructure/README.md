@@ -20,7 +20,8 @@ Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `r
 modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
 need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
 (`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
-`manifest_for_host/1`). There is no Mac page for the module yet, and no route or tool for a plan, an apply or a
+`manifest_for_host/1`). The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+removes accounts and mints enrolment tokens; the Repos page has no Infrastructure section yet, and there is no route or tool for a plan, an apply or a
 deploy.
 
 ## Ways in
@@ -42,14 +43,17 @@ agent-credential hash.
 host provider) or `domain` (at a domain provider). The router keeps Phoenix from logging these routes'
 parameters (`log: false`), so an account's `credentials` reach the secret store through the context and no
 log line, event or answer. A refusal is `404` (an id nothing has), `409` (an account still in use) or `422`,
-as `{"error": {"code", "message"}}`.
+as `{"error": {"code", "message"}}`. An add is kept with a refused check unless it says
+`require_accepted_check: true` (the Mac app's add sheet does): then a refused check is `422` `credential_refused`
+and nothing is written. A refusal the context words for a person (`refusal_message/1`: the driver's reason, what
+still uses an account) is the message.
 
 | Route | Body | Context |
 | --- | --- | --- |
-| `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones` | `add_provider_account/2`, `add_domain_provider_account/2` |
+| `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones`, `require_accepted_check` | `add_provider_account/2`, `add_domain_provider_account/2` |
 | `POST …/provider_accounts/:id/check` | `kind` | `check_provider_account/1`, `check_domain_provider_account/1` |
 | `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
-| `POST …/hosts/enrolment_tokens` | `owner_id` | `mint_enrolment_token/1` (the token, answered once) |
+| `POST …/hosts/enrolment_tokens` | `owner_id` | `mint_enrolment_token/1` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/1`) |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
 
@@ -205,7 +209,7 @@ the credential.
   never in a file on disk.
 - **The host agent (later):** a Go binary on every host, installed by cloud-init. It pulls its manifest,
   applies it with Docker Compose and reports, over a tunnel to the engine.
-- **The Mac app (later):** Settings › Infrastructure and the Repos page's Infrastructure section, reading
+- **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`), and later the Repos page's Infrastructure section, reading
   through the read API and acting through the control API (see "Ways in").
 
 ## Pointers

@@ -315,6 +315,12 @@ let galleryEntries: [GalleryEntry] = [
     GalleryEntry(
         id: "providers", title: "Factory › Providers", kind: .screen, prefixes: ["providers-page"],
         files: ["SymphonyBarUI/ProvidersPageView.swift", "SymphonyBar/ProvidersPageContent.swift", "SymphonyBarCore/ProvidersPage.swift"]),
+    GalleryEntry(
+        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-add-"],
+        files: [
+            "SymphonyBarUI/InfrastructurePageView.swift", "SymphonyBar/InfrastructureContent.swift", "SymphonyBarCore/InfrastructurePage.swift",
+            "SymphonyBarCore/Infrastructure.swift",
+        ]),
 ]
 
 /// The files every entry is drawn with: a change to one is a reason to look at all of them.

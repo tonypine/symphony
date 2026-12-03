@@ -15,11 +15,16 @@ final class SettingsSectionsTests: XCTestCase {
     func testTheSectionsAreAShortNamedList() {
         XCTAssertEqual(
             SettingsSection.allCases.map(\.title),
-            ["Symphony", "Notifications", "Updates", "Agents", "Tickets", "GitHub and Linear", "Review and QA", "Records", "Environment"]
+            [
+                "Symphony", "Notifications", "Updates", "Agents", "Tickets", "GitHub and Linear", "Review and QA", "Infrastructure", "Records",
+                "Environment",
+            ]
         )
-        XCTAssertLessThan(SettingsSection.allCases.count, SettingsBlock.allCases.count / 2)
+        // The form's sections stay a short list; Infrastructure (SY-8) is a page of its own, outside the form.
+        XCTAssertLessThan(SettingsSection.allCases.filter { !$0.blocks.isEmpty }.count, SettingsBlock.allCases.count / 2)
         for section in SettingsSection.allCases {
-            XCTAssertFalse(section.blocks.isEmpty)
+            // Infrastructure is the providers' page (SY-8), with no block of the form.
+            XCTAssertEqual(section.blocks.isEmpty, section == .infrastructure)
             XCTAssertFalse(section.symbol.isEmpty)
             XCTAssertEqual(section.id, section.rawValue)
         }
@@ -37,6 +42,7 @@ final class SettingsSectionsTests: XCTestCase {
         XCTAssertEqual(SettingsSection.notifications.blocks, [.notifications])
         XCTAssertEqual(SettingsSection.updates.blocks, [.updates])
         XCTAssertEqual(SettingsSection.environment.blocks, [.environment])
+        XCTAssertEqual(SettingsSection.infrastructure.blocks, [])
     }
 
     func testAnErrorLineNamesTheSectionThatHoldsItsBlock() {

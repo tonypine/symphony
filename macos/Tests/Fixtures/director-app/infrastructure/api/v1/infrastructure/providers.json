@@ -1,0 +1,144 @@
+{
+  "providers": [
+    {
+      "id": "prv_magalu",
+      "name": "Magalu Cloud",
+      "driver": "magalu",
+      "role": "host",
+      "api_url": "https://api.magalu.cloud",
+      "credential_fields": [
+        {
+          "name": "api_key",
+          "secret": true
+        }
+      ],
+      "regions": [
+        "br-se1",
+        "br-ne1"
+      ],
+      "sizes": [
+        {
+          "id": "cloud-bs1.small",
+          "vcpu": 2,
+          "ram_gb": 4,
+          "disk_gb": 50,
+          "price_brl_per_month": 103.0
+        }
+      ],
+      "prices_as_of": "2026-12-03",
+      "created_at": "2026-12-03T01:20:00Z",
+      "updated_at": "2026-12-03T01:20:00Z",
+      "accounts": [
+        {
+          "id": "pac_01M8X6A",
+          "provider_id": "prv_magalu",
+          "name": "Magalu · main",
+          "default_region": "br-se1",
+          "credential_secret_id": "sec_01M8X6B",
+          "credential_check": "ok",
+          "credential_check_reason": null,
+          "credential_checked_at": "2026-12-03T06:10:02Z",
+          "created_at": "2026-12-03T06:10:01Z",
+          "updated_at": "2026-12-03T06:10:02Z"
+        }
+      ]
+    },
+    {
+      "id": "prv_locaweb",
+      "name": "Locaweb Cloud",
+      "driver": "cloudstack",
+      "role": "host",
+      "api_url": null,
+      "credential_fields": [
+        {
+          "name": "api_key",
+          "secret": true
+        },
+        {
+          "name": "secret_key",
+          "secret": true
+        }
+      ],
+      "regions": [
+        "sao-paulo"
+      ],
+      "sizes": [],
+      "prices_as_of": "2026-12-03",
+      "created_at": "2026-12-03T01:20:00Z",
+      "updated_at": "2026-12-03T01:20:00Z",
+      "accounts": [
+        {
+          "id": "pac_01M8X6C",
+          "provider_id": "prv_locaweb",
+          "name": "Locaweb · tonypine",
+          "default_region": "sao-paulo",
+          "credential_secret_id": "sec_01M8X6D",
+          "credential_check": "refused",
+          "credential_check_reason": "The API key was refused (401).",
+          "credential_checked_at": "2026-12-03T06:11:20Z",
+          "created_at": "2026-12-03T06:11:19Z",
+          "updated_at": "2026-12-03T06:11:20Z"
+        }
+      ]
+    },
+    {
+      "id": "prv_owned",
+      "name": "Owned",
+      "driver": "none",
+      "role": "host",
+      "api_url": null,
+      "credential_fields": [],
+      "regions": [],
+      "sizes": [],
+      "prices_as_of": null,
+      "created_at": "2026-12-03T01:20:00Z",
+      "updated_at": "2026-12-03T01:20:00Z",
+      "accounts": [
+        {
+          "id": "pac_owned",
+          "provider_id": "prv_owned",
+          "name": "Owned",
+          "default_region": null,
+          "credential_secret_id": null,
+          "credential_check": null,
+          "credential_check_reason": null,
+          "credential_checked_at": null,
+          "created_at": "2026-12-03T01:20:00Z",
+          "updated_at": "2026-12-03T01:20:00Z"
+        }
+      ]
+    }
+  ],
+  "domain_providers": [
+    {
+      "id": "dpv_cloudflare",
+      "name": "Cloudflare",
+      "driver": "cloudflare",
+      "credential_fields": [
+        {
+          "name": "api_token",
+          "secret": true
+        }
+      ],
+      "created_at": "2026-12-03T01:20:00Z",
+      "updated_at": "2026-12-03T01:20:00Z",
+      "accounts": [
+        {
+          "id": "dpa_01M8X6E",
+          "domain_provider_id": "dpv_cloudflare",
+          "name": "Cloudflare · tonypine",
+          "credential_secret_id": "sec_01M8X6F",
+          "credential_check": "ok",
+          "credential_check_reason": null,
+          "credential_checked_at": "2026-12-03T06:09:41Z",
+          "zones": [
+            "mayor.com.br",
+            "cycle.app"
+          ],
+          "created_at": "2026-12-03T06:09:40Z",
+          "updated_at": "2026-12-03T06:09:41Z"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,501 @@
+import SwiftUI
+import SymphonyBarCore
+
+// Settings › Infrastructure (SY-8), as the prototype draws it (`docs/design/prototypes/repos-infrastructure`, Page =
+// Settings): the Hosts and Domains lists of List cards with their Add… under each, and beside them the picked
+// account: its name over its provider, its check as a Situation line and Remove…, then its Access group (the credential
+// fields, the default region, the last check with Check again), its hosts (Owned: Machines, with Add a machine…) or
+// its zones, each block drawn only when it has content. The sheets: add a host or a domain provider, and Add a
+// machine…. Built from the shared List card, Settings group and row, Button, Text field and Pop-up.
+
+/// What the page asks of whoever holds it.
+public struct InfrastructurePageActions {
+    public var select: (String) -> Void
+    public var add: (InfrastructureKind) -> Void
+    public var check: (String, InfrastructureKind) -> Void
+    public var remove: (String, InfrastructureKind) -> Void
+    public var addMachine: () -> Void
+
+    public init(
+        select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
+        check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
+        addMachine: @escaping () -> Void
+    ) {
+        self.select = select
+        self.add = add
+        self.check = check
+        self.remove = remove
+        self.addMachine = addMachine
+    }
+
+    /// Actions that do nothing, for a still picture.
+    public static var none: InfrastructurePageActions {
+        InfrastructurePageActions(select: { _ in }, add: { _ in }, check: { _, _ in }, remove: { _, _ in }, addMachine: {})
+    }
+}
+
+/// The page: the two lists and the picked account, each scrolling on its own.
+public struct InfrastructurePageView: View {
+    let page: InfrastructurePage
+    let selection: String?
+    /// The account a Check again or Remove is on its way for.
+    let acting: String?
+    /// The engine's refusal of the last Check again or Remove.
+    let notice: InfrastructureNotice?
+    let actions: InfrastructurePageActions
+    /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
+    let scrolls: Bool
+
+    public init(
+        page: InfrastructurePage, selection: String?, acting: String? = nil, notice: InfrastructureNotice? = nil,
+        actions: InfrastructurePageActions, scrolls: Bool = true
+    ) {
+        self.page = page
+        self.selection = selection
+        self.acting = acting
+        self.notice = notice
+        self.actions = actions
+        self.scrolls = scrolls
+    }
+
+    public var body: some View {
+        let tokens = DesignTokens.ReposPage.self
+        HStack(alignment: .top, spacing: tokens.columnGap) {
+            column { lists }
+                .frame(width: tokens.listWidth)
+            column {
+                if let detail = page.detail(selection) {
+                    InfrastructureDetailView(
+                        detail: detail, acting: acting == detail.id,
+                        notice: notice.flatMap { $0.accountID == detail.id ? $0.message : nil }, actions: actions
+                    )
+                    .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
+                    .id(detail.id)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .padding(.top, tokens.top)
+        .padding(.horizontal, tokens.sides)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func column<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let padded = content().padding(.bottom, DesignTokens.ReposPage.bottom)
+        if scrolls {
+            ScrollView { padded.frame(maxWidth: .infinity, alignment: .topLeading) }
+                .scrollClipDisabled()
+        } else {
+            padded
+        }
+    }
+
+    private var lists: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.ProvidersPage.groupGap) {
+            list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
+            list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
+        }
+        .onMoveCommand { direction in
+            let step = direction == .up ? -1 : direction == .down ? 1 : 0
+            guard step != 0, let id = page.id(after: selection, step: step) else { return }
+            actions.select(id)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(SettingsSection.infrastructure.title)
+    }
+
+    /// A list's title, its cards when it has any, and its Add….
+    private func list(_ title: String, cards: [InfrastructurePage.Card], add: String, kind: InfrastructureKind) -> some View {
+        let tokens = DesignTokens.ReposPage.self
+        let picked = page.selected(selection)?.id
+        return VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+            ZoneTitle(title)
+            VStack(alignment: .leading, spacing: tokens.addTop) {
+                if !cards.isEmpty {
+                    VStack(alignment: .leading, spacing: tokens.cardGap) {
+                        ForEach(cards) { card in
+                            ListCard(
+                                ListCardContent(
+                                    title: card.title, fact: card.fact, status: card.status, statusLine: card.statusLine, live: card.live
+                                ),
+                                selected: card.id == picked,
+                                action: { actions.select(card.id) }
+                            )
+                            .qaName(QAElementNames.infrastructureCard(card.id), selected: card.id == picked)
+                        }
+                    }
+                }
+                Button(add) { actions.add(kind) }
+                    .directorButton(.secondary, size: tokens.rowControl, glyph: "plus")
+                    .fixedSize()
+            }
+        }
+    }
+}
+
+/// The picked account: its head, then Access, then its hosts, machines or zones.
+struct InfrastructureDetailView: View {
+    let detail: InfrastructurePage.Detail
+    let acting: Bool
+    let notice: String?
+    let actions: InfrastructurePageActions
+    @State private var confirmingRemove = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.ReposPage.sectionGap) {
+            head
+            if !detail.access.isEmpty || detail.lastCheck != nil {
+                SettingsGroup(InfrastructurePage.accessTitle) {
+                    ForEach(detail.access) { row in
+                        SettingsRow(row.label, error: row.error) {
+                            Text(row.value)
+                                .textStyle(row.mono ? .mono : .body)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    if let lastCheck = detail.lastCheck {
+                        SettingsRow(InfrastructurePage.lastCheckLabel) {
+                            HStack(spacing: DesignTokens.Space.s3) {
+                                Text(lastCheck)
+                                    .textStyle(.body)
+                                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                if acting {
+                                    InfrastructureWorkingMark()
+                                }
+                                Button(InfrastructurePage.checkAgainTitle) { actions.check(detail.id, detail.kind) }
+                                    .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                }
+            }
+            if detail.owned {
+                machines
+            } else if !detail.hosts.isEmpty {
+                SettingsGroup(InfrastructurePage.hostsTitle) {
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0) }
+                }
+            }
+            if !detail.zones.isEmpty {
+                SettingsGroup(InfrastructurePage.zonesTitle) {
+                    ForEach(detail.zones, id: \.self) { zone in
+                        SettingsLine {
+                            Label(zone, systemImage: "globe")
+                                .textStyle(.rowTitle)
+                                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                        }
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(detail.name)
+    }
+
+    private var head: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.ReposPage.headGap) {
+            Text(detail.provider)
+                .textStyle(.secondary)
+                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                .qaPart("provider")
+            HStack(alignment: .center, spacing: DesignTokens.Space.s3) {
+                Text(detail.name)
+                    .textStyle(.title)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                    .qaPart("name")
+                Spacer(minLength: DesignTokens.Space.s2)
+                if !detail.owned {
+                    Button(InfrastructurePage.removeTitle) { confirmingRemove = true }
+                        .directorButton(.destructive, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("Remove \(detail.name)")
+                        .qaPart("remove")
+                        .confirmationDialog("Remove \(detail.name)?", isPresented: $confirmingRemove) {
+                            Button("Remove", role: .destructive) { actions.remove(detail.id, detail.kind) }
+                                .directorButton(.destructiveFilled)
+                        }
+                }
+            }
+            .frame(minHeight: DesignTokens.ReposPage.control.height)
+            ProviderSituationLine(state: detail.state)
+                .qaPart("situation")
+            if let notice {
+                FieldFootnote(footnote: .error(notice))
+                    .textSelection(.enabled)
+                    .qaPart("notice")
+            }
+        }
+        .qaSection(QAElementNames.infrastructureHead)
+    }
+
+    /// Owned's machines, with Add a machine… beside their title; the card only when a machine enrolled.
+    private var machines: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupGap) {
+            HStack {
+                ZoneTitle(InfrastructurePage.machinesTitle)
+                Spacer(minLength: 0)
+                Button(InfrastructurePage.addMachineTitle, action: actions.addMachine)
+                    .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "plus")
+                    .fixedSize()
+                    .qaPart("add-machine")
+            }
+            if !detail.hosts.isEmpty {
+                SettingsGroup {
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0) }
+                }
+            }
+        }
+    }
+}
+
+/// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
+/// on it, then its price or when it enrolled, and its heartbeat or that it has none.
+struct InfrastructureHostLine: View {
+    let host: InfrastructurePage.HostRow
+
+    var body: some View {
+        SettingsLine {
+            HStack(spacing: DesignTokens.Space.s3) {
+                StatusDot(host.reporting ? .done : .idle, live: host.reporting)
+                Text(host.name)
+                    .textStyle(.rowTitle)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .lineLimit(1)
+                    .fixedSize()
+                if let spec = host.spec {
+                    Text(spec)
+                        .textStyle(.body)
+                        .foregroundStyle(DesignTokens.TextColor.primary.color)
+                        .lineLimit(1)
+                }
+                if let repositories = host.repositories {
+                    Text(repositories)
+                        .textStyle(.body)
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: DesignTokens.Space.s2)
+                Text(host.trail)
+                    .textStyle(.secondary)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
+    }
+}
+
+// MARK: - The sheets
+
+/// Add a host provider or a domain provider: the providers the list offers, the name, the credential fields the picked
+/// provider's row declares and its default region when it has regions; Check and Add sends it, the sheet shows the check
+/// while it runs, and the engine's refusal on the first credential field when it fails.
+public struct InfrastructureAddSheet: View {
+    let draft: InfrastructureAddDraft
+    let edit: ((inout InfrastructureAddDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 560
+
+    public init(
+        draft: InfrastructureAddDraft, edit: @escaping ((inout InfrastructureAddDraft) -> Void) -> Void, submit: @escaping () -> Void,
+        cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            if draft.phase == .checking {
+                SettingsGroup {
+                    SettingsLine {
+                        HStack(spacing: DesignTokens.Space.s2) {
+                            InfrastructureWorkingMark()
+                            Text("\(Text(InfrastructureAddDraft.credentialLabel).fontWeight(.semibold)) · \(InfrastructureAddDraft.checkingLine)")
+                                .textStyle(.body)
+                        }
+                    }
+                }
+                .qaName("infrastructure-add-checking")
+            } else {
+                choices
+                SettingsGroup {
+                    SettingsRow(InfrastructureAddDraft.nameLabel) {
+                        DirectorTextField(nil, text: binding(\.name), size: .small)
+                            .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                    }
+                    ForEach(Array(draft.fields.enumerated()), id: \.element.name) { index, field in
+                        SettingsRow(field.label, error: index == 0 ? draft.refusal : nil) {
+                            DirectorTextField(
+                                nil, text: Binding(get: { draft.values[field.name] ?? "" }, set: { value in edit { $0.values[field.name] = value } }),
+                                placeholder: "Pasted here, kept in Symphony’s store", size: .small, mono: true, secure: field.secret
+                            )
+                            .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                        }
+                    }
+                    if !draft.regions.isEmpty {
+                        SettingsRow(InfrastructurePage.defaultRegionLabel) {
+                            PopUp(
+                                nil, selection: Binding(get: { draft.region ?? "" }, set: { value in edit { $0.region = value } }),
+                                choices: draft.regions.map { PopUpChoice($0, $0) }, size: .small,
+                                accessibilityLabel: InfrastructurePage.defaultRegionLabel
+                            )
+                            .fixedSize()
+                        }
+                    }
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                Button(draft.phase == .checking ? InfrastructureAddDraft.addTitle : InfrastructureAddDraft.submitTitle, action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .directorButton(.primary, disabledReason: draft.waitReason)
+                    .qaName("infrastructure-add-submit")
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-add-sheet")
+    }
+
+    /// The providers the list offers, as List cards: each one's name and its driver.
+    private var choices: some View {
+        HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
+            ForEach(draft.choices) { provider in
+                let on = provider.id == draft.providerID
+                ListCard(
+                    ListCardContent(title: provider.name, status: on ? .done : .idle, statusLine: "driver \(provider.driver)"), selected: on,
+                    action: { edit { $0.pick(provider.id) } }
+                )
+                .qaName("infrastructure-add-provider-" + QAElementNames.slug(provider.name), selected: on)
+            }
+        }
+    }
+
+    private func binding(_ path: WritableKeyPath<InfrastructureAddDraft, String>) -> Binding<String> {
+        Binding(get: { draft[keyPath: path] }, set: { value in edit { $0[keyPath: path] = value } })
+    }
+}
+
+/// Owned's Add a machine…: the enrolment token with its expiry, the cloud-init user-data to boot an Ubuntu cloud image
+/// with, the wait for the machine, and Copy user-data.
+public struct InfrastructureEnrolmentSheetView: View {
+    let sheet: InfrastructureEnrolmentSheet
+    let now: Date
+    let copy: () -> Void
+    let close: () -> Void
+
+    public static let width: CGFloat = 560
+
+    public init(sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, close: @escaping () -> Void) {
+        self.sheet = sheet
+        self.now = now
+        self.copy = copy
+        self.close = close
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(InfrastructureEnrolmentSheet.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            switch sheet {
+            case .minting:
+                InfrastructureWorkingMark()
+            case let .refused(message):
+                FieldFootnote(footnote: .error(message))
+                    .textSelection(.enabled)
+            case let .minted(enrolment):
+                SettingsGroup {
+                    SettingsRow(InfrastructureEnrolmentSheet.tokenLabel) {
+                        HStack(spacing: DesignTokens.Space.s2) {
+                            Text(InfrastructureEnrolmentSheet.shortToken(enrolment.token))
+                                .textStyle(.mono)
+                                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                                .lineLimit(1)
+                            Text(InfrastructureEnrolmentSheet.expiry(enrolment.expiresAt, now: now))
+                                .textStyle(.secondary)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
+                        }
+                        // One line at its own width: the label beside it gives way, the expiry never wraps.
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+                    ZoneTitle(InfrastructureEnrolmentSheet.userDataTitle)
+                    Text(enrolment.userData)
+                        .textStyle(.mono)
+                        .foregroundStyle(DesignTokens.TextColor.primary.color)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(DesignTokens.Space.s3)
+                        .background(
+                            DesignTokens.Surface.content.color,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.SettingsRow.radius, style: .continuous)
+                        )
+                        .qaName("infrastructure-user-data")
+                }
+                SettingsGroup {
+                    SettingsLine {
+                        HStack(spacing: DesignTokens.Space.s2) {
+                            StatusDot(.working, live: true)
+                            Text(InfrastructureEnrolmentSheet.waitingLine)
+                                .textStyle(.body)
+                                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                        }
+                    }
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button(InfrastructureEnrolmentSheet.closeTitle, action: close)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                if case .minted = sheet {
+                    Button(InfrastructureEnrolmentSheet.copyTitle, action: copy)
+                        .keyboardShortcut(.defaultAction)
+                        .directorButton(.primary, glyph: "doc.on.doc")
+                        .qaName("infrastructure-copy-user-data")
+                }
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-enrolment-sheet")
+    }
+}
+
+/// The working mark beside a running action: the live spinner in the app, and a still working dot when the view renders
+/// offscreen (`ImageRenderer` can't draw the AppKit-backed spinner and draws a placeholder glyph instead).
+struct InfrastructureWorkingMark: View {
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
+
+    var body: some View {
+        if offscreenSnapshot {
+            StatusDot(.working)
+        } else {
+            ProgressView().controlSize(.small)
+        }
+    }
+}

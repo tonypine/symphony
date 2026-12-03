@@ -66,8 +66,11 @@ defmodule SymphonyElixir.Infrastructure do
   @typedoc "Why a call was refused."
   @type error :: {:error, term()}
 
-  @typedoc "A minted enrolment token: the token, answered once, its secret's id and its expiry."
-  @type enrolment_token :: %{token: String.t(), secret_id: String.t(), expires_at: String.t()}
+  @typedoc """
+  A minted enrolment token: the token, answered once, its secret's id, its expiry and the cloud-init
+  user-data that carries it to the machine (`enrolment_user_data/1`).
+  """
+  @type enrolment_token :: %{token: String.t(), secret_id: String.t(), expires_at: String.t(), user_data: String.t()}
 
   @typedoc "An environment with its current revision (nil before its first save) and its host."
   @type environment_view :: %{environment: record(), revision: record() | nil, host: record() | nil}
@@ -97,15 +100,19 @@ defmodule SymphonyElixir.Infrastructure do
   `default_region` and its `credentials`, one value for each of the provider's credential fields
   and none other. The provider's driver checks the credentials first; the account is kept either
   way, with the result (`credential_check`: `ok` or `refused`), the reason of a refusal and when
-  it was checked. The credentials go to the secret store as one `provider_credential` secret; the
-  account keeps its id.
+  it was checked, unless `attrs` holds `require_accepted_check: true`: then a refused check answers
+  `{:error, {:credential_refused, reason}}` and nothing is written. The credentials go to the
+  secret store as one `provider_credential` secret; the account keeps its id.
   """
   @spec add_provider_account(String.t(), map()) :: {:ok, record()} | error()
   def add_provider_account(provider_id, attrs) when is_binary(provider_id) and is_map(attrs) do
     add_account(@host_accounts, provider_id, attrs)
   end
 
-  @doc "Removes a host provider account and its credential. Refused while a host lives under it."
+  @doc """
+  Removes a host provider account and its credential. Refused while a host lives under it, as
+  `{:account_in_use, names}` naming the hosts (`refusal_message/1` says it in a sentence).
+  """
   @spec remove_provider_account(String.t()) :: {:ok, record()} | error()
   def remove_provider_account(account_id) when is_binary(account_id) do
     remove_account(ProviderAccount, :provider_id, account_id, "infrastructure.provider_account_removed", fn ->
@@ -124,7 +131,10 @@ defmodule SymphonyElixir.Infrastructure do
     add_account(@domain_accounts, domain_provider_id, attrs)
   end
 
-  @doc "Removes a domain provider account and its credential. Refused while an environment's current revision names it."
+  @doc """
+  Removes a domain provider account and its credential. Refused while an environment's current
+  revision names it, as `{:account_in_use, names}` naming each environment by its repository and name.
+  """
   @spec remove_domain_provider_account(String.t()) :: {:ok, record()} | error()
   def remove_domain_provider_account(account_id) when is_binary(account_id) do
     remove_account(DomainProviderAccount, :domain_provider_id, account_id, "infrastructure.domain_provider_account_removed", fn ->
@@ -183,7 +193,8 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Mints an enrolment token for `owner_id`: a provider account (the host that enrols is new, under
   it) or a host (the host that enrols is that one). The token is single use and expires in an hour;
-  its value is kept in the secret store and answered here once, with its expiry.
+  its value is kept in the secret store and answered here once, with its expiry and the user-data a
+  machine boots with to enrol (`enrolment_user_data/1`).
   """
   @spec mint_enrolment_token(String.t()) :: {:ok, enrolment_token()} | error()
   def mint_enrolment_token(owner_id) when is_binary(owner_id) do
@@ -197,9 +208,39 @@ defmodule SymphonyElixir.Infrastructure do
 
     with :ok <- Store.read(fn -> token_owner(owner_id) end),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
-      {:ok, %{token: secret_id <> "." <> value, secret_id: secret_id, expires_at: expires_at}}
+      token = secret_id <> "." <> value
+      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: enrolment_user_data(token)}}
     end
   end
+
+  @doc """
+  The cloud-init user-data a machine boots with to enrol under an enrolment token (Owned's Add a
+  machine…): the packages a host runs on, and the token written where the host agent reads it, for
+  root only. The token is the only secret it carries. The agent's own install joins it in the
+  host agent's ticket (layer 4a of the design).
+  """
+  @spec enrolment_user_data(String.t()) :: String.t()
+  def enrolment_user_data(token) when is_binary(token) do
+    """
+    #cloud-config
+    packages: [docker.io, caddy]
+    write_files:
+      - path: /etc/symphony-agent/enrolment-token
+        permissions: "0600"
+        content: #{token}
+    """
+  end
+
+  @doc """
+  The sentence a person reads for a refusal that has one: the driver's reason for a credential
+  refused on an add that required an accepted check, and what still uses an account a Remove
+  refuses. Nil for any other refusal.
+  """
+  @spec refusal_message(term()) :: String.t() | nil
+  def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
+  def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
+  def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
+  def refusal_message(_reason), do: nil
 
   @doc """
   Trades an enrolment token for a host: a new host under the token's provider account (`attrs`
@@ -337,21 +378,34 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, credentials} <- credentials(provider, attr(attrs, :credentials) || %{}) do
       # The check talks to the provider, so it runs before the write and outside its transaction.
       check = credential_check(provider, credentials || %{}, now)
-      secret = credentials && Entity.new(Secret, %{id: Entity.new_id("sec", now), kind: "provider_credential", owner_id: account_id}, now)
-      secret_id = secret && secret.id
 
-      fields = attrs |> Map.drop([:credentials, "credentials"]) |> Map.merge(%{id: account_id, name: name, credential_secret_id: secret_id}) |> Map.merge(check)
-      account = kinds.account |> Entity.new(fields, now) |> Map.put(kinds.field, provider_id)
-
-      payload = %{account_id: account_id, name: name, secret_id: secret_id} |> Map.put(kinds.field, provider_id)
-      events = [event(kinds.added, payload, now), checked_event(kinds, account, now)]
-
-      # The credential's index row and the account are one write; the credential's value is taken
-      # back out of the secret store when that write fails.
-      write = fn -> write_account(secret, kinds.account, account, events, now) end
-
-      if secret, do: with_value(secret_id, credentials, write), else: write |> Store.write() |> drop_events()
+      # A refused check is kept on the new account, unless the caller asks for an accepted one
+      # (`require_accepted_check`): the Mac app's add sheet adds an account only once its credential passes.
+      if attr(attrs, :require_accepted_check) == true and check.credential_check == "refused" do
+        {:error, {:credential_refused, check.credential_check_reason}}
+      else
+        new = %{provider_id: provider_id, account_id: account_id, name: name, credentials: credentials, check: check}
+        write_new_account(kinds, new, attrs, now)
+      end
     end
+  end
+
+  defp write_new_account(kinds, new, attrs, now) do
+    %{provider_id: provider_id, account_id: account_id, name: name, credentials: credentials, check: check} = new
+    secret = credentials && Entity.new(Secret, %{id: Entity.new_id("sec", now), kind: "provider_credential", owner_id: account_id}, now)
+    secret_id = secret && secret.id
+
+    fields = attrs |> Map.drop([:credentials, "credentials"]) |> Map.merge(%{id: account_id, name: name, credential_secret_id: secret_id}) |> Map.merge(check)
+    account = kinds.account |> Entity.new(fields, now) |> Map.put(kinds.field, provider_id)
+
+    payload = %{account_id: account_id, name: name, secret_id: secret_id} |> Map.put(kinds.field, provider_id)
+    events = [event(kinds.added, payload, now), checked_event(kinds, account, now)]
+
+    # The credential's index row and the account are one write; the credential's value is taken
+    # back out of the secret store when that write fails.
+    write = fn -> write_account(secret, kinds.account, account, events, now) end
+
+    if secret, do: with_value(secret_id, credentials, write), else: write |> Store.write() |> drop_events()
   end
 
   defp write_account(secret, account_entity, account, events, now) do
@@ -442,7 +496,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp delete_account(removal, account_id, users) do
     with %{} = account <- Store.get(removal.entity, account_id) || {:error, {:not_found, account_id}},
-         [] <- Enum.map(users.(), & &1.id) do
+         [] <- Enum.map(users.(), &user_name/1) do
       :ok = Store.delete(removal.entity, account_id)
       if account.credential_secret_id, do: :ok = Store.delete(Secret, account.credential_secret_id)
       payload = %{account_id: account_id, name: account.name, secret_id: account.credential_secret_id}
@@ -452,6 +506,10 @@ defmodule SymphonyElixir.Infrastructure do
       in_use -> {:error, {:account_in_use, in_use}}
     end
   end
+
+  # What a refused Remove names: a host by its name, an environment by its repository and its name.
+  defp user_name(%{repository_id: repository_id, name: name}), do: "#{repository_id} #{name}"
+  defp user_name(%{name: name}), do: name
 
   defp credentials(provider, given) when is_map(given) do
     fields = for %{"name" => name} <- provider.credential_fields || [], do: name
