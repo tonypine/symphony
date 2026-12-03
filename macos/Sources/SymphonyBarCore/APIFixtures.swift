@@ -36,6 +36,8 @@ import Foundation
 /// reads its own `clock.json` the same way; a directory without one serves its times as written. The state read
 /// carries the running app's own build (`appBuild`) in place of the one a fixture captured, so the status bar names the
 /// build QA launched.
+/// A fixture's `config/symphony.yml` is the one the Repos page reads while Settings names none, copied under the QA
+/// root (`AppStores.reposConfigPath(saved:)`), so its repos show with no Settings save.
 /// A per-ticket read neither the fixture nor the base holds a file for (`api/v1/tickets/<identifier>/decisions`) is
 /// answered from the same path with the identifier written `_ticket` (`perTicketSegment`), the fixture's first, then
 /// the base's: the base states a whole ticket's defaults once, for any identifier.
@@ -265,6 +267,15 @@ public struct APIFixtures: Equatable {
     }
 
     // MARK: - Times told from the launch, the app's build and per-ticket defaults
+
+    /// The `symphony.yml` a fixture carries for the pages that read it (`<dir>/config/symphony.yml`), such as Repos.
+    public static let configFilePath = "config/symphony.yml"
+
+    /// The fixture's own `symphony.yml`, nil when it carries none.
+    public var configFile: URL? {
+        let file = directory.appendingPathComponent(Self.configFilePath)
+        return FileManager.default.fileExists(atPath: file.path) ? file : nil
+    }
 
     /// The file at a directory's root naming the moment its story is told: `{"now": "<ISO-8601 time>"}`.
     public static let clockFileName = "clock.json"

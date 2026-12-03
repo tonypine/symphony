@@ -21,11 +21,17 @@ final class ReposPageTests: XCTestCase {
 
     /// The page as the window builds it while Symphony answers.
     private func page(canStart: Bool = false) throws -> ReposPage {
-        let data = try stateData()
+        try page(
+            canStart: canStart, state: stateData(),
+            repos: Data(contentsOf: Self.fixture.appendingPathComponent("api/v1/repos.json")), now: now
+        )
+    }
+
+    /// The page built from these answers of the state and repos reads, at `now`.
+    private func page(canStart: Bool = false, state data: Data, repos: Data, now: Date) throws -> ReposPage {
         guard case let .state(snapshot) = SymphonyState.poll(data: data, statusCode: 200) else {
             throw FixtureError.noState
         }
-        let repos = try Data(contentsOf: Self.fixture.appendingPathComponent("api/v1/repos.json"))
         let window = ReposList.window(
             status: .running(snapshot, external: false), poll: ReposAPI.poll(data: repos, statusCode: 200), config: config, now: now,
             isDirectory: { _ in true },
@@ -90,6 +96,37 @@ final class ReposPageTests: XCTestCase {
 
         let attention = page.cards[2]
         XCTAssertEqual(attention.fact, "2 queued", "no agent works on it: its queued tickets are the fact")
+        XCTAssertEqual(attention.status, .problem)
+        XCTAssertTrue(attention.statusLine.lowercased().contains("fetch"), attention.statusLine)
+    }
+
+    func testTheFixtureTellsItsStoryOnWhateverDayQALaunchesIt() throws {
+        // QA reads the fixture through the app's transport, which serves its times from its clock's now as from the
+        // launch: web-shop's agents are seconds old, so it flows, on any day.
+        let launch = Date()
+        let log = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .appendingPathComponent(APIFixtures.requestLogFileName)
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: log.deletingLastPathComponent()) }
+        let fixtures = APIFixtures(directory: Self.fixture, requestLog: log, bundledBase: nil, appBuild: nil)
+        XCTAssertNotNil(fixtures.storyNow, "the fixture has a clock")
+        func read(_ path: String) -> Data {
+            fixtures.answer(URLRequest(url: APIFixtures.baseURL.appendingPathComponent(path)), now: launch, launch: launch).0
+        }
+        let page = try page(state: read("api/v1/state"), repos: read("api/v1/repos"), now: launch)
+
+        let flowing = try XCTUnwrap(page.cards.first { $0.id == "web-shop" })
+        XCTAssertEqual(flowing.fact, "2 working")
+        XCTAssertEqual(flowing.status, .done)
+        XCTAssertEqual(flowing.statusLine, "Flowing · 2 working")
+        XCTAssertEqual(try repo(page, "web-shop").health.status, .healthy, "no Needs attention box on the flowing repo")
+        XCTAssertTrue(try repo(page, "web-shop").health.problems.isEmpty)
+
+        let paused = try XCTUnwrap(page.cards.first { $0.id == "docs-site" })
+        XCTAssertTrue(paused.statusLine.hasPrefix("Paused by you · since "), paused.statusLine)
+
+        let attention = try XCTUnwrap(page.cards.first { $0.id == "billing-api" })
         XCTAssertEqual(attention.status, .problem)
         XCTAssertTrue(attention.statusLine.lowercased().contains("fetch"), attention.statusLine)
     }

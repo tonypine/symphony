@@ -52,6 +52,8 @@ public struct QAMode: Equatable {
     public static let symphonyLogsFolder = "symphony-logs"
     public static let updatesFolder = "updates"
     public static let stateFolder = "state"
+    /// The copy of the fixtures' `symphony.yml` under the QA root (`AppStores.reposConfigPath(saved:)`).
+    public static let fixtureConfigFileName = "fixture-symphony.yml"
 
     /// An appearance QA launches the app in.
     public enum Appearance: String, Equatable {
@@ -354,6 +356,21 @@ public struct AppStores {
     /// Asks Symphony, the live Symphony or the API fixtures when they answer, for its repos.
     public func fetchRepos(stateRoot: URL) async -> ReposPoll {
         await ReposAPI.fetch(stateRoot: stateRoot, fallback: apiFallback, transport: apiTransport)
+    }
+
+    /// The `symphony.yml` the Repos page reads and edits: the path saved in Settings, else, in QA mode with fixtures
+    /// that carry a `config/symphony.yml`, a copy of it under the QA root, so a launch on such a fixture shows its repos
+    /// with no Settings save. The copy is made once and edits change it, never the fixtures, which are read-only.
+    public func reposConfigPath(saved: String) -> String {
+        let saved = saved.trimmingWhitespace()
+        guard saved.isEmpty, let qaMode, let source = apiFixtures?.configFile else { return saved }
+        let copy = qaMode.root.appendingPathComponent(QAMode.fixtureConfigFileName)
+        let files = FileManager.default
+        if !files.fileExists(atPath: copy.path) {
+            try? files.createDirectory(at: qaMode.root, withIntermediateDirectories: true)
+            try? files.copyItem(at: source, to: copy)
+        }
+        return files.fileExists(atPath: copy.path) ? copy.path : saved
     }
 
     public func settingsStore() -> SettingsStore {

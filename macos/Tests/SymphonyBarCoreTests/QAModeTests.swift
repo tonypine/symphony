@@ -63,6 +63,32 @@ final class QAModeTests: XCTestCase {
         XCTAssertNil(stores.controlURLFallback)
     }
 
+    func testTheReposPageReadsTheFixturesSymphonyYmlCopiedUnderTheQARootWhenSettingsNamesNone() throws {
+        let fixture = uniqueTemporaryDirectory("qa-mode-fixture")
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let outside = AppStores(environment: [QAMode.apiFixturesKey: fixture.path], home: home)
+        XCTAssertEqual(outside.reposConfigPath(saved: " "), "", "a normal launch reads only the saved path")
+        XCTAssertEqual(qaStores().reposConfigPath(saved: ""), "", "no fixtures, no config")
+        let stores = qaStores([QAMode.apiFixturesKey: fixture.path])
+        XCTAssertNil(stores.apiFixtures?.configFile)
+        XCTAssertEqual(stores.reposConfigPath(saved: ""), "", "fixtures without a config carry none")
+
+        let source = fixture.appendingPathComponent(APIFixtures.configFilePath)
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "repositories: []\n".write(to: source, atomically: true, encoding: .utf8)
+        XCTAssertEqual(stores.apiFixtures?.configFile?.path, source.path)
+        XCTAssertEqual(stores.reposConfigPath(saved: " /Users/me/symphony.yml "), "/Users/me/symphony.yml", "Settings' path wins")
+
+        let copy = root.appendingPathComponent(QAMode.fixtureConfigFileName)
+        XCTAssertEqual(stores.reposConfigPath(saved: ""), copy.path)
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "repositories: []\n")
+        // An edit changes the copy, which the next read keeps: the fixtures stay as committed.
+        try "repositories: [edited]\n".write(to: copy, atomically: true, encoding: .utf8)
+        XCTAssertEqual(stores.reposConfigPath(saved: ""), copy.path)
+        XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "repositories: [edited]\n")
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "repositories: []\n")
+    }
+
     func testQAModeReadsALiveControlURLAndTokenOnlyTogether() {
         let live = [QAMode.controlURLKey: " http://127.0.0.1:4000/ \n", QAMode.controlTokenKey: " qa-token\n"]
         XCTAssertEqual(

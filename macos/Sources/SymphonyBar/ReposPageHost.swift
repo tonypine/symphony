@@ -179,7 +179,7 @@ final class ReposPageHost {
     }
 
     private var configPath: String {
-        AppStores.current.settingsStore().loadSettings().configPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppStores.current.reposConfigPath(saved: AppStores.current.settingsStore().loadSettings().configPath)
     }
 
     private func showDisplay() {
