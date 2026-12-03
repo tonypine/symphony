@@ -71,14 +71,6 @@ SymphonyBar/PullRequestPageView.swift button 4
 SymphonyBar/QualityView.swift color 11
 SymphonyBar/QualityView.swift number 1
 SymphonyBar/QualityView.swift button 5
-SymphonyBar/ReposView.swift font 16
-SymphonyBar/ReposView.swift color 25
-SymphonyBar/ReposView.swift rawColor 1
-SymphonyBar/ReposView.swift number 42
-SymphonyBar/ReposView.swift button 18
-SymphonyBar/ReposView.swift disabled 11
-SymphonyBar/ReposView.swift field 1
-SymphonyBar/ReposView.swift control 1
 SymphonyBar/SetupView.swift color 29
 SymphonyBar/SetupView.swift number 6
 SymphonyBar/SetupView.swift button 7

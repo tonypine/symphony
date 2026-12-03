@@ -269,6 +269,8 @@ Work › Tickets, Initiatives, Providers and Settings:
 - `initiative-row-<ticket>`: a sub-ticket's row in the story; parts `number`, `mark`,
   `identifier`, `title`, `trail`.
 - `provider-card-<id>`: a provider's card on Providers; `selected` while picked.
+- `repo-card-<id>`: a repo's card on Factory › Repos; `selected` while picked.
+- `repo-head`: the picked repo's head on Factory › Repos: its name, its Situation line, and Pause or Resume.
 - `provider-head`: the picked provider's head; parts `id`, `move`, `name`, `situation`.
 - `settings-group-<title>`: a group of settings by its title.
 - `settings-row-<label>`: one setting's row by its label; parts `label`, `line`, `control`.

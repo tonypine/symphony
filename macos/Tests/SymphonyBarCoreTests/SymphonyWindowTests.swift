@@ -204,12 +204,12 @@ final class SymphonyWindowTests: XCTestCase {
         XCTAssertEqual(memory.page(for: .journal), .journal)
         memory.remember(.tickets)
         memory.remember(.audit)
-        // Repos opens its own window: Factory stays on the page it showed. Settings is a page (TP-1575).
+        // Repos is a page of the window (SY-4), as Settings is (TP-1575): Factory opens on it once it was left there.
         memory.remember(.diagnostics)
         memory.remember(.repos)
         XCTAssertEqual(memory.page(for: .work), .tickets)
         XCTAssertEqual(memory.page(for: .insights), .audit)
-        XCTAssertEqual(memory.page(for: .factory), .diagnostics)
+        XCTAssertEqual(memory.page(for: .factory), .repos)
         memory.remember(.settings)
         XCTAssertEqual(memory.page(for: .factory), .settings)
         XCTAssertEqual(DestinationMemory().page(for: .work), .initiatives)
@@ -254,7 +254,8 @@ final class SymphonyWindowTests: XCTestCase {
         XCTAssertEqual(sidebar.restoredView(saved: "tickets"), .tickets)
         XCTAssertEqual(sidebar.restoredView(saved: "journal"), .journal)
         XCTAssertEqual(sidebar.restoredView(saved: "audit"), .audit)
-        XCTAssertEqual(sidebar.restoredView(saved: "repos"), .overview)
+        // Repos is a page of the window (SY-4): a window left on it opens on it again.
+        XCTAssertEqual(sidebar.restoredView(saved: "repos"), .repos)
         XCTAssertEqual(sidebar.restoredView(saved: "settings"), .settings)
         XCTAssertEqual(sidebar.restoredView(saved: "nonsense"), .overview)
     }
@@ -269,13 +270,11 @@ final class SymphonyWindowTests: XCTestCase {
         for destination in Destination.allCases {
             XCTAssertFalse(destination.symbol.isEmpty)
             XCTAssertEqual(destination.id, destination.rawValue)
-            XCTAssertFalse(destination.firstPage.opensOwnWindow)
+            XCTAssertEqual(destination.firstPage, destination.pages[0])
         }
-        XCTAssertTrue(SymphonyView.repos.opensOwnWindow)
-        // Settings is a page of the window (TP-1575); Repos keeps its own.
-        XCTAssertFalse(SymphonyView.settings.opensOwnWindow)
+        // Settings (TP-1575) and Repos (SY-4) are pages of the window, Factory's rows.
         XCTAssertEqual(SidebarRows().item(for: .settings), .page(.settings))
-        XCTAssertFalse(SymphonyView.diagnostics.opensOwnWindow)
+        XCTAssertEqual(SidebarRows().item(for: .repos), .page(.repos))
         // A tabbed destination's name is where the window bar's breadcrumb says the window is, as its tabs name the page.
         XCTAssertEqual(SymphonyView.tickets.toolbarTitle, "Work")
         XCTAssertEqual(SymphonyView.usage.toolbarTitle, "Insights")

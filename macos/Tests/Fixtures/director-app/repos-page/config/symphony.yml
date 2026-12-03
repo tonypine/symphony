@@ -1,0 +1,49 @@
+# The Repos page QA fixture (SY-4): web-shop flowing with two agents, docs-site paused by the Director, billing-api
+# whose last fetch failed. QA puts this file in place (qa_put_file) and types its path into Settings' config field, so
+# Edit… and Disconnect… read the repos from it, as the app reads symphony.yml.
+issues:
+  provider: memory
+  memory:
+    issues_file: issues.json
+  states:
+    active: [Todo, In Progress]
+    terminal: [Done]
+repositories:
+  - key: web-shop
+    default: true
+    base_branch: main
+    workflow: WORKFLOW.md
+    manual_review: "on"
+    route:
+      team: SHOP
+      projects: [Web Shop]
+      labels: [symphony]
+    workspace:
+      repo: /Projects/web-shop
+  - key: docs-site
+    base_branch: main
+    workflow: WORKFLOW.md
+    route:
+      team: DOCS
+      projects: [Docs]
+      labels: [docs]
+    workspace:
+      source: https://github.com/acme/docs-site.git
+  - key: billing-api
+    workflow: WORKFLOW.md
+    manual_review: "off"
+    route:
+      team: BIL
+      projects: [Billing]
+      labels: [backend]
+      assignee: me
+    workspace:
+      repo: /Projects/billing-api
+execution:
+  harnesses:
+    claude:
+      command: claude
+runs:
+  default: { harness: claude, provider: anthropic, model: claude-sonnet-5-5 }
+dashboard:
+  port: 0

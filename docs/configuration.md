@@ -385,7 +385,7 @@ repositories:
   the Setup check **Each repo's identifier prefix** reports such a prefix as an error whose fix
   removes it, and no identifier is issued under it. Each repo keeps its own ticket sequence: a
   prefix change continues the numbers under the new prefix (`SY-2`, then `NEW-3`), and identifiers
-  already issued stay as they are. The macOS Repos window's **Linear routing** sheet sets it in its
+  already issued stay as they are. The macOS app's Repos page's **Linear routing** sheet sets it in its
   **Identifier prefix** field, refuses the same prefixes under the field, and shows the default
   prefix as the empty field's placeholder.
 

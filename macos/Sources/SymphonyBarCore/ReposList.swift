@@ -334,7 +334,7 @@ public struct RepoField: Equatable {
     }
 }
 
-/// What can be done to a repo from the Repos window. A nil problem means the action is on.
+/// What can be done to a repo from the Repos page. A nil problem means the action is on.
 public struct RepoActions: Equatable {
     /// Why Edit is off.
     public var editProblem: String?
@@ -350,7 +350,7 @@ public struct RepoActions: Equatable {
     }
 }
 
-/// The `symphony.yml` the Repos window reads, read once per refresh.
+/// The `symphony.yml` the Repos page reads, read once per refresh.
 public struct ReposConfig: Equatable {
     public enum Repos: Equatable {
         /// Settings has no `symphony.yml` path.
@@ -406,7 +406,7 @@ public struct ReposConfig: Equatable {
     }
 }
 
-/// The Repos window's toolbar chip: Symphony's state, said once for the whole window.
+/// Symphony's state, said once for the whole Repos page.
 public enum ReposChip: Equatable {
     case running
     case paused
@@ -466,7 +466,7 @@ public enum ReposChip: Equatable {
     }
 }
 
-/// What the Repos window shows in place of repos.
+/// What the Repos page shows in place of repos.
 public enum ReposEmptyState: Equatable {
     /// `repositories:` is empty or missing, or Symphony lists no repos: offers Add Repo….
     case noRepos
@@ -495,7 +495,7 @@ public enum ReposEmptyState: Equatable {
     }
 }
 
-/// One repo in the Repos window: its sidebar row and its detail.
+/// One repo of the Repos page: its card and its sections.
 public struct RepoDetail: Equatable, Identifiable {
     /// Where the repo's code comes from.
     public struct Source: Equatable {
@@ -597,6 +597,8 @@ public struct RepoDetail: Equatable, Identifiable {
     public var health: RepoHealth
     /// Pause and Resume for the repo, nil while Symphony isn't answering or predates the pause of one repository.
     public var pause: RepoPauseControl?
+    /// `WORKFLOW.md` as Symphony reports where it is, in full so it can be opened; nil while Symphony doesn't say.
+    public var workflowPath: String?
 
     public init(
         key: String,
@@ -608,8 +610,10 @@ public struct RepoDetail: Equatable, Identifiable {
         live: Live,
         manualReview: RepoField? = nil,
         actions: RepoActions = RepoActions(),
-        health: RepoHealth = .notChecked(status: .stopped, poll: nil)
+        health: RepoHealth = .notChecked(status: .stopped, poll: nil),
+        workflowPath: String? = nil
     ) {
+        self.workflowPath = workflowPath
         self.key = key
         self.isDefault = isDefault
         self.github = github
@@ -643,7 +647,7 @@ public struct RepoDetail: Equatable, Identifiable {
     }
 }
 
-/// What the Repos window shows: the toolbar chip, and the repos or an empty state.
+/// What the Repos page is built from: Symphony's state, and the repos or an empty state.
 public struct ReposWindow: Equatable {
     public enum Content: Equatable {
         case empty(ReposEmptyState)
@@ -664,11 +668,10 @@ public struct ReposWindow: Equatable {
     }
 }
 
-/// Pure description of the Repos window, kept free of SwiftUI so it can be unit tested.
+/// Pure description of the Repos page, kept free of SwiftUI so it can be unit tested.
 public enum ReposList {
-    /// Title of the menu item that opens the Repos window, and of the window.
+    /// Title of the menu bar item that opens the Symphony window on its Repos page.
     public static let menuTitle = "Repos…"
-    public static let windowTitle = "Repos"
 
     /// The capsule on the repo that takes the issues no route matches, and its tooltip.
     public static let defaultBadge = "Default"
@@ -844,7 +847,8 @@ public enum ReposList {
                 },
                 agentsProblem: warning.map { "Symphony couldn't list its running agents: \($0)" }
             ),
-            health: RepoHealth.of(repo, warning: warning, runs: runs, pending: pending, now: now)
+            health: RepoHealth.of(repo, warning: warning, runs: runs, pending: pending, now: now),
+            workflowPath: repo.workflow.path
         )
     }
 
@@ -1027,7 +1031,7 @@ private extension RepoDetail {
     }
 }
 
-/// Pause and Resume for one repository, in the Repos window's detail and on Setup's Repositories card: whether
+/// Pause and Resume for one repository, in the Repos page's head and on Setup's Repositories card: whether
 /// Symphony dispatches its tickets, and why and since when it doesn't. Pausing stops dispatch for that repository
 /// alone; its tickets stay where they are.
 public struct RepoPauseControl: Equatable, Identifiable {
@@ -1037,7 +1041,7 @@ public struct RepoPauseControl: Equatable, Identifiable {
         case paused(reasons: [String], since: Date?)
     }
 
-    /// The Repos window's section and Setup's card.
+    /// The old Repos window's section and Setup's card.
     public static let sectionTitle = "Dispatch"
     public static let cardTitle = "Repositories"
     public static let pauseTitle = "Pause"

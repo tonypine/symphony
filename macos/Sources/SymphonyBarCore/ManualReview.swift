@@ -46,7 +46,7 @@ public enum ManualReview {
     public static let checkboxTitle = "Ask me before merging (a merge-confirmation hold after QA)"
     static let repoFieldLabel = "Manual review"
 
-    /// The repo's Manual review line in the Repos window: its setting (`On`/`Off`) and, while the repo
+    /// The repo's Manual review line in the Repos page: its setting (`On`/`Off`) and, while the repo
     /// writes no key, that this is the default. A value Symphony rejects is shown as it is, in the problem
     /// tone, so it stays visible until another one is picked.
     public static func repoField(_ entry: RepositoryEntry) -> RepoField {

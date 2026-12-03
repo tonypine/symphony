@@ -1,0 +1,129 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import SymphonyBarCore
+@testable import SymphonyBarUI
+
+/// Factory › Repos as a page of the Symphony window (SY-4): the list and the picked repo fit the laptop viewport beside
+/// the sidebar, every section draws its groups, the Needs attention box opens a repo with a problem, and the empty
+/// list draws why.
+@MainActor
+final class ReposPageViewTests: XCTestCase {
+    private let web = RepoDetail(
+        key: "web-shop", isDefault: true, github: "acme/web-shop",
+        source: .init(kind: .local, path: "/Projects/web-shop", baseBranch: "main"),
+        routing: .init(sentence: "Issues of team SHOP go to web-shop.", fields: [RepoField("Team", "SHOP")]),
+        live: .status(
+            workflow: RepoField("Status", "Valid"), lastFetch: RepoField("Last fetch", "1m ago"),
+            agents: [.init(issueIdentifier: "SHOP-410", worktreePath: "/w/SHOP-410", activity: "Running for 3m")], agentsProblem: nil
+        ),
+        manualReview: RepoField("Manual review", "On"),
+        health: RepoHealth(status: .healthy),
+        workflowPath: "/Projects/web-shop/WORKFLOW.md"
+    )
+
+    private var broken: RepoDetail {
+        var repo = web
+        repo.key = "billing-api"
+        repo.health = RepoHealth(status: .notWorking, problems: [.init(id: "fetch", severity: .error, title: "The last fetch failed")])
+        return repo
+    }
+
+    private var page: ReposPage {
+        ReposPage(window: ReposWindow(chip: .running, content: .repos([web, broken])), queued: ["web-shop": 4])
+    }
+
+    private func fittingSize(_ view: some View) -> CGSize {
+        let host = NSHostingView(rootView: view)
+        host.layoutSubtreeIfNeeded()
+        return host.fittingSize
+    }
+
+    func testThePageFitsTheLaptopViewportBesideTheSidebar() {
+        let width = 1440 - DesignTokens.Layout.sidebarWidth
+        let size = fittingSize(ReposPageView(page: page, selection: "web-shop", actions: .none, scrolls: false).frame(width: width))
+        XCTAssertLessThanOrEqual(Double(size.width), width)
+        XCTAssertGreaterThan(size.height, 0)
+        let tokens = DesignTokens.ReposPage.self
+        let main = width - 2 * tokens.sides - tokens.listWidth - tokens.columnGap
+        XCTAssertGreaterThan(main, DesignTokens.SectionList.width + 400, "the section menu and the groups fit beside the list")
+    }
+
+    func testEverySectionDrawsItsGroups() throws {
+        for section in RepoSection.allCases {
+            let repo = try XCTUnwrap(page.selected("web-shop"))
+            let groups = page.groups(repo, section: section)
+            XCTAssertFalse(groups.isEmpty, section.title)
+            let size = fittingSize(RepoSectionView(repo: repo, groups: groups, state: ReposPageState(), actions: .none).frame(width: 600))
+            XCTAssertGreaterThan(size.height, 0, section.title)
+            let screen = ReposPageView(page: page, selection: "web-shop", section: section, actions: .none, scrolls: false)
+            XCTAssertGreaterThan(fittingSize(screen.frame(width: 1200)).height, 0, section.title)
+        }
+    }
+
+    func testARepoThatNeedsAttentionOpensWithItsBox() throws {
+        let repo = try XCTUnwrap(page.selected("billing-api"))
+        let groups = page.groups(repo, section: .source)
+        let withBox = fittingSize(RepoSectionView(repo: repo, groups: groups, state: ReposPageState(), actions: .none).frame(width: 600))
+        let healthy = try XCTUnwrap(page.selected("web-shop"))
+        let without = fittingSize(
+            RepoSectionView(repo: healthy, groups: page.groups(healthy, section: .source), state: ReposPageState(), actions: .none)
+                .frame(width: 600)
+        )
+        XCTAssertGreaterThan(withBox.height, without.height, "the Needs attention box sits above the groups")
+    }
+
+    func testTheHeadDrawsTheNameTheSituationAndPause() throws {
+        var repo = try XCTUnwrap(page.selected("web-shop"))
+        repo.pause = RepoPauseControl(key: "web-shop", state: .dispatching)
+        let head = RepoHeadView(repo: repo, situation: ReposPage.situation(repo, queued: 4), actions: .none)
+        XCTAssertGreaterThan(fittingSize(head.frame(width: 800)).height, 0)
+        XCTAssertGreaterThan(fittingSize(RepoSituationLine(situation: ReposPage.situation(repo, queued: 4))).width, 0)
+    }
+
+    func testARowsButtonsAskTheirActionAndAStopOnItsWayIsOff() {
+        var asked: [RepoRowAction.Kind] = []
+        let row = RepoRow(
+            "SHOP-410", value: "Running", actions: [RepoRowAction(.stop(issueIdentifier: "SHOP-410"), title: ReposPage.stopTitle)]
+        )
+        let view = RepoRowView(row: row, state: ReposPageState(stopping: ["SHOP-410"], stopFailures: [:]), perform: { asked.append($0) })
+        XCTAssertGreaterThan(fittingSize(view.frame(width: 600)).height, 0)
+        view.perform(.stop(issueIdentifier: "SHOP-410"))
+        XCTAssertEqual(asked, [.stop(issueIdentifier: "SHOP-410")])
+        let failed = RepoRowView(row: row, state: ReposPageState(stopFailures: ["SHOP-410": "Symphony refused"]), perform: { _ in })
+        let plain = RepoRowView(row: row, state: ReposPageState(), perform: { _ in })
+        XCTAssertGreaterThan(fittingSize(failed.frame(width: 600)).height, fittingSize(plain.frame(width: 600)).height, "the failure shows")
+    }
+
+    func testThePagesActionsReachTheirCallers() {
+        var selected: [String] = []
+        var sections: [RepoSection] = []
+        var added = 0
+        var edited: [String] = []
+        var performed: [String] = []
+        let actions = ReposPageActions(
+            select: { selected.append($0) }, selectSection: { sections.append($0) }, addRepo: { added += 1 },
+            edit: { key, section in edited.append("\(key) \(section.rawValue)") }, perform: { key, _ in performed.append(key) }
+        )
+        actions.select("billing-api")
+        actions.selectSection(.review)
+        actions.addRepo()
+        actions.edit("web-shop", .review)
+        actions.perform("web-shop", .disconnect)
+        XCTAssertEqual(selected, ["billing-api"])
+        XCTAssertEqual(sections, [.review])
+        XCTAssertEqual(added, 1)
+        XCTAssertEqual(edited, ["web-shop Review"])
+        XCTAssertEqual(performed, ["web-shop"])
+        let none = ReposPageActions.none
+        none.select("x")
+        none.addRepo()
+    }
+
+    func testTheEmptyListDrawsWhy() {
+        let empty = ReposPage(window: ReposWindow(chip: .running, content: .empty(.noRepos)))
+        let size = fittingSize(ReposPageView(page: empty, selection: nil, actions: .none, scrolls: false).frame(width: 1200))
+        XCTAssertGreaterThan(size.height, 0)
+        XCTAssertGreaterThan(fittingSize(ReposEmptyView(state: .noRepos, actions: .none).frame(width: 600)).height, 0)
+    }
+}

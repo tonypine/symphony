@@ -184,7 +184,7 @@ public enum Overview {
         }
     }
 
-    /// DD7: a run with no agent event for this long counts as stuck, as in the Repos window.
+    /// DD7: a run with no agent event for this long counts as stuck, as in the Repos page.
     public static let stuckAfter = RepoHealth.stuckAfter
     public static let failedAttemptsLimit = 3
     public static let nearLimit = 0.75

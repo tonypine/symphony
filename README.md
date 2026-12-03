@@ -188,7 +188,7 @@ Symphony, so you need no checkout, `mise` or Elixir.
    `~/Applications/Symphony.app/Contents/Resources/symphony init` to create `symphony.yml`, then edit the
    issue scope, harness command (`execution.harnesses`), what each run starts with (`runs`),
    workspace root, and `repositories:`.
-3. **Write a workflow per repo.** Connect each repo with **Add Repo…** in the app's Repos window: for a
+3. **Write a workflow per repo.** Connect each repo with **Add Repo…** on the app's Repos page (Factory › Repos): for a
    repo without a `WORKFLOW.md`, it drafts one from the repo's files for you to edit, then opens a pull
    request that adds it (or writes it into a local checkout). For a more tailored file, invoke the
    `symphony-init-workflow` skill from Claude or Codex in the target repo; the agent inspects the repo and

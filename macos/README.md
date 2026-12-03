@@ -143,10 +143,11 @@ app opens" in Settings (see [Launch at Login](#launch-at-login)).
   instead, and Update to vX still installs it. See [Skip a release](#skip-a-release).
 - **Update to vX** downloads and verifies the release, waits for agent runs like Restart, then swaps the app
   and relaunches it. See [Install an update](#install-an-update).
-- **Repos…** opens the Repos window: a sidebar of the connected repos and the detail of the selected one
-  (its health, source, GitHub remote, Linear routing, `WORKFLOW.md` status, last fetch, running agents and
-  manual review, with a **Needs attention** box listing each problem and its fix), **Add Repo…** to connect another, and per repo an **Edit…** on its Source, Linear routing and Review,
-  **Disconnect…** and, for a managed clone, **Remove Clone…**. See [Repos](#repos).
+- **Repos…** opens the Symphony window on its Repos page (Factory › Repos): the connected repos as cards and the
+  selected one's page (its situation, source, GitHub remote, Linear routing, `WORKFLOW.md` status, last fetch,
+  running agents and manual review, with a **Needs attention** box listing each problem and its fix), **Add Repo…**
+  to connect another, and per repo an **Edit…** on its Source, Linear routing and Review, **Disconnect…** and, for a
+  managed clone, **Remove Clone…**. See [Repos](#repos).
 - **Quit** stops Symphony first and asks before stopping active agent runs.
 
 The sections below describe each in detail.
@@ -413,27 +414,27 @@ The state root is found as Symphony finds it:
 
 ## Repos
 
-Repos… opens the Repos window, titled **Repos**: a sidebar of the repos on the left and the detail of the
-selected one on the right. It opens at 880×600 the first time and at least 720×460, so it fits a 1024×768
-screen; after that it reopens at the size and position it was left at, on the repo selected last.
+Repos is a page of the Symphony window, under Factory (SY-4; it was its own window). The sidebar's **Repos**, the
+menu bar's **Repos…**, Setup's links and a ticket's **Change Review…** all open it, the last on the repo's Review
+sheet; the window reopens on the repo selected last. The page follows the prototype in
+`docs/design/prototypes/repos-infrastructure`.
 
-The toolbar says Symphony's state once, in a chip: **Symphony running**, **Symphony paused**, **Symphony
-is starting…**, **Symphony stopped** or **Symphony isn't answering**. Its **+** is **Add Repo…**.
+On the left, one List card per entry of `repositories:`, in config order, with **Add Repo…** (⌘N) under them: the
+key, one fact on the right (how many agents work on it, else how many tickets wait for a slot), and a status line
+with its dot: **Flowing** with the count (the dot pulses while an agent works), **Paused by you** and since when,
+the first problem when it needs attention, or **Not checked** while Symphony isn't answering with the repos. ↑ and
+↓ move through the cards. While a restart is under way, a block under **Add Repo…** says what it waits on, with
+**Restart Now** and **Cancel Restart**.
 
-The sidebar lists one row per entry of `repositories:`, in config order: a status glyph, the key, the
-`owner/repo` (or the folder name of a local folder whose remote isn't known yet), a **Default** capsule on
-the repo that takes the issues no other repo's route matches, and the number of agents running on it. The
-glyph differs in shape as well as colour: a green circle for healthy, an orange triangle for needs
-attention, a red diamond for not working, and a hollow grey circle for not checked (Symphony isn't
-answering with the repos). VoiceOver reads a row as, for example, "symphony, needs attention, default, 2
-agents running". A row's context menu has **Edit Linear Routing…**, **Edit
-Source…**, **Edit Review…**, **Reveal in Finder**, **Open on GitHub** and **Disconnect…**; **+** and **−** under the list add and disconnect.
+On the right, the selected repo's name (with **Default** on the repo that takes the issues no other repo's route
+matches), **Pause** with its reason field or **Resume**, and its Situation line; then a section menu, **Source**,
+**Linear**, **Workflow** and **Review**, and the chosen section as settings groups and rows. Each section's
+editable group has an **Edit…** in its title, which opens that section's sheet over the window (see [Edit,
+disconnect or remove a clone](#edit-disconnect-or-remove-a-clone)). The banner of the last change sits over the name.
 
-While Symphony answers, the detail shows each repo as Symphony's `GET /api/v1/repos` reports it:
+While Symphony answers, the page shows each repo as Symphony's `GET /api/v1/repos` reports it:
 
-- The key, its `owner/repo` as a link to GitHub and the **Default** capsule, then a health line:
-  **Healthy**, **1 problem**, **2 problems**, or **Not checked: Symphony is stopped**.
-- **Needs attention**, above the sections while the repo has a problem, red when one is an error and orange
+- **Needs attention**, at the top of every section while the repo has a problem, red when one is an error and orange
   otherwise, one line per problem with its fixes:
   - `WORKFLOW.md` invalid (error): Symphony's error and **Open WORKFLOW.md** (the file in a local folder,
     the file on GitHub at the base branch for a managed clone).
@@ -450,41 +451,37 @@ While Symphony answers, the detail shows each repo as Symphony's `GET /api/v1/re
     clone not made yet.
 
   A problem goes away on the next poll once it clears.
-- **Source**: **Local folder** with the checkout agent worktrees are made from, or **Managed clone** for a
-  `workspace.source` repo with Symphony's clone or `Not cloned yet: Symphony clones it on the next
-  dispatch`; the base branch (origin's default branch when `symphony.yml` names none). A path truncates in the middle,
-  shows in full on hover, can be selected, and has **Reveal in Finder**. A managed repo has **Remove
-  Clone…** here.
-- **Linear routing**: a sentence such as "Issues in billing with label backend go to api.", then the
-  project, labels, team and assignee that are set, and for the default repo "It also takes the issues no
-  other repo's route matches."
-- **WORKFLOW.md**: **Valid**, **Invalid** or **Missing**, in red when it doesn't load, with Symphony's
-  error under it. Symphony keeps using the last good workflow until the file is fixed. With the default
+- **Source**: the kind, **Local folder** with the checkout agent worktrees are made from, or **Managed clone**
+  for a `workspace.source` repo with Symphony's clone or `Not cloned yet: Symphony clones it on the next
+  dispatch`; the repository with **Open on GitHub**; the base branch (origin's default branch when `symphony.yml`
+  names none). A path truncates in the middle, shows in full on hover, can be selected, and has **Reveal in
+  Finder**. A managed repo's **Clone** group has **Remove Clone…**, and the **Connection** group has
+  **Disconnect…**, in red.
+- **Linear**: the team, project, labels and assignee that are set, under a sentence such as "Issues in billing
+  with label backend go to api.", and for the default repo "It also takes the issues no other repo's route
+  matches."
+- **Workflow**: **WORKFLOW.md** **Valid**, **Invalid** or **Missing**, in red when it doesn't load, with Symphony's
+  error under it and **Preview**, which opens the file. Symphony keeps using the last good workflow until the file is fixed. With the default
   `workflow_source: ref`, this is the file committed on the base branch, so a broken `WORKFLOW.md` pushed
   there shows as invalid even though the last good one still runs. For a repo whose `WORKFLOW.md` Add Repo
   or **Set Up WORKFLOW.md…** added, it shows **Pending: pull request open** with the pull request's URL, or **Pending: written, not
   pushed** with the file's path, until Symphony reports the file valid.
-- **Activity**: how long ago Symphony last ran `git fetch origin` before a dispatch, or **Failed** (in
-  red, with git's error), or **None yet**; then one line per running agent with its issue, the SSH worker
-  it runs on, how long it has run and its last activity, and **Reveal Worktree** for a worktree on this
-  Mac. **No agents running** otherwise.
+  **Last read**: how long ago Symphony last ran `git fetch origin` before a dispatch, or **Failed** (in
+  red, with git's error), or **None yet**. **Activity**: one row per running agent with its issue, the SSH
+  worker it runs on, how long it has run and its last activity, **Reveal Worktree** for a worktree on this
+  Mac and **Stop**, which asks first. **No agents running** otherwise.
 - **Review**: the repo's manual review, **On** or **Off** with what it does (**Off**, the default, when
   `symphony.yml` sets none).
-- **Source**, **Linear routing** and **Review** each have an **Edit…** in their header, which opens that
-  section's sheet (see [Edit, disconnect or remove a clone](#edit-disconnect-or-remove-a-clone)).
-- **Disconnect…** at the foot, in red.
+While the page shows it refreshes with each status poll, so an agent run that starts shows up within a few
+seconds.
 
-While the window is open it refreshes with each status poll, so an agent run that starts shows up within a
-few seconds. ↑ and ↓ move through the sidebar, ⌘N adds a repo, Delete opens the same Disconnect sheet as
-**Disconnect…** and **−**, and ⌘W closes the window.
-
-When Symphony is stopped, starting, or not answering, the window lists the repos in the `symphony.yml`
+When Symphony is stopped, starting, or not answering, the page lists the repos in the `symphony.yml`
 set in Settings instead. Their source, Linear routing and manual review come from the file, and
 **WORKFLOW.md** and **Activity** fold into one line: "Live status shows while Symphony runs." with **Start
 Symphony** (or that Symphony is starting, or isn't answering). A Symphony too old to serve
 `GET /api/v1/repos` shows the same repos with "Update Symphony to see live status."
 
-In place of the repos, the detail shows:
+In place of the repos, the page shows:
 
 - **No repos connected**, with **Add Repo…**, when `repositories:` is empty (nothing under it, or `[]`) or missing;
 - **Symphony doesn't know where its config is.**, with **Open Settings…**, when no `symphony.yml` is set;
@@ -1069,7 +1066,7 @@ The sidebar has five destinations, on ⌘1 to ⌘5:
 **Home** (its badge counts what waits on you, in orange), **Journal** (its name and a line saying what it will hold,
 for now), **Work** (**Initiatives** and **Tickets** as two tabs), **Insights** (**Quality**, **Usage**, **Shipped** and
 **Audit** as tabs) and **Factory** (its badge counts the setup problems, in red), with its pages listed under it:
-**Setup**, **Repos** (which opens the Repos window), **Diagnostics** and **Settings** (a page of this window).
+**Setup**, **Repos**, **Diagnostics** and **Settings**, each a page of this window.
 The sidebar and the page sit on one background with a faint glow at its top. The destination shown is tinted in the
 accent (grey while the window is not in front), and stays so while a ticket's page opened from it is shown. The bar's
 sidebar button, or ⌃⌘S, folds the sidebar to its glyphs, each count a dot and each name the glyph's help; ↑ and ↓
@@ -1366,7 +1363,7 @@ In QA mode, under that directory:
 
 | Path | Holds | Instead of |
 | --- | --- | --- |
-| `settings.plist` | the Settings values, Launch at Login, the pending update across a relaunch, and the Symphony and Repos windows' frames and selections | UserDefaults; Launch at Login registers nothing with macOS |
+| `settings.plist` | the Settings values, Launch at Login, the pending update across a relaunch, the Symphony window's frame and view, and the Repos page's selection | UserDefaults; Launch at Login registers nothing with macOS |
 | `secrets.json` | `LINEAR_API_KEY` and the other variables, readable only by you | `~/Library/Application Support/symphony/release/secrets.json` |
 | `logs/` | Symphony's output log | `~/Library/Logs/symphony` |
 | `updates/` | update downloads and the update helper's log | `~/Library/Caches/<bundle id>` |
@@ -1412,8 +1409,8 @@ Ten more variables, read only in QA mode:
   `<dir>/<path>.json` as the body when there is one (the `inbox` fixtures answer each move from
   `api/v1/control/`). Each GET is logged too, to `api-reads.jsonl` beside it, with its time, path,
   query and status, so a QA pass sees the reads the app made; a live Symphony in QA mode
-  (`SYMPHONY_BAR_CONTROL_URL`) gets both logs the same way. The menu, the Repos window and the Symphony window
-  all read through it, so the app shows Symphony as running (external). The fixtures of a running Symphony
+  (`SYMPHONY_BAR_CONTROL_URL`) gets both logs the same way. The menu and the Symphony window (its Repos page
+  included) all read through it, so the app shows Symphony as running (external). The fixtures of a running Symphony
   are in [`Tests/Fixtures/director-app/running`](Tests/Fixtures/director-app/running), and those of the
   Overview's four states next to it: `flowing`, `attention` (a stuck ticket and a Codex usage-limit
   hold; the stuck ticket, SHOP-305, has a failed run 1, its own endpoint and its transcript, SHOP-288 is a done
@@ -1464,7 +1461,7 @@ Ten more variables, read only in QA mode:
 - `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN` point the app at a live Symphony instead of
   the fixtures: a live QA pass's own server on the QA host and the control token that pass made for it
   ([live QA passes](../docs/configuration.md#qa-passes)). With both set, the state polls, the live channel, the
-  Repos window and every control POST (Pause, Resume, Stop Run, and the Inbox's moves and Undo) go over the
+  Repos page and every control POST (Pause, Resume, Stop Run, and the Inbox's moves and Undo) go over the
   network to that URL, with that token, as a normal launch's go to the local Symphony, and
   `SYMPHONY_BAR_QA_API_FIXTURES` is ignored. Without either, QA mode reads the fixtures as before, so the same
   build serves both. Only an `http` or `https` URL on a loopback host counts, so the token never leaves the Mac,

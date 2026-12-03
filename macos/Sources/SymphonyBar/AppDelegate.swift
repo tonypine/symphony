@@ -9,7 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private let runner = SymphonyRunner()
     /// The Settings page of the Symphony window (TP-1575), which every Settings… and Open Settings… opens.
     private lazy var settingsPage = SettingsPage(secrets: runner.secrets, updates: updates)
-    private lazy var reposWindow = ReposWindowController(secrets: runner.secrets)
+    /// Factory › Repos, a page of the Symphony window (SY-4).
+    private lazy var reposPage = ReposPageHost(secrets: runner.secrets)
     private let poller = StatusPoller()
     /// The one client the Symphony window's views read Symphony's local API through.
     private lazy var apiClient = LiveAPIClient(
@@ -204,7 +205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         restarter.onChange = { [weak self] in
             guard let self else { return }
             showStatus()
-            reposWindow.restartChanged()
+            reposPage.restartChanged()
             startNotice(startNotifier.drained(restarter.machine.phase))
         }
         // Symphony reads its secrets only at start; restart() does nothing while it isn't running.
@@ -226,33 +227,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         poller.stateRoot = { [weak self] in
             self?.runner.stateRoot ?? StateRoot.locate(environment: AppStores.current.environment)
         }
-        reposWindow.stateRoot = poller.stateRoot
-        reposWindow.afterControl = { [weak self] in self?.poller.pollNow() }
-        reposWindow.restart = { [weak self] in self?.restart() }
-        reposWindow.start = { [weak self] in self?.startSymphony(nil) }
-        reposWindow.canStart = { [weak self] in
+        reposPage.stateRoot = poller.stateRoot
+        reposPage.afterControl = { [weak self] in self?.poller.pollNow() }
+        reposPage.restart = { [weak self] in self?.restart() }
+        reposPage.start = { [weak self] in self?.startSymphony(nil) }
+        reposPage.canStart = { [weak self] in
             guard let self else { return false }
             return !runner.isRunning && !runner.isStarting && machine.canStart && !restarting
         }
-        reposWindow.openSettings = { [weak self] in self?.openSettings(nil) }
-        reposWindow.restartMachine = { [weak self] in self?.restarter.machine ?? RestartMachine() }
-        reposWindow.restartNow = { [weak self] in self?.restartNow(nil) }
-        reposWindow.cancelRestart = { [weak self] in self?.cancelRestart(nil) }
-        reposWindow.checkAtStart = { [weak self] key in self?.setupOnStart.addPending(key) }
-        reposWindow.checkForUpdates = { [weak self] in self?.checkForUpdates(nil) }
-        reposWindow.openSetup = { [weak self] in self?.symphonyWindow.show(view: .setup) }
-        reposWindow.showGitHubUpdates = { [weak self] section in self?.symphonyWindow.showGitHubUpdates(section) }
+        reposPage.openSettings = { [weak self] in self?.openSettings(nil) }
+        reposPage.restartMachine = { [weak self] in self?.restarter.machine ?? RestartMachine() }
+        reposPage.restartNow = { [weak self] in self?.restartNow(nil) }
+        reposPage.cancelRestart = { [weak self] in self?.cancelRestart(nil) }
+        reposPage.checkAtStart = { [weak self] key in self?.setupOnStart.addPending(key) }
+        reposPage.checkForUpdates = { [weak self] in self?.checkForUpdates(nil) }
+        reposPage.openSetup = { [weak self] in self?.symphonyWindow.show(view: .setup) }
+        reposPage.showGitHubUpdates = { [weak self] section in self?.symphonyWindow.showGitHubUpdates(section) }
         symphonyWindow.appVersion = updates.current.version ?? ""
         symphonyWindow.appBuild = updates.current
         symphonyWindow.secrets = runner.secrets
         symphonyWindow.settingsPage = settingsPage
+        symphonyWindow.reposPage = reposPage
         symphonyWindow.restartSymphony = { [weak self] in self?.restart() }
         symphonyWindow.stateRoot = poller.stateRoot
         symphonyWindow.onAction = { [weak self] action in self?.perform(action) }
-        symphonyWindow.openRepos = { [weak self] key in
-            guard let self else { return }
-            reposWindow.show(status: machine.status, editing: key)
-        }
+        symphonyWindow.openRepos = { [weak self] key in self?.symphonyWindow.showRepos(ReposOpening(repo: key)) }
         symphonyWindow.canOpenLogs = { [weak self] in self?.canOpenLogs ?? false }
         symphonyWindow.afterControl = { [weak self] in self?.poller.pollNow() }
         symphonyWindow.update(status: machine.status, configPath: configPath)
@@ -749,8 +748,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         }
     }
 
+    /// The menu bar's Repos…: the Symphony window on its Repos page (SY-4), opened when it is closed.
     @objc private func openRepos(_ sender: Any?) {
-        reposWindow.show(status: machine.status)
+        symphonyWindow.showRepos(ReposOpening())
     }
 
     /// ⌘,, Settings… and every Open Settings…: the Symphony window on its Settings page, opened when it is closed.
@@ -1209,8 +1209,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         default:
             settingsPage.budget = nil
         }
-        // An open Repos window refreshes with each poll.
-        reposWindow.update(status: machine.status)
+        // The Repos page refreshes with each poll while it shows.
+        reposPage.update(status: machine.status)
         symphonyWindow.update(status: machine.status, configPath: configPath, lag: machine.lag())
         if let decision = setupOnStart.settle(status: machine.status), decision.openSetup {
             symphonyWindow.showSetup(welcome: decision.welcome ? SetupOnStart.welcome : nil)

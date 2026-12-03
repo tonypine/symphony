@@ -19,7 +19,7 @@ public enum SetupConfigEditError: LocalizedError, Equatable {
 
 /// SU7: the edit a `config_edit` fix makes to the text of a `symphony.yml`, line by line, so comments, ordering and
 /// every other line stay as they are. A `repositories[<key>].…` path goes through `RepositoriesConfig`, the editor
-/// the Repos window writes with; any other path is a dotted key path (`auto_review.enabled`).
+/// the Repos page writes with; any other path is a dotted key path (`auto_review.enabled`).
 public enum SetupConfigEdit {
     /// The text with the edit made. `remove` without a value removes the key and its block (and the sections above
     /// it it leaves empty); with a value, it removes that item from the list. `set` sets the value; `add` adds an

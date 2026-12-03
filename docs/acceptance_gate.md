@@ -91,7 +91,7 @@ numbers and `ticket_patterns_builtin` for that repository; `size_counts` and `on
 the global block only, for every repository. A repository that sets
 `ticket_patterns_builtin: false` keeps the global `ticket_patterns` you configured, without the
 built-in ones; one that sets `true` gets them back. In the macOS app, Settings → Code Review →
-Built-in ticket patterns sets the global key, and a repository's Review sheet (Repos window) sets its override
+Built-in ticket patterns sets the global key, and a repository's Review sheet (Repos page) sets its override
 (Same as Settings, On or Off). Settings → Code Review also sets each risk rule's `on_match`
 (Tell the reviewer, or Ask me) and `size_counts` (Change size counts). A run on an SSH worker reads no
 dependency manifests and no busy files, since both come from git in the local workspace.

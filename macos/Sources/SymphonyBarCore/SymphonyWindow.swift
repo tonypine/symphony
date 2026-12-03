@@ -89,9 +89,6 @@ public enum SymphonyView: String, CaseIterable, Equatable, Hashable, Identifiabl
         }
     }
 
-    /// Repos opens its own window rather than showing in this one; Settings is a page of this one (TP-1575).
-    public var opensOwnWindow: Bool { self == .repos }
-
     /// Where the window is, as the window bar's breadcrumb names it (TP-1496): a tabbed destination's name, as its tabs
     /// name the page; else the page's.
     public var toolbarTitle: String { destination.presentation == .tabs ? destination.title : title }
@@ -158,8 +155,9 @@ public enum Destination: String, CaseIterable, Equatable, Hashable, Identifiable
     /// "Work (⌘3)": the sidebar row's help and the View menu's item.
     public var shortcutHelp: String { "\(title) (⌘\(shortcut))" }
 
-    /// The page it opens on first: its first one that shows in the window.
-    public var firstPage: SymphonyView { pages.first { !$0.opensOwnWindow }! }
+    /// The page it opens on first: its first one. Every page shows in the window: Settings (TP-1575) and Repos (SY-4)
+    /// were their own windows.
+    public var firstPage: SymphonyView { pages[0] }
 
     /// C1's badge (TP-1455): Home's what waits on the Director in `status.you`, Work's epics waiting on a person
     /// (TP-1458) in `status.you`, Factory's setup problems in `status.problem`; no other destination has one, and a
@@ -231,9 +229,9 @@ public struct SidebarRows: Equatable {
         view.destination.presentation == .list ? .page(view) : .destination(view.destination)
     }
 
-    /// The view the window opens on: the saved one while it shows in the window, Home for the Inbox, else Home.
+    /// The view the window opens on: the saved one, Home for the Inbox, else Home.
     public func restoredView(saved: String?) -> SymphonyView {
-        guard let saved = saved.flatMap(SymphonyView.init(rawValue:)), !saved.opensOwnWindow, saved != .inbox else {
+        guard let saved = saved.flatMap(SymphonyView.init(rawValue:)), saved != .inbox else {
             return .overview
         }
         return saved
@@ -259,9 +257,8 @@ public struct DestinationMemory: Equatable {
 
     public init() {}
 
-    /// The window shows `view`; a page that opens its own window is never left on.
+    /// The window shows `view`.
     public mutating func remember(_ view: SymphonyView) {
-        guard !view.opensOwnWindow else { return }
         last[view.destination] = view
     }
 
