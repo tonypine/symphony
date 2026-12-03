@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Repos page and Infrastructure · prototype</title>
+  <link rel="stylesheet" href="../../catalog/tokens.css">
+  <link rel="stylesheet" href="../../catalog/components.css">
+  <link rel="stylesheet" href="page.css">
+</head>
+<body>
+<div class="ds stage">
+  <div class="bench" role="toolbar" aria-label="Prototype states">
+    <span class="bench-title">Prototype</span>
+    <label>Page <select id="bPage"><option value="repos">Factory › Repos</option><option value="settings">Factory › Settings › Infrastructure</option></select></label>
+    <label data-for="repos">Repo <select id="bRepo"></select></label>
+    <label data-for="repos">Section <select id="bSection"></select></label>
+    <label data-for="repos">Infrastructure <select id="bInfra"></select></label>
+    <label data-for="settings">Pool <select id="bPool"><option value="empty">Empty</option><option value="adding">Adding a provider</option><option value="checking">Checking the new provider</option><option value="pool">Three providers, one failing</option></select></label>
+    <span class="grow"></span>
+    <span class="bench-note" id="bNote"></span>
+  </div>
+  <div class="win" id="win"></div>
+</div>
+<script src="page.js"></script>
+</body>
+</html>
