@@ -19,7 +19,7 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
     /// Symphony's state directory, for the control URL Diagnostics shows.
     var stateRoot: () -> URL = { StateRoot.locate(environment: AppStores.current.environment) }
     var onAction: (WindowState.Action) -> Void = { _ in }
-    /// Opens the Repos window; with a repo key, on that repo's Review sheet.
+    /// Opens the Repos page; with a repo key, on that repo's Review sheet.
     var openRepos: (String?) -> Void = { _ in }
     var canOpenLogs: () -> Bool = { false }
     /// Called once a control request from the window was answered, so the menu follows too.
@@ -32,6 +32,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
     var restartSymphony: () -> Void = {}
     /// The Settings page's form (TP-1575): its unsaved edits stay while the window is open and go when it closes.
     var settingsPage: SettingsPage?
+    /// The Repos page (SY-4): its selection stays across launches, its sheets close with the window.
+    var reposPage: ReposPageHost?
 
     private var window: NSWindow?
     private var model: SymphonyWindowModel?
@@ -96,6 +98,12 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
         model?.openPauseSheet()
     }
 
+    /// Opens the window on its Repos page (SY-4), on the repo and the sheet `opening` asks for.
+    func showRepos(_ opening: ReposOpening) {
+        show(view: opening.view)
+        reposPage?.open(opening)
+    }
+
     /// Opens the window, or brings it to the front.
     /// The GitHub updates card shows `section` until the state poll reports something new (Add Repo's Instant updates).
     func showGitHubUpdates(_ section: GitHubUpdatesSection) {
@@ -144,6 +152,7 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             model.onAction = { [weak self] action in self?.onAction(action) }
             model.onOpenRepos = { [weak self] key in self?.openRepos(key) }
             model.settingsPage = settingsPage
+            model.reposPage = reposPage
             model.scope = OverviewScope.load(from: AppStores.current.defaults)
             model.onScopeChange = { scope in scope.save(to: AppStores.current.defaults) }
             model.insightsSlice = InsightsSlice.load(from: AppStores.current.defaults)
@@ -193,7 +202,7 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
             model.onRestartSymphony = { [weak self] in self?.restartSymphony() }
             model.onCheckConfig = { [weak self] path in
                 guard let secrets = self?.secrets else { return .failed("The app's secrets aren't available to run symphony check.") }
-                return await ReposWindowController.configCheck(path, secrets: secrets)
+                return await ReposPageHost.configCheck(path, secrets: secrets)
             }
             model.onOpenImageViewer = { [weak self] set, current, images in
                 self?.imageViewer.open(set, current: current, images: images)
@@ -411,6 +420,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
         model?.eventStream.stop()
         // The Settings page's unsaved edits close with the window, as the old Settings window's did.
         settingsPage?.leave()
+        // The Repos page's sheets close with the window, as they closed with the old Repos window.
+        reposPage?.windowClosed()
         window = nil
         model = nil
         client.isVisible = false

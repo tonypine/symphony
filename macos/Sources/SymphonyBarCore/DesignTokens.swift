@@ -1676,6 +1676,27 @@ public enum DesignTokens {
         public static let situationGap = Space.s2
     }
 
+    /// Factory › Repos (SY-4, `docs/design/prototypes/repos-infrastructure`): the list of List cards, and beside it the
+    /// repo's title over its section menu and the section's settings groups.
+    public enum ReposPage {
+        public static let listWidth: Double = 300
+        public static let columnGap = Space.s8
+        public static let top = Space.s6
+        public static let sides = Space.s8
+        public static let bottom = Space.s10
+        public static let cardGap = Space.s2
+        /// Between the list and Add Repo… under it.
+        public static let addTop = Space.s3
+        /// Between the title and the section menu with its content.
+        public static let titleBottom = Space.s5
+        public static let headGap = Space.s2
+        /// Between the section menu and the section's groups.
+        public static let sectionGap = Space.s6
+        public static let contentMaxWidth: Double = 760
+        public static let control = Control.medium
+        public static let rowControl = Control.small
+    }
+
     /// The catalog's List card (`.list-card`, TP-1530): one thing of the list beside a page, its name and one fact on
     /// top and where it stands under them, after a Status dot.
     public enum ListCard {

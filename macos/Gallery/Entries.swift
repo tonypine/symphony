@@ -301,8 +301,11 @@ let galleryEntries: [GalleryEntry] = [
         prefixes: ["linear-webhooks-", "dispatch-shadow-", "reconcile-"],
         files: ["SymphonyBar/SetupView.swift", "SymphonyBarCore/LinearWebhook", "SymphonyBarCore/DispatchShadow", "SymphonyBarCore/Reconcile"]),
     GalleryEntry(
-        id: "repos", title: "Repos: pausing one", kind: .screen, prefixes: ["repo-pause-"],
-        files: ["SymphonyBar/ReposView.swift", "SymphonyBar/SymphonyWindowView.swift", "SymphonyBarCore/RepoPause"]),
+        id: "repos", title: "Factory › Repos, and pausing one", kind: .screen, prefixes: ["repos-page", "repo-pause-"],
+        files: [
+            "SymphonyBarUI/ReposPageView.swift", "SymphonyBar/ReposContent.swift", "SymphonyBar/ReposPageHost.swift",
+            "SymphonyBarCore/ReposPage.swift", "SymphonyBar/SymphonyWindowView.swift", "SymphonyBarCore/RepoPause",
+        ]),
     GalleryEntry(
         id: "runs", title: "Factory › Runs", kind: .screen, prefixes: ["runs-page"],
         files: ["SymphonyBarUI/RunsPageView.swift", "SymphonyBar/RunsPageContent.swift", "SymphonyBarCore/RunsPage.swift"]),

@@ -362,56 +362,6 @@ func repositoriesPage(window: CGFloat = 1440) -> some View {
     .background(DesignTokens.Surface.window.color)
 }
 
-/// The Repos window's Dispatch section for each repository, in a detail column `width` pt wide: the narrowest window
-/// (720 pt less its 220 pt sidebar) and a laptop-wide one.
-@MainActor
-func repoPauseSection(width: CGFloat) -> some View {
-    VStack(alignment: .leading, spacing: DesignTokens.Space.s4) {
-        ForEach(repositoryPauses) { control in
-            VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-                Text("\(control.key) · \(RepoPauseControl.sectionTitle)").font(.headline)
-                RepoPauseView(control: control, send: { _ in true })
-                    .padding(DesignTokens.Space.s3)
-                    .background(DesignTokens.Surface.raised.color, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.row, style: .continuous))
-            }
-        }
-    }
-    .padding(20)
-    .frame(width: width, alignment: .leading)
-    .background(DesignTokens.Surface.window.color)
-}
-
-/// The Repos window's sidebar rows from the `repo-paused` fixture QA walks (TP-1238): symphony, the default, paused
-/// with an agent running, then api and docs, in a row as wide as a 200 pt sidebar leaves it.
-@MainActor
-func repoPausedSidebar() -> some View {
-    let api = here.appendingPathComponent("../Tests/Fixtures/director-app/repo-paused/api/v1").standardizedFileURL
-    let stateData = try! Data(contentsOf: api.appendingPathComponent("state.json"))
-    guard case let .state(snapshot) = SymphonyState.poll(data: stateData, statusCode: 200) else {
-        fatalError("the repo-paused fixture doesn't read as a state")
-    }
-    let window = ReposList.window(
-        status: .running(snapshot, external: false),
-        poll: ReposAPI.poll(data: try! Data(contentsOf: api.appendingPathComponent("repos.json")), statusCode: 200),
-        config: ReposConfig(path: "", repos: .noPath), now: githubNow,
-        isDirectory: { _ in false }, cloneRemoval: { _ in .blocked("") }
-    )
-    return VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-        ForEach(window.repos) { repo in
-            // The default repo drawn selected, as the sidebar list draws it: its Default and Paused badges take the
-            // catalog's selected form on the accent (TP-1506).
-            let selected = repo.isDefault
-            RepoSidebarRow(repo: repo)
-                .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                .background(selected ? Color.accentColor : Color.clear)
-                .environment(\.backgroundProminence, selected ? .increased : .standard)
-        }
-    }
-    .frame(width: DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.Space.s3, alignment: .leading)
-    .padding(DesignTokens.Space.s3)
-    .background(DesignTokens.Surface.window.color)
-}
-
 /// Ten drifts, as many as Symphony keeps, newest first; every third move back failed.
 let reconcileDrifts: [ReconcileReport.Drift] = (0..<10).map { index in
     let at = githubNow.addingTimeInterval(TimeInterval(-40 - index * 120))
@@ -2340,12 +2290,12 @@ MainActor.assumeIsolated {
         renderScreen(scheme, to: "pr-page-github-unavailable") { pullRequestPage(unavailablePullRequest, window: $0) }
         renderScreen(scheme, to: "pr-page-untracked") { pullRequestPage(untrackedPullRequest, window: $0) }
         renderScreen(scheme, to: "pr-page-not-found") { pullRequestPage(.notFound, window: $0) }
-        // Pause one repository (TP-1238): Setup's Repositories card, the Repos window's Dispatch section at its
-        // narrowest and at a laptop's width, and the sidebar.
+        // Pause one repository (TP-1238): Setup's Repositories card. Factory › Repos (SY-4): a flowing repo on each
+        // section, a paused one, one that needs attention, and the empty list.
         renderScreen(scheme, to: "repo-pause-setup") { repositoriesPage(window: $0) }
-        render(repoPauseSection(width: 500), scheme, to: "repo-pause-repos-narrow-\(suffix).png")
-        render(repoPauseSection(width: 1220), scheme, to: "repo-pause-repos-laptop-\(suffix).png")
-        render(repoPausedSidebar(), scheme, to: "repo-pause-sidebar-\(suffix).png")
+        for (name, page, selection, section) in reposStates {
+            renderScreen(scheme, to: name) { reposScreen(page, selection: selection, section: section, window: $0) }
+        }
         // Factory › Runs (TP-1538): what opens, a model list open, a change not saved, a fallback added and dragged,
         // saving, saved, refused, and one repository's own values.
         for (name, page, drawn) in runsStates {

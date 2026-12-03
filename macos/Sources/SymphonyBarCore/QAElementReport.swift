@@ -200,6 +200,9 @@ public enum QAElementNames {
     public static func initiativeRow(_ ticket: String) -> String { "initiative-row-\(ticket)" }
     public static func providerCard(_ id: String) -> String { "provider-card-" + slug(id) }
     public static let providerHead = "provider-head"
+    /// Factory › Repos (SY-4): a repo's card by its key, and the picked repo's head.
+    public static func repoCard(_ key: String) -> String { "repo-card-" + slug(key) }
+    public static let repoHead = "repo-head"
     public static func settingsGroup(_ title: String) -> String { "settings-group-" + slug(title) }
     public static func settingsRow(_ label: String) -> String { "settings-row-" + slug(label) }
 
@@ -256,6 +259,8 @@ public enum QAElementNames {
         Entry("initiative-row-<ticket>", "A sub-ticket's row in the picked epic's story", parts: ["number", "mark", "identifier", "title", "trail"]),
         Entry("provider-card-<id>", "A provider's card on Providers; selected while picked"),
         Entry(providerHead, "The picked provider's head", parts: ["id", "move", "name", "situation"]),
+        Entry("repo-card-<id>", "A repo's card on Repos, by its key; selected while picked"),
+        Entry(repoHead, "The picked repo's head", parts: ["name", "move", "situation"]),
         Entry("settings-group-<title>", "A group of settings by its title"),
         Entry("settings-row-<label>", "One setting's row by its label", parts: ["label", "line", "control"]),
     ]

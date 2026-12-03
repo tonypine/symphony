@@ -2,10 +2,12 @@ import AppKit
 import SwiftUI
 import SymphonyBarCore
 
-/// What the Repos window shows, refreshed by its controller.
+/// What the Repos page shows (SY-4), refreshed by its host.
 @MainActor
 final class ReposViewModel: ObservableObject {
     @Published var window = ReposWindow()
+    /// The section the repo's page shows. Nothing new is remembered: each launch opens on Source.
+    @Published var section = RepoSection.first
     /// The key of the repo shown in the detail.
     @Published var selection: String? {
         didSet {
@@ -29,7 +31,7 @@ final class ReposViewModel: ObservableObject {
             if banner == nil { pendingSelection = nil }
         }
     }
-    /// The toolbar chip while a restart is under way, nil while none is.
+    /// The restart under way, under Add Repo…, nil while none is.
     @Published var restartChip: ReposRestartChip?
     /// Whether Start Symphony would start it now.
     @Published var canStart = false
@@ -62,17 +64,13 @@ final class ReposViewModel: ObservableObject {
     }
 }
 
-/// Owns the single Repos window. While it is open, each status poll refreshes it: from Symphony's
-/// `GET /api/v1/repos` while Symphony answers, otherwise from the repositories in `symphony.yml`.
+/// Holds the Repos page of the Symphony window (SY-4), which was its own window: the repos, the selection (kept across
+/// launches), the sheets, the banners and the alerts. While the page shows, each status poll refreshes it: from
+/// Symphony's `GET /api/v1/repos` while Symphony answers, otherwise from the repositories in `symphony.yml`.
 @MainActor
-final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
-    private static let initialContentSize = NSSize(width: ReposView.defaultWidth, height: ReposView.defaultHeight)
-    /// The window's frame, in the app's defaults so QA mode keeps it under the QA root.
-    private let frame = WindowFrameStore(name: "SymphonyReposWindow", defaults: AppStores.current.defaults)
-    /// The app's defaults key for the repo selected last.
+final class ReposPageHost {
+    /// The app's defaults key for the repo selected last; the old window's, so the selection survives the move.
     private static let selectionKey = "ReposWindowSelection"
-    private static let chipItem = NSToolbarItem.Identifier("ReposChip")
-    private static let addItem = NSToolbarItem.Identifier("ReposAdd")
 
     /// Symphony's state directory, looked up before each request since Symphony rewrites its control URL on start.
     var stateRoot: () -> URL = { StateRoot.locate(environment: AppStores.current.environment) }
@@ -82,7 +80,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     var start: () -> Void = {}
     var canStart: () -> Bool = { false }
     var openSettings: () -> Void = {}
-    /// The app's graceful restart, which the toolbar chip follows, and its Restart Now and Cancel Restart.
+    /// The app's graceful restart, which the restart block follows, and its Restart Now and Cancel Restart.
     var restartMachine: () -> RestartMachine = { RestartMachine() }
     var restartNow: () -> Void = {}
     var cancelRestart: () -> Void = {}
@@ -92,7 +90,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     var checkForUpdates: () -> Void = {}
     /// Opens the Symphony window on the Setup page.
     var openSetup: () -> Void = {}
-    /// Polls Symphony's state at once after a control went through, so the window shows it.
+    /// Polls Symphony's state at once after a control went through, so the page shows it.
     var afterControl: () -> Void = {}
     /// Hands Setup's GitHub updates card the section Add Repo's Instant updates step left, so it lists the repo at once.
     var showGitHubUpdates: (GitHubUpdatesSection) -> Void = { _ in }
@@ -101,107 +99,102 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     /// The `WORKFLOW.md` files Add Repo added that Symphony can't read yet.
     private let pendingWorkflows = PendingWorkflowStore(defaults: AppStores.current.defaults)
 
-    /// `secrets` is shared with Start, so the Add Repo sheet and Start can't each put up a Keychain prompt.
-    init(secrets: SecretsReader) {
-        self.secrets = secrets
-    }
-
-    private var window: NSWindow?
-    private var model: ReposViewModel?
+    let model = ReposViewModel()
     private var status = SymphonyStatus.stopped
     /// The last answer to `GET /api/v1/repos`, nil before the first and while Symphony isn't answering.
     private var poll: ReposPoll?
     private var inFlight = false
+    /// Whether the page shows in the window: only then does a poll read the repos again.
+    private(set) var shown = false
 
-    /// Shows the window; with `editing`, on that repo's Review sheet, where its manual review is.
-    func show(status: SymphonyStatus, editing key: String? = nil) {
-        if window == nil {
-            let model = ReposViewModel()
-            model.onSelect = { key in AppStores.current.defaults.set(key, forKey: Self.selectionKey) }
-            model.onAddRepo = { [weak self] in self?.showSheet(editing: nil) }
-            model.onEdit = { [weak self] key, section in self?.showSheet(editing: key, section: section) }
-            model.onDisconnect = { [weak self] key in self?.disconnect(key) }
-            model.onConfirmDisconnect = { [weak self] sheet in self?.confirmDisconnect(sheet) }
-            model.onRemoveClone = { [weak self] key in self?.removeClone(key) }
-            model.onStart = { [weak self] in self?.start() }
-            model.onOpenSettings = { [weak self] in self?.openSettings() }
-            model.onTryAgain = { [weak self] in self.map { $0.update(status: $0.status) } }
-            model.onRestartNow = { [weak self] in self?.restartNow() }
-            model.onCancelRestart = { [weak self] in self?.cancelRestart() }
-            model.onFix = { [weak self] fix in self?.fix(fix) }
-            model.onPauseControl = { [weak self] control, action in await self?.sendPause(control, action) ?? false }
-            self.model = model
-            let hostingController = NSHostingController(
-                rootView: ReposView(model: model).environment(\.openURL, URLOpener.action).pointerButtons()
-            )
-            // Only the minimum: the window keeps the size it was left at.
-            hostingController.sizingOptions = [.minSize]
-            let window = NSWindow(contentViewController: hostingController)
-            window.title = ReposList.windowTitle
-            window.styleMask = [.titled, .closable, .resizable, .miniaturizable]
-            window.toolbar = toolbar()
-            window.toolbarStyle = .unified
-            window.setContentSize(Self.initialContentSize)
-            window.contentMinSize = NSSize(width: ReposView.minWidth, height: ReposView.minHeight)
-            window.isReleasedWhenClosed = false
-            window.delegate = self
-            window.restoreFrame(from: frame)
-            self.window = window
-        }
-        update(status: status)
-
-        SymphonyRunner.activateApp()
-        window?.makeKeyAndOrderFront(nil)
-        // Puts the window in front even if the system still declined to activate the app.
-        window?.orderFrontRegardless()
-        if let key {
-            model?.selection = key
-            showSheet(editing: key, section: .review)
-        }
+    /// `secrets` is shared with Start, so the Add Repo sheet and Start can't each put up a Keychain prompt.
+    init(secrets: SecretsReader) {
+        self.secrets = secrets
+        model.onSelect = { key in AppStores.current.defaults.set(key, forKey: Self.selectionKey) }
+        model.onAddRepo = { [weak self] in self?.showSheet(editing: nil) }
+        model.onEdit = { [weak self] key, section in self?.showSheet(editing: key, section: section) }
+        model.onDisconnect = { [weak self] key in self?.disconnect(key) }
+        model.onConfirmDisconnect = { [weak self] sheet in self?.confirmDisconnect(sheet) }
+        model.onRemoveClone = { [weak self] key in self?.removeClone(key) }
+        model.onStart = { [weak self] in self?.start() }
+        model.onOpenSettings = { [weak self] in self?.openSettings() }
+        model.onTryAgain = { [weak self] in self.map { $0.update(status: $0.status) } }
+        model.onRestartNow = { [weak self] in self?.restartNow() }
+        model.onCancelRestart = { [weak self] in self?.cancelRestart() }
+        model.onFix = { [weak self] fix in self?.fix(fix) }
+        model.onPauseControl = { [weak self] control, action in await self?.sendPause(control, action) ?? false }
     }
 
-    /// Called after each status poll and child process event. Does nothing while the window is closed.
+    /// The page shows: it reads the repos at once, and with each poll after.
+    func enter() {
+        shown = true
+        update(status: status)
+    }
+
+    /// The page is left for another page: polls stop reading the repos until it shows again.
+    func leave() {
+        shown = false
+    }
+
+    /// The window closed: its sheets close with it, and the next window reads the repos afresh.
+    func windowClosed() {
+        shown = false
+        poll = nil
+        model.addRepo = nil
+        model.disconnect = nil
+        model.workflowSetup = nil
+    }
+
+    /// Opens what `opening` asks for once the window shows the page: its repo selected, and its sheet.
+    func open(_ opening: ReposOpening) {
+        update(status: status)
+        guard let key = opening.selection else { return }
+        model.selection = key
+        if let sheet = opening.sheet { showSheet(editing: key, section: sheet) }
+    }
+
+    /// Called after each status poll and child process event. Reads the repos only while the page shows.
     func update(status: SymphonyStatus) {
-        guard model != nil else { return }
         self.status = status
         if !ReposList.isAnswering(status) { poll = nil }
-        model?.canStart = canStart()
+        model.canStart = canStart()
+        guard shown else { return }
         showDisplay()
         guard ReposList.isAnswering(status), !inFlight else { return }
         inFlight = true
         Task {
             let result = await AppStores.current.fetchRepos(stateRoot: stateRoot())
             inFlight = false
-            // The window may have closed, or Symphony stopped, while the request was out.
-            guard model != nil, ReposList.isAnswering(self.status) else { return }
+            // The page may have been left, or Symphony stopped, while the request was out.
+            guard shown, ReposList.isAnswering(self.status) else { return }
             poll = result
             showDisplay()
         }
     }
 
-    /// Called after each step of a restart, so the toolbar chip follows it. Does nothing while the window is closed.
+    /// Called after each step of a restart, so the restart block follows it.
     func restartChanged() {
+        guard shown else { return }
         showDisplay()
     }
 
     private var configPath: String {
-        AppStores.current.settingsStore().loadSettings().configPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        AppStores.current.reposConfigPath(saved: AppStores.current.settingsStore().loadSettings().configPath)
     }
 
     private func showDisplay() {
-        guard let model else { return }
         let config = ReposConfig.read(path: configPath)
-        let shown = ReposList.window(
+        let window = ReposList.window(
             status: status, poll: poll, config: config, pendingWorkflows: pendingWorkflows
         ) { [status, poll] gitHub in
             ManagedClones.removal(gitHub: gitHub, root: config.clonesRoot, status: status, poll: poll)
         }
-        model.window = shown
-        model.restartChip = ReposRestartChip(machine: restartMachine(), window: shown)
+        model.window = window
+        model.restartChip = ReposRestartChip(machine: restartMachine(), window: window)
         select(in: model)
     }
 
-    /// Selects the banner's repo once the window lists it, else keeps the selection while listed, else restores it.
+    /// Selects the banner's repo once the page lists it, else keeps the selection while listed, else restores it.
     private func select(in model: ReposViewModel) {
         let saved = AppStores.current.defaults.object(forKey: Self.selectionKey) as? String
         let next = ReposList.selection(
@@ -211,55 +204,9 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
         model.pendingSelection = next.pending
     }
 
-    // MARK: Toolbar
-
-    private func toolbar() -> NSToolbar {
-        let toolbar = NSToolbar(identifier: "SymphonyRepos")
-        toolbar.delegate = self
-        toolbar.displayMode = .iconOnly
-        toolbar.allowsUserCustomization = false
-        return toolbar
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, Self.chipItem, Self.addItem]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
-    }
-
-    func toolbar(
-        _ toolbar: NSToolbar,
-        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
-        willBeInsertedIntoToolbar flag: Bool
-    ) -> NSToolbarItem? {
-        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        switch itemIdentifier {
-        case Self.chipItem:
-            guard let model else { return nil }
-            item.label = "Symphony"
-            item.view = NSHostingView(rootView: ReposChipView(model: model).pointerButtons())
-        case Self.addItem:
-            item.label = AddRepo.buttonTitle
-            item.toolTip = AddRepo.buttonTitle
-            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: AddRepo.buttonTitle)
-            item.isBordered = true
-            item.target = self
-            item.action = #selector(addRepo(_:))
-        default:
-            return nil
-        }
-        return item
-    }
-
-    @objc private func addRepo(_ sender: Any?) {
-        showSheet(editing: nil)
-    }
-
     /// Opens the Add Repo sheet, or with `editing` the Edit sheet of that repo's `section`.
     private func showSheet(editing key: String?, section: EditRepo.Section = .routing) {
-        guard let model, model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
+        guard model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
         let sheet = AddRepoViewModel(
             configPath: configPath, secrets: secrets, editing: key, section: section, prefixes: Self.prefixes(poll)
         ) { [weak self] saved in
@@ -291,7 +238,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
         sheet.startSymphony = { [weak self] in self?.start() }
         sheet.canStartSymphony = { [weak self] in self?.canStart() ?? false }
         sheet.openDestination = { [weak self] destination in self?.open(destination) }
-        sheet.close = { [weak model] in model?.addRepo = nil }
+        sheet.close = { [weak self] in self?.model.addRepo = nil }
         model.addRepo = sheet
     }
 
@@ -321,7 +268,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
             if let url { URLOpener.open(url) } else { openSetup() }
         case .repos:
             // The repo is saved: the sheet closes on it.
-            model?.addRepo?.finish()
+            model.addRepo?.finish()
         case .update:
             checkForUpdates()
         }
@@ -368,7 +315,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     /// Opens the Disconnect sheet on `key`, unless `symphony.yml` can't be read or the repo can't be disconnected.
     private func disconnect(_ key: String) {
-        guard let model, model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
+        guard model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
         let entries: [RepositoryEntry]
         switch ReposConfig.read(path: configPath).entries {
         case let .success(read):
@@ -389,7 +336,6 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     /// then asks Symphony again whether an agent uses the clone and deletes it only if not. Never deletes a local
     /// folder.
     private func confirmDisconnect(_ sheet: DisconnectSheetModel) {
-        guard let model else { return }
         let key = sheet.content.key
         let newDefault = sheet.content.candidates == nil ? nil : sheet.newDefault
         // Checked again after the write: a clone that became busy while the sheet was open stays, and the banner
@@ -423,7 +369,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     /// Asks before deleting Symphony's clone of a managed repo, asks Symphony again whether an agent uses it, then
     /// deletes it if it is inside the clones folder.
     private func removeClone(_ key: String) {
-        guard let model, let repo = model.window.repos.first(where: { $0.key == key }),
+        guard let repo = model.window.repos.first(where: { $0.key == key }),
               let gitHub = repo.source.managedGitHub, let path = repo.actions.cloneRemoval?.path else { return }
         let question = ManagedClones.question(key: key, gitHub: gitHub, path: path)
         let alert = NSAlert()
@@ -462,7 +408,6 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     /// Shows `banner` in place of the last one, and selects its repo now or once the window lists it.
     private func show(_ banner: ReposBanner) {
-        guard let model else { return }
         model.banner = banner
         model.pendingSelection = banner.key
         select(in: model)
@@ -488,12 +433,12 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     /// Opens the WORKFLOW.md page on its own for a connected repo that has none. Create keeps the file in the pending
     /// store, so the repo shows it pending until Symphony reads it; `symphony.yml` is left as it is.
     private func setUpWorkflow(_ setup: ConnectedWorkflowSetup) {
-        guard let model, model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
+        guard model.addRepo == nil, model.disconnect == nil, model.workflowSetup == nil else { return }
         model.workflowSetup = WorkflowSetupSheetModel(setup: setup) { [weak self] pending in
             guard let self else { return }
             pendingWorkflows.record(pending, for: setup.key)
             // A Create that finishes after Cancel still added the file, but leaves a sheet opened since alone.
-            if self.model?.workflowSetup?.setup == setup { self.model?.workflowSetup = nil }
+            if model.workflowSetup?.setup == setup { model.workflowSetup = nil }
             update(status: status)
             show(ReposBanner(key: setup.key, text: setup.createdMessage(pending)))
         }
@@ -502,7 +447,7 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
     /// Asks before stopping the agent on `identifier`, then asks Symphony to stop it. A failure shows under the
     /// problem's line.
     private func stopRun(_ identifier: String) {
-        guard let model, !model.stopping.contains(identifier) else { return }
+        guard !model.stopping.contains(identifier) else { return }
         let question = RepoHealth.stopQuestion(issueIdentifier: identifier)
         let alert = NSAlert()
         alert.alertStyle = .warning
@@ -518,7 +463,6 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
         let stateRoot = stateRoot()
         Task {
             let result = await AppStores.current.sendControl(.stop(identifier), stateRoot: stateRoot)
-            guard let model = self.model else { return }
             model.stopping.remove(identifier)
             switch result {
             case .done, .moved:
@@ -552,14 +496,14 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
         closesSheet: Bool = true,
         question: @escaping (_ runs: Int) -> (title: String, message: String)
     ) {
-        if closesSheet { model?.addRepo = nil }
+        if closesSheet { model.addRepo = nil }
         update(status: status)
         show(change.banner)
         switch apply {
         case .restart?:
             restart()
         case let .askToRestart(runs)?:
-            // After the sheet has closed, so the alert sits on the window.
+            // After the sheet has closed, so the alert sits over the window.
             DispatchQueue.main.async { [weak self] in self?.askToRestart(question(runs), later: change.laterBanner) }
         case .onNextStart?, .restartManually?, nil:
             break
@@ -577,24 +521,5 @@ final class ReposWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate
         } else {
             show(later)
         }
-    }
-
-    func windowDidMove(_ notification: Notification) {
-        window?.saveFrame(to: frame, after: notification)
-    }
-
-    func windowDidResize(_ notification: Notification) {
-        window?.saveFrame(to: frame, after: notification)
-    }
-
-    func windowDidEndLiveResize(_ notification: Notification) {
-        window?.saveFrame(to: frame, after: notification)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        window?.saveFrame(to: frame, after: notification)
-        window = nil
-        model = nil
-        poll = nil
     }
 }

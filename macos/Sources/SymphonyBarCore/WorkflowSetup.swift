@@ -159,7 +159,7 @@ public final class PendingWorkflowStore {
 }
 
 extension ReposList {
-    /// The Repos window with the `WORKFLOW.md` files the sheet added in `store`: each one's health and status say it
+    /// The Repos page with the `WORKFLOW.md` files the sheet added in `store`: each one's health and status say it
     /// is pending until Symphony reads it, and the entries Symphony now reads are forgotten first.
     public static func window(
         status: SymphonyStatus,

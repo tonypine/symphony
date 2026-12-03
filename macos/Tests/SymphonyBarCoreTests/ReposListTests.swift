@@ -200,7 +200,8 @@ final class ReposListTests: XCTestCase {
                     agents: [.init(issueIdentifier: "TP-260", worktreePath: "/Projects/symphony-workspaces/symphony/TP-260")],
                     agentsProblem: nil
                 ),
-                health: RepoHealth(status: .healthy)
+                health: RepoHealth(status: .healthy),
+                workflowPath: "/Projects/symphony/WORKFLOW.md"
             )
         )
     }
@@ -261,7 +262,8 @@ final class ReposListTests: XCTestCase {
                         ),
                         .init(id: "clone", severity: .info, title: "Not cloned yet: Symphony clones it on the next dispatch"),
                     ]
-                )
+                ),
+                workflowPath: "/Clones/repos/acme/api/WORKFLOW.md"
             )
         )
     }

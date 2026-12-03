@@ -229,7 +229,7 @@ public enum SetupDestination: Equatable {
     case linear(URL?)
     /// Open Drain Report: the link the problem gives, or the Tickets view, where the stragglers are.
     case drainReport(URL?)
-    /// Open Repos: the Repos window.
+    /// Open Repos: the Repos page.
     case repos
     /// Check for Updates…: the app's update check.
     case update

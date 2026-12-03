@@ -691,7 +691,6 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(SymphonyView.setup.symbol, "wrench.and.screwdriver")
         XCTAssertEqual(SymphonyView.setup.destination, .factory)
         XCTAssertEqual(sidebar.item(for: .setup), .page(.setup))
-        XCTAssertFalse(SymphonyView.setup.opensOwnWindow)
         XCTAssertEqual(sidebar.restoredView(saved: "setup"), .setup)
         XCTAssertEqual(WindowState.Action.checkForUpdates.title, "Check for Updates…")
     }

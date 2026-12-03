@@ -20,8 +20,9 @@
 > and Tickets pages, are designed in [The window, Home, Work and the ticket page's top](director-window-and-home.md),
 > which wins where the two differ. The Director draws its own toolbar and sidebar; the system's are not used.
 
-One main window, **Symphony**, next to the menu bar item that exists today. Repos stays its own window, reachable from
-the sidebar. Settings is a page of the Symphony window (TP-1575), Factory › Settings, with its own list of sections
+One main window, **Symphony**, next to the menu bar item that exists today. Repos is a page of it (SY-4), Factory ›
+Repos: its repos as list cards and the selected one's sections; the menu bar item's Repos… and Setup's links open the
+window on it. Settings is a page of the Symphony window (TP-1575), Factory › Settings, with its own list of sections
 down its side; ⌘,, the menu bar item's Settings… and every Open Settings… open the window on it.
 
 | Part | What it is |
@@ -392,7 +393,7 @@ later journeys point back to it. The mock draws every screen under its ID.
 | --- | --- | --- |
 | 1 | Opens Quality: the gate agreed with them 23 of 25 times | D7 |
 | 2 | Opens a disagreement | D7 → D3 |
-| 3 | Changes billing-api's gate | D7 → Repos window, TP-695 S9 |
+| 3 | Changes billing-api's gate | D7 → Repos page, TP-695 S9 |
 
 #### D7 · Quality
 

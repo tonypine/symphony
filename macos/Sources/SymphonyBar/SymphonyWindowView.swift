@@ -397,8 +397,10 @@ final class SymphonyWindowModel: ObservableObject {
     var onSelect: (SymphonyView) -> Void = { _ in }
     /// The Settings page's form and section (TP-1575), kept while the window is open.
     var settingsPage: SettingsPage?
+    /// The Repos page's repos, selection, sheets and banners (SY-4), which were the Repos window's.
+    var reposPage: ReposPageHost?
     var onAction: (WindowState.Action) -> Void = { _ in }
-    /// Opens the Repos window; with a repo key, on that repo's Review sheet.
+    /// Opens the Repos page; with a repo key, on that repo's Review sheet.
     var onOpenRepos: (String?) -> Void = { _ in }
     var onScopeChange: (OverviewScope) -> Void = { _ in }
     /// Sends a control request to Symphony, or to the API fixtures in QA mode, and says how it went.
@@ -995,7 +997,7 @@ final class SymphonyWindowModel: ObservableObject {
         }
     }
 
-    /// Change Review…: the Repos window on `repoKey`'s Review sheet, where its manual review is.
+    /// Change Review…: the Repos page on `repoKey`'s Review sheet, where its manual review is.
     func changeReview(_ repoKey: String) {
         onOpenRepos(repoKey)
     }
@@ -1012,15 +1014,10 @@ final class SymphonyWindowModel: ObservableObject {
         }
     }
 
-    /// Shows `view`: Repos opens its window and the selection stays where it was.
+    /// Shows `view`. Every page shows in the window: Settings (TP-1575) and Repos (SY-4) were their own windows.
     func show(_ view: SymphonyView) {
-        switch view {
-        case .repos:
-            onOpenRepos(nil)
-        default:
-            selection = view
-            history.visit(.view(view))
-        }
+        selection = view
+        history.visit(.view(view))
     }
 
     /// ⌘1 to ⌘5 and the sidebar's rows: the destination on the page it showed last this session, else its first.
@@ -1147,8 +1144,8 @@ struct SymphonyWindowView: View {
 }
 
 /// The sidebar (TP-1455, TP-1498): the five destinations, Factory with its pages under it, each with its count. The
-/// destination shown stays current while a ticket's page opened from it is shown; picking it goes back to it. Repos
-/// opens its window. Symphony's version and state are in the status line (TP-1454).
+/// destination shown stays current while a ticket's page opened from it is shown; picking it goes back to it.
+/// Symphony's version and state are in the status line (TP-1454).
 struct SymphonySidebar: View {
     @ObservedObject var model: SymphonyWindowModel
     @ObservedObject var client: LiveAPIClient
@@ -1179,7 +1176,7 @@ struct SymphonySidebar: View {
             case let .page(page):
                 return SidebarEntry(
                     id: item, title: page.title, symbol: page.symbol,
-                    help: page.opensOwnWindow ? "Opens the \(page.title) window" : page.title, child: true
+                    help: page.title, child: true
                 )
             }
         }
@@ -1196,6 +1193,9 @@ struct SymphonyDetail: View {
             // The app's own settings, which the placeholder's Open Settings… leads to: shown whether Symphony answers
             // or not.
             SettingsPageContent(page: page)
+        } else if model.selection == .repos, !model.showsPage, let host = model.reposPage {
+            // The repos come from symphony.yml while Symphony doesn't answer, as they did in the Repos window (SY-4).
+            ReposContent(model: model, host: host)
         } else if let placeholder = model.state.placeholder {
             EmptyState(
                 title: placeholder.title,

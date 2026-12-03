@@ -1,6 +1,6 @@
 import Foundation
 
-/// A repo's health in the Repos window: the sidebar glyph, the header line and the Needs attention box.
+/// A repo's health in the Repos page: the card's dot, the Situation line and the Needs attention box.
 public struct RepoHealth: Equatable {
     public enum Status: Equatable {
         case healthy

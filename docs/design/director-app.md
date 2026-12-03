@@ -242,7 +242,7 @@ D10); see the build plan in [Screens](director-app-screens.md#5-build-plan).
    of 13. → **D7**
 2. **Disagreements** lists SHOP-298: the gate approved it, and you sent it to Rework. Open it to see both decisions side
    by side. → **D7** → **D3**
-3. billing-api has earned it: **Change Gate…** on its row opens the Repos window's acceptance gate sheet for
+3. billing-api has earned it: **Change Gate…** on its row opens the Repos page's acceptance gate sheet for
    billing-api (TP-695, S9). → **D7** → Repos S9
 
 ### J7. Keep spend in check (US8)

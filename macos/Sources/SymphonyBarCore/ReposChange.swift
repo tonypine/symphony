@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a change made from the Repos window did: Add Repo, Edit, Disconnect or Remove Clone, or the write that failed.
+/// What a change made from the Repos page did: Add Repo, Edit, Disconnect or Remove Clone, or the write that failed.
 public enum ReposChange: Equatable {
     /// `workflow` is the `WORKFLOW.md` the sheet added, nil when it added none.
     case added(key: String, apply: AddRepoApply, madeDefault: String?, workflow: PendingWorkflow? = nil)
@@ -120,7 +120,7 @@ extension DisconnectRepo {
     }
 }
 
-/// The Repos window's toolbar chip while a graceful restart or an update's drain is under way, and its pop-over.
+/// The Repos page's restart block while a graceful restart or an update's drain is under way, with Restart Now and Cancel Restart.
 public struct ReposRestartChip: Equatable {
     public var title: String
     /// What the restart does now, as the menu says it.

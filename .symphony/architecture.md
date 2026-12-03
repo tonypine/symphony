@@ -77,7 +77,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 
 ### macOS app
 
-- **Main window:** yes. Home, Inbox, Tickets, ticket page, Initiatives, Insights, Settings. `macos/Sources/SymphonyBar/SymphonyWindowView.swift`
+- **Main window:** yes. Home, Inbox, Tickets, ticket page, Initiatives, Insights, Repos, Settings: every page is in it, no second window. `macos/Sources/SymphonyBar/SymphonyWindowView.swift`
 - **Menu bar icon and menu:** yes. `macos/Sources/SymphonyBar/AppDelegate.swift`
 - **Notifications:** yes. For what waits on the Director. `macos/Sources/SymphonyBar/InboxNotificationCenter.swift`
 - **Open at login:** yes. `macos/Sources/SymphonyBarCore/LoginItem.swift`
