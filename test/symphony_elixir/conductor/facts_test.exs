@@ -487,7 +487,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       end
 
       {:ok, by_test} = SymphonyElixir.TicketChecks.prove(ctx.repo, first.issue_id, %{check_id: "c1", by: "test", test: "test/slot_test.exs"})
-      {:ok, by_ci} = SymphonyElixir.TicketChecks.prove(ctx.repo, second.issue_id, %{check_id: "c1", by: "ci", details: "backend-ci passed."})
+      {:ok, by_ci} = SymphonyElixir.TicketChecks.prove(ctx.repo, second.issue_id, %{check_id: "c1", by: "qa", details: "backend-ci passed."})
       details = "The final check passed on its sub-tickets #{first.issue_identifier}, #{second.issue_identifier}, which ended Done."
       {:ok, by_subs} = SymphonyElixir.TicketChecks.prove(ctx.repo, middle.issue_id, %{check_id: "c1", by: "sub_tickets", details: details})
 
@@ -514,7 +514,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert %{
                identifier: _,
                pull_request: "merged",
-               checks: [%{state: "proved", proved_by: %{by: "ci", details: "backend-ci passed.", event_id: by_ci_id}}]
+               checks: [%{state: "proved", proved_by: %{by: "qa", details: "backend-ci passed.", event_id: by_ci_id}}]
              } = two
 
       assert by_ci_id == by_ci.id

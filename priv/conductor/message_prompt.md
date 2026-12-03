@@ -128,7 +128,7 @@ Write your answer as one JSON object and nothing else:
     "text": "<the plan for the agents, labelled sections, at most 12000 characters>",
     "checks": [
       {"id": "<the id of a check that stands, omitted for a new one>", "kind": "outcome" or "evidence",
-       "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached" or "ci", "ci_check": "<only for proof ci: the one CI check that proves it, when one does>"},
+       "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached"},
       {"id": "<as above>", "kind": "qa", "statement": "<what is checked>", "proof": "qa" or "design",
        "state": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,

@@ -27,6 +27,10 @@ defmodule SymphonyElixir.TicketChecks do
   alias SymphonyElixir.TicketEvents.Event
 
   @types ["plan.written", "check.proved", "check.waived"]
+  # A plan stored while a check could be proved by the pull request's own CI run (`proof: ci`) still
+  # holds such checks. That proof no longer exists: the merge waits on CI itself, so a stored check
+  # of it is never owed by any step (`open/2`), and still shows as stored in `list/1`.
+  @retired_proofs ["ci"]
 
   @typedoc """
   A check of the plan (`id`, `kind`, `statement`, `proof`, and a `qa` check's `state`, `action`,
@@ -83,7 +87,11 @@ defmodule SymphonyElixir.TicketChecks do
   @spec open(TicketPlan.ticket(), keyword()) :: [check()]
   def open(ticket, opts \\ []) do
     proofs = Keyword.get(opts, :proof)
-    for %{state: :open} = check <- list(ticket), is_nil(proofs) or check.proof in List.wrap(proofs), do: check
+
+    for %{state: :open} = check <- list(ticket),
+        check.proof not in @retired_proofs,
+        is_nil(proofs) or check.proof in List.wrap(proofs),
+        do: check
   end
 
   @doc """
