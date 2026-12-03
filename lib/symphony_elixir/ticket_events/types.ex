@@ -233,6 +233,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
   tickets and the events it rests on, its sentences, their text, each sentence's citations, the run,
   its model and the Question it raised (`question_id`).
 
+  The `infrastructure.*` types are machine-only and live on the infrastructure stream
+  (`SymphonyElixir.TicketEvents.stream/1`), never on a ticket's: each write of the infrastructure
+  module (`SymphonyElixir.Infrastructure`), an account added or removed, an enrolment token minted,
+  a host enrolled, an environment saved as a new revision, a secret put. Their payloads carry ids
+  and names only, never a secret's value.
+
   `conductor.update` and `conductor.instructions` are machine-only: what the Conductor's turn at a
   junction of the ticket's life wrote (`SymphonyElixir.Conductor`), naming the junction
   (`grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `before_merge`,
@@ -981,6 +987,72 @@ defmodule SymphonyElixir.TicketEvents.Types do
       ],
       optional: [question_id: :string] ++ @signal,
       idempotency: {:fields, [:run_id]}
+    },
+    # The infrastructure module's writes (`SymphonyElixir.Infrastructure`), on its stream of its
+    # own (`SymphonyElixir.RunStore.infrastructure_transaction/1`): ids and names only, never a
+    # secret's value.
+    "infrastructure.provider_account_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.provider_account_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.domain_provider_account_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, domain_provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.domain_provider_account_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, domain_provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.enrolment_token_minted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, owner_id: :string, expires_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_enrolled" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, provider_account_id: :string, name: :string, secret_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.environment_saved" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        environment_id: :string,
+        repository_id: :string,
+        name: :string,
+        revision_id: :string,
+        number: :non_neg_integer,
+        host_id: :string
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.secret_put" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, kind: {:enum, ~w(provider_credential enrolment_token application_secret opentofu_state)}],
+      optional: [owner_id: :string, name: :string] ++ @signal,
+      idempotency: :writer
     },
     "note.read" => %{
       writers: [:machine],

@@ -1,0 +1,50 @@
+{
+  "providers": [
+    {
+      "id": "prv_magalu",
+      "name": "Magalu Cloud",
+      "driver": "magalu",
+      "role": "host",
+      "credential_fields": [{ "name": "api_key", "secret": true }],
+      "regions": ["br-se1", "br-ne1"],
+      "sizes": [{ "id": "cloud-bs1.small", "vcpu": 2, "ram_gb": 4, "disk_gb": 50, "price_brl_per_month": 103.0 }],
+      "prices_as_of": "2026-12-03"
+    },
+    {
+      "id": "prv_locaweb",
+      "name": "Locaweb Cloud",
+      "driver": "cloudstack",
+      "role": "host",
+      "credential_fields": [{ "name": "api_key", "secret": true }, { "name": "secret_key", "secret": true }],
+      "regions": ["sao-paulo"],
+      "sizes": [],
+      "prices_as_of": "2026-12-03"
+    },
+    {
+      "id": "prv_owned",
+      "name": "Owned",
+      "driver": "none",
+      "role": "host",
+      "credential_fields": [],
+      "regions": [],
+      "sizes": [],
+      "prices_as_of": null
+    }
+  ],
+  "domain_providers": [
+    {
+      "id": "dpv_cloudflare",
+      "name": "Cloudflare",
+      "driver": "cloudflare",
+      "credential_fields": [{ "name": "api_token", "secret": true }]
+    }
+  ],
+  "provider_accounts": [
+    {
+      "id": "pac_owned",
+      "provider_id": "prv_owned",
+      "name": "Owned",
+      "credential_secret_id": null
+    }
+  ]
+}

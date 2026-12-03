@@ -41,6 +41,10 @@ if config_env() == :test do
     # the flushes of several test processes at once queue on the one disk. A test of the flush
     # itself turns it back on.
     run_store_sync_log: false,
+    # The infrastructure secret store's key is held in memory in tests, never in the Keychain
+    # (`SymphonyElixir.Infrastructure.Secrets.Store`). Set here: `mix test` boots the app, which
+    # starts the store and reads its key, before the helper runs.
+    infrastructure_secrets: [key_source: SymphonyElixir.Infrastructure.Secrets.MemoryKey],
     # A git fetch that fails on `cannot lock ref` is retried at once in tests.
     repo_fetch_retry_delay_ms: 0,
     # The app starts no config file watcher in tests: a watcher per folder bloats the host's file

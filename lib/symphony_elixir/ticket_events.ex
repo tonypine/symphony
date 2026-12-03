@@ -292,10 +292,13 @@ defmodule SymphonyElixir.TicketEvents do
 
   @doc """
   The `repo_key` and `issue_id` the events of a subject's own stream carry: none and `symphony` for
-  Symphony, the repository's key and `repository` for a repository. No Linear issue has either id.
+  Symphony, the repository's key and `repository` for a repository, none and `infrastructure` for
+  the infrastructure module's writes (`SymphonyElixir.Infrastructure`), which belong to no ticket.
+  No Linear issue has any of these ids.
   """
-  @spec stream(:symphony | {:repository, String.t()}) :: {String.t() | nil, String.t()}
+  @spec stream(:symphony | :infrastructure | {:repository, String.t()}) :: {String.t() | nil, String.t()}
   def stream(:symphony), do: {nil, "symphony"}
+  def stream(:infrastructure), do: {nil, "infrastructure"}
   def stream({:repository, repo_key}) when is_binary(repo_key), do: {repo_key, "repository"}
 
   @doc """

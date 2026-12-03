@@ -734,6 +734,12 @@ artifact; QA's design step reads them from there) and
 own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events` reads every ticket's events, and
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
 
+The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) records each of its writes as
+an `infrastructure.*` event (machine only: an account added or removed, an enrolment token minted, a host
+enrolled, an environment saved as a new revision, a secret put) on a stream of its own in the same store,
+which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
+a secret's value.
+
 A run's steps are `step.started` and `step.completed`, each naming the step (`step_id`, `title`)
 and its `mode`: `machine` (a `command` Symphony runs), `orchestrated` (an agent turn Symphony drives
 from a `prompt_ref`) or `delegated` (work the agent does and reports). Symphony records machine and

@@ -14,6 +14,9 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     conductor.update conductor.instructions conductor.steer conductor.intervention
     ask.recorded plan.written check.proved check.waived
     design.stored
+    infrastructure.provider_account_added infrastructure.provider_account_removed
+    infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
+    infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put
   )
 
   describe "catalog/0" do
