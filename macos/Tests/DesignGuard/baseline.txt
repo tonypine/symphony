@@ -123,6 +123,9 @@ SymphonyBarUI/QuestionBlock.swift disabled 2
 SymphonyBarUI/QuestionBlock.swift picker 1
 SymphonyBarUI/ReferencePopoverView.swift color 7
 SymphonyBarUI/ReferencePopoverView.swift button 1
+SymphonyBarUI/ReposPageView.swift button 1
+SymphonyBarUI/ReposPageView.swift disabled 2
+SymphonyBarUI/ReposPageView.swift field 1
 SymphonyBarUI/RunGroup.swift color 4
 SymphonyBarUI/RunGroup.swift number 2
 SymphonyBarUI/SessionReaderView.swift font 6

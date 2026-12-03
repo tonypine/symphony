@@ -627,9 +627,12 @@ public struct RepoPauseView: View {
     let showsLine: Bool
     @State private var reason = ""
     @State private var working = false
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
 
-    /// The reason field's width, the same in the window and offscreen, so `ViewThatFits` picks the same layout.
+    /// The reason field's size. Offscreen, a stand-in of this size takes the field's place, so `ViewThatFits` picks
+    /// the same layout as in the window.
     public static let reasonFieldWidth: CGFloat = 240
+    public static let reasonFieldHeight = CGFloat(DesignTokens.Control.small.height)
 
     public init(control: RepoPauseControl, send: @escaping (ControlAction) async -> Bool, showsLine: Bool = true) {
         self.control = control
@@ -672,31 +675,54 @@ public struct RepoPauseView: View {
         .accessibilityLabel(control.accessibilityLabel)
     }
 
+    private var fieldRadius: Double { DesignTokens.Control.small.radius }
+
     private var controls: some View {
         HStack(spacing: DesignTokens.Space.s2) {
-            if !control.isPaused {
-                // No label: the prompt says what the field is for. The shared field draws its text still offscreen.
-                DirectorTextField(
-                    nil, text: $reason, placeholder: RepoPauseControl.reasonPrompt, size: DesignTokens.ReposPage.rowControl,
-                    disabledReason: working ? RepoPauseControl.sendingReason : nil, onSubmit: perform
-                )
-                .frame(width: Self.reasonFieldWidth)
-                .help(RepoPauseControl.reasonHelp)
-                .accessibilityLabel("Reason to pause \(control.key)")
+            if !control.isPaused && offscreenSnapshot {
+                // `ImageRenderer` can't draw the AppKit text field: it drew a placeholder sized by AppKit's own
+                // measurement, which differed from one process to the next (TP-1691). Its prompt stands in.
+                Text(RepoPauseControl.reasonPrompt)
+                    .font(DesignTokens.TypeStyle.body.font)
+                    .foregroundStyle(DesignTokens.TextColor.tertiary.color)
+                    .lineLimit(1)
+                    .padding(.horizontal, DesignTokens.Space.s2)
+                    .frame(width: Self.reasonFieldWidth, height: Self.reasonFieldHeight, alignment: .leading)
+                    .background(DesignTokens.Surface.content.color, in: RoundedRectangle(cornerRadius: fieldRadius))
+                    .overlay(RoundedRectangle(cornerRadius: fieldRadius).strokeBorder(DesignTokens.Surface.separator.color))
+                    .accessibilityHidden(true)
+            } else if !control.isPaused {
+                // No label: the prompt says what the field is for.
+                TextField(RepoPauseControl.reasonPrompt, text: $reason, prompt: Text(RepoPauseControl.reasonPrompt))
+                    .labelsHidden()
+                    .qaCursor(.iBeam)
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.leading)
+                    .frame(width: Self.reasonFieldWidth)
+                    .disabled(working)
+                    .help(RepoPauseControl.reasonHelp)
+                    .accessibilityLabel("Reason to pause \(control.key)")
+                    .onSubmit(perform)
             }
             if working {
                 ProgressView().controlSize(.small)
             }
-            // Setup's Repositories card draws it small beside its line; the page draws it beside the repo's title.
-            Button(control.buttonTitle, action: perform)
-                .directorButton(
-                    control.isPaused ? .primary : .secondary,
-                    size: showsLine ? DesignTokens.ReposPage.rowControl : DesignTokens.ReposPage.control,
-                    glyph: control.isPaused ? "play.fill" : "pause.fill",
-                    disabledReason: working ? RepoPauseControl.sendingReason : nil
-                )
-                .help(control.buttonHelp)
-                .accessibilityLabel(control.buttonAccessibilityLabel)
+            if showsLine {
+                // Setup's Repositories card keeps the button it had.
+                Button(control.buttonTitle, action: perform)
+                    .disabled(working)
+                    .help(control.buttonHelp)
+                    .accessibilityLabel(control.buttonAccessibilityLabel)
+            } else {
+                Button(control.buttonTitle, action: perform)
+                    .directorButton(
+                        control.isPaused ? .primary : .secondary, size: DesignTokens.ReposPage.control,
+                        glyph: control.isPaused ? "play.fill" : "pause.fill",
+                        disabledReason: working ? RepoPauseControl.sendingReason : nil
+                    )
+                    .help(control.buttonHelp)
+                    .accessibilityLabel(control.buttonAccessibilityLabel)
+            }
         }
         .fixedSize()
     }
