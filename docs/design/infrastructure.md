@@ -1,0 +1,340 @@
+# Symphony infrastructure: design and MVP plan
+
+Approved 2026-12-03 ("approve for now, this is the focus now"). This is the copy of the Notion design page
+that runs can read; the Notion page is the record of the discussion. Decisions marked **Decided** were taken
+in that conversation; **Open** items wait for a word. The prototype is at
+[`prototypes/repos-infrastructure/`](prototypes/repos-infrastructure/README.md).
+
+## 1. Intent
+
+A repository added to Symphony gets its infrastructure the way it gets its Linear project: chosen, not
+coded. The person picks a provider from a pool set up once in Settings, describes the environment the app
+needs (which services, how big, which domain), and Symphony creates it, deploys every merge to it, and keeps
+it healthy. Editing an environment is a page in the Director with big tiles and toggles, never a pull
+request.
+
+The MVP goes all the way: a repository with an environment is live at a URL, and a merge on it reaches that
+URL without a person in the loop. The first live repository is **mayor-profile**, born empty inside Symphony
+so its first ticket (the scaffold) is already watched as continuous deployment.
+
+## 2. Decisions taken (2026-12-03)
+
+| # | Decision | State |
+| --- | --- | --- |
+| D1 | Fixed service catalogue: the person composes from known services; no free-form resources | Decided |
+| D2 | Drivers (the code that talks to one API family) live in Symphony's code; no plugin system | Decided |
+| D3 | Mac app only at first; the engine stays platform-agnostic | Decided |
+| D4 | The MVP ends at a live URL with deploys on merge, not at "infra exists" | Decided |
+| D5 | First host provider: **Magalu Cloud** (Brazil, first-party OpenTofu provider). First domain provider: **Cloudflare** free tier | Decided |
+| D6 | **Owned** is a host provider with no API: a machine the person booted from an Ubuntu cloud image with Symphony's cloud-init and enrolled. A test target, never production. Tony's Windows PC runs one in Hyper-V or VirtualBox | Decided |
+| D7 | Hosts are **pull-based**: a Symphony host agent, installed by cloud-init, reconciles the host to the manifest Symphony publishes. No SSH-push deploys, no OpenTofu Docker provider | Decided |
+| D8 | The host agent is written in **Go** (one static binary, Docker SDK, cross-compiled). Elixir stays the control plane; HTTP and JSON over the tunnel between them | Decided |
+| D9 | No confirmation gate on environment changes: the author (Tony in the UI, or an agent through the control API) is the authority. Only a step that loses data confirms, in the Save sheet, naming the data. The Inbox never enters | Decided |
+| D10 | Edge protection and edge caching are properties of the domain and of the api service, not services. Redis is a real v1 service, absent by default, present when the app declares it | Decided |
+| D11 | mayor-profile: monorepo, `packages/core` shared by `apps/site`, `apps/api`, `apps/worker`; Next.js with ISR; BullMQ on redis; environment site + api + worker + postgres + redis | Decided |
+| D12 | **Providers are data.** A `providers` table holds each company's offering (name, credential fields, regions, sizes, dated prices) and names its `driver`; code knows only the schema and the drivers | Decided |
+| D13 | A domain provider (Cloudflare) is a different entity from a host provider: it owns zones, tunnels and purges, never machines. Two lists on Settings › Infrastructure: Hosts and Domains | Decided |
+| D14 | A host knows no repository. An environment references its host; "projects on this host" is a query | Decided |
+| D15 | Names: **environment** (not "shape"), **host manifest** (what a host must run), **driver** (code) and **provider** (data). Every table carries `id`, `created_at`, `updated_at`; revisions and reports are append-only | Decided |
+| D16 | The module ships a README at its boundary, not agent-protected: agents edit it as they change the module, and a Grooming check on every ticket touching the module keeps it true | Decided |
+| D17 | Cost in the plan preview: the provider row's dated prices ("list price on 2026-12-03"). No known Magalu pricing API; verify when the Magalu driver ticket is written | Open |
+| D18 | Phase 7 of the roadmap: the host agent is the seed of the general daemon (option c there). Its "Elixir release in runner mode" line changes to Go for the host side | Open: confirm the roadmap edit |
+
+## 3. The model
+
+### 3.1 Entities
+
+Code knows the schema and the drivers. Everything else is a row.
+
+| Entity | Table | One sentence |
+| --- | --- | --- |
+| Provider | `providers` | one company's offering of hosts: name, `driver`, credential fields, regions, sizes with dated prices. Owned is a row with driver `none` |
+| Provider account | `provider_accounts` | our credentials at one provider, and the last credential check |
+| Domain provider | `domain_providers` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
+| Domain provider account | `domain_provider_accounts` | our credentials there, and the zones it sees |
+| Host | `hosts` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential and last report |
+| Environment | `environments` | where one repository runs: its host, its current and applied revision, its status (production, staging) |
+| Environment revision | `environment_revisions` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
+| Host manifest | `host_manifests` | what one host must run, rendered from the revisions on it: compose file, Caddyfile, image digests, secret names, health URLs |
+| Host report | `host_reports` | what the agent said on one loop: manifest applied, each service's health, the machine's use |
+| Secret | `secrets` | the store's index (kind, owner); values live only in the encrypted store |
+
+Drivers, the code: `magalu`, `cloudstack` (Locaweb and every CloudStack cloud), `cloudflare`, `none`. A
+driver implements one behaviour: `check/1`, `sizes/0`, `resources/1` (an OpenTofu module and its
+variables), `user_data/1` (cloud-init).
+
+### 3.2 The scenario, as rows
+
+Magalu and Locaweb accounts, a Cloudflare account, and the Windows VM enrolled under Owned. mayor-profile's
+production runs on the Magalu host; its staging on the VM.
+
+```json
+"providers": [
+  { "id": "prv_magalu",  "name": "Magalu Cloud",  "driver": "magalu",     "role": "host",
+    "credential_fields": [{ "name": "api_key", "secret": true }],
+    "regions": ["br-se1", "br-ne1"],
+    "sizes": [{ "id": "cloud-bs1.small", "vcpu": 2, "ram_gb": 4, "disk_gb": 50, "price_brl_per_month": 103.0 }],
+    "prices_as_of": "2026-12-03", "created_at": "…", "updated_at": "…" },
+  { "id": "prv_locaweb", "name": "Locaweb Cloud", "driver": "cloudstack", "role": "host",
+    "credential_fields": [{ "name": "api_key", "secret": true }, { "name": "secret_key", "secret": true }],
+    "regions": ["sao-paulo"], "sizes": [ "…" ], "prices_as_of": "2026-12-03", "created_at": "…", "updated_at": "…" },
+  { "id": "prv_owned",   "name": "Owned",         "driver": "none",       "role": "host",
+    "credential_fields": [], "regions": [], "sizes": [], "created_at": "…", "updated_at": "…" }
+],
+"domain_providers": [
+  { "id": "dpv_cloudflare", "name": "Cloudflare", "driver": "cloudflare",
+    "credential_fields": [{ "name": "api_token", "secret": true }], "created_at": "…", "updated_at": "…" }
+]
+```
+
+```json
+"provider_accounts": [
+  { "id": "pac_01M8X6A", "provider_id": "prv_magalu",  "name": "Magalu · main",      "default_region": "br-se1",
+    "credential_secret_id": "sec_01M8X6B", "credential_check": "ok",
+    "credential_checked_at": "2026-12-03T06:10:02Z", "created_at": "…", "updated_at": "…" },
+  { "id": "pac_01M8X6C", "provider_id": "prv_locaweb", "name": "Locaweb · tonypine", "default_region": "sao-paulo",
+    "credential_secret_id": "sec_01M8X6D", "credential_check": "refused",
+    "credential_check_reason": "The API key was refused (401).", "credential_checked_at": "…", "created_at": "…", "updated_at": "…" },
+  { "id": "pac_owned",   "provider_id": "prv_owned",   "name": "Owned", "credential_secret_id": null, "created_at": "…", "updated_at": "…" }
+],
+"domain_provider_accounts": [
+  { "id": "dpa_01M8X6E", "domain_provider_id": "dpv_cloudflare", "name": "Cloudflare · tonypine",
+    "credential_secret_id": "sec_01M8X6F", "credential_check": "ok", "credential_checked_at": "…",
+    "zones": ["mayor.com.br", "cycle.app"], "created_at": "…", "updated_at": "…" }
+]
+```
+
+```json
+"hosts": [
+  { "id": "hst_01M8X6G", "name": "br-se1-a", "provider_account_id": "pac_01M8X6A", "created_by": "symphony",
+    "region": "br-se1", "size_id": "cloud-bs1.small", "ingress_mode": "public_ip", "public_ip": "201.23.4.5",
+    "provider_resource_ids": { "instance": "inst-9f2a", "security_group": "sg-11c" },
+    "opentofu_state_secret_id": "sec_01M8X6H",
+    "agent_credential_id": "agc_01M8X6I", "agent_version": "0.1.4",
+    "last_reported_at": "2026-12-03T06:14:30Z",
+    "last_report": { "vcpu": 2, "ram_gb": 4, "disk_gb": 50, "cpu_percent": 12, "ram_used_mb": 1480, "disk_used_gb": 9.2 },
+    "created_at": "…", "updated_at": "…" },
+  { "id": "hst_01M8X6M", "name": "windows-vm", "provider_account_id": "pac_owned", "created_by": "person",
+    "region": null, "size_id": null, "ingress_mode": "tunnel", "public_ip": null,
+    "provider_resource_ids": null, "opentofu_state_secret_id": null,
+    "enrolled_at": "2026-12-03T01:40:11Z", "agent_credential_id": "agc_01M8X6O", "agent_version": "0.1.4",
+    "last_reported_at": "…", "last_report": { "vcpu": 4, "ram_gb": 8, "disk_gb": 80, "cpu_percent": 1, "ram_used_mb": 650, "disk_used_gb": 4.0 },
+    "created_at": "…", "updated_at": "…" }
+]
+```
+
+An Owned host carries no size: the agent reports what the machine is, where Magalu's was chosen. OpenTofu
+resources hang off a host (machine resources) or off an environment's domain (DNS, tunnel), never both.
+
+```json
+"environments": [
+  { "id": "env_01M8X6R", "repository_id": "rep_mayor", "name": "production", "host_id": "hst_01M8X6G",
+    "current_revision_id": "enr_01M8X6S", "applied_revision_id": "enr_01M8X6S", "status": "live",
+    "created_at": "…", "updated_at": "…" },
+  { "id": "env_01M8X6T", "repository_id": "rep_mayor", "name": "staging",    "host_id": "hst_01M8X6M",
+    "current_revision_id": "enr_01M8X6U", "applied_revision_id": "enr_01M8X6U", "status": "live",
+    "created_at": "…", "updated_at": "…" }
+],
+"environment_revisions": [
+  { "id": "enr_01M8X6S", "environment_id": "env_01M8X6R", "number": 3, "saved_by": "tony",
+    "services": { "site": { "size": "s" }, "api": { "size": "s", "public_cache": true },
+                  "worker": { "size": "s" }, "postgres": { "disk_gb": 20 }, "redis": {} },
+    "domain": { "name": "mayor.com.br", "domain_provider_account_id": "dpa_01M8X6E", "proxied": true,
+                "opentofu_state_secret_id": "sec_01M8X6Q" },
+    "rollout": { "health_path": "/healthz", "drain_seconds": 15 },
+    "created_at": "2026-12-03T06:12:40Z" }
+]
+```
+
+A service that is absent is off; there is no `on` flag.
+
+```json
+"host_manifests": [
+  { "id": "hmf_01M8X6V", "host_id": "hst_01M8X6G", "environment_revision_ids": ["enr_01M8X6S"],
+    "deploy_tree_id": "8c1f…",
+    "files": { "compose.yml": "…", "Caddyfile": "…" },
+    "images": { "site": "ghcr.io/…/site@sha256:…", "api": "…", "worker": "…" },
+    "secret_names": ["mayor-profile/DATABASE_URL", "mayor-profile/REDIS_URL"],
+    "health_urls": { "site": "http://site:3000/healthz", "api": "http://api:4000/healthz" },
+    "created_at": "…" }
+],
+"host_reports": [
+  { "id": "hrp_…", "host_id": "hst_01M8X6G", "host_manifest_id": "hmf_01M8X6V", "status": "live",
+    "services": { "site": "healthy", "api": "healthy", "worker": "running", "postgres": "healthy", "redis": "healthy" },
+    "created_at": "2026-12-03T06:14:30Z" }
+],
+"secrets": [
+  { "id": "sec_01M8X6B", "kind": "provider_credential", "owner_id": "pac_01M8X6A", "created_at": "…", "updated_at": "…" },
+  { "id": "sec_01M8X6P", "kind": "application_secret",  "name": "mayor-profile/DATABASE_URL", "created_at": "…", "updated_at": "…" }
+]
+```
+
+### 3.3 The catalogue (v1)
+
+| Service | What it is | Built in, not a choice |
+| --- | --- | --- |
+| site | Next.js server, ISR cache on local disk | cluster mode (one process per core); Cloudflare caches HTML for a short time; a publish purges both layers |
+| api | Node service | cluster mode; a DB pool; public responses cached at the edge (`Cache-Control: s-maxage`), on by default |
+| worker | background jobs from the same codebase | no public port |
+| postgres | one instance, a database per environment | nightly dump to the host's disk; retention 7 days |
+| redis | one instance | absent by default; present when the app declares it |
+
+Properties, not services: **domain** (the domain account, proxied by default, purge on deploy) and
+**rollout** (health path, how long the old container drains).
+
+### 3.4 Secrets
+
+Four classes, none in a record and none in an environment variable. Records hold only a `*_secret_id`.
+
+1. **Provider credentials** (Magalu key, Cloudflare token). Typed once in the app's add sheet, sent over
+   the control API, kept in Symphony's own store: an encrypted file under Application Support, its key in
+   the macOS Keychain, read at boot into memory. This is the per-machine store Phase 7 step 4 of the
+   roadmap already asks for; this work builds its first version.
+2. **Enrolment token**: single use, expires in an hour, the only secret cloud-init ever carries. The agent
+   trades it for its own credential, kept on the host's disk (0600) and as a hash in Symphony.
+3. **Application secrets**: the DB password, the redis password, each service's env. Generated by Symphony
+   at first provision, kept in the store, fetched by the agent over its channel at every apply, never
+   written to cloud-init, compose files or the ledger. The compose file references them by name; the agent
+   materialises them in memory and as 0600 files Docker reads.
+4. **OpenTofu state**, which contains secrets (the tunnel token among them): one state per host and per
+   domain, in the same store, never a file on disk.
+
+Consequences: an environment revision is reproducible without any secret (secrets join only at apply), and
+losing the Mac loses the store, so the store needs an export the person keeps elsewhere (a Settings-level
+step in a later ticket).
+
+### 3.5 The codebase
+
+One context module with a public API, entity modules under it, drivers isolated, and the control API and
+the agent tools as thin callers of the same functions.
+
+```txt
+lib/symphony_elixir/infrastructure.ex                 public API, the only module callers use
+lib/symphony_elixir/infrastructure/
+  README.md                     the boundary document (D16)
+  provider.ex                   catalog row: name, driver, role, credential_fields, regions, sizes
+  provider_account.ex           our credentials at a provider; check/1
+  domain_provider.ex
+  domain_provider_account.ex
+  host.ex                       a machine; enrol/2, last_report
+  environment.ex                a repository's environment: host, current and applied revision
+  environment_revision.ex       services, domain, rollout; immutable
+  host_manifest.ex              rendered from the revisions on a host; render/1
+  host_report.ex                what the agent said
+  secret.ex                     the store's index; the store itself in secrets/
+  plan.ex                       desired vs known → steps; apply/1
+  drivers/
+    driver.ex                   the behaviour: check/1, sizes/0, resources/1, user_data/1
+    magalu.ex  cloudstack.ex  cloudflare.ex  none.ex
+  opentofu.ex                   runs tofu with a module and variables, state in the secret store
+  cloud_init.ex                 renders user-data
+  compose.ex                    renders compose.yml and the Caddyfile from an environment revision
+  agent_channel.ex              enrolment, heartbeat, manifest fetch, secret fetch, reports
+```
+
+**Public API** (`SymphonyElixir.Infrastructure`), every write a ledger event:
+
+| Area | Functions |
+| --- | --- |
+| providers | `list_providers/0`, `list_domain_providers/0` |
+| accounts | `add_provider_account/2`, `check_provider_account/1`, `remove_provider_account/1`, the same for domain accounts |
+| hosts | `list_hosts/0`, `create_host/2`, `mint_enrolment_token/1`, `enrol_host/2`, `report_host/2` |
+| environments | `list_environments/1` (by repository), `save_environment/3` (returns the revision), `plan_environment/1`, `apply_environment/1` |
+| deploy | `publish_deploy/2` (repository, tree) |
+| manifests | `manifest_for_host/1` (what the agent fetches) |
+| secrets | `put_secret/3`, `secret_names_for_host/1`; values only over the agent channel |
+
+**Control API**: `GET /api/v1/infrastructure/{providers,hosts,environments}` and
+`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/apply,deploys}`,
+each one function above. The Mac pages read the first and act through the second.
+
+**Agent tools**, so a Conductor or any agent can do on its ticket what the person does in the UI:
+`infrastructure_list_hosts`, `infrastructure_get_environment`, `infrastructure_save_environment`,
+`infrastructure_plan`, `infrastructure_apply`, `infrastructure_status`. The same functions, scoped to the
+ticket's repository; a data-losing step is refused unless the call says `confirm_data_loss: true`.
+
+**The host agent's endpoints**, apart from the control API because the caller is a machine:
+`POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets/:name`, `POST /agent/report`, authenticated
+by the agent credential, reachable only through the tunnel.
+
+**The README** holds: what the module is in one paragraph; the entity table with the code/data line stated
+once; the invariants (a record never holds a secret; a host knows no repository; a revision is immutable;
+OpenTofu creates provider resources only and the agent applies manifests only; no gate,
+`confirm_data_loss` for a data-losing step; every write is a ledger event); how to add a provider (a row)
+and a driver (the behaviour and the fixture it must ship); where things run; pointers to this page, the
+prototype and the agent's code. `.symphony/architecture.md` names it as the place to start reading.
+
+## 4. Layers, bottom to top
+
+| # | Layer | What it is | MVP cut |
+| --- | --- | --- | --- |
+| 1 | Provider registry | Settings › Infrastructure: the Hosts list (provider accounts and their hosts) and the Domains list; an add sheet drawn from the provider row's credential fields, with a credential check. Tables, control API, Mac page, README | providers: Magalu, Locaweb, Owned; domain provider: Cloudflare |
+| 2 | Environments | Per-repository environments with revisions; the Infrastructure section of the Repos page edits them; a host picker offering existing hosts or a new one | catalogue of 3.3, no destroy |
+| 3 | Plan preview | Desired vs known → steps and cost shown on Save; applies on click; a data-losing step confirms in the sheet | provision and change; cost per D17 |
+| 4a | Drivers | OpenTofu modules per driver for provider resources (VM, firewall, DNS record, tunnel); cloud-init user-data that installs and enrols the agent; the same user-data for Owned through NoCloud | magalu, cloudflare, none |
+| 4b | Host agent | Go daemon on every host: enrols with a one-time token over the tunnel, fetches its manifest, applies it with `compose up`, reports health and what runs | fetch, apply, report; self-update later |
+| 5 | Health and drift | The agent's reports are the host's state in Symphony; the repo card shows it; drift is a situation on the card, not a poll | no separate poller |
+| 6 | Secrets | The store and the four classes of 3.4 | zero host exposure, as Phase 7 step 4 |
+| 7 | Deploy path | A merge builds one image per service per tree (Phase 5, ghcr); Symphony publishes a manifest with the new digests; the agent pulls, starts, waits for health, stops the old; Symphony purges Cloudflare | compose pull + restart with a health wait; no blue-green |
+
+Order: 1 → 2 (UI only, nothing runs) → 4a Magalu and Cloudflare → 4b → 3 → 5 → 6 → 7 → Owned through
+NoCloud → the `cloudstack` driver and prices. Owned comes right after the agent so QA can run the whole
+provision-and-deploy path against a tart VM without spending.
+
+## 5. How a host is born and kept
+
+1. Save on an environment with a new host. The plan preview lists: create VM br-se1 (size), create tunnel,
+   create DNS record, install agent, start 5 services. Click.
+2. **OpenTofu** creates the provider resources. For Magalu that includes the VM, with cloud-init user-data
+   attached. For Owned the VM already exists (booted from an Ubuntu cloud image with the same user-data on
+   a NoCloud seed); OpenTofu creates only the domain's resources.
+3. **cloud-init**, first boot only: installs Docker, Caddy, cloudflared and the Symphony agent; gives the
+   agent its one-time enrolment token; enables unattended upgrades. Nothing else, ever again.
+4. The **agent** enrols over the tunnel, receives its own credential, and starts its loop: fetch the
+   manifest, `docker compose up -d`, probe health, report. The host appears in the Hosts list with a
+   heartbeat.
+5. An **environment change** is a new revision: Symphony renders a new manifest, the agent converges. A
+   **deploy** is a manifest with new image digests. Both go through the one loop.
+6. Where OpenTofu stops: it never logs into a machine and never deploys. Where the agent stops: it never
+   creates provider resources. Ansible is not in v1; cloud-init covers first boot and Compose covers the
+   services.
+
+## 6. mayor-profile: the first live environment
+
+A public site about São Paulo's mayor, with bursts from social media expected. Pages are content, so they
+are rendered by Next.js with ISR and cached at Cloudflare; visitors do not reach the box during a burst. The
+engine (scrapers, government APIs, aggregation, later social posting) is the worker, on BullMQ. The api
+serves what pages cannot. Production on one small Magalu host, Cloudflare in front, public-IP ingress;
+staging on the Owned VM through a tunnel.
+
+Its first ticket, after the infrastructure chain: the monorepo scaffold with a health route, the cache
+headers, and the purge-on-deploy hook, watched as the first deploy.
+
+What Tony provides, not Symphony: a Magalu account with an API key, a domain on Cloudflare, and the Windows
+VM for the Owned host (power settings so it never sleeps).
+
+## 7. Out of the MVP
+
+Destroying a host or a service with data; more than one host per environment; blue-green rollouts; backups
+off the host; a secret manager; Ansible; AWS, GCP, Hetzner drivers; app-store distribution (fastlane, its
+own design later); the web dashboard.
+
+## 8. The ticket chain
+
+Strictly linear, each blocked by the previous. Filed 2026-12-03 as SY-7 (layer 1), SY-8 (Settings ›
+Infrastructure page and its flows) and SY-9 (the Repos page's Infrastructure section); the rest follow.
+Working titles:
+
+1. Settings › Infrastructure lists the host providers and domain providers and adds an account after
+   checking its credential (layer 1: tables, control API, page, README)
+2. The Repos page's Infrastructure section edits a repository's environments from the catalogue, as
+   revisions, nothing runs yet (layer 2)
+3. The Magalu and Cloudflare drivers create a host, a tunnel and a DNS record from an environment through
+   OpenTofu, with cloud-init that installs the agent (4a)
+4. The host agent enrols, applies its manifest with Compose and reports health (4b, Go)
+5. Save on an environment shows the plan and applies it; a data-losing step confirms in the sheet (3)
+6. The repo card and the Infrastructure section show the host's reported state and drift (5)
+7. Secrets reach the host only through the agent's channel (6)
+8. A merge deploys its images to the environment and purges the edge (7)
+9. The Owned provider: a VM booted with the same cloud-init enrols as a host, for QA and dev
+10. mayor-profile: monorepo scaffold deployed through its production environment
