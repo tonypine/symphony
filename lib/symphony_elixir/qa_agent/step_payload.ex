@@ -190,8 +190,7 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
     [
       "QA plan. Needs the app: #{if answer["needs_app"], do: "yes", else: "no"}.",
       if(walk == [], do: "Walk: nothing.", else: Enum.join(["Walk:" | walk], "\n")),
-      if(screens == [], do: "Screens: none.", else: Enum.join(["Screens:" | screens], "\n")),
-      "Notes: #{answer["notes"]}"
+      if(screens == [], do: "Screens: none.", else: Enum.join(["Screens:" | screens], "\n"))
     ]
     |> Enum.join("\n")
     |> cut(@summary)
