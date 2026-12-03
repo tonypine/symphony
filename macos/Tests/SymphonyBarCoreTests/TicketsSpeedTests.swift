@@ -2,13 +2,14 @@ import Foundation
 @testable import SymphonyBarCore
 import XCTest
 
-/// How long Tickets takes to build with every ticket shown (TP-1541): 1,000 rows read from `GET /api/v1/tickets`, the
-/// rows a search finds, and every cell's data, its tracked ticket looked up among 200 the state lists. The window
-/// works the rows out once per read or keystroke and a cell reads its ticket by its identifier, so the whole build
-/// stays well inside one frame's worth of work.
+/// How much work Tickets does to build with every ticket shown (TP-1541): 1,000 rows read from `GET /api/v1/tickets`,
+/// the rows a search finds, and every cell's data, its tracked ticket looked up among 200 the state lists. The window
+/// works the rows out once per read or keystroke: each time is read once, by hand, when the rows are decoded, and no
+/// cell reads a time or makes a formatter. The test counts that work, which the load on the machine doesn't move, and
+/// only reports the time a build took (TP-1599).
 final class TicketsSpeedTests: XCTestCase {
-    /// The budget for decoding the rows and building every cell's data once, on the CI runner.
-    static let budget: TimeInterval = 0.150
+    /// The time columns each row of the fixture carries: `situation_since` and `created_at`.
+    static let timesPerRow = 2
 
     static let rowCount = 1_000
     static let trackedCount = 200
@@ -109,7 +110,7 @@ final class TicketsSpeedTests: XCTestCase {
         XCTAssertNil(TicketsPayload.time("yesterday"))
     }
 
-    func testOneThousandRowsAndTheirCellsBuildWithinTheBudget() throws {
+    func testOneThousandRowsAndTheirCellsReadEachTimeOnceWithoutAFormatter() throws {
         let data = Self.payload()
         let list = Self.list()
         func build(_ search: String) -> Int {
@@ -120,14 +121,21 @@ final class TicketsSpeedTests: XCTestCase {
         XCTAssertGreaterThan(build(""), Self.rowCount * TicketColumn.defaultColumns.count)
         XCTAssertGreaterThan(build("Ticket"), 0)
 
-        // The best of five builds, so one slow moment of a shared runner doesn't fail it.
-        var best = TimeInterval.infinity
-        for _ in 0 ..< 5 {
-            let began = Date()
-            _ = build("")
-            best = min(best, Date().timeIntervalSince(began))
-        }
-        print("TicketsSpeedTests: 1,000 rows and their cells built in \(String(format: "%.1f", best * 1_000)) ms (budget \(Int(Self.budget * 1_000)) ms)")
-        XCTAssertLessThan(best, Self.budget, "Building 1,000 rows and their cells took \(Int(best * 1_000)) ms")
+        let began = Date()
+        let (_, work) = WorkCount.counting { build("") }
+        let elapsed = Date().timeIntervalSince(began)
+        print("TicketsSpeedTests: 1,000 rows and their cells built in \(String(format: "%.1f", elapsed * 1_000)) ms: \(work)")
+
+        XCTAssertEqual(work.datesParsed, Self.rowCount * Self.timesPerRow, "The rows or their cells read a time more than once: \(work)")
+        XCTAssertEqual(work.datesParsedByFormatter, 0, "A time the server wrote in its own shape was read by a formatter: \(work)")
+        XCTAssertEqual(work.formattersMade, 0, "The rows or their cells made date formatters: \(work)")
+    }
+
+    func testTheCellsOfDecodedRowsReadNoTime() throws {
+        let payload = try XCTUnwrap(TicketsPayload.decode(Self.payload()))
+        let list = Self.list()
+        let (filled, work) = WorkCount.counting { Self.cells(payload.rows, list: list) }
+        XCTAssertGreaterThan(filled, 0)
+        XCTAssertEqual(work, WorkCount(), "\(work)")
     }
 }

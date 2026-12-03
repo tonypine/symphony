@@ -510,7 +510,9 @@ public struct TicketsPayload: Equatable {
     /// A time with or without its fractional seconds. The formatters are made once: making one per value cost most of
     /// a 1,000-row read's decode (TP-1541).
     static func time(_ text: String) -> Date? {
+        WorkCount.note(\.datesParsed)
         if let date = utcTime(text) { return date }
+        WorkCount.note(\.datesParsedByFormatter)
         return text.contains(".") ? fractionalFormatter.date(from: text) : wholeSecondsFormatter.date(from: text)
     }
 
