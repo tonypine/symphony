@@ -142,8 +142,7 @@ defmodule SymphonyElixir.Infrastructure do
     minted = event("infrastructure.enrolment_token_minted", %{secret_id: secret_id, owner_id: owner_id, expires_at: expires_at}, now)
 
     with :ok <- Store.read(fn -> token_owner(owner_id) end),
-         :ok <- Vault.put(secret_id, value),
-         {:ok, :ok, _events} <- Store.write(fn -> {:ok, Store.insert(Secret, secret), [minted]} end) do
+         {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       {:ok, %{token: secret_id <> "." <> value, secret_id: secret_id, expires_at: expires_at}}
     end
   end
@@ -260,22 +259,36 @@ defmodule SymphonyElixir.Infrastructure do
 
     with %{} = provider <- Store.read(fn -> Store.get(provider_entity, provider_id) end) || {:error, {:unknown_provider, provider_id}},
          {:ok, name} <- name(attrs),
-         {:ok, credentials} <- credentials(provider, attr(attrs, :credentials) || %{}),
-         {:ok, secret_id} <- store_credential(credentials, account_id, now) do
+         {:ok, credentials} <- credentials(provider, attr(attrs, :credentials) || %{}) do
+      secret = credentials && Entity.new(Secret, %{id: Entity.new_id("sec", now), kind: "provider_credential", owner_id: account_id}, now)
+      secret_id = secret && secret.id
+
       account =
         Entity.new(account_entity, Map.merge(Map.drop(attrs, [:credentials, "credentials"]), %{id: account_id, name: name, credential_secret_id: secret_id}), now)
         |> Map.put(provider_field, provider_id)
 
       payload = %{account_id: account_id, name: name, secret_id: secret_id} |> Map.put(provider_field, provider_id)
 
-      fn -> {:ok, Store.insert(account_entity, account), [event(type, payload, now)]} end
-      |> Store.write()
-      |> then(fn {:ok, :ok, _events} -> {:ok, account} end)
+      # The credential's index row and the account are one write; the credential's value is taken
+      # back out of the secret store when that write fails.
+      write = fn -> write_account(secret, account_entity, account, event(type, payload, now), now) end
+
+      if secret, do: with_value(secret_id, credentials, write), else: write |> Store.write() |> drop_events()
     end
   end
 
-  defp store_credential(nil, _account_id, _now), do: {:ok, nil}
-  defp store_credential(credentials, account_id, now), do: store_secret("provider_credential", {:owner_id, account_id}, credentials, now)
+  defp write_account(secret, account_entity, account, added, now) do
+    with {:ok, secret_events} <- index_credential(secret, now) do
+      insert_with_events(account_entity, account, account, secret_events ++ [added])
+    end
+  end
+
+  defp index_credential(nil, _now), do: {:ok, []}
+
+  defp index_credential(secret, now) do
+    payload = %{secret_id: secret.id, kind: secret.kind, owner_id: secret.owner_id, name: nil}
+    with :ok <- Store.insert(Secret, secret), do: {:ok, [event("infrastructure.secret_put", payload, now)]}
+  end
 
   defp remove_account(account_entity, provider_field, account_id, type, users) do
     removal = %{entity: account_entity, provider_field: provider_field, type: type, now: now()}
@@ -445,31 +458,44 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp putable(_kind, owner_id), do: if(filled?(owner_id), do: :ok, else: {:error, :missing_owner})
 
-  # The value goes to the secret store before its index row: a write that fails after it leaves a
-  # value no record names, never a record naming a value that is not there.
   defp store_secret(kind, {field, value_of_key} = key, value, now) do
     existing = Store.read(fn -> Enum.find(Store.where(Secret, :kind, kind), &(Map.get(&1, field) == value_of_key)) end)
     secret_id = (existing && existing.id) || Entity.new_id("sec", now)
+    secret = Entity.new(Secret, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}, now)
+    payload = %{secret_id: secret_id, kind: kind, owner_id: secret.owner_id, name: secret.name}
 
-    with :ok <- Vault.put(secret_id, value) do
-      secret = Entity.new(Secret, %{id: secret_id, kind: kind, owner_id: owner(key), name: name_of(key)}, now)
-      payload = %{secret_id: secret_id, kind: kind, owner_id: secret.owner_id, name: secret.name}
-
-      fn -> index_secret(existing, secret, event("infrastructure.secret_put", payload, now), now) end
-      |> Store.write()
-      |> drop_events()
-    end
+    with_value(secret_id, value, fn -> index_secret(existing, secret, event("infrastructure.secret_put", payload, now), now) end)
   end
 
   defp index_secret(nil, secret, event, _now) do
-    :ok = Store.insert(Secret, secret)
-    {:ok, secret.id, [event]}
+    with :ok <- Store.insert(Secret, secret), do: {:ok, secret.id, [event]}
   end
 
   defp index_secret(_existing, secret, event, now) do
-    {:ok, _updated} = Store.update(Secret, secret.id, %{}, now)
-    {:ok, secret.id, [event]}
+    with {:ok, _updated} <- Store.update(Secret, secret.id, %{}, now), do: {:ok, secret.id, [event]}
   end
+
+  # Keeps `value` under `secret_id` in the secret store, then runs `write` (`Store.write/1`): the
+  # value and the rows that name it are kept together or not at all. The value goes first, so a
+  # record never names a value that is not there; when the write fails, the id gets back the value
+  # it held before, or none.
+  defp with_value(secret_id, value, write) do
+    previous = Vault.fetch(secret_id)
+
+    with :ok <- Vault.put(secret_id, value) do
+      case Store.write(write) do
+        {:ok, result, _events} ->
+          {:ok, result}
+
+        {:error, reason} ->
+          _restored = restore(secret_id, previous)
+          {:error, reason}
+      end
+    end
+  end
+
+  defp restore(secret_id, {:ok, previous}), do: Vault.put(secret_id, previous)
+  defp restore(secret_id, _none), do: Vault.delete(secret_id)
 
   defp owner({:owner_id, owner_id}), do: owner_id
   defp owner(_key), do: nil
@@ -477,6 +503,11 @@ defmodule SymphonyElixir.Infrastructure do
   defp name_of(_key), do: nil
 
   # Shared
+
+  # Inside `Store.write/1`: inserts `record` and answers `result` with `events`, or why it could not.
+  defp insert_with_events(entity, record, result, events) do
+    with :ok <- Store.insert(entity, record), do: {:ok, result, events}
+  end
 
   defp drop_events({:ok, result, _events}), do: {:ok, result}
   defp drop_events(error), do: error

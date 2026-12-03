@@ -74,6 +74,23 @@ defmodule SymphonyElixir.Infrastructure.SecretsTest do
       refute status =~ inspect(@key)
     end
 
+    test "a key source that raises, or answers no key, leaves the store unavailable, not the engine down", %{path: file} do
+      raising = start_store!(file: file, key_source: __MODULE__.RaisingKey)
+      assert {:error, {:secret_store_unavailable, {:key_source_crashed, ErlangError}}} = Store.fetch("sec_1", raising)
+
+      exiting = start_store!(file: file, key_source: __MODULE__.ExitingKey)
+      assert {:error, {:secret_store_unavailable, {:key_source_crashed, :exit}}} = Store.put("sec_1", "v", exiting)
+
+      short = start_store!(file: file, key_source: __MODULE__.ShortKey)
+      assert {:error, {:secret_store_unavailable, :invalid_key}} = Store.fetch("sec_1", short)
+      refute File.exists?(file)
+
+      # The Keychain source itself, with no `security` command to run, is one that raises.
+      missing = fn _command, _args, _input -> System.cmd("symphony-no-such-command", []) end
+      keychain = start_store!(file: file, key_source: Keychain, key_source_opts: [runner: missing])
+      assert {:error, {:secret_store_unavailable, {:key_source_crashed, ErlangError}}} = Store.fetch("sec_1", keychain)
+    end
+
     test "with no options, the store starts under its own name, the one the app runs" do
       assert {:error, {:already_started, pid}} = Store.start_link()
       assert pid == Process.whereis(Store)
@@ -103,40 +120,83 @@ defmodule SymphonyElixir.Infrastructure.SecretsTest do
     end
 
     test "the Keychain reads the key it holds" do
-      runner = fn "security", ["find-generic-password", "-s", "Symphony infrastructure secrets", "-a", "symphony", "-w"] -> {Base.encode16(@key) <> "\n", 0} end
+      runner = fn "security", ["find-generic-password", "-s", "Symphony infrastructure secrets", "-a", "symphony", "-w"], nil -> {Base.encode16(@key) <> "\n", 0} end
       assert {:ok, @key} = Keychain.fetch_key(runner: runner)
     end
 
-    test "the Keychain holding no key gets a new one, kept there" do
+    test "the Keychain holding no key gets a new one, kept there through standard input, never in a command's arguments" do
       test = self()
 
-      runner = fn
-        "security", ["find-generic-password" | _args] ->
-          {"security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.", 44}
+      runner = fn command, args, input ->
+        send(test, {:ran, command, args, input})
 
-        "security", ["add-generic-password", "-s", "test service", "-a", "symphony", "-w", hex] ->
-          send(test, {:added, hex})
-          {"", 0}
+        case args do
+          ["find-generic-password" | _args] -> {"security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.", 44}
+          ["-i"] -> {"", 0}
+        end
       end
 
-      assert {:ok, <<_::256>> = key} = Keychain.fetch_key(runner: runner, service: "test service")
-      assert_received {:added, hex}
-      assert hex == Base.encode16(key, case: :lower)
+      assert {:ok, <<_::256>> = key} = Keychain.fetch_key(runner: runner, service: ~s(test "service"))
+      ran = ran_commands([])
+
+      assert [
+               {"security", ["find-generic-password", "-s", ~s(test "service"), "-a", "symphony", "-w"], nil},
+               {"security", ["-i"], input}
+             ] = ran
+
+      assert input == ~s(add-generic-password -s "test service" -a symphony -w ) <> Base.encode16(key, case: :lower)
+
+      # The key, raw or encoded, is in no command or argument of any command run.
+      forms = [key, Base.encode16(key), Base.encode16(key, case: :lower), Base.encode64(key)]
+
+      for {command, args, _input} <- ran, word <- [command | args], form <- forms do
+        refute String.contains?(word, form)
+      end
+    end
+
+    test "a command run with input gets it on its standard input, and one that hangs times out" do
+      assert {"one line\n", 0} = Keychain.run("cat", [], "one line")
+      assert {"7\n", 3} = Keychain.run("sh", ["-c", "wc -c | tr -d ' '; exit 3"], "secret")
+      assert {"", :timeout} = Keychain.run("sleep", ["1"], "x", 50)
+      assert {"plain\n", 0} = Keychain.run("echo", ["plain"], nil)
     end
 
     test "a Keychain that fails names the step and status, never the output" do
-      read_failed = fn "security", _args -> {"the key is abc", 51} end
+      read_failed = fn "security", _args, nil -> {"the key is abc", 51} end
       assert {:error, {:keychain_read_failed, 51}} = Keychain.fetch_key(runner: read_failed)
 
       write_failed = fn
-        "security", ["find-generic-password" | _args] -> {"", 44}
-        "security", ["add-generic-password" | _args] -> {"denied", 1}
+        "security", ["find-generic-password" | _args], nil -> {"", 44}
+        "security", ["-i"], _input -> {"denied", 1}
       end
 
       assert {:error, {:keychain_write_failed, 1}} = Keychain.fetch_key(runner: write_failed)
 
-      not_a_key = fn "security", _args -> {"not hex", 0} end
+      not_a_key = fn "security", _args, nil -> {"not hex", 0} end
       assert {:error, :keychain_key_invalid} = Keychain.fetch_key(runner: not_a_key)
     end
+  end
+
+  defp ran_commands(acc) do
+    receive do
+      {:ran, command, args, input} -> ran_commands([{command, args, input} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defmodule RaisingKey do
+    @moduledoc false
+    def fetch_key(_opts), do: raise(ErlangError, original: :enoent)
+  end
+
+  defmodule ExitingKey do
+    @moduledoc false
+    def fetch_key(_opts), do: exit(:no_keychain)
+  end
+
+  defmodule ShortKey do
+    @moduledoc false
+    def fetch_key(_opts), do: {:ok, "short"}
   end
 end

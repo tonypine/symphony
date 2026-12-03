@@ -10,8 +10,8 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
   and renamed over the old one. Its key comes from the configured key source
   (`SymphonyElixir.Infrastructure.Secrets.KeySource`, the macOS Keychain in the app), read once
   when this process starts and held only in its memory: never in a record, an event, a log line or
-  an environment variable, and left out of the process's status. A source that fails leaves the
-  store unavailable, and every call answers why.
+  an environment variable, and left out of the process's status. A source that fails, or raises,
+  leaves the store unavailable, and every call answers why; the engine runs on without it.
 
   Options (`start_link/1`), else `config :symphony_elixir, infrastructure_secrets: [...]`:
   `key_source:` (default the Keychain), `key_source_opts:`, `file:` (default under the state root,
@@ -59,13 +59,22 @@ defmodule SymphonyElixir.Infrastructure.Secrets.Store do
     option = &Keyword.get(opts, &1, Keyword.get(config, &1))
     source = option.(:key_source) || @default_source
 
-    key =
-      case source.fetch_key(option.(:key_source_opts) || []) do
-        {:ok, <<_::256>> = key} -> {:ok, key}
-        {:error, reason} -> {:error, reason}
-      end
+    {:ok, %{key: fetch_key(source, option.(:key_source_opts) || []), file: option.(:file)}}
+  end
 
-    {:ok, %{key: key, file: option.(:file)}}
+  # A source that fails or crashes (the `security` command missing, say) leaves the engine running
+  # with the store unavailable: the reason names the source's step or the exception's kind, never
+  # its message, which could hold what the source read.
+  defp fetch_key(source, opts) do
+    case source.fetch_key(opts) do
+      {:ok, <<_::256>> = key} -> {:ok, key}
+      {:error, reason} -> {:error, reason}
+      _other -> {:error, :invalid_key}
+    end
+  rescue
+    exception -> {:error, {:key_source_crashed, exception.__struct__}}
+  catch
+    kind, _reason -> {:error, {:key_source_crashed, kind}}
   end
 
   @impl true

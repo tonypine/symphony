@@ -75,7 +75,12 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
   `~/Library/Application Support/symphony`), written whole and renamed into place, mode 0600.
 - Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`), made on
   the first start, read once at boot by `Secrets.Store` and held only in that process's memory (redacted
-  from its status). Tests configure `Secrets.MemoryKey` (`config/config.exs`) and never touch the Keychain.
+  from its status). The new key reaches `security` on its standard input (`security -i`), never on a
+  command line. A key source that fails or raises leaves the store unavailable (every call answers why)
+  and the engine running. Tests configure `Secrets.MemoryKey` (`config/config.exs`) and never touch the
+  Keychain.
+- A secret's value and the rows that name it are kept together or not at all: when the row write fails,
+  the value is taken back out of the store (or the id gets its previous value back).
 - An enrolment token is single use and expires in an hour; it is the only secret cloud-init will carry. The
   agent trades it for its own credential, which Symphony keeps as a SHA-256 only.
 - An application secret is named `<repository>/<NAME>`; `secret_names_for_host/1` answers the names of the

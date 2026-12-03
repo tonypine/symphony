@@ -64,6 +64,21 @@ defmodule SymphonyElixir.InfrastructureTest do
 
   defp read(fun), do: Store.read(fun)
 
+  # Every value the app's secret store holds, read from its file with the tests' key.
+  defp decrypted_store do
+    {:ok, key} = MemoryKey.fetch_key([])
+    <<"SYMSEC1", iv::binary-size(12), tag::binary-size(16), ciphertext::binary>> = File.read!(Vault.default_file())
+    :aes_256_gcm |> :crypto.crypto_one_time_aead(key, iv, ciphertext, "symphony-infrastructure-secrets-v1", tag, false) |> :erlang.binary_to_term()
+  end
+
+  # A table that refuses writes, so the transaction writing to it fails; given back on exit.
+  defp read_only!(entity) do
+    on_exit(fn -> :mnesia.change_table_access_mode(entity.table(), :read_write) end)
+    {:atomic, :ok} = :mnesia.change_table_access_mode(entity.table(), :read_only)
+  end
+
+  defp read_write!(entities), do: Enum.each(entities, &({:atomic, :ok} = :mnesia.change_table_access_mode(&1.table(), :read_write)))
+
   defp event_types, do: Enum.map(Infrastructure.events(), & &1.type)
 
   describe "the seed" do
@@ -444,6 +459,36 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, :secret_store_not_started} = Infrastructure.mint_enrolment_token("pac_owned")
       assert read(fn -> Store.all(Secret) end) == []
       assert Infrastructure.events() == []
+    end
+
+    test "a row write that fails takes its value back out of the secret store, and the account, token or secret is not kept" do
+      {:ok, kept_id} = Infrastructure.put_secret("application_secret", "mayor-profile/KEY", "old value")
+      before = Infrastructure.events()
+      values_before = decrypted_store()
+
+      read_only!(ProviderAccount)
+      magalu = %{name: "M", credentials: %{api_key: @magalu_key}}
+      assert {:error, _reason} = Infrastructure.add_provider_account("prv_magalu", magalu)
+
+      read_only!(DomainProviderAccount)
+      cloudflare = %{name: "C", credentials: %{api_token: @cloudflare_token}}
+      assert {:error, _reason} = Infrastructure.add_domain_provider_account("dpv_cloudflare", cloudflare)
+
+      read_only!(Secret)
+      assert {:error, _reason} = Infrastructure.mint_enrolment_token("pac_owned")
+      assert {:error, _reason} = Infrastructure.put_secret("application_secret", "mayor-profile/NEW", "new value")
+      assert {:error, _reason} = Infrastructure.put_secret("application_secret", "mayor-profile/KEY", "changed value")
+
+      read_write!([ProviderAccount, DomainProviderAccount, Secret])
+      assert [%{id: ^kept_id}] = read(fn -> Store.all(Secret) end)
+      assert read(fn -> Store.all(ProviderAccount) end) |> Enum.map(& &1.id) == ["pac_owned"]
+      assert read(fn -> Store.all(DomainProviderAccount) end) == []
+      assert Infrastructure.events() == before
+
+      # The secret store holds only the value the kept row names, as it was before the failed change.
+      assert {:ok, "old value"} = Vault.fetch(kept_id)
+      assert decrypted_store() == values_before
+      assert %{^kept_id => "old value"} = values_before
     end
 
     test "no secret value and no store key appears in a record, an event, a log line, the engine's environment or a run's" do
