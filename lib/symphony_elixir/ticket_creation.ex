@@ -26,7 +26,8 @@ defmodule SymphonyElixir.TicketCreation do
   Then, in one transaction of the store (`SymphonyElixir.RunStore.create_ticket/4`), the ticket is
   given a Symphony-issued id and identifier (`SY-12`) and its record written: the repo, title,
   description (the ask), priority, phase `Todo` (Symphony's), assignee (the user the repo's route
-  polls with, so dispatch takes it as it takes a polled ticket), parent, and a place in the queue;
+  polls with, so dispatch takes it as it takes a polled ticket), team and project (the repo's first
+  routed ones when the request names none), parent, and a place in the queue;
   `observed_at` is set, so no read of Linear rewrites it, and it holds a `linear` reference with the
   id Symphony chose for its Linear issue (no key yet) and the `:linear_issue` mark: its Linear copy
   is behind (`SymphonyElixir.TicketState.linear_behind?/1`). Its dependencies are stored and its
@@ -50,7 +51,9 @@ defmodule SymphonyElixir.TicketCreation do
   a new UUID by default) and `:linear` (`:async`, the default, runs the Linear create in a task;
   `:sync` runs it in the call; `:later` leaves it to the reconcile), `:task_supervisor` (the async
   create's, default `SymphonyElixir.TaskSupervisor`) and `:linear_opts`, passed to
-  `SymphonyElixir.LinearCopy.create/2`, and `:record_ask` (the function that records the ask, default
+  `SymphonyElixir.LinearCopy.create/2`, `:repo` and `:routed_teams` (how a ticket that names no team
+  finds the repo's, `SymphonyElixir.RepoTeams.filing_target/2`; `:linear_opts`' by default, so the
+  record and the copy agree), and `:record_ask` (the function that records the ask, default
   `SymphonyElixir.TicketPlan.record_ask/4`).
   """
 
@@ -61,6 +64,7 @@ defmodule SymphonyElixir.TicketCreation do
     DirectorPriority,
     LinearCopy,
     Orchestrator,
+    RepoTeams,
     RunStore,
     TicketEvents,
     TicketIssuer,
@@ -113,7 +117,8 @@ defmodule SymphonyElixir.TicketCreation do
   takes it, `:end` by default), `labels` (set on the Linear issue once it exists),
   `assignee` (a Linear user id; the user the repo's route polls with by default), `team` and
   `project` (the Linear team, `%{key: key}`, and project, `%{id | slug_id | name: value}`, the issue
-  goes to; the repo's first routed ones by default), `ask_opts` (how the ask is recorded,
+  goes to; the repo's first routed ones by default, `SymphonyElixir.RepoTeams.filing_target/2`,
+  stored on the record so it and its Linear copy agree), `ask_opts` (how the ask is recorded,
   `SymphonyElixir.TicketPlan.record_ask/4`'s options, `[source: "control"]` by default; nil records
   none) and `filed_from` (`{payload, opts}`: the new ticket's `ticket.filed_from`, recorded on it
   before its Linear issue is created, so the copy can link a follow-up to the ticket it came from).
@@ -123,7 +128,7 @@ defmodule SymphonyElixir.TicketCreation do
   """
   @spec file(map(), keyword()) :: {:ok, TicketState.t()} | {:error, error()}
   def file(%{repo: repo} = fields, opts) when is_binary(repo) do
-    request = Map.merge(@filing_defaults, fields)
+    request = @filing_defaults |> Map.merge(fields) |> targeted(opts)
 
     with {:ok, prefix} <- prefix(repo, opts),
          {:ok, record} <- write(request, prefix, opts) do
@@ -139,6 +144,20 @@ defmodule SymphonyElixir.TicketCreation do
       {:ok, record}
     end
   end
+
+  # A ticket that names no team or no project holds, from its filing, the repo's first routed ones,
+  # the ones its Linear copy is created in, so the record and the copy agree (a split of it files its
+  # sub-tickets there). A repo with no routed team leaves them nil, and the copy reports it.
+  defp targeted(%{team: team, project: project} = request, opts) when is_nil(team) or is_nil(project) do
+    linear_opts = Keyword.take(Keyword.get(opts, :linear_opts, []), [:repo, :routed_teams])
+
+    case RepoTeams.filing_target(request.repo, Keyword.merge(linear_opts, Keyword.take(opts, [:repo, :routed_teams]))) do
+      {:ok, key, routed} -> %{request | team: team || %{key: key}, project: project || routed}
+      :error -> request
+    end
+  end
+
+  defp targeted(request, _opts), do: request
 
   # The control route's request as `file/2` takes it.
   defp fields(request) do

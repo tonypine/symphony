@@ -136,6 +136,20 @@ defmodule SymphonyElixir.RepoTeamsTest do
     end
   end
 
+  describe "filing_target/2" do
+    test "the repo's first routed team and first project; :error when it has no team or is not configured" do
+      repo = fn _key -> {:ok, %{name: "ops", projects: ["board", "other"]}} end
+      two = fn _repo -> ["OPS", "WEB"] end
+      assert RepoTeams.filing_target("ops", repo: repo, routed_teams: two) == {:ok, "OPS", %{slug_id: "board"}}
+
+      no_projects = fn _key -> {:ok, %{name: "ops"}} end
+      assert RepoTeams.filing_target("ops", repo: no_projects, routed_teams: fn _repo -> ["OPS"] end) == {:ok, "OPS", nil}
+
+      assert RepoTeams.filing_target("ops", repo: repo, routed_teams: fn _repo -> [] end) == :error
+      assert RepoTeams.filing_target("no-such-repo") == :error
+    end
+  end
+
   describe "issue_teams/1" do
     test "the teams of the last poll under the repo's current route", %{repo_key: key} do
       repo = %{name: key, team: nil, projects: ["Symphony"]}

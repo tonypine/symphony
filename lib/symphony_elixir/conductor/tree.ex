@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   Symphony identifier, its parent and its dependencies from the start. Its Linear issue is created
   from the record afterwards (`SymphonyElixir.LinearCopy`): Urgent, in the parent's team and project
   and assigned as it is (an entry with a `repo` of its own goes to that repo's first routed team and
-  project). The entry's `ask` is the sub-ticket's description and its first `ask.recorded`
+  project, and so does one whose parent's record holds no team,
+  `SymphonyElixir.RepoTeams.filing_target/2`). The entry's `ask` is the sub-ticket's description and its first `ask.recorded`
   (`source: parent`, `from` the parent), so its own Grooming plans from it. An entry that already
   names an `identifier` is a sub-ticket the ticket had: it is adopted as it is.
 
@@ -521,20 +522,20 @@ defmodule SymphonyElixir.Conductor.Tree do
          do: Logger.warning("Could not record ticket.filed for the sub-ticket #{child.identifier} of issue_id=#{parent_id}: #{inspect(reason)}")
   end
 
-  # The team and project a sub-ticket goes to: its parent's, or its own repo's first routed ones.
-  defp target(%Issue{team: team, project: project}, repo_key, repo_key, _opts) do
-    case team do
-      %{key: key} when is_binary(key) -> {:ok, key, project}
-      _none -> {:error, "the ticket's team is not known"}
-    end
+  # The team and project a sub-ticket goes to: its parent's, or its own repo's first routed ones. A
+  # parent whose record holds no team (one filed before filing stored it) gives the repo's.
+  defp target(%Issue{team: %{key: key}, project: project}, repo_key, repo_key, _opts) when is_binary(key), do: {:ok, key, project}
+
+  defp target(%Issue{project: project}, repo_key, repo_key, opts) do
+    with {:ok, team, routed} <- routed_target(repo_key, opts), do: {:ok, team, project || routed}
   end
 
-  defp target(_issue, _repo_key, other, opts) do
-    with {:ok, repo} <- Keyword.get(opts, :repo, &Config.repo/1).(other),
-         [team | _rest] <- Keyword.get(opts, :routed_teams, &RepoTeams.routed_teams/1).(repo) do
-      {:ok, team, with(slug when is_binary(slug) <- List.first(Map.get(repo, :projects) || []), do: %{slug_id: slug})}
-    else
-      _unknown -> {:error, "the repo #{inspect(other)} has no team Symphony can file in"}
+  defp target(_issue, _repo_key, other, opts), do: routed_target(other, opts)
+
+  defp routed_target(repo_key, opts) do
+    case RepoTeams.filing_target(repo_key, Keyword.take(opts, [:repo, :routed_teams])) do
+      {:ok, _team, _project} = target -> target
+      :error -> {:error, "the repo #{inspect(repo_key)} has no team Symphony can file in"}
     end
   end
 

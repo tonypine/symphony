@@ -77,6 +77,23 @@ defmodule SymphonyElixir.RepoTeams do
     end
   end
 
+  @doc """
+  Where a ticket of the repo `repo_key` is filed when nothing names its team: the repo's first
+  routed team (`routed_teams/1`) and its first project (`%{slug_id: slug}`, nil when it names
+  none), the ones its Linear copy falls back to (`SymphonyElixir.LinearCopy`). `:error` for a repo
+  that is not configured or resolves no team. `opts`: `:repo` (finds the repo by its key, default
+  `SymphonyElixir.Config.repo/1`) and `:routed_teams` (default `routed_teams/1`).
+  """
+  @spec filing_target(String.t(), keyword()) :: {:ok, String.t(), %{slug_id: String.t()} | nil} | :error
+  def filing_target(repo_key, opts \\ []) do
+    with {:ok, repo} <- Keyword.get(opts, :repo, &Config.repo/1).(repo_key),
+         [team | _rest] when is_binary(team) and team != "" <- Keyword.get(opts, :routed_teams, &routed_teams/1).(repo) do
+      {:ok, team, with(slug when is_binary(slug) <- List.first(Map.get(repo, :projects) || []), do: %{slug_id: slug})}
+    else
+      _none -> :error
+    end
+  end
+
   @doc "The teams of the issues the last poll of `repo` returned, under the route it has now."
   @spec issue_teams(map()) :: [String.t()]
   def issue_teams(%{name: name} = repo) when is_binary(name) do
