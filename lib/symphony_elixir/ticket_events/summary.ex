@@ -418,6 +418,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.provider_account_removed", payload, _event), do: {"Provider account removed", [text(payload, :name)]}
   defp summary("infrastructure.domain_provider_account_added", payload, _event), do: {"Domain provider account added", [text(payload, :name)]}
   defp summary("infrastructure.domain_provider_account_removed", payload, _event), do: {"Domain provider account removed", [text(payload, :name)]}
+  defp summary("infrastructure.provider_account_checked", payload, _event), do: {"Provider credential checked", [text(payload, :name), check_result(payload)]}
+  defp summary("infrastructure.domain_provider_account_checked", payload, _event), do: {"Domain provider credential checked", [text(payload, :name), check_result(payload)]}
   defp summary("infrastructure.enrolment_token_minted", payload, _event), do: {"Enrolment token minted", [suffix("Expires at ", text(payload, :expires_at))]}
   defp summary("infrastructure.host_enrolled", payload, _event), do: {"Host enrolled", [text(payload, :name)]}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
@@ -790,6 +792,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp environment("live"), do: "on the live server"
   defp environment("fixture"), do: "on the fixtures"
   defp environment(_environment), do: nil
+
+  defp check_result(payload) do
+    case text(payload, :result) do
+      "ok" -> "accepted"
+      "refused" -> text(payload, :reason) || "refused"
+      _other -> nil
+    end
+  end
 
   defp revision(nil), do: nil
   defp revision(number), do: "revision #{number}"

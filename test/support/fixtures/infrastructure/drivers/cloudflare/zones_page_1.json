@@ -1,0 +1,9 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": [
+    { "id": "11111111111111111111111111111111", "name": "mayor.com.br", "status": "active" }
+  ],
+  "result_info": { "page": 1, "per_page": 50, "count": 1, "total_count": 2, "total_pages": 2 }
+}

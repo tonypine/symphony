@@ -1,0 +1,5 @@
+{
+  "results": [
+    { "availability_zones": [{ "az": "br-se1-a", "block_type": "total" }, { "az": "br-se1-b", "block_type": "none" }], "region": "br-se1" }
+  ]
+}

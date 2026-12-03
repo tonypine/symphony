@@ -734,7 +734,8 @@ own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events`
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
 
 The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) records each of its writes as
-an `infrastructure.*` event (machine only: an account added or removed, an enrolment token minted, a host
+an `infrastructure.*` event (machine only: an account added or removed, an account's credential checked
+by its driver with the result and the reason of a refusal, an enrolment token minted, a host
 enrolled, an environment saved as a new revision, a secret put) on a stream of its own in the same store,
 which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
 a secret's value.

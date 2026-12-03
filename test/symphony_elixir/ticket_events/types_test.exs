@@ -16,6 +16,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     design.stored
     infrastructure.provider_account_added infrastructure.provider_account_removed
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
+    infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
     infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put
   )
 

@@ -12,9 +12,15 @@ Symphony agent runs on, and each repository's environments, saved as immutable r
 `SymphonyElixir.Infrastructure` (`lib/symphony_elixir/infrastructure.ex`), is the only module callers use;
 the control API, the agent tools and the Mac pages are thin callers of its functions.
 
-Built so far: the entities and their tables, the seeded providers, the secret store, and the context's
-functions that need no driver. A function of the design that needs a driver, OpenTofu, the host agent, a
-plan, an apply, a deploy or a rendered manifest answers `{:error, :not_yet}`.
+Built so far: the entities and their tables, the seeded providers, the secret store, the four drivers with
+their credential checks, and the context's functions over them. An account's credential is checked when the
+account is added and on `check_provider_account/1` / `check_domain_provider_account/1`.
+
+Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
+modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
+need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
+(`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
+`manifest_for_host/1`). There is no control API route, agent tool or Mac page for the module yet.
 
 ## Entities
 
@@ -22,10 +28,10 @@ plan, an apply, a deploy or a rendered manifest answers `{:error, :not_yet}`.
 
 | Entity | Table (Mnesia name) | Module | Id prefix | One sentence |
 | --- | --- | --- | --- | --- |
-| Provider | `providers` (`:symphony_infrastructure_providers`) | `provider.ex` | `prv_` | one company's offering of hosts: name, `driver`, `role`, credential fields, regions, sizes with dated prices. Owned is a row with driver `none` |
-| Provider account | `provider_accounts` | `provider_account.ex` | `pac_` | our credentials at one provider (as `credential_secret_id`), and the last credential check |
+| Provider | `providers` (`:symphony_infrastructure_providers`) | `provider.ex` | `prv_` | one company's offering of hosts: name, `driver`, `role`, `api_url` (read by the `cloudstack` driver), credential fields, regions, sizes with dated prices. Owned is a row with driver `none` |
+| Provider account | `provider_accounts` | `provider_account.ex` | `pac_` | our credentials at one provider (as `credential_secret_id`), and the last credential check: `credential_check` (`ok` or `refused`), `credential_check_reason` ("The API key was refused (401).") and `credential_checked_at` |
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
-| Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, and the zones it sees |
+| Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
 | Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report |
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
@@ -47,6 +53,7 @@ Other pieces:
 - `seed.ex` and `priv/infrastructure/seed.json`: the rows the tables start with.
 - `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
   `memory_key.ex`).
+- `drivers/`: the driver behaviour (`driver.ex`) and the four drivers (see "Drivers" below).
 
 ## Invariants
 
@@ -61,6 +68,9 @@ Other pieces:
   into a machine and never deploys; the agent never creates provider resources.
 - **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
   authority. Only a data-losing step confirms, and an agent's call must say `confirm_data_loss: true`.
+- **A credential check never leaks the credential.** The check reads it from the secret store, hands it to
+  the driver, and keeps only the result, its reason and its time on the account and in its
+  `infrastructure.*_account_checked` event.
 - **Every write is a ledger event.** Each write through the context records a typed `infrastructure.*`
   event (`SymphonyElixir.TicketEvents.Types`) in the same transaction, on the infrastructure stream: the
   ticket events table, under its own key (`{:subject, :infrastructure}`, events carrying `issue_id`
@@ -95,13 +105,45 @@ provider) or `domain_providers`: its `id` (`prv_…`, `dpv_…`), `name`, `drive
 `prices_as_of`. The seed writes rows whose id the table lacks, at every start, so a new row reaches an
 existing store. Nothing in the context names a provider or branches on a driver.
 
+## Drivers
+
+A driver is the code that talks to one API family. A provider row names its driver (`driver`);
+`Drivers.Driver.module/1` finds the module from that name out of a closed map (a name it lacks is an error,
+never an atom made from the row). Each implements one behaviour (`drivers/driver.ex`): `check/1` (an
+account's credential), `sizes/0`, `resources/1` (an OpenTofu module and its variables) and `user_data/1`
+(cloud-init). Only `check/1` is built; the other three answer `{:error, :not_yet}`.
+
+What each check calls:
+
+| Driver | Providers | Its check |
+| --- | --- | --- |
+| `magalu` | Magalu Cloud | `GET <api_url>/<first region>/compute/v1/availability-zones` with header `x-api-key` (`api_url` defaults to `https://api.magalu.cloud`) |
+| `cloudstack` | Locaweb Cloud and every CloudStack cloud | `GET <api_url>?command=listZones&response=json&apikey=…&signature=…`, signed with the account's `secret_key` as CloudStack's developer guide says. The address is the provider row's `api_url`: a row without one is refused before any request. Locaweb's row has none yet; set it when its CloudStack address is known |
+| `cloudflare` | Cloudflare | `GET <api_url>/user/tokens/verify` with `Authorization: Bearer`; a token that is `active` then lists `GET <api_url>/zones` (50 a page, at most 20 pages) and the check answers the zones' names (`api_url` defaults to `https://api.cloudflare.com/client/v4`) |
+| `none` | Owned | nothing to call: always ok |
+
+The Magalu and Cloudflare paths follow the providers' public documentation; the first check with a real
+account confirms them.
+
+A check answers `{:ok, found}` or `{:refused, reason}`. The reason is a sentence built from the answer's
+status only ("The API key was refused (401).", "The provider answered with an error (500).", "The
+provider could not be reached.", "The provider's answer could not be read."). A provider that cannot be
+reached is a refusal, never a crash. Every request goes through `Driver.request/1` (Req, no retry, a
+15-second timeout), which never returns, logs or inspects Req's exception or request: their headers hold
+the credential.
+
 ## How to add a driver
 
-A driver is the code that talks to one API family: `magalu`, `cloudstack` (Locaweb and every CloudStack
-cloud), `cloudflare`, `none`. Drivers come with the next ticket, under `drivers/`. Each implements one
-behaviour (`drivers/driver.ex`): `check/1` (an account's credential), `sizes/0`, `resources/1` (an
-OpenTofu module and its variables) and `user_data/1` (cloud-init). Each ships a fixture of its API's
-answers, so its tests and QA run without a real account or any spending.
+1. Add `drivers/<name>.ex` implementing `Drivers.Driver`, and its name to the map in `driver.ex`.
+2. Reach the provider only through `Driver.request/1`, and build a refusal with `Driver.refusal/2`,
+   `Driver.unreachable/0` or `Driver.unreadable/0`, never from the request or the credentials.
+3. Ship the fixture its tests read: its API's answers to its check (accepted, refused, and any page it
+   follows) under `test/support/fixtures/infrastructure/drivers/<name>/`, with no real key, token or
+   account id in them.
+4. Test it under `test/symphony_elixir/infrastructure/drivers/` against `Req.Test` stubs answering from
+   that fixture. Tests never call a real provider and never use a real key: in tests every driver
+   request goes to the `Req.Test` plug named `SymphonyElixir.Infrastructure.Drivers.Driver`
+   (`config/config.exs`), and a request with no stub is a refusal.
 
 ## Where things run
 

@@ -11,8 +11,13 @@ defmodule SymphonyElixir.Infrastructure do
 
   Every write is one transaction that also records its event on the infrastructure stream
   (`events/0`), in the same event store as the tickets' and on none of them; an event names ids and
-  names, never a secret's value. The functions of the design that need a driver, OpenTofu, the host
-  agent, a plan, an apply, a deploy or a rendered manifest answer `{:error, :not_yet}`.
+  names, never a secret's value.
+
+  An account's credential is checked by its provider's driver
+  (`SymphonyElixir.Infrastructure.Drivers.Driver`) when the account is added and again on
+  `check_provider_account/1` or `check_domain_provider_account/1`; the account keeps the result,
+  never the credential. The functions of the design that need OpenTofu, cloud-init, the host agent,
+  a plan, an apply, a deploy or a rendered manifest answer `{:error, :not_yet}`.
   """
 
   alias SymphonyElixir.Infrastructure.{
@@ -28,6 +33,7 @@ defmodule SymphonyElixir.Infrastructure do
     Store
   }
 
+  alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.{RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
@@ -36,6 +42,23 @@ defmodule SymphonyElixir.Infrastructure do
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
+
+  # What the host and the domain accounts differ by: their entities, the field naming their provider
+  # and the types of their events.
+  @host_accounts %{
+    account: ProviderAccount,
+    provider: Provider,
+    field: :provider_id,
+    added: "infrastructure.provider_account_added",
+    checked: "infrastructure.provider_account_checked"
+  }
+  @domain_accounts %{
+    account: DomainProviderAccount,
+    provider: DomainProvider,
+    field: :domain_provider_id,
+    added: "infrastructure.domain_provider_account_added",
+    checked: "infrastructure.domain_provider_account_checked"
+  }
 
   @typedoc "A record of one of the module's entities (`SymphonyElixir.Infrastructure.Entity`)."
   @type record :: Entity.record()
@@ -61,12 +84,14 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Adds an account at the host provider `provider_id`: `attrs` holds its `name`, its
   `default_region` and its `credentials`, one value for each of the provider's credential fields
-  and none other. The credentials go to the secret store as one `provider_credential` secret; the
-  account keeps its id. No credential check yet.
+  and none other. The provider's driver checks the credentials first; the account is kept either
+  way, with the result (`credential_check`: `ok` or `refused`), the reason of a refusal and when
+  it was checked. The credentials go to the secret store as one `provider_credential` secret; the
+  account keeps its id.
   """
   @spec add_provider_account(String.t(), map()) :: {:ok, record()} | error()
   def add_provider_account(provider_id, attrs) when is_binary(provider_id) and is_map(attrs) do
-    add_account(Provider, ProviderAccount, :provider_id, provider_id, attrs, "infrastructure.provider_account_added")
+    add_account(@host_accounts, provider_id, attrs)
   end
 
   @doc "Removes a host provider account and its credential. Refused while a host lives under it."
@@ -79,12 +104,13 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Adds an account at the domain provider `domain_provider_id`: `attrs` holds its `name`, its
-  `credentials` (as `add_provider_account/2` takes them) and the `zones` it sees.
+  `credentials` (checked and kept as `add_provider_account/2` does) and the `zones` it sees, which
+  give way to the zones the check sees when it passes.
   """
   @spec add_domain_provider_account(String.t(), map()) :: {:ok, record()} | error()
   def add_domain_provider_account(domain_provider_id, attrs) when is_binary(domain_provider_id) and is_map(attrs) do
     attrs = Map.put(attrs, :zones, attr(attrs, :zones) || [])
-    add_account(DomainProvider, DomainProviderAccount, :domain_provider_id, domain_provider_id, attrs, "infrastructure.domain_provider_account_added")
+    add_account(@domain_accounts, domain_provider_id, attrs)
   end
 
   @doc "Removes a domain provider account and its credential. Refused while an environment's current revision names it."
@@ -100,13 +126,21 @@ defmodule SymphonyElixir.Infrastructure do
     end)
   end
 
-  @doc "Checks an account's credential with its driver: not yet."
-  @spec check_provider_account(String.t()) :: error()
-  def check_provider_account(_account_id), do: {:error, :not_yet}
+  @doc """
+  Checks a host provider account's credential again with its provider's driver, and answers the
+  account with the result (`credential_check`: `ok` or `refused`), the reason of a refusal
+  (`credential_check_reason`, "The API key was refused (401).") and when it was checked
+  (`credential_checked_at`). A provider that cannot be reached is a refusal, never a crash.
+  """
+  @spec check_provider_account(String.t()) :: {:ok, record()} | error()
+  def check_provider_account(account_id) when is_binary(account_id), do: check_account(@host_accounts, account_id)
 
-  @doc "Checks a domain account's credential with its driver: not yet."
-  @spec check_domain_provider_account(String.t()) :: error()
-  def check_domain_provider_account(_account_id), do: {:error, :not_yet}
+  @doc """
+  Checks a domain provider account's credential again, as `check_provider_account/1` does; an
+  account whose check passes also gets the `zones` it sees.
+  """
+  @spec check_domain_provider_account(String.t()) :: {:ok, record()} | error()
+  def check_domain_provider_account(account_id) when is_binary(account_id), do: check_account(@domain_accounts, account_id)
 
   # Hosts
 
@@ -253,35 +287,95 @@ defmodule SymphonyElixir.Infrastructure do
 
   # Accounts, shared by host and domain providers.
 
-  defp add_account(provider_entity, account_entity, provider_field, provider_id, attrs, type) do
+  defp add_account(kinds, provider_id, attrs) do
     now = now()
-    account_id = Entity.new_id(account_entity.prefix(), now)
+    account_id = Entity.new_id(kinds.account.prefix(), now)
 
-    with %{} = provider <- Store.read(fn -> Store.get(provider_entity, provider_id) end) || {:error, {:unknown_provider, provider_id}},
+    with %{} = provider <- Store.read(fn -> Store.get(kinds.provider, provider_id) end) || {:error, {:unknown_provider, provider_id}},
          {:ok, name} <- name(attrs),
          {:ok, credentials} <- credentials(provider, attr(attrs, :credentials) || %{}) do
+      # The check talks to the provider, so it runs before the write and outside its transaction.
+      check = credential_check(provider, credentials || %{}, now)
       secret = credentials && Entity.new(Secret, %{id: Entity.new_id("sec", now), kind: "provider_credential", owner_id: account_id}, now)
       secret_id = secret && secret.id
 
-      account =
-        Entity.new(account_entity, Map.merge(Map.drop(attrs, [:credentials, "credentials"]), %{id: account_id, name: name, credential_secret_id: secret_id}), now)
-        |> Map.put(provider_field, provider_id)
+      fields = attrs |> Map.drop([:credentials, "credentials"]) |> Map.merge(%{id: account_id, name: name, credential_secret_id: secret_id}) |> Map.merge(check)
+      account = kinds.account |> Entity.new(fields, now) |> Map.put(kinds.field, provider_id)
 
-      payload = %{account_id: account_id, name: name, secret_id: secret_id} |> Map.put(provider_field, provider_id)
+      payload = %{account_id: account_id, name: name, secret_id: secret_id} |> Map.put(kinds.field, provider_id)
+      events = [event(kinds.added, payload, now), checked_event(kinds, account, now)]
 
       # The credential's index row and the account are one write; the credential's value is taken
       # back out of the secret store when that write fails.
-      write = fn -> write_account(secret, account_entity, account, event(type, payload, now), now) end
+      write = fn -> write_account(secret, kinds.account, account, events, now) end
 
       if secret, do: with_value(secret_id, credentials, write), else: write |> Store.write() |> drop_events()
     end
   end
 
-  defp write_account(secret, account_entity, account, added, now) do
+  defp write_account(secret, account_entity, account, events, now) do
     with {:ok, secret_events} <- index_credential(secret, now) do
-      insert_with_events(account_entity, account, account, secret_events ++ [added])
+      insert_with_events(account_entity, account, account, secret_events ++ events)
     end
   end
+
+  defp check_account(kinds, account_id) do
+    now = now()
+
+    with {:ok, account, provider} <- Store.read(fn -> account_and_provider(kinds, account_id) end),
+         {:ok, credentials} <- stored_credentials(account.credential_secret_id) do
+      changes = credential_check(provider, credentials, now)
+
+      fn -> write_check(kinds, account_id, changes, now) end
+      |> Store.write()
+      |> drop_events()
+    end
+  end
+
+  defp write_check(kinds, account_id, changes, now) do
+    with {:ok, checked} <- Store.update(kinds.account, account_id, changes, now), do: {:ok, checked, [checked_event(kinds, checked, now)]}
+  end
+
+  defp account_and_provider(kinds, account_id) do
+    with %{} = account <- Store.get(kinds.account, account_id) || {:error, {:not_found, account_id}},
+         provider_id = Map.get(account, kinds.field),
+         %{} = provider <- Store.get(kinds.provider, provider_id) || {:error, {:unknown_provider, provider_id}} do
+      {:ok, account, provider}
+    end
+  end
+
+  defp stored_credentials(nil), do: {:ok, %{}}
+  defp stored_credentials(secret_id), do: Vault.fetch(secret_id)
+
+  # The fields a credential check writes on an account. The driver's refusal is a sentence built
+  # from the provider's answer status; the credentials never reach it, nor any log or event.
+  defp credential_check(provider, credentials, now) do
+    result =
+      with {:ok, driver} <- Driver.module(provider.driver) do
+        driver.check(%{credentials: credentials, provider: provider})
+      end
+
+    checked = %{credential_checked_at: DateTime.to_iso8601(now)}
+
+    case result do
+      {:ok, found} -> checked |> Map.merge(%{credential_check: "ok", credential_check_reason: nil}) |> Map.merge(Map.take(found, [:zones]))
+      {:refused, reason} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: reason})
+      {:error, {:unknown_driver, name}} -> Map.merge(checked, %{credential_check: "refused", credential_check_reason: "No driver is named #{inspect(name)}."})
+    end
+  end
+
+  defp checked_event(kinds, account, now) do
+    payload =
+      %{account_id: account.id, name: account.name, result: account.credential_check, checked_at: account.credential_checked_at}
+      |> Map.put(kinds.field, Map.get(account, kinds.field))
+      |> put_present(:reason, account.credential_check_reason)
+      |> put_present(:zones, account.credential_check == "ok" && Map.get(account, :zones))
+
+    event(kinds.checked, payload, now)
+  end
+
+  defp put_present(map, _key, value) when value in [nil, false], do: map
+  defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp index_credential(nil, _now), do: {:ok, []}
 
