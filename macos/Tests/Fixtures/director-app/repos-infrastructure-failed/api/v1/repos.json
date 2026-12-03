@@ -1,0 +1,116 @@
+{
+  "generated_at": "2026-12-03T06:15:00Z",
+  "repos": [
+    {
+      "key": "mayor-profile",
+      "default": true,
+      "base_branch": "main",
+      "source": {
+        "kind": "local",
+        "path": "/Projects/mayor-profile"
+      },
+      "github": "tonypine/mayor-profile",
+      "routing": {
+        "team": "SHOP",
+        "projects": [
+          "Web Shop"
+        ],
+        "labels": [
+          "symphony"
+        ],
+        "assignee": null
+      },
+      "workflow": {
+        "path": "/Projects/mayor-profile/WORKFLOW.md",
+        "found": true,
+        "status": "valid",
+        "error": null
+      },
+      "last_fetch": {
+        "at": "2026-12-03T06:10:00Z",
+        "result": "ok",
+        "error": null
+      },
+      "worktrees": [
+        {
+          "issue_id": "i-shop-410",
+          "issue_identifier": "SHOP-410",
+          "path": "/Projects/symphony-workspaces/mayor-profile/SHOP-410",
+          "worker_host": null
+        },
+        {
+          "issue_id": "i-shop-412",
+          "issue_identifier": "SHOP-412",
+          "path": "/Projects/symphony-workspaces/mayor-profile/SHOP-412",
+          "worker_host": null
+        }
+      ]
+    },
+    {
+      "key": "docs-site",
+      "default": false,
+      "base_branch": "main",
+      "source": {
+        "kind": "managed",
+        "github": "acme/docs-site",
+        "clone_path": "/Clones/repos/acme/docs-site",
+        "cloned": true
+      },
+      "github": "acme/docs-site",
+      "routing": {
+        "team": "DOCS",
+        "projects": [
+          "Docs"
+        ],
+        "labels": [
+          "docs"
+        ],
+        "assignee": null
+      },
+      "workflow": {
+        "path": "/Clones/repos/acme/docs-site/WORKFLOW.md",
+        "found": true,
+        "status": "valid",
+        "error": null
+      },
+      "last_fetch": {
+        "at": "2026-11-30T01:35:00Z",
+        "result": "ok",
+        "error": null
+      },
+      "worktrees": []
+    },
+    {
+      "key": "billing-api",
+      "default": false,
+      "base_branch": null,
+      "source": {
+        "kind": "local",
+        "path": "/Projects/billing-api"
+      },
+      "github": "acme/billing-api",
+      "routing": {
+        "team": "BIL",
+        "projects": [
+          "Billing"
+        ],
+        "labels": [
+          "backend"
+        ],
+        "assignee": "me"
+      },
+      "workflow": {
+        "path": "/Projects/billing-api/WORKFLOW.md",
+        "found": true,
+        "status": "valid",
+        "error": null
+      },
+      "last_fetch": {
+        "at": "2026-12-03T05:51:00Z",
+        "result": "error",
+        "error": "git fetch exited with status 128: fatal: Could not read from remote repository."
+      },
+      "worktrees": []
+    }
+  ]
+}

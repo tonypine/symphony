@@ -8,6 +8,8 @@
       "current_revision_id": "enr_01M8X6S",
       "applied_revision_id": "enr_01M8X6S",
       "status": "live",
+      "steps": null,
+      "cause": null,
       "created_at": "2026-12-03T06:12:20Z",
       "updated_at": "2026-12-03T06:12:40Z",
       "current_revision": {
@@ -52,6 +54,8 @@
       "current_revision_id": "enr_01M8X6U",
       "applied_revision_id": "enr_01M8X6U",
       "status": "live",
+      "steps": null,
+      "cause": null,
       "created_at": "2026-12-03T01:45:00Z",
       "updated_at": "2026-12-03T02:02:10Z",
       "current_revision": {

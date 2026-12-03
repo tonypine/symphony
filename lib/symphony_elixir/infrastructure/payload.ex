@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @domain_provider_account ~w(id domain_provider_id name credential_secret_id credential_check credential_check_reason credential_checked_at zones created_at updated_at)a
   @host ~w(id name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id
            enrolled_at agent_credential_id agent_version last_reported_at last_report created_at updated_at)a
-  @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status created_at updated_at)a
+  @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status steps cause created_at updated_at)a
   @revision ~w(id environment_id number saved_by services domain rollout created_at)a
 
   @typedoc "A record's JSON: string keys."

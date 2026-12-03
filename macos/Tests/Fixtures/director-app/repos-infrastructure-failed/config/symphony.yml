@@ -1,0 +1,50 @@
+# The Repos page's Infrastructure QA fixture (SY-9), on the Repos page fixture (SY-4) with web-shop as mayor-profile:
+# mayor-profile has production and staging, docs-site and billing-api have no environment.
+# QA puts this file in place (qa_put_file) and types its path into Settings' config field, so
+# Edit… and Disconnect… read the repos from it, as the app reads symphony.yml.
+issues:
+  provider: memory
+  memory:
+    issues_file: issues.json
+  states:
+    active: [Todo, In Progress]
+    terminal: [Done]
+repositories:
+  - key: mayor-profile
+    default: true
+    base_branch: main
+    workflow: WORKFLOW.md
+    manual_review: "on"
+    route:
+      team: SHOP
+      projects: [Web Shop]
+      labels: [symphony]
+    workspace:
+      repo: /Projects/mayor-profile
+  - key: docs-site
+    base_branch: main
+    workflow: WORKFLOW.md
+    route:
+      team: DOCS
+      projects: [Docs]
+      labels: [docs]
+    workspace:
+      source: https://github.com/acme/docs-site.git
+  - key: billing-api
+    workflow: WORKFLOW.md
+    manual_review: "off"
+    route:
+      team: BIL
+      projects: [Billing]
+      labels: [backend]
+      assignee: me
+    workspace:
+      repo: /Projects/billing-api
+execution:
+  harnesses:
+    claude:
+      command: claude
+runs:
+  default: { harness: claude, provider: anthropic, model: claude-sonnet-5-5 }
+dashboard:
+  port: 0

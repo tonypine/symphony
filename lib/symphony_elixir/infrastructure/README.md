@@ -21,8 +21,11 @@ modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do t
 need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
 (`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
 `manifest_for_host/1`). The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
-removes accounts and mints enrolment tokens; the Repos page has no Infrastructure section yet, and there is no route or tool for a plan, an apply or a
-deploy.
+removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
+environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
+control API, and draws an environment's apply steps, its services' health and its failure's cause from the reads. There
+is no route or tool for a plan, an apply or a deploy, so nothing yet writes an environment's `steps` or `cause`, and a
+new host can't be saved (the section says so).
 
 ## Ways in
 
@@ -37,7 +40,7 @@ agent-credential hash.
 | --- | --- | --- |
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
-| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision` | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its apply's `steps` and its failure's `cause` (null until the apply ticket) | `environments/1` (`:all`) |
 
 **Control API**, behind the control token as every `/api/v1/control` route. `kind` is `host` (an account at a
 host provider) or `domain` (at a domain provider). The router keeps Phoenix from logging these routes'
@@ -75,8 +78,12 @@ Windows VM enrolled, mayor-profile's production and staging) is the read API's a
 `macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/` (so every Director fixture answers it) and in
 `macos/Tests/Fixtures/gallery/api/v1/infrastructure/`. `test/symphony_elixir_web/infrastructure_api_test.exs`
 builds the scenario through the control API and fails when the fixtures stop having the read API's fields and
-types. The live QA seed (`priv/qa_seed/`) holds Linear issues and run transcripts, not engine tables, so it
-holds no infrastructure rows.
+types. The Repos page's fixtures (`repos-infrastructure`, `-provisioning`, `-failed` under
+`macos/Tests/Fixtures/director-app/`) copy those reads and add an apply's steps, a failure's cause and the services'
+health a host's last report carries. The live QA seed (`priv/qa_seed/symphony/seed.json`) holds, under
+`infrastructure`, rows written as the providers are (`Infrastructure.seed/1`, `Seed.write/2`): a checked Magalu
+account with a host and a Cloudflare account with a zone, with no secret and no provider call, so the QA server can
+save an environment.
 
 ## Entities
 
@@ -89,7 +96,7 @@ holds no infrastructure rows.
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
 | Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
 | Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report |
-| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status |
+| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
 | Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it (rendering comes later) |
 | Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said on one loop |
@@ -106,7 +113,8 @@ Other pieces:
   and `new/3`, which builds a record.
 - `store.ex`: reads and writes of the tables; `write/1` keeps a write and its ledger events in one
   transaction.
-- `seed.ex` and `priv/infrastructure/seed.json`: the rows the tables start with.
+- `seed.ex` and `priv/infrastructure/seed.json`: the rows the tables start with; `write/2` takes other rows of the
+  same shape (the QA seed's accounts and hosts).
 - `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
   `memory_key.ex`).
 - `drivers/`: the driver behaviour (`driver.ex`) and the four drivers (see "Drivers" below).
@@ -209,7 +217,7 @@ the credential.
   never in a file on disk.
 - **The host agent (later):** a Go binary on every host, installed by cloud-init. It pulls its manifest,
   applies it with Docker Compose and reports, over a tunnel to the engine.
-- **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`), and later the Repos page's Infrastructure section, reading
+- **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading
   through the read API and acting through the control API (see "Ways in").
 
 ## Pointers

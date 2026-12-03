@@ -3,7 +3,7 @@ import SymphonyBarCore
 
 // Factory › Repos (SY-4), a page of the Symphony window as `docs/design/prototypes/repos-infrastructure` shapes it: the
 // repos as List cards in a column on the left with Add Repo… under them, and beside them the picked repo's name, its
-// Situation line and Pause or Resume, a section menu (Source, Linear, Workflow, Review) drawn with the section list
+// Situation line and Pause or Resume, a section menu (Source, Linear, Workflow, Review, Infrastructure) drawn with the section list
 // Settings uses, and the section's settings groups and rows. The Needs attention box opens the content while the repo
 // has a problem; the banner of the last change sits over the head. Every fact and action is the old Repos window's;
 // `ReposPage` (SymphonyBarCore) says what each card, group and row holds.
@@ -87,10 +87,14 @@ public struct ReposPageView: View {
     let actions: ReposPageActions
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
+    /// The Infrastructure section's read and walk (SY-9), drawn for the repo shown; nil draws nothing there.
+    let infrastructure: RepoInfrastructureContent?
+    let infrastructureActions: RepoInfrastructureActions
 
     public init(
         page: ReposPage, selection: String?, section: RepoSection = .first, state: ReposPageState = ReposPageState(),
-        actions: ReposPageActions, scrolls: Bool = true
+        actions: ReposPageActions, scrolls: Bool = true, infrastructure: RepoInfrastructureContent? = nil,
+        infrastructureActions: RepoInfrastructureActions = .none
     ) {
         self.page = page
         self.selection = selection
@@ -98,6 +102,8 @@ public struct ReposPageView: View {
         self.state = state
         self.actions = actions
         self.scrolls = scrolls
+        self.infrastructure = infrastructure
+        self.infrastructureActions = infrastructureActions
     }
 
     public var body: some View {
@@ -118,8 +124,15 @@ public struct ReposPageView: View {
                     HStack(alignment: .top, spacing: tokens.sectionGap) {
                         SectionList(Self.sectionEntries, current: section, select: actions.selectSection)
                         column {
-                            RepoSectionView(repo: repo, groups: page.groups(repo, section: section), state: state, actions: actions)
-                                .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
+                            if section == .infrastructure {
+                                if let infrastructure {
+                                    RepoInfrastructureView(content: infrastructure.on(repo.key), actions: infrastructureActions)
+                                        .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
+                                }
+                            } else {
+                                RepoSectionView(repo: repo, groups: page.groups(repo, section: section), state: state, actions: actions)
+                                    .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }

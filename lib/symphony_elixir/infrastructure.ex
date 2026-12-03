@@ -30,6 +30,7 @@ defmodule SymphonyElixir.Infrastructure do
     Provider,
     ProviderAccount,
     Secret,
+    Seed,
     Store
   }
 
@@ -366,6 +367,16 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "The infrastructure stream's events, oldest first: every write of this module, on no ticket."
   @spec events() :: [Event.t()] | error()
   def events, do: RunStore.list_infrastructure_events()
+
+  @doc """
+  Writes the rows a QA server starts with (`SymphonyElixir.QaSeed`): accounts and hosts by table, as
+  `Seed.write/2` takes them, each only when its id is absent. No provider is called, no secret is
+  stored and no event is recorded: they are a seed, as the providers are.
+  """
+  @spec seed(%{String.t() => [map()]}) :: :ok | error()
+  def seed(rows) when is_map(rows) do
+    with {:ok, :ok, []} <- Store.write(fn -> {:ok, Seed.write(rows, now()), []} end), do: :ok
+  end
 
   # Accounts, shared by host and domain providers.
 

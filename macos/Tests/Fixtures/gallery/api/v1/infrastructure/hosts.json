@@ -24,7 +24,14 @@
         "disk_gb": 50,
         "cpu_percent": 12,
         "ram_used_mb": 1480,
-        "disk_used_gb": 9.2
+        "disk_used_gb": 9.2,
+        "services": {
+          "site": "healthy",
+          "api": "healthy",
+          "worker": "running",
+          "postgres": "healthy",
+          "redis": "healthy"
+        }
       },
       "created_at": "2026-12-03T06:12:10Z",
       "updated_at": "2026-12-03T06:14:30Z",
@@ -53,7 +60,12 @@
         "disk_gb": 80,
         "cpu_percent": 1,
         "ram_used_mb": 650,
-        "disk_used_gb": 4.0
+        "disk_used_gb": 4.0,
+        "services": {
+          "site": "healthy",
+          "api": "healthy",
+          "postgres": "healthy"
+        }
       },
       "created_at": "2026-12-03T01:40:11Z",
       "updated_at": "2026-12-03T06:14:12Z",

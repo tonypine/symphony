@@ -1,0 +1,130 @@
+{
+  "environments": [
+    {
+      "id": "env_01M8X6R",
+      "repository_id": "mayor-profile",
+      "name": "production",
+      "host_id": "hst_01M8X6G",
+      "current_revision_id": "enr_01M8X6S",
+      "applied_revision_id": "enr_01M8X6S",
+      "status": "live",
+      "steps": null,
+      "cause": null,
+      "created_at": "2026-12-03T06:12:20Z",
+      "updated_at": "2026-12-03T06:12:40Z",
+      "current_revision": {
+        "id": "enr_01M8X6S",
+        "environment_id": "env_01M8X6R",
+        "number": 3,
+        "saved_by": "tony",
+        "services": {
+          "site": {
+            "size": "s"
+          },
+          "api": {
+            "size": "s",
+            "public_cache": true
+          },
+          "worker": {
+            "size": "s"
+          },
+          "postgres": {
+            "disk_gb": 20
+          },
+          "redis": {}
+        },
+        "domain": {
+          "name": "mayor.com.br",
+          "domain_provider_account_id": "dpa_01M8X6E",
+          "proxied": true,
+          "opentofu_state_secret_id": "sec_01M8X6Q"
+        },
+        "rollout": {
+          "health_path": "/healthz",
+          "drain_seconds": 15
+        },
+        "created_at": "2026-12-03T06:12:40Z"
+      }
+    },
+    {
+      "id": "env_01M8X6T",
+      "repository_id": "mayor-profile",
+      "name": "staging",
+      "host_id": "hst_01M8X6M",
+      "current_revision_id": "enr_01M8X6U",
+      "applied_revision_id": "enr_01M8X6U",
+      "status": "live",
+      "steps": null,
+      "cause": null,
+      "created_at": "2026-12-03T01:45:00Z",
+      "updated_at": "2026-12-03T02:02:10Z",
+      "current_revision": {
+        "id": "enr_01M8X6U",
+        "environment_id": "env_01M8X6T",
+        "number": 2,
+        "saved_by": "tony",
+        "services": {
+          "site": {
+            "size": "s"
+          },
+          "api": {
+            "size": "s"
+          },
+          "postgres": {
+            "disk_gb": 10
+          }
+        },
+        "domain": {
+          "name": "staging.mayor.com.br",
+          "domain_provider_account_id": "dpa_01M8X6E",
+          "proxied": true
+        },
+        "rollout": {
+          "health_path": "/healthz",
+          "drain_seconds": 5
+        },
+        "created_at": "2026-12-03T02:02:10Z"
+      }
+    },
+    {
+      "id": "env_01M8X7C",
+      "repository_id": "docs-site",
+      "name": "production",
+      "host_id": "hst_01M8X6G",
+      "current_revision_id": "enr_01M8X7B",
+      "applied_revision_id": null,
+      "status": "draft",
+      "steps": null,
+      "cause": null,
+      "created_at": "2026-12-03T06:15:00Z",
+      "updated_at": "2026-12-03T06:15:00Z",
+      "current_revision": {
+        "id": "enr_01M8X7B",
+        "environment_id": "env_01M8X7C",
+        "number": 1,
+        "saved_by": "tony",
+        "services": {
+          "site": {
+            "size": "s"
+          },
+          "api": {
+            "size": "s"
+          },
+          "postgres": {
+            "disk_gb": 20
+          }
+        },
+        "domain": {
+          "name": "docs.mayor.com.br",
+          "domain_provider_account_id": "dpa_01M8X6E",
+          "proxied": true
+        },
+        "rollout": {
+          "health_path": "/healthz",
+          "drain_seconds": 15
+        },
+        "created_at": "2026-12-03T06:15:00Z"
+      }
+    }
+  ]
+}

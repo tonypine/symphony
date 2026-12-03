@@ -2317,6 +2317,12 @@ MainActor.assumeIsolated {
         for (name, page, selection, notice) in infrastructureStates {
             renderScreen(scheme, to: name) { infrastructureScreen(page, selection: selection, notice: notice, window: $0) }
         }
+        // The Repos page's Infrastructure section (SY-9): no environment, the three steps (with a new host), an apply
+        // under way, live, failed, and the Save sheet of a revision that loses data.
+        for (name, fixture, repo, flow) in repoInfrastructureStates {
+            renderScreen(scheme, to: name) { repoInfrastructureScreen(fixture, repo: repo, flow: flow, window: $0) }
+        }
+        render(repoInfrastructureDataLossSheet(), scheme, to: "repos-infrastructure-data-loss-\(suffix).png")
         render(infrastructureAddSheet(.host, provider: "prv_locaweb"), scheme, to: "infrastructure-add-host-\(suffix).png")
         render(infrastructureAddSheet(.host, provider: "prv_locaweb", phase: .checking), scheme, to: "infrastructure-add-checking-\(suffix).png")
         render(
