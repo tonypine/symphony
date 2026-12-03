@@ -1157,13 +1157,13 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert {child.title, child.description, child.labels} == {"Add the wrapper", "Do the first slice.", []}
     end
 
-    test "a current issue with no team, project, assignee or priority files a child with none" do
+    test "a current issue with no team, project, assignee or priority files a child in the repo's routed team, with none of the rest" do
       context = parent!(%{team: nil, project: nil, assignee: nil, priority: nil, labels: ["breakdown"]})
 
       assert {:ok, %{"issue" => %{"id" => id}}} = Linear.create_subissue(context, %{"title" => "Follow-up", "description" => ""}, @no_linear)
 
       child = record!(id)
-      assert {child.team, child.project, child.assignee, child.priority, child.phase} == {nil, nil, nil, nil, "Todo"}
+      assert {child.team.key, child.project, child.assignee, child.priority, child.phase} == {"RepoA", nil, nil, nil, "Todo"}
     end
 
     test "a run whose ticket has no record files nothing" do
