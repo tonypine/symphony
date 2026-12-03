@@ -162,7 +162,7 @@ struct InfrastructureDetailView: View {
                                     .textStyle(.body)
                                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                                 if acting {
-                                    ProgressView().controlSize(.small)
+                                    InfrastructureWorkingMark()
                                 }
                                 Button(InfrastructurePage.checkAgainTitle) { actions.check(detail.id, detail.kind) }
                                     .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
@@ -325,7 +325,7 @@ public struct InfrastructureAddSheet: View {
                 SettingsGroup {
                     SettingsLine {
                         HStack(spacing: DesignTokens.Space.s2) {
-                            ProgressView().controlSize(.small)
+                            InfrastructureWorkingMark()
                             Text("\(Text(InfrastructureAddDraft.credentialLabel).fontWeight(.semibold)) · \(InfrastructureAddDraft.checkingLine)")
                                 .textStyle(.body)
                         }
@@ -420,7 +420,7 @@ public struct InfrastructureEnrolmentSheetView: View {
                 .accessibilityAddTraits(.isHeader)
             switch sheet {
             case .minting:
-                ProgressView().controlSize(.small)
+                InfrastructureWorkingMark()
             case let .refused(message):
                 FieldFootnote(footnote: .error(message))
                     .textSelection(.enabled)
@@ -431,10 +431,14 @@ public struct InfrastructureEnrolmentSheetView: View {
                             Text(InfrastructureEnrolmentSheet.shortToken(enrolment.token))
                                 .textStyle(.mono)
                                 .foregroundStyle(DesignTokens.TextColor.primary.color)
+                                .lineLimit(1)
                             Text(InfrastructureEnrolmentSheet.expiry(enrolment.expiresAt, now: now))
                                 .textStyle(.secondary)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
                         }
+                        // One line at its own width: the label beside it gives way, the expiry never wraps.
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 VStack(alignment: .leading, spacing: ZoneTitle.gap) {
@@ -479,5 +483,19 @@ public struct InfrastructureEnrolmentSheetView: View {
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)
         .qaName("infrastructure-enrolment-sheet")
+    }
+}
+
+/// The working mark beside a running action: the live spinner in the app, and a still working dot when the view renders
+/// offscreen (`ImageRenderer` can't draw the AppKit-backed spinner and draws a placeholder glyph instead).
+struct InfrastructureWorkingMark: View {
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
+
+    var body: some View {
+        if offscreenSnapshot {
+            StatusDot(.working)
+        } else {
+            ProgressView().controlSize(.small)
+        }
     }
 }
