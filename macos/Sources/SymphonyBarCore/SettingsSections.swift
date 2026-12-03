@@ -47,9 +47,10 @@ public enum SettingsBlock: String, CaseIterable, Equatable, Hashable {
     }
 }
 
-/// One section of the Settings page's section list.
+/// One section of the Settings page's section list. Infrastructure (SY-8) is a page of its own, the pool of host and
+/// domain providers read from Symphony, with no block of the form.
 public enum SettingsSection: String, CaseIterable, Equatable, Hashable, Identifiable {
-    case symphony, notifications, updates, agents, tickets, connections, review, records, environment
+    case symphony, notifications, updates, agents, tickets, connections, review, infrastructure, records, environment
 
     public var id: String { rawValue }
 
@@ -62,6 +63,7 @@ public enum SettingsSection: String, CaseIterable, Equatable, Hashable, Identifi
         case .tickets: "Tickets"
         case .connections: "GitHub and Linear"
         case .review: "Review and QA"
+        case .infrastructure: "Infrastructure"
         case .records: "Records"
         case .environment: "Environment"
         }
@@ -76,6 +78,7 @@ public enum SettingsSection: String, CaseIterable, Equatable, Hashable, Identifi
         case .tickets: "ticket"
         case .connections: "antenna.radiowaves.left.and.right"
         case .review: "checkmark.seal"
+        case .infrastructure: "cloud"
         case .records: "tray.full"
         case .environment: "key"
         }
@@ -91,6 +94,7 @@ public enum SettingsSection: String, CaseIterable, Equatable, Hashable, Identifi
         case .tickets: [.tickets, .boardStates, .dispatch, .dispatchLoops]
         case .connections: [.gitHubUpdates, .linearWebhooks]
         case .review: [.codeReview, .riskRules, .phases, .macAppQA]
+        case .infrastructure: []
         case .records: [.ledger, .reports]
         case .environment: [.environment]
         }

@@ -203,6 +203,9 @@ public enum QAElementNames {
     /// Factory › Repos (SY-4): a repo's card by its key, and the picked repo's head.
     public static func repoCard(_ key: String) -> String { "repo-card-" + slug(key) }
     public static let repoHead = "repo-head"
+    /// Settings › Infrastructure (SY-8): an account's card by its id, and the picked account's head.
+    public static func infrastructureCard(_ id: String) -> String { "infrastructure-card-" + slug(id) }
+    public static let infrastructureHead = "infrastructure-head"
     public static func settingsGroup(_ title: String) -> String { "settings-group-" + slug(title) }
     public static func settingsRow(_ label: String) -> String { "settings-row-" + slug(label) }
 

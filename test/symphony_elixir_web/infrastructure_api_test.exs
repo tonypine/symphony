@@ -235,8 +235,6 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         {"/provider_accounts", %{kind: "host", provider_id: "prv_nowhere", name: "Nowhere", credentials: %{}}, 404, "unknown_provider"},
         {"/provider_accounts", %{kind: "host", provider_id: "prv_magalu", name: "Magalu", credentials: %{}}, 422, "missing_credential_fields"},
         {"/provider_accounts/pac_nothing/check", %{kind: "host"}, 404, "not_found"},
-        {"/provider_accounts/#{s.magalu["id"]}/remove", %{kind: "host"}, 409, "account_in_use"},
-        {"/provider_accounts/#{s.cloudflare["id"]}/remove", %{kind: "domain"}, 409, "account_in_use"},
         {"/hosts/enrolment_tokens", %{owner_id: "pac_nothing"}, 404, "unknown_owner"},
         {"/hosts/enrolment_tokens", %{}, 422, "missing_field"},
         {"/hosts/enrol", %{token: "sec_nothing.value"}, 422, "invalid_enrolment_token"},
@@ -248,6 +246,50 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         assert %{"error" => %{"code" => ^code, "message" => message}} = route |> control(body) |> json_response(status), "#{route} #{inspect(body)}"
         assert message =~ code
       end
+    end
+
+    test "a Remove refused while the account is used says what uses it, and an add that requires an accepted check keeps nothing when it is refused" do
+      s = scenario!()
+
+      assert %{"error" => %{"code" => "account_in_use", "message" => "br-se1-a still uses this account."}} =
+               "/provider_accounts/#{s.magalu["id"]}/remove" |> control(%{kind: "host"}) |> json_response(409)
+
+      assert %{"error" => %{"code" => "account_in_use", "message" => "mayor-profile production still uses this account."}} =
+               "/provider_accounts/#{s.cloudflare["id"]}/remove" |> control(%{kind: "domain"}) |> json_response(409)
+
+      before = Infrastructure.list_provider_accounts()
+
+      body = %{
+        kind: "host",
+        provider_id: "prv_locaweb",
+        name: "Locaweb second",
+        default_region: "sao-paulo",
+        credentials: %{api_key: "lw-key", secret_key: @locaweb_secret},
+        require_accepted_check: true
+      }
+
+      assert %{"error" => %{"code" => "credential_refused", "message" => "The provider has no API address."}} =
+               "/provider_accounts" |> control(body) |> json_response(422)
+
+      assert Infrastructure.list_provider_accounts() == before
+
+      accepted =
+        ok!("/provider_accounts", %{
+          kind: "domain",
+          provider_id: "dpv_cloudflare",
+          name: "Cloudflare second",
+          credentials: %{api_token: @cloudflare_token},
+          require_accepted_check: true
+        })
+
+      assert %{"account" => %{"credential_check" => "ok", "name" => "Cloudflare second"}} = accepted
+    end
+
+    test "a minted enrolment token comes with the cloud-init user-data that carries it" do
+      %{"token" => token, "user_data" => user_data} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert user_data =~ "#cloud-config"
+      assert user_data =~ token
     end
 
     test "a credential sent on add is kept in the secret store, and is in no log line, ledger event or answer" do

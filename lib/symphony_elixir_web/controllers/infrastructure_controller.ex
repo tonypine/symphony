@@ -8,10 +8,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories]}
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
 
-      POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?} -> {"account": account}
+      POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
-      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id} -> {"token", "secret_id", "expires_at"}
+      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id} -> {"token", "secret_id", "expires_at", "user_data"}
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
 
@@ -21,6 +21,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `credentials` go to the secret store through the context and are in no log line, event or answer. A
   refusal is `404` for an id nothing has, `409` for an account a host or an environment still uses, and
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
+  An add with `require_accepted_check: true` whose credential the driver refuses is `422`
+  `credential_refused`, and nothing is kept. A refusal the module words for a person
+  (`Infrastructure.refusal_message/1`: the driver's reason, what still uses an account) is the message.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -35,14 +38,14 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       check: &Infrastructure.check_provider_account/1,
       remove: &Infrastructure.remove_provider_account/1,
       json: &Payload.provider_account/1,
-      fields: ~w(name default_region credentials)
+      fields: ~w(name default_region credentials require_accepted_check)
     },
     "domain" => %{
       add: &Infrastructure.add_domain_provider_account/2,
       check: &Infrastructure.check_domain_provider_account/1,
       remove: &Infrastructure.remove_domain_provider_account/1,
       json: &Payload.domain_provider_account/1,
-      fields: ~w(name credentials zones)
+      fields: ~w(name credentials zones require_accepted_check)
     }
   }
   @not_found ~w(unknown_provider not_found unknown_owner)a
@@ -155,7 +158,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
     conn
     |> put_status(status(reason))
-    |> json(%{error: %{code: code, message: "The infrastructure module refused the request (#{code}): #{inspect(reason)}."}})
+    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason) || "The infrastructure module refused the request (#{code}): #{inspect(reason)}."}})
   end
 
   defp tag(reason), do: if(is_tuple(reason), do: elem(reason, 0), else: reason)

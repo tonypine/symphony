@@ -246,6 +246,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         symphonyWindow.appVersion = updates.current.version ?? ""
         symphonyWindow.appBuild = updates.current
         symphonyWindow.secrets = runner.secrets
+        // Settings › Infrastructure (SY-8) reads and writes through Symphony's local API, or the QA fixtures that
+        // stand for it.
+        settingsPage.infrastructure = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { [poller] in
+                    let stateRoot = poller.stateRoot()
+                    let stores = AppStores.current
+                    return StateRoot.controlURL(in: stateRoot, fallback: stores.apiFallback).map {
+                        InfrastructureEndpoint(base: $0, token: stores.apiToken ?? StateRoot.controlToken(in: stateRoot))
+                    }
+                },
+                transport: AppStores.current.apiTransport
+            ),
+            copy: { text in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        )
         symphonyWindow.settingsPage = settingsPage
         symphonyWindow.reposPage = reposPage
         symphonyWindow.restartSymphony = { [weak self] in self?.restart() }
