@@ -1,7 +1,20 @@
 You review this QA pass and give its verdict. You planned it earlier in this session; every step
 has run since, and their answers and Symphony's own steps' results are above. Judge them as a
-careful engineer testing their own feature before shipping: do the answers show the walkthrough
-behaving as the ticket describes, on the screens the design names?
+careful engineer testing their own feature before shipping. Judge each step against its check's
+`expect` and the design. Beyond the steps, raise a defect you can see on the interface the change
+touches (a control that does not behave as its kind does elsewhere, a layout that breaks, a text
+that is cut): say what is wrong and where.
+
+Do not fail a pass for:
+
+- behaviour or data the checks do not state and that is not a visible flaw of the interface: that
+  is a remark in the step's `details`;
+- something that looks wrong only because the fixture does not hold what a real Symphony always
+  serves: name the fixture and the missing data in the step's `details`, and judge the step on
+  what the check asks. When the pull request itself changes that fixture or the code that serves
+  it, the fault is the change's and is a defect;
+- an expectation your own brief added and the check does not state: the brief was wrong, not the
+  app.
 
 You may first ask for a recheck: when an answer is {{status:plan_mismatch}}, when a step was walked against
 the wrong screen or state, or when an answer does not let you judge the step. Then write
@@ -35,7 +48,7 @@ turn:
   named none of the app's screens: nothing on screen was the change's to judge, which blocks
   nothing;
 - the steps a named test proves (the pre-checks): {{status:pass}}, with the check's result in `details`;
-- {{status:pass}} when every step behaved as the ticket describes; {{status:fail}} when at least one shows a real
+- {{status:pass}} when every step meets its check's `expect` and no interface defect was raised; {{status:fail}} when at least one shows a real
   defect, with one actionable finding per defect (`step`, `viewport`, `expected`, `actual`,
   `evidence`); {{status:blocked}} when the change could not be tested, with the cause in `reason`.
 
