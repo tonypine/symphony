@@ -2,11 +2,12 @@ import XCTest
 @testable import SymphonyBarCore
 
 final class HomeInboxTests: XCTestCase {
-    /// The drawer at the window's opening size folds the sidebar rather than clip it; a wide window keeps both.
+    /// The window's minimum holds the sidebar, a readable page and the drawer, so the drawer never folds the sidebar
+    /// at a width the window allows; it would under 1252 pt.
     func testTheDrawerFoldsTheSidebarOnlyWhenTheWindowCantHoldAllThree() {
-        XCTAssertTrue(HomeInbox.drawerFoldsSidebar(windowWidth: DesignTokens.Layout.windowWidth, drawerShown: true))
-        XCTAssertTrue(HomeInbox.drawerFoldsSidebar(windowWidth: DesignTokens.Layout.minWindowWidth, drawerShown: true))
-        XCTAssertFalse(HomeInbox.drawerFoldsSidebar(windowWidth: 1400, drawerShown: true))
+        XCTAssertFalse(HomeInbox.drawerFoldsSidebar(windowWidth: DesignTokens.Layout.minWindowWidth, drawerShown: true))
+        XCTAssertFalse(HomeInbox.drawerFoldsSidebar(windowWidth: DesignTokens.Layout.windowWidth, drawerShown: true))
+        XCTAssertTrue(HomeInbox.drawerFoldsSidebar(windowWidth: 1200, drawerShown: true))
         XCTAssertFalse(HomeInbox.drawerFoldsSidebar(windowWidth: DesignTokens.Layout.windowWidth, drawerShown: false))
     }
 

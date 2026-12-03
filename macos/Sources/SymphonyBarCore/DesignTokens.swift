@@ -2709,12 +2709,13 @@ public enum DesignTokens {
 
     /// The main window's layout (§3.5).
     public enum Layout {
-        public static let windowWidth: Double = 1200
+        /// The window opens at its minimum: a 1440 × 900 pt MacBook screen with room for Stage Manager beside it.
+        public static let windowWidth: Double = 1440
         /// Home's two lists are at most this wide, centred on a wide window (`.home`).
         public static let homeMaxWidth: Double = 1480
-        public static let windowHeight: Double = 760
-        public static let minWindowWidth: Double = 960
-        public static let minWindowHeight: Double = 600
+        public static let windowHeight: Double = 900
+        public static let minWindowWidth: Double = 1440
+        public static let minWindowHeight: Double = 900
         /// The sidebar's width (`.win { --side-w: 232px }`), and folded to its glyphs.
         public static let sidebarWidth: Double = Sidebar.width
         public static let collapsedSidebarWidth: Double = Sidebar.collapsedWidth

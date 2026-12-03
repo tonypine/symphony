@@ -2261,8 +2261,8 @@ Gallery saves a component's board in the target's appearance and a screen at the
 width. Another appearance or size is judged only when the ticket is about it: its ask or plan names
 light mode (or the other appearance), a small window or a specific size, or the change is to how
 the app adapts to its appearance or window size. The QA plan decides, and its briefs name the
-other appearance or size. The app's own opening size and minimum (1200×760 and 960×600 for the
-Director) do not count.
+other appearance or size. The app's own opening size and minimum (both 1440×900 for the Director)
+do not count; a target narrower than the minimum cannot be reached.
 
 Some layout crashes only happen in wide windows, so on every page the walkthrough visits, at the
 target size, the agent calls `qa_check_app` with the page's name. The step fails when the app exits,

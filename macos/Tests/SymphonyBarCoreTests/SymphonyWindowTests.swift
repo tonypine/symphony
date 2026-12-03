@@ -371,10 +371,10 @@ final class SymphonyWindowTests: XCTestCase {
     }
 
     func testLayoutTokensMatchTheWindowSize() {
-        XCTAssertEqual(DesignTokens.Layout.windowWidth, 1200)
-        XCTAssertEqual(DesignTokens.Layout.windowHeight, 760)
-        XCTAssertEqual(DesignTokens.Layout.minWindowWidth, 960)
-        XCTAssertEqual(DesignTokens.Layout.minWindowHeight, 600)
+        XCTAssertEqual(DesignTokens.Layout.windowWidth, 1440)
+        XCTAssertEqual(DesignTokens.Layout.windowHeight, 900)
+        XCTAssertEqual(DesignTokens.Layout.minWindowWidth, 1440)
+        XCTAssertEqual(DesignTokens.Layout.minWindowHeight, 900)
         XCTAssertEqual(
             [DesignTokens.Space.s1, DesignTokens.Space.s2, DesignTokens.Space.s3, DesignTokens.Space.s4,
              DesignTokens.Space.s5, DesignTokens.Space.s6, DesignTokens.Space.s8],

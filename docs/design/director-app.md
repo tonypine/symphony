@@ -344,7 +344,7 @@ D10); see the build plan in [Screens](director-app-screens.md#5-build-plan).
 | --- | --- |
 | A real window: Dock icon, ⌘-Tab, main menu, while open | Switches to a regular app while the window is open (decision DD2) |
 | Remembers size, position, view and selection | Window frame autosave and scene state |
-| Fits the smallest supported screen | Minimum 960×600; sheets ≤ 560 pt tall with a fixed footer |
+| Fits the smallest supported screen | Minimum 1440×900, a MacBook screen with room for Stage Manager; sheets ≤ 560 pt tall with a fixed footer |
 | Keyboard for everything | Sidebar ⌘1–⌘8, ↑↓ in lists, Return to open, ⌘[ back, ⌘F, ⌘R, ⌥⌘I, Esc in sheets |
 | VoiceOver | Every row reads its ticket, title, state and age; status is never color alone |
 | Light, dark, Increase Contrast, Reduce Transparency, Reduce Motion | The catalog's tokens with their Increase Contrast values; glass turns solid under Reduce Transparency ([Design system](design-system.md) §3, §6) |

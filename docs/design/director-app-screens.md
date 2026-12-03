@@ -30,7 +30,7 @@ down its side; ⌘,, the menu bar item's Settings… and every Open Settings… 
 | Structure | `NavigationSplitView`: sidebar, content, and an inspector (`.inspector`) on views with selectable rows. Inbox and Initiatives use three columns (list and detail), as Mail does |
 | Sidebar | Five destinations on ⌘1–⌘5 (TP-1455): Home (badge: what waits on you), Journal, Work (tabs: Initiatives, Tickets), Insights (tabs: Quality, Usage, Shipped, Audit), Factory (badge: setup problems; lists Setup, Repos, Diagnostics, Settings). ⌘F finds a ticket from any page |
 | Toolbar | Title and subtitle of the view; the scope pop-up (all repos or one); the dispatch control (the one custom glass element); search; view-specific actions on glass |
-| Size | Default 1200 × 760, minimum 960 × 600; frame, view and selection restored |
+| Size | Opens at its minimum, 1440 × 900; frame, view and selection restored |
 | Presence | While the window is open the app is a regular app (Dock icon, ⌘-Tab, main menu); closing it returns to the menu bar only (decision DD2) |
 | Design | macOS 26+ Liquid Glass for navigation (sidebar, toolbar, popovers, sheets) and solid surfaces for data, from the [Design system](design-system.md) |
 

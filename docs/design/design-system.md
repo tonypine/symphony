@@ -205,7 +205,7 @@ and search field) is one of them; a control never takes another height:
 
 | Layout token | Value |
 | --- | --- |
-| Main window, default / minimum | 1200 × 760 / 960 × 600 |
+| Main window, default / minimum | 1440 × 900 / 1440 × 900 |
 | Sidebar | 200 (180–260) |
 | Toolbar title and subtitle | at most 260, one line each, cut at the end (a page's header shows its title whole) |
 | List column (Inbox, Initiatives) | 340 (300–420) |

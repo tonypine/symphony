@@ -17,8 +17,8 @@ public enum HomeInbox {
     public static let minPageWidthBesideDrawer: Double = DesignTokens.Layout.narrowReviewWidth
 
     /// True when the window, `windowWidth` wide, can't hold the sidebar, a readable page and the drawer at once: the
-    /// sidebar folds while the drawer is open, rather than being pushed off the window's edge (1200 pt, the size the
-    /// window opens at, folds it; 1400 pt keeps it).
+    /// sidebar folds while the drawer is open, rather than being pushed off the window's edge. The window's minimum,
+    /// 1440 pt, holds all three, so no width the window allows folds it; 1200 pt would.
     public static func drawerFoldsSidebar(windowWidth: Double, drawerShown: Bool) -> Bool {
         drawerShown && windowWidth - DesignTokens.Layout.sidebarWidth - drawerIdealWidth < minPageWidthBesideDrawer
     }
