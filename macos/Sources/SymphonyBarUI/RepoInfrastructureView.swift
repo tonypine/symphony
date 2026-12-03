@@ -536,6 +536,7 @@ struct InfrastructureServiceTile: View {
                             Text("Public cache")
                                 .textStyle(.secondary)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .fixedSize()
                             DirectorSwitch("Public cache", isOn: Binding(get: { draft.publicCache }, set: { on in change { $0.publicCache = on } }))
                         }
                     }
@@ -544,6 +545,7 @@ struct InfrastructureServiceTile: View {
                             Text("Disk")
                                 .textStyle(.secondary)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .fixedSize()
                             DirectorTextField(
                                 nil,
                                 text: Binding(get: { String(draft.diskGB) }, set: { text in if let gb = Int(text) { change { $0.diskGB = gb } } }),
@@ -553,6 +555,7 @@ struct InfrastructureServiceTile: View {
                             Text("GB")
                                 .textStyle(.secondary)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .fixedSize()
                         }
                     }
                 }
@@ -655,30 +658,70 @@ struct InfrastructureEnvironmentsView: View {
                     }
                     let health = section.health(featured)
                     if !health.isEmpty {
-                        SettingsRow("Services") {
-                            HStack(spacing: DesignTokens.Space.s3) {
-                                ForEach(health) { service in
-                                    HStack(spacing: DesignTokens.Space.s1) {
-                                        Image(systemName: service.service.symbol)
-                                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                            .accessibilityHidden(true)
-                                        Text(service.service.title)
-                                            .textStyle(.body)
-                                            .foregroundStyle(DesignTokens.TextColor.primary.color)
-                                        StatusDot(service.status)
-                                    }
-                                    .accessibilityElement(children: .ignore)
-                                    .accessibilityLabel("\(service.service.title), \(service.health ?? "not reported")")
-                                    .help(service.health ?? "Not reported")
-                                    .qaName(QAElementNames.infrastructureService(service.service.rawValue))
-                                }
-                            }
+                        SettingsRow("Services", labelMinWidth: DesignTokens.RepoInfrastructure.servicesLabelWidth) {
+                            InfrastructureServicesLine(health: health)
                         }
                     }
                 }
                 .qaName(QAElementNames.infrastructureWhere)
             }
         }
+    }
+}
+
+/// The services of the live state on one line, each a whole chip: its glyph, its name and its health dot. Where the
+/// line is too narrow for the names, each chip keeps its glyph and its dot, its name in its help and its spoken label;
+/// a name never breaks.
+struct InfrastructureServicesLine: View {
+    let health: [RepoInfrastructure.ServiceHealth]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            chips(named: true)
+            chips(named: false)
+        }
+    }
+
+    private func chips(named: Bool) -> some View {
+        HStack(spacing: DesignTokens.RepoInfrastructure.servicesGap) {
+            ForEach(health) { service in
+                InfrastructureServiceChip(service: service, named: named)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+/// One service of the live state (`.svc`): a raised capsule with the service's glyph, its name and its health dot.
+struct InfrastructureServiceChip: View {
+    let service: RepoInfrastructure.ServiceHealth
+    var named = true
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        HStack(spacing: tokens.serviceGap) {
+            Image(systemName: service.service.symbol)
+                .font(.system(size: tokens.serviceGlyph))
+                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                .accessibilityHidden(true)
+            if named {
+                Text(service.service.title)
+                    .textStyle(.label)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .lineLimit(1)
+            }
+            StatusDot(service.status)
+        }
+        .padding(.leading, tokens.serviceLeading)
+        .padding(.trailing, tokens.serviceTrailing)
+        .frame(height: tokens.serviceHeight)
+        .background(DesignTokens.Surface.raised.color, in: Capsule())
+        .overlay(Capsule().strokeBorder(DesignTokens.Surface.separator.color, lineWidth: tokens.edge))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(service.service.title), \(service.health ?? "not reported")")
+        .help(named ? service.health ?? "Not reported" : "\(service.service.title): \(service.health ?? "not reported")")
+        .qaName(QAElementNames.infrastructureService(service.service.rawValue))
     }
 }
 

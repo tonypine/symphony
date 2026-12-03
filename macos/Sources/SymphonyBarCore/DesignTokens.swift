@@ -1718,6 +1718,16 @@ public enum DesignTokens {
         public static let nameWidth: Double = 110
         public static let sheetWidth: Double = 460
         public static let sheetPadding = Space.s6
+        /// A service of the live state (`.svc`): a capsule as tall as a small control, its glyph, name and dot 6 pt
+        /// apart, 8 pt of room before the glyph and 10 pt after the dot, the chips 8 pt apart (`.svcs`).
+        public static let serviceHeight = Control.small.height
+        public static let serviceGap: Double = 6
+        public static let serviceLeading: Double = 8
+        public static let serviceTrailing: Double = 10
+        public static let serviceGlyph: Double = 13
+        public static let servicesGap = Space.s2
+        /// The Services row's label keeps this width; the chips take the rest of the line first.
+        public static let servicesLabelWidth: Double = 80
     }
 
     /// The catalog's List card (`.list-card`, TP-1530): one thing of the list beside a page, its name and one fact on
