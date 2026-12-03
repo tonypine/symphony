@@ -121,6 +121,27 @@ final class ReposPageViewTests: XCTestCase {
         XCTAssertEqual(height(path, 560), height(RepoRow("Folder", value: "/p", mono: true), 560), "a path keeps one line, cut in its middle")
     }
 
+    /// A row whose button is off says why once, with its lock, as its line under the label, and its dimmed button keeps
+    /// the row's right edge: the row is as tall as an enabled row with a one-line help, not three lines of a reason
+    /// wrapped under the button (SY-4 QA, Remove Clone).
+    func testARowWhoseButtonIsOffSaysWhyOnceUnderItsLabel() {
+        let reason = "/Clones/repos/acme/docs-site isn't inside Symphony's clones folder, so the app didn't delete it."
+        let off = RepoRow("Remove Clone", actions: [RepoRowAction(.removeClone, title: "Remove Clone…", disabledReason: reason, destructive: true)])
+        XCTAssertEqual(off.disabledReason, reason)
+        let on = RepoRow("Disconnect", detail: reason, actions: [RepoRowAction(.disconnect, title: "Disconnect…", destructive: true)])
+        XCTAssertNil(on.disabledReason)
+        func height(_ row: RepoRow) -> CGFloat {
+            fittingSize(RepoRowView(row: row, state: ReposPageState(), perform: { _ in }).frame(width: DesignTokens.ReposPage.contentMaxWidth)).height
+        }
+        XCTAssertEqual(height(off), height(on), "the reason is the row's one line; the button draws none under itself")
+        // A row with one button on keeps each button's own reason.
+        let mixed = RepoRow("SHOP-410", actions: [
+            RepoRowAction(.revealWorktree(path: "/w"), title: "Reveal Worktree"),
+            RepoRowAction(.stop(issueIdentifier: "SHOP-410"), title: "Stop…", disabledReason: "Stopping…"),
+        ])
+        XCTAssertNil(mixed.disabledReason)
+    }
+
     func testThePagesActionsReachTheirCallers() {
         var selected: [String] = []
         var sections: [RepoSection] = []

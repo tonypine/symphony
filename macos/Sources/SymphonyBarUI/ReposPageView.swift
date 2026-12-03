@@ -326,7 +326,7 @@ struct RepoRowView: View {
         let problem = row.tone == .problem
         SettingsRow(
             row.label, help: problem ? nil : row.detail, error: stopFailure ?? (problem ? row.detail : nil),
-            labelMinWidth: Self.labelMinWidth
+            disabledReason: row.disabledReason, labelMinWidth: Self.labelMinWidth
         ) {
             HStack(spacing: DesignTokens.Space.s2) {
                 if let value = row.value {
@@ -366,7 +366,9 @@ struct RepoRowView: View {
             Button(action.title) { perform(action.kind) }
                 .directorButton(
                     action.destructive ? .destructive : .secondary, size: DesignTokens.ReposPage.rowControl,
-                    disabledReason: stopping ? ReposPage.stoppingReason : action.disabledReason
+                    // A row whose every button is off says why on its line, and is off as a whole: its buttons
+                    // draw no reason of their own.
+                    disabledReason: stopping ? ReposPage.stoppingReason : (row.disabledReason == nil ? action.disabledReason : nil)
                 )
                 .help(action.disabledReason ?? action.help ?? action.title)
                 .fixedSize()

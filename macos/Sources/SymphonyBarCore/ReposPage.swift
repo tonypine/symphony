@@ -166,6 +166,14 @@ public struct RepoRow: Equatable, Identifiable {
     public init(_ field: RepoField) {
         self.init(field.label, value: field.value, detail: field.detail, tone: field.tone)
     }
+
+    /// Why the row is off, when every button it has is off: drawn once, with its lock, as the line under the label (the
+    /// design system's disabled-with-reason row), in place of the detail, and never again under the buttons. Nil while
+    /// any button is on, or for a row with none.
+    public var disabledReason: String? {
+        guard !actions.isEmpty, actions.allSatisfy({ $0.disabledReason != nil }) else { return nil }
+        return actions.compactMap(\.disabledReason).first
+    }
 }
 
 /// A group of a section: its title with the section's Edit… when it is the editable one, its rows, and its footer.
@@ -348,7 +356,7 @@ public struct ReposPage: Equatable {
             let blocked: String? = if case let .blocked(reason) = removal { reason } else { nil }
             let help = removal.path.map { "Delete Symphony's clone at \(($0 as NSString).abbreviatingWithTildeInPath)." }
             groups.append(RepoGroup("Clone", rows: [RepoRow(
-                // The button says why it is off under itself: the row doesn't say it a second time.
+                // The row says why its button is off, as its line: the button doesn't say it a second time.
                 ManagedClones.buttonTitle.replacingOccurrences(of: "…", with: ""),
                 actions: [RepoRowAction(.removeClone, title: ManagedClones.buttonTitle, disabledReason: blocked, destructive: true, help: help)]
             )]))

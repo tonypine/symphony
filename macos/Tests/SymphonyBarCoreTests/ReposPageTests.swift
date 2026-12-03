@@ -263,7 +263,8 @@ final class ReposPageTests: XCTestCase {
         var docs = try repo(page(), "docs-site")
         docs.actions.cloneRemoval = .blocked("An agent uses it.")
         let blocked = try XCTUnwrap(ReposPage.sourceGroups(docs).first { $0.title == "Clone" }?.rows.first)
-        XCTAssertNil(blocked.detail, "the button says why under itself: the row doesn't say it again")
+        XCTAssertNil(blocked.detail, "the reason is the row's line: no detail beside it")
+        XCTAssertEqual(blocked.disabledReason, "An agent uses it.", "the row says why its button is off, under its label")
         XCTAssertEqual(blocked.actions.first?.disabledReason, "An agent uses it.")
         XCTAssertNil(blocked.actions.first?.help)
         Self.assertEachReasonShowsOnce(ReposPage.sourceGroups(docs))
@@ -466,6 +467,10 @@ final class ReposPageTests: XCTestCase {
         for row in groups.flatMap(\.rows) {
             for reason in row.actions.compactMap(\.disabledReason) {
                 XCTAssertNotEqual(row.detail, reason, "\(row.label) says why its button is off twice", file: file, line: line)
+            }
+            // A row whose buttons are all off says why once, as its line under the label.
+            if row.actions.allSatisfy({ $0.disabledReason != nil }), let first = row.actions.first {
+                XCTAssertEqual(row.disabledReason, first.disabledReason, "\(row.label) says why on its line", file: file, line: line)
             }
         }
     }
