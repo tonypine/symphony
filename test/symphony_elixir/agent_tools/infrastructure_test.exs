@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.AgentTools.InfrastructureTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Infrastructure
 
@@ -47,6 +48,8 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
 
   test "a coding run is offered the four tools; the reviewer, the Conductor and QA are not, and are refused them", ctx do
     names = Enum.map(DynamicTool.tool_specs(), & &1["name"])
+    assert Enum.map(InfrastructureTools.tool_specs(), & &1["name"]) == @tools
+    assert InfrastructureTools.tool_arguments() |> Map.keys() |> Enum.sort() == Enum.sort(@tools)
     assert Enum.all?(@tools, &(&1 in names))
     assert Enum.all?(@tools, &(&1 in Enum.map(DynamicTool.tool_specs(nil), fn spec -> spec["name"] end)))
 
@@ -91,6 +94,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
              call("infrastructure_save_environment", Map.put(args, "repository_id", "other"), issue: ctx.issue)
 
     assert {false, %{"error" => %{"reason" => "unknown_host"}}} = call("infrastructure_save_environment", %{args | "host_id" => "hst_nothing"}, issue: ctx.issue)
+    assert {false, %{"error" => %{"reason" => "invalid_services"}}} = call("infrastructure_save_environment", %{args | "services" => ["site"]}, issue: ctx.issue)
     assert [%{revision: %{number: 1}}] = Infrastructure.environments("other")
   end
 

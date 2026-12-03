@@ -238,6 +238,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         {"/provider_accounts/#{s.magalu["id"]}/remove", %{kind: "host"}, 409, "account_in_use"},
         {"/provider_accounts/#{s.cloudflare["id"]}/remove", %{kind: "domain"}, 409, "account_in_use"},
         {"/hosts/enrolment_tokens", %{owner_id: "pac_nothing"}, 404, "unknown_owner"},
+        {"/hosts/enrolment_tokens", %{}, 422, "missing_field"},
         {"/hosts/enrol", %{token: "sec_nothing.value"}, 422, "invalid_enrolment_token"},
         {"/environments", %{repository_id: "mayor-profile", name: "preview", host_id: "hst_nothing", services: %{}}, 422, "unknown_host"},
         {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"]}, 422, "missing_field"}
