@@ -145,8 +145,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @open_checks "These checks of the plan are still open, and the pull request merges next. A merge does not prove them. " <>
                  "Say so in your update. Waive one that nobody can prove the way the plan says, with its reason " <>
                  "(never a check of kind `outcome`: only the person waives one), or send the ticket back with instructions " <>
-                 "that name the checks to prove, or ask the person. A check proved by the pull request's own CI run (`proof: ci`) " <>
-                 "is proved in Merging from the pull request's checks before the merge: leave it open, and never waive it or send the ticket back for it."
+                 "that name the checks to prove, or ask the person."
 
   @doc """
   The rule every turn that may waive a check is told (its prompt's `{{waive_rule}}`, and the facts'
@@ -400,7 +399,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   end
 
   # How a proved check was proved, and by which event: `by` (a `test`, `qa`, the `design`, an
-  # `attached` file, the pull request's `ci`, or the `sub_tickets` the ticket finished through).
+  # `attached` file, or the `sub_tickets` the ticket finished through).
   defp proved_by(nil), do: nil
   defp proved_by(proof), do: drop_nil(%{by: proof.by, test: proof.test, details: cut(proof.details, @text_max), event_id: proof.event_id})
 

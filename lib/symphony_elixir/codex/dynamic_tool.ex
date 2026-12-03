@@ -2767,7 +2767,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "plan_checks_open",
         "message" =>
           "Checks of the ticket's plan are still open (#{Enum.join(ids, ", ")}), so the pull request does not merge yet. " <>
-            "Prove each one (a check the pull request's own CI run proves: `ticket_record` `check.proved` with `by: ci`) and end the turn: Symphony merges it once they are proved."
+            "Prove each one and end the turn: Symphony merges it once they are proved."
       }
     }
   end

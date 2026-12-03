@@ -2756,7 +2756,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       layers: ["tooling"],
       summary: "CI runs faster.",
       text: "Run the steps in parallel.",
-      checks: [%{id: "c1", kind: "outcome", statement: "The tests run faster than on main.", proof: "ci"}],
+      checks: [%{id: "c1", kind: "outcome", statement: "The tests run faster than on main.", proof: "test"}],
       size: %{tokens: 1_000, runs: 1}
     }
 
@@ -2769,7 +2769,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
       assert message =~ "Checks of the ticket's plan are still open (c1), so the pull request does not merge yet."
       assert message =~ "Symphony merges it once they are proved."
 
-      {:ok, _proof} = SymphonyElixir.TicketChecks.prove("default", "issue-3051", %{check_id: "c1", by: "ci", details: "Faster."})
+      {:ok, _proof} = SymphonyElixir.TicketChecks.prove("default", "issue-3051", %{check_id: "c1", by: "test", test: "ci_test.exs"})
       merged = DynamicTool.execute("github_merge_pull_request", %{}, merge_tool_opts(workspace, "Merging", passing))
       assert %{"merged" => true} = Jason.decode!(merged["output"])
     after

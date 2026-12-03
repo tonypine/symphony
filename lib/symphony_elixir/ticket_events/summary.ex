@@ -47,7 +47,6 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     "qa" => " by QA",
     "design" => " against the design",
     "attached" => " by an attachment",
-    "ci" => " by the pull request's CI",
     "sub_tickets" => " by its sub-tickets"
   }
   @intervened %{
