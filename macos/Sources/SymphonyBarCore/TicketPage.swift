@@ -759,7 +759,9 @@ public struct TicketPage: Equatable {
     /// One shared, immutable parse style: no formatter is made per call (about 0.001 ms a time, against 0.44 ms for two
     /// fresh `ISO8601DateFormatter`s). It reads a time with or without fractional seconds, `Z` or an offset.
     static func date(_ text: String) -> Date? {
-        try? isoTime.parse(text)
+        WorkCount.note(\.datesParsed)
+        WorkCount.note(\.datesParsedByFormatter)
+        return try? isoTime.parse(text)
     }
 
     private static let isoTime = Date.ISO8601FormatStyle(includingFractionalSeconds: true)

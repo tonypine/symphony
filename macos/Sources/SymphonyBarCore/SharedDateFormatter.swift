@@ -31,8 +31,10 @@ public enum SharedDateFormatter {
         private var formatters: [Key: DateFormatter] = [:]
 
         func string(_ date: Date, _ key: Key) -> String {
-            lock.withLock {
+            WorkCount.note(\.datesFormatted)
+            return lock.withLock {
                 if let formatter = formatters[key] { return formatter.string(from: date) }
+                WorkCount.note(\.formattersMade)
                 let formatter = DateFormatter()
                 formatter.locale = key.locale
                 formatter.calendar = key.calendar
