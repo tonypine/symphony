@@ -172,6 +172,25 @@ defmodule SymphonyElixir.QaDriver.DevServerTest do
     assert DevServer.stop(config, server) == :gone
   end
 
+  # The server's own Keychain code stores and reads a secret in its home's default keychain, as
+  # the engine does in the operator's login keychain, with no system window asking for one.
+  @tag :keychain
+  test "on macOS the server's home has an unlocked default keychain of its own", %{config: config, run_dir: run_dir} do
+    store = "security add-generic-password -s 'Symphony QA probe' -a qa -w s3cret && security find-generic-password -s 'Symphony QA probe' -a qa -w > secret"
+
+    spec =
+      spec(%{
+        build_cmd: "security default-keychain > default-keychain",
+        start_cmd: "#{store} || exit 9; exec python3 #{@dev_server}"
+      })
+
+    assert {:ok, server} = DevServer.start(config, spec)
+    dir = Path.join(run_dir, "dev-server")
+    assert File.read!(Path.join(dir, "src/default-keychain")) =~ "#{dir}/home/Library/Keychains/symphony-qa.keychain-db"
+    assert File.read!(Path.join(dir, "src/secret")) == "s3cret\n"
+    assert DevServer.stop(config, server) == :stopped
+  end
+
   test "a live server's own variables reach its build and start commands, and the app's are kept on the server", %{config: config, run_dir: run_dir} do
     spec =
       spec(%{

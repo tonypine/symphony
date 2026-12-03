@@ -2447,7 +2447,10 @@ host and the worktree checks still apply there. Then:
   `src/` afresh), runs `verification.dev_server.build_cmd` and then `start_cmd` there as the QA user,
   unsandboxed like `qa_build`, with `SYMPHONY_VERIFICATION_PORT` set to the playbook's
   `dev_server_port` (default `8090`), `HOME` set to a fresh `dev-server/home/` (so the QA user's
-  config files are never read) and `TMPDIR` to `dev-server/tmp/`. `start_cmd` runs in a process
+  config files are never read) and `TMPDIR` to `dev-server/tmp/`. On macOS that home has a default
+  keychain of its own (`Library/Keychains/symphony-qa.keychain-db`), unlocked with no lock timeout,
+  so a server that keeps a secret in the Keychain runs its real code there and no system window
+  asks for a keychain over the app; it goes with the run directory. `start_cmd` runs in a process
   group of its own and logs to `dev-server/server.log`. The QA host polls `health_check_url` with
   `curl` until it answers 200 or `health_timeout_ms` passes, and after each answer checks that
   `start_cmd` still runs, in the foreground as on the Symphony host: a 200 from another server on
