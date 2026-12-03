@@ -235,7 +235,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   The `infrastructure.*` types are machine-only and live on the infrastructure stream
   (`SymphonyElixir.TicketEvents.stream/1`), never on a ticket's: each write of the infrastructure
-  module (`SymphonyElixir.Infrastructure`), an account added or removed, an enrolment token minted,
+  module (`SymphonyElixir.Infrastructure`), an account added or removed, an account's credential
+  checked by its driver (the result, `ok` or `refused`, the reason of a refusal and, for a domain
+  account, the zones it sees), an enrolment token minted,
   a host enrolled, an environment saved as a new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 
@@ -1014,6 +1016,32 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [account_id: :string, domain_provider_id: :string, name: :string],
       optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.provider_account_checked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        account_id: :string,
+        provider_id: :string,
+        name: :string,
+        result: {:enum, ~w(ok refused)},
+        checked_at: :string
+      ],
+      optional: [reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.domain_provider_account_checked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        account_id: :string,
+        domain_provider_id: :string,
+        name: :string,
+        result: {:enum, ~w(ok refused)},
+        checked_at: :string
+      ],
+      optional: [reason: :string, zones: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.enrolment_token_minted" => %{

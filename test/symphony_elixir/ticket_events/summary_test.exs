@@ -102,6 +102,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Domain provider account added", detail: "Cloudflare"}},
     {"infrastructure.domain_provider_account_removed", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}, [],
      %{title: "Domain provider account removed", detail: "Cloudflare"}},
+    {"infrastructure.provider_account_checked", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main", result: "ok", checked_at: "2026-12-03T06:10:02Z"}, [],
+     %{title: "Provider credential checked", detail: "Magalu · main · accepted"}},
+    {"infrastructure.domain_provider_account_checked",
+     %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare", result: "refused", reason: "The API token was refused (401).", checked_at: "2026-12-03T06:10:02Z"}, [],
+     %{title: "Domain provider credential checked", detail: "Cloudflare · The API token was refused (401)."}},
     {"infrastructure.enrolment_token_minted", %{secret_id: "sec_1", owner_id: "pac_owned", expires_at: "2026-12-03T18:00:00Z"}, [],
      %{title: "Enrolment token minted", detail: "Expires at 2026-12-03T18:00:00Z"}},
     {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}, [], %{title: "Host enrolled", detail: "windows-vm"}},
@@ -642,6 +647,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.provider_account_removed", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main"}},
       {"infrastructure.domain_provider_account_added", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}},
       {"infrastructure.domain_provider_account_removed", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}},
+      {"infrastructure.provider_account_checked",
+       %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main", result: "refused", reason: "The API key was refused (401).", checked_at: "2026-12-03T06:10:02Z"}},
+      {"infrastructure.domain_provider_account_checked",
+       %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare", result: "ok", checked_at: "2026-12-03T06:10:02Z", zones: ["mayor.com.br"]}},
       {"infrastructure.enrolment_token_minted", %{secret_id: "sec_1", owner_id: "pac_owned", expires_at: "2026-12-03T18:00:00Z"}},
       {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}},
       {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}},
@@ -676,6 +685,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("infrastructure.environment_saved", %{name: "staging"}) == %{title: "Environment saved", detail: "staging"}
       assert render("infrastructure.secret_put", %{secret_id: "sec_1", kind: "something_else"}) == %{title: "Secret stored", detail: nil}
       assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}
+      assert render("infrastructure.provider_account_checked", %{name: "Locaweb", result: "refused"}) == %{title: "Provider credential checked", detail: "Locaweb · refused"}
+      assert render("infrastructure.provider_account_checked", %{name: "Locaweb"}) == %{title: "Provider credential checked", detail: "Locaweb"}
     end
 
     test "the design files kept at filing are counted and named" do

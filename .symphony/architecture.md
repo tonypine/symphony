@@ -53,7 +53,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Pauses:** yes. On a ticket, a repository or all of Symphony, each with its reasons. A pause stops dispatch only. `lib/symphony_elixir/pauses.ex`
 - **Questions to the Director:** yes. Stored on the ticket's record, shown in the Inbox, answered through the control API. `lib/symphony_elixir/questions.ex`
 - **Workspaces:** yes. One git worktree per ticket, under the workspace root. `lib/symphony_elixir/workspace.ex`
-- **Infrastructure module:** yes, its foundation only. Where a repository's hosting is described: providers and domain providers as data (seeded rows), accounts at them, hosts enrolled with a one-hour token, environments saved as immutable revisions, every write an event on a stream of its own. No driver, control API, agent tool or Mac page yet. Start with its README. `lib/symphony_elixir/infrastructure/README.md`, `lib/symphony_elixir/infrastructure.ex`
+- **Infrastructure module:** yes, its foundation and its drivers' credential checks. Where a repository's hosting is described: providers and domain providers as data (seeded rows), accounts at them whose credential the provider's driver (magalu, cloudstack, cloudflare, none) checks on add and on demand, hosts enrolled with a one-hour token, environments saved as immutable revisions, every write an event on a stream of its own. No OpenTofu, cloud-init, control API, agent tool or Mac page yet. Start with its README. `lib/symphony_elixir/infrastructure/README.md`, `lib/symphony_elixir/infrastructure.ex`
 - **Remote workers:** unused. Code for runs on other hosts over SSH; never configured. `lib/symphony_elixir/ssh.ex`
 
 ### Engine: who gets in

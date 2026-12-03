@@ -1,0 +1,6 @@
+{
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "result": { "id": "00000000000000000000000000000000", "status": "expired", "expires_on": "2026-01-01T00:00:00Z" }
+}
