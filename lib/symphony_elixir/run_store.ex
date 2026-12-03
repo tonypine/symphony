@@ -8,6 +8,7 @@ defmodule SymphonyElixir.RunStore do
 
   alias SymphonyElixir.{Config, Paths, Pauses, TicketMerge, TicketState}
   alias SymphonyElixir.Dispatch.{Queue, SortKey}
+  alias SymphonyElixir.Infrastructure.Seed
   alias SymphonyElixir.RunStore.RunIndex
   alias SymphonyElixir.TicketEvents.Event
 
@@ -43,6 +44,21 @@ defmodule SymphonyElixir.RunStore do
   # start and on each append.
   @usage_readings_table :symphony_run_store_usage_readings
   @usage_reading_retention_days 90
+  # The infrastructure module's tables (`SymphonyElixir.Infrastructure`), one per entity, each row
+  # its record by id. Their writes go through `infrastructure_transaction/1`, which records the
+  # module's events on its own stream in the same transaction.
+  @infrastructure_tables [
+    :symphony_infrastructure_providers,
+    :symphony_infrastructure_provider_accounts,
+    :symphony_infrastructure_domain_providers,
+    :symphony_infrastructure_domain_provider_accounts,
+    :symphony_infrastructure_hosts,
+    :symphony_infrastructure_environments,
+    :symphony_infrastructure_environment_revisions,
+    :symphony_infrastructure_host_manifests,
+    :symphony_infrastructure_host_reports,
+    :symphony_infrastructure_secrets
+  ]
   @eval_log_attributes [:key, :repo_key, :eval_id, :outcome, :agent_kind, :issue_label, :date, :record]
   @eval_log_indexes [:repo_key, :outcome, :agent_kind, :issue_label, :date]
   @learning_attributes [:key, :repo_key, :created_at, :record]
@@ -68,6 +84,7 @@ defmodule SymphonyElixir.RunStore do
     {@issued_identifier_table, [:ticket_id, :repo_key, :record], [index: [:repo_key]]},
     {@usage_readings_table, [:key, :provider, :window, :record], [type: :ordered_set]}
   ]
+  @tables @tables ++ Enum.map(@infrastructure_tables, &{&1, [:id, :record], []})
   @data_tables Enum.map(@tables, fn {table, _attributes, _opts} -> table end)
   @codex_totals_key :codex_totals
   # The operator pause's old row: moved onto Symphony's pause at start (`move_legacy_pause/0`),
@@ -111,6 +128,9 @@ defmodule SymphonyElixir.RunStore do
           | {:write, map() | nil, [Event.t()], term()}
           | {:ok, term()}
           | {:error, term()}
+
+  @typedoc "What an infrastructure write's function returns (`infrastructure_transaction/1`), and the call."
+  @type infrastructure_write :: {:ok, term(), [Event.t()]} | {:error, term()}
 
   @typedoc """
   What a ticket's pause update's function returns: a pause to write (nil clears it) with the events
@@ -1614,6 +1634,35 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  Runs `fun` in one durable transaction over the infrastructure tables
+  (`SymphonyElixir.Infrastructure.Store`), and appends the events it returns to the infrastructure
+  stream, a stream of its own in the same event store as the tickets' that no ticket, no subject's
+  questions and the Journal's read across tickets hold. `fun` returns `{:ok, result, events}`, and
+  the call `{:ok, result, stored_events}`; `{:error, reason}` aborts the transaction and is returned.
+  """
+  @spec infrastructure_transaction((-> infrastructure_write())) :: infrastructure_write()
+  def infrastructure_transaction(fun) when is_function(fun, 0) do
+    with :ok <- ensure_started(), do: durable_transaction(fn -> write_infrastructure(fun.()) end)
+  end
+
+  defp write_infrastructure({:ok, result, events}), do: {:ok, result, write_subject_events(:infrastructure, events)}
+  defp write_infrastructure({:error, reason}), do: :mnesia.abort(reason)
+
+  @doc "Runs `fun`, which only reads the infrastructure tables, in one transaction and returns what it returns."
+  @spec infrastructure_read((-> term())) :: term()
+  def infrastructure_read(fun) when is_function(fun, 0) do
+    with :ok <- ensure_started(), do: transaction(fun)
+  end
+
+  @doc "The events of the infrastructure stream (`infrastructure_transaction/1`), oldest first by `at`, then `seq`."
+  @spec list_infrastructure_events() :: [Event.t()] | {:error, term()}
+  def list_infrastructure_events do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_subject_events(:infrastructure) end)
+    end
+  end
+
+  @doc """
   Runs `fun` on the pause of `subject` (see `get_subject_pause/1`) in one durable transaction that
   holds its row's write lock, as `update_ticket_pause/4` does for a ticket: `{:write, pause, result}`
   writes `pause` (nil removes it) and returns `{:ok, result}`; `{:write, pause, events, result}` also
@@ -2553,11 +2602,13 @@ defmodule SymphonyElixir.RunStore do
 
   @spec clear() :: :ok | {:error, term()}
   def clear do
-    with :ok <- ensure_started() do
-      @data_tables
-      |> Enum.reduce_while(:ok, &clear_table/2)
-      |> sync_after_clear()
-      |> tap(fn _result -> RunIndex.reset() end)
+    with :ok <- ensure_started(),
+         :ok <-
+           @data_tables
+           |> Enum.reduce_while(:ok, &clear_table/2)
+           |> sync_after_clear()
+           |> tap(fn _result -> RunIndex.reset() end) do
+      seed_infrastructure()
     end
   end
 
@@ -2574,7 +2625,8 @@ defmodule SymphonyElixir.RunStore do
         with :ok <- contract_ticket_key(),
              :ok <- place_queue(),
              :ok <- key_queue(),
-             :ok <- transaction(fn -> drop_usage_readings_before(DateTime.utc_now()) end) do
+             :ok <- transaction(fn -> drop_usage_readings_before(DateTime.utc_now()) end),
+             :ok <- seed_infrastructure() do
           :persistent_term.put({__MODULE__, :ready}, self())
           {:ok, %State{dir: dir}}
         else
@@ -3430,6 +3482,12 @@ defmodule SymphonyElixir.RunStore do
 
   defp sync_after_clear(:ok), do: sync_mnesia_log()
   defp sync_after_clear({:error, reason}), do: {:error, reason}
+
+  # The providers and domain providers are data (`SymphonyElixir.Infrastructure.Seed`): written at
+  # start and after a clear, each row only when its id is absent, so a repeat changes nothing.
+  defp seed_infrastructure do
+    durable_transaction(fn -> Seed.write(DateTime.utc_now()) end)
+  end
 
   defp read_codex_totals do
     case :mnesia.read(@totals_table, @codex_totals_key) do

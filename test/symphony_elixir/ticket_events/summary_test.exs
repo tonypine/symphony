@@ -96,6 +96,19 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"conductor.steer", %{text: "Stop retrying the build; read its error first.", when: "now", trigger: "step_failed_twice"}, [],
      %{title: "Conductor steered", detail: "Stop retrying the build; read its error first."}},
     {"report.published", %{run_id: "report-1", text: "TP-1 merged."}, [], %{title: "Report published", detail: "TP-1 merged."}},
+    {"infrastructure.provider_account_added", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main"}, [], %{title: "Provider account added", detail: "Magalu · main"}},
+    {"infrastructure.provider_account_removed", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main"}, [], %{title: "Provider account removed", detail: "Magalu · main"}},
+    {"infrastructure.domain_provider_account_added", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}, [],
+     %{title: "Domain provider account added", detail: "Cloudflare"}},
+    {"infrastructure.domain_provider_account_removed", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}, [],
+     %{title: "Domain provider account removed", detail: "Cloudflare"}},
+    {"infrastructure.enrolment_token_minted", %{secret_id: "sec_1", owner_id: "pac_owned", expires_at: "2026-12-03T18:00:00Z"}, [],
+     %{title: "Enrolment token minted", detail: "Expires at 2026-12-03T18:00:00Z"}},
+    {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}, [], %{title: "Host enrolled", detail: "windows-vm"}},
+    {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor-profile", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}, [],
+     %{title: "Environment saved", detail: "production · revision 3"}},
+    {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "application_secret", name: "mayor-profile/DATABASE_URL"}, [],
+     %{title: "Application secret stored", detail: "mayor-profile/DATABASE_URL"}},
     {"rule.action", %{rule: "PR watcher R22", action: "rerun", text: "A check failed on PR #741: Symphony reran it once"}, [],
      %{title: "Reran the failed checks", detail: "A check failed on PR #741: Symphony reran it once"}},
     {"ticket.filed", %{identifier: "TP-1500", kind: "split_off", title: "Split the parser"}, [], %{title: "Split off TP-1500", detail: "Split the parser"}},
@@ -625,6 +638,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"conductor.instructions", %{junction: "after_rework", text: "Walk the empty state first."}},
       {"conductor.steer", %{text: "Read the failing test before you change the code again.", when: "next_turn", trigger: "step_failed"}},
       {"report.published", %{run_id: "report_1", text: "TP-1 merged."}},
+      {"infrastructure.provider_account_added", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main"}},
+      {"infrastructure.provider_account_removed", %{account_id: "pac_1", provider_id: "prv_magalu", name: "Magalu · main"}},
+      {"infrastructure.domain_provider_account_added", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}},
+      {"infrastructure.domain_provider_account_removed", %{account_id: "dpa_1", domain_provider_id: "dpv_cloudflare", name: "Cloudflare"}},
+      {"infrastructure.enrolment_token_minted", %{secret_id: "sec_1", owner_id: "pac_owned", expires_at: "2026-12-03T18:00:00Z"}},
+      {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}},
+      {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}},
+      {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "opentofu_state", owner_id: "hst_1"}},
       {"note.read", %{note_id: "evt_1", run_id: "run_4"}},
       {"message.sent", %{text: "Keep the button."}},
       {"message.read", %{message_id: "evt_1", run_id: "run_4"}},
@@ -649,6 +670,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
           pattern <- @log_words do
         refute line =~ pattern, "#{type}: #{line}"
       end
+    end
+
+    test "an infrastructure line leaves out what its payload lacks" do
+      assert render("infrastructure.environment_saved", %{name: "staging"}) == %{title: "Environment saved", detail: "staging"}
+      assert render("infrastructure.secret_put", %{secret_id: "sec_1", kind: "something_else"}) == %{title: "Secret stored", detail: nil}
+      assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}
     end
 
     test "the design files kept at filing are counted and named" do
