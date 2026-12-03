@@ -20,7 +20,59 @@ Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `r
 modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
 need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
 (`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
-`manifest_for_host/1`). There is no control API route, agent tool or Mac page for the module yet.
+`manifest_for_host/1`). There is no Mac page for the module yet, and no route or tool for a plan, an apply or a
+deploy.
+
+## Ways in
+
+Each route and tool calls one function of the context and nothing more, and answers records as
+`payload.ex` (`SymphonyElixir.Infrastructure.Payload`) shows them: each record from an explicit list of its
+fields, so a record shows a secret's id (`*_secret_id`), never its value, and a host never shows its
+agent-credential hash.
+
+**Read API** (`lib/symphony_elixir_web/controllers/infrastructure_controller.ex`), no token:
+
+| Route | Answer | Context |
+| --- | --- | --- |
+| `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
+| `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision` | `environments/1` (`:all`) |
+
+**Control API**, behind the control token as every `/api/v1/control` route. `kind` is `host` (an account at a
+host provider) or `domain` (at a domain provider). The router keeps Phoenix from logging these routes'
+parameters (`log: false`), so an account's `credentials` reach the secret store through the context and no
+log line, event or answer. A refusal is `404` (an id nothing has), `409` (an account still in use) or `422`,
+as `{"error": {"code", "message"}}`.
+
+| Route | Body | Context |
+| --- | --- | --- |
+| `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones` | `add_provider_account/2`, `add_domain_provider_account/2` |
+| `POST …/provider_accounts/:id/check` | `kind` | `check_provider_account/1`, `check_domain_provider_account/1` |
+| `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
+| `POST …/hosts/enrolment_tokens` | `owner_id` | `mint_enrolment_token/1` (the token, answered once) |
+| `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
+| `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
+
+**Agent tools** (`lib/symphony_elixir/agent_tools/infrastructure.ex`), offered to coding runs by Symphony's MCP
+server and the codex harness (`SymphonyElixir.Codex.DynamicTool`), never to the reviewer, the Conductor or QA.
+Each acts on the repository of the run's ticket, read from Symphony's record
+(`SymphonyElixir.AgentTools.TicketRepo`): no tool takes a repository, so a run cannot read or save another
+repository's environment. An environment's `repository_id` is the repository's key in Symphony.
+
+| Tool | Does | Context |
+| --- | --- | --- |
+| `infrastructure_list_hosts` | the hosts the repository's environments run on (without the other repositories on them) | `hosts_for_repository/1` |
+| `infrastructure_get_environment` | one environment by `name`, with its current revision and host | `get_environment/2` |
+| `infrastructure_save_environment` | a new revision (`saved_by` `agent:<ticket>`), the same `infrastructure.environment_saved` event as the control API's | `save_environment/3` |
+| `infrastructure_status` | each environment's status, current and applied revision, host and its last report | `environments/1` |
+
+**Fixtures.** The design's scenario (section 3.2: the Magalu, Locaweb and Cloudflare accounts, the Owned
+Windows VM enrolled, mayor-profile's production and staging) is the read API's answer in
+`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/` (so every Director fixture answers it) and in
+`macos/Tests/Fixtures/gallery/api/v1/infrastructure/`. `test/symphony_elixir_web/infrastructure_api_test.exs`
+builds the scenario through the control API and fails when the fixtures stop having the read API's fields and
+types. The live QA seed (`priv/qa_seed/`) holds Linear issues and run transcripts, not engine tables, so it
+holds no infrastructure rows.
 
 ## Entities
 
@@ -154,7 +206,7 @@ the credential.
 - **The host agent (later):** a Go binary on every host, installed by cloud-init. It pulls its manifest,
   applies it with Docker Compose and reports, over a tunnel to the engine.
 - **The Mac app (later):** Settings › Infrastructure and the Repos page's Infrastructure section, reading
-  and acting through the control API.
+  through the read API and acting through the control API (see "Ways in").
 
 ## Pointers
 

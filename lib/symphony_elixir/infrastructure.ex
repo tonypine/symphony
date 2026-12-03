@@ -69,6 +69,9 @@ defmodule SymphonyElixir.Infrastructure do
   @typedoc "A minted enrolment token: the token, answered once, its secret's id and its expiry."
   @type enrolment_token :: %{token: String.t(), secret_id: String.t(), expires_at: String.t()}
 
+  @typedoc "An environment with its current revision (nil before its first save) and its host."
+  @type environment_view :: %{environment: record(), revision: record() | nil, host: record() | nil}
+
   # Providers
 
   @doc "The host providers (Magalu Cloud, Locaweb Cloud, Owned, ...), oldest first."
@@ -80,6 +83,14 @@ defmodule SymphonyElixir.Infrastructure do
   def list_domain_providers, do: Store.read(fn -> Store.all(DomainProvider) end)
 
   # Accounts
+
+  @doc "The accounts at host providers, oldest first."
+  @spec list_provider_accounts() :: [record()] | error()
+  def list_provider_accounts, do: Store.read(fn -> Store.all(ProviderAccount) end)
+
+  @doc "The accounts at domain providers, oldest first."
+  @spec list_domain_provider_accounts() :: [record()] | error()
+  def list_domain_provider_accounts, do: Store.read(fn -> Store.all(DomainProviderAccount) end)
 
   @doc """
   Adds an account at the host provider `provider_id`: `attrs` holds its `name`, its
@@ -152,6 +163,15 @@ defmodule SymphonyElixir.Infrastructure do
   @spec repositories_on_host(String.t()) :: [String.t()] | error()
   def repositories_on_host(host_id) when is_binary(host_id), do: Store.read(fn -> host_repositories(host_id) end)
 
+  @doc "The hosts the environments of `repository_id` run on, oldest first: no other host."
+  @spec hosts_for_repository(String.t()) :: [record()] | error()
+  def hosts_for_repository(repository_id) when is_binary(repository_id) do
+    Store.read(fn ->
+      used = Environment |> Store.where(:repository_id, repository_id) |> MapSet.new(& &1.host_id)
+      Host |> Store.all() |> Enum.filter(&MapSet.member?(used, &1.id))
+    end)
+  end
+
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
@@ -211,6 +231,27 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "The environments of the repository `repository_id`, oldest first."
   @spec list_environments(String.t()) :: [record()] | error()
   def list_environments(repository_id) when is_binary(repository_id), do: Store.read(fn -> Store.where(Environment, :repository_id, repository_id) end)
+
+  @doc """
+  Every environment (`:all`) or those of the repository `repository_id`, oldest first, each with its
+  current revision and its host.
+  """
+  @spec environments(:all | String.t()) :: [environment_view()] | error()
+  def environments(:all), do: Store.read(fn -> Environment |> Store.all() |> Enum.map(&environment_view/1) end)
+
+  def environments(repository_id) when is_binary(repository_id),
+    do: Store.read(fn -> Environment |> Store.where(:repository_id, repository_id) |> Enum.map(&environment_view/1) end)
+
+  @doc "The environment `name` of the repository `repository_id`, with its current revision and its host."
+  @spec get_environment(String.t(), String.t()) :: {:ok, environment_view()} | error()
+  def get_environment(repository_id, name) when is_binary(repository_id) and is_binary(name) do
+    Store.read(fn ->
+      case Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name)) do
+        nil -> {:error, {:not_found, name}}
+        environment -> {:ok, environment_view(environment)}
+      end
+    end)
+  end
 
   @doc """
   Saves the environment `name` of the repository `repository_id` as a new revision, creating the
@@ -482,6 +523,14 @@ defmodule SymphonyElixir.Infrastructure do
   defp host_repositories(host_id), do: Environment |> Store.where(:host_id, host_id) |> Enum.map(& &1.repository_id) |> Enum.uniq() |> Enum.sort()
 
   # Environments
+
+  defp environment_view(environment) do
+    %{
+      environment: environment,
+      revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
+      host: environment.host_id && Store.get(Host, environment.host_id)
+    }
+  end
 
   defp save_revision(repository_id, name, attrs, now) do
     environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))

@@ -81,6 +81,15 @@ defmodule SymphonyElixirWeb.Router do
     post("/audit/linear", AuditController, :report_linear)
     post("/view", ViewsController, :save)
     delete("/view/:id", ViewsController, :delete)
+
+    # The infrastructure module's writes. `log: false` keeps Phoenix from logging their parameters:
+    # an account's credentials are among them.
+    post("/infrastructure/provider_accounts", InfrastructureController, :add_account, log: false)
+    post("/infrastructure/provider_accounts/:id/check", InfrastructureController, :check_account, log: false)
+    post("/infrastructure/provider_accounts/:id/remove", InfrastructureController, :remove_account, log: false)
+    post("/infrastructure/hosts/enrolment_tokens", InfrastructureController, :mint_enrolment_token, log: false)
+    post("/infrastructure/hosts/enrol", InfrastructureController, :enrol_host, log: false)
+    post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
   end
 
   scope "/", SymphonyElixirWeb do
@@ -120,6 +129,9 @@ defmodule SymphonyElixirWeb.Router do
     get("/api/v1/artifacts/:id/meta", ArtifactsController, :meta)
     get("/api/v1/artifacts/:id/lines", ArtifactsController, :lines)
     get("/api/v1/stream", StreamController, :index)
+    get("/api/v1/infrastructure/providers", InfrastructureController, :providers)
+    get("/api/v1/infrastructure/hosts", InfrastructureController, :hosts)
+    get("/api/v1/infrastructure/environments", InfrastructureController, :environments)
 
     match(:*, "/api/v1/health", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/state", ObservabilityApiController, :method_not_allowed)
@@ -159,6 +171,9 @@ defmodule SymphonyElixirWeb.Router do
     match(:*, "/api/v1/artifacts/:id/meta", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/artifacts/:id/lines", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/stream", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/providers", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/hosts", ObservabilityApiController, :method_not_allowed)
+    match(:*, "/api/v1/infrastructure/environments", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/refresh", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/issues/:issue_identifier/watch/check", ObservabilityApiController, :method_not_allowed)
     match(:*, "/api/v1/github/webhook", ObservabilityApiController, :method_not_allowed)
