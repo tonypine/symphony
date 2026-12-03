@@ -6,8 +6,9 @@ worktree, not in the app. Give every brief in `walk` a `surface`:
   `where`, `launch`, `design` and `screenshots`:
   - `do`: the exact command lines to run, in order, each as a person would type it, with every
     path under `$TMPDIR` or the worktree;
-  - `expect`: for each command, its exit status and the text its output must or must not hold, in
-    the ticket's words.
+  - `expect`: for each command, its exit status and the text its output must or must not hold, from
+    the check's own `expect`. Where the check states no exact text, expect what the check states
+    and no more.
   Write commands that need no judgement to run: no placeholder to fill in, no "then check that".
   The turn that walks the brief runs them as written and compares.
 - `"app"` for every other step, briefed as above. A step that needs both a command and a screen is

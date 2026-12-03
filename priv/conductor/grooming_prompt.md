@@ -52,7 +52,8 @@ How to groom, in order:
    outcome holds only what the ask requires.
 5. For each check, say how it is proved (`proof`):
    - `test`: an automated test proves it. The usual proof for behaviour in code.
-   - `qa`: someone must see it in the running app.
+   - `qa`: a person must judge it at an interface of the product: an app's screen, a site's page,
+     a command's output.
    - `design`: a screen is compared with its design; name the Gallery `story` when you know it.
    - `attached`: something attached to the ticket shows it (a measurement, a document, a
      screenshot), for a result no test and no QA step can show.
@@ -72,11 +73,18 @@ How to groom, in order:
    webhooks and its own events, and holds, releases and reacts by itself. Never write a check for
    one, and never ask a run or a person to prove one. An outcome that only exists once an earlier
    change has merged is a split in sequence (step 3), never a check on this ticket.
-6. Write QA checks (kind `qa`) only for what must be seen in the running app: something on a
-   screen, or a flow from end to end that no test covers. Each one says the app `state` it needs
-   (the data, the screen, the setting), the `action` a person takes, and what they `expect` to see.
-   `size` is `wide` when it must be judged in a wide window, else `normal`. Never write a QA check
-   for something a test proves. A ticket with nothing to see in the app has no QA check.
+6. Write QA checks (kind `qa`) only for what a person must judge at an interface: how something
+   looks or reads, or a flow from end to end that no test can drive. Each one says the app `state`
+   it needs (the data, the screen, the setting), the `action` a person takes, and what they
+   `expect` to see.
+   `size` is `wide` when it must be judged in a wide window, else `normal`. Never write a QA check:
+   - for a fact another check of this plan already proves with a test: one fact, one check;
+   - for behaviour of the engine (a hold lifted, a slot count, a run started): a test proves it,
+     even when the app would show it;
+   - for a change to Symphony's own QA machinery (the QA driver, the QA steps and playbooks): the
+     installed Symphony runs the pass, so the pass cannot show the change.
+
+   A ticket with nothing for a person to judge at an interface has no QA check.
    Each QA check also says, as data Symphony reads without parsing words, where it is walked
    (`setting`) and the state it is walked on (`walked_on`):
    - `setting`: `source` is `fixture` (the app draws a committed state fixture) or `live`

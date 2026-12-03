@@ -38,7 +38,12 @@ in the code. Then answer:
   - `do`: the actions, in order, as a person would take them. A drag names where it starts and
     where it drops (the walk turn drags with `qa_drag`). A wait names its seconds (the walk turn
     waits with `qa_wait_check`); never write `sleep` or a shell command into a brief;
-  - `expect`: what must be true, in the ticket's words, including the exact texts to read. Name
+  - `expect`: what must be true, from the check's own `expect` and, for how a thing looks, from
+    the design. Use the fixture to make it concrete: it is the state the app is in, so it gives
+    you the names and values to look for (a ticket's identifier, a title, a count). A fixture
+    holds more than the app shows: before you expect a value on screen because the fixture holds
+    it, find what says the app shows it (the check, the design, or the view's code). Where you
+    find nothing, expect what the check states and no more. Name
     the elements a step acts on, reaches or measures by their QA names, as the screen rules give
     them (`queue-row-TP-12`, `done-row-TP-12:title`): the walk turn lists them with `qa_elements`,
     brings one into view with `qa_scroll_to` and measures a size, a gap or an alignment between
