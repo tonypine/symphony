@@ -324,14 +324,19 @@ struct RepoRowView: View {
 
     var body: some View {
         let problem = row.tone == .problem
-        SettingsRow(row.label, help: problem ? nil : row.detail, error: stopFailure ?? (problem ? row.detail : nil)) {
+        SettingsRow(
+            row.label, help: problem ? nil : row.detail, error: stopFailure ?? (problem ? row.detail : nil),
+            labelMinWidth: Self.labelMinWidth
+        ) {
             HStack(spacing: DesignTokens.Space.s2) {
                 if let value = row.value {
                     Text(value)
                         .textStyle(row.mono ? .mono : .body)
                         .foregroundStyle(problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .lineLimit(row.mono ? 1 : Self.sentenceLines)
+                        .truncationMode(row.mono ? .middle : .tail)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .help(value)
                         .frame(maxWidth: Self.valueMaxWidth, alignment: .trailing)
@@ -340,11 +345,18 @@ struct RepoRowView: View {
                     button(action)
                 }
             }
+            // The value and its buttons take their width first; the label wraps in what is left.
+            .layoutPriority(1)
         }
     }
 
-    /// A value wider than this is cut in its middle: the label keeps its room.
+    /// The width the label keeps when the value and its buttons take theirs first.
+    static let labelMinWidth: Double = 160
+    /// A value wider than this wraps (a sentence) or is cut in its middle (a path): the label keeps its room.
     static let valueMaxWidth: Double = 340
+    /// A sentence ("Running for 12m · last activity 3m ago") wraps onto a second line before its end is cut, and is
+    /// never cut in its middle.
+    static let sentenceLines = 2
 
     @ViewBuilder
     private func button(_ action: RepoRowAction) -> some View {

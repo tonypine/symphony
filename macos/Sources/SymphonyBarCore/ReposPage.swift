@@ -348,7 +348,8 @@ public struct ReposPage: Equatable {
             let blocked: String? = if case let .blocked(reason) = removal { reason } else { nil }
             let help = removal.path.map { "Delete Symphony's clone at \(($0 as NSString).abbreviatingWithTildeInPath)." }
             groups.append(RepoGroup("Clone", rows: [RepoRow(
-                ManagedClones.buttonTitle.replacingOccurrences(of: "…", with: ""), detail: blocked,
+                // The button says why it is off under itself: the row doesn't say it a second time.
+                ManagedClones.buttonTitle.replacingOccurrences(of: "…", with: ""),
                 actions: [RepoRowAction(.removeClone, title: ManagedClones.buttonTitle, disabledReason: blocked, destructive: true, help: help)]
             )]))
         }

@@ -98,6 +98,29 @@ final class ReposPageViewTests: XCTestCase {
         XCTAssertGreaterThan(fittingSize(failed.frame(width: 600)).height, fittingSize(plain.frame(width: 600)).height, "the failure shows")
     }
 
+    /// A running agent's line reads in full beside Reveal Worktree and Stop at the content's width, and at a narrow one
+    /// it wraps rather than being cut in the middle of its sentence (SY-4 QA).
+    func testARunningAgentsLineReadsInFullBesideItsButtons() {
+        func agent(_ activity: String) -> RepoRow {
+            RepoRow(
+                "SHOP-410", value: activity, detail: "~/w/SHOP-410",
+                actions: [
+                    RepoRowAction(.revealWorktree(path: "/w/SHOP-410"), title: ReposList.revealWorktreeTitle),
+                    RepoRowAction(.stop(issueIdentifier: "SHOP-410"), title: ReposPage.stopTitle),
+                ]
+            )
+        }
+        func height(_ row: RepoRow, _ width: Double) -> CGFloat {
+            fittingSize(RepoRowView(row: row, state: ReposPageState(), perform: { _ in }).frame(width: width)).height
+        }
+        let sentence = "Running for 12h 34m · last activity 13h 21m ago"
+        let content = DesignTokens.ReposPage.contentMaxWidth
+        XCTAssertEqual(height(agent(sentence), content), height(agent("Running"), content), "the sentence keeps one line: nothing cut")
+        XCTAssertGreaterThan(height(agent(sentence), 560), height(agent("Running"), 560), "squeezed, the sentence wraps")
+        let path = RepoRow("Folder", value: "/Projects/a/very/long/path/that/goes/on/and/on/web-shop", mono: true)
+        XCTAssertEqual(height(path, 560), height(RepoRow("Folder", value: "/p", mono: true), 560), "a path keeps one line, cut in its middle")
+    }
+
     func testThePagesActionsReachTheirCallers() {
         var selected: [String] = []
         var sections: [RepoSection] = []

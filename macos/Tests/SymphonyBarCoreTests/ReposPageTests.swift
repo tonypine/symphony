@@ -263,9 +263,10 @@ final class ReposPageTests: XCTestCase {
         var docs = try repo(page(), "docs-site")
         docs.actions.cloneRemoval = .blocked("An agent uses it.")
         let blocked = try XCTUnwrap(ReposPage.sourceGroups(docs).first { $0.title == "Clone" }?.rows.first)
-        XCTAssertEqual(blocked.detail, "An agent uses it.")
+        XCTAssertNil(blocked.detail, "the button says why under itself: the row doesn't say it again")
         XCTAssertEqual(blocked.actions.first?.disabledReason, "An agent uses it.")
         XCTAssertNil(blocked.actions.first?.help)
+        Self.assertEachReasonShowsOnce(ReposPage.sourceGroups(docs))
 
         docs.source = RepoDetail.Source(kind: .managed, notCloned: true, baseBranch: ReposList.defaultBranchLine, managedGitHub: "acme/docs-site")
         docs.github = nil
@@ -437,6 +438,36 @@ final class ReposPageTests: XCTestCase {
         XCTAssertEqual(web.actions.editProblem, "Set the symphony.yml path in Settings first.")
         let disconnect = ReposPage.sourceGroups(web).last?.rows.first?.actions.first
         XCTAssertEqual(disconnect?.disabledReason, "Set the symphony.yml path in Settings first.")
+        Self.assertEachReasonShowsOnce(ReposPage.sourceGroups(web))
+    }
+
+    /// A button that is off says why under itself, so no row says the same reason again as its line (SY-4 QA): in every
+    /// section, with Remove Clone, Disconnect, Start Symphony and Preview off.
+    func testAReasonAButtonIsOffForShowsOnce() throws {
+        var docs = try repo(page(), "docs-site")
+        docs.actions.cloneRemoval = .blocked("An agent uses it.")
+        docs.actions.disconnectProblem = "Set the symphony.yml path in Settings first."
+        docs.live = .status(
+            workflow: RepoField("Status", "Missing", tone: .problem), lastFetch: RepoField("Last fetch", "None yet"), agents: [],
+            agentsProblem: nil
+        )
+        docs.workflowPath = "/Clones/repos/acme/docs-site/WORKFLOW.md"
+        let page = try page()
+        let groups = RepoSection.allCases.flatMap { page.groups(docs, section: $0) }
+        XCTAssertTrue(groups.flatMap(\.rows).flatMap(\.actions).contains { $0.disabledReason != nil })
+        Self.assertEachReasonShowsOnce(groups)
+
+        let window = ReposList.window(status: .stopped, poll: nil, config: config, now: now, isDirectory: { _ in false }) { _ in .blocked("") }
+        let stopped = try repo(ReposPage(window: window), "web-shop")
+        Self.assertEachReasonShowsOnce(ReposPage(window: window, canStart: false).groups(stopped, section: .workflow))
+    }
+
+    private static func assertEachReasonShowsOnce(_ groups: [RepoGroup], file: StaticString = #filePath, line: UInt = #line) {
+        for row in groups.flatMap(\.rows) {
+            for reason in row.actions.compactMap(\.disabledReason) {
+                XCTAssertNotEqual(row.detail, reason, "\(row.label) says why its button is off twice", file: file, line: line)
+            }
+        }
     }
 
     func testARowMadeFromAFieldKeepsItsValueDetailAndTone() {

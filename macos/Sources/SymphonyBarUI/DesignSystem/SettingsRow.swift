@@ -29,18 +29,21 @@ public struct SettingsRow<Trailing: View>: View {
     var help: String?
     var error: String?
     var disabledReason: String?
+    /// The width the label and its line keep when the control asks for more; nil lets the control squeeze them.
+    var labelMinWidth: Double?
     let control: Trailing
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
-        _ label: String, help: String? = nil, error: String? = nil, disabledReason: String? = nil,
+        _ label: String, help: String? = nil, error: String? = nil, disabledReason: String? = nil, labelMinWidth: Double? = nil,
         @ViewBuilder control: () -> Trailing
     ) {
         self.label = label
         self.help = help
         self.error = error
         self.disabledReason = disabledReason
+        self.labelMinWidth = labelMinWidth
         self.control = control()
     }
 
@@ -68,7 +71,7 @@ public struct SettingsRow<Trailing: View>: View {
                         .qaPart("line")
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: labelMinWidth.map { CGFloat($0) }, maxWidth: .infinity, alignment: .leading)
             control
                 .environment(\.settingsRowLabel, label)
                 .environment(\.settingsRowInvalid, invalid)
