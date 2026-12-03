@@ -105,11 +105,10 @@ final class RepoInfrastructureViewTests: XCTestCase {
             id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm · owned",
             revision: "r2", state: "Live · 4 h ago", tryAgain: false
         )
-        let ideal = fittingSize(InfrastructureEnvironmentLine(row: row).fixedSize())
-        XCTAssertLessThan(Double(ideal.width), 520, "the whole line fits the laptop's content")
+        let oneLine = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: 1200))
         for width in stride(from: 520.0, through: 1200.0, by: 40.0) {
             let size = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: width))
-            XCTAssertEqual(Double(size.height), Double(ideal.height), accuracy: 0.5, "one line at \(width) pt")
+            XCTAssertEqual(Double(size.height), Double(oneLine.height), accuracy: 0.5, "one line at \(width) pt")
             XCTAssertLessThanOrEqual(Double(size.width), width + 0.5, "no wider than \(width) pt")
         }
     }

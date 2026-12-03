@@ -846,7 +846,7 @@ struct InfrastructureEnvironmentLine: View {
 
     /// The cells at their own width; the domain alone is cut short, in its middle, when even the tighter line is too
     /// narrow.
-    private func cells(gap: Double, nameWidth: Double?) -> some View {
+    private func cells(gap: CGFloat, nameWidth: CGFloat?) -> some View {
         HStack(spacing: gap) {
             HStack(spacing: DesignTokens.Space.s2) {
                 StatusDot(row.status, live: row.live)
