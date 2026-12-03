@@ -29,7 +29,8 @@ public struct SettingsRow<Trailing: View>: View {
     var help: String?
     var error: String?
     var disabledReason: String?
-    /// The width the label and its line keep when the control asks for more; nil lets the control squeeze them.
+    /// The width the label and its line keep when the control asks for more. Set, the control takes its width first
+    /// and the label gives way down to it; nil lets the control and the label share the row as SwiftUI splits it.
     var labelMinWidth: Double?
     let control: Trailing
 
@@ -80,6 +81,8 @@ public struct SettingsRow<Trailing: View>: View {
                 .help(disabledReason ?? "")
                 .accessibilityHint(Self.spokenHint(footnote))
                 .qaPart("control")
+                // Set here, outside the control's own modifiers, so the row's stack sees it (SY-4 QA).
+                .layoutPriority(labelMinWidth == nil ? 0 : 1)
         }
         .padding(.vertical, tokens.verticalPadding)
         .padding(.horizontal, tokens.horizontalPadding)

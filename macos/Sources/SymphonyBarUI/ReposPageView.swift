@@ -333,30 +333,28 @@ struct RepoRowView: View {
                     Text(value)
                         .textStyle(row.mono ? .mono : .body)
                         .foregroundStyle(problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
-                        .lineLimit(row.mono ? 1 : Self.sentenceLines)
-                        .truncationMode(row.mono ? .middle : .tail)
+                        // A sentence ("Running for 12m · last activity 3m ago") wraps onto as many lines as it needs and
+                        // never ends in an ellipsis; a path keeps one line, cut in its middle.
+                        .lineLimit(row.mono ? 1 : nil)
+                        .truncationMode(.middle)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                         .help(value)
+                        .qaPart("value")
                         .frame(maxWidth: Self.valueMaxWidth, alignment: .trailing)
                 }
                 ForEach(row.actions, id: \.title) { action in
                     button(action)
                 }
             }
-            // The value and its buttons take their width first; the label wraps in what is left.
-            .layoutPriority(1)
         }
     }
 
-    /// The width the label keeps when the value and its buttons take theirs first.
+    /// The width the label keeps: the value and its buttons take theirs first, and the label wraps in what is left.
     static let labelMinWidth: Double = 160
     /// A value wider than this wraps (a sentence) or is cut in its middle (a path): the label keeps its room.
     static let valueMaxWidth: Double = 340
-    /// A sentence ("Running for 12m · last activity 3m ago") wraps onto a second line before its end is cut, and is
-    /// never cut in its middle.
-    static let sentenceLines = 2
 
     @ViewBuilder
     private func button(_ action: RepoRowAction) -> some View {

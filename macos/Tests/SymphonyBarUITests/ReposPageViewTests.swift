@@ -121,6 +121,64 @@ final class ReposPageViewTests: XCTestCase {
         XCTAssertEqual(height(path, 560), height(RepoRow("Folder", value: "/p", mono: true), 560), "a path keeps one line, cut in its middle")
     }
 
+    /// The width of the Repos page in the main window `windowWidth` wide with the sidebar showing.
+    private static func pageWidth(window windowWidth: Double) -> Double { windowWidth - DesignTokens.Layout.sidebarWidth }
+
+    /// A running agent's line reads in full in the window QA judges, 1400 pt wide with the sidebar showing: the label
+    /// and its long worktree path give way down to their minimum before the sentence is squeezed, and the sentence
+    /// wraps rather than ending in an ellipsis (SY-4 QA, Workflow › Activity). The row is measured where the page draws
+    /// it, through the QA element report's frames, not at a picked width.
+    func testARunningAgentsLineIsNotCutInTheWindowQAJudges() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("repos-row-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            QAElementRecorder.use(nil)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let sentence = "Running for 15m · last activity 2m ago"
+        var repo = web
+        repo.live = .status(
+            workflow: RepoField("Status", "Valid"), lastFetch: RepoField("Last fetch", "1m ago"),
+            agents: [.init(
+                issueIdentifier: "SHOP-410", worktreePath: "/Users/admin/.local/share/symphony/workspaces/web-shop/SHOP-410",
+                activity: sentence
+            )],
+            agentsProblem: nil
+        )
+        let page = ReposPage(window: ReposWindow(chip: .running, content: .repos([repo])), queued: [:])
+        for windowWidth in [1400.0, 1440] {
+            weak var hostView: NSView?
+            let window = QAElementReport.Window(number: 1, title: "Test", frame: .init(x: 0, y: 0, w: windowWidth, h: 900), key: true)
+            let recorder = QAElementRecorder(
+                writer: QAElementReportWriter(file: QAMode(root: root).elementsReport(pid: 9)), pid: 9,
+                now: { Date(timeIntervalSince1970: 1_800_000_000) },
+                locate: { view in
+                    guard let host = hostView else { return nil }
+                    let rect = view.convert(view.bounds, to: host)
+                    return .init(frame: .init(x: rect.minX, y: rect.minY, w: rect.width, h: rect.height), visible: true, window: window)
+                }
+            )
+            QAElementRecorder.use(recorder)
+            let width = Self.pageWidth(window: windowWidth)
+            let view = ReposPageView(page: page, selection: "web-shop", section: .workflow, actions: .none, scrolls: false)
+                .frame(width: width).environment(\.offscreenSnapshot, true)
+            let host = NSHostingView(rootView: view)
+            host.frame = CGRect(x: 0, y: 0, width: width, height: 1400)
+            host.layoutSubtreeIfNeeded()
+            hostView = host
+
+            let row = try XCTUnwrap(recorder.report().elements.first { $0.name == QAElementNames.settingsRow("SHOP-410") }, "\(windowWidth)")
+            let value = try XCTUnwrap(row.parts["value"], "\(windowWidth)")
+            let font = DesignTokens.TypeStyle.body.nsFont
+            let needed = (sentence as NSString).boundingRect(
+                with: CGSize(width: value.w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin], attributes: [.font: font]
+            )
+            let oneLine = (sentence as NSString).size(withAttributes: [.font: font])
+            XCTAssertGreaterThanOrEqual(value.h + 1, needed.height, "\(windowWidth): every line of the sentence is drawn")
+            XCTAssertLessThanOrEqual(needed.height, 2 * oneLine.height + 1, "\(windowWidth): the sentence takes at most two lines")
+        }
+    }
+
     /// A row whose button is off says why once, with its lock, as its line under the label, and its dimmed button keeps
     /// the row's right edge: the row is as tall as an enabled row with a one-line help, not three lines of a reason
     /// wrapped under the button (SY-4 QA, Remove Clone).
