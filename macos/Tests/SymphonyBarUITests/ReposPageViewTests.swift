@@ -55,7 +55,13 @@ final class ReposPageViewTests: XCTestCase {
         for section in RepoSection.allCases {
             let repo = try XCTUnwrap(page.selected("web-shop"))
             let groups = page.groups(repo, section: section)
-            XCTAssertFalse(groups.isEmpty, section.title)
+            // Infrastructure draws its environments from the infrastructure reads (`RepoInfrastructure`), not groups.
+            XCTAssertEqual(groups.isEmpty, section == .infrastructure, section.title)
+            if section == .infrastructure {
+                let screen = ReposPageView(page: page, selection: "web-shop", section: section, actions: .none, scrolls: false)
+                XCTAssertGreaterThan(fittingSize(screen.frame(width: 1200)).height, 0, section.title)
+                continue
+            }
             if section == .linear { XCTAssertEqual(groups[0].rows.last?.label, ReposPage.statesLabel, "the shared states draw last") }
             let size = fittingSize(RepoSectionView(repo: repo, groups: groups, state: ReposPageState(), actions: .none).frame(width: 600))
             XCTAssertGreaterThan(size.height, 0, section.title)
