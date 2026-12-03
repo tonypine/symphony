@@ -131,7 +131,10 @@ Other pieces:
 - **OpenTofu creates provider resources only, and the agent applies manifests only.** OpenTofu never logs
   into a machine and never deploys; the agent never creates provider resources.
 - **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
-  authority. Only a data-losing step confirms, and an agent's call must say `confirm_data_loss: true`.
+  authority. Only a data-losing change confirms: the Repos page's Infrastructure section names the data
+  (postgres or redis removed, a disk shrunk) in its Save sheet and posts the revision only after the
+  person confirms, sending nothing extra. The engine has no data-loss guard yet: `save_environment/3`
+  takes no `confirm_data_loss` flag, and its guard comes with the plan and apply ticket.
 - **A credential check never leaks the credential.** The check reads it from the secret store, hands it to
   the driver, and keeps only the result, its reason and its time on the account and in its
   `infrastructure.*_account_checked` event.
