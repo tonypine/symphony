@@ -69,51 +69,65 @@
   const line = (html) => '<div class="sr sr-line">' + html + "</div>";
   const text = (s, cls) => '<span class="t' + (cls ? " " + cls : "") + '">' + esc(s) + "</span>";
   const mono = (s) => '<span class="mono">' + esc(s) + "</span>";
-
-  /* ---------- Fixtures ---------- */
-  const PROVIDER_KINDS = {
-    magalu: { name: "Magalu Cloud", glyph: "cloud", regions: ["br-se1 · São Paulo", "br-ne1 · Fortaleza"], can: { dns: false, snapshots: true, volumes: true, cloudInit: true, objectStorage: true, firewall: true }, from: "R$ 103", currency: "BRL", tofu: "magalucloud/mgc", hint: "Terraform provider by Magalu" },
-    locaweb: { name: "Locaweb Cloud", glyph: "cloud", regions: ["São Paulo A", "São Paulo B"], can: { dns: false, snapshots: true, volumes: true, cloudInit: true, objectStorage: true, firewall: true }, from: "R$ 115", currency: "BRL", tofu: "cloudstack/cloudstack", hint: "Community CloudStack provider" },
-    lightsail: { name: "AWS Lightsail", glyph: "cloud", regions: ["sa-east-1 · São Paulo"], can: { dns: true, snapshots: true, volumes: true, cloudInit: true, objectStorage: true, firewall: true }, from: "R$ 150", currency: "USD, invoiced in BRL", tofu: "hashicorp/aws", hint: "Terraform provider by AWS" },
-    vultr: { name: "Vultr", glyph: "cloud", regions: ["sao · São Paulo", "ewr · New Jersey"], can: { dns: true, snapshots: true, volumes: true, cloudInit: true, objectStorage: true, firewall: true }, from: "R$ 200", currency: "USD + IOF", tofu: "vultr/vultr", hint: "Terraform provider by Vultr" },
-    hetzner: { name: "Hetzner", glyph: "cloud", regions: ["fsn1 · Falkenstein", "nbg1 · Nuremberg", "ash · Ashburn"], can: { dns: true, snapshots: true, volumes: true, cloudInit: true, objectStorage: true, firewall: true }, from: "R$ 95", currency: "EUR + IOF", tofu: "hetznercloud/hcloud", hint: "Terraform provider by Hetzner" },
-    ssh: { name: "Plain server", glyph: "server", regions: ["Wherever it is"], can: { dns: false, snapshots: false, volumes: false, cloudInit: false, objectStorage: false, firewall: false }, from: "R$ 0", currency: "yours already", tofu: "none · SSH only", hint: "A machine you already have" },
+  /* ---------- Fixtures: the rows of the design page (section 3.2) ---------- */
+  const PRICES_AS_OF = "list price on 2026-12-03";
+  const PROVIDERS = {
+    magalu: { id: "prv_magalu", name: "Magalu Cloud", driver: "magalu", glyph: "cloud", credentialFields: [["api_key", "API key"]], regions: ["br-se1 · São Paulo", "br-ne1 · Fortaleza"],
+      sizes: [{ id: "cloud-bs1.small", name: "Small", spec: "2 vCPU · 4 GB · 50 GB", price: "R$ 103/mo" }, { id: "cloud-bs1.medium", name: "Medium", spec: "4 vCPU · 8 GB · 100 GB", price: "R$ 220/mo" }, { id: "cloud-bs1.large", name: "Large", spec: "8 vCPU · 16 GB · 200 GB", price: "R$ 440/mo" }] },
+    locaweb: { id: "prv_locaweb", name: "Locaweb Cloud", driver: "cloudstack", glyph: "cloud", credentialFields: [["api_key", "API key"], ["secret_key", "Secret key"]], regions: ["sao-paulo · São Paulo"],
+      sizes: [{ id: "cloud-2-4", name: "Small", spec: "2 vCPU · 4 GB · 40 GB", price: "R$ 115/mo" }, { id: "cloud-4-8", name: "Medium", spec: "4 vCPU · 8 GB · 80 GB", price: "R$ 235/mo" }] },
+    owned: { id: "prv_owned", name: "Owned", driver: "none", glyph: "server", credentialFields: [], regions: [], sizes: [] },
   };
-  const CAPS = [["dns", "DNS"], ["snapshots", "Snapshots"], ["volumes", "Block storage"], ["cloudInit", "cloud-init"], ["firewall", "Firewall"], ["objectStorage", "Object storage"]];
+  const DOMAIN_PROVIDERS = { cloudflare: { id: "dpv_cloudflare", name: "Cloudflare", driver: "cloudflare", glyph: "globe", credentialFields: [["api_token", "API token"]] } };
 
-  const POOL = [
-    { id: "magalu-main", kind: "magalu", name: "Magalu Cloud", region: "br-se1 · São Paulo", state: "done", status: "Available", fact: "2 hosts · 5 projects", key: "mgc_••••••••3f9a", checked: "today 09:12", hosts: ["br-se1-a", "br-se1-b"] },
-    { id: "hetzner-eu", kind: "hetzner", name: "Hetzner", region: "fsn1 · Falkenstein", state: "problem", status: "Key rejected · 3 h", fact: "1 host · 1 project", key: "hc_••••••••b2e1", checked: "3 h ago, refused", hosts: ["fsn1-a"], error: "The API answered 401 at 06:40. Runs on fsn1-a keep working; Symphony cannot change it until the key is replaced." },
-    { id: "lightsail", kind: "lightsail", name: "AWS Lightsail", region: "sa-east-1 · São Paulo", state: "idle", status: "Not in use", fact: "", key: "AKIA••••••••Q7LM", checked: "yesterday 18:02", hosts: [] },
+  const PROVIDER_ACCOUNTS = [
+    { id: "magalu-main", provider: "magalu", name: "Magalu · main", region: "br-se1 · São Paulo", check: "ok", checkedAt: "today 09:12", secret: "mgc_••••••••3f9a" },
+    { id: "locaweb-tonypine", provider: "locaweb", name: "Locaweb · tonypine", region: "sao-paulo · São Paulo", check: "refused", checkedAt: "3 h ago", reason: "The API key was refused (401).", secret: "lw_••••••••b2e1" },
+    { id: "owned", provider: "owned", name: "Owned", region: "", check: null, checkedAt: "" },
+  ];
+  const DOMAIN_ACCOUNTS = [
+    { id: "cloudflare-tonypine", provider: "cloudflare", name: "Cloudflare · tonypine", check: "ok", checkedAt: "today 09:12", secret: "cf_••••••••9c04", zones: ["mayor.com.br", "cycle.app", "tonypine.dev"] },
   ];
   const HOSTS = {
-    "br-se1-a": { provider: "magalu-main", size: "BV2-4-40 · 2 vCPU · 4 GB", region: "br-se1", projects: ["web-shop", "docs-site"], mem: 41, disk: 28, price: "R$ 103/mo", up: "41 days" },
-    "br-se1-b": { provider: "magalu-main", size: "BV4-8-100 · 4 vCPU · 8 GB", region: "br-se1", projects: ["symphony-hub", "mail-relay"], mem: 67, disk: 44, price: "R$ 220/mo", up: "12 days" },
-    "fsn1-a": { provider: "hetzner-eu", size: "CX22 · 2 vCPU · 4 GB", region: "fsn1", projects: ["legacy-blog"], mem: 22, disk: 15, price: "€ 4,35/mo", up: "210 days" },
+    "br-se1-a": { account: "magalu-main", createdBy: "symphony", region: "br-se1", size: "cloud-bs1.small", spec: "2 vCPU · 4 GB · 50 GB", price: "R$ 103/mo", ingress: "public_ip", ip: "201.23.4.5", agent: "0.1.4", heartbeat: "4 s ago", mem: 37, disk: 18, up: "41 days" },
+    "sp-a": { account: "locaweb-tonypine", createdBy: "symphony", region: "sao-paulo", size: "cloud-2-4", spec: "2 vCPU · 4 GB · 40 GB", price: "R$ 115/mo", ingress: "tunnel", agent: "0.1.4", heartbeat: "6 s ago", mem: 61, disk: 44, up: "12 days" },
+    "windows-vm": { account: "owned", createdBy: "person", region: "", size: "", spec: "4 vCPU · 8 GB · 80 GB (reported)", price: "", ingress: "tunnel", agent: "0.1.4", heartbeat: "2 s ago", enrolled: "today 01:40", mem: 8, disk: 5, up: "4 h" },
   };
-  const SIZES = [{ id: "s", name: "Small", spec: "2 vCPU · 4 GB · 40 GB", price: "R$ 103/mo", fits: "3–5 small projects" }, { id: "m", name: "Medium", spec: "4 vCPU · 8 GB · 100 GB", price: "R$ 220/mo", fits: "6–10 projects" }, { id: "l", name: "Large", spec: "8 vCPU · 16 GB · 200 GB", price: "R$ 440/mo", fits: "a busy one" }];
   const SERVICES = [
-    { id: "api", name: "API", glyph: "bolt", what: "Node, from the Dockerfile", on: true, opts: [["Port", "3000"], ["Health", "/healthz"]] },
-    { id: "postgres", name: "Postgres", glyph: "db", what: "One database and role on the host’s Postgres", on: true, opts: [["Version", "16"], ["Backups", "nightly"]] },
-    { id: "static", name: "Static site", glyph: "globe", what: "React build served by Caddy", on: true, opts: [["Build dir", "client/dist"]] },
-    { id: "worker", name: "Worker", glyph: "layers", what: "Same image, another command", on: false, opts: [["Command", "node worker.js"]] },
-    { id: "redis", name: "Redis", glyph: "box", what: "Later", on: false, later: true, opts: [] },
+    { id: "site", name: "Site", glyph: "globe", what: "Next.js, ISR, one process per core", opts: [["Size", "s"], ["Edge cache", "60 s"]] },
+    { id: "api", name: "API", glyph: "bolt", what: "Node, one process per core, a DB pool", opts: [["Size", "s"], ["Public cache", "on"]] },
+    { id: "worker", name: "Worker", glyph: "layers", what: "Background jobs, no public port", opts: [["Size", "s"]] },
+    { id: "postgres", name: "Postgres", glyph: "db", what: "One instance, a database per environment", opts: [["Disk", "20 GB"], ["Dump", "nightly, 7 kept"]] },
+    { id: "redis", name: "Redis", glyph: "box", what: "Present when the app declares it", opts: [] },
   ];
-
+  const SIZES = [["s", "Small"], ["m", "Medium"], ["l", "Large"]];
+  // environments: name → host, revision, status. "projects on a host" is a query over these, never a field of a host.
   const REPOS = [
-    { key: "web-shop", name: "web-shop", github: "tonypine/web-shop", path: "~/repos/web-shop", branch: "main", team: "Tonypine", project: "Web Shop", labels: "symphony", running: 2, queue: 4, state: "done", status: "Flowing · 2 working", infra: "healthy", host: "br-se1-a", provider: "magalu-main", domain: "shop.tonypine.dev", envs: ["staging", "production"], version: "v42 · 7c1e9a0", deployed: "today 14:02" },
-    { key: "billing-api", name: "billing-api", github: "tonypine/billing-api", path: "~/repos/billing-api", branch: "main", team: "Tonypine", project: "Billing", labels: "symphony", running: 0, queue: 2, state: "you", status: "No infrastructure", infra: "none", domain: "", envs: [] },
-    { key: "symphony-hub", name: "symphony-hub", github: "tonypine/symphony-hub", path: "~/repos/symphony-hub", branch: "main", team: "Tonypine", project: "Job Search Hub", labels: "symphony, hub", running: 1, queue: 7, state: "problem", status: "Deploy failed · 24 min", infra: "failed", host: "br-se1-b", provider: "magalu-main", domain: "hub.tonypine.dev", envs: ["staging", "production"], version: "v118 · 2bb04d1 (rolled back to v117)", deployed: "24 min ago" },
-    { key: "docs-site", name: "docs-site", github: "tonypine/docs-site", path: "~/repos/docs-site", branch: "main", team: "Tonypine", project: "Docs", labels: "symphony", running: 0, queue: 0, state: "idle", status: "Paused by you · 3 days", infra: "healthy", host: "br-se1-a", provider: "magalu-main", domain: "docs.tonypine.dev", envs: ["production"], version: "v9 · e01c77d", deployed: "5 days ago" },
+    { key: "mayor-profile", name: "mayor-profile", github: "tonypine/mayor-profile", path: "~/repos/mayor-profile", branch: "main", team: "Tonypine", project: "Mayor Profile", labels: "symphony", running: 2, queue: 4, state: "done", status: "Flowing · 2 working", infra: "live", domainAccount: "cloudflare-tonypine",
+      environments: [{ name: "production", host: "br-se1-a", domain: "mayor.com.br", revision: 3, savedBy: "tony", savedAt: "today 14:02", applied: 3, status: "live", tree: "8c1f2a0", deployed: "today 14:02" }, { name: "staging", host: "windows-vm", domain: "staging.mayor.com.br", revision: 2, savedBy: "tony", savedAt: "today 01:52", applied: 2, status: "live", tree: "8c1f2a0", deployed: "today 14:03" }],
+      services: { site: true, api: true, worker: true, postgres: true, redis: true } },
+    { key: "billing-api", name: "billing-api", github: "tonypine/billing-api", path: "~/repos/billing-api", branch: "main", team: "Tonypine", project: "Billing", labels: "symphony", running: 0, queue: 2, state: "you", status: "No infrastructure", infra: "none", environments: [], services: {} },
+    { key: "symphony-hub", name: "symphony-hub", github: "tonypine/symphony-hub", path: "~/repos/symphony-hub", branch: "main", team: "Tonypine", project: "Job Search Hub", labels: "symphony, hub", running: 1, queue: 7, state: "problem", status: "Deploy failed · 24 min", infra: "failed", domainAccount: "cloudflare-tonypine",
+      environments: [{ name: "production", host: "sp-a", domain: "hub.tonypine.dev", revision: 7, savedBy: "tony", savedAt: "Nov 28", applied: 7, status: "failed", tree: "2bb04d1", deployed: "24 min ago", cause: "api failed its health check for 60 s; the host kept a9f2c40" }],
+      services: { site: false, api: true, worker: true, postgres: true, redis: false } },
+    { key: "docs-site", name: "docs-site", github: "tonypine/docs-site", path: "~/repos/docs-site", branch: "main", team: "Tonypine", project: "Docs", labels: "symphony", running: 0, queue: 0, state: "idle", status: "Paused by you · 3 days", infra: "live", domainAccount: "cloudflare-tonypine",
+      environments: [{ name: "production", host: "br-se1-a", domain: "docs.tonypine.dev", revision: 1, savedBy: "tony", savedAt: "Nov 20", applied: 1, status: "live", tree: "e01c77d", deployed: "5 days ago" }],
+      services: { site: true, api: false, worker: false, postgres: false, redis: false } },
   ];
   const SECTIONS = [["source", "Source", "repo"], ["linear", "Linear", "journal"], ["workflow", "Workflow", "doc"], ["review", "Review", "shield"], ["infra", "Infrastructure", "cloud"]];
-  const INFRA_STATES = [["none", "No infrastructure"], ["provider", "Choosing a provider"], ["host", "Choosing a host"], ["shape", "Describing the shape"], ["provisioning", "Provisioning"], ["healthy", "Healthy"], ["failed", "Deploy failed"]];
+  const INFRA_STATES = [["none", "No environment"], ["provider", "Choosing a provider"], ["host", "Choosing a host"], ["environment", "Describing the environment"], ["plan", "The plan, on Save"], ["provisioning", "Applying"], ["live", "Live"], ["failed", "Deploy failed"]];
   const SETTINGS_SECTIONS = [["symphony", "Symphony", "gear"], ["notifications", "Notifications", "bell"], ["updates", "Updates", "arrow"], ["agents", "Agents", "pulse"], ["tickets", "Tickets", "doc"], ["connections", "GitHub and Linear", "link"], ["review", "Review and QA", "shield"], ["infrastructure", "Infrastructure", "cloud"], ["records", "Records", "tray"], ["environment", "Environment", "key"]];
 
   /* ---------- State ---------- */
-  const S = { page: "repos", repo: "billing-api", section: "infra", infra: "", draft: { provider: "magalu-main", host: "br-se1-a", newHost: false, size: "s", services: { api: true, postgres: true, static: true, worker: false, redis: false }, domain: "billing.tonypine.dev", staging: true, production: true, blueGreen: true, backups: true }, provisioned: 0, pool: "pool", poolSel: "magalu-main", addKind: "magalu", settingsSection: "infrastructure", navHover: "" };
+  const S = { page: "repos", repo: "billing-api", section: "infra", infra: "", draft: { account: "magalu-main", host: "br-se1-a", newHost: false, size: "cloud-bs1.small", name: "production", services: { site: true, api: true, worker: false, postgres: true, redis: false }, domain: "billing.tonypine.dev", proxied: true, health: "/healthz", drain: "15" }, provisioned: 0, pool: "pool", poolSel: "magalu-main", addKind: "magalu", settingsSection: "infrastructure" };
   const repo = () => REPOS.find((r) => r.key === S.repo);
   const infraOf = (r) => (S.infra && r.key === S.repo ? S.infra : r.infra);
+  const accountOf = (id) => PROVIDER_ACCOUNTS.find((a) => a.id === id);
+  const providerOf = (a) => PROVIDERS[a.provider];
+  const hostsOf = (accountId) => Object.keys(HOSTS).filter((h) => HOSTS[h].account === accountId);
+  const projectsOn = (host) => REPOS.filter((r) => r.environments.some((e) => e.host === host)).map((r) => r.key);
+  const checkWord = (a) => a.check === "ok" ? "Checked" : a.check === "refused" ? "Refused" : "";
+  const checkRole = (a) => a.check === "ok" ? "done" : a.check === "refused" ? "problem" : "idle";
 
   /* ---------- Window chrome ---------- */
   const DEST = [{ id: "home", label: "Home", glyph: "home", count: 2, role: "you" }, { id: "journal", label: "Journal", glyph: "journal" }, { id: "work", label: "Work", glyph: "grid" }, { id: "insights", label: "Insights", glyph: "chart" },
@@ -124,21 +138,20 @@
   }
   const sidebar = () => '<aside class="win-side" aria-label="Destinations"><div class="win-lights" aria-hidden="true"><i></i><i></i><i></i></div><nav class="win-nav">' + DEST.map((d) => navRow(d.id, d.label, d.glyph, false, d.count, d.role) + (d.children ? d.children.map((c) => navRow(c[0], c[1], c[2], true)).join("") : "")).join("") + "</nav></aside>";
   const toolbar = (crumbs) => '<header class="win-bar" role="toolbar" aria-label="Window">' + iconBtn("sidebar", "Hide the sidebar") + '<span class="nav-pair">' + iconBtn("left", "Back") + iconBtn("right", "Forward", { disabled: true }) + '</span><span class="sep"></span><nav class="win-crumbs" aria-label="Where you are">' + crumbs + '</nav><span class="grow"></span><div class="field sz-sm win-search"><div class="input search">' + icon("search") + '<input type="search" aria-label="Find a ticket" placeholder="Find a ticket"></div></div><span class="with-count">' + iconBtn("tray", "Inbox") + '<span class="count role-you">2</span></span>' + iconBtn("refresh", "Refresh") + "</header>";
-  const status = () => '<footer class="win-status"><button type="button" class="dispatch">' + dot("done", true) + "<span>Dispatch on</span></button><span class=\"sep\"></span><span>3 in progress</span><span>13 in the queue</span><span>2 need you</span><span class=\"grow\"></span><span class=\"build\">Symphony 0.0.1.1062</span><span class=\"dot-label\">" + dot("done") + "<span>Connected</span></span></footer>";
+  const status = () => '<footer class="win-status"><button type="button" class="dispatch">' + dot("done", true) + "<span>Dispatch on</span></button><span class=\"sep\"></span><span>3 in progress</span><span>13 in the queue</span><span>2 need you</span><span class=\"grow\"></span><span class=\"build\">Symphony 0.0.1.1210</span><span class=\"dot-label\">" + dot("done") + "<span>Connected</span></span></footer>";
 
   /* ---------- Repos page ---------- */
   function repoCard(r) {
     const inf = infraOf(r);
     const role = inf === "none" ? "you" : inf === "failed" ? "problem" : r.state;
-    const st = inf === "none" ? "No infrastructure" : inf === "failed" ? "Deploy failed · 24 min" : inf === "provisioning" ? "Provisioning…" : ["provider", "host", "shape"].indexOf(inf) >= 0 ? "Setting up infrastructure" : r.status;
+    const st = inf === "none" ? "No environment" : inf === "failed" ? "Deploy failed · 24 min" : inf === "provisioning" ? "Applying…" : ["provider", "host", "environment", "plan"].indexOf(inf) >= 0 ? "Describing an environment" : r.status;
     return '<button type="button" class="ini-item list-card"' + (r.key === S.repo ? ' aria-selected="true"' : "") + ' data-set="repo=' + r.key + '"><span class="top"><span class="ident">' + esc(r.name) + '</span><span class="n">' + (r.running ? r.running + " working" : r.queue ? r.queue + " queued" : "") + '</span></span><span class="legend"><span>' + dot(role, role === "done" && r.running > 0 || inf === "provisioning") + esc(st) + "</span></span></button>";
   }
   function repoList() {
     return '<aside class="rp-list"><div class="ini-list">' + REPOS.map(repoCard).join("") + '</div><div class="rp-add">' + btn("Add Repo…", { glyph: "plus", size: "sm" }) + "</div></aside>";
   }
   function sectionMenu() {
-    const r = repo();
-    const inf = infraOf(r);
+    const inf = infraOf(repo());
     return '<nav class="rp-sections" aria-label="Sections">' + SECTIONS.map((s) => '<button type="button" class="nav-row"' + (S.section === s[0] ? ' aria-current="page"' : "") + ' data-set="section=' + s[0] + '">' + icon(s[2]) + '<span class="label">' + esc(s[1]) + "</span>" + (s[0] === "infra" && inf === "none" ? '<span class="count role-you">1</span>' : s[0] === "infra" && inf === "failed" ? '<span class="count role-problem">1</span>' : "") + "</button>").join("") + "</nav>";
   }
   const editBtn = () => btn("Edit…", { size: "sm" });
@@ -157,8 +170,8 @@
     return group("Review", [row("Manual review", sw(false), { help: "Every PR waits for you before it merges" }), row("Auto-merge", sw(true)), row("Required checks", text("CI, Coverage, Dialyzer")), row("QA pass", sw(true), { help: "On a macOS VM before merge" })], { action: editBtn() });
   }
 
-  /* ---------- Infrastructure section ---------- */
-  const STEPS = [["provider", "Provider"], ["host", "Host"], ["shape", "Shape"]];
+  /* ---------- Infrastructure section: a repository's environments ---------- */
+  const STEPS = [["provider", "Provider"], ["host", "Host"], ["environment", "Environment"]];
   function stepper(at) {
     const i = STEPS.findIndex((s) => s[0] === at);
     return '<ol class="steps rp-steps">' + STEPS.map((s, n) => '<li class="step ' + (n < i ? "passed role-done" : n === i ? "current role-working" : "pending") + '"><span class="name">' + (n < i ? icon("check") : "") + esc(s[1]) + '</span><span class="bar"></span><span class="state">' + (n < i ? "Chosen" : n === i ? "Now" : "Next") + "</span></li>").join("") + "</ol>";
@@ -166,81 +179,118 @@
   const foot = (back, next) => '<div class="rp-foot">' + (back ? btn("Back", { set: "infra=" + back, variant: "quiet" }) : btn("Cancel", { set: "infra=none", variant: "quiet" })) + '<span class="grow"></span>' + next + "</div>";
 
   function infraNone() {
-    return '<div class="rp-empty"><div class="empty"><span class="glyph-wrap">' + icon("cloud") + '</span><h3>No infrastructure</h3><p>Pick a provider from your pool and describe the shape; Symphony provisions it and keeps it healthy.</p>' + btn("Set Up Infrastructure", { variant: "primary", set: "infra=provider", glyph: "plus" }) + "</div></div>";
+    return '<div class="rp-empty"><div class="empty"><span class="glyph-wrap">' + icon("cloud") + '</span><h3>No environment</h3><p>Pick a host from your pool and describe the environment; Symphony creates it and deploys every merge to it.</p>' + btn("Add an Environment", { variant: "primary", set: "infra=provider", glyph: "plus" }) + "</div></div>";
   }
-  function capStats(k) {
-    return '<ul class="caps">' + CAPS.map((c) => '<li class="' + (k.can[c[0]] ? "has" : "lacks") + '">' + icon(k.can[c[0]] ? "check" : "close") + esc(c[1]) + "</li>").join("") + "</ul>";
+  function hostLine(h) {
+    const H = HOSTS[h];
+    const on = projectsOn(h);
+    return dot("done", true) + esc(H.spec) + (on.length ? " · " + esc(on.join(", ")) : " · nothing yet");
   }
   function infraProvider() {
-    const cards = POOL.map((p) => {
-      const k = PROVIDER_KINDS[p.kind];
-      const sel = S.draft.provider === p.id;
-      return '<button type="button" class="pcard' + (sel ? " selected" : "") + (p.state === "problem" ? " problem" : "") + '" data-set="draft.provider=' + p.id + '"' + (sel ? ' aria-pressed="true"' : "") + '><span class="pcard-head"><span class="pcard-glyph">' + icon(k.glyph) + '</span><span class="pcard-name">' + esc(p.name) + '</span><span class="pcard-from">from <b>' + esc(k.from) + "</b>/mo</span></span>" +
-        '<span class="pcard-line">' + dot(p.state) + esc(p.state === "problem" ? "Key rejected · 3 h" : p.region) + "</span>" + capStats(k) + '<span class="pcard-foot"><span>' + esc(p.hosts.length ? p.hosts.length + (p.hosts.length === 1 ? " host" : " hosts") : "No host yet") + '</span><span class="mono">' + esc(k.tofu) + "</span></span></button>";
+    const cards = PROVIDER_ACCOUNTS.map((a) => {
+      const p = providerOf(a);
+      const sel = S.draft.account === a.id;
+      const hosts = hostsOf(a.id);
+      const linev = a.check === "refused" ? dot("problem") + esc("Refused · " + a.checkedAt) : a.provider === "owned" ? dot(hosts.length ? "done" : "idle", hosts.length > 0) + esc(hosts.length ? hosts.length + (hosts.length === 1 ? " machine enrolled" : " machines enrolled") : "No machine enrolled") : dot("done", true) + esc(a.region);
+      const from = p.sizes.length ? '<span class="pcard-from">from <b>' + esc(p.sizes[0].price.replace("/mo", "")) + "</b>/mo</span>" : "";
+      return '<button type="button" class="pcard' + (sel ? " selected" : "") + (a.check === "refused" ? " problem" : "") + '" data-set="draft.account=' + a.id + '"' + (sel ? ' aria-pressed="true"' : "") + '><span class="pcard-head"><span class="pcard-glyph">' + icon(p.glyph) + '</span><span class="pcard-name">' + esc(a.name) + "</span>" + from + "</span>" +
+        '<span class="pcard-line">' + linev + "</span>" + '<span class="pcard-foot"><span>' + esc(hosts.length ? hosts.length + (hosts.length === 1 ? " host" : " hosts") : "No host yet") + '</span><span class="mono">' + esc(p.driver === "none" ? "cloud-init you boot" : "driver " + p.driver) + "</span></span></button>";
     }).join("");
-    const add = '<button type="button" class="pcard pcard-add" data-set="page=settings&pool=adding"><span class="pcard-glyph">' + icon("plus") + '</span><span class="pcard-name">Add a provider</span><span class="pcard-line">Magalu, Locaweb, Lightsail, Vultr, Hetzner or a plain server</span></button>';
-    return stepper("provider") + '<h3 class="zone-title">Your pool</h3><div class="pgrid">' + cards + add + "</div>" + foot(null, btn("Choose Host", { variant: "primary", set: "infra=host", disabled: POOL.find((p) => p.id === S.draft.provider).state === "problem" }));
+    const add = '<button type="button" class="pcard pcard-add" data-set="page=settings&pool=adding"><span class="pcard-glyph">' + icon("plus") + '</span><span class="pcard-name">Add a provider</span><span class="pcard-line">Settings › Infrastructure</span></button>';
+    const chosen = accountOf(S.draft.account);
+    return stepper("provider") + '<h3 class="zone-title">Hosts</h3><div class="pgrid">' + cards + add + "</div>" + foot(null, btn("Choose Host", { variant: "primary", set: "infra=host", disabled: chosen.check === "refused" || (chosen.provider === "owned" && !hostsOf("owned").length) }));
+  }
+  function hostCard(h, sel) {
+    const H = HOSTS[h];
+    return '<button type="button" class="pcard hcard' + (sel ? " selected" : "") + '" data-set="draft.host=' + h + '&draft.newHost=0"' + (sel ? ' aria-pressed="true"' : "") + '><span class="pcard-head"><span class="pcard-glyph">' + icon("server") + '</span><span class="pcard-name">' + esc(h) + '</span><span class="pcard-from">' + (H.price ? "<b>" + esc(H.price) + "</b>" : esc(H.ingress === "tunnel" ? "tunnel" : "")) + "</span></span>" +
+      '<span class="pcard-line">' + hostLine(h) + "</span>" + '<span class="hmeters">' + meter("Memory", H.mem) + meter("Disk", H.disk) + "</span>" + '<span class="pcard-foot"><span>' + esc("agent " + H.agent + " · " + H.heartbeat) + "</span><span>up " + esc(H.up) + "</span></span></button>";
   }
   function infraHost() {
-    const p = POOL.find((x) => x.id === S.draft.provider);
-    const hosts = p.hosts.map((h) => {
-      const H = HOSTS[h];
-      const sel = !S.draft.newHost && S.draft.host === h;
-      return '<button type="button" class="pcard hcard' + (sel ? " selected" : "") + '" data-set="draft.host=' + h + '&draft.newHost=0"' + (sel ? ' aria-pressed="true"' : "") + '><span class="pcard-head"><span class="pcard-glyph">' + icon("server") + '</span><span class="pcard-name">' + esc(h) + '</span><span class="pcard-from"><b>' + esc(H.price) + "</b></span></span>" +
-        '<span class="pcard-line">' + dot("done", true) + esc(H.size) + "</span>" + '<span class="hmeters">' + meter("Memory", H.mem) + meter("Disk", H.disk) + "</span>" + '<span class="pcard-foot"><span>' + esc(H.projects.length + (H.projects.length === 1 ? " project: " : " projects: ") + H.projects.join(", ")) + "</span><span>up " + esc(H.up) + "</span></span></button>";
-    }).join("");
-    const sizes = '<span class="sizes" role="radiogroup">' + SIZES.map((s) => '<button type="button" role="radio" class="size' + (S.draft.size === s.id ? " on" : "") + '" aria-checked="' + (S.draft.size === s.id) + '" data-set="draft.size=' + s.id + '&draft.newHost=1"><b>' + esc(s.name) + "</b><span>" + esc(s.spec) + "</span><span>" + esc(s.price) + "</span><small>" + esc(s.fits) + "</small></button>").join("") + "</span>";
-    const fresh = '<div class="pcard hcard ncard' + (S.draft.newHost ? " selected" : "") + '" data-set="draft.newHost=1" role="button" tabindex="0"><span class="pcard-head"><span class="pcard-glyph">' + icon("plus") + '</span><span class="pcard-name">New host on ' + esc(p.name) + '</span><span class="pcard-from">' + pop(PROVIDER_KINDS[p.kind].regions[0]) + "</span></span>" + sizes + '<span class="pcard-line quiet">' + icon("code") + "Docker, Caddy and Postgres installed on first boot by cloud-init</span></div>";
-    return stepper("host") + '<h3 class="zone-title">Hosts on ' + esc(p.name) + '</h3><div class="hgrid">' + hosts + fresh + "</div>" + foot("provider", btn("Describe the Shape", { variant: "primary", set: "infra=shape" }));
+    const a = accountOf(S.draft.account);
+    const p = providerOf(a);
+    const hosts = hostsOf(a.id).map((h) => hostCard(h, !S.draft.newHost && S.draft.host === h)).join("");
+    const sizes = '<span class="sizes" role="radiogroup">' + p.sizes.map((s) => '<button type="button" role="radio" class="size' + (S.draft.size === s.id ? " on" : "") + '" aria-checked="' + (S.draft.size === s.id) + '" data-set="draft.size=' + s.id + '&draft.newHost=1"><b>' + esc(s.name) + "</b><span>" + esc(s.spec) + "</span><span>" + esc(s.price) + "</span><small>" + esc(s.id) + "</small></button>").join("") + "</span>";
+    const fresh = p.driver === "none" ? "" : '<div class="pcard hcard ncard' + (S.draft.newHost ? " selected" : "") + '" data-set="draft.newHost=1" role="button" tabindex="0"><span class="pcard-head"><span class="pcard-glyph">' + icon("plus") + '</span><span class="pcard-name">New host on ' + esc(a.name) + '</span><span class="pcard-from">' + pop(a.region) + "</span></span>" + sizes + '<span class="pcard-line quiet">' + icon("code") + esc(PRICES_AS_OF + " · the agent installed by cloud-init on first boot") + "</span></div>";
+    const addMachine = p.driver === "none" ? '<button type="button" class="pcard pcard-add" data-set="page=settings&pool=machine&poolSel=owned"><span class="pcard-glyph">' + icon("plus") + '</span><span class="pcard-name">Add a machine</span><span class="pcard-line">Settings › Infrastructure › Owned</span></button>' : "";
+    return stepper("host") + '<h3 class="zone-title">Hosts on ' + esc(a.name) + '</h3><div class="hgrid">' + hosts + fresh + addMachine + "</div>" + foot("provider", btn("Describe the Environment", { variant: "primary", set: "infra=environment" }));
   }
   const meter = (label, pct) => '<span class="hm"><span>' + esc(label) + '</span><i><b style="width:' + pct + '%" class="' + (pct > 80 ? "hot" : "") + '"></b></i><span>' + pct + " %</span></span>";
 
-  function infraShape() {
-    const p = POOL.find((x) => x.id === S.draft.provider);
-    const k = PROVIDER_KINDS[p.kind];
+  function tiles(services, editable) {
+    return '<div class="tiles">' + SERVICES.map((s) => {
+      const on = !!services[s.id];
+      return '<div class="tile' + (on ? " on" : "") + '">' + '<div class="tile-top" role="button" tabindex="0"' + (editable ? ' data-set="draft.services.' + s.id + "=" + (on ? 0 : 1) + '"' : ' aria-disabled="true"') + ' aria-pressed="' + on + '"><span class="tile-glyph">' + icon(s.glyph) + '</span><span class="tile-name">' + esc(s.name) + '</span><span class="tile-what">' + esc(s.what) + "</span>" + sw(on) + "</div>" +
+        (on && s.opts.length ? '<div class="tile-opts">' + s.opts.map((o) => '<label><span>' + esc(o[0]) + "</span>" + (o[0] === "Size" ? pop(SIZES.find((z) => z[0] === o[1])[1]) : o[0] === "Public cache" || o[0] === "Dump" ? pop(o[1]) : field(o[1], { mono: true, width: 110 })) + "</label>").join("") + "</div>" : "") + "</div>";
+    }).join("") + "</div>";
+  }
+  function costLine(d) {
+    const a = accountOf(d.account);
+    const p = providerOf(a);
+    const hostName = d.newHost ? "a new " + p.sizes.find((s) => s.id === d.size).name.toLowerCase() + " host on " + a.name : d.host;
+    const others = d.newHost ? [] : projectsOn(d.host).filter((k) => k !== S.repo);
+    const cost = d.newHost ? p.sizes.find((s) => s.id === d.size).price + " · " + PRICES_AS_OF : HOSTS[d.host].price ? "≈ R$ 0 more · shares " + d.host + (others.length ? " with " + others.join(", ") : "") : "your machine";
+    return '<div class="cost">' + icon("server") + "<span>On <b>" + esc(hostName) + "</b></span><span class=\"grow\"></span><span class=\"cost-n\">" + esc(cost) + "</span></div>";
+  }
+  function infraEnvironment() {
     const d = S.draft;
-    const tiles = SERVICES.map((s) => {
-      const on = !!d.services[s.id];
-      return '<div class="tile' + (on ? " on" : "") + (s.later ? " later" : "") + '">' + '<div class="tile-top" role="button" tabindex="0" data-set="draft.services.' + s.id + "=" + (on ? 0 : 1) + '"' + (s.later ? ' aria-disabled="true"' : "") + ' aria-pressed="' + on + '"><span class="tile-glyph">' + icon(s.glyph) + '</span><span class="tile-name">' + esc(s.name) + '</span><span class="tile-what">' + esc(s.what) + "</span>" + sw(on, null, { disabled: s.later }) + "</div>" +
-        (on && s.opts.length ? '<div class="tile-opts">' + s.opts.map((o) => '<label><span>' + esc(o[0]) + "</span>" + (o[0] === "Backups" ? pop(o[1]) : field(o[1], { mono: true, width: 120 })) + "</label>").join("") + "</div>" : "") + "</div>";
-    }).join("");
-    const hostName = d.newHost ? "a new " + SIZES.find((s) => s.id === d.size).name.toLowerCase() + " host" : d.host;
-    const shared = d.newHost ? "" : HOSTS[d.host].projects.length + " other projects";
-    const cost = d.newHost ? SIZES.find((s) => s.id === d.size).price : "≈ R$ 0 more · shares " + d.host + " with " + shared;
-    const dns = k.can.dns ? '<span class="chip chip-status role-done">' + icon("check") + "DNS on " + esc(p.name) + "</span>" : '<span class="chip chip-status role-working">' + icon("globe") + esc(p.name) + " has no DNS · via Cloudflare</span>";
-    return stepper("shape") +
-      '<h3 class="zone-title">Services</h3><div class="tiles">' + tiles + "</div>" +
-      group("Domain", [row("Domain", field(d.domain, { width: 280 }) + " " + dns), row("Staging", sw(d.staging, "draft.staging=" + (d.staging ? 0 : 1)) + (d.staging ? " " + mono("staging." + d.domain) : "")), row("Production", sw(d.production, "draft.production=" + (d.production ? 0 : 1)) + (d.production ? " " + mono(d.domain) : ""), { help: "A production deploy waits for your pick in the Inbox" })]) +
-      group("Rollout", [row("Zero-downtime releases", sw(d.blueGreen, "draft.blueGreen=" + (d.blueGreen ? 0 : 1)), { help: "Two API copies; Caddy switches when the new one is healthy" }), row("Nightly backups", sw(d.backups, "draft.backups=" + (d.backups ? 0 : 1)), { help: "Postgres dump to " + (k.can.objectStorage ? p.name + " object storage" : "Backblaze B2") }), row("Migrations", text("Run before the switch, from the repo’s migrate script"))]) +
-      '<div class="cost">' + icon("server") + "<span>On <b>" + esc(hostName) + "</b></span><span class=\"grow\"></span><span class=\"cost-n\">" + esc(cost) + "</span></div>" +
-      foot("host", btn("Provision Staging", { variant: "primary", set: "infra=provisioning", glyph: "play" }));
+    const da = DOMAIN_ACCOUNTS[0];
+    return stepper("environment") +
+      group("Environment", [row("Name", pop(d.name, { set: "draft.name=" + (d.name === "production" ? "staging" : "production") }))]) +
+      '<h3 class="zone-title">Services</h3>' + tiles(d.services, true) +
+      group("Domain", [row("Domain", field(d.domain, { width: 280 })), row("Domain provider", pop(da.name) + " " + dot(checkRole(da)) + " " + text(checkWord(da) + " " + da.checkedAt, "quiet")), row("Proxied", sw(d.proxied, "draft.proxied=" + (d.proxied ? 0 : 1)) + " " + text(d.proxied ? "Cloudflare in front: TLS, cache, DDoS absorbed" : "Direct to the host", "quiet"))]) +
+      group("Rollout", [row("Health path", field(d.health, { mono: true, width: 160 })), row("Drain", field(d.drain, { mono: true, width: 80, trail: "s" }) + " " + text("the old container stops this long after the new one is healthy", "quiet"))]) +
+      costLine(d) +
+      foot("host", btn("Save", { variant: "primary", set: "infra=plan" }));
   }
-
-  const PROV_STEPS = ["DNS record staging.billing.tonypine.dev", "Compose stack on br-se1-a", "Caddy route and certificate", "Postgres database and role", "Image billing-api:7c1e9a0 pulled", "Migrations", "Health probe"];
+  function planSteps(d) {
+    const a = accountOf(d.account);
+    const p = providerOf(a);
+    const host = d.newHost ? "br-se1-c" : d.host;
+    const steps = [];
+    if (d.newHost) { steps.push("Create host " + host + " on " + a.name + " · " + p.sizes.find((s) => s.id === d.size).spec); steps.push("Install the agent on first boot (cloud-init), enrol it"); }
+    steps.push("DNS record " + d.domain + " on Cloudflare" + (d.proxied ? ", proxied" : ""));
+    if (HOSTS[host] && HOSTS[host].ingress === "tunnel") steps.push("Route the tunnel on " + host + " to " + d.domain);
+    steps.push("Publish the manifest: " + Object.keys(d.services).filter((k) => d.services[k]).join(", ") + " on " + host);
+    if (d.services.postgres) steps.push("Database and role for " + S.repo + "/" + d.name + "; secrets generated");
+    steps.push("Agent applies the manifest, waits for " + d.health);
+    return steps;
+  }
+  function infraPlan() {
+    const d = S.draft;
+    const steps = planSteps(d);
+    const list = steps.map((s) => '<li class="pstep pending"><span class="pdot"></span><span>' + esc(s) + "</span></li>").join("");
+    return situation("you", "Revision 1 saved", d.name + " on " + (d.newHost ? "a new host" : d.host) + " · not applied yet", { lg: true }) +
+      '<section class="panel"><ol class="psteps">' + list + "</ol></section>" + costLine(d) +
+      '<div class="rp-foot">' + btn("Edit…", { variant: "quiet", set: "infra=environment" }) + '<span class="grow"></span>' + btn("Apply", { variant: "primary", set: "infra=provisioning", glyph: "play" }) + "</div>";
+  }
   function infraProvisioning() {
+    const steps = planSteps(S.draft);
     const n = S.provisioned;
-    const list = PROV_STEPS.map((s, i) => '<li class="pstep ' + (i < n ? "passed" : i === n ? "current" : "pending") + '">' + (i < n ? icon("done") : i === n ? dot("working", true) : '<span class="pdot"></span>') + "<span>" + esc(s) + "</span><span class=\"grow\"></span><span class=\"pt\">" + (i < n ? [3, 8, 11, 2, 19, 6, 1][i] + " s" : i === n ? "now" : "") + "</span></li>").join("");
-    return situation("working", "Provisioning", "staging on br-se1-a", { lg: true, age: "0:" + String(n * 7 + 4).padStart(2, "0") }) + '<section class="panel"><ol class="psteps">' + list + "</ol></section>" + '<div class="rp-foot">' + btn("Stop", { variant: "quiet", set: "infra=shape" }) + "</div>";
+    const list = steps.map((s, i) => '<li class="pstep ' + (i < n ? "passed" : i === n ? "current" : "pending") + '">' + (i < n ? icon("done") : i === n ? dot("working", true) : '<span class="pdot"></span>') + "<span>" + esc(s) + "</span><span class=\"grow\"></span><span class=\"pt\">" + (i < n ? [41, 63, 3, 2, 1, 4, 19][i] + " s" : i === n ? "now" : "") + "</span></li>").join("");
+    return situation("working", "Applying", S.draft.name + " on " + (S.draft.newHost ? "br-se1-c" : S.draft.host), { lg: true, age: "0:" + String(n * 9 + 4).padStart(2, "0") }) + '<section class="panel"><ol class="psteps">' + list + "</ol></section>" + '<div class="rp-foot">' + btn("Stop", { variant: "quiet", set: "infra=plan" }) + "</div>";
   }
 
-  function envTable(r, failed) {
-    const rows = r.envs.map((e) => {
-      const prod = e === "production";
-      const bad = failed && prod;
-      return '<tr><td>' + dot(bad ? "problem" : "done", !bad) + " " + esc(e) + "</td><td>" + mono(prod ? r.domain : "staging." + r.domain) + "</td><td class=\"mono\">" + esc(bad ? "v117 · a9f2c40" : r.version.split(" (")[0]) + "</td><td>" + esc(bad ? "Rolled back 24 min ago" : "Healthy · " + r.deployed) + "</td><td class=\"acts\">" + btn("Open", { size: "sm", variant: "quiet", glyph: "external" }) + btn("Logs", { size: "sm", variant: "quiet" }) + (prod ? btn(bad ? "Retry" : "Deploy", { size: "sm", variant: bad ? "primary" : "" }) : "") + "</td></tr>";
+  function envTable(r) {
+    const rows = r.environments.map((e) => {
+      const bad = e.status === "failed";
+      const H = HOSTS[e.host];
+      return '<tr><td>' + dot(bad ? "problem" : "done", !bad) + " " + esc(e.name) + "</td><td>" + mono(e.domain) + "</td><td>" + esc(e.host) + " " + text(H.createdBy === "person" ? "· owned" : "", "quiet") + "</td><td>" + esc("r" + e.revision + (e.applied === e.revision ? "" : " · r" + e.applied + " applied")) + "</td><td>" + esc(bad ? "Failed · " + e.deployed : "Live · " + e.deployed) + "</td><td class=\"acts\">" + (bad ? btn("Try again", { size: "sm", variant: "primary" }) : "") + "</td></tr>";
     }).join("");
-    return '<table class="table rp-table"><thead><tr><th>Environment</th><th>Domain</th><th>Version</th><th>State</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>";
+    return '<table class="table rp-table"><thead><tr><th>Environment</th><th>Domain</th><th>Host</th><th>Revision</th><th>State</th><th></th></tr></thead><tbody>' + rows + "</tbody></table>";
   }
   function infraLive(r, failed) {
-    const H = HOSTS[r.host];
-    const P = POOL.find((p) => p.id === r.provider);
-    const sit = failed ? situation("problem", "Needs attention", "production failed its health probe · v117 is back", { lg: true }) : situation("done", "Healthy", r.envs.length === 2 ? "staging and production" : "production", { lg: true, age: "deployed " + r.deployed });
-    const svc = '<span class="svcs">' + [["bolt", "API", "done"], ["db", "Postgres", "done"], ["globe", "Static", "done"]].map((s) => '<span class="svc">' + icon(s[0]) + esc(s[1]) + dot(failed && s[1] === "API" ? "problem" : "done") + "</span>").join("") + "</span>";
-    return '<div class="rp-live-head">' + sit + '<span class="grow"></span>' + btn("Change Shape…", { size: "sm" }) + btn("Snapshot", { size: "sm", glyph: "camera" }) + "</div>" +
-      (failed ? group("", [line('<div class="fail">' + icon("problem") + "<div><b>GET https://hub.tonypine.dev/healthz → 502</b> for 60 s after the switch. Caddy was moved back to v117 at 14:21. The run that shipped v118 is TP-1702; its logs are on the ticket.</div>" + btn("Open TP-1702", { size: "sm", glyph: "external" }) + "</div>")]) : "") +
-      '<h3 class="zone-title">Environments</h3><section class="panel pad0">' + envTable(r, failed) + "</section>" +
-      group("Where it runs", [row("Provider", dot(P.state) + " " + text(P.name) + " " + text(P.region, "quiet")), row("Host", mono(r.host) + " " + text(H.size, "quiet") + " " + text("· shared with " + H.projects.filter((p) => p !== r.key).join(", "), "quiet")), row("Services", svc), row("Rollout", text("Zero-downtime, nightly backups, migrations before the switch")), row("Last backup", text("today 03:00 · 412 MB · 30 kept"))]) +
-      group("Cost", [row("This project", text("≈ R$ 34/mo · a third of " + r.host)), row("Host", text(H.price + " · " + H.projects.length + " projects"))]);
+    const prod = r.environments.find((e) => e.name === "production") || r.environments[0];
+    const H = HOSTS[prod.host];
+    const A = accountOf(H.account);
+    const da = DOMAIN_ACCOUNTS.find((x) => x.id === r.domainAccount);
+    const sit = failed ? situation("problem", "Needs attention", "production failed its health check · " + prod.host + " kept the last tree", { lg: true }) : situation("done", "Live", r.environments.map((e) => e.name).join(" and "), { lg: true, age: "deployed " + prod.deployed });
+    const svc = '<span class="svcs">' + SERVICES.filter((s) => r.services[s.id]).map((s) => '<span class="svc">' + icon(s.glyph) + esc(s.name) + dot(failed && s.id === "api" ? "problem" : "done") + "</span>").join("") + "</span>";
+    const others = projectsOn(prod.host).filter((k) => k !== r.key);
+    return '<div class="rp-live-head">' + sit + '<span class="grow"></span>' + btn("Edit Environment…", { size: "sm", set: "infra=environment" }) + btn("Add an Environment…", { size: "sm", glyph: "plus", set: "infra=provider" }) + "</div>" +
+      (failed ? group("", [line('<div class="fail">' + icon("problem") + "<div><b>GET https://" + esc(prod.domain) + "/healthz → 502</b> for 60 s after the switch; the agent kept a9f2c40. The run that shipped " + esc(prod.tree) + " is TP-1702; its logs are on the ticket.</div>" + btn("Open TP-1702", { size: "sm", glyph: "external" }) + "</div>")]) : "") +
+      '<h3 class="zone-title">Environments</h3><section class="panel pad0">' + envTable(r) + "</section>" +
+      group("Where production runs", [row("Provider", dot(checkRole(A), A.check === "ok") + " " + text(A.name) + " " + text(A.region, "quiet")), row("Host", mono(prod.host) + " " + text(H.spec, "quiet") + (others.length ? " " + text("· shared with " + others.join(", "), "quiet") : "")), row("Agent", text(H.agent + " · heartbeat " + H.heartbeat)), row("Services", svc), row("Domain", mono(prod.domain) + " " + text("· " + da.name + ", proxied", "quiet")), row("Rollout", text("health /healthz · drain 15 s"))]) +
+      group("Cost", [row("This project", text(H.price ? "≈ R$ 34/mo · a third of " + prod.host : "your machine")), row("Host", text(H.price ? H.price + " · " + projectsOn(prod.host).length + " projects · " + PRICES_AS_OF : "owned, no charge"))]);
   }
 
   function infraSection(r) {
@@ -248,7 +298,8 @@
     if (inf === "none") return infraNone();
     if (inf === "provider") return infraProvider();
     if (inf === "host") return infraHost();
-    if (inf === "shape") return infraShape();
+    if (inf === "environment") return infraEnvironment();
+    if (inf === "plan") return infraPlan();
     if (inf === "provisioning") return infraProvisioning();
     return infraLive(r, inf === "failed");
   }
@@ -256,39 +307,75 @@
   function reposPage() {
     const r = repo();
     const body = S.section === "source" ? sourceSection(r) : S.section === "linear" ? linearSection(r) : S.section === "workflow" ? workflowSection(r) : S.section === "review" ? reviewSection(r) : infraSection(r);
-    const title = '<div class="rp-title"><h2>' + esc(r.name) + "</h2>" + situation(r.state === "problem" ? "problem" : r.state, r.state === "done" ? "Flowing" : r.state === "idle" ? "Paused by you" : r.state === "problem" ? "Needs attention" : "Waiting on you", r.state === "done" ? r.running + " working, " + r.queue + " queued" : r.state === "idle" ? "since Saturday" : r.state === "problem" ? "a deploy failed" : "no infrastructure yet") + '<span class="grow"></span>' + btn(r.state === "idle" ? "Resume" : "Pause", { size: "sm", glyph: r.state === "idle" ? "play" : "pause" }) + iconBtn("more", "More") + "</div>";
+    const title = '<div class="rp-title"><h2>' + esc(r.name) + "</h2>" + situation(r.state === "problem" ? "problem" : r.state, r.state === "done" ? "Flowing" : r.state === "idle" ? "Paused by you" : r.state === "problem" ? "Needs attention" : "Waiting on you", r.state === "done" ? r.running + " working, " + r.queue + " queued" : r.state === "idle" ? "since Saturday" : r.state === "problem" ? "a deploy failed" : "no environment yet") + '<span class="grow"></span>' + btn(r.state === "idle" ? "Resume" : "Pause", { size: "sm", glyph: r.state === "idle" ? "play" : "pause" }) + iconBtn("more", "More") + "</div>";
     return '<div class="rp">' + repoList() + '<div class="rp-main">' + title + '<div class="rp-split">' + sectionMenu() + '<div class="rp-content" data-section="' + S.section + '">' + body + "</div></div></div></div>";
   }
 
-  /* ---------- Settings › Infrastructure ---------- */
+  /* ---------- Settings › Infrastructure: Hosts and Domains ---------- */
   function settingsMenu() {
-    return '<nav class="rp-sections st-sections" aria-label="Settings sections">' + SETTINGS_SECTIONS.map((s) => '<button type="button" class="nav-row"' + (S.settingsSection === s[0] ? ' aria-current="page"' : "") + ' data-set="settingsSection=' + s[0] + '">' + icon(s[2]) + '<span class="label">' + esc(s[1]) + "</span>" + (s[0] === "infrastructure" && S.pool === "pool" ? '<span class="count role-problem">1</span>' : "") + "</button>").join("") + "</nav>";
+    return '<nav class="rp-sections st-sections" aria-label="Settings sections">' + SETTINGS_SECTIONS.map((s) => '<button type="button" class="nav-row"' + (S.settingsSection === s[0] ? ' aria-current="page"' : "") + ' data-set="settingsSection=' + s[0] + '">' + icon(s[2]) + '<span class="label">' + esc(s[1]) + "</span>" + (s[0] === "infrastructure" && S.pool !== "empty" ? '<span class="count role-problem">1</span>' : "") + "</button>").join("") + "</nav>";
   }
-  function poolCard(p) {
-    return '<button type="button" class="ini-item list-card"' + (S.poolSel === p.id ? ' aria-selected="true"' : "") + ' data-set="poolSel=' + p.id + '"><span class="top"><span class="ident">' + esc(p.name) + '</span><span class="n">' + esc(p.fact) + '</span></span><span class="legend"><span>' + dot(p.state, p.state === "done") + esc(p.status) + "</span></span></button>";
+  function accountCard(a, kind) {
+    const hosts = kind === "host" ? hostsOf(a.id) : [];
+    const fact = kind === "host" ? (a.provider === "owned" ? (hosts.length ? hosts.length + (hosts.length === 1 ? " machine" : " machines") : "") : hosts.length ? hosts.length + (hosts.length === 1 ? " host" : " hosts") : "") : a.zones.length + " zones";
+    const legend = a.check === "refused" ? dot("problem") + esc("Refused · " + a.checkedAt) : a.check === "ok" ? dot("done", true) + esc("Checked " + a.checkedAt) : hosts.length ? dot("done", true) + esc("Enrolled") : dot("idle") + esc("No machine yet");
+    return '<button type="button" class="ini-item list-card"' + (S.poolSel === a.id ? ' aria-selected="true"' : "") + ' data-set="poolSel=' + a.id + '"><span class="top"><span class="ident">' + esc(a.name) + '</span><span class="n">' + esc(fact) + '</span></span><span class="legend"><span>' + legend + "</span></span></button>";
   }
-  function poolDetail(p) {
-    const k = PROVIDER_KINDS[p.kind];
-    const hosts = p.hosts.length ? p.hosts.map((h) => line('<span class="act">' + icon("server") + "<b>" + esc(h) + "</b><span>" + esc(HOSTS[h].size) + "</span><span class=\"quiet\">" + esc(HOSTS[h].projects.join(", ")) + '</span><span class="grow"></span>' + text(HOSTS[h].price, "quiet") + "</span>")) : [line(text("No host yet", "quiet"))];
-    return '<div class="st-detail"><div class="rp-title"><h2>' + esc(p.name) + "</h2>" + situation(p.state, p.state === "done" ? "Available" : p.state === "problem" ? "Key rejected" : "Not in use", p.state === "problem" ? "since 06:40" : p.state === "done" ? "checked " + p.checked : "", { waits: p.error || "" }) + '<span class="grow"></span>' + btn("Remove…", { size: "sm", variant: "destructive" }) + "</div>" +
-      group("Access", [row("Key", mono(p.key) + " " + btn("Replace…", { size: "sm" }) + " " + btn("Test Connection", { size: "sm", variant: "quiet" }), { error: p.state === "problem" ? "401 Unauthorized at 06:40 today" : "" }), row("Region", pop(p.region)), row("Terraform provider", mono(k.tofu) + " " + text(k.hint, "quiet"))]) +
-      group("Can do", [line('<div class="caps caps-lg">' + CAPS.map((c) => '<span class="' + (k.can[c[0]] ? "has" : "lacks") + '">' + icon(k.can[c[0]] ? "check" : "close") + esc(c[1]) + (c[0] === "dns" && !k.can.dns ? " · via Cloudflare" : "") + "</span>").join("") + "</div>")]) +
-      group("Hosts", hosts, { action: btn("New Host…", { size: "sm", glyph: "plus" }) }) + "</div>";
+  function hostRow(h) {
+    const H = HOSTS[h];
+    const on = projectsOn(h);
+    return line('<span class="act">' + dot("done", true) + "<b>" + esc(h) + "</b><span>" + esc(H.spec) + '</span><span class="quiet">' + esc(on.length ? on.join(", ") : "nothing yet") + '</span><span class="grow"></span>' + text((H.createdBy === "person" ? "enrolled " + H.enrolled : H.price) + " · " + H.heartbeat, "quiet") + "</span>");
+  }
+  function providerDetail(a) {
+    const p = providerOf(a);
+    const hosts = hostsOf(a.id);
+    const owned = a.provider === "owned";
+    const sit = owned ? situation(hosts.length ? "done" : "idle", hosts.length ? hosts.length + (hosts.length === 1 ? " machine" : " machines") : "No machine yet", hosts.length ? "every one with a heartbeat" : "") : situation(checkRole(a), checkWord(a), a.checkedAt, { waits: a.reason || "" });
+    const access = owned ? [] : [group("Access", p.credentialFields.map((f) => row(f[1], mono(a.secret) + " " + btn("Replace…", { size: "sm" }), { error: a.check === "refused" && f[0] === "api_key" ? a.reason : "" })).concat([row("Default region", pop(a.region)), row("Last check", text(checkWord(a) + " " + a.checkedAt) + " " + btn("Check again", { size: "sm", variant: "quiet" }))]))];
+    const hostsGroup = group(owned ? "Machines" : "Hosts", hosts.length ? hosts.map(hostRow) : [line(text(owned ? "Boot a machine with the user-data Add a machine… gives you; it appears here when its agent enrols." : "No host yet", "quiet"))], { action: owned ? btn("Add a machine…", { size: "sm", glyph: "plus", set: "pool=machine" }) : "" });
+    return '<div class="st-detail"><div class="rp-title"><h2>' + esc(a.name) + "</h2>" + sit + '<span class="grow"></span>' + (owned ? "" : btn("Remove…", { size: "sm", variant: "destructive", disabled: hosts.length > 0 })) + "</div>" + access.join("") + hostsGroup + "</div>";
+  }
+  function domainDetail(a) {
+    const p = DOMAIN_PROVIDERS[a.provider];
+    const zones = a.zones.map((z) => line('<span class="act">' + icon("globe") + "<b>" + esc(z) + '</b><span class="quiet">' + esc(REPOS.filter((r) => r.environments.some((e) => e.domain.endsWith(z))).map((r) => r.key).join(", ") || "no environment yet") + "</span></span>"));
+    return '<div class="st-detail"><div class="rp-title"><h2>' + esc(a.name) + "</h2>" + situation(checkRole(a), checkWord(a), a.checkedAt) + '<span class="grow"></span>' + btn("Remove…", { size: "sm", variant: "destructive", disabled: true }) + "</div>" +
+      group("Access", p.credentialFields.map((f) => row(f[1], mono(a.secret) + " " + btn("Replace…", { size: "sm" }))).concat([row("Last check", text(checkWord(a) + " " + a.checkedAt) + " " + btn("Check again", { size: "sm", variant: "quiet" }))])) +
+      group("Zones", zones) + "</div>";
   }
   function poolEmpty() {
-    return '<div class="rp-empty"><div class="empty"><span class="glyph-wrap">' + icon("cloud") + '</span><h3>No providers</h3><p>A provider is a cloud account Symphony can create hosts on. Repos pick from this pool.</p>' + btn("Add Provider…", { variant: "primary", glyph: "plus", set: "pool=adding" }) + "</div></div>";
+    return '<div class="rp-empty"><div class="empty"><span class="glyph-wrap">' + icon("cloud") + '</span><h3>No provider</h3><p>A host provider is an account Symphony creates machines on; a domain provider owns a domain’s DNS. Repos pick from this pool.</p>' + btn("Add a Host Provider…", { variant: "primary", glyph: "plus", set: "pool=adding" }) + " " + btn("Add a Domain Provider…", { glyph: "plus", set: "pool=domain" }) + "</div></div>";
+  }
+  function credentialRows(p) {
+    return p.credentialFields.map((f) => row(f[1], field("", { type: "password", placeholder: "Pasted here, kept in Symphony’s store", width: 280 })));
   }
   function addSheet(checking) {
-    const kinds = Object.keys(PROVIDER_KINDS).map((id) => { const k = PROVIDER_KINDS[id]; return '<button type="button" class="kcard' + (S.addKind === id ? " on" : "") + '" data-set="addKind=' + id + '" aria-pressed="' + (S.addKind === id) + '">' + icon(k.glyph) + "<b>" + esc(k.name) + "</b><span>" + esc(k.hint) + "</span></button>"; }).join("");
-    const k = PROVIDER_KINDS[S.addKind];
-    const checks = [["Credentials", "accepted", "done"], ["Regions", k.regions.length + " · " + k.regions[0], "done"], ["Sizes", "14, from " + k.from + "/mo", "done"], ["Quota", "10 instances, 0 used", "done"], ["DNS", k.can.dns ? "offered" : "not offered · Cloudflare will hold the records", k.can.dns ? "done" : "working"], ["cloud-init", k.can.cloudInit ? "supported" : "not supported · setup over SSH", k.can.cloudInit ? "done" : "working"]];
-    const body = checking ? '<ol class="psteps">' + checks.map((c, i) => '<li class="pstep ' + (i < 4 ? "passed" : i === 4 ? "current" : "pending") + '">' + (i < 4 ? icon(c[2]) : i === 4 ? dot("working", true) : '<span class="pdot"></span>') + "<span><b>" + esc(c[0]) + "</b> · " + esc(c[1]) + "</span></li>").join("") + "</ol>" :
-      '<div class="kgrid">' + kinds + "</div>" + group("", [row("Name", field(k.name + (S.addKind === "ssh" ? "" : " · main"), { width: 280 })), row(S.addKind === "ssh" ? "Host" : "API key", S.addKind === "ssh" ? field("root@203.0.113.7", { mono: true, width: 280 }) : field("", { type: "password", placeholder: "Pasted here, kept in the Keychain", width: 280 }), { help: S.addKind === "ssh" ? "Symphony adds its own SSH key" : "Symphony only reads it to create hosts" }), row("Region", pop(k.regions[0]))]);
-    return '<div class="sheet-scrim rp-scrim"><div class="sheet"><div class="sheet-head"><h2>' + (checking ? "Checking " + esc(k.name) : "Add a provider") + "</h2>" + (checking ? "" : '<p class="sub">An account Symphony can create hosts on.</p>') + iconBtn("close", "Close", { set: "pool=empty" }) + '</div><div class="sheet-body">' + body + '</div><div class="sheet-foot">' + btn("Cancel", { variant: "quiet", set: "pool=empty" }) + (checking ? btn("Add to the Pool", { variant: "primary", set: "pool=pool", disabled: true }) : btn("Check and Add", { variant: "primary", set: "pool=checking" })) + "</div></div></div>";
+    const kinds = ["magalu", "locaweb"].map((id) => { const k = PROVIDERS[id]; return '<button type="button" class="kcard' + (S.addKind === id ? " on" : "") + '" data-set="addKind=' + id + '" aria-pressed="' + (S.addKind === id) + '">' + icon(k.glyph) + "<b>" + esc(k.name) + "</b><span>driver " + esc(k.driver) + "</span></button>"; }).join("");
+    const k = PROVIDERS[S.addKind];
+    const checks = [["Credential", "accepted", "done"], ["Regions", k.regions.length + " · " + k.regions[0], "done"], ["Sizes", k.sizes.length + ", from " + k.sizes[0].price, "done"], ["Quota", "10 instances, 0 used", "working"]];
+    const body = checking ? '<ol class="psteps">' + checks.map((c, i) => '<li class="pstep ' + (i < 3 ? "passed" : i === 3 ? "current" : "pending") + '">' + (i < 3 ? icon(c[2]) : dot("working", true)) + "<span><b>" + esc(c[0]) + "</b> · " + esc(c[1]) + "</span></li>").join("") + "</ol>" :
+      '<div class="kgrid">' + kinds + "</div>" + group("", [row("Name", field(k.name.split(" ")[0] + " · main", { width: 280 }))].concat(credentialRows(k)).concat([row("Default region", pop(k.regions[0]))]));
+    return '<div class="sheet-scrim rp-scrim"><div class="sheet"><div class="sheet-head"><h2>' + (checking ? "Checking " + esc(k.name) : "Add a host provider") + "</h2>" + iconBtn("close", "Close", { set: "pool=pool" }) + '</div><div class="sheet-body">' + body + '</div><div class="sheet-foot">' + btn("Cancel", { variant: "quiet", set: "pool=pool" }) + (checking ? btn("Add", { variant: "primary", disabled: true }) : btn("Check and Add", { variant: "primary", set: "pool=checking" })) + "</div></div></div>";
+  }
+  function domainSheet() {
+    const k = DOMAIN_PROVIDERS.cloudflare;
+    return '<div class="sheet-scrim rp-scrim"><div class="sheet"><div class="sheet-head"><h2>Add a domain provider</h2>' + iconBtn("close", "Close", { set: "pool=pool" }) + '</div><div class="sheet-body"><div class="kgrid"><button type="button" class="kcard on" aria-pressed="true">' + icon(k.glyph) + "<b>" + esc(k.name) + "</b><span>driver " + esc(k.driver) + "</span></button></div>" + group("", [row("Name", field("Cloudflare · tonypine", { width: 280 }))].concat(credentialRows(k))) + '</div><div class="sheet-foot">' + btn("Cancel", { variant: "quiet", set: "pool=pool" }) + btn("Check and Add", { variant: "primary", set: "pool=pool&poolSel=cloudflare-tonypine" }) + "</div></div></div>";
+  }
+  const USER_DATA = "#cloud-config\npackages: [docker.io, caddy]\nruncmd:\n  - curl -fsSL https://symphony.local/agent/install | sh\n  - symphony-agent enrol --token sy_enrol_7Qf…R2 --via tunnel\n";
+  function machineSheet() {
+    return '<div class="sheet-scrim rp-scrim"><div class="sheet"><div class="sheet-head"><h2>Add a machine</h2>' + iconBtn("close", "Close", { set: "pool=pool" }) + '</div><div class="sheet-body">' +
+      group("", [row("Name", field("windows-vm-2", { width: 280 })), row("Enrolment token", mono("sy_enrol_7Qf…R2") + " " + text("one use, expires in 59 min", "quiet"))]) +
+      '<h3 class="zone-title">Boot an Ubuntu cloud image with this user-data</h3><pre class="udata">' + esc(USER_DATA) + "</pre>" +
+      group("", [line('<span class="act">' + dot("working", true) + "<span>Waiting for the machine to enrol…</span></span>")]) +
+      '</div><div class="sheet-foot">' + btn("Close", { variant: "quiet", set: "pool=pool" }) + btn("Copy user-data", { variant: "primary", glyph: "code" }) + "</div></div></div>";
   }
   function settingsPage() {
-    const content = S.pool === "pool" ? '<div class="st-pool"><aside class="rp-list"><h3 class="zone-title">In use</h3><div class="ini-list">' + POOL.filter((p) => p.hosts.length).map(poolCard).join("") + '</div><h3 class="zone-title">Not in use</h3><div class="ini-list">' + POOL.filter((p) => !p.hosts.length).map(poolCard).join("") + '</div><div class="rp-add">' + btn("Add Provider…", { glyph: "plus", size: "sm", set: "pool=adding" }) + "</div></aside>" + poolDetail(POOL.find((p) => p.id === S.poolSel)) + "</div>" : poolEmpty();
-    return '<div class="rp st"><div class="rp-split st-split">' + settingsMenu() + '<div class="rp-content st-content">' + content + "</div></div>" + (S.pool === "adding" || S.pool === "checking" ? addSheet(S.pool === "checking") : "") + "</div>";
+    const sel = accountOf(S.poolSel) || DOMAIN_ACCOUNTS.find((a) => a.id === S.poolSel) || PROVIDER_ACCOUNTS[0];
+    const detail = DOMAIN_ACCOUNTS.some((a) => a.id === sel.id) ? domainDetail(sel) : providerDetail(sel);
+    const lists = '<aside class="rp-list"><h3 class="zone-title">Hosts</h3><div class="ini-list">' + PROVIDER_ACCOUNTS.map((a) => accountCard(a, "host")).join("") + '</div><div class="rp-add">' + btn("Add a Host Provider…", { glyph: "plus", size: "sm", set: "pool=adding" }) + "</div>" +
+      '<h3 class="zone-title">Domains</h3><div class="ini-list">' + DOMAIN_ACCOUNTS.map((a) => accountCard(a, "domain")).join("") + '</div><div class="rp-add">' + btn("Add a Domain Provider…", { glyph: "plus", size: "sm", set: "pool=domain" }) + "</div></aside>";
+    const content = S.pool === "empty" ? poolEmpty() : '<div class="st-pool">' + lists + detail + "</div>";
+    const sheet = S.pool === "adding" || S.pool === "checking" ? addSheet(S.pool === "checking") : S.pool === "domain" ? domainSheet() : S.pool === "machine" ? machineSheet() : "";
+    return '<div class="rp st"><div class="rp-split st-split">' + settingsMenu() + '<div class="rp-content st-content">' + content + "</div></div>" + sheet + "</div>";
   }
 
   /* ---------- Render and wiring ---------- */
@@ -308,11 +395,23 @@
   function apply(spec) {
     spec.split("&").forEach((kv) => { const i = kv.indexOf("="); set(kv.slice(0, i), kv.slice(i + 1)); });
     if (S.infra === "provisioning") { S.provisioned = 0; clearTimeout(timer); tick(); } else clearTimeout(timer);
-    if (S.pool === "checking") { clearTimeout(timer); timer = setTimeout(() => { S.pool = "pool"; S.poolSel = "magalu-main"; render(); }, 3200); }
+    if (S.pool === "checking") { clearTimeout(timer); timer = setTimeout(() => { S.pool = "pool"; S.poolSel = S.addKind === "magalu" ? "magalu-main" : "locaweb-tonypine"; render(); }, 3200); }
     render();
   }
   function tick() {
-    timer = setTimeout(() => { S.provisioned++; if (S.provisioned >= PROV_STEPS.length) { S.infra = "healthy"; const r = repo(); r.host = S.draft.newHost ? "br-se1-c" : S.draft.host; r.provider = S.draft.provider; r.domain = S.draft.domain; r.envs = ["staging"]; r.version = "v1 · 7c1e9a0"; r.deployed = "just now"; r.state = "done"; r.status = "Flowing"; if (S.draft.newHost) HOSTS["br-se1-c"] = { provider: S.draft.provider, size: SIZES.find((s) => s.id === S.draft.size).spec, region: "br-se1", projects: [r.key], mem: 12, disk: 9, price: SIZES.find((s) => s.id === S.draft.size).price, up: "1 min" }; else HOSTS[r.host].projects.push(r.key); render(); return; } render(); tick(); }, 900);
+    timer = setTimeout(() => {
+      S.provisioned++;
+      if (S.provisioned >= planSteps(S.draft).length) {
+        const r = repo(); const d = S.draft;
+        const host = d.newHost ? "br-se1-c" : d.host;
+        if (d.newHost) HOSTS[host] = { account: d.account, createdBy: "symphony", region: "br-se1", size: d.size, spec: providerOf(accountOf(d.account)).sizes.find((s) => s.id === d.size).spec, price: providerOf(accountOf(d.account)).sizes.find((s) => s.id === d.size).price, ingress: "public_ip", ip: "201.23.4.9", agent: "0.1.4", heartbeat: "1 s ago", mem: 9, disk: 6, up: "2 min" };
+        r.environments = r.environments.filter((e) => e.name !== d.name).concat([{ name: d.name, host: host, domain: d.domain, revision: 1, savedBy: "tony", savedAt: "just now", applied: 1, status: "live", tree: "7c1e9a0", deployed: "just now" }]);
+        r.services = Object.assign({}, d.services); r.domainAccount = "cloudflare-tonypine";
+        r.infra = "live"; S.infra = ""; r.state = "done"; r.status = "Flowing";
+        render(); return;
+      }
+      render(); tick();
+    }, 900);
   }
   document.addEventListener("click", (e) => {
     const t = e.target.closest("[data-set]");
@@ -326,11 +425,11 @@
   bench.repo.innerHTML = REPOS.map((r) => '<option value="' + r.key + '">' + esc(r.name) + "</option>").join("");
   bench.section.innerHTML = SECTIONS.map((s) => '<option value="' + s[0] + '">' + esc(s[1]) + "</option>").join("");
   bench.infra.innerHTML = '<option value="">As the repo is</option>' + INFRA_STATES.map((s) => '<option value="' + s[0] + '">' + esc(s[1]) + "</option>").join("");
-  Object.keys(bench).forEach((k) => bench[k].addEventListener("change", () => { if (k === "repo") S.infra = ""; apply(k + "=" + bench[k].value); }));
+  Object.keys(bench).forEach((k) => bench[k].addEventListener("change", () => { if (k === "repo") S.infra = ""; if (k === "pool" && bench.pool.value === "machine") S.poolSel = "owned"; apply(k + "=" + bench[k].value); }));
   function syncBench() {
     bench.page.value = S.page; bench.repo.value = S.repo; bench.section.value = S.section; bench.infra.value = S.infra; bench.pool.value = S.pool;
     document.querySelectorAll(".bench [data-for]").forEach((l) => { l.hidden = l.getAttribute("data-for") !== S.page; });
-    $("#bNote").textContent = S.page === "repos" ? "Click through: Set Up Infrastructure → provider → host → shape → Provision." : "Add Provider… opens the sheet; Check and Add runs the check and lands in the pool.";
+    $("#bNote").textContent = S.page === "repos" ? "Click through: Add an Environment → provider → host → environment → Save → Apply." : "Add a Host Provider… → Check and Add; Owned → Add a machine… shows the user-data.";
   }
   render();
 })();
