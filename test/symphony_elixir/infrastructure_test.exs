@@ -133,6 +133,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       for entity <- @entities do
         assert entity.table() in :mnesia.system_info(:tables)
         assert entity |> Entity.new(%{}, DateTime.utc_now()) |> Map.keys() |> Enum.sort() == Enum.sort(entity.fields() ++ Entity.stamps())
+        assert entity.append_only?() == entity in [EnvironmentRevision, HostReport]
       end
 
       assert Entity.data(%{at: ~U[2026-12-03 06:12:40Z], list: [%{a: 1}]}) == %{"at" => ~U[2026-12-03 06:12:40Z], "list" => [%{"a" => 1}]}

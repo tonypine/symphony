@@ -74,6 +74,11 @@ defmodule SymphonyElixir.Infrastructure.SecretsTest do
       refute status =~ inspect(@key)
     end
 
+    test "with no options, the store starts under its own name, the one the app runs" do
+      assert {:error, {:already_started, pid}} = Store.start_link()
+      assert pid == Process.whereis(Store)
+    end
+
     test "a store that is not running says so" do
       assert {:error, :secret_store_not_started} = Store.fetch("sec_1", :no_such_store)
     end
