@@ -71,4 +71,46 @@ final class RepoInfrastructureViewTests: XCTestCase {
         }
         XCTAssertLessThan(Double(named), 600, "the names fit the laptop's content")
     }
+
+    /// The Situation line after a Save (c13): who saved it and when are drawn whole, from a laptop's narrow content
+    /// to a desktop's wide one; where the line is too narrow for the buttons beside it, they go under it.
+    func testTheHeadLineAfterSaveKeepsWhoSavedItAndWhenAtTheLaptopAndDesktopWidths() {
+        let saved = RepoInfrastructure.Situation(
+            status: .you, word: "Revision 1 saved", cause: "production on br-se1-a · not applied yet", age: "by admin · 0 s ago",
+            live: false
+        )
+        let whole = fittingSize(InfrastructureSituationLine(situation: saved).fixedSize())
+        XCTAssertLessThan(Double(whole.width), 520, "the whole line fits the laptop's content")
+        let control = DesignTokens.ReposPage.rowControl.height
+        for width in stride(from: 360.0, through: 1200.0, by: 40.0) {
+            let head = InfrastructureHeadLine(situation: saved, editable: nil, actions: .none)
+            let size = fittingSize(head.frame(width: width))
+            XCTAssertLessThanOrEqual(Double(size.width), width + 0.5, "no wider than \(width) pt")
+            XCTAssertLessThanOrEqual(Double(size.height), 2 * control + DesignTokens.Space.s3 + 1, "at most two lines at \(width) pt")
+            if width >= 520 {
+                let line = fittingSize(InfrastructureSituationLine(situation: saved).frame(width: width))
+                XCTAssertEqual(Double(line.height), Double(whole.height), accuracy: 0.5, "one line at \(width) pt")
+            }
+        }
+        // Too narrow for all of it, the place is cut short and who and when stay whole.
+        let narrow = fittingSize(InfrastructureSituationLine(situation: saved).frame(width: 300))
+        XCTAssertEqual(Double(narrow.height), Double(whole.height), accuracy: 0.5)
+        XCTAssertGreaterThan(Double(whole.width), 300 + 1)
+    }
+
+    /// An environment's line keeps its host, its revision and its state whole at a laptop's content width (QA saw
+    /// windows-vm · o… and staging….com.br).
+    func testAnEnvironmentLineKeepsItsCellsWholeAtTheLaptopWidth() {
+        let row = RepoInfrastructure.EnvironmentRow(
+            id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm · owned",
+            revision: "r2", state: "Live · 4 h ago", tryAgain: false
+        )
+        let ideal = fittingSize(InfrastructureEnvironmentLine(row: row).fixedSize())
+        XCTAssertLessThan(Double(ideal.width), 520, "the whole line fits the laptop's content")
+        for width in stride(from: 520.0, through: 1200.0, by: 40.0) {
+            let size = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: width))
+            XCTAssertEqual(Double(size.height), Double(ideal.height), accuracy: 0.5, "one line at \(width) pt")
+            XCTAssertLessThanOrEqual(Double(size.width), width + 0.5, "no wider than \(width) pt")
+        }
+    }
 }

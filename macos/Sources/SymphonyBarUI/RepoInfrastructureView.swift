@@ -515,7 +515,6 @@ struct InfrastructureServiceTile: View {
                     Text(service.what)
                         .textStyle(.secondary)
                         .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: DesignTokens.Space.s2)
@@ -592,23 +591,10 @@ struct InfrastructureEnvironmentsView: View {
     var body: some View {
         let featured = section.featured(repository)
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            HStack(alignment: .center, spacing: DesignTokens.Space.s3) {
-                if let situation = section.situation(repository) {
-                    ProviderSituationLine(state: situation.state, oneLine: true)
-                    .qaPart("situation")
-                }
-                Spacer(minLength: DesignTokens.Space.s2)
-                if let editable = featured ?? section.environments(of: repository).first {
-                    Button(RepoInfrastructure.editTitle) { actions.edit(editable) }
-                        .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
-                        .fixedSize()
-                        .qaPart("edit-environment")
-                }
-                Button(RepoInfrastructure.addAnotherTitle, action: actions.add)
-                    .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "plus")
-                    .fixedSize()
-                    .qaPart("add-environment")
-            }
+            InfrastructureHeadLine(
+                situation: section.situation(repository), editable: featured ?? section.environments(of: repository).first,
+                actions: actions
+            )
             if let (_, cause) = section.failure(repository) {
                 SettingsGroup {
                     SettingsLine {
@@ -666,6 +652,89 @@ struct InfrastructureEnvironmentsView: View {
                 .qaName(QAElementNames.infrastructureWhere)
             }
         }
+    }
+}
+
+/// The head: where the environments stand, then Edit Environment… and Add an Environment…. Where the line is too
+/// narrow for both, the buttons go under the situation, so the situation keeps its whole line.
+struct InfrastructureHeadLine: View {
+    let situation: RepoInfrastructure.Situation?
+    let editable: InfrastructureEnvironment?
+    let actions: RepoInfrastructureActions
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: DesignTokens.Space.s3) {
+                line.fixedSize()
+                Spacer(minLength: DesignTokens.Space.s2)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
+                line
+                HStack(spacing: DesignTokens.Space.s3) {
+                    Spacer(minLength: 0)
+                    buttons
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var line: some View {
+        if let situation {
+            InfrastructureSituationLine(situation: situation)
+                .qaPart("situation")
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if let editable {
+            Button(RepoInfrastructure.editTitle) { actions.edit(editable) }
+                .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
+                .fixedSize()
+                .qaPart("edit-environment")
+        }
+        Button(RepoInfrastructure.addAnotherTitle, action: actions.add)
+            .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "plus")
+            .fixedSize()
+            .qaPart("add-environment")
+    }
+}
+
+/// The situation on one line: its glyph and word, where (cut short first when the line is narrow), then who and when,
+/// which always show.
+struct InfrastructureSituationLine: View {
+    let situation: RepoInfrastructure.Situation
+
+    var body: some View {
+        let tokens = DesignTokens.ProvidersPage.self
+        let state = situation.state
+        HStack(alignment: .firstTextBaseline, spacing: tokens.situationGap) {
+            Image(systemName: state.status.symbol)
+                .resizable()
+                .scaledToFit()
+                .frame(width: tokens.glyph, height: tokens.glyph)
+                .foregroundStyle(state.status.tint)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + tokens.glyph / 4 }
+            Text(state.word)
+                .fontWeight(.semibold)
+                .foregroundStyle(state.status.text)
+                .fixedSize()
+            if let cause = situation.cause, !cause.isEmpty {
+                Text(cause)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            if let age = situation.age {
+                Text(age)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .fixedSize()
+                    .layoutPriority(1)
+            }
+        }
+        .textStyle(.body)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.spoken)
     }
 }
 
@@ -765,44 +834,59 @@ struct InfrastructureEnvironmentLine: View {
 
     var body: some View {
         SettingsLine {
-            HStack(spacing: DesignTokens.Space.s4) {
-                HStack(spacing: DesignTokens.Space.s2) {
-                    StatusDot(row.status, live: row.live)
-                    Text(row.name)
-                        .textStyle(.rowTitle)
-                        .foregroundStyle(DesignTokens.TextColor.primary.color)
-                }
-                .frame(minWidth: DesignTokens.RepoInfrastructure.nameWidth, alignment: .leading)
-                if let domain = row.domain {
-                    Text(domain)
-                        .textStyle(.mono)
-                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                        .truncationMode(.middle)
-                }
-                Text(row.host)
-                    .textStyle(.body)
-                    .foregroundStyle(DesignTokens.TextColor.primary.color)
-                Text(row.revision)
-                    .textStyle(.body)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                Spacer(minLength: DesignTokens.Space.s2)
-                Text(row.state)
-                    .textStyle(.body)
-                    .foregroundStyle(row.status == .problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
-                    .fixedSize()
-                if row.tryAgain {
-                    Button(RepoInfrastructure.tryAgainTitle) {}
-                        .directorButton(.primary, size: DesignTokens.ReposPage.rowControl, disabledReason: RepoInfrastructure.tryAgainReason)
-                        .help(RepoInfrastructure.tryAgainReason)
-                        .fixedSize()
-                        .qaPart("try-again")
-                }
+            ViewThatFits(in: .horizontal) {
+                cells(gap: DesignTokens.Space.s4, nameWidth: DesignTokens.RepoInfrastructure.nameWidth)
+                cells(gap: DesignTokens.Space.s3, nameWidth: nil)
             }
-            .lineLimit(1)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
         .qaName(QAElementNames.infrastructureEnvironment(row.name))
+    }
+
+    /// The cells at their own width; the domain alone is cut short, in its middle, when even the tighter line is too
+    /// narrow.
+    private func cells(gap: Double, nameWidth: Double?) -> some View {
+        HStack(spacing: gap) {
+            HStack(spacing: DesignTokens.Space.s2) {
+                StatusDot(row.status, live: row.live)
+                Text(row.name)
+                    .textStyle(.rowTitle)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .fixedSize()
+            }
+            .frame(minWidth: nameWidth, alignment: .leading)
+            if let domain = row.domain {
+                Text(domain)
+                    .textStyle(.mono)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .truncationMode(.middle)
+            }
+            Text(row.host)
+                .textStyle(.body)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .fixedSize()
+                .layoutPriority(1)
+            Text(row.revision)
+                .textStyle(.body)
+                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                .fixedSize()
+                .layoutPriority(1)
+            Spacer(minLength: DesignTokens.Space.s2)
+            Text(row.state)
+                .textStyle(.body)
+                .foregroundStyle(row.status == .problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
+                .fixedSize()
+                .layoutPriority(1)
+            if row.tryAgain {
+                Button(RepoInfrastructure.tryAgainTitle) {}
+                    .directorButton(.primary, size: DesignTokens.ReposPage.rowControl, disabledReason: RepoInfrastructure.tryAgainReason)
+                    .help(RepoInfrastructure.tryAgainReason)
+                    .fixedSize()
+                    .qaPart("try-again")
+            }
+        }
+        .lineLimit(1)
     }
 }
 
