@@ -397,8 +397,10 @@ defmodule SymphonyElixir.TicketCreationTest do
     test "a parent with no Linear issue, a repo with no team, an unknown repo and an unknown owner" do
       put_record!("parent-1", "TP-1", %{title: "Local", references: []})
       put_record!("ghost-child", "TP-9", %{parent: %{identifier: "TP-404", title: "Gone"}})
-      issue_id = create!(%{parent: "TP-1"})
+      # The repo routes no team when the ticket is filed, so its record holds none either.
       Application.put_env(:symphony_elixir, :ticket_creation_teams, [])
+      issue_id = create!(%{parent: "TP-1"})
+      assert %{team: nil} = stored(issue_id)
 
       log = capture_log(fn -> assert {:error, {:linear_team_unknown, _repo}} = LinearCopy.create(issue_id, @linear_opts) end)
       assert log =~ "Linear copy not created yet"
@@ -603,6 +605,39 @@ defmodule SymphonyElixir.TicketCreationTest do
 
       assert %{candidates: [%Issue{id: id}]} = Candidates.from_records(repo_key, [stored], Config.settings!())
       assert id == record.issue_id
+    end
+
+    test "SY-10: a ticket filed through the control API holds, from its filing, the team and project its Linear copy goes to" do
+      issue_id = create!()
+      assert %{team: %{key: "ACME"}} = stored(issue_id)
+
+      assert :ok = LinearCopy.create(issue_id, @linear_opts)
+      assert_received {:create_issue, %{team: "ACME"}}
+    end
+
+    test "SY-10: a filing that names no team or project holds the repo's first routed team and first project; a named one is kept",
+         %{repo_key: repo_key} do
+      repo = fn _key -> {:ok, %{name: "ops", projects: ["ops-board", "other"]}} end
+      target = [repo: repo, routed_teams: fn %{name: "ops"} -> ["OPS", "ACME"] end]
+
+      {:ok, %{issue_id: issue_id}} = TicketCreation.file(filing(repo_key), [linear: :later] ++ target)
+      assert %{team: %{key: "OPS"}, project: %{slug_id: "ops-board"}} = stored(issue_id)
+
+      # The record and its Linear copy agree.
+      assert :ok = LinearCopy.create(issue_id, Keyword.merge(@linear_opts, target))
+      assert_received {:create_issue, %{team: "OPS", project: "ops-board"}}
+
+      named = filing(repo_key, %{team: %{key: "WEB"}, project: %{id: "proj-7"}})
+      {:ok, %{issue_id: named_id}} = TicketCreation.file(named, [linear: :later] ++ target)
+      assert %{team: %{key: "WEB"}, project: %{id: "proj-7"}} = stored(named_id)
+
+      # A named team with no project gets the repo's first project.
+      {:ok, %{issue_id: team_only}} = TicketCreation.file(filing(repo_key, %{team: %{key: "WEB"}}), [linear: :later] ++ target)
+      assert %{team: %{key: "WEB"}, project: %{slug_id: "ops-board"}} = stored(team_only)
+
+      # A repo with no routed team leaves both as the filing named them.
+      {:ok, %{issue_id: bare}} = TicketCreation.file(filing(repo_key), linear: :later, repo: fn _key -> {:error, :unknown} end)
+      assert %{team: nil, project: nil} = stored(bare)
     end
 
     test "its Linear issue goes to the team, project and owner on the record, with its labels and state", %{repo_key: repo_key} do

@@ -472,12 +472,37 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert_received {:memory_tracker_state_update, _parent, @waiting}
     end
 
-    test "a ticket with no team, and a plan that can't take the identifiers, fail the split" do
+    test "SY-10: a ticket whose record holds no team splits into the repo's first routed team and project", ctx do
+      # A ticket filed through the control API before filing stored its team (SY-7).
+      :ok = RunStore.update_ticket_state(ctx.issue_id, %{team: nil, project: nil})
+      teamless = %{ctx.issue | team: nil, project: nil}
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [teamless])
+      write!(ctx)
+      repo = fn _key -> {:ok, %{name: "default", projects: ["board"]}} end
+      opts = [repo: repo, routed_teams: fn %{name: "default"} -> ["ROUTED"] end]
+      parent = ctx.issue.identifier
+
+      assert Tree.split("default", teamless, opts ++ @later) == :ok
+      assert [%{identifier: first}, %{identifier: second}] = TicketPlan.current(ctx.issue_id).sub_tickets
+
+      for identifier <- [first, second] do
+        child = TicketState.normalize(RunStore.get_ticket_state(id_of(identifier)))
+        assert %{team: %{key: "ROUTED"}, project: %{slug_id: "board"}, parent: %{identifier: ^parent}} = child
+      end
+
+      # A project the parent holds is kept.
+      kept = %{teamless | project: %{id: "p1"}}
+      assert {:ok, child} = Tree.create("default", kept, %{key: "s3", title: "The rest", ask: "Do it.", after: []}, opts ++ @later)
+      assert %{team: %{key: "ROUTED"}, project: %{id: "p1"}} = TicketState.normalize(RunStore.get_ticket_state(child.id))
+    end
+
+    test "a ticket with no team in a repo with none, and a plan that can't take the identifiers, fail the split" do
       teamless = %Issue{id: "tree-teamless", identifier: "TREE-0", title: "No team", state: "Todo"}
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [teamless])
       {:ok, _event} = TicketPlan.write("default", teamless.id, Map.merge(plan(two()), %{reason: "Grooming", by: "grooming"}))
 
-      assert Tree.split("default", teamless) == {:error, "sub-ticket s1 could not be created: the ticket's team is not known"}
+      assert Tree.split("default", teamless, routed_teams: fn _repo -> [] end) ==
+               {:error, "sub-ticket s1 could not be created: the repo \"default\" has no team Symphony can file in"}
 
       # With no repo key no sub-ticket can be created; one that names its own repo is, but its
       # identifier can't be written on the plan.
@@ -978,10 +1003,11 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     end
 
     test "sub-tickets it wanted that could not be created ask the person at once", ctx do
-      # The ticket's team is not known, so no sub-ticket can be filed.
+      # The ticket's team is not known and its repo routes none, so no sub-ticket can be filed.
       :ok = RunStore.update_ticket_state(ctx.issue_id, %{team: nil})
       ctx = %{ctx | parent: %{ctx.parent | team: nil}}
-      log = capture_log(fn -> assert final(ctx, answered(%{"done" => false, "tree" => [add("The docs")]})) == :ok end)
+      no_team = [routed_teams: fn _repo -> [] end]
+      log = capture_log(fn -> assert final(ctx, answered(%{"done" => false, "tree" => [add("The docs")]}), no_team) == :ok end)
       assert log =~ "The Conductor's add was not carried out"
 
       assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})

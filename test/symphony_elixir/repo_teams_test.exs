@@ -136,6 +136,37 @@ defmodule SymphonyElixir.RepoTeamsTest do
     end
   end
 
+  describe "filing_target/2" do
+    test "the repo's first routed team and first project; :error when it has no team or is not configured" do
+      repo = fn _key -> {:ok, %{name: "ops", projects: ["board", "other"]}} end
+      two = fn _repo -> ["OPS", "WEB"] end
+      assert RepoTeams.filing_target("ops", repo: repo, routed_teams: two) == {:ok, "OPS", %{slug_id: "board"}}
+
+      no_projects = fn _key -> {:ok, %{name: "ops"}} end
+      assert RepoTeams.filing_target("ops", repo: no_projects, routed_teams: fn _repo -> ["OPS"] end) == {:ok, "OPS", nil}
+
+      assert RepoTeams.filing_target("ops", repo: repo, routed_teams: fn _repo -> [] end) == :error
+      assert RepoTeams.filing_target("no-such-repo") == :error
+    end
+  end
+
+  defmodule UnreadableTracker do
+    def team_workflow_states(_team), do: {:error, :timeout}
+    def team_labels(_team), do: {:error, :timeout}
+    def projects_and_teams, do: {:error, :timeout}
+  end
+
+  describe "cached_teams/2" do
+    test "each team with the repos routed to it, in order; a failed read stops it", %{repo_key: key} do
+      cache = TeamCache.new(ttl_ms: 60_000)
+      repos = [%{name: "a", team: "TP"}, %{name: "b", team: "OPS"}, %{name: "c", team: "TP"}, %{name: "c", team: "TP"}]
+      assert RepoTeams.cached_teams(repos, cache) == {:ok, [{"TP", ["a", "c"]}, {"OPS", ["b"]}]}
+
+      unreadable = TeamCache.new(ttl_ms: 60_000, tracker: UnreadableTracker)
+      assert RepoTeams.cached_teams([%{name: key, projects: ["Symphony"]}], unreadable) == {:error, :timeout}
+    end
+  end
+
   describe "issue_teams/1" do
     test "the teams of the last poll under the repo's current route", %{repo_key: key} do
       repo = %{name: key, team: nil, projects: ["Symphony"]}

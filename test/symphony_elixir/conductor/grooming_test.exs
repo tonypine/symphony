@@ -395,17 +395,18 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
     end
 
     test "a split that keeps failing is tried again, then the person is asked", ctx do
-      # A ticket whose team Symphony does not know gets no sub-ticket: there is no team to file in.
+      # A ticket with no team, in a repo with no routed team, gets no sub-ticket: there is no team to file in.
       teamless = %{ctx.issue | team: nil}
       split = planned(%{"shape" => "split", "sub_tickets" => subs()})
+      no_team = [routed_teams: fn _repo -> [] end]
 
-      log = capture_log(fn -> assert Conductor.run(plan(ctx), teamless, turn: turn(split), worker_host: "elsewhere") == :again end)
+      log = capture_log(fn -> assert Conductor.run(plan(ctx), teamless, [turn: turn(split), worker_host: "elsewhere"] ++ no_team) == :again end)
       assert log =~ "Grooming could not split the ticket issue_id=#{ctx.issue_id}"
-      assert log =~ "sub-ticket s1 could not be created: the ticket's team is not known"
+      assert log =~ "sub-ticket s1 could not be created: the repo \"default\" has no team Symphony can file in"
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
 
-      capture_log(fn -> assert Conductor.run(plan(ctx), teamless, turn: no_turn()) == :again end)
-      capture_log(fn -> assert Conductor.run(plan(ctx), teamless, turn: no_turn()) == :held end)
+      capture_log(fn -> assert Conductor.run(plan(ctx), teamless, [turn: no_turn()] ++ no_team) == :again end)
+      capture_log(fn -> assert Conductor.run(plan(ctx), teamless, [turn: no_turn()] ++ no_team) == :held end)
 
       assert [%{title: "The sub-tickets could not be created"}] = Questions.open({:ticket, "default", ctx.issue_id})
       assert length(status_notes(ctx.issue_id)) == 3
