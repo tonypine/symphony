@@ -78,8 +78,6 @@ in the code. Then answer:
   ask or plan names light mode (or the other appearance), a small window or a specific size, or the
   change is to how the app adapts to its appearance or window size. Otherwise the briefs name
   nothing but the target.
-- `notes`: anything the review must know (a step outside QA's reach, a risk you saw in the diff, a
-  step a named test proves that you think QA should still look at).
 
 How to group the briefs:
 

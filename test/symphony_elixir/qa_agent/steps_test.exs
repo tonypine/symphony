@@ -221,8 +221,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       %{
         needs_app: true,
         walk: for(number <- numbers, do: %{step: number, where: "Page #{number}", do: "Open it", expect: "It shows", screenshots: ["page-#{number}"]}),
-        screens: [%{screen: "Home", where: "the main window", why: "the ticket's new page"}],
-        notes: "Look at the button."
+        screens: [%{screen: "Home", where: "the main window", why: "the ticket's new page"}]
       },
       extra
     )

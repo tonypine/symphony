@@ -4612,7 +4612,7 @@ phases:
             mode: orchestrated
             session: lead
             effort: high
-            answer: {needs_app: boolean, walk: list, screens: list, notes: string}
+            answer: {needs_app: boolean, walk: list, screens: list}
           - {id: launch, title: Launch the app, mode: machine, command: "symphony:qa_launch", timeout_ms: 300000, on_fail: quit}
           - id: walk
             title: Walk a step

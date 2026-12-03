@@ -87,8 +87,7 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
           %{},
           "not a brief"
         ],
-        "screens" => [%{"screen" => "Settings", "where" => ["Open", "Settings"]}, %{"screen" => "Inbox", "why" => "changed", "where" => "the window"}, "Menu", %{}],
-        "notes" => "Careful."
+        "screens" => [%{"screen" => "Settings", "where" => ["Open", "Settings"]}, %{"screen" => "Inbox", "why" => "changed", "where" => "the window"}, "Menu", %{}]
       }
 
       skips = [%{title: "Wide pass", why: "nothing on screen"}]
@@ -109,16 +108,15 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
       assert plan.summary =~ "QA plan. Needs the app: no."
       assert plan.summary =~ "- Step 1: Settings; Open it; expect It shows"
       assert plan.summary =~ "Screens:\n- Settings\n- Inbox\n- Menu"
-      assert plan.summary =~ "Notes: Careful."
       valid!(%{plan: plan})
     end
 
     test "an empty plan and an oversized one stay within the bounds" do
       empty = StepPayload.plan(%{}, [])
-      assert %{checks: [], skips: [], summary: "QA plan. Needs the app: no.\nWalk: nothing.\nScreens: none.\nNotes: "} = empty
+      assert %{checks: [], skips: [], summary: "QA plan. Needs the app: no.\nWalk: nothing.\nScreens: none."} = empty
 
       walk = for n <- 1..60, do: %{"step" => n, "where" => String.duplicate("w", 300), "expect" => String.duplicate("x", 900)}
-      big = StepPayload.plan(%{"needs_app" => true, "walk" => walk, "notes" => String.duplicate("n", 5_000)}, [%{title: String.duplicate("t", 300), why: String.duplicate("y", 900)}])
+      big = StepPayload.plan(%{"needs_app" => true, "walk" => walk}, [%{title: String.duplicate("t", 300), why: String.duplicate("y", 900)}])
 
       assert length(big.checks) == 40
       assert Enum.all?(big.checks, &(String.length(&1.title) <= 120 and String.length(&1.expect) <= 400))
