@@ -27,8 +27,10 @@ defmodule SymphonyElixir.Infrastructure.Store do
   @doc "Every record of `entity`, oldest first by `created_at`, then `id`."
   @spec all(module()) :: [Entity.record()]
   def all(entity) do
-    entity.table()
-    |> :mnesia.foldl(fn {_table, _id, record}, acc -> [record | acc] end, [])
+    collect = fn {_table, _id, record}, acc -> [record | acc] end
+
+    collect
+    |> :mnesia.foldl([], entity.table())
     |> Enum.sort_by(&{&1.created_at, &1.id})
   end
 
