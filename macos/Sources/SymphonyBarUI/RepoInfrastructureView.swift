@@ -701,7 +701,7 @@ struct InfrastructureServiceChip: View {
         let tokens = DesignTokens.RepoInfrastructure.self
         HStack(spacing: tokens.serviceGap) {
             Image(systemName: service.service.symbol)
-                .font(.system(size: tokens.serviceGlyph))
+                .textStyle(.label)
                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                 .accessibilityHidden(true)
             if named {

@@ -1724,7 +1724,6 @@ public enum DesignTokens {
         public static let serviceGap: Double = 6
         public static let serviceLeading: Double = 8
         public static let serviceTrailing: Double = 10
-        public static let serviceGlyph: Double = 13
         public static let servicesGap = Space.s2
         /// The Services row's label keeps this width; the chips take the rest of the line first.
         public static let servicesLabelWidth: Double = 80
