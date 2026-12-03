@@ -30,7 +30,9 @@ final class ReposPageViewTests: XCTestCase {
     }
 
     private var page: ReposPage {
-        ReposPage(window: ReposWindow(chip: .running, content: .repos([web, broken])), queued: ["web-shop": 4])
+        ReposPage(
+            window: ReposWindow(chip: .running, content: .repos([web, broken]), issueStates: .defaults), queued: ["web-shop": 4]
+        )
     }
 
     private func fittingSize(_ view: some View) -> CGSize {
@@ -54,6 +56,7 @@ final class ReposPageViewTests: XCTestCase {
             let repo = try XCTUnwrap(page.selected("web-shop"))
             let groups = page.groups(repo, section: section)
             XCTAssertFalse(groups.isEmpty, section.title)
+            if section == .linear { XCTAssertEqual(groups[0].rows.last?.label, ReposPage.statesLabel, "the shared states draw last") }
             let size = fittingSize(RepoSectionView(repo: repo, groups: groups, state: ReposPageState(), actions: .none).frame(width: 600))
             XCTAssertGreaterThan(size.height, 0, section.title)
             let screen = ReposPageView(page: page, selection: "web-shop", section: section, actions: .none, scrolls: false)

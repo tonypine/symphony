@@ -192,9 +192,12 @@ public struct ReposPage: Equatable {
     /// Tickets waiting for a slot, by repo key.
     public var queued: [String: Int]
     public var canStart: Bool
+    /// The Linear states every repo shares, shown in each repo's Linear section.
+    public var issueStates: IssueStates?
 
     public init(window: ReposWindow = ReposWindow(), queued: [String: Int] = [:], canStart: Bool = false) {
         content = window.content
+        issueStates = window.issueStates
         self.queued = queued
         self.canStart = canStart
     }
@@ -204,6 +207,9 @@ public struct ReposPage: Equatable {
     public static let connectionTitle = "Connection"
     public static let disconnectHelp = "Remove the repo from symphony.yml. No folder is deleted."
     public static let previewTitle = "Preview"
+    /// The Linear section's row of the states every repo shares.
+    public static let statesLabel = "States"
+    public static let statesDetail = "Picked up → done. The same for every repo, set in symphony.yml."
     public static let stopTitle = "Stop"
     /// Why a Stop is off while one is on its way.
     public static let stoppingReason = "Stopping the run…"
@@ -312,7 +318,7 @@ public struct ReposPage: Equatable {
     public func groups(_ repo: RepoDetail, section: RepoSection) -> [RepoGroup] {
         switch section {
         case .source: Self.sourceGroups(repo)
-        case .linear: [Self.linearGroup(repo)]
+        case .linear: [Self.linearGroup(repo, states: issueStates)]
         case .workflow: Self.workflowGroups(repo, canStart: canStart)
         case .review: [Self.reviewGroup(repo)]
         }
@@ -356,12 +362,16 @@ public struct ReposPage: Equatable {
         return groups
     }
 
-    /// The route's team, projects, labels and assignee, under the sentence that says which issues go to the repo.
-    static func linearGroup(_ repo: RepoDetail) -> RepoGroup {
+    /// The route's team, projects, labels and assignee, then the states every repo shares, under the sentence that says
+    /// which issues go to the repo.
+    static func linearGroup(_ repo: RepoDetail, states: IssueStates?) -> RepoGroup {
         let routing = repo.routing
         let byLabel = Dictionary(routing.fields.map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
         let order = ["Team", "Project", "Projects", "Label", "Labels", "Assignee"]
-        let rows = order.compactMap { byLabel[$0].map(RepoRow.init) }
+        var rows = order.compactMap { byLabel[$0].map(RepoRow.init) }
+        if let states {
+            rows.append(RepoRow(statesLabel, value: states.line, detail: statesDetail))
+        }
         let footer = [routing.sentence, routing.defaultLine].compactMap { $0 }.joined(separator: " ")
         return RepoGroup(EditRepo.Section.routing.rawValue, edit: .routing, rows: rows, footer: footer)
     }

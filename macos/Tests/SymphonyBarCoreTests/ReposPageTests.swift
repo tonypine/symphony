@@ -242,20 +242,71 @@ final class ReposPageTests: XCTestCase {
         XCTAssertEqual(ReposPage.sourceGroups(docs)[0].rows.map(\.label), ["Kind", "Base branch"], "a folder Symphony doesn't know")
     }
 
-    func testLinearHasTeamProjectLabelsAndAssigneeUnderItsSentence() throws {
+    func testLinearHasTeamProjectLabelsAssigneeAndStatesUnderItsSentence() throws {
         let page = try page()
         let web = page.groups(try repo(page, "web-shop"), section: .linear)
         XCTAssertEqual(web.map(\.title), ["Linear routing"])
         XCTAssertEqual(web[0].edit, .routing)
-        XCTAssertEqual(web[0].rows.map(\.label), ["Team", "Project", "Label"])
-        XCTAssertEqual(web[0].rows.map(\.value), ["SHOP", "Web Shop", "symphony"])
+        XCTAssertEqual(web[0].rows.map(\.label), ["Team", "Project", "Label", "States"])
+        XCTAssertEqual(web[0].rows.map(\.value), ["SHOP", "Web Shop", "symphony", "Todo, In Progress → Done"])
         XCTAssertEqual(
             web[0].footer,
             "Issues in Web Shop of team SHOP with label symphony go to web-shop. It also takes the issues no other repo's route matches."
         )
+        // All five: team, project, labels, assignee and the states every repo shares.
         let billing = page.groups(try repo(page, "billing-api"), section: .linear)[0]
-        XCTAssertEqual(billing.rows.map(\.label), ["Team", "Project", "Label", "Assignee"])
-        XCTAssertEqual(billing.rows.last?.value, "me")
+        XCTAssertEqual(billing.rows.map(\.label), ["Team", "Project", "Label", "Assignee", "States"])
+        XCTAssertEqual(billing.rows.map(\.value), ["BIL", "Billing", "backend", "me", "Todo, In Progress → Done"])
+        let states = try XCTUnwrap(billing.rows.last)
+        XCTAssertEqual(states.detail, "Picked up → done. The same for every repo, set in symphony.yml.")
+        XCTAssertTrue(states.actions.isEmpty, "the states are read only")
+        // The same states on every repo's page.
+        let docs = page.groups(try repo(page, "docs-site"), section: .linear)[0]
+        XCTAssertEqual(docs.rows.last?.value, "Todo, In Progress → Done")
+    }
+
+    func testWithoutAReadableSymphonyYMLLinearHasNoStatesRow() throws {
+        let data = try stateData()
+        guard case let .state(snapshot) = SymphonyState.poll(data: data, statusCode: 200) else { return XCTFail("no state") }
+        let repos = try Data(contentsOf: Self.fixture.appendingPathComponent("api/v1/repos.json"))
+        let window = ReposList.window(
+            status: .running(snapshot, external: false), poll: ReposAPI.poll(data: repos, statusCode: 200),
+            config: ReposConfig(path: "", repos: .noPath), now: now, isDirectory: { _ in true }
+        ) { _ in .blocked("") }
+        let page = ReposPage(window: window)
+        XCTAssertNil(page.issueStates)
+        XCTAssertFalse(page.groups(try repo(page, "web-shop"), section: .linear)[0].rows.map(\.label).contains("States"))
+    }
+
+    func testTheStatesAreReadFromIssuesStatesWithSymphonysDefaultsForAMissingKey() throws {
+        XCTAssertEqual(try IssueStates.read(in: "repositories: []\n"), .defaults, "no issues: section")
+        XCTAssertEqual(try IssueStates.read(in: "issues:\n  provider: linear\n"), .defaults, "no states:")
+        XCTAssertEqual(
+            try IssueStates.read(in: """
+            # comment
+            issues:
+              provider: linear
+              linear:
+                api_key: $LINEAR_API_KEY
+                scope:
+                  team: ENG
+              states:
+                active:
+                  - Todo
+                  - "In Progress"
+                code_review: Code Review
+            repositories: []
+            """),
+            IssueStates(active: ["Todo", "In Progress"], terminal: IssueStates.defaults.terminal),
+            "a block list, and the default for the missing terminal:"
+        )
+        XCTAssertEqual(
+            try IssueStates.read(in: "issues:\n  states:\n    terminal: [Done, Canceled]\n"),
+            IssueStates(active: IssueStates.defaults.active, terminal: ["Done", "Canceled"])
+        )
+        XCTAssertEqual(IssueStates.defaults.line, "Todo, In Progress → Closed, Cancelled, Canceled, Duplicate, Done")
+        XCTAssertThrowsError(try IssueStates.read(in: "issues: {states: {}}\n"), "a flow mapping")
+        XCTAssertThrowsError(try IssueStates.read(in: "issues:\n  states: {active: [Todo]}\n"), "an inline states:")
     }
 
     func testWorkflowHasTheFileWithPreviewItsLastReadAndTheRunningAgentsWithStop() throws {

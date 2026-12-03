@@ -364,11 +364,14 @@ public struct ReposConfig: Equatable {
     public var repos: Repos
     /// Where Symphony keeps its own clones.
     public var clonesRoot: URL
+    /// The Linear states every repo shares, nil when the file can't be read.
+    public var issueStates: IssueStates?
 
-    public init(path: String, repos: Repos, clonesRoot: URL? = nil) {
+    public init(path: String, repos: Repos, clonesRoot: URL? = nil, issueStates: IssueStates? = nil) {
         self.path = path
         self.repos = repos
         self.clonesRoot = clonesRoot ?? ManagedClones.root(in: "", configPath: path)
+        self.issueStates = issueStates
     }
 
     /// Reads the `symphony.yml` at `path`, as Settings holds it.
@@ -385,7 +388,8 @@ public struct ReposConfig: Equatable {
         return ReposConfig(
             path: path,
             repos: repos,
-            clonesRoot: try? file.readClonesRoot()
+            clonesRoot: try? file.readClonesRoot(),
+            issueStates: try? IssueStates.read(in: file.read())
         )
     }
 
@@ -656,10 +660,13 @@ public struct ReposWindow: Equatable {
 
     public var chip: ReposChip
     public var content: Content
+    /// The Linear states every repo shares, from `symphony.yml`; nil when it can't be read.
+    public var issueStates: IssueStates?
 
-    public init(chip: ReposChip = .stopped, content: Content = .repos([])) {
+    public init(chip: ReposChip = .stopped, content: Content = .repos([]), issueStates: IssueStates? = nil) {
         self.chip = chip
         self.content = content
+        self.issueStates = issueStates
     }
 
     public var repos: [RepoDetail] {
@@ -742,7 +749,7 @@ public enum ReposList {
             details[index].actions = actions(for: details[index], entries: config.entries, cloneRemoval: cloneRemoval)
             details[index].pause = RepoPauseControl(key: details[index].key, snapshot: snapshot, now: now)
         }
-        return ReposWindow(chip: chip, content: .repos(details))
+        return ReposWindow(chip: chip, content: .repos(details), issueStates: config.issueStates)
     }
 
     /// The repo to select: `saved` while the window lists it, otherwise the first.

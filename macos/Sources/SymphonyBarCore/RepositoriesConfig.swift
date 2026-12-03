@@ -965,3 +965,53 @@ private func flowItems(_ text: Substring, on line: Line) throws -> [String] {
         return string
     }
 }
+
+// MARK: - Issue states
+
+/// The Linear states every repo's tickets move through: `issues.states.active`, where Symphony picks tickets up, and
+/// `issues.states.terminal`, where they end. One pair for all repos; Symphony's defaults stand for a missing key.
+public struct IssueStates: Equatable {
+    public var active: [String]
+    public var terminal: [String]
+
+    /// What Symphony uses when `symphony.yml` names none.
+    public static let defaults = IssueStates(
+        active: ["Todo", "In Progress"],
+        terminal: ["Closed", "Cancelled", "Canceled", "Duplicate", "Done"]
+    )
+
+    public init(active: [String], terminal: [String]) {
+        self.active = active
+        self.terminal = terminal
+    }
+
+    /// "Todo, In Progress → Done": where tickets are picked up, then where they end.
+    public var line: String {
+        "\(active.joined(separator: ", ")) → \(terminal.joined(separator: ", "))"
+    }
+
+    /// The pair in the text of a `symphony.yml`. Reads the keys only; refuses YAML the line reader can't follow.
+    public static func read(in yaml: String) throws -> IssueStates {
+        let text = ConfigLines(yaml)
+        var structure: [Line] = []
+        var issues: Line?
+        for index in text.lines.indices {
+            guard let indent = text.indent(at: index) else { continue }
+            let line = Line(index: index, column: indent, content: text.lines[index].dropFirst(indent))
+            if indent == 0 {
+                if issues != nil { break }
+                if let (name, _) = parseKey(line.content), name == "issues" { issues = line }
+            } else if issues != nil {
+                structure.append(line)
+            }
+        }
+        guard let issues, let (_, rest) = parseKey(issues.content) else { return defaults }
+        let node = Node(name: "issues", line: issues, value: try InlineValue(rest, on: issues), children: structure)
+        guard let states = try node.mapping().named("states") else { return defaults }
+        let keys = try states.mapping()
+        return IssueStates(
+            active: try keys.named("active")?.list() ?? defaults.active,
+            terminal: try keys.named("terminal")?.list() ?? defaults.terminal
+        )
+    }
+}
