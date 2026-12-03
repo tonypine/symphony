@@ -1700,8 +1700,10 @@ public enum DesignTokens {
     /// The Repos page's Infrastructure section (SY-9, `docs/design/prototypes/repos-infrastructure`): the cards of a
     /// step in a grid, the service tiles, the stepper's bars and the empty block's dashed edge.
     public enum RepoInfrastructure {
-        /// A card or a tile is at least this wide; the grid fits as many as the content's width holds.
-        public static let cardMinWidth: Double = 230
+        /// An account's or a host's card is at least this wide (`.pgrid`, `.hgrid`: `minmax(290px, 1fr)`), a service's
+        /// tile this wide (`.tiles`: `minmax(230px, 1fr)`); the grid fits as many as the content's width holds.
+        public static let cardMinWidth: Double = 290
+        public static let tileMinWidth: Double = 230
         public static let tileMinHeight: Double = 120
         public static let tilePadding = Space.s4
         public static let tileRadius = Radius.card

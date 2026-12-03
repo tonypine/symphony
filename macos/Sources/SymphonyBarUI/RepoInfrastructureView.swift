@@ -192,9 +192,8 @@ struct InfrastructureWalkView: View {
         }
     }
 
-    private var grid: [GridItem] {
-        [GridItem(.adaptive(minimum: DesignTokens.RepoInfrastructure.cardMinWidth), spacing: DesignTokens.ReposPage.cardGap, alignment: .top)]
-    }
+    /// The accounts' and the hosts' cards (`.pgrid`, `.hgrid`): as many columns as fit cards 290 pt wide.
+    private var cardGrid: InfrastructureCardGrid { InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.cardMinWidth) }
 
     // MARK: Provider
 
@@ -202,11 +201,12 @@ struct InfrastructureWalkView: View {
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
             VStack(alignment: .leading, spacing: ZoneTitle.gap) {
                 ZoneTitle(RepoInfrastructure.hostsTitle)
-                LazyVGrid(columns: grid, alignment: .leading, spacing: DesignTokens.ReposPage.cardGap) {
+                cardGrid {
                     ForEach(section.accountCards) { card in
                         ListCard(
                             ListCardContent(title: card.title, fact: card.from, status: card.status, statusLine: card.line, live: card.live),
                             selected: card.id == flow.draft.accountID,
+                            wraps: true,
                             action: { actions.chooseAccount(card.id) }
                         )
                         .help(card.disabledReason == nil ? "\(card.hosts) · \(card.driver)" : "")
@@ -217,6 +217,7 @@ struct InfrastructureWalkView: View {
                         ListCardContent(
                             title: RepoInfrastructure.addProviderTitle, status: .idle, statusLine: RepoInfrastructure.settingsPath
                         ),
+                        wraps: true,
                         action: actions.openSettings
                     )
                     .qaName(QAElementNames.infrastructureAccount("add"))
@@ -241,13 +242,14 @@ struct InfrastructureWalkView: View {
         return VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
             VStack(alignment: .leading, spacing: ZoneTitle.gap) {
                 ZoneTitle("Hosts on \(account)")
-                LazyVGrid(columns: grid, alignment: .leading, spacing: DesignTokens.ReposPage.cardGap) {
+                cardGrid {
                     ForEach(section.hostCards(accountID)) { card in
                         ListCard(
                             ListCardContent(
                                 title: card.name, fact: card.price, status: card.reporting ? .done : .idle, statusLine: card.line, live: card.reporting
                             ),
                             selected: flow.draft.existingHostID == card.id,
+                            wraps: true,
                             action: { actions.chooseHost(card.id) }
                         )
                         .help(card.heartbeat)
@@ -257,6 +259,7 @@ struct InfrastructureWalkView: View {
                         ListCard(
                             ListCardContent(title: newHost.title, fact: newPrice(newHost), status: .idle, statusLine: newHost.line),
                             selected: isNew,
+                            wraps: true,
                             action: { actions.chooseNewHost(nil, nil) }
                         )
                         .qaName(QAElementNames.infrastructureHost("new"), selected: isNew)
@@ -265,6 +268,7 @@ struct InfrastructureWalkView: View {
                             ListCardContent(
                                 title: RepoInfrastructure.addMachineTitle, status: .idle, statusLine: RepoInfrastructure.ownedSettingsPath
                             ),
+                            wraps: true,
                             action: actions.openSettings
                         )
                         .qaName(QAElementNames.infrastructureHost("add-machine"))
@@ -296,7 +300,7 @@ struct InfrastructureWalkView: View {
                         Text(newHost.line)
                             .textStyle(.secondary)
                             .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -337,7 +341,7 @@ struct InfrastructureWalkView: View {
             }
             VStack(alignment: .leading, spacing: ZoneTitle.gap) {
                 ZoneTitle(RepoInfrastructure.servicesTitle)
-                LazyVGrid(columns: grid, alignment: .leading, spacing: DesignTokens.ReposPage.cardGap) {
+                InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.tileMinWidth) {
                     ForEach(InfrastructureCatalogue.allCases) { service in
                         InfrastructureServiceTile(service: service, draft: draft.services[service] ?? .init(on: false)) { change in
                             actions.update { draft in
@@ -375,12 +379,12 @@ struct InfrastructureWalkView: View {
                             Text("On \(Text(cost.host).fontWeight(.semibold))")
                                 .textStyle(.body)
                                 .foregroundStyle(DesignTokens.TextColor.primary.color)
-                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: DesignTokens.Space.s2)
                             Text(cost.cost)
                                 .textStyle(.body)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                 }
@@ -410,20 +414,11 @@ struct InfrastructureWalkView: View {
             }
             if !section.domainAccounts.isEmpty {
                 SettingsRow("Domain provider") {
-                    HStack(spacing: DesignTokens.Space.s2) {
-                        if let check = section.domainCheck(draft.domainAccountID) {
-                            StatusDot(check.status)
-                            Text(check.line)
-                                .textStyle(.secondary)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .lineLimit(1)
-                        }
-                        PopUp(
-                            nil, selection: Binding(get: { draft.domainAccountID ?? "" }, set: { id in actions.update { $0.domainAccountID = id } }),
-                            choices: section.domainAccounts.map { PopUpChoice($0.id, $0.name) }, size: .small, accessibilityLabel: "Domain provider"
-                        )
-                        .fixedSize()
-                    }
+                    InfrastructureDomainProvider(
+                        check: section.domainCheck(draft.domainAccountID),
+                        selection: Binding(get: { draft.domainAccountID ?? "" }, set: { id in actions.update { $0.domainAccountID = id } }),
+                        choices: section.domainAccounts.map { PopUpChoice($0.id, $0.name) }
+                    )
                 }
             }
             SettingsRow("Proxied", help: draft.proxied ? RepoInfrastructure.proxiedOn : RepoInfrastructure.proxiedOff) {
@@ -453,6 +448,76 @@ struct InfrastructureWalkView: View {
             }
             Spacer(minLength: 0)
             next()
+        }
+    }
+}
+
+/// The domain provider's pop-up, then its check's dot and line (`Checked 5 min ago`), drawn whole: the row's label
+/// gives way before the line is cut.
+struct InfrastructureDomainProvider: View {
+    let check: (status: DesignTokens.Status, line: String)?
+    let selection: Binding<String>
+    let choices: [PopUpChoice<String>]
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.s2) {
+            PopUp(nil, selection: selection, choices: choices, size: .small, accessibilityLabel: "Domain provider")
+                .fixedSize()
+            if let check {
+                StatusDot(check.status)
+                Text(check.line)
+                    .textStyle(.secondary)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+        }
+    }
+}
+
+/// The cards or the tiles of a step in rows (`repeat(auto-fill, minmax(min, 1fr))`): as many columns as fit cells
+/// `minWidth` wide, the columns sharing the width, and every cell of a row as tall as the row's tallest, so the
+/// bottom edges line up.
+struct InfrastructureCardGrid: Layout {
+    var minWidth: Double
+    var spacing: Double = DesignTokens.Space.s3
+
+    /// How many columns, and how wide each, for `width`.
+    func columns(_ width: Double) -> (count: Int, width: Double) {
+        let count = max(1, Int(((width + spacing) / (minWidth + spacing)).rounded(.down)))
+        return (count, max(0, (width - spacing * Double(count - 1)) / Double(count)))
+    }
+
+    private func rows(_ subviews: Subviews, width: Double) -> (columns: (count: Int, width: Double), heights: [Double]) {
+        let columns = columns(width)
+        let heights = stride(from: 0, to: subviews.count, by: columns.count).map { start in
+            subviews[start ..< min(start + columns.count, subviews.count)]
+                .map { Double($0.sizeThatFits(ProposedViewSize(width: columns.width, height: nil)).height) }
+                .max() ?? 0
+        }
+        return (columns, heights)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let width = Double(proposal.width ?? (minWidth * 2 + spacing))
+        let heights = rows(subviews, width: width).heights
+        let height = heights.reduce(0, +) + spacing * Double(max(0, heights.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let (columns, heights) = rows(subviews, width: Double(bounds.width))
+        var y = Double(bounds.minY)
+        for (row, height) in heights.enumerated() {
+            for column in 0 ..< columns.count {
+                let index = row * columns.count + column
+                guard index < subviews.count else { break }
+                let x = Double(bounds.minX) + Double(column) * (columns.width + spacing)
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: columns.width, height: height)
+                )
+            }
+            y += height + spacing
         }
     }
 }
@@ -561,7 +626,7 @@ struct InfrastructureServiceTile: View {
             }
         }
         .padding(DesignTokens.RepoInfrastructure.tilePadding)
-        .frame(maxWidth: .infinity, minHeight: DesignTokens.RepoInfrastructure.tileMinHeight, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: DesignTokens.RepoInfrastructure.tileMinHeight, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.tileRadius, style: .continuous)
                 .fill(DesignTokens.Surface.content.color)
@@ -637,7 +702,7 @@ struct InfrastructureEnvironmentsView: View {
                                 Text(row.value)
                                     .textStyle(row.mono ? .mono : .body)
                                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                    .lineLimit(1)
+                                    .fixedSize()
                                     .textSelection(.enabled)
                             }
                         }
@@ -814,12 +879,13 @@ struct InfrastructureApplyStep: View {
                 Text(step.title)
                     .textStyle(.body)
                     .foregroundStyle(step.state == .pending ? DesignTokens.TextColor.secondary.color : DesignTokens.TextColor.primary.color)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: DesignTokens.Space.s2)
                 Text(step.state == .done ? step.seconds.map { "\($0) s" } ?? "" : step.state == .current ? "now" : "")
                     .textStyle(.secondary)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .monospacedDigit()
+                    .fixedSize()
             }
         }
         .accessibilityElement(children: .combine)

@@ -19,14 +19,23 @@ final class RepoInfrastructureViewTests: XCTestCase {
         return try Data(contentsOf: FileManager.default.fileExists(atPath: own.path) ? own : base)
     }
 
-    /// mayor-profile's production services, as the fixture QA walks reports them.
-    private func health() throws -> [RepoInfrastructure.ServiceHealth] {
-        let section = RepoInfrastructure(
+    /// The section as the fixture QA walks draws it.
+    private func section() throws -> RepoInfrastructure {
+        RepoInfrastructure(
             providers: try XCTUnwrap(InfrastructureProviders.decode(Self.data("providers"))),
             hosts: try XCTUnwrap(InfrastructureHosts.decode(Self.data("hosts"))),
             environments: try XCTUnwrap(InfrastructureEnvironments.decode(Self.data("environments"))),
             now: ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!
         )
+    }
+
+    /// The section's content width, from a laptop's (the 1440 pt window beside the sidebar and the repositories) to
+    /// the page's widest.
+    private static let contentWidths = Array(stride(from: 480.0, through: DesignTokens.ReposPage.contentMaxWidth, by: 20.0))
+
+    /// mayor-profile's production services, as the fixture QA walks reports them.
+    private func health() throws -> [RepoInfrastructure.ServiceHealth] {
+        let section = try section()
         let featured = try XCTUnwrap(section.featured("mayor-profile"))
         let health = section.health(featured)
         XCTAssertEqual(health.count, InfrastructureCatalogue.allCases.count)
@@ -112,4 +121,104 @@ final class RepoInfrastructureViewTests: XCTestCase {
             XCTAssertLessThanOrEqual(Double(size.width), width + 0.5, "no wider than \(width) pt")
         }
     }
+
+    /// The host step's cards sit two across at the page's widest, as the prototype's `minmax(290px, 1fr)` host grid
+    /// does, never narrower than 290 pt (QA saw three 250 pt cards cutting their text).
+    func testTheCardGridTakesThePrototypesColumns() {
+        let cards = InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.cardMinWidth)
+        XCTAssertEqual(cards.columns(DesignTokens.ReposPage.contentMaxWidth).count, 2)
+        XCTAssertEqual(cards.columns(480).count, 1)
+        let tiles = InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.tileMinWidth)
+        XCTAssertEqual(tiles.columns(DesignTokens.ReposPage.contentMaxWidth).count, 3)
+        for width in Self.contentWidths {
+            XCTAssertGreaterThanOrEqual(cards.columns(width).width, DesignTokens.RepoInfrastructure.cardMinWidth, "\(width) pt")
+            XCTAssertGreaterThanOrEqual(tiles.columns(width).width, DesignTokens.RepoInfrastructure.tileMinWidth, "\(width) pt")
+        }
+    }
+
+    /// Every host card says its name, its size, what runs on it and the new host's dated price line in full at its
+    /// column's width: a line longer than the column wraps onto a second one in place of being cut.
+    func testEachHostCardShowsItsNameAndItsLineWholeAtItsColumnsWidth() throws {
+        let section = try section()
+        let accountID = "pac_01M8X6A"
+        let newHost = try XCTUnwrap(section.newHost(accountID))
+        var contents = section.hostCards(accountID).map { ListCardContent(title: $0.name, fact: $0.price, status: .done, statusLine: $0.line) }
+        XCTAssertFalse(contents.isEmpty)
+        XCTAssertTrue(contents.contains { $0.statusLine.contains("mayor-profile") }, "what runs on the host")
+        contents.append(ListCardContent(title: newHost.title, fact: "from R$ 103", status: .idle, statusLine: newHost.line))
+        let grid = InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.cardMinWidth)
+        let secondary = fittingSize(Text("Ag").textStyle(.secondary).fixedSize()).height
+        for content in contents {
+            let wide = fittingSize(ListCardFace(content, reduceMotion: true, wraps: true).fixedSize())
+            for width in Self.contentWidths {
+                let column = grid.columns(width).width
+                let card = fittingSize(ListCardFace(content, reduceMotion: true, wraps: true).frame(width: column))
+                XCTAssertLessThanOrEqual(Double(card.width), column + 0.5, "\(content.title) at \(width) pt")
+                if Double(wide.width) > column + 0.5 {
+                    // Too narrow for one line: the text takes more lines, it is never cut.
+                    XCTAssertGreaterThan(Double(card.height), Double(wide.height) + Double(secondary) / 2, "\(content.title) wraps at \(width) pt")
+                } else {
+                    XCTAssertEqual(Double(card.height), Double(wide.height), accuracy: 0.5, "\(content.title) at \(width) pt")
+                }
+            }
+        }
+        // The new host's dated price line is longer than any column: it wraps at every width.
+        let line = fittingSize(Text(newHost.line).textStyle(.secondary).fixedSize()).width
+        XCTAssertGreaterThan(Double(line), grid.columns(DesignTokens.ReposPage.contentMaxWidth).width - 40)
+    }
+
+    /// The service tiles of a row share the row's height, so their bottom edges line up (QA measured 122, 138 and
+    /// 120 pt in one row).
+    func testTheServiceTilesOfARowShareItsHeight() throws {
+        let draft = InfrastructureDraft(repositoryID: "docs-site", name: "production")
+        let heights = TileHeights()
+        let layout = InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.tileMinWidth)
+        let grid = layout {
+            ForEach(InfrastructureCatalogue.allCases) { service in
+                InfrastructureServiceTile(service: service, draft: draft.services[service] ?? .init(on: false)) { _ in }
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { heights.values[service] = $0 })
+            }
+        }
+        for width in Self.contentWidths {
+            heights.values = [:]
+            _ = fittingSize(grid.frame(width: width))
+            let columns = layout.columns(width).count
+            let services = InfrastructureCatalogue.allCases
+            XCTAssertEqual(heights.values.count, services.count, "every tile drawn at \(width) pt")
+            for start in stride(from: 0, to: services.count, by: columns) {
+                let row = services[start ..< min(start + columns, services.count)].compactMap { heights.values[$0] }
+                XCTAssertEqual(Double(row.max() ?? 0), Double(row.min() ?? 0), accuracy: 0.5, "row at \(start) at \(width) pt")
+            }
+        }
+    }
+
+    /// The domain provider's check line (Checked 5 min ago) reads whole beside its pop-up from a laptop's content to
+    /// the page's widest: the row has room for it, and it is drawn at its full width.
+    func testTheDomainCheckLineIsWholeBesideItsPopUp() throws {
+        let section = try section()
+        let account = try XCTUnwrap(section.domainAccounts.first)
+        let check = try XCTUnwrap(section.domainCheck(account.id))
+        XCTAssertTrue(check.line.hasPrefix("Checked"), check.line)
+        let provider = InfrastructureDomainProvider(
+            check: check, selection: .constant(account.id), choices: section.domainAccounts.map { PopUpChoice($0.id, $0.name) }
+        )
+        let whole = fittingSize(provider.fixedSize()).width
+        let rowTokens = DesignTokens.SettingsRow.self
+        let labelFont = DesignTokens.TypeStyle.font(size: rowTokens.labelSize, weight: rowTokens.labelWeight)
+        let label = fittingSize(Text("Domain provider").font(labelFont).fixedSize()).width
+        for width in Self.contentWidths {
+            let row = fittingSize(SettingsRow("Domain provider") { provider }.frame(width: width))
+            XCTAssertLessThanOrEqual(Double(row.width), width + 0.5, "no wider than \(width) pt")
+            let room = width - 2 * rowTokens.horizontalPadding - rowTokens.columnGap - Double(label)
+            XCTAssertLessThanOrEqual(Double(whole), room, "the line fits beside its label at \(width) pt")
+            let drawn = fittingSize(provider.frame(width: width - 2 * rowTokens.horizontalPadding - rowTokens.columnGap - Double(label))).width
+            XCTAssertGreaterThanOrEqual(Double(drawn), Double(whole) - 0.5, "drawn whole at \(width) pt")
+        }
+    }
+}
+
+/// The tiles' heights as the grid placed them.
+@MainActor
+private final class TileHeights {
+    var values: [InfrastructureCatalogue: CGFloat] = [:]
 }
