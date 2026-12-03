@@ -1,0 +1,65 @@
+defmodule SymphonyElixir.Infrastructure.Payload do
+  @moduledoc """
+  The JSON of the infrastructure module's records, as the read API (`SymphonyElixirWeb.InfrastructureController`)
+  and the agent tools (`SymphonyElixir.AgentTools.Infrastructure`) answer them.
+
+  Each record is shown from an explicit list of its fields, never as a whole map: a record holds a
+  secret's id (`*_secret_id`), never its value, and a field that is not listed is not shown. A host's
+  agent-credential hash is not listed. The Mac app's fixtures
+  (`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/`) have this shape, kept true by a test.
+  """
+
+  @provider ~w(id name driver role api_url credential_fields regions sizes prices_as_of created_at updated_at)a
+  @provider_account ~w(id provider_id name default_region credential_secret_id credential_check credential_check_reason credential_checked_at created_at updated_at)a
+  @domain_provider ~w(id name driver credential_fields created_at updated_at)a
+  @domain_provider_account ~w(id domain_provider_id name credential_secret_id credential_check credential_check_reason credential_checked_at zones created_at updated_at)a
+  @host ~w(id name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id
+           enrolled_at agent_credential_id agent_version last_reported_at last_report created_at updated_at)a
+  @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status created_at updated_at)a
+  @revision ~w(id environment_id number saved_by services domain rollout created_at)a
+
+  @typedoc "A record's JSON: string keys."
+  @type json :: %{String.t() => term()}
+
+  @doc "The read API's providers answer: each host provider and domain provider with its accounts."
+  @spec providers([map()], [map()], [map()], [map()]) :: json()
+  def providers(providers, accounts, domain_providers, domain_accounts) do
+    %{
+      "providers" => Enum.map(providers, &with_accounts(&1, @provider, accounts, :provider_id, @provider_account)),
+      "domain_providers" => Enum.map(domain_providers, &with_accounts(&1, @domain_provider, domain_accounts, :domain_provider_id, @domain_provider_account))
+    }
+  end
+
+  @doc "A host provider's account."
+  @spec provider_account(map()) :: json()
+  def provider_account(account), do: pick(account, @provider_account)
+
+  @doc "A domain provider's account."
+  @spec domain_provider_account(map()) :: json()
+  def domain_provider_account(account), do: pick(account, @domain_provider_account)
+
+  @doc "A host."
+  @spec host(map()) :: json()
+  def host(host), do: pick(host, @host)
+
+  @doc "A host, with the repositories that have an environment on it (the read API's hosts)."
+  @spec host(map(), [String.t()]) :: json()
+  def host(host, repositories), do: host |> pick(@host) |> Map.put("repositories", repositories)
+
+  @doc "An environment with its current revision (`SymphonyElixir.Infrastructure.environments/1`)."
+  @spec environment(%{environment: map(), revision: map() | nil}) :: json()
+  def environment(%{environment: environment, revision: revision}) do
+    environment |> pick(@environment) |> Map.put("current_revision", revision && revision(revision))
+  end
+
+  @doc "An environment revision."
+  @spec revision(map()) :: json()
+  def revision(revision), do: pick(revision, @revision)
+
+  defp with_accounts(provider, fields, accounts, key, account_fields) do
+    own = for account <- accounts, Map.get(account, key) == provider.id, do: pick(account, account_fields)
+    provider |> pick(fields) |> Map.put("accounts", own)
+  end
+
+  defp pick(record, fields), do: Map.new(fields, &{Atom.to_string(&1), Map.get(record, &1)})
+end
