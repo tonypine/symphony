@@ -37,6 +37,22 @@ gone_within() { # pid seconds
   for _ in $(seq 1 $(($2 * 10))); do kill -0 "$1" 2>/dev/null || { echo gone; return; }; sleep 0.1; done
   echo alive
 }
+none_within() { # pattern seconds: prints the matching pids still running after that long, or nothing
+  for _ in $(seq 1 $(($2 * 10))); do [ -z "$(pgrep -f "$1")" ] && return; sleep 0.1; done
+  pgrep -f "$1"
+}
+running_as() { # pid command-line: waits until the process has exec'd that command line
+  for _ in $(seq 1 100); do
+    [ "$(ps -p "$1" -o args= 2>/dev/null | sed 's/[[:space:]]*$//')" = "$2" ] && return 0; sleep 0.05
+  done
+  echo "FAIL: process $1 never ran as $2"; failures=$((failures + 1))
+}
+no_wait() { # the wrapper's output: it says "Waiting for the desktop" on its first try that fails
+  case "$1" in *"Waiting for the desktop"*) echo "no: $1";; *) echo yes;; esac
+}
+# Runs a command in a process group of its own and leaves it running, as `open` does, returning only
+# once it has exec'd: the write end of the pipe is close-on-exec, so the read sees EOF at the exec.
+detach='pipe(my $r, my $w) or die; my $p = fork // die; if (!$p) { close $r; setpgrp(0, 0); exec @ARGV or die } close $w; my $x = <$r>;'
 
 export DESKTOP_LOCK_DIR="$tmp/locks" DESKTOP_LOCK_CLEANUP_ROOT="$root" DESKTOP_LOCK_NOTICE_SECONDS=1
 export RUNNER_NAME=test-runner GITHUB_WORKFLOW=macos-checks GITHUB_JOB=mac GITHUB_REF=refs/pull/42/merge
@@ -53,9 +69,9 @@ cp "$root/bin/sleeper" "$tmp/outside/SymphonyBar"
 sleeper="$root/bin/sleeper"
 
 # 1. Alone, it takes the lock at once and passes the command's status on.
-t=$(now); bash "$lock" -- true; status=$?
+out=$(bash "$lock" -- true 2>&1); status=$?
 check "alone: exits with the command's status" 0 "$status"
-check "alone: takes the lock at once" yes "$(within "$(seconds_since "$t")" 1.5)"
+check "alone: takes the lock at once" yes "$(no_wait "$out")"
 bash "$lock" -- sh -c 'exit 3'
 check "a failing command's status is passed on" 3 "$?"
 check "the holder's record is cleared on exit" "" "$(cat "$DESKTOP_LOCK_DIR/desktop.lock")"
@@ -63,11 +79,13 @@ bash "$lock" -- sh -c 'lsof -p $$ 2>/dev/null' > "$tmp/fds"
 check "the command does not get the lock's descriptor" 0 "$(grep -cF "$DESKTOP_LOCK_DIR/desktop.lock" "$tmp/fds")"
 
 # 2. A second holder waits for the first, says who holds it, and runs when the first exits.
-bash "$lock" -- sleep 2 & first=$!; started+=("$first"); held
+# Timed from before the first starts: the second can end 2 s later only by waiting out its sleep 2,
+# however long lsof takes in between.
+t=$(now); bash "$lock" -- sleep 2 & first=$!; started+=("$first"); held
 check "the holder itself has the lock's descriptor (so lsof sees it)" 1 "$(lsof -p "$first" 2>/dev/null | grep -cF "$DESKTOP_LOCK_DIR/desktop.lock")"
-t=$(now); out=$(bash "$lock" -- true 2>&1); status=$?
+out=$(bash "$lock" -- true 2>&1); status=$?
 check "the second runs once the first is done" 0 "$status"
-check "after waiting for it" yes "$(within 1.2 "$(seconds_since "$t")")"
+check "after waiting for it" yes "$(within 2 "$(seconds_since "$t")")"
 contains "the waiter names the holder" "Waiting for the desktop: held by test-runner (macos-checks, mac, PR #42) running sleep 2 since " "$out"
 contains "and its run" "https://github.example/owner/repo/actions/runs/7" "$out"
 wait "$first"
@@ -87,13 +105,13 @@ check "and stops the killed holder's command" gone "$(gone_within "$orphan" 3)"
 
 # 4. The command does not hold the lock: a process it leaves running in a group of its own (as
 # `open` does) has no descriptor of it, and the next holder gets the lock at once.
-bash "$lock" -- perl -e 'if (!fork) { setpgrp(0, 0); exec @ARGV } ' "$sleeper" 30
+bash "$lock" -- perl -e "$detach" "$sleeper" 30
 stray=$(pgrep -f "^$sleeper 30$" | head -1); started+=("$stray")
 check "the stray outlives its step" alive "$(alive "$stray")"
 check "without the lock's descriptor" 0 "$(lsof -p "$stray" 2>/dev/null | grep -cF "$DESKTOP_LOCK_DIR/desktop.lock")"
-t=$(now); bash "$lock" --wait 0.02 -- true
+out=$(bash "$lock" --wait 0.02 -- true 2>&1)
 check "the lock is free while the stray lives" 0 "$?"
-check "at once" yes "$(within "$(seconds_since "$t")" 1.5)"
+check "at once" yes "$(no_wait "$out")"
 kill "$stray"
 
 # 5. The run limit stops the command's whole group, fails and frees the lock.
@@ -101,7 +119,7 @@ t=$(now); out=$(bash "$lock" --limit 0.03 -- sh -c "\"$sleeper\" 61 & sleep 60" 
 check "a command past its limit fails" 124 "$status"
 check "at the limit" yes "$(within "$(seconds_since "$t")" 8)"
 contains "saying so" "ran past its 0.03 min limit" "$out"
-check "its background child is stopped too" "" "$(pgrep -f "^$sleeper 61$")"
+check "its background child is stopped too" "" "$(none_within "^$sleeper 61$" 3)"
 bash "$lock" --wait 0.02 -- true
 check "the lock is free after the limit" 0 "$?"
 
@@ -117,20 +135,21 @@ kill "$first"; wait "$first" 2>/dev/null
 bash "$lock" -- "$sleeper" 62 & first=$!; started+=("$first"); held
 kill -TERM "$first"; wait "$first"
 check "TERM exits 143" 143 "$?"
-check "and stops the command" "" "$(pgrep -f "^$sleeper 62$")"
+check "and stops the command" "" "$(none_within "^$sleeper 62$" 3)"
 bash "$lock" --wait 0.02 -- true
 check "the lock is free after TERM" 0 "$?"
 
 # 8. Cleanup on taking the lock: the app and the update test's processes, nothing else.
-start() { "$@" > /dev/null 2>&1 & started+=("$!"); echo "$!"; }
-app=$(start "$root/bin/SymphonyBar" 60)
-beam=$(start "$root/runner/_temp/symphony-e2e/run/bin/beam.smp" 60)
-stub=$(start /bin/sh "$root/runner/_temp/symphony-e2e/run/bin/stub-agent")
-tests=$(start "$root/bin/SymphonyBarPackageTests" 60)
-build=$(start "$root/bin/swift-build" 60)
-other=$(start "$root/bin/sleeper" 60)
-outside=$(start "$tmp/outside/SymphonyBar" 60)
-sleep 0.3
+# Each is looked for only once it runs as itself: until its exec, it is a copy of this shell, which
+# no rule matches.
+start() { "$@" > /dev/null 2>&1 & started+=("$!"); disown "$!"; running_as "$!" "$*"; }
+start "$root/bin/SymphonyBar" 60; app=$!
+start "$root/runner/_temp/symphony-e2e/run/bin/beam.smp" 60; beam=$!
+start /bin/sh "$root/runner/_temp/symphony-e2e/run/bin/stub-agent"; stub=$!
+start "$root/bin/SymphonyBarPackageTests" 60; tests=$!
+start "$root/bin/swift-build" 60; build=$!
+start "$root/bin/sleeper" 60; other=$!
+start "$tmp/outside/SymphonyBar" 60; outside=$!
 out=$(bash "$lock" -- true 2>&1)
 check "cleanup stops a stray SymphonyBar" gone "$(gone_within "$app" 3)"
 check "and the update test's beam.smp" gone "$(gone_within "$beam" 3)"
@@ -142,8 +161,8 @@ check "nor anything outside the test's root" alive "$(alive "$outside")"
 contains "it says what it stopped" "stopping the desktop apps left running" "$out"
 
 # ...and on exit: an app the command started with `open`-like detachment is stopped with it.
-bash "$lock" -- perl -e 'if (!fork) { setpgrp(0, 0); exec @ARGV } sleep 0.3' "$root/bin/SymphonyBar" 63
-check "an app the command left running is stopped on exit" "" "$(pgrep -f "^$root/bin/SymphonyBar 63$")"
+bash "$lock" -- perl -e "$detach" "$root/bin/SymphonyBar" 63
+check "an app the command left running is stopped on exit" "" "$(none_within "^$root/bin/SymphonyBar 63$" 3)"
 
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "desktop-lock-test: all passed"
