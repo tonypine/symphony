@@ -841,12 +841,14 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
     assert PullRequest.run_steps("21", gh_runner: runner) ==
              {:ok,
               [
-                %{name: "release", conclusion: "FAILURE", steps: [%{name: "Checkout", conclusion: "SUCCESS"}, %{name: "Build", conclusion: "FAILURE"}]},
+                %{name: "release", conclusion: "FAILURE", steps: [step("Checkout", "SUCCESS"), step("Build", "FAILURE")]},
                 %{name: "notes", conclusion: nil, steps: []}
               ]}
 
     assert PullRequest.run_steps("23", gh_runner: runner) == {:error, :invalid_run_jobs_payload}
   end
+
+  defp step(name, conclusion), do: %{name: name, number: nil, conclusion: conclusion, started_at: nil, completed_at: nil}
 
   test "branch_workflow_run reads the newest push run of a workflow on a branch, with its commit" do
     fields = "databaseId,number,attempt,status,conclusion,url,createdAt,headSha"

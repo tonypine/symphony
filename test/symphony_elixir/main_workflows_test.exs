@@ -11,6 +11,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
 
   alias SymphonyElixir.{BuildInfo, MainWorkflows, TicketState}
   alias SymphonyElixir.Config.SystemSchema
+  alias SymphonyElixir.TestSupport.JobLogs
 
   @repo "acme/symphony"
   @sha "9f54098b96666e6e233247d53fc995c3b293c4f2"
@@ -88,9 +89,12 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     ]
   end
 
-  # `gh` as GitHub answers the failed log of the run and the commit.
+  # `gh` as GitHub answers the failed log of the run, its jobs and the commit.
   defp gh(overrides \\ %{}) do
     fn
+      ["run", "view", @run_id, "--json", "jobs" | _rest], _opts ->
+        Map.get(overrides, :jobs, {Jason.encode!(%{jobs: [%{name: "release gate", conclusion: "failure", steps: [%{name: "Test the update", conclusion: "failure"}]}]}), 0})
+
       ["run", "view", @run_id, "--log-failed" | _rest], _opts ->
         Map.get(
           overrides,
@@ -103,6 +107,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
         Map.get(overrides, :commit, {Jason.encode!(%{message: "TP-1507 Shared Row (#914)\n\nbody", url: "https://github.com/acme/symphony/commit/9f54098", files: ["macos/Sources/A.swift", 7]}), 0})
     end
   end
+
+  defp gh_log, do: gh().(["run", "view", @run_id, "--log-failed"], [])
 
   defp put_build(sha, fields),
     do: :ok = RunStore.put_github_updates({:release_build, sha}, Map.merge(%{sha: sha, repo: @repo, number: 950, state: :built}, fields))
@@ -256,6 +262,27 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert attrs.description =~ "* Commit: `9f54098b` subject only\n"
   end
 
+  test "the excerpt and first error are the failed step's own lines, though later steps of its job printed more", %{opts: opts} do
+    jobs = fn times -> {Jason.encode!(%{jobs: [%{name: "release gate", conclusion: "failure", steps: JobLogs.steps(:camel, times: times)}]}), 0} end
+    gate = build(%{failure: %{job: "release gate", step: "Test the desktop lock"}})
+
+    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(true)}))
+    capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
+    assert_received {:create, attrs, _opts}
+    assert attrs.description =~ "* First error: `#{JobLogs.failure()}`"
+    assert attrs.description =~ "## The end of the failed step's log\n\n```text\n#{JobLogs.failure()}\n##[error]Process completed with exit code 1.\n```"
+    refute attrs.description =~ "Downloading"
+    refute attrs.description =~ "Pruned"
+
+    # Without the step's times, its lines cannot be told apart: the ticket says so and quotes none.
+    opts = Keyword.put(opts, :gh_runner, gh(%{log: {JobLogs.log(job: "release gate"), 0}, jobs: jobs.(false)}))
+    capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(gate, opts) end)
+    assert_received {:create, attrs, _opts}
+    assert attrs.description =~ "The lines of the failed step “Test the desktop lock” (job “release gate”) could not be separated from the job's log"
+    refute attrs.description =~ "* First error"
+    refute attrs.description =~ "Downloading"
+  end
+
   test "a commit with many files names the first forty", %{opts: opts} do
     files = for n <- 1..43, do: "lib/file_#{n}.ex"
     opts = Keyword.put(opts, :gh_runner, gh(%{commit: {Jason.encode!(%{message: "big", url: nil, files: files}), 0}}))
@@ -371,8 +398,9 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     end
 
     # `gh` answering the run's jobs as `jobs`, and the log and commit as `gh/1` does.
+    # The release gate's log, its lines named for the job and step `jobs` failed in.
     defp gh_jobs(jobs) do
-      fallback = gh()
+      fallback = gh(%{log: {String.replace(elem(gh_log(), 0), "release gate\tTest the update", "coverage report\tReport coverage"), 0}})
 
       fn
         ["run", "view", _run_id, "--json", "jobs" | _rest], _opts -> jobs

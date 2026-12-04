@@ -496,8 +496,9 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "description" =>
         "Read the log of a failed GitHub Actions job in this run's repository, to name a red check's cause instead of guessing it from the job's name. " <>
           "Pass one of run_id (a workflow run: its failed jobs), job_id (one job) or pr_number (the failed checks of a pull request). " <>
-          "Each job comes with its failed steps, its annotations and the last #{SymphonyElixir.GitHub.CiLog.default_line_limit()} lines of its failed steps' log " <>
-          "(at most #{SymphonyElixir.GitHub.CiLog.job_limit()} jobs). failed_only (default true) refuses a job that did not fail; false reads every job and step. " <>
+          "Each job comes with its failed steps, its annotations and the last #{SymphonyElixir.GitHub.CiLog.default_line_limit()} lines of its failed steps' own log " <>
+          "(at most #{SymphonyElixir.GitHub.CiLog.job_limit()} jobs). When a failed step's lines cannot be separated from the job's log, the job's notice says so, names the step, and its log is the end of the whole job's (log_of: job). " <>
+          "failed_only (default true) refuses a job that did not fail; false reads every job and step. " <>
           "A run, job or pull request of another repository is refused.",
       "inputSchema" => %{
         "type" => "object",

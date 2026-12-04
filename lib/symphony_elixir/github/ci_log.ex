@@ -5,7 +5,12 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
   Each job comes with its failed steps, its check annotations (`Process completed with exit code
   1`, a test's `file:line`) and the last lines of its log (`gh run view --job <id> --log-failed`,
-  or `--log` for every step), without `gh`'s job, step and timestamp columns. The read is held to
+  or `--log` for every step), without `gh`'s job, step and timestamp columns. With `failed_only`,
+  the log is the failed steps' own lines, cut out of what `gh` prints by
+  `SymphonyElixir.GitHub.StepLog` (`log_of: "failed_steps"`): `gh` prints the whole job when it
+  cannot match the log to the steps, and the job's end is then the steps that ran after the failure.
+  When the failed steps' lines cannot be told apart, the log is the end of the whole job's log
+  (`log_of: "job"`) and `notice` says so, naming the steps. The read is held to
   one repository: a run or job whose URL is not that repository's is refused, and so, when
   `failed_only` is set, is a job that did not fail.
 
@@ -13,9 +18,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
   and the epic review quotes it in the follow-up it files for a red CI (`SymphonyElixir.EpicReview`).
   """
 
-  alias SymphonyElixir.GitHub.PullRequest
+  alias SymphonyElixir.GitHub.{PullRequest, StepLog}
 
-  @failed_conclusions ~w(FAILURE TIMED_OUT CANCELLED STARTUP_FAILURE ACTION_REQUIRED)
   @default_line_limit 400
   @line_chars 1_000
   @job_limit 10
@@ -26,7 +30,11 @@ defmodule SymphonyElixir.GitHub.CiLog do
   @typedoc "What to read: a workflow run, one job, or the checks of a pull request, by number."
   @type target :: {:run, String.t()} | {:job, String.t()} | {:pr, String.t()}
 
-  @typedoc "One job's read: its failed steps, annotations and the last lines of its log."
+  @typedoc """
+  One job's read: its failed steps, annotations and the last lines of its log, and what that log is
+  of: `"failed_steps"` (the failed steps' own lines) or `"job"` (the job's log as `gh` prints it),
+  with a `notice` when the failed steps' lines could not be told apart from the job's.
+  """
   @type job :: %{
           job_id: String.t(),
           run_id: String.t() | nil,
@@ -36,6 +44,8 @@ defmodule SymphonyElixir.GitHub.CiLog do
           failed_steps: [String.t()],
           annotations: [String.t()],
           log: String.t(),
+          log_of: String.t(),
+          notice: String.t() | nil,
           log_lines: non_neg_integer(),
           total_lines: non_neg_integer(),
           truncated: boolean()
@@ -219,13 +229,16 @@ defmodule SymphonyElixir.GitHub.CiLog do
   end
 
   defp normalize_job(job, run_id) do
+    steps = StepLog.steps(job["steps"])
+
     %{
       job_id: id(job["databaseId"] || job["id"]),
       run_id: run_id,
       name: job["name"],
       conclusion: upcase(job["conclusion"]),
       url: job["url"] || job["html_url"],
-      failed_steps: for(%{"name" => name} = step <- List.wrap(job["steps"]), failed?(upcase(step["conclusion"])), do: name)
+      steps: steps,
+      failed_steps: for(%{name: name} <- StepLog.failed(steps), is_binary(name), do: name)
     }
   end
 
@@ -240,7 +253,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
   @doc "Whether a run's, job's or step's conclusion is a failure (`failure`, `timed_out`, `cancelled`, …)."
   @spec failed?(term()) :: boolean()
-  def failed?(conclusion), do: is_binary(conclusion) and String.upcase(conclusion) in @failed_conclusions
+  def failed?(conclusion), do: StepLog.failed?(conclusion)
 
   # A run or job is this repository's when its URL is under the repository's URL, compared without
   # case as GitHub compares owners and names.
@@ -256,7 +269,15 @@ defmodule SymphonyElixir.GitHub.CiLog do
     |> Enum.reduce_while({:ok, []}, fn job, {:ok, read} ->
       case read_log(job, repo, failed_only, opts) do
         {:ok, log} ->
-          job = job |> Map.merge(tail(log, line_limit)) |> Map.put(:annotations, annotations(job, repo, opts))
+          {log, scope} = scope(job, log, failed_only)
+
+          job =
+            job
+            |> Map.delete(:steps)
+            |> Map.merge(tail(log, line_limit))
+            |> Map.merge(scope)
+            |> Map.put(:annotations, annotations(job, repo, opts))
+
           {:cont, {:ok, [job | read]}}
 
         {:error, reason} ->
@@ -272,6 +293,37 @@ defmodule SymphonyElixir.GitHub.CiLog do
   defp read_log(job, repo, failed_only, opts) do
     PullRequest.run_gh(["run", "view", "--job", job.job_id, if(failed_only, do: "--log-failed", else: "--log"), "-R", repo.repo], opts)
   end
+
+  # The failed steps' own lines, in order, when each can be told apart from the job's log; else the
+  # job's log, said to be the whole job's and not those steps'.
+  defp scope(job, log, true) do
+    case StepLog.failed(job.steps) do
+      [] -> {log, %{log_of: "job", notice: nil}}
+      steps -> isolated(log, Enum.map(steps, &{&1, StepLog.isolate(log, nil, &1)}))
+    end
+  end
+
+  defp scope(_job, log, false), do: {log, %{log_of: "job", notice: nil}}
+
+  defp isolated(log, isolated) do
+    case for({step, :error} <- isolated, do: step_label(step)) do
+      [] -> {Enum.flat_map(isolated, fn {_step, {:ok, lines}} -> lines end) |> Enum.join("\n"), %{log_of: "failed_steps", notice: nil}}
+      unseparated -> {log, %{log_of: "job", notice: unseparated_notice(unseparated)}}
+    end
+  end
+
+  defp step_label(%{name: name, number: number}) when is_integer(number), do: "#{number} “#{name}”"
+  defp step_label(%{name: name}), do: "“#{name}”"
+
+  defp unseparated_notice([step]),
+    do:
+      "The lines of the failed step #{step} could not be separated from the job's log: GitHub's log names no step for them and " <>
+        "the step's times do not place them. The log below is the end of the whole job's log, every step's, not that step's own output."
+
+  defp unseparated_notice(steps),
+    do:
+      "The lines of the failed steps #{Enum.join(steps, ", ")} could not be separated from the job's log: GitHub's log names no step " <>
+        "for them and the steps' times do not place them. The log below is the end of the whole job's log, every step's, not those steps' own output."
 
   # The job's check annotations, the lines GitHub shows on the run's summary. An unreadable list
   # leaves them out: the log is what the read is for.

@@ -520,14 +520,15 @@ defmodule SymphonyElixir.MainWorkflows do
   defp normalize(state), do: state |> String.trim() |> String.downcase()
 
   # What GitHub says about the failure beyond the job and the step: the end of the failed step's
-  # log with its first error line, and the commit's subject and files. Each is left out when it
+  # own log with its first error line (or, when its lines cannot be told apart from the job's, a
+  # line saying so and no error line), and the commit's subject and files. Each is left out when it
   # cannot be read: the ticket is filed with what is known.
   defp evidence(run, opts) do
     %{log: log(run, opts), commit: commit(run, opts)}
   end
 
   defp log(%{run_id: run_id} = run, opts) when is_binary(run_id) do
-    case FailedLog.read([run_id], @log_lines, gh_opts(run, opts)) do
+    case FailedLog.read([run_id], @log_lines, [isolate_steps: true] ++ gh_opts(run, opts)) do
       {:ok, %{excerpt: excerpt, error: error}} -> %{excerpt: excerpt, error: error}
       {:error, _reason} -> nil
     end

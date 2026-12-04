@@ -767,13 +767,16 @@ defmodule SymphonyElixir.EpicReview do
 
     #{if job.annotations == [], do: "- none", else: Enum.map_join(job.annotations, "\n", &("- " <> unfenced(&1)))}
 
-    The last #{job.log_lines} lines of the failed steps' log#{if job.truncated, do: " (of #{job.total_lines})", else: ""}:
+    #{log_heading(job)}#{if job.truncated, do: " (of #{job.total_lines})", else: ""}:
 
     ```text
     #{log_tail(job.log)}
     ```
     """
   end
+
+  defp log_heading(%{notice: notice} = job) when is_binary(notice), do: "#{notice}\n\nThe last #{job.log_lines} lines of the whole job's log"
+  defp log_heading(job), do: "The last #{job.log_lines} lines of the failed steps' log"
 
   defp run_name(run), do: run.workflow_name || "Run #{run.id}"
 
