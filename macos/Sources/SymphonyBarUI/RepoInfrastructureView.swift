@@ -998,15 +998,18 @@ public struct InfrastructureDataLossSheet: View {
 /// What the environment costs, under its rollout: "On a new cloud-bs1.small host on Magalu · main" with the price
 /// and its date at the end, on one line as the prototype's shape state has it. Each part is drawn whole: where the
 /// content is too narrow for both, the price goes under the host, whole (QA saw "· main" break onto a second line).
+/// The glyph is 15 pt wide as the prototype's, and the gaps are set once (no stack spacing around the spacer), so the
+/// line fits the laptop's content width.
 struct InfrastructureCostLine: View {
     let cost: RepoInfrastructure.CostLine
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: DesignTokens.Space.s2) {
+            HStack(spacing: 0) {
                 glyph
+                    .padding(.trailing, DesignTokens.Space.s2)
                 host
-                Spacer(minLength: DesignTokens.Space.s2)
+                Spacer(minLength: DesignTokens.Space.s3)
                 price
             }
             VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
@@ -1022,6 +1025,7 @@ struct InfrastructureCostLine: View {
 
     private var glyph: some View {
         Image(systemName: "server.rack")
+            .font(.system(size: DesignTokens.TypeStyle.label.size))
             .foregroundStyle(DesignTokens.TextColor.secondary.color)
             .accessibilityHidden(true)
     }
