@@ -139,7 +139,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
       assert run_started["id"] == started.id
       assert %{"payload" => %{"text" => "step 1"}, "children" => [%{"payload" => %{"text" => "step 1.1"}, "children" => [deepest]}]} = step
       assert %{"payload" => %{"text" => "step 1.1.1"}, "children" => []} = deepest
-      assert next_since == DateTime.to_iso8601(at(7))
+      assert next_since == 7
     end
 
     test "a run's header comes from the ticket's whole history, not the page" do
@@ -148,8 +148,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
       record!("verdict.recorded", %{kind: "qa", outcome: "fail", head: "abc1234"}, at(3), run_id: "run-1")
       record!("verdict.recorded", %{kind: "qa", outcome: "pass", head: "abc1234"}, at(4), run_id: "run-1")
 
-      since = URI.encode_www_form(DateTime.to_iso8601(at(3)))
-      %{"timeline" => [run]} = json_response(get(build_conn(), @path <> "?group=run&since=#{since}"), 200)
+      %{"timeline" => [run]} = json_response(get(build_conn(), @path <> "?group=run&since=3"), 200)
 
       assert %{
                "kind" => "run",
@@ -170,8 +169,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
       assert verdict_at == DateTime.to_iso8601(at(4))
 
       record!("run.ended", %{run_id: "run-1", exit: "ended normally", head: "def5678", model: "claude-sonnet-5-5", effort: "medium"}, at(5), run_id: "run-1")
-      since = URI.encode_www_form(DateTime.to_iso8601(at(4)))
-      %{"timeline" => [run]} = json_response(get(build_conn(), @path <> "?group=run&since=#{since}"), 200)
+      %{"timeline" => [run]} = json_response(get(build_conn(), @path <> "?group=run&since=4"), 200)
 
       assert %{"status" => "ended", "ended_at" => ended_at, "exit" => "ended normally", "head" => "def5678", "run_number" => 3} = run
       # A start that named no model leaves the run's model to its end.
@@ -186,7 +184,7 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
       record!("note", %{text: "two"}, at(3), run_id: "run-1")
 
       %{"timeline" => [first], "next_since" => since} = json_response(get(build_conn(), @path <> "?group=run&limit=2"), 200)
-      %{"timeline" => [second]} = json_response(get(build_conn(), @path <> "?group=run&limit=2&since=#{URI.encode_www_form(since)}"), 200)
+      %{"timeline" => [second]} = json_response(get(build_conn(), @path <> "?group=run&limit=2&since=#{since}"), 200)
 
       assert %{"run_id" => "run-1", "events" => [%{"type" => "run.started"}, %{"type" => "note"}]} = first
       assert %{"run_id" => "run-1", "started_at" => started_at, "events" => [%{"payload" => %{"text" => "two"}}]} = second
@@ -359,19 +357,19 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
     end
   end
 
-  test "lists a ticket's events oldest first, each with its summary, and filters them by type" do
-    record!("verdict.recorded", %{kind: "qa", outcome: "pass", head: "abc1234"}, at(3))
+  test "lists a ticket's events in the order they were written, each with its summary, and filters them by type" do
     record!("phase.entered", %{to: "QA", from: "Code Review"}, at(1))
     record!("run.started", %{run_id: "run-1", run_kind: "qa", run_number: 1}, at(2), run_id: "run-1")
+    record!("verdict.recorded", %{kind: "qa", outcome: "pass", head: "abc1234"}, at(3))
 
     body = json_response(get(build_conn(), @path), 200)
 
     assert [entered, started, verdict] = body["events"]
-    assert %{"type" => "phase.entered", "seq" => 2, "summary" => %{"title" => "Entered QA from Code Review"}, "actor" => %{"kind" => "machine"}} = entered
+    assert %{"type" => "phase.entered", "seq" => 1, "summary" => %{"title" => "Entered QA from Code Review"}, "actor" => %{"kind" => "machine"}} = entered
     assert %{"type" => "run.started", "run_id" => "run-1", "summary" => %{"title" => "QA run 1 started"}} = started
     assert %{"type" => "verdict.recorded", "payload" => %{"kind" => "qa", "outcome" => "pass"}, "summary" => %{"title" => "QA verdict: pass"}} = verdict
     assert verdict["at"] == DateTime.to_iso8601(at(3))
-    assert body["next_since"] == verdict["at"]
+    assert body["next_since"] == verdict["seq"]
 
     assert %{"events" => [%{"type" => "verdict.recorded"}]} = json_response(get(build_conn(), @path <> "?types=verdict.recorded"), 200)
 
@@ -382,16 +380,45 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
     assert %{"events" => [_, _, _]} = json_response(get(build_conn(), @path <> "?run_id[]=run-1&types=&since=&limit="), 200)
   end
 
-  test "paging with next_since returns every event exactly once" do
-    for minute <- [1, 2, 2, 2, 3, 4, 5], do: record!("note", %{text: "at #{minute}"}, at(minute))
+  test "paging with next_since returns every event exactly once, in the order they were written" do
+    for minute <- [1, 2, 2, 2, 3, 1, 5], do: record!("note", %{text: "at #{minute}"}, at(minute))
 
     pages = page([], nil)
 
-    assert Enum.map(pages, &length/1) == [4, 2, 1]
-    assert pages |> List.flatten() |> Enum.map(& &1["seq"]) |> Enum.sort() == Enum.to_list(1..7)
+    assert Enum.map(pages, &length/1) == [2, 2, 2, 1]
+    assert pages |> List.flatten() |> Enum.map(& &1["seq"]) == Enum.to_list(1..7)
 
-    since = DateTime.to_iso8601(at(5))
-    assert %{"events" => [], "next_since" => ^since} = json_response(get(build_conn(), @path <> "?since=#{since}"), 200)
+    assert %{"events" => [], "next_since" => 7} = json_response(get(build_conn(), @path <> "?since=7"), 200)
+    assert %{"events" => [], "next_since" => nil} = json_response(get(build_conn(), @path <> "?since=0&types=phase.entered"), 200)
+  end
+
+  describe "an event written after a page was served, with a later seq and an at no later than the page's last (SY-15)" do
+    test "the flat feed's and the group=run timeline's next page serve it" do
+      for {query, key} <- [{"", "events"}, {"&group=run", "timeline"}] do
+        :ok = RunStore.clear()
+        :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: @issue_id, issue_identifier: "TP-1"})
+        assert_served_after_race(query, key)
+      end
+    end
+
+    test "the group=run timeline's next page serves a run's end, so the run reads ended" do
+      record!("run.started", %{run_id: "run-3", run_kind: "rework", run_number: 3}, at(1), run_id: "run-3")
+      changed = record!("note", %{text: "run changed"}, at(5), run_id: "run-3")
+
+      %{"timeline" => [%{"run_id" => "run-3", "status" => "running"}], "next_since" => since} =
+        json_response(get(build_conn(), @path <> "?group=run"), 200)
+
+      assert since == changed.seq
+
+      # Written after the page was served, at the same `at` as the page's last event.
+      ended = record!("run.ended", %{run_id: "run-3", exit: "ended normally"}, at(5), run_id: "run-3")
+
+      %{"timeline" => [run], "next_since" => next} = json_response(get(build_conn(), @path <> "?group=run&since=#{since}"), 200)
+
+      assert %{"run_id" => "run-3", "status" => "ended", "events" => [%{"type" => "run.ended", "seq" => seq}]} = run
+      assert seq == ended.seq
+      assert next == ended.seq
+    end
   end
 
   test "caps a page at 200 events" do
@@ -410,7 +437,19 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
   end
 
   test "an unknown type, a bad since or a bad limit is 400, and other methods are 405" do
-    queries = ["types=verdict.recorded,bogus", "types[]=note", "since=yesterday", "since[]=x", "limit=0", "limit=ten", "limit[]=1", "group=day", "group[]=run"]
+    queries = [
+      "types=verdict.recorded,bogus",
+      "types[]=note",
+      "since=yesterday",
+      "since=-1",
+      "since=2026-10-18T10:00:00Z",
+      "since[]=x",
+      "limit=0",
+      "limit=ten",
+      "limit[]=1",
+      "group=day",
+      "group[]=run"
+    ]
 
     for query <- queries do
       assert %{"error" => %{"code" => "invalid_query", "message" => message}} = json_response(get(build_conn(), @path <> "?" <> query), 400)
@@ -423,8 +462,26 @@ defmodule SymphonyElixirWeb.TicketEventsControllerTest do
     assert %{"error" => %{"code" => "method_not_allowed"}} = json_response(post(build_conn(), @path, %{}), 405)
   end
 
+  # Serves a page, writes one event at the page's last `at` and one before it, and reads the next
+  # page with the cursor: both are served, newest write last.
+  defp assert_served_after_race(query, key) do
+    record!("note", %{text: "first"}, at(2))
+    last = record!("note", %{text: "last"}, at(5))
+
+    %{^key => [_ | _], "next_since" => since} = json_response(get(build_conn(), @path <> "?limit=50" <> query), 200)
+    assert since == last.seq
+
+    same_at = record!("note", %{text: "same at"}, at(5))
+    earlier_at = record!("note", %{text: "earlier at"}, at(4))
+
+    %{^key => entries, "next_since" => next} = json_response(get(build_conn(), @path <> "?since=#{since}" <> query), 200)
+
+    assert Enum.map(entries, & &1["seq"]) == [same_at.seq, earlier_at.seq]
+    assert next == earlier_at.seq
+  end
+
   defp page(pages, since) do
-    query = if since, do: "?limit=2&since=#{URI.encode_www_form(since)}", else: "?limit=2"
+    query = if since, do: "?limit=2&since=#{since}", else: "?limit=2"
 
     case json_response(get(build_conn(), @path <> query), 200) do
       %{"events" => []} -> Enum.reverse(pages)

@@ -1541,6 +1541,7 @@ defmodule SymphonyElixirWeb.Presenter do
     |> Map.get(:issue_id)
     |> Transcript.run_now(Map.get(running, :run_id), buffered_transcript_events(running))
     |> Map.merge(%{
+      run_id: Map.get(running, :run_id),
       repo_key: Map.get(running, :repo_key),
       worker_host: Map.get(running, :worker_host),
       workspace_path: Map.get(running, :workspace_path),

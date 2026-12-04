@@ -395,7 +395,9 @@ public struct TicketEventsPayload: Equatable {
     public private(set) var runs: [String: Run] = [:]
     /// Every event once, in the order Symphony wrote them.
     public private(set) var events: [Event] = []
-    /// The newest page's `next_since`: what the next read passes as `since`.
+    /// The newest page's `next_since`: what the next read passes as `since`. It is the `seq` of the last event the
+    /// feed served, the order Symphony wrote them in, never an `at`: an event written later with an `at` no later than
+    /// one already read still comes on the next page (SY-15). Kept as the feed's text, an opaque cursor.
     public private(set) var nextSince: String?
 
     public init() {}
@@ -702,6 +704,19 @@ public struct TicketEventsPayload: Equatable {
     private struct Page: Decodable {
         let timeline: [Entry]
         let nextSince: String?
+
+        enum CodingKeys: String, CodingKey { case timeline, nextSince }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            timeline = try container.decode([Entry].self, forKey: .timeline)
+            // The feed's cursor is a `seq`, a number; text is kept as it came.
+            if let seq = try? container.decodeIfPresent(Int.self, forKey: .nextSince) {
+                nextSince = String(seq)
+            } else {
+                nextSince = try? container.decodeIfPresent(String.self, forKey: .nextSince)
+            }
+        }
     }
 
     /// A top-level entry of the timeline: a run with its events, or an event of no run.
