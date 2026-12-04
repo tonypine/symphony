@@ -340,6 +340,12 @@ defmodule SymphonyElixir.TicketEventsTest do
       assert [^e3, ^e1, ^e2] = TicketEvents.query(@issue_id)
     end
 
+    test "stream/1 names each subject's own stream, apart from every ticket's" do
+      assert {nil, "symphony"} = TicketEvents.stream(:symphony)
+      assert {nil, "infrastructure"} = TicketEvents.stream(:infrastructure)
+      assert {"repo", "repository"} = TicketEvents.stream({:repository, "repo"})
+    end
+
     test "returns at most 50 by default and 200 at most, and every event with limit: :all" do
       for n <- 1..201 do
         assert {:ok, _} = TicketEvents.record(@repo_key, @issue_id, "note", %{text: "n#{n}"}, at: DateTime.add(@at, n))
