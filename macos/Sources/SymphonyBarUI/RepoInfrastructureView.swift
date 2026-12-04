@@ -1025,7 +1025,7 @@ struct InfrastructureCostLine: View {
 
     private var glyph: some View {
         Image(systemName: "server.rack")
-            .font(.system(size: DesignTokens.TypeStyle.label.size))
+            .textStyle(.label)
             .foregroundStyle(DesignTokens.TextColor.secondary.color)
             .accessibilityHidden(true)
     }
