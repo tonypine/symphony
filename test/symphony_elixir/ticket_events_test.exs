@@ -325,6 +325,21 @@ defmodule SymphonyElixir.TicketEventsTest do
       assert ^events = TicketEvents.query(@issue_id, limit: :all)
     end
 
+    test "after_seq: reads in the order the events were written, after that seq, whatever their at (SY-15)" do
+      record_at = fn text, at -> TicketEvents.record(@repo_key, @issue_id, "note", %{text: text}, at: at) end
+
+      assert {:ok, e1} = record_at.("first", DateTime.add(@at, 5))
+      assert {:ok, e2} = record_at.("same at", DateTime.add(@at, 5))
+      assert {:ok, e3} = record_at.("earlier at", @at)
+
+      assert [^e1, ^e2, ^e3] = TicketEvents.query(@issue_id, after_seq: 0)
+      assert [^e1, ^e2] = TicketEvents.query(@issue_id, after_seq: 0, limit: 2)
+      assert [^e2, ^e3] = TicketEvents.query(@issue_id, after_seq: e1.seq, limit: :all)
+      assert [] = TicketEvents.query(@issue_id, after_seq: e3.seq)
+      # Without it, `at` orders: the earlier `at` comes first.
+      assert [^e3, ^e1, ^e2] = TicketEvents.query(@issue_id)
+    end
+
     test "returns at most 50 by default and 200 at most, and every event with limit: :all" do
       for n <- 1..201 do
         assert {:ok, _} = TicketEvents.record(@repo_key, @issue_id, "note", %{text: "n#{n}"}, at: DateTime.add(@at, n))

@@ -7213,7 +7213,7 @@ Minimum endpoints:
 
 - `GET /api/v1/repos/<repo_key>/tickets/<issue_identifier>/events?since=&types=&run_id=&limit=&group=`
   - The ticket's event ledger (Section 4.1.11), the debug API through which it is visible:
-    `{"events": [...], "next_since": "<iso8601>"}`, the events oldest first by `at` then `seq`, each
+    `{"events": [...], "next_since": <seq>}`, the events in the order they were written (by `seq`), each
     with its `summary` rendered on read (an event stored with older words reads as a new one does),
     `bookkeeping` (true for an event that only records Symphony's bookkeeping: a review waiting on
     the PR watcher, a stale check, a workspace already on the PR head, which the Director's timeline
@@ -7224,7 +7224,7 @@ Minimum endpoints:
     `/api/v1/artifacts/<id>`, relative to the server, and `available` is false for an artifact the
     store marks expired and for an id it doesn't know (whose other fields are null). The page's
     artifacts are read in one store read.
-  - `group=run` answers `{"timeline": [...], "next_since": "<iso8601>"}`: the same page, oldest
+  - `group=run` answers `{"timeline": [...], "next_since": <seq>}`: the same page, oldest
     first, with each event that names an earlier event of the page as `parent` in that event's
     `children` (at any depth), each other event whose `run_id` names a run of the ticket in that
     run's `events`, and the rest at the top level. A run is `{"kind": "run", run_id, run_kind,
@@ -7248,9 +7248,10 @@ Minimum endpoints:
     counts toward no loop limit. `verdict` is the
     newest `verdict.recorded` naming the run (`{kind, outcome, head, at}`), else null. A run whose events span two pages shows
     on each with that page's events and its whole header; the client merges by `run_id`.
-  - `since` (ISO 8601, exclusive) pages: `next_since` is the `at` of the last event returned (the
-    `since` given, or null, on an empty page). A page never ends inside a group of events that share
-    one `at`, so paging with `next_since` returns every event exactly once.
+  - `since` (a `seq`, exclusive) pages: `next_since` is the `seq` of the last event returned (the
+    `since` given, or null, on an empty page). The cursor is the write order, never `at`: an event
+    can be written with an `at` equal to or earlier than one already served, and the next page still
+    serves it, so paging with `next_since` returns every event exactly once. `at` is for display.
   - `types` is a comma-separated list of catalog types, `run_id` keeps one run's events, and `limit`
     defaults to 50 and is capped at 200.
   - The identifier resolves through the ticket's state record in that repo: a ticket with none is

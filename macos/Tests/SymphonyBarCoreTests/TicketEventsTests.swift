@@ -37,7 +37,7 @@ final class TicketEventsTests: XCTestCase {
     func testDecodesTheFixtureTheElixirTestChecksIn() throws {
         let payload = try Self.sharedPayload()
 
-        XCTAssertEqual(payload.nextSince, "2026-10-18T11:13:00.000000Z")
+        XCTAssertEqual(payload.nextSince, "16")
         XCTAssertEqual(payload.events.map(\.id), (1 ... 16).map { String(format: "ev-%02d", $0) })
         XCTAssertEqual(Set(payload.runs.keys), ["run-impl-1", "run-qa-1", "run-qa-2"])
         let qa = try XCTUnwrap(payload.runs["run-qa-1"])
@@ -293,6 +293,62 @@ final class TicketEventsTests: XCTestCase {
         )
     }
 
+    // MARK: - The cursor (SY-15)
+
+    func testTheCursorIsTheSeqOfTheLastEventServedAndTheNextReadPassesIt() throws {
+        let page = try XCTUnwrap(TicketEventsPayload.decode(Data(#"{"next_since":42,"timeline":[]}"#.utf8)))
+        XCTAssertEqual(page.nextSince, "42")
+        XCTAssertEqual(
+            TicketPage.eventsPath("SY-9", repoKey: "symphony", since: page.nextSince, limit: TicketEventsReader.pageLimit),
+            "api/v1/repos/symphony/tickets/SY-9/events?group=run&limit=200&since=42"
+        )
+        XCTAssertNil(try XCTUnwrap(TicketEventsPayload.decode(Data(#"{"next_since":null,"timeline":[]}"#.utf8))).nextSince)
+    }
+
+    /// SY-9's race: run 3's `run.ended` was written after a page was served, at the same `at` as that page's last event,
+    /// while run 4 started. The reader passes the page's seq, so the next page serves the end and run 3 reads ended;
+    /// only run 4, the run working now, shows the step, the lines and the tokens.
+    func testARunsEndWrittenAfterAPageWasServedAtTheSameAtComesOnTheNextPageAndTheRunReadsEnded() async throws {
+        let at = "2026-12-04T00:00:42.337757Z"
+        let running = Self.run("run-3", kind: "rework", number: 3, status: "running", started: "2026-12-03T23:40:00Z", events: [
+            Self.event("e1", seq: 1, type: "run.started", at: "2026-12-03T23:40:00Z", run: "run-3"),
+            Self.event("e2", seq: 2, type: "run.changed", at: at, run: "run-3"),
+        ])
+        let ended = Self.run("run-3", kind: "rework", number: 3, status: "ended", exit: "ended normally", started: "2026-12-03T23:40:00Z", ended: at, events: [
+            Self.event("e3", seq: 3, type: "run.ended", at: at, run: "run-3", payload: #"{"exit":"ended normally"}"#),
+        ])
+        let next = Self.run("run-4", kind: "rework", number: 4, status: "running", started: "2026-12-04T00:01:00Z", events: [
+            Self.event("e4", seq: 4, type: "run.started", at: "2026-12-04T00:01:00Z", run: "run-4"),
+        ])
+        let first = #"{"next_since":2,"timeline":[\#(running)]}"#
+        let second = #"{"next_since":4,"timeline":[\#(ended),\#(next)]}"#
+        let feed = PagedFeed(pages: [first, second])
+        let reader = TicketEventsReader(get: { await feed.answer($0) })
+        reader.follow(identifier: "SY-9", repoKey: "symphony")
+        await reader.settle()
+        XCTAssertEqual(reader.events?.runs["run-3"]?.status, "running")
+        XCTAssertEqual(reader.events?.nextSince, "2")
+
+        reader.statePolled()
+        await reader.settle()
+        XCTAssertEqual(reader.requests.last, "api/v1/repos/symphony/tickets/SY-9/events?group=run&limit=200&since=2")
+        let history = try XCTUnwrap(reader.events)
+        XCTAssertEqual(history.runs["run-3"]?.status, "ended")
+        XCTAssertEqual(history.events.map(\.id), ["e1", "e2", "e3", "e4"])
+        XCTAssertEqual(history.nextSince, "4")
+
+        let runNow = RunNow(currentStep: .init(id: "code", title: "Write the code", startedAt: "2026-12-04T00:02:00Z"),
+                            lines: [TranscriptLine(kind: .say, text: "Writing")], runID: "run-4")
+        let groups = RunGroupModel.groups(history, runNow: runNow, liveTokens: 1_200_000, reference: try XCTUnwrap(TicketPage.date("2026-12-04T00:37:00Z")))
+        let three = try XCTUnwrap(groups.first { $0.id == "run-3" }), four = try XCTUnwrap(groups.first { $0.id == "run-4" })
+        XCTAssertFalse(three.isLive)
+        XCTAssertNil(three.tokens)
+        XCTAssertTrue(three.steps.isEmpty)
+        XCTAssertTrue(four.isLive)
+        XCTAssertEqual(four.tokens, 1_200_000)
+        XCTAssertEqual(four.steps.map(\.title), ["Write the code"])
+    }
+
     // MARK: - Screenshots
 
     func testAScreenshotLoadsOnceAndIsKeptByID() async throws {
@@ -544,5 +600,18 @@ final class TicketEventsTests: XCTestCase {
         func text(_ value: String?) -> String { value.map { "\"\($0)\"" } ?? "null" }
         let summary = title == nil && detail == nil ? "null" : #"{"title":\#(text(title)),"detail":\#(text(detail))}"#
         return #"{"id":"\#(id)","seq":\#(seq.map(String.init) ?? "null"),"at":\#(text(at)),"type":"\#(type)","run_id":\#(text(run)),"parent":\#(text(parent)),"actor":\#(actor),"summary":\#(summary),"payload":\#(payload),"artifacts":\#(artifacts),"children":[]}"#
+    }
+}
+
+/// A feed that serves its pages in turn, the last one again once they run out.
+private actor PagedFeed {
+    private let pages: [String]
+    private var served = 0
+
+    init(pages: [String]) { self.pages = pages }
+
+    func answer(_ path: String) -> TicketEventsResult {
+        defer { served += 1 }
+        return .loaded(Data(pages[min(served, pages.count - 1)].utf8))
     }
 }

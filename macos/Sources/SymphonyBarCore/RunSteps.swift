@@ -144,15 +144,19 @@ public struct RunNow: Equatable {
 
     public var currentStep: CurrentStep?
     public var lines: [TranscriptLine]
+    /// The run these are of, nil when the read doesn't say: only that run's block shows them.
+    public var runID: String?
 
-    public init(currentStep: CurrentStep?, lines: [TranscriptLine]) {
+    public init(currentStep: CurrentStep?, lines: [TranscriptLine], runID: String? = nil) {
         self.currentStep = currentStep
         self.lines = lines
+        self.runID = runID
     }
 
     /// The ticket read's `running`, nil when no run is working on the ticket or the read doesn't say.
     public static func decode(issue data: Data) -> RunNow? {
         struct Running: Decodable {
+            let runId: String?
             let currentStep: CurrentStep?
             let recentLines: [Lossy]?
         }
@@ -160,7 +164,7 @@ public struct RunNow: Equatable {
             let running: Running?
         }
         guard let running = (try? TranscriptLine.decoder.decode(Issue.self, from: data))?.running else { return nil }
-        return RunNow(currentStep: running.currentStep, lines: (running.recentLines ?? []).compactMap(\.line))
+        return RunNow(currentStep: running.currentStep, lines: (running.recentLines ?? []).compactMap(\.line), runID: running.runId)
     }
 
     /// A line, or nothing when it doesn't decode, so one odd line doesn't lose the others.
@@ -518,8 +522,10 @@ public struct RunGroupModel: Equatable, Identifiable {
     /// The run kind of the Conductor's turn.
     static let conductorKind = "conductor"
 
-    /// Every run the history holds, oldest first; the running one with `runNow`'s current step and lines and
-    /// `liveTokens`, and its duration so far against `reference`.
+    /// Every run the history holds, oldest first; the live run with `runNow`'s current step and lines and
+    /// `liveTokens`, and every running one with its duration so far against `reference`. The live run is the one
+    /// `runNow` names, else the newest that reads running: a run whose end the history doesn't hold yet never takes
+    /// another run's step, lines or tokens (SY-15).
     public static func groups(
         _ history: TicketEventsPayload, runNow: RunNow? = nil, liveTokens: Int? = nil, reference: Date
     ) -> [RunGroupModel] {
@@ -528,14 +534,16 @@ public struct RunGroupModel: Equatable, Identifiable {
             let ownRun = event.runID.flatMap { history.runs[$0] }
             return ConductorMessage(event: event, runTitle: ownRun.map { TicketEventsPayload.runTitle(kind: $0.runKind, number: $0.runNumber) })
         }.filter { $0.watchedRunID != nil }, by: { $0.watchedRunID! })
-        return history.runs.values
+        let runs = history.runs.values
             .map { run in (run, byRun[run.runID] ?? []) }
             .sorted { lhs, rhs in
                 let left = lhs.0.startedAt ?? lhs.1.first?.at ?? "", right = rhs.0.startedAt ?? rhs.1.first?.at ?? ""
                 return left == right ? lhs.0.runID < rhs.0.runID : left < right
             }
+        let liveRunID = runNow?.runID ?? runs.last { $0.0.status?.lowercased() == "running" }?.0.runID
+        return runs
             .map { run, events in
-                let live = run.status?.lowercased() == "running"
+                let live = run.runID == liveRunID && run.status?.lowercased() == "running"
                 return group(
                     run, events: events, runNow: live ? runNow : nil, liveTokens: live ? liveTokens : nil, reference: reference,
                     conductorMessages: watching[run.runID] ?? []

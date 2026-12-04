@@ -450,7 +450,8 @@ defmodule SymphonyElixir.ExtensionsTest do
     {:ok, _pid} = StaticOrchestrator.start_link(name: orchestrator_name, snapshot: snapshot)
     start_test_endpoint(orchestrator: orchestrator_name, snapshot_timeout_ms: 50)
 
-    assert %{"running" => %{"current_step" => %{"id" => "code", "title" => "Write the code", "mode" => "delegated"}, "recent_lines" => lines}} =
+    # The read names the run its step and lines are of, so only that run's block shows them (SY-15).
+    assert %{"running" => %{"run_id" => "run-http", "current_step" => %{"id" => "code", "title" => "Write the code", "mode" => "delegated"}, "recent_lines" => lines}} =
              json_response(get(build_conn(), "/api/v1/MT-HTTP"), 200)
 
     assert [%{"kind" => "say", "text" => "Reading the module."}, %{"kind" => "tool", "text" => "Bash"}] = lines
@@ -1019,6 +1020,7 @@ defmodule SymphonyElixir.ExtensionsTest do
              "running" => %{
                "current_step" => nil,
                "recent_lines" => [],
+               "run_id" => nil,
                "repo_key" => "default",
                "worker_host" => nil,
                "workspace_path" => nil,
