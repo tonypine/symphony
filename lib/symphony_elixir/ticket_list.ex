@@ -5,7 +5,8 @@ defmodule SymphonyElixir.TicketList do
   asks for (`SymphonyElixir.TicketColumns`).
 
   A ticket is a record with an identifier that no webhook removed and that Linear still has
-  (`removed_at` and `not_found_at` unset). The filters match as the Journal's and the aggregation
+  (`removed_at` and `not_found_at` unset), and that is not another ticket's Linear issue
+  (`SymphonyElixir.TicketState.drop_external_relations/1`). The filters match as the Journal's and the aggregation
   read's do: `epic` keeps the epic and the tickets whose record names it as parent, `repo` a
   repository's tickets; `repo`, `phase` and `label` match in any case; `since` keeps the tickets whose
   record was written after it. The situations' kind and since are computed
@@ -47,6 +48,7 @@ defmodule SymphonyElixir.TicketList do
       |> Keyword.get_lazy(:records, &RunStore.list_all_ticket_states/0)
       |> List.wrap()
       |> Enum.map(&TicketState.normalize/1)
+      |> TicketState.drop_external_relations()
 
     tickets = Enum.filter(records, &ticket?/1)
     {situation_filters, filters} = Enum.split_with(filters, &(&1.column == "situation"))

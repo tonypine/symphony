@@ -1,0 +1,403 @@
+defmodule SymphonyElixirWeb.InfrastructureApiTest do
+  # The infrastructure module's read and control API (SymphonyElixirWeb.InfrastructureController): the
+  # design's scenario (section 3.2) built through the control routes, read back through the read routes,
+  # and compared with the Mac app's fixtures, which must keep the read API's shape.
+  use SymphonyElixir.TestSupport
+
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias SymphonyElixir.{ControlToken, Infrastructure}
+  alias SymphonyElixir.Infrastructure.Drivers.Driver
+  alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
+
+  @endpoint SymphonyElixirWeb.Endpoint
+  @magalu_key "mgc-key-api-5d2e81"
+  @locaweb_secret "lw-secret-api-a07c44"
+  @cloudflare_token "cf-token-api-93be10"
+  @drivers Path.expand("../support/fixtures/infrastructure/drivers", __DIR__)
+  @director_app "macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure"
+  @gallery "macos/Tests/Fixtures/gallery/api/v1/infrastructure"
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+
+    endpoint_config =
+      :symphony_elixir
+      |> Application.get_env(SymphonyElixirWeb.Endpoint, [])
+      |> Keyword.merge(server: false, secret_key_base: String.duplicate("s", 64))
+
+    Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, endpoint_config)
+    start_supervised!({SymphonyElixirWeb.Endpoint, []})
+
+    # Magalu and Cloudflare accept, from their drivers' recorded answers: no test reaches a provider.
+    Req.Test.stub(Driver, fn conn ->
+      conn = Plug.Conn.fetch_query_params(conn)
+
+      body =
+        case {conn.host, conn.request_path} do
+          {"api.magalu.cloud", _path} -> driver_fixture("magalu/availability_zones_ok.json")
+          {_host, "/client/v4/user/tokens/verify"} -> driver_fixture("cloudflare/verify_ok.json")
+          {_host, "/client/v4/zones"} -> driver_fixture("cloudflare/zones_page_#{conn.query_params["page"]}.json")
+        end
+
+      Req.Test.json(conn, body)
+    end)
+
+    :ok
+  end
+
+  defp driver_fixture(path), do: @drivers |> Path.join(path) |> File.read!() |> Jason.decode!()
+
+  # The bearer plug caches the daemon's token for the BEAM's lifetime.
+  defp control_token do
+    case :persistent_term.get(SymphonyElixirWeb.Plugs.BearerToken, :unresolved) do
+      :unresolved -> ControlToken.current()
+      token -> token
+    end
+  end
+
+  defp control(path, body) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> control_token())
+    |> put_req_header("content-type", "application/json")
+    |> post("/api/v1/control/infrastructure" <> path, Jason.encode!(body))
+  end
+
+  defp ok!(path, body), do: path |> control(body) |> json_response(200)
+  defp read!(route), do: build_conn() |> get("/api/v1/infrastructure/" <> route) |> json_response(200)
+
+  defp magalu! do
+    ok!("/provider_accounts", %{kind: "host", provider_id: "prv_magalu", name: "Magalu main", default_region: "br-se1", credentials: %{api_key: @magalu_key}})["account"]
+  end
+
+  defp cloudflare! do
+    ok!("/provider_accounts", %{kind: "domain", provider_id: "dpv_cloudflare", name: "Cloudflare tonypine", credentials: %{api_token: @cloudflare_token}})["account"]
+  end
+
+  defp enrolled!(owner_id, name) do
+    %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: owner_id})
+    ok!("/hosts/enrol", %{token: token, name: name, agent_version: "0.1.4"})
+  end
+
+  # The scenario of section 3.2, through the control API: a Magalu account (its check passes), a
+  # Locaweb account (refused: its provider row has no address yet), a Cloudflare account, a host under
+  # Magalu and the Windows VM under Owned, and mayor-profile's production and staging.
+  defp scenario! do
+    magalu = magalu!()
+
+    locaweb =
+      ok!("/provider_accounts", %{
+        kind: "host",
+        provider_id: "prv_locaweb",
+        name: "Locaweb tonypine",
+        default_region: "sao-paulo",
+        credentials: %{api_key: "lw-key", secret_key: @locaweb_secret}
+      })["account"]
+
+    cloudflare = cloudflare!()
+    %{"host" => magalu_host, "agent_credential" => magalu_agent} = enrolled!(magalu["id"], "br-se1-a")
+    %{"host" => vm, "agent_credential" => vm_agent} = enrolled!("pac_owned", "windows-vm")
+
+    domain = %{name: "mayor.com.br", domain_provider_account_id: cloudflare["id"], proxied: true}
+
+    services = %{
+      site: %{size: "s"},
+      api: %{size: "s", public_cache: true},
+      worker: %{size: "s"},
+      postgres: %{disk_gb: 20},
+      redis: %{}
+    }
+
+    rollout = %{health_path: "/healthz", drain_seconds: 15}
+
+    production =
+      ok!("/environments", %{
+        repository_id: "mayor-profile",
+        name: "production",
+        host_id: magalu_host["id"],
+        services: services,
+        domain: domain,
+        rollout: rollout,
+        saved_by: "tony"
+      })
+
+    staging =
+      ok!("/environments", %{repository_id: "mayor-profile", name: "staging", host_id: vm["id"], services: %{site: %{size: "s"}}, saved_by: "tony"})
+
+    %{
+      magalu: magalu,
+      locaweb: locaweb,
+      cloudflare: cloudflare,
+      magalu_host: magalu_host,
+      vm: vm,
+      agent_credentials: [magalu_agent, vm_agent],
+      production: production["revision"],
+      staging: staging["revision"]
+    }
+  end
+
+  describe "the read API" do
+    test "answers the providers with their accounts, the hosts with their repositories and the environments with their current revision" do
+      s = scenario!()
+
+      %{"providers" => providers, "domain_providers" => [cloudflare]} = read!("providers")
+      assert providers |> Enum.map(& &1["id"]) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned"]
+
+      accounts = Map.new(providers, &{&1["id"], Enum.map(&1["accounts"], fn account -> account["id"] end)})
+      assert accounts == %{"prv_magalu" => [s.magalu["id"]], "prv_locaweb" => [s.locaweb["id"]], "prv_owned" => ["pac_owned"]}
+      assert %{"id" => "dpv_cloudflare", "accounts" => [%{"id" => id, "zones" => zones, "credential_check" => "ok"}]} = cloudflare
+      assert id == s.cloudflare["id"] and zones != []
+
+      [magalu] = Enum.find(providers, &(&1["id"] == "prv_magalu"))["accounts"]
+      assert %{"credential_check" => "ok", "credential_secret_id" => "sec_" <> _rest} = magalu
+      [locaweb] = Enum.find(providers, &(&1["id"] == "prv_locaweb"))["accounts"]
+      assert %{"credential_check" => "refused", "credential_check_reason" => reason} = locaweb
+      assert is_binary(reason)
+
+      %{"hosts" => hosts} = read!("hosts")
+      assert hosts |> Enum.map(&{&1["name"], &1["repositories"]}) |> Enum.sort() == [{"br-se1-a", ["mayor-profile"]}, {"windows-vm", ["mayor-profile"]}]
+
+      for host <- hosts do
+        refute Map.has_key?(host, "agent_credential_hash")
+        assert "agc_" <> _rest = host["agent_credential_id"]
+      end
+
+      %{"environments" => environments} = read!("environments")
+
+      assert environments |> Enum.map(&{&1["repository_id"], &1["name"], &1["current_revision"]["id"]}) |> Enum.sort() ==
+               [{"mayor-profile", "production", s.production["id"]}, {"mayor-profile", "staging", s.staging["id"]}]
+
+      production = Enum.find(environments, &(&1["name"] == "production"))
+      assert production["host_id"] == s.magalu_host["id"]
+      assert production["current_revision"]["services"]["api"] == %{"public_cache" => true, "size" => "s"}
+      assert production["current_revision"]["domain"]["domain_provider_account_id"] == s.cloudflare["id"]
+    end
+
+    test "no answer holds a secret: only the ids of the secrets the store keeps" do
+      s = scenario!()
+
+      answers = Enum.map_join(["providers", "hosts", "environments"], &Jason.encode!(read!(&1)))
+
+      for secret <- [@magalu_key, @locaweb_secret, @cloudflare_token, hd(s.agent_credentials), List.last(s.agent_credentials)] do
+        refute answers =~ secret
+      end
+
+      assert {:ok, %{"api_key" => @magalu_key}} = Vault.fetch(s.magalu["credential_secret_id"])
+    end
+
+    test "with nothing saved, the hosts and environments reads are empty" do
+      assert %{"environments" => []} = read!("environments")
+      assert %{"hosts" => []} = read!("hosts")
+    end
+  end
+
+  describe "the control API" do
+    test "refuses every write without the control token" do
+      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments"]
+
+      for route <- routes do
+        conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure" <> route, "{}")
+        assert %{"error" => %{"code" => "unauthorized"}} = json_response(conn, 401), route
+      end
+
+      assert Infrastructure.list_provider_accounts() |> Enum.map(& &1.id) == ["pac_owned"]
+      assert Infrastructure.list_hosts() == []
+    end
+
+    test "checks and removes a host provider's account and a domain provider's account, each through the context" do
+      magalu = magalu!()
+      cloudflare = cloudflare!()
+
+      assert %{"account" => %{"id" => id, "credential_check" => "ok"}} = ok!("/provider_accounts/#{magalu["id"]}/check", %{kind: "host"})
+      assert id == magalu["id"]
+      assert %{"account" => %{"zones" => [_zone | _zones]}} = ok!("/provider_accounts/#{cloudflare["id"]}/check", %{kind: "domain"})
+
+      assert %{"account" => %{"id" => ^id}} = ok!("/provider_accounts/#{id}/remove", %{kind: "host"})
+      assert %{"account" => _removed} = ok!("/provider_accounts/#{cloudflare["id"]}/remove", %{kind: "domain"})
+
+      assert Infrastructure.list_provider_accounts() |> Enum.map(& &1.id) == ["pac_owned"]
+      assert Infrastructure.list_domain_provider_accounts() == []
+      assert {:error, :not_found} = Vault.fetch(magalu["credential_secret_id"])
+
+      types = Enum.map(Infrastructure.events(), & &1.type)
+      assert "infrastructure.provider_account_removed" in types and "infrastructure.domain_provider_account_removed" in types
+    end
+
+    test "refuses what the context refuses, as 404, 409 or 422 JSON naming why" do
+      s = scenario!()
+
+      refusals = [
+        {"/provider_accounts", %{kind: "cloud", provider_id: "prv_magalu"}, 422, "invalid_kind"},
+        {"/provider_accounts", %{kind: "host", name: "No provider"}, 422, "missing_field"},
+        {"/provider_accounts", %{kind: "host", provider_id: "prv_magalu", name: "Bad", credentials: "mgc-key"}, 422, "invalid_credentials"},
+        {"/provider_accounts", %{kind: "host", provider_id: "prv_nowhere", name: "Nowhere", credentials: %{}}, 404, "unknown_provider"},
+        {"/provider_accounts", %{kind: "host", provider_id: "prv_magalu", name: "Magalu", credentials: %{}}, 422, "missing_credential_fields"},
+        {"/provider_accounts/pac_nothing/check", %{kind: "host"}, 404, "not_found"},
+        {"/hosts/enrolment_tokens", %{owner_id: "pac_nothing"}, 404, "unknown_owner"},
+        {"/hosts/enrolment_tokens", %{}, 422, "missing_field"},
+        {"/hosts/enrol", %{token: "sec_nothing.value"}, 422, "invalid_enrolment_token"},
+        {"/environments", %{repository_id: "mayor-profile", name: "preview", host_id: "hst_nothing", services: %{}}, 422, "unknown_host"},
+        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"]}, 422, "missing_field"}
+      ]
+
+      for {route, body, status, code} <- refusals do
+        assert %{"error" => %{"code" => ^code, "message" => message}} = route |> control(body) |> json_response(status), "#{route} #{inspect(body)}"
+        assert message =~ code
+      end
+    end
+
+    test "a Remove refused while the account is used says what uses it, and an add that requires an accepted check keeps nothing when it is refused" do
+      s = scenario!()
+
+      assert %{"error" => %{"code" => "account_in_use", "message" => "br-se1-a still uses this account."}} =
+               "/provider_accounts/#{s.magalu["id"]}/remove" |> control(%{kind: "host"}) |> json_response(409)
+
+      assert %{"error" => %{"code" => "account_in_use", "message" => "mayor-profile production still uses this account."}} =
+               "/provider_accounts/#{s.cloudflare["id"]}/remove" |> control(%{kind: "domain"}) |> json_response(409)
+
+      before = Infrastructure.list_provider_accounts()
+
+      body = %{
+        kind: "host",
+        provider_id: "prv_locaweb",
+        name: "Locaweb second",
+        default_region: "sao-paulo",
+        credentials: %{api_key: "lw-key", secret_key: @locaweb_secret},
+        require_accepted_check: true
+      }
+
+      assert %{"error" => %{"code" => "credential_refused", "message" => "The provider has no API address."}} =
+               "/provider_accounts" |> control(body) |> json_response(422)
+
+      assert Infrastructure.list_provider_accounts() == before
+
+      accepted =
+        ok!("/provider_accounts", %{
+          kind: "domain",
+          provider_id: "dpv_cloudflare",
+          name: "Cloudflare second",
+          credentials: %{api_token: @cloudflare_token},
+          require_accepted_check: true
+        })
+
+      assert %{"account" => %{"credential_check" => "ok", "name" => "Cloudflare second"}} = accepted
+    end
+
+    test "a minted enrolment token comes with the cloud-init user-data that carries it" do
+      %{"token" => token, "user_data" => user_data} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert user_data =~ "#cloud-config"
+      assert user_data =~ token
+    end
+
+    test "a credential sent on add is kept in the secret store, and is in no log line, ledger event or answer" do
+      level = Logger.level()
+      Logger.configure(level: :debug)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log =
+        capture_log([level: :debug], fn ->
+          send(self(), {:answer, magalu!()})
+          send(self(), {:answer, cloudflare!()})
+        end)
+
+      assert_received {:answer, magalu}
+      assert_received {:answer, cloudflare}
+
+      assert {:ok, %{"api_key" => @magalu_key}} = Vault.fetch(magalu["credential_secret_id"])
+      assert {:ok, %{"api_token" => @cloudflare_token}} = Vault.fetch(cloudflare["credential_secret_id"])
+
+      for secret <- [@magalu_key, @cloudflare_token] do
+        refute log =~ secret
+        refute inspect(Infrastructure.events(), limit: :infinity, printable_limit: :infinity) =~ secret
+        refute Jason.encode!([magalu, cloudflare]) =~ secret
+      end
+
+      refute log =~ "credentials"
+    end
+  end
+
+  describe "the Mac app's fixtures" do
+    test "hold the scenario of section 3.2, in the director-app base and the gallery alike" do
+      for name <- ["providers", "hosts", "environments"] do
+        assert File.read!(Path.join(@director_app, name <> ".json")) == File.read!(Path.join(@gallery, name <> ".json")), name
+      end
+
+      %{"providers" => providers, "domain_providers" => domain_providers} = fixture("providers")
+
+      accounts =
+        for provider <- providers, account <- provider["accounts"], into: %{} do
+          {account["name"], {provider["name"], account["credential_check"]}}
+        end
+
+      assert accounts == %{
+               "Magalu · main" => {"Magalu Cloud", "ok"},
+               "Locaweb · tonypine" => {"Locaweb Cloud", "refused"},
+               "Owned" => {"Owned", nil}
+             }
+
+      assert [%{"name" => "Cloudflare", "accounts" => [%{"name" => "Cloudflare · tonypine", "credential_check" => "ok"}]}] = domain_providers
+
+      %{"hosts" => hosts} = fixture("hosts")
+      vm = Enum.find(hosts, &(&1["provider_account_id"] == "pac_owned"))
+      assert %{"name" => "windows-vm", "created_by" => "person", "enrolled_at" => "2026-" <> _rest} = vm
+
+      %{"environments" => environments} = fixture("environments")
+      assert environments |> Enum.map(&{&1["repository_id"], &1["name"]}) |> Enum.sort() == [{"mayor-profile", "production"}, {"mayor-profile", "staging"}]
+    end
+
+    test "have the read API's shape: the same fields, of the same types" do
+      scenario!()
+
+      api_providers = read!("providers")
+      fixture_providers = fixture("providers")
+
+      assert_shape(api_providers, fixture_providers, "providers.json")
+      assert_shape(api_providers["providers"], fixture_providers["providers"], "providers")
+      assert_shape(Enum.flat_map(api_providers["providers"], & &1["accounts"]), Enum.flat_map(fixture_providers["providers"], & &1["accounts"]), "accounts")
+      assert_shape(api_providers["domain_providers"], fixture_providers["domain_providers"], "domain_providers")
+
+      assert_shape(
+        Enum.flat_map(api_providers["domain_providers"], & &1["accounts"]),
+        Enum.flat_map(fixture_providers["domain_providers"], & &1["accounts"]),
+        "domain accounts"
+      )
+
+      assert_shape(read!("hosts"), fixture("hosts"), "hosts.json")
+      assert_shape(read!("hosts")["hosts"], fixture("hosts")["hosts"], "hosts")
+
+      api_environments = read!("environments")
+      fixture_environments = fixture("environments")
+      assert_shape(api_environments, fixture_environments, "environments.json")
+      assert_shape(api_environments["environments"], fixture_environments["environments"], "environments")
+      assert_shape(Enum.map(api_environments["environments"], & &1["current_revision"]), Enum.map(fixture_environments["environments"], & &1["current_revision"]), "revisions")
+    end
+  end
+
+  defp fixture(name), do: @director_app |> Path.join(name <> ".json") |> File.read!() |> Jason.decode!()
+
+  # Every record of `fixtures` has the keys the API's records have, and each value the API gives a
+  # type to (a value that is not null) has that type where the fixture's is not null either.
+  defp assert_shape(api, fixtures, where) when is_map(api), do: assert_shape([api], [fixtures], where)
+
+  defp assert_shape(api, fixtures, where) do
+    assert [keys] = api |> Enum.map(&(&1 |> Map.keys() |> Enum.sort())) |> Enum.uniq(), where
+    assert fixtures != [], where
+
+    for record <- fixtures do
+      assert record |> Map.keys() |> Enum.sort() == keys, "#{where}: #{inspect(record["id"])}"
+
+      for key <- keys, api_value <- [Enum.find_value(api, & &1[key])], api_value != nil, record[key] != nil do
+        assert type(record[key]) == type(api_value), "#{where}.#{key}"
+      end
+    end
+  end
+
+  defp type(value) when is_map(value), do: :object
+  defp type(value) when is_list(value), do: :array
+  defp type(value) when is_binary(value), do: :string
+  defp type(value) when is_boolean(value), do: :boolean
+  defp type(value) when is_number(value), do: :number
+end

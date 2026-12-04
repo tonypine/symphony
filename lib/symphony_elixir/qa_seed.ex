@@ -41,6 +41,11 @@ defmodule SymphonyElixir.QaSeed do
     PR's head: each option names its `action` (and a `rework` one its `finding`), and carries the
     move that action makes once picked, as the Conductor builds it
     (`SymphonyElixir.Conductor.actioned_options/5`), so Decide acts on it;
+  - `infrastructure`: rows of the infrastructure tables by table (`provider_accounts`,
+    `domain_provider_accounts`, `hosts`), written as the providers are seeded
+    (`SymphonyElixir.Infrastructure.seed/1`): a usable host provider account with a host and a
+    domain provider account with a zone, so the Repos page's Infrastructure section can save an
+    environment on the QA server. No provider is called and no secret is stored;
   - `runs`: finished runs (`issue`, `status`, `minutes_ago`, `runtime_seconds`, `total_tokens`), each
     with its transcript, a JSONL file of agent events (`transcript`, relative to the seed);
   - `merged_waits`: the tickets whose PR's merge put them in `Waiting on sub-tickets`
@@ -83,6 +88,7 @@ defmodule SymphonyElixir.QaSeed do
     Conductor,
     Config,
     DecisionRequest,
+    Infrastructure,
     Pauses,
     RunStore,
     SelfHeal,
@@ -138,6 +144,7 @@ defmodule SymphonyElixir.QaSeed do
          :ok <- each(Map.get(seed, "created", []), &created(repo_key, &1)),
          :ok <- each(Map.get(seed, "holds", []), &hold(repo_key, tracker, &1)),
          :ok <- usage_limits(Map.get(seed, "usage_limits", []), now),
+         :ok <- infrastructure(Map.get(seed, "infrastructure", %{})),
          :ok <- each(Map.get(seed, "questions", []), &question(repo_key, tracker, &1)),
          :ok <- each(Map.get(seed, "runs", []), &run(dir, repo_key, tracker, now, &1)),
          :ok <- each(Map.get(seed, "merged_waits", []), &merged_wait(tracker, &1)),
@@ -234,6 +241,15 @@ defmodule SymphonyElixir.QaSeed do
   end
 
   # The holds go in as the orchestrator keeps them, so it restores them at its start.
+  defp infrastructure(rows) when rows == %{}, do: :ok
+
+  defp infrastructure(rows) do
+    case Infrastructure.seed(rows) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:infrastructure, reason}}
+    end
+  end
+
   defp usage_limits([], _now), do: :ok
 
   defp usage_limits(entries, now) do

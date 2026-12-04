@@ -162,6 +162,37 @@ final class RunStepsTests: XCTestCase {
         XCTAssertNil(between.stoppedAt)
     }
 
+    /// SY-15: a run whose end the feed hasn't served yet still reads running, but only the run the ticket read names gets
+    /// the live step, lines and tokens; without a name, the newest running run does.
+    func testOnlyTheLiveRunGetsTheRunNowsStepLinesAndTokens() throws {
+        var history = TicketEventsPayload()
+        let page = #"{"next_since":2,"timeline":[{"kind":"run","run_id":"r3","run_kind":"rework","run_number":3,"status":"running","started_at":"2026-10-07T11:50:00Z","events":[]},{"kind":"run","run_id":"r4","run_kind":"rework","run_number":4,"status":"running","started_at":"2026-10-07T12:00:00Z","events":[]}]}"#
+        history.merge(try XCTUnwrap(TicketEventsPayload.decode(Data(page.utf8))))
+        let step = RunNow.CurrentStep(id: "code", title: "Write the code", startedAt: "2026-10-07T12:20:00Z")
+        let lines = [TranscriptLine(kind: .say, text: "Writing")]
+
+        for runNow in [RunNow(currentStep: step, lines: lines, runID: "r4"), RunNow(currentStep: step, lines: lines)] {
+            let groups = RunGroupModel.groups(history, runNow: runNow, liveTokens: 1_200_000, reference: reference)
+            let three = try XCTUnwrap(groups.first { $0.id == "r3" }), four = try XCTUnwrap(groups.first { $0.id == "r4" })
+            XCTAssertNil(three.tokens)
+            XCTAssertTrue(three.steps.isEmpty)
+            XCTAssertTrue(three.liveLines.isEmpty)
+            XCTAssertEqual(four.tokens, 1_200_000)
+            XCTAssertEqual(four.steps.map(\.title), ["Write the code"])
+            XCTAssertEqual(four.steps[0].liveLines.map(\.text), ["Writing"])
+        }
+
+        // The read names a run the feed doesn't hold yet: no run takes its step, lines or tokens.
+        let elsewhere = RunGroupModel.groups(history, runNow: RunNow(currentStep: step, lines: lines, runID: "r5"), liveTokens: 7, reference: reference)
+        XCTAssertTrue(elsewhere.allSatisfy { $0.tokens == nil && $0.steps.isEmpty })
+    }
+
+    func testTheTicketReadNamesTheRunItsStepAndLinesAreOf() throws {
+        let issue = #"{"running":{"run_id":"r4","current_step":{"id":"code","title":"Write the code"},"recent_lines":[]}}"#
+        XCTAssertEqual(RunNow.decode(issue: Data(issue.utf8))?.runID, "r4")
+        XCTAssertNil(RunNow.decode(issue: Data(#"{"running":{"recent_lines":[]}}"#.utf8))?.runID)
+    }
+
     func testAStepARunEndedInFailedThereAndARepeatedStepIsNumbered() {
         func event(_ id: String, _ type: String, _ at: String, _ payload: TicketEventsPayload.Payload) -> TicketEventsPayload.Event {
             TicketEventsPayload.Event(id: id, seq: nil, at: at, type: type, runID: "r", parent: nil, actor: nil, summary: nil, payload: payload, artifacts: [])

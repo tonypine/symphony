@@ -1697,6 +1697,40 @@ public enum DesignTokens {
         public static let rowControl = Control.small
     }
 
+    /// The Repos page's Infrastructure section (SY-9, `docs/design/prototypes/repos-infrastructure`): the cards of a
+    /// step in a grid, the service tiles, the stepper's bars and the empty block's dashed edge.
+    public enum RepoInfrastructure {
+        /// An account's or a host's card is at least this wide (`.pgrid`, `.hgrid`: `minmax(290px, 1fr)`), a service's
+        /// tile this wide (`.tiles`: `minmax(230px, 1fr)`); the grid fits as many as the content's width holds.
+        public static let cardMinWidth: Double = 290
+        public static let tileMinWidth: Double = 230
+        public static let tileMinHeight: Double = 120
+        public static let tilePadding = Space.s4
+        public static let tileRadius = Radius.card
+        public static let tileGlyph: Double = 24
+        /// A tile's edge while its service is off, and on (the List card's selection edge).
+        public static let edge: Double = 0.5
+        public static let onEdge = ListCard.ringWidth
+        public static let stepBar: Double = 3
+        public static let emptyPadding = Space.s8
+        public static let dash: [CGFloat] = [4, 4]
+        public static let fieldWidth: Double = 160
+        public static let shortFieldWidth: Double = 80
+        public static let domainWidth: Double = 280
+        public static let nameWidth: Double = 110
+        public static let sheetWidth: Double = 460
+        public static let sheetPadding = Space.s6
+        /// A service of the live state (`.svc`): a capsule as tall as a small control, its glyph, name and dot 6 pt
+        /// apart, 8 pt of room before the glyph and 10 pt after the dot, the chips 8 pt apart (`.svcs`).
+        public static let serviceHeight = Control.small.height
+        public static let serviceGap: Double = 6
+        public static let serviceLeading: Double = 8
+        public static let serviceTrailing: Double = 10
+        public static let servicesGap = Space.s2
+        /// The Services row's label keeps this width; the chips take the rest of the line first.
+        public static let servicesLabelWidth: Double = 80
+    }
+
     /// The catalog's List card (`.list-card`, TP-1530): one thing of the list beside a page, its name and one fact on
     /// top and where it stands under them, after a Status dot.
     public enum ListCard {

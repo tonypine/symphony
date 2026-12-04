@@ -14,6 +14,10 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     conductor.update conductor.instructions conductor.steer conductor.intervention
     ask.recorded plan.written check.proved check.waived
     design.stored
+    infrastructure.provider_account_added infrastructure.provider_account_removed
+    infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
+    infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
+    infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put
   )
 
   describe "catalog/0" do
@@ -641,11 +645,6 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       end
 
       assert {:ok, %{by: "qa"}} = Types.validate("check.proved", %{check_id: "c1", by: :qa}, :machine, nil)
-      # TP-1592: a check the pull request's own CI run proves, in the plan and in its proof.
-      assert {:ok, %{by: "ci", details: "backend-ci passed."}} = Types.validate("check.proved", %{check_id: "c1", by: "ci", details: "backend-ci passed."}, :agent, "landing")
-      ci_check = %{id: "c9", kind: "outcome", statement: "backend-ci passes.", proof: "ci", ci_check: "backend-ci"}
-      assert {:ok, %{checks: [_ | _] = checks}} = Types.validate("plan.written", %{@plan | checks: @plan.checks ++ [ci_check]}, :machine, nil)
-      assert %{proof: "ci", ci_check: "backend-ci"} = List.last(checks)
       assert {:error, {:invalid_payload, [:by]}} = Types.validate("check.proved", %{check_id: "c1", by: "trust"}, :machine, nil)
       long_test = %{check_id: "c1", by: "test", test: String.duplicate("a", 501)}
       assert {:error, {:invalid_payload, [:test]}} = Types.validate("check.proved", long_test, :machine, nil)

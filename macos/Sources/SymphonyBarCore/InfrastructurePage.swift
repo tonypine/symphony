@@ -1,0 +1,545 @@
+import Combine
+import Foundation
+
+// Settings › Infrastructure (SY-8), as the prototype draws it (`docs/design/prototypes/repos-infrastructure`, Page =
+// Settings): two lists of List cards, Hosts (every account at a host provider, Owned among them) and Domains (every
+// account at a domain provider), each with its Add…, and beside them the picked account: its name and its check as a
+// Situation line, Remove…, its Access (the credential fields, the default region, the last check and Check again), and
+// its hosts or, for Owned, its machines with Add a machine…; a domain account's zones. Everything comes from the last
+// read; the page computes only words and ages.
+
+/// The page drawn from one read of the providers and one of the hosts.
+public struct InfrastructurePage: Equatable {
+    public let providers: InfrastructureProviders
+    public let hosts: InfrastructureHosts
+    public let now: Date
+
+    public init(providers: InfrastructureProviders, hosts: InfrastructureHosts, now: Date) {
+        self.providers = providers
+        self.hosts = hosts
+        self.now = now
+    }
+
+    public static let hostsTitle = "Hosts"
+    public static let domainsTitle = "Domains"
+    public static let addHostProviderTitle = "Add a Host Provider…"
+    public static let addDomainProviderTitle = "Add a Domain Provider…"
+    public static let addMachineTitle = "Add a machine…"
+    public static let accessTitle = "Access"
+    public static let machinesTitle = "Machines"
+    public static let zonesTitle = "Zones"
+    public static let checkAgainTitle = "Check again"
+    public static let removeTitle = "Remove…"
+    public static let defaultRegionLabel = "Default region"
+    public static let lastCheckLabel = "Last check"
+    /// A stored credential is never read back: its field shows it is set.
+    public static let storedCredential = "••••••••"
+    public static let noHeartbeat = "No heartbeat"
+
+    /// One List card: the account's name, its one fact (its hosts, machines or zones) and its check.
+    public struct Card: Equatable, Identifiable {
+        public let id: String
+        public let kind: InfrastructureKind
+        public let title: String
+        public let fact: String?
+        public let status: DesignTokens.Status
+        public let statusLine: String
+        public let live: Bool
+    }
+
+    /// A host on one line: its heartbeat dot, its name, what the machine is, the repositories on it, and its price or
+    /// when it enrolled with its heartbeat.
+    public struct HostRow: Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let spec: String?
+        public let repositories: String?
+        public let trail: String
+        /// It reported: the dot is done and live; else idle.
+        public let reporting: Bool
+    }
+
+    /// One row of Access: a credential field, the default region, or the last check.
+    public struct AccessRow: Equatable, Identifiable {
+        public var id: String { label }
+        public let label: String
+        public let value: String
+        public let mono: Bool
+        public let error: String?
+    }
+
+    /// The picked account.
+    public struct Detail: Equatable {
+        public let id: String
+        public let kind: InfrastructureKind
+        public let name: String
+        public let provider: String
+        public let owned: Bool
+        public let state: ProvidersPage.State
+        /// Its credential fields and default region; empty for Owned.
+        public let access: [AccessRow]
+        /// "Checked 2 h ago", with Check again beside it; nil for Owned.
+        public let lastCheck: String?
+        /// Hosts, or Owned's machines.
+        public let hosts: [HostRow]
+        public let zones: [String]
+    }
+
+    /// Every account at a host provider, in the read's order: Owned among them, always, with no credential line.
+    public var hostCards: [Card] {
+        providers.providers.flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .host) } }
+    }
+
+    /// Every account at a domain provider.
+    public var domainCards: [Card] {
+        providers.domainProviders.flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .domain) } }
+    }
+
+    /// The card shown picked: `selection`, else the first host account.
+    public func selected(_ selection: String?) -> Card? {
+        let cards = hostCards + domainCards
+        return cards.first { $0.id == selection } ?? cards.first
+    }
+
+    /// The id `step` cards from `selection` across both lists, for the arrow keys; nil past either end.
+    public func id(after selection: String?, step: Int) -> String? {
+        let ids = (hostCards + domainCards).map(\.id)
+        guard let current = selected(selection), let index = ids.firstIndex(of: current.id) else { return nil }
+        let next = index + step
+        return ids.indices.contains(next) ? ids[next] : nil
+    }
+
+    /// The account's id that mints enrolment tokens: Owned's.
+    public var ownedAccountID: String? {
+        providers.providers.first(where: \.isOwned)?.accounts.first?.id
+    }
+
+    /// The providers Add… offers on a list: every row the read holds, Owned aside (it is always there, with no
+    /// credential to add).
+    public func addChoices(_ kind: InfrastructureKind) -> [InfrastructureProvider] {
+        switch kind {
+        case .host: providers.providers.filter { !$0.isOwned }
+        case .domain: providers.domainProviders
+        }
+    }
+
+    public func provider(_ id: String, kind: InfrastructureKind) -> InfrastructureProvider? {
+        (kind == .host ? providers.providers : providers.domainProviders).first { $0.id == id }
+    }
+
+    /// The picked account's page.
+    public func detail(_ selection: String?) -> Detail? {
+        guard let card = selected(selection) else { return nil }
+        let rows = card.kind == .host ? providers.providers : providers.domainProviders
+        guard let provider = rows.first(where: { $0.accounts.contains { $0.id == card.id } }),
+            let account = provider.accounts.first(where: { $0.id == card.id })
+        else { return nil }
+        let owned = provider.isOwned
+        let hosts = card.kind == .host ? hostsOf(account.id) : []
+        var access: [AccessRow] = []
+        if !owned {
+            let refusal = account.credentialCheck == "refused" ? account.credentialCheckReason : nil
+            access = provider.credentialFields.enumerated().map { index, field in
+                AccessRow(label: field.label, value: Self.storedCredential, mono: true, error: index == 0 ? refusal : nil)
+            }
+            if let region = account.defaultRegion { access.append(AccessRow(label: Self.defaultRegionLabel, value: region, mono: true, error: nil)) }
+        }
+        return Detail(
+            id: account.id, kind: card.kind, name: account.name, provider: provider.name, owned: owned,
+            state: owned ? ownedState(hosts) : checkState(account), access: access, lastCheck: owned ? nil : checkLine(account),
+            hosts: hosts.map { hostRow($0, owned: owned, provider: provider) }, zones: account.zones
+        )
+    }
+
+    // MARK: - Words
+
+    private func card(_ account: InfrastructureAccount, at provider: InfrastructureProvider, kind: InfrastructureKind) -> Card {
+        if kind == .domain {
+            let status = Self.checkStatus(account)
+            return Card(
+                id: account.id, kind: kind, title: account.name, fact: Self.count(account.zones.count, "zone"), status: status.status,
+                statusLine: checkLine(account), live: status.live
+            )
+        }
+        let hosts = hostsOf(account.id)
+        if provider.isOwned {
+            return Card(
+                id: account.id, kind: kind, title: account.name, fact: Self.count(hosts.count, "machine"),
+                status: hosts.isEmpty ? .idle : .done, statusLine: hosts.isEmpty ? "No machine yet" : "Enrolled", live: !hosts.isEmpty
+            )
+        }
+        let status = Self.checkStatus(account)
+        return Card(
+            id: account.id, kind: kind, title: account.name, fact: Self.count(hosts.count, "host"), status: status.status,
+            statusLine: checkLine(account), live: status.live
+        )
+    }
+
+    /// "Checked 2 h ago", "Refused · 3 h ago", "Not checked".
+    func checkLine(_ account: InfrastructureAccount) -> String {
+        let age = account.credentialCheckedAt.map { Self.ago($0, now: now) }
+        switch account.credentialCheck {
+        case "ok": return ["Checked", age].compactMap { $0 }.joined(separator: " ")
+        case "refused": return ["Refused", age].compactMap { $0 }.joined(separator: " · ")
+        default: return "Not checked"
+        }
+    }
+
+    static func checkStatus(_ account: InfrastructureAccount) -> (status: DesignTokens.Status, live: Bool) {
+        switch account.credentialCheck {
+        case "ok": (.done, true)
+        case "refused": (.problem, false)
+        default: (.idle, false)
+        }
+    }
+
+    private func checkState(_ account: InfrastructureAccount) -> ProvidersPage.State {
+        let age = account.credentialCheckedAt.map { Self.ago($0, now: now) } ?? ""
+        switch account.credentialCheck {
+        case "ok":
+            return ProvidersPage.State(status: .done, word: "Checked", cause: age, waits: nil, short: checkLine(account), live: true)
+        case "refused":
+            return ProvidersPage.State(
+                status: .problem, word: "Refused", cause: age, waits: account.credentialCheckReason, short: checkLine(account), live: false
+            )
+        default:
+            return ProvidersPage.State(status: .idle, word: "Not checked", cause: "", waits: nil, short: "Not checked", live: false)
+        }
+    }
+
+    private func ownedState(_ hosts: [InfrastructureHost]) -> ProvidersPage.State {
+        guard !hosts.isEmpty else {
+            return ProvidersPage.State(status: .idle, word: "No machine yet", cause: "", waits: nil, short: "No machine yet", live: false)
+        }
+        let word = Self.count(hosts.count, "machine") ?? ""
+        let cause = hosts.allSatisfy { $0.lastReportedAt != nil } ? "every one with a heartbeat" : ""
+        return ProvidersPage.State(status: .done, word: word, cause: cause, waits: nil, short: word, live: true)
+    }
+
+    private func hostRow(_ host: InfrastructureHost, owned: Bool, provider: InfrastructureProvider) -> HostRow {
+        let heartbeat = host.lastReportedAt.map { Self.ago($0, now: now) } ?? Self.noHeartbeat
+        let first: String? = owned
+            ? host.enrolledAt.map { "enrolled \(Self.ago($0, now: now))" }
+            : host.sizeID.flatMap { provider.prices[$0] }.map(Self.price)
+        return HostRow(
+            id: host.id, name: host.name, spec: host.machine.map(Self.spec),
+            repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
+            trail: [first, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil
+        )
+    }
+
+    private func hostsOf(_ accountID: String) -> [InfrastructureHost] {
+        hosts.hosts.filter { $0.accountID == accountID }
+    }
+
+    /// "1 host", "3 zones"; nil for none.
+    static func count(_ count: Int, _ noun: String) -> String? {
+        count == 0 ? nil : count == 1 ? "1 \(noun)" : "\(count) \(noun)s"
+    }
+
+    /// "2 vCPU · 4 GB · 50 GB".
+    static func spec(_ machine: InfrastructureHost.Machine) -> String {
+        "\(machine.vcpu) vCPU · \(number(machine.ramGB)) GB · \(number(machine.diskGB)) GB"
+    }
+
+    /// "R$ 103/mo".
+    static func price(_ reais: Double) -> String { "R$ \(number(reais))/mo" }
+
+    static func number(_ value: Double) -> String {
+        value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+    }
+
+    /// "4 s ago", "2 h ago".
+    static func ago(_ date: Date, now: Date) -> String {
+        "\(Overview.duration(Int(now.timeIntervalSince(date)))) ago"
+    }
+}
+
+// MARK: - The sheets
+
+/// Add… on a list: the providers it offers, the one picked, the account's name, the credential fields that provider's
+/// row declares and its default region when it has regions; then the check, and the engine's refusal when it fails.
+public struct InfrastructureAddDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        /// The add is on its way: the engine checks the credential before the account joins.
+        case checking
+        /// The engine refused it, with its reason; nothing was added.
+        case refused(String)
+    }
+
+    public let kind: InfrastructureKind
+    public let choices: [InfrastructureProvider]
+    public var providerID: String
+    public var name: String
+    public var values: [String: String]
+    public var region: String?
+    public var phase: Phase
+
+    public init(kind: InfrastructureKind, choices: [InfrastructureProvider]) {
+        self.kind = kind
+        self.choices = choices
+        providerID = choices.first?.id ?? ""
+        name = ""
+        values = [:]
+        region = nil
+        phase = .editing
+        pick(providerID)
+    }
+
+    public var title: String {
+        if phase == .checking, let provider { return "Checking \(provider.name)" }
+        return kind == .host ? "Add a host provider" : "Add a domain provider"
+    }
+
+    public static let submitTitle = "Check and Add"
+    public static let addTitle = "Add"
+    public static let nameLabel = "Name"
+    public static let credentialLabel = "Credential"
+    public static let checkingLine = "checking"
+
+    public var provider: InfrastructureProvider? { choices.first { $0.id == providerID } }
+    public var fields: [InfrastructureCredentialField] { provider?.credentialFields ?? [] }
+    /// The regions the picker offers: the provider's, and none (no picker) when it has none.
+    public var regions: [String] { kind == .host ? provider?.regions ?? [] : [] }
+
+    /// Picks the provider `id`: its fields start empty, its first region is picked, and the name starts as the
+    /// prototype's.
+    public mutating func pick(_ id: String) {
+        guard let provider = choices.first(where: { $0.id == id }) else { return }
+        providerID = id
+        values = [:]
+        region = regions.first
+        name = "\(provider.name.split(separator: " ").first.map(String.init) ?? provider.name) · main"
+        if case .refused = phase { phase = .editing }
+    }
+
+    /// Check and Add waits for a name and every credential field, and for an add on its way.
+    public var canSubmit: Bool {
+        phase != .checking && provider != nil && !name.trimmingWhitespace().isEmpty
+            && fields.allSatisfy { !(values[$0.name] ?? "").trimmingWhitespace().isEmpty }
+    }
+
+    /// Why the sheet's button waits: the check on its way. A field left empty draws no reason; the button does nothing
+    /// until every field is filled (`canSubmit`).
+    public var waitReason: String? {
+        phase == .checking ? "Checking the credential" : nil
+    }
+
+    /// The add this draft sends.
+    public var control: InfrastructureControl {
+        InfrastructureControl.addAccount(
+            kind: kind, providerID: providerID, name: name.trimmingWhitespace(), region: regions.isEmpty ? nil : region,
+            credentials: Dictionary(uniqueKeysWithValues: fields.map { ($0.name, (values[$0.name] ?? "").trimmingWhitespace()) })
+        )
+    }
+
+    /// The refusal shown on the first credential field.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
+/// Owned's Add a machine…: the token minted under Owned and the user-data to boot a machine with.
+public enum InfrastructureEnrolmentSheet: Equatable {
+    case minting
+    case minted(InfrastructureEnrolment)
+    case refused(String)
+
+    public static let title = "Add a machine"
+    public static let tokenLabel = "Enrolment token"
+    public static let userDataTitle = "Boot an Ubuntu cloud image with this user-data"
+    public static let waitingLine = "Waiting for the machine to enrol…"
+    public static let copyTitle = "Copy user-data"
+    public static let closeTitle = "Close"
+
+    /// The token as the sheet shows it: its start and its end. The whole token is in the user-data.
+    public static func shortToken(_ token: String) -> String {
+        token.count <= 16 ? token : "\(token.prefix(12))…\(token.suffix(2))"
+    }
+
+    /// "one use, expires in 59 min".
+    public static func expiry(_ expiresAt: Date?, now: Date) -> String {
+        guard let expiresAt else { return "one use" }
+        return "one use, expires in \(Overview.duration(Int(expiresAt.timeIntervalSince(now).rounded())))"
+    }
+}
+
+/// The engine's refusal of a Check again or Remove, on the account it was for.
+public struct InfrastructureNotice: Equatable {
+    public let accountID: String
+    public let message: String
+
+    public init(accountID: String, message: String) {
+        self.accountID = accountID
+        self.message = message
+    }
+}
+
+/// The sheet over the page.
+public enum InfrastructureSheet: Equatable {
+    case add(InfrastructureAddDraft)
+    case enrol(InfrastructureEnrolmentSheet)
+}
+
+// MARK: - The page's reads and writes
+
+/// What the page holds while it shows: the last read of the providers and the hosts, the account picked, the sheet
+/// over it, and the engine's refusal of the last Check again or Remove. Every write is followed by a read, and the page
+/// shows what that read answered: nothing of an earlier read is kept when a read fails.
+@MainActor
+public final class InfrastructureSettings: ObservableObject {
+    @Published public private(set) var page: InfrastructurePage?
+    /// Why there is no page: nothing answered, a Symphony older than the reads, or another answer.
+    @Published public private(set) var readError: InfrastructureReadError?
+    @Published public var selection: String?
+    @Published public var sheet: InfrastructureSheet?
+    /// The account a Check again or Remove is on its way for.
+    @Published public private(set) var acting: String?
+    /// The engine's refusal of the last Check again or Remove, on the account it was for.
+    @Published public private(set) var notice: InfrastructureNotice?
+
+    private let api: InfrastructureAPI
+    private let clock: () -> Date
+    private let copy: (String) -> Void
+    private var reading = false
+
+    public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void) {
+        self.api = api
+        clock = now
+        self.copy = copy
+    }
+
+    /// Reads both lists again and shows what they answer; a failed read shows why, and no earlier read.
+    public func read() async {
+        async let providers = api.read(InfrastructureProviders.path)
+        async let hosts = api.read(InfrastructureHosts.path)
+        let (providersRead, hostsRead) = await (providers, hosts)
+        switch (providersRead, hostsRead) {
+        case let (.success(providersData), .success(hostsData)):
+            guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData) else {
+                show(nil, error: .failed("Symphony's infrastructure couldn't be read"))
+                return
+            }
+            show(InfrastructurePage(providers: providers, hosts: hosts, now: clock()), error: nil)
+        case let (.failure(error), _), let (_, .failure(error)):
+            show(nil, error: error)
+        }
+    }
+
+    private func show(_ page: InfrastructurePage?, error: InfrastructureReadError?) {
+        self.page = page
+        readError = error
+    }
+
+    // MARK: Add…
+
+    /// Add… on a list: the sheet offering that list's providers.
+    public func openAdd(_ kind: InfrastructureKind) {
+        guard let page else { return }
+        sheet = .add(InfrastructureAddDraft(kind: kind, choices: page.addChoices(kind)))
+    }
+
+    /// Changes the add draft in place; nothing while its check runs.
+    public func editAdd(_ change: (inout InfrastructureAddDraft) -> Void) {
+        guard case var .add(draft) = sheet, draft.phase != .checking else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .add(draft)
+    }
+
+    /// Check and Add: the sheet shows the check while the add is on its way. An account the engine adds closes the
+    /// sheet and is picked; a refusal shows its reason, the sheet stays open and nothing joins.
+    public func submitAdd() async {
+        guard case var .add(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .checking
+        sheet = .add(draft)
+        let answer = await api.send(draft.control)
+        switch answer {
+        case let .done(data):
+            sheet = nil
+            if let id = Self.accountID(data) { selection = id }
+        case let .refused(message), let .failed(message):
+            if case .add(var current) = sheet {
+                current.phase = .refused(message)
+                sheet = .add(current)
+            }
+        }
+        await read()
+    }
+
+    // MARK: The account
+
+    /// Check again on an account.
+    public func check(_ accountID: String, kind: InfrastructureKind) async {
+        await act(.check(kind: kind, accountID: accountID), on: accountID)
+    }
+
+    /// Remove… on an account, once confirmed: the engine refuses it, with its reason, while a host or an environment
+    /// uses the account.
+    public func remove(_ accountID: String, kind: InfrastructureKind) async {
+        await act(.remove(kind: kind, accountID: accountID), on: accountID)
+    }
+
+    private func act(_ control: InfrastructureControl, on accountID: String) async {
+        guard acting == nil else { return }
+        acting = accountID
+        notice = nil
+        switch await api.send(control) {
+        case .done:
+            break
+        case let .refused(message), let .failed(message):
+            notice = InfrastructureNotice(accountID: accountID, message: message)
+        }
+        acting = nil
+        await read()
+    }
+
+    /// The refusal shown on `accountID`'s page, nil when there is none.
+    public func notice(for accountID: String) -> String? {
+        notice.flatMap { $0.accountID == accountID ? $0.message : nil }
+    }
+
+    // MARK: Add a machine…
+
+    /// Add a machine… under Owned: mints an enrolment token and shows it with its user-data.
+    public func addMachine() async {
+        guard let owner = page?.ownedAccountID else { return }
+        sheet = .enrol(.minting)
+        let answer = await api.send(.mintEnrolmentToken(ownerID: owner))
+        guard case .enrol = sheet else { return }
+        switch answer {
+        case let .done(data):
+            sheet = .enrol(InfrastructureEnrolment.decode(data).map(InfrastructureEnrolmentSheet.minted) ?? .refused("Symphony's answer couldn't be read"))
+        case let .refused(message), let .failed(message):
+            sheet = .enrol(.refused(message))
+        }
+    }
+
+    /// Copy user-data: the sheet's user-data on the clipboard.
+    public func copyUserData() {
+        guard case let .enrol(.minted(enrolment)) = sheet else { return }
+        copy(enrolment.userData)
+    }
+
+    /// Closes the sheet; the lists read again, so a machine that enrolled meanwhile shows.
+    public func closeSheet() async {
+        guard sheet.map({ if case let .add(draft) = $0 { draft.phase != .checking } else { true } }) ?? false else { return }
+        sheet = nil
+        await read()
+    }
+
+    public var now: Date { clock() }
+
+    static func accountID(_ data: Data) -> String? {
+        struct Payload: Decodable {
+            struct Account: Decodable {
+                let id: String
+            }
+
+            let account: Account?
+        }
+        return (try? JSONDecoder().decode(Payload.self, from: data))?.account?.id
+    }
+}

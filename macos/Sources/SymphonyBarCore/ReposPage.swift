@@ -2,7 +2,7 @@ import Foundation
 
 // Factory › Repos as a page of the Symphony window (SY-4), which was its own window: the repos as List cards on the
 // left, and beside them the picked repo's title, its Situation line and Pause or Resume, a section menu (Source, Linear,
-// Workflow, Review) and the section's settings groups and rows. The facts and the actions are the old window's,
+// Workflow, Review, Infrastructure) and the section's settings groups and rows. The facts and the actions are the old window's,
 // regrouped; this file says what each card, line, group and row says, so it is tested without a window.
 
 /// What opens the Symphony window on its Repos page: the sidebar's Factory › Repos, the menu bar's Repos…, Setup's
@@ -25,7 +25,7 @@ public struct ReposOpening: Equatable {
 
 /// A section of a repo's page, in the section menu's order.
 public enum RepoSection: String, CaseIterable, Identifiable, Hashable {
-    case source, linear, workflow, review
+    case source, linear, workflow, review, infrastructure
 
     public var id: String { rawValue }
 
@@ -35,6 +35,7 @@ public enum RepoSection: String, CaseIterable, Identifiable, Hashable {
         case .linear: "Linear"
         case .workflow: "Workflow"
         case .review: "Review"
+        case .infrastructure: "Infrastructure"
         }
     }
 
@@ -45,15 +46,17 @@ public enum RepoSection: String, CaseIterable, Identifiable, Hashable {
         case .linear: "arrow.triangle.branch"
         case .workflow: "doc.text"
         case .review: "checkmark.shield"
+        case .infrastructure: "cloud"
         }
     }
 
-    /// The Edit… sheet of its editable group, nil for Workflow, which `symphony.yml` doesn't hold.
+    /// The Edit… sheet of its editable group, nil for Workflow, which `symphony.yml` doesn't hold, and Infrastructure,
+    /// edited in place on the page (`RepoInfrastructure`).
     public var edit: EditRepo.Section? {
         switch self {
         case .source: .source
         case .linear: .routing
-        case .workflow: nil
+        case .workflow, .infrastructure: nil
         case .review: .review
         }
     }
@@ -329,6 +332,8 @@ public struct ReposPage: Equatable {
         case .linear: [Self.linearGroup(repo, states: issueStates)]
         case .workflow: Self.workflowGroups(repo, canStart: canStart)
         case .review: [Self.reviewGroup(repo)]
+        // Its environments come from the infrastructure reads, not the repo (`RepoInfrastructure`).
+        case .infrastructure: []
         }
     }
 

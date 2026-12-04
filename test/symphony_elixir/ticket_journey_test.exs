@@ -448,6 +448,21 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert Enum.map(TicketChecks.open(@issue_id), & &1.id) == ["c1", "c2", "c3", "c4", "c5", "c6"]
       assert TicketJourney.plan_text(issue()) =~ "- [c5] outcome, proof: test, open: The release shows."
     end
+
+    test "a stored check whose proof is ci is listed as stored and owed by no step" do
+      assert {:ok, written} = TicketPlan.write(@repo_key, @issue_id, @plan)
+
+      # A plan stored while the proof `ci` existed (the pull request's own CI run) still carries it.
+      ci = %{id: "c1", kind: "outcome", statement: "The tests run faster than on main.", proof: "ci", ci_check: "backend-ci"}
+      stored = %{written | id: "evt-ci", seq: nil, idempotency: nil, payload: %{written.payload | checks: [ci]}}
+      assert {:ok, _stored} = RunStore.append_ticket_event(stored)
+
+      assert [%{id: "c1", proof: "ci", state: :open}] = TicketChecks.list(@issue_id)
+      assert TicketChecks.open(@issue_id) == []
+      assert TicketJourney.owed_before_merge(issue()) == []
+      assert TicketJourney.unproved(issue()) == []
+      assert TicketJourney.owed_by_qa(issue()) == []
+    end
   end
 
   describe "what the merge waits on (TP-1589)" do
@@ -561,54 +576,6 @@ defmodule SymphonyElixir.TicketJourneyTest do
       started = %TicketEvents.Event{type: "run.started", payload: %{"run_kind" => "rework"}, seq: 1}
       note = %TicketEvents.Event{type: "note", payload: %{}, seq: 5}
       assert TicketJourney.outdated([started, routed, unsequenced, note]) == nil
-    end
-  end
-
-  describe "a check the pull request's own CI run proves (TP-1592)" do
-    @named %{id: "c5", kind: "outcome", statement: "The backend-ci check passes on the pull request.", proof: "ci", ci_check: "backend-ci"}
-    @timed %{id: "c6", kind: "outcome", statement: "The test step runs faster on the pull request than on main.", proof: "ci"}
-
-    defp ci_plan!, do: plan!(%{@plan | checks: @plan.checks ++ [@named, @timed]})
-
-    test "it holds the merge, never the handoff, and QA does not walk it" do
-      ci_plan!()
-
-      assert Enum.map(TicketJourney.unproved(issue()), & &1.id) == ["c1", "c3"]
-      assert Enum.map(TicketJourney.owed_by_qa(issue()), & &1.id) == ["c2", "c4"]
-      assert Enum.map(TicketJourney.steps(issue()), & &1.check_id) == ["c2", "c4"]
-      assert Enum.map(TicketJourney.owed_by_ci(issue()), & &1.id) == ["c5", "c6"]
-      assert Enum.map(TicketJourney.owed_before_merge(issue()), & &1.id) == ["c1", "c2", "c3", "c4", "c5", "c6"]
-      assert Enum.map(TicketJourney.owed_into_merging(issue()), & &1.id) == ["c1", "c2", "c3", "c4"]
-      assert [%{ci_check: "backend-ci"}, %{proof: "ci"}] = TicketJourney.owed_by_ci(issue())
-
-      # Once the test and attached checks are proved, nothing holds the handoff.
-      prove!(%{check_id: "c1", by: "test", test: "plan_test.exs"})
-      prove!(%{check_id: "c3", by: "attached", evidence: "evt-1"})
-      assert TicketJourney.unproved(issue()) == []
-
-      assert TicketJourney.plan_text(issue()) =~ "- [c5] outcome, proof: ci (CI check `backend-ci`), open: The backend-ci check passes on the pull request."
-      assert TicketJourney.plan_text(issue()) =~ "- [c6] outcome, proof: ci, open: The test step runs faster"
-
-      prove!(%{check_id: "c5", by: "ci", details: "The CI check `backend-ci` passed on the head abc1234."})
-      assert Enum.map(TicketJourney.owed_by_ci(issue()), & &1.id) == ["c6"]
-      assert TicketJourney.plan_text(issue()) =~ "- [c5] outcome, proof: ci (CI check `backend-ci`), proved by ci:"
-    end
-
-    test "the landing run reads the open ones and its turn, and none for a ticket with none" do
-      assert TicketJourney.owed_by_ci(nil) == []
-      assert TicketJourney.ci_proof_text(issue()) == nil
-
-      ci_plan!()
-      text = TicketJourney.ci_proof_text(issue())
-
-      assert text =~ "## Checks the pull request's CI run proves"
-      assert text =~ "It does not merge: Symphony merges once they are proved."
-      assert text =~ "- [c5] The backend-ci check passes on the pull request. (CI check `backend-ci`)"
-      assert text =~ "- [c6] The test step runs faster on the pull request than on main."
-      assert text =~ "`github_get_pr_checks`"
-      assert text =~ "`check.proved` with its `check_id`, `by: ci`"
-      assert text =~ "record a `note` that says why, then end the turn"
-      assert text =~ "Ask nobody about these checks."
     end
   end
 end

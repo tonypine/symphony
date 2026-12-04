@@ -60,18 +60,13 @@ How to groom, in order:
      A check that says something was removed, or is no longer there, is a one-time fact. Prove it
      once with `attached`: the output of a search that shows it is gone. Never give it a test: a
      test that something is absent proves nothing later and stays in CI forever.
-   - `ci`: the pull request's own CI run shows it: a workflow change, a CI timing on the pull
-     request against main, a check that only runs on GitHub. It exists before the merge, but only
-     once the pull request does, so it holds the merge and never the handoff. When it only asks
-     that one CI check passes, name that check as `ci_check` (its name as GitHub shows it), and
-     Symphony proves it itself once the check passes on the pull request's head; otherwise a run
-     reads the pull request's checks and proves it. A pipeline fact seen after the merge (below) is
-     never a `ci` check.
    Every check in a plan can be proved before this ticket's own pull request merges. {{plan_rule}} Facts about
    the pipeline itself (main is green, the release gate passed, a build was published, a check
    turned green after a merge) are never a ticket's concern: Symphony sees them from GitHub
    webhooks and its own events, and holds, releases and reacts by itself. Never write a check for
-   one, and never ask a run or a person to prove one. An outcome that only exists once an earlier
+   one, and never ask a run or a person to prove one. What the pull request's own CI shows is never a check
+   either: Symphony merges only when CI passes and sends the ticket back when it fails. A ticket whose
+   whole ask is that a CI step passes again needs no check for it. An outcome that only exists once an earlier
    change has merged is a split in sequence (step 3), never a check on this ticket.
 6. Write QA checks (kind `qa`) only for what a person must judge at an interface: how something
    looks or reads, or a flow from end to end that no test can drive. Each one says the app `state`
@@ -163,7 +158,7 @@ Write your answer as one JSON object and nothing else:
     "summary": "<for a person: what will be built, at most 600 characters>",
     "text": "<the plan for the agents, labelled sections, at most 12000 characters>",
     "checks": [
-      {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached" or "ci", "ci_check": "<only for proof ci: the one CI check that proves it, when one does>"},
+      {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "proof": "test" or "qa" or "design" or "attached"},
       {"kind": "qa", "statement": "<what is checked>", "proof": "qa" or "design", "state": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide", "story": "<optional Gallery story id>",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,

@@ -1,0 +1,231 @@
+# Infrastructure module
+
+Start reading here. This file is the module's boundary document: it is not agent-protected, and every
+ticket that changes the module keeps it true.
+
+## What it is
+
+A repository added to Symphony gets its infrastructure the way it gets its Linear project: chosen, not
+coded. This module holds what that choice is made of: the providers a host can come from and the domain
+providers that own DNS, tunnels and cache purges (both data), our accounts at them, the hosts the
+Symphony agent runs on, and each repository's environments, saved as immutable revisions. One context,
+`SymphonyElixir.Infrastructure` (`lib/symphony_elixir/infrastructure.ex`), is the only module callers use;
+the control API, the agent tools and the Mac pages are thin callers of its functions.
+
+Built so far: the entities and their tables, the seeded providers, the secret store, the four drivers with
+their credential checks, and the context's functions over them. An account's credential is checked when the
+account is added and on `check_provider_account/1` / `check_domain_provider_account/1`.
+
+Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
+modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
+need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
+(`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
+`manifest_for_host/1`). The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
+environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
+control API, and draws an environment's apply steps, its services' health and its failure's cause from the reads. There
+is no route or tool for a plan, an apply or a deploy, so nothing yet writes an environment's `steps` or `cause`, and a
+new host can't be saved (the section says so).
+
+## Ways in
+
+Each route and tool calls one function of the context and nothing more, and answers records as
+`payload.ex` (`SymphonyElixir.Infrastructure.Payload`) shows them: each record from an explicit list of its
+fields, so a record shows a secret's id (`*_secret_id`), never its value, and a host never shows its
+agent-credential hash.
+
+**Read API** (`lib/symphony_elixir_web/controllers/infrastructure_controller.ex`), no token:
+
+| Route | Answer | Context |
+| --- | --- | --- |
+| `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
+| `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its apply's `steps` and its failure's `cause` (null until the apply ticket) | `environments/1` (`:all`) |
+
+**Control API**, behind the control token as every `/api/v1/control` route. `kind` is `host` (an account at a
+host provider) or `domain` (at a domain provider). The router keeps Phoenix from logging these routes'
+parameters (`log: false`), so an account's `credentials` reach the secret store through the context and no
+log line, event or answer. A refusal is `404` (an id nothing has), `409` (an account still in use) or `422`,
+as `{"error": {"code", "message"}}`. An add is kept with a refused check unless it says
+`require_accepted_check: true` (the Mac app's add sheet does): then a refused check is `422` `credential_refused`
+and nothing is written. A refusal the context words for a person (`refusal_message/1`: the driver's reason, what
+still uses an account) is the message.
+
+| Route | Body | Context |
+| --- | --- | --- |
+| `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones`, `require_accepted_check` | `add_provider_account/2`, `add_domain_provider_account/2` |
+| `POST …/provider_accounts/:id/check` | `kind` | `check_provider_account/1`, `check_domain_provider_account/1` |
+| `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
+| `POST …/hosts/enrolment_tokens` | `owner_id` | `mint_enrolment_token/1` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/1`) |
+| `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
+| `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
+
+**Agent tools** (`lib/symphony_elixir/agent_tools/infrastructure.ex`), offered to coding runs by Symphony's MCP
+server and the codex harness (`SymphonyElixir.Codex.DynamicTool`), never to the reviewer, the Conductor or QA.
+Each acts on the repository of the run's ticket, read from Symphony's record
+(`SymphonyElixir.AgentTools.TicketRepo`): no tool takes a repository, so a run cannot read or save another
+repository's environment. An environment's `repository_id` is the repository's key in Symphony.
+
+| Tool | Does | Context |
+| --- | --- | --- |
+| `infrastructure_list_hosts` | the hosts the repository's environments run on (without the other repositories on them) | `hosts_for_repository/1` |
+| `infrastructure_get_environment` | one environment by `name`, with its current revision and host | `get_environment/2` |
+| `infrastructure_save_environment` | a new revision (`saved_by` `agent:<ticket>`), the same `infrastructure.environment_saved` event as the control API's | `save_environment/3` |
+| `infrastructure_status` | each environment's status, current and applied revision, host and its last report | `environments/1` |
+
+**Fixtures.** The design's scenario (section 3.2: the Magalu, Locaweb and Cloudflare accounts, the Owned
+Windows VM enrolled, mayor-profile's production and staging) is the read API's answer in
+`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/` (so every Director fixture answers it) and in
+`macos/Tests/Fixtures/gallery/api/v1/infrastructure/`. `test/symphony_elixir_web/infrastructure_api_test.exs`
+builds the scenario through the control API and fails when the fixtures stop having the read API's fields and
+types. The Repos page's fixtures (`repos-infrastructure`, `-provisioning`, `-failed` under
+`macos/Tests/Fixtures/director-app/`) copy those reads and add an apply's steps, a failure's cause and the services'
+health a host's last report carries. The live QA seed (`priv/qa_seed/symphony/seed.json`) holds, under
+`infrastructure`, rows written as the providers are (`Infrastructure.seed/1`, `Seed.write/2`): a checked Magalu
+account with a host and a Cloudflare account with a zone, with no secret and no provider call, so the QA server can
+save an environment.
+
+## Entities
+
+**Code knows the schema and the drivers. Everything else is a row.**
+
+| Entity | Table (Mnesia name) | Module | Id prefix | One sentence |
+| --- | --- | --- | --- | --- |
+| Provider | `providers` (`:symphony_infrastructure_providers`) | `provider.ex` | `prv_` | one company's offering of hosts: name, `driver`, `role`, `api_url` (read by the `cloudstack` driver), credential fields, regions, sizes with dated prices. Owned is a row with driver `none` |
+| Provider account | `provider_accounts` | `provider_account.ex` | `pac_` | our credentials at one provider (as `credential_secret_id`), and the last credential check: `credential_check` (`ok` or `refused`), `credential_check_reason` ("The API key was refused (401).") and `credential_checked_at` |
+| Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
+| Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
+| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report |
+| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
+| Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
+| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it (rendering comes later) |
+| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said on one loop |
+| Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name); values live only in the encrypted store |
+
+Every table's Mnesia name is `:symphony_infrastructure_<table>`, listed in `@infrastructure_tables` in
+`lib/symphony_elixir/run_store.ex`. A row is `{table, id, record}`; a record is a map holding its entity's
+fields (`SymphonyElixir.Infrastructure.Entity`) with `id`, `created_at` and `updated_at` always among them.
+A map inside a field (sizes, services, the domain) keeps string keys: it is data.
+
+Other pieces:
+
+- `entity.ex`: the behaviour each entity implements (`table/0`, `prefix/0`, `fields/0`, `append_only?/0`)
+  and `new/3`, which builds a record.
+- `store.ex`: reads and writes of the tables; `write/1` keeps a write and its ledger events in one
+  transaction.
+- `seed.ex` and `priv/infrastructure/seed.json`: the rows the tables start with; `write/2` takes other rows of the
+  same shape (the QA seed's accounts and hosts).
+- `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
+  `memory_key.ex`).
+- `drivers/`: the driver behaviour (`driver.ex`) and the four drivers (see "Drivers" below).
+
+## Invariants
+
+- **A record never holds a secret.** It holds a `*_secret_id`; the value lives in the encrypted store. No
+  secret reaches a record, a ledger event, a log line or a process environment, a run's included
+  (`SymphonyElixir.AgentEnv` passes a run an allowlist only).
+- **A host knows no repository.** An environment references its host; "projects on a host" is a query over
+  environments (`Infrastructure.repositories_on_host/1`).
+- **A revision is immutable.** Environment revisions and host reports are append-only: `Store.insert/2`
+  refuses an id the table holds, and `Store.update/4` and `Store.delete/2` refuse them.
+- **OpenTofu creates provider resources only, and the agent applies manifests only.** OpenTofu never logs
+  into a machine and never deploys; the agent never creates provider resources.
+- **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
+  authority. Only a data-losing change confirms: the Repos page's Infrastructure section names the data
+  (postgres or redis removed, a disk shrunk) in its Save sheet and posts the revision only after the
+  person confirms, sending nothing extra. The engine has no data-loss guard yet: `save_environment/3`
+  takes no `confirm_data_loss` flag, and its guard comes with the plan and apply ticket.
+- **A credential check never leaks the credential.** The check reads it from the secret store, hands it to
+  the driver, and keeps only the result, its reason and its time on the account and in its
+  `infrastructure.*_account_checked` event.
+- **Every write is a ledger event.** Each write through the context records a typed `infrastructure.*`
+  event (`SymphonyElixir.TicketEvents.Types`) in the same transaction, on the infrastructure stream: the
+  ticket events table, under its own key (`{:subject, :infrastructure}`, events carrying `issue_id`
+  `infrastructure`), on no ticket and outside the Journal. `Infrastructure.events/0` reads it. Events
+  carry ids and names, never a value. Nothing is written to a log file in its place.
+
+## Secrets
+
+Four kinds, one store: `provider_credential`, `enrolment_token`, `application_secret`, `opentofu_state`.
+
+- The store is one AES-256-GCM file, `<state root>/infrastructure/secrets.enc` (the state root is
+  `~/Library/Application Support/symphony`), written whole and renamed into place, mode 0600.
+- Its key is a generic password in the macOS Keychain (service `Symphony infrastructure secrets`), made on
+  the first start, read once at boot by `Secrets.Store` and held only in that process's memory (redacted
+  from its status). The new key reaches `security` on its standard input (`security -i`), never on a
+  command line. A key source that fails or raises leaves the store unavailable (every call answers why)
+  and the engine running. Tests configure `Secrets.MemoryKey` (`config/config.exs`) and never touch the
+  Keychain.
+- A secret's value and the rows that name it are kept together or not at all: when the row write fails,
+  the value is taken back out of the store (or the id gets its previous value back).
+- An enrolment token is single use and expires in an hour; it is the only secret cloud-init will carry. The
+  agent trades it for its own credential, which Symphony keeps as a SHA-256 only.
+- An application secret is named `<repository>/<NAME>`; `secret_names_for_host/1` answers the names of the
+  repositories with an environment on that host.
+- Losing the Mac loses the store: an export the person keeps elsewhere is a later ticket.
+
+## How to add a provider
+
+A provider is a row, not code. Add it to `priv/infrastructure/seed.json` under `providers` (a host
+provider) or `domain_providers`: its `id` (`prv_…`, `dpv_…`), `name`, `driver` (one that exists),
+`role`, `credential_fields` (each `{"name", "secret"}`), `regions`, `sizes` with prices, and
+`prices_as_of`. The seed writes rows whose id the table lacks, at every start, so a new row reaches an
+existing store. Nothing in the context names a provider or branches on a driver.
+
+## Drivers
+
+A driver is the code that talks to one API family. A provider row names its driver (`driver`);
+`Drivers.Driver.module/1` finds the module from that name out of a closed map (a name it lacks is an error,
+never an atom made from the row). Each implements one behaviour (`drivers/driver.ex`): `check/1` (an
+account's credential), `sizes/0`, `resources/1` (an OpenTofu module and its variables) and `user_data/1`
+(cloud-init). Only `check/1` is built; the other three answer `{:error, :not_yet}`.
+
+What each check calls:
+
+| Driver | Providers | Its check |
+| --- | --- | --- |
+| `magalu` | Magalu Cloud | `GET <api_url>/<first region>/compute/v1/availability-zones` with header `x-api-key` (`api_url` defaults to `https://api.magalu.cloud`) |
+| `cloudstack` | Locaweb Cloud and every CloudStack cloud | `GET <api_url>?command=listZones&response=json&apikey=…&signature=…`, signed with the account's `secret_key` as CloudStack's developer guide says. The address is the provider row's `api_url`: a row without one is refused before any request. Locaweb's row has none yet; set it when its CloudStack address is known |
+| `cloudflare` | Cloudflare | `GET <api_url>/user/tokens/verify` with `Authorization: Bearer`; a token that is `active` then lists `GET <api_url>/zones` (50 a page, at most 20 pages) and the check answers the zones' names (`api_url` defaults to `https://api.cloudflare.com/client/v4`) |
+| `none` | Owned | nothing to call: always ok |
+
+The Magalu and Cloudflare paths follow the providers' public documentation; the first check with a real
+account confirms them.
+
+A check answers `{:ok, found}` or `{:refused, reason}`. The reason is a sentence built from the answer's
+status only ("The API key was refused (401).", "The provider answered with an error (500).", "The
+provider could not be reached.", "The provider's answer could not be read."). A provider that cannot be
+reached is a refusal, never a crash. Every request goes through `Driver.request/1` (Req, no retry, a
+15-second timeout), which never returns, logs or inspects Req's exception or request: their headers hold
+the credential.
+
+## How to add a driver
+
+1. Add `drivers/<name>.ex` implementing `Drivers.Driver`, and its name to the map in `driver.ex`.
+2. Reach the provider only through `Driver.request/1`, and build a refusal with `Driver.refusal/2`,
+   `Driver.unreachable/0` or `Driver.unreadable/0`, never from the request or the credentials.
+3. Ship the fixture its tests read: its API's answers to its check (accepted, refused, and any page it
+   follows) under `test/support/fixtures/infrastructure/drivers/<name>/`, with no real key, token or
+   account id in them.
+4. Test it under `test/symphony_elixir/infrastructure/drivers/` against `Req.Test` stubs answering from
+   that fixture. Tests never call a real provider and never use a real key: in tests every driver
+   request goes to the `Req.Test` plug named `SymphonyElixir.Infrastructure.Drivers.Driver`
+   (`config/config.exs`), and a request with no stub is a refusal.
+
+## Where things run
+
+- **This module:** in the engine, on the Director's Mac. Its tables are in the main store (Mnesia); its
+  secrets in the encrypted file under Application Support.
+- **OpenTofu (later):** run by the engine with a module and variables; its state lives in the secret store,
+  never in a file on disk.
+- **The host agent (later):** a Go binary on every host, installed by cloud-init. It pulls its manifest,
+  applies it with Docker Compose and reports, over a tunnel to the engine.
+- **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading
+  through the read API and acting through the control API (see "Ways in").
+
+## Pointers
+
+- Design: [`docs/design/infrastructure.md`](../../../docs/design/infrastructure.md) (sections 3.1 entities,
+  3.2 the scenario as rows, 3.4 secrets, 3.5 the codebase).
+- Prototype: [`docs/design/prototypes/repos-infrastructure`](../../../docs/design/prototypes/repos-infrastructure/README.md).
+- The host agent's code: not written yet (a later ticket, in Go).

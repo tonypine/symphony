@@ -2207,7 +2207,7 @@ defmodule SymphonyElixir.AgentRunner do
 
   # The merge gate held the ticket on open checks, and none the move into Merging waits on is open.
   defp held_checks_proved?(issue_id, events, opts) do
-    entered_rework_on_merge_held?(events) and TicketJourney.owed_into_merging(issue_id) == [] and
+    entered_rework_on_merge_held?(events) and TicketJourney.owed_before_merge(issue_id) == [] and
       not merge_confirmation?(opts)
   end
 

@@ -26,7 +26,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Webhooks in:** yes, the primary way to learn of a change outside. GitHub for pull requests and CI; Linear only for newly filed tickets. `lib/symphony_elixir/github/webhook.ex`, `lib/symphony_elixir/linear/webhook.ex`
 - **Webhook relay:** yes. The engine listens on loopback, so GitHub's deliveries arrive through a relay: a public URL (Tailscale Funnel) or `gh webhook forward`. `lib/symphony_elixir/github/webhook_setup.ex`
 - **Polling:** fallback only, every 90 s, for Linear and pull requests. Never build on it. `lib/symphony_elixir/pr_watch.ex`
-- **Tools for agents:** yes. An MCP server gives runs their tools: tests, checks, the tracker, and the push and pull request a run cannot do itself. `lib/symphony_elixir/agent_tools/`
+- **Tools for agents:** yes. An MCP server gives runs their tools: tests, checks, the tracker, the push and pull request a run cannot do itself, and a coding run's infrastructure tools (`infrastructure_list_hosts`, `infrastructure_get_environment`, `infrastructure_save_environment`, `infrastructure_status`), scoped to its ticket's repository. `lib/symphony_elixir/agent_tools/`
 - **Notifications out:** yes, optional. Slack and a generic webhook, off unless configured. `lib/symphony_elixir/notifications/notifier.ex`
 - **GraphQL API:** no. GraphQL is used only as Linear's client.
 - **WebSockets:** no.
@@ -53,6 +53,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Pauses:** yes. On a ticket, a repository or all of Symphony, each with its reasons. A pause stops dispatch only. `lib/symphony_elixir/pauses.ex`
 - **Questions to the Director:** yes. Stored on the ticket's record, shown in the Inbox, answered through the control API. `lib/symphony_elixir/questions.ex`
 - **Workspaces:** yes. One git worktree per ticket, under the workspace root. `lib/symphony_elixir/workspace.ex`
+- **Infrastructure module:** yes, its foundation and its drivers' credential checks. Where a repository's hosting is described: providers and domain providers as data (seeded rows), accounts at them whose credential the provider's driver (magalu, cloudstack, cloudflare, none) checks on add and on demand, hosts enrolled with a one-hour token, environments saved as immutable revisions, every write an event on a stream of its own. Read through `GET /api/v1/infrastructure/{providers,hosts,environments}`, written through `POST /api/v1/control/infrastructure/*` (accounts added, checked and removed, hosts enrolled, environments saved) and the infrastructure agent tools; the Mac fixtures hold the design's scenario. Settings › Infrastructure in the Mac app reads and writes it (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`), and the Repos page's Infrastructure section saves a repository's environments as revisions (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`). No OpenTofu, apply or deploy yet. Start with its README. `lib/symphony_elixir/infrastructure/README.md`, `lib/symphony_elixir/infrastructure.ex`
 - **Remote workers:** unused. Code for runs on other hosts over SSH; never configured. `lib/symphony_elixir/ssh.ex`
 
 ### Engine: who gets in
@@ -63,11 +64,12 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Roles:** no.
 - **Agent sandbox:** yes. A run writes only its workspace and `/tmp`, reads no credential store, and cannot push; it asks Symphony to push through a tool. Review and Conductor runs are read-only. `lib/symphony_elixir/agent_sandbox_config.ex`
 - **Secrets:** yes. The app keeps keys in a file only the user can read and hands them to the engine. A run's environment is stripped of them; a harness signs in to its provider with its own login files. `lib/symphony_elixir/agent_env.ex`
+- **Infrastructure secrets:** yes. Provider credentials, enrolment tokens, application secrets and OpenTofu state, in one encrypted file under Application Support whose key is in the macOS Keychain, read once at boot into memory. Records hold only a secret's id. `lib/symphony_elixir/infrastructure/secrets/store.ex`
 
 ### Store
 
-- **Main store:** Mnesia. Runs, ticket records, ticket events, pull requests, pauses, saved views of the Tickets page, the history of usage readings (90 days, `lib/symphony_elixir/usage_readings.ex`). New tables are added here. `lib/symphony_elixir/run_store.ex`
-- **Ticket record:** yes. One record per ticket is the truth. A ticket is created in Linear and read once; after that no Linear edit changes the record. `lib/symphony_elixir/ticket_state.ex`
+- **Main store:** Mnesia. Runs, ticket records, ticket events, pull requests, pauses, saved views of the Tickets page, the history of usage readings (90 days, `lib/symphony_elixir/usage_readings.ex`), the infrastructure tables. New tables are added here. `lib/symphony_elixir/run_store.ex`
+- **Ticket record:** yes. One record per ticket is the truth. A ticket is created in Linear and read once; after that no Linear edit changes the record. A Linear issue a Symphony ticket references is that ticket, never a new one: it is neither listed nor dispatched on its own. `lib/symphony_elixir/ticket_state.ex`
 - **Audit log:** yes. What agents and Symphony did to outside systems, in daily hash-chained NDJSON files. `lib/symphony_elixir/audit_log.ex`
 - **Artifacts:** yes. Screenshots and transcripts in a content-addressed folder. `lib/symphony_elixir/artifacts.ex`
 - **Config:** `symphony.yml` for the operator: the managed repositories, run profiles, slots. `WORKFLOW.md` and `.symphony/instructions/` per repository: what a run is told. `lib/symphony_elixir/config/schema.ex`

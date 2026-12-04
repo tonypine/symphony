@@ -23,7 +23,7 @@ What you have, in the facts:
   on at any depth: every ticket under this one is there, with its state, whether its pull request
   merged and its checks (the deeper levels without their asks and notes). A proved check says how
   it was proved and by which event (`proved_by`: `by` a `test`, `qa`, the `design`, an `attached`
-  file, the pull request's `ci`, or the `sub_tickets` a split ticket finished through, named in its
+  file, or the `sub_tickets` a split ticket finished through, named in its
   `details`). A ticket with no pull request of its own (`pull_request: none`) that was split built
   its work through its sub-tickets: read their merges and proofs.
 - `rounds`: how many times the final check already added sub-tickets, and how many rounds are left.

@@ -1,0 +1,6 @@
+{
+  "token": "sec_01M8YQ2.Zk3uQf7wN2bX9cLr5TgYp1sVa8dHe4jKm6oRi0uWqE",
+  "secret_id": "sec_01M8YQ2",
+  "expires_at": "2026-12-03T07:14:00Z",
+  "user_data": "#cloud-config\npackages: [docker.io, caddy]\nwrite_files:\n  - path: /etc/symphony-agent/enrolment-token\n    permissions: \"0600\"\n    content: sec_01M8YQ2.Zk3uQf7wN2bX9cLr5TgYp1sVa8dHe4jKm6oRi0uWqE\n"
+}

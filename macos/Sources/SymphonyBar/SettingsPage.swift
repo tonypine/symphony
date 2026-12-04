@@ -31,6 +31,10 @@ final class SettingsPage: ObservableObject {
     /// Why this copy can't install updates with Development mode on or off, nil when it can. Shown under Update mode.
     var updateBlocker: (_ developmentMode: Bool) -> String? = { _ in nil }
 
+    /// Settings › Infrastructure (SY-8): the pool of host and domain providers, read from Symphony each time the
+    /// section shows.
+    var infrastructure: InfrastructureSettings?
+
     /// The form shown, nil until the page is first shown in this window.
     @Published private(set) var model: SettingsViewModel?
     /// The section the page shows.

@@ -1,0 +1,500 @@
+import XCTest
+@testable import SymphonyBarCore
+
+/// The Repos page's Infrastructure section (SY-9), from the fixtures QA walks and the Gallery draws:
+/// `repos-infrastructure` (the design's scenario, section 3.2 of docs/design/infrastructure.md: mayor-profile with
+/// production on br-se1-a and staging on windows-vm, both live; docs-site and billing-api with no environment; and the
+/// Save's answer with the read after it), `repos-infrastructure-provisioning` (production mid-apply, with its steps),
+/// `repos-infrastructure-failed` (production's deploy failed, with its cause) and `infrastructure-empty` (the provider
+/// rows, Owned with no machine).
+@MainActor
+final class RepoInfrastructureTests: XCTestCase {
+    private static let fixtures = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/director-app", isDirectory: true)
+    /// The fixtures' clock: 3 December 2026, 06:15 UTC.
+    private let now = ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!
+
+    private static func data(_ fixture: String, _ name: String) throws -> Data {
+        let own = fixtures.appendingPathComponent("\(fixture)/api/v1/infrastructure/\(name).json")
+        let base = fixtures.appendingPathComponent("_base/api/v1/infrastructure/\(name).json")
+        return try Data(contentsOf: FileManager.default.fileExists(atPath: own.path) ? own : base)
+    }
+
+    /// The section as the fixture's three reads draw it, at the fixtures' clock.
+    static func section(_ fixture: String = "repos-infrastructure", now: Date) throws -> RepoInfrastructure {
+        RepoInfrastructure(
+            providers: try XCTUnwrap(InfrastructureProviders.decode(data(fixture, "providers"))),
+            hosts: try XCTUnwrap(InfrastructureHosts.decode(data(fixture, "hosts"))),
+            environments: try XCTUnwrap(InfrastructureEnvironments.decode(data(fixture, "environments"))),
+            now: now
+        )
+    }
+
+    private func section(_ fixture: String = "repos-infrastructure") throws -> RepoInfrastructure {
+        try Self.section(fixture, now: now)
+    }
+
+    // MARK: - c1: the section menu
+
+    func testInfrastructureIsTheSectionMenusLastEntryAfterReview() {
+        XCTAssertEqual(RepoSection.allCases.map(\.title), ["Source", "Linear", "Workflow", "Review", "Infrastructure"])
+        XCTAssertEqual(RepoSection.infrastructure.symbol, "cloud")
+        // It is edited in place on the page, never through the repo's Edit sheet, and holds no settings group.
+        XCTAssertNil(RepoSection.infrastructure.edit)
+    }
+
+    // MARK: - c2: the provider and the host
+
+    func testTheFirstStepOffersThePoolsAccountsAndARefusedOneCannotBeChosen() throws {
+        let section = try section()
+        let cards = section.accountCards
+        XCTAssertEqual(cards.map(\.title), ["Magalu · main", "Locaweb · tonypine", "Owned"])
+        XCTAssertEqual(cards.map(\.line), ["br-se1", "Refused · 3 min ago", "1 machine enrolled"])
+        XCTAssertEqual(cards.map(\.from), ["from R$ 103/mo", nil, nil])
+        XCTAssertEqual(cards.map(\.hosts), ["1 host", "No host yet", "1 host"])
+        XCTAssertEqual(cards.map(\.driver), ["driver magalu", "driver cloudstack", "cloud-init you boot"])
+        XCTAssertEqual(cards.map(\.disabledReason), [nil, "The API key was refused (401).", nil])
+        XCTAssertEqual(section.firstChoosableAccount, "pac_01M8X6A")
+        XCTAssertNil(section.chooseHostReason("pac_01M8X6A"))
+        XCTAssertEqual(section.chooseHostReason("pac_01M8X6C"), "The API key was refused (401).")
+        XCTAssertEqual(section.chooseHostReason(nil), "Pick a host provider account.")
+    }
+
+    func testAnEmptyPoolOffersNoAccountToChooseOnlyTheWayToSettings() throws {
+        let section = try section("infrastructure-empty")
+        XCTAssertEqual(section.accountCards.map(\.title), ["Owned"])
+        XCTAssertEqual(section.accountCards.map(\.disabledReason), ["No machine enrolled"])
+        XCTAssertEqual(section.accountCards.map(\.line), ["No machine enrolled"])
+        XCTAssertNil(section.firstChoosableAccount)
+        XCTAssertEqual(section.chooseHostReason("pac_owned"), "No machine enrolled")
+        XCTAssertEqual(RepoInfrastructure.addProviderTitle, "Add a provider")
+        XCTAssertEqual(RepoInfrastructure.settingsPath, "Settings › Infrastructure")
+    }
+
+    func testAnExistingHostShowsItsNameSizeAndWhatElseRunsOnItComputedFromTheEnvironments() throws {
+        let section = try section()
+        let magalu = section.hostCards("pac_01M8X6A")
+        XCTAssertEqual(magalu.map(\.name), ["br-se1-a"])
+        XCTAssertEqual(magalu.map(\.line), ["2 vCPU · 4 GB · 50 GB · mayor-profile"])
+        XCTAssertEqual(magalu.map(\.price), ["R$ 103/mo"])
+        XCTAssertEqual(magalu.map(\.heartbeat), ["agent 0.1.4 · 30 s ago"])
+        XCTAssertEqual(magalu.map(\.memory), [36])
+        XCTAssertEqual(magalu.map(\.disk), [18])
+
+        // What runs on a host is a query over the environments, never the host's own field.
+        var hosts = section.hosts
+        hosts.hosts = hosts.hosts.map { var host = $0; host.repositories = ["stale"]; return host }
+        let queried = RepoInfrastructure(providers: section.providers, hosts: hosts, environments: section.environments, now: now)
+        XCTAssertEqual(queried.hostCards("pac_01M8X6A").map(\.line), ["2 vCPU · 4 GB · 50 GB · mayor-profile"])
+        XCTAssertEqual(queried.repositories(on: "hst_01M8X6M"), ["mayor-profile"])
+        let empty = RepoInfrastructure(providers: section.providers, hosts: hosts, environments: .init(environments: []), now: now)
+        XCTAssertEqual(empty.hostCards("pac_01M8X6A").map(\.line), ["2 vCPU · 4 GB · 50 GB · nothing yet"])
+    }
+
+    func testANewHostTakesARegionAndASizeFromTheProviderRowWithItsDatedMonthlyPrice() throws {
+        let section = try section()
+        let new = try XCTUnwrap(section.newHost("pac_01M8X6A"))
+        XCTAssertEqual(new.title, "New host on Magalu · main")
+        XCTAssertEqual(new.regions, ["br-se1", "br-ne1"])
+        XCTAssertEqual(new.defaultRegion, "br-se1")
+        XCTAssertEqual(new.sizes, [.init(id: "cloud-bs1.small", spec: "2 vCPU · 4 GB · 50 GB", price: "R$ 103/mo")])
+        XCTAssertEqual(new.line, "list price on 2026-12-03 · the agent installed by cloud-init on first boot")
+        // Owned has no new host: its machines enrol on their own.
+        XCTAssertNil(section.newHost("pac_owned"))
+        XCTAssertTrue(section.isOwned("pac_owned"))
+
+        var draft = InfrastructureDraft(repositoryID: "docs-site", name: "production", accountID: "pac_01M8X6A")
+        XCTAssertEqual(section.describeReason(draft), "Pick a host.")
+        draft.host = .new(region: "br-se1", sizeID: nil)
+        XCTAssertEqual(section.describeReason(draft), "Pick a size.")
+        draft.host = .new(region: "br-se1", sizeID: "cloud-bs1.small")
+        XCTAssertNil(section.describeReason(draft))
+        XCTAssertEqual(section.cost(draft), .init(host: "a new cloud-bs1.small host on Magalu · main", cost: "R$ 103/mo · list price on 2026-12-03"))
+        // Nothing creates a host before the apply ticket: Save says so.
+        XCTAssertEqual(section.saveReason(draft), RepoInfrastructure.newHostReason)
+    }
+
+    func testTheWalkGoesProviderHostEnvironmentAndBack() async throws {
+        let model = model()
+        await model.read()
+        model.add("docs-site")
+        var flow = try XCTUnwrap(model.flow(for: "docs-site"))
+        XCTAssertNil(model.flow(for: "billing-api"))
+        XCTAssertEqual(flow.step, .provider)
+        XCTAssertEqual(flow.draft.accountID, "pac_01M8X6A")
+        XCTAssertEqual(flow.draft.name, "production")
+
+        // The refused account can't be picked.
+        model.choose(account: "pac_01M8X6C")
+        XCTAssertEqual(model.flow?.draft.accountID, "pac_01M8X6A")
+        model.next()
+        XCTAssertEqual(model.flow?.step, .host)
+        // Describe the Environment waits for a host.
+        model.next()
+        XCTAssertEqual(model.flow?.step, .host)
+        model.chooseNewHost()
+        XCTAssertEqual(model.flow?.draft.host, .new(region: "br-se1", sizeID: "cloud-bs1.small"))
+        model.chooseNewHost(region: "br-ne1")
+        XCTAssertEqual(model.flow?.draft.host, .new(region: "br-ne1", sizeID: "cloud-bs1.small"))
+        model.choose(host: "hst_01M8X6G")
+        model.next()
+        flow = try XCTUnwrap(model.flow)
+        XCTAssertEqual(flow.step, .environment)
+        XCTAssertEqual(flow.draft.host, .existing("hst_01M8X6G"))
+        model.back()
+        XCTAssertEqual(model.flow?.step, .host)
+        model.back()
+        XCTAssertEqual(model.flow?.step, .provider)
+        // Picking another account drops the host picked on the first.
+        model.next()
+        model.choose(host: "hst_01M8X6G")
+        model.back()
+        model.choose(account: "pac_owned")
+        XCTAssertNil(model.flow?.draft.host)
+        model.back()
+        XCTAssertNil(model.flow)
+    }
+
+    // MARK: - c3: the environment
+
+    func testTheEnvironmentStepOffersTheCatalogueWithRedisOffAndTheDomainProxiedAndTheRollout() throws {
+        let section = try section()
+        XCTAssertEqual(InfrastructureCatalogue.allCases.map(\.title), ["Site", "API", "Worker", "Postgres", "Redis"])
+        let draft = InfrastructureDraft(repositoryID: "docs-site", name: section.newName(for: "docs-site"), domainAccountID: "dpa_01M8X6E")
+        XCTAssertEqual(draft.onServices, [.site, .api, .postgres])
+        XCTAssertEqual(draft.services[.redis]?.on, false)
+        XCTAssertEqual(draft.services[.site]?.size, "s")
+        XCTAssertEqual(draft.services[.postgres]?.diskGB, 20)
+        XCTAssertTrue(draft.proxied)
+        XCTAssertEqual(draft.healthPath, "/healthz")
+        XCTAssertEqual(draft.drainSeconds, "15")
+        XCTAssertEqual(InfrastructureCatalogue.sizes.map(\.title), ["Small", "Medium", "Large"])
+        XCTAssertTrue(InfrastructureCatalogue.site.sized)
+        XCTAssertFalse(InfrastructureCatalogue.redis.sized)
+        // The domain's provider account, with its check.
+        XCTAssertEqual(section.domainAccounts.map(\.name), ["Cloudflare · tonypine"])
+        XCTAssertEqual(section.domainCheck("dpa_01M8X6E")?.line, "Checked 5 min ago")
+        XCTAssertNil(section.domainCheck(nil))
+        // A repository with production gets staging next, and the step offers only the names it hasn't.
+        XCTAssertEqual(section.newName(for: "mayor-profile"), "environment-3")
+        XCTAssertEqual(section.names(for: "docs-site"), ["production", "staging"])
+        XCTAssertEqual(section.names(for: "mayor-profile"), ["environment-3"])
+    }
+
+    func testARevisionsBodyHoldsOnlyTheServicesThatAreOn() throws {
+        var draft = InfrastructureDraft(repositoryID: "docs-site", name: "production", domainAccountID: "dpa_01M8X6E")
+        draft.host = .existing("hst_01M8X6G")
+        draft.services[.api]?.publicCache = true
+        draft.services[.api]?.size = "m"
+        let body = draft.body(savedBy: "tony")
+        XCTAssertEqual(body["repository_id"] as? String, "docs-site")
+        XCTAssertEqual(body["name"] as? String, "production")
+        XCTAssertEqual(body["host_id"] as? String, "hst_01M8X6G")
+        XCTAssertEqual(body["saved_by"] as? String, "tony")
+        let services = try XCTUnwrap(body["services"] as? [String: [String: Any]])
+        XCTAssertEqual(Set(services.keys), ["site", "api", "postgres"])
+        XCTAssertEqual(services["api"]?["size"] as? String, "m")
+        XCTAssertEqual(services["api"]?["public_cache"] as? Bool, true)
+        XCTAssertEqual(services["postgres"]?["disk_gb"] as? Int, 20)
+        XCTAssertNil(services["site"]?["public_cache"])
+        XCTAssertEqual((body["rollout"] as? [String: Any])?["drain_seconds"] as? Int, 15)
+        // No domain name, no domain.
+        XCTAssertNil(body["domain"])
+        draft.domainName = "docs.mayor.com.br"
+        let domain = try XCTUnwrap(draft.body(savedBy: "tony")["domain"] as? [String: Any])
+        XCTAssertEqual(domain["name"] as? String, "docs.mayor.com.br")
+        XCTAssertEqual(domain["domain_provider_account_id"] as? String, "dpa_01M8X6E")
+        XCTAssertEqual(domain["proxied"] as? Bool, true)
+    }
+
+    // MARK: - c4: Save
+
+    /// Every request the section sent, as `METHOD path`, and the bodies of its writes.
+    private var requests: [String] = []
+    private var bodies: [[String: Any]] = []
+
+    private func model(_ fixture: String = "repos-infrastructure") -> RepoInfrastructureModel {
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("repo-infrastructure-\(UUID().uuidString).jsonl")
+        let fixtures = APIFixtures(directory: Self.fixtures.appendingPathComponent(fixture), requestLog: log, bundledBase: nil)
+        let transport: ControlAPI.Transport = { [weak self] request in
+            let line = "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")"
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            await MainActor.run {
+                self?.requests.append(line)
+                if let body { self?.bodies.append(body) }
+            }
+            return try await fixtures.transport(request)
+        }
+        return RepoInfrastructureModel(
+            api: InfrastructureAPI(endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) }, transport: transport),
+            now: { APIFixtures.clockStart }, person: { "tony" }
+        )
+    }
+
+    func testSaveSendsOneRevisionAndNoOtherWriteThenShowsItNotAppliedYet() async throws {
+        let model = model()
+        await model.read()
+        XCTAssertNil(try XCTUnwrap(model.section).situation("docs-site"))
+        model.add("docs-site")
+        model.next()
+        model.choose(host: "hst_01M8X6G")
+        model.next()
+        model.update { $0.domainName = "docs.mayor.com.br" }
+        await model.save()
+
+        XCTAssertNil(model.flow)
+        XCTAssertNil(model.saveError)
+        XCTAssertEqual(requests.filter { !$0.hasPrefix("GET ") }, ["POST /api/v1/control/infrastructure/environments"])
+        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureEnvironments.path].map { "GET /" + $0 })
+        XCTAssertTrue(requests.filter { $0.hasPrefix("GET ") }.allSatisfy(reads.contains))
+        let body = try XCTUnwrap(bodies.first)
+        XCTAssertEqual(body["repository_id"] as? String, "docs-site")
+        XCTAssertEqual(body["host_id"] as? String, "hst_01M8X6G")
+        XCTAssertEqual(body["saved_by"] as? String, "tony")
+        XCTAssertEqual(Set(((body["services"] as? [String: Any]) ?? [:]).keys), ["site", "api", "postgres"])
+
+        // The read after the Save shows the revision, who saved it, when, and that it isn't applied.
+        let section = try XCTUnwrap(model.section)
+        let situation = try XCTUnwrap(section.situation("docs-site"))
+        XCTAssertEqual(situation.word, "Revision 1 saved")
+        XCTAssertEqual(situation.cause, "production on br-se1-a · not applied yet")
+        XCTAssertEqual(situation.status, .you)
+        XCTAssertTrue(try XCTUnwrap(situation.age).hasPrefix("by tony · "))
+        XCTAssertEqual(section.rows("docs-site").map(\.revision), ["r1 · not applied yet"])
+        XCTAssertEqual(section.rows("docs-site").map(\.state), ["Not applied yet"])
+    }
+
+    func testAnEngineRefusalStaysOnTheDraftUnderSave() async throws {
+        let model = RepoInfrastructureModel(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let status = request.httpMethod == "POST" ? 422 : 200
+                    let path = request.url?.path ?? ""
+                    let body: Data = if request.httpMethod == "POST" {
+                        Data(#"{"error":{"code":"unknown_host","message":"No host hst_x."}}"#.utf8)
+                    } else {
+                        try Self.data("repos-infrastructure", (path as NSString).lastPathComponent)
+                    }
+                    return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            now: { self.now }, person: { "tony" }
+        )
+        await model.read()
+        model.add("docs-site")
+        model.next()
+        model.choose(host: "hst_01M8X6G")
+        model.next()
+        await model.save()
+        XCTAssertEqual(model.saveError, "No host hst_x.")
+        XCTAssertEqual(model.flow?.step, .environment)
+        // Editing the draft clears it; Cancel drops the walk.
+        model.update { $0.domainName = "x" }
+        XCTAssertNil(model.saveError)
+        model.cancel()
+        XCTAssertNil(model.flow)
+    }
+
+    func testSaveWaitsForAHostANameAndADrain() throws {
+        let section = try section()
+        var draft = InfrastructureDraft(repositoryID: "docs-site", name: "production")
+        XCTAssertEqual(section.saveReason(draft), "Pick a host.")
+        draft.host = .existing("hst_01M8X6G")
+        XCTAssertNil(section.saveReason(draft))
+        draft.drainSeconds = "soon"
+        XCTAssertEqual(section.saveReason(draft), "The drain is a number of seconds.")
+        draft.drainSeconds = "15"
+        draft.name = " "
+        XCTAssertEqual(section.saveReason(draft), "Name the environment.")
+    }
+
+    // MARK: - c5: the environments
+
+    func testARepositoryWithEnvironmentsShowsEachWithItsHostItsRevisionAndItsStatus() throws {
+        let section = try section()
+        let rows = section.rows("mayor-profile")
+        XCTAssertEqual(rows.map(\.name), ["production", "staging"])
+        XCTAssertEqual(rows.map(\.host), ["br-se1-a", "windows-vm · owned"])
+        XCTAssertEqual(rows.map(\.revision), ["r3", "r2"])
+        XCTAssertEqual(rows.map(\.domain), ["mayor.com.br", "staging.mayor.com.br"])
+        XCTAssertEqual(rows.map(\.state), ["Live · 2 min ago", "Live · 4 h 12 min ago"])
+        XCTAssertEqual(rows.map(\.status), [.done, .done])
+        XCTAssertEqual(rows.map(\.tryAgain), [false, false])
+        let situation = try XCTUnwrap(section.situation("mayor-profile"))
+        XCTAssertEqual(situation.word, "Live")
+        XCTAssertEqual(situation.cause, "production and staging")
+        XCTAssertEqual(situation.age, "deployed 2 min ago")
+        // A repository with none shows the empty block.
+        XCTAssertEqual(section.rows("docs-site"), [])
+        XCTAssertNil(section.situation("docs-site"))
+    }
+
+    // MARK: - c6: provisioning, live, failed
+
+    func testTheLiveStateShowsTheURLAndEachServicesHealthFromTheHostsLastReport() throws {
+        let section = try section()
+        let production = try XCTUnwrap(section.featured("mayor-profile"))
+        XCTAssertEqual(production.name, "production")
+        XCTAssertEqual(section.url(production)?.absoluteString, "https://mayor.com.br")
+        let health = section.health(production)
+        XCTAssertEqual(health.map(\.service), [.site, .api, .worker, .postgres, .redis])
+        XCTAssertEqual(health.map(\.health), ["healthy", "healthy", "running", "healthy", "healthy"])
+        XCTAssertEqual(health.map(\.status), [.done, .done, .done, .done, .done])
+        let rows = section.whereRows(production)
+        XCTAssertEqual(rows.map(\.label), ["Provider", "Host", "Agent", "Domain", "Rollout"])
+        XCTAssertEqual(rows.map(\.value), ["Magalu · main", "br-se1-a", "0.1.4 · heartbeat 30 s ago", "https://mayor.com.br", "health /healthz · drain 15 s"])
+        XCTAssertEqual(rows.first { $0.label == "Domain" }?.detail, "Cloudflare · tonypine, proxied")
+        XCTAssertEqual(rows.first { $0.label == "Host" }?.detail, "2 vCPU · 4 GB · 50 GB")
+        XCTAssertNil(section.applying("mayor-profile"))
+        XCTAssertNil(section.failure("mayor-profile"))
+    }
+
+    func testTheProvisioningStateShowsTheApplysStepsDoneCurrentAndPending() throws {
+        let section = try section("repos-infrastructure-provisioning")
+        let applying = try XCTUnwrap(section.applying("mayor-profile"))
+        XCTAssertEqual(applying.steps.map(\.state), [.done, .done, .current, .pending])
+        XCTAssertEqual(applying.steps.map(\.seconds), [3, 2, nil, nil])
+        XCTAssertEqual(applying.steps.first?.title, "DNS record mayor.com.br on Cloudflare, proxied")
+        let situation = try XCTUnwrap(section.situation("mayor-profile"))
+        XCTAssertEqual(situation.word, "Applying")
+        XCTAssertEqual(situation.cause, "production on br-se1-a")
+        XCTAssertEqual(situation.status, .working)
+        XCTAssertEqual(section.rows("mayor-profile").map(\.state), ["Applying", "Live · 4 h 12 min ago"])
+        XCTAssertEqual(section.rows("mayor-profile").map(\.revision), ["r4 · not applied yet", "r2"])
+    }
+
+    func testTheFailedStateShowsItsCauseAndTryAgainOffWithItsReason() throws {
+        let section = try section("repos-infrastructure-failed")
+        let failure = try XCTUnwrap(section.failure("mayor-profile"))
+        XCTAssertEqual(failure.environment.name, "production")
+        XCTAssertEqual(failure.cause, "GET https://mayor.com.br/healthz → 502 for 60 s after the switch; the agent kept the last tree.")
+        let rows = section.rows("mayor-profile")
+        XCTAssertEqual(rows.map(\.tryAgain), [true, false])
+        XCTAssertEqual(rows.map(\.state), ["Failed · 24 min ago", "Live · 4 h 12 min ago"])
+        XCTAssertEqual(rows.map(\.status), [.problem, .done])
+        XCTAssertEqual(RepoInfrastructure.tryAgainReason, "Symphony can't apply an environment yet.")
+        let situation = try XCTUnwrap(section.situation("mayor-profile"))
+        XCTAssertEqual(situation.word, "Deploy failed")
+        XCTAssertEqual(situation.status, .problem)
+        // The host's last report says which service fails.
+        let health = section.health(failure.environment)
+        XCTAssertEqual(health.first { $0.service == .api }?.status, .problem)
+    }
+
+    // MARK: - c7: a Save that loses data
+
+    func testASaveThatLosesDataNamesItInTheSaveSheetAndSendsNothingBeforeTheConfirmation() async throws {
+        let model = model()
+        await model.read()
+        let production = try XCTUnwrap(model.section?.environments(of: "mayor-profile").first)
+        model.edit(production)
+        let flow = try XCTUnwrap(model.flow)
+        XCTAssertEqual(flow.step, .environment)
+        XCTAssertTrue(flow.draft.editing)
+        XCTAssertEqual(flow.draft.onServices, [.site, .api, .worker, .postgres, .redis])
+        XCTAssertEqual(flow.draft.host, .existing("hst_01M8X6G"))
+        XCTAssertEqual(flow.draft.drainSeconds, "15")
+
+        model.update { draft in
+            draft.services[.redis]?.on = false
+            draft.services[.postgres]?.diskGB = 10
+        }
+        await model.save()
+        XCTAssertEqual(
+            model.dataLoss,
+            InfrastructureDataLoss(environment: "production", lines: ["Postgres's disk shrinks from 20 GB to 10 GB.", "Redis and its data are removed."])
+        )
+        XCTAssertEqual(model.dataLoss?.title, "Save production?")
+        XCTAssertTrue(requests.allSatisfy { $0.hasPrefix("GET ") })
+
+        // Cancel keeps the draft and sends nothing; the confirmation sends the revision, and nothing else.
+        model.dismissDataLoss()
+        XCTAssertNil(model.dataLoss)
+        XCTAssertNotNil(model.flow)
+        XCTAssertTrue(requests.allSatisfy { $0.hasPrefix("GET ") })
+        await model.save()
+        await model.confirmDataLoss()
+        XCTAssertNil(model.dataLoss)
+        XCTAssertEqual(requests.filter { !$0.hasPrefix("GET ") }, ["POST /api/v1/control/infrastructure/environments"])
+        XCTAssertFalse(requests.contains { $0.contains("inbox") || $0.contains("question") || $0.contains("decide") })
+        XCTAssertEqual(Set(((bodies.first?["services"] as? [String: Any]) ?? [:]).keys), ["site", "api", "worker", "postgres"])
+    }
+
+    func testRemovingPostgresLosesItsDataAndAddingAServiceLosesNothing() {
+        let revision = InfrastructureRevision(
+            id: "enr", number: 2, services: ["site": .init(size: "s"), "postgres": .init(diskGB: 20)]
+        )
+        var draft = InfrastructureDraft(repositoryID: "r", name: "production")
+        draft.services[.postgres]?.on = false
+        XCTAssertEqual(draft.dataLoss(from: revision), ["Postgres and its data are removed."])
+        draft.services[.postgres]?.on = true
+        draft.services[.postgres]?.diskGB = 40
+        draft.services[.redis]?.on = true
+        XCTAssertEqual(draft.dataLoss(from: revision), [])
+        XCTAssertEqual(draft.dataLoss(from: nil), [])
+    }
+
+    // MARK: - c8: the Gallery's states come from the fixtures the app draws
+
+    func testEachStateTheGalleryDrawsComesFromTheFixturesTheAppDraws() throws {
+        // none, provider, host, environment: a repository with no environment, and the walk on it.
+        let live = try section()
+        XCTAssertTrue(live.environments(of: "docs-site").isEmpty)
+        XCTAssertFalse(live.accountCards.isEmpty)
+        XCTAssertFalse(live.hostCards("pac_01M8X6A").isEmpty)
+        XCTAssertNotNil(live.newHost("pac_01M8X6A"))
+        // provisioning, live, failed.
+        XCTAssertNotNil(try section("repos-infrastructure-provisioning").applying("mayor-profile"))
+        XCTAssertEqual(live.situation("mayor-profile")?.word, "Live")
+        XCTAssertNotNil(try section("repos-infrastructure-failed").failure("mayor-profile"))
+        // Every one of them serves the repos the page lists.
+        for fixture in ["repos-infrastructure", "repos-infrastructure-provisioning", "repos-infrastructure-failed"] {
+            let repos = try Data(contentsOf: Self.fixtures.appendingPathComponent("\(fixture)/api/v1/repos.json"))
+            let keys = (try JSONSerialization.jsonObject(with: repos) as? [String: Any])?["repos"] as? [[String: Any]]
+            XCTAssertEqual(keys?.compactMap { $0["key"] as? String }, ["mayor-profile", "docs-site", "billing-api"], fixture)
+        }
+    }
+
+    // MARK: - The read
+
+    func testAFailedReadSaysWhyAndShowsNoEarlierRead() async throws {
+        let fail = Flag()
+        let model = RepoInfrastructureModel(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let status = fail.on && path.hasSuffix("environments") ? 404 : 200
+                    let body: Data = fail.on && path.hasSuffix("hosts") ? Data("{}".utf8) : try Self.data("repos-infrastructure", (path as NSString).lastPathComponent)
+                    return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            now: { self.now }, person: { "tony" }
+        )
+        await model.read()
+        XCTAssertNotNil(model.section)
+        fail.on = true
+        await model.read()
+        XCTAssertNil(model.section)
+        XCTAssertEqual(model.readError, .unsupported)
+
+        XCTAssertNil(InfrastructureEnvironments.decode(Data("{}".utf8)))
+        let unreadable = RepoInfrastructureModel(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: nil) },
+                transport: { request in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) }
+            )
+        )
+        await unreadable.read()
+        XCTAssertEqual(unreadable.readError, .failed("Symphony's infrastructure couldn't be read"))
+        XCTAssertEqual(InfrastructureControl.saveEnvironment(.init(draft: .init(repositoryID: "r", name: "n"), savedBy: "t")).failurePrefix, "Couldn't save the environment")
+    }
+}
+
+/// A switch a transport reads while a test flips it.
+private final class Flag: @unchecked Sendable {
+    var on = false
+}

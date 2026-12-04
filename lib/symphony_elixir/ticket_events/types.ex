@@ -233,6 +233,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
   tickets and the events it rests on, its sentences, their text, each sentence's citations, the run,
   its model and the Question it raised (`question_id`).
 
+  The `infrastructure.*` types are machine-only and live on the infrastructure stream
+  (`SymphonyElixir.TicketEvents.stream/1`), never on a ticket's: each write of the infrastructure
+  module (`SymphonyElixir.Infrastructure`), an account added or removed, an account's credential
+  checked by its driver (the result, `ok` or `refused`, the reason of a refusal and, for a domain
+  account, the zones it sees), an enrolment token minted,
+  a host enrolled, an environment saved as a new revision, a secret put. Their payloads carry ids
+  and names only, never a secret's value.
+
   `conductor.update` and `conductor.instructions` are machine-only: what the Conductor's turn at a
   junction of the ticket's life wrote (`SymphonyElixir.Conductor`), naming the junction
   (`grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `before_merge`,
@@ -277,8 +285,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   not the parent's and the `identifier` Symphony fills once the ticket exists.
 
   `check.proved` is an agent's, in any run, or the machine's: a check of the current plan
-  (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`, the pull request's
-  `ci` or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `test`
+  (`check_id`) proved `by` a `test`, `qa`, the `design`, something `attached`
+  or its `sub_tickets` (the machine's, when a split ticket's final check passed on them), with the `test`
   that proves it (at most 500), the event that is its `evidence` and `details` (at most 2,000). It
   is recorded once per check and head (`SymphonyElixir.TicketChecks`). `check.waived` is
   machine-only: a check (`check_id`) nobody has to prove any more, and why (`reason`, at most
@@ -421,10 +429,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # What made the Conductor's watch look at a running run (`SymphonyElixir.Conductor.Watch`).
   @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens message)
 
-  # How a check of a plan is proved (`SymphonyElixir.TicketChecks`). `ci`: by the pull request's
-  # own CI run, after the handoff and before the merge; its `ci_check` names the one CI check that
-  # proves it when that check passing is all it asks.
-  @check_proofs ~w(test qa design attached ci)
+  # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
+  @check_proofs ~w(test qa design attached)
   # How a check was proved: as a plan says, or by the sub-tickets a split ticket finished through
   # (the machine's, when its final check passed on them).
   @proved_by_kinds @check_proofs ++ ~w(sub_tickets)
@@ -470,7 +476,6 @@ defmodule SymphonyElixir.TicketEvents.Types do
      expect: {:optional, {:string, 400}},
      size: {:optional, {:enum, ~w(normal wide)}},
      story: {:optional, {:string, 200}},
-     ci_check: {:optional, {:string, 200}},
      # Optional, so a plan written before a QA check named them still reads.
      setting: {:optional, @check_setting},
      walked_on: {:optional, {:list, @walked_on}}
@@ -981,6 +986,98 @@ defmodule SymphonyElixir.TicketEvents.Types do
       ],
       optional: [question_id: :string] ++ @signal,
       idempotency: {:fields, [:run_id]}
+    },
+    # The infrastructure module's writes (`SymphonyElixir.Infrastructure`), on its stream of its
+    # own (`SymphonyElixir.RunStore.infrastructure_transaction/1`): ids and names only, never a
+    # secret's value.
+    "infrastructure.provider_account_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.provider_account_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.domain_provider_account_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, domain_provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.domain_provider_account_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [account_id: :string, domain_provider_id: :string, name: :string],
+      optional: [secret_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.provider_account_checked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        account_id: :string,
+        provider_id: :string,
+        name: :string,
+        result: {:enum, ~w(ok refused)},
+        checked_at: :string
+      ],
+      optional: [reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.domain_provider_account_checked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        account_id: :string,
+        domain_provider_id: :string,
+        name: :string,
+        result: {:enum, ~w(ok refused)},
+        checked_at: :string
+      ],
+      optional: [reason: :string, zones: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.enrolment_token_minted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, owner_id: :string, expires_at: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_enrolled" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, provider_account_id: :string, name: :string, secret_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.environment_saved" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        environment_id: :string,
+        repository_id: :string,
+        name: :string,
+        revision_id: :string,
+        number: :non_neg_integer,
+        host_id: :string
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.secret_put" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [secret_id: :string, kind: {:enum, ~w(provider_credential enrolment_token application_secret opentofu_state)}],
+      optional: [owner_id: :string, name: :string] ++ @signal,
+      idempotency: :writer
     },
     "note.read" => %{
       writers: [:machine],

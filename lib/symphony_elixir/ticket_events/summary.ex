@@ -47,7 +47,6 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     "qa" => " by QA",
     "design" => " against the design",
     "attached" => " by an attachment",
-    "ci" => " by the pull request's CI",
     "sub_tickets" => " by its sub-tickets"
   }
   @intervened %{
@@ -58,6 +57,13 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     "added" => "Added",
     "reordered" => "Moved in the queue",
     "rewired" => "Dependencies set"
+  }
+  # What an `infrastructure.secret_put` line says, by the secret's kind.
+  @secret_kinds %{
+    "provider_credential" => "Provider credential stored",
+    "enrolment_token" => "Enrolment token stored",
+    "application_secret" => "Application secret stored",
+    "opentofu_state" => "OpenTofu state stored"
   }
 
   @doc """
@@ -408,6 +414,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("conductor.instructions", payload, _event), do: {"Conductor instructions", [text(payload, :text)]}
   defp summary("conductor.steer", payload, _event), do: {"Conductor steered", [text(payload, :text)]}
   defp summary("report.published", payload, _event), do: {"Report published", [text(payload, :text)]}
+  defp summary("infrastructure.provider_account_added", payload, _event), do: {"Provider account added", [text(payload, :name)]}
+  defp summary("infrastructure.provider_account_removed", payload, _event), do: {"Provider account removed", [text(payload, :name)]}
+  defp summary("infrastructure.domain_provider_account_added", payload, _event), do: {"Domain provider account added", [text(payload, :name)]}
+  defp summary("infrastructure.domain_provider_account_removed", payload, _event), do: {"Domain provider account removed", [text(payload, :name)]}
+  defp summary("infrastructure.provider_account_checked", payload, _event), do: {"Provider credential checked", [text(payload, :name), check_result(payload)]}
+  defp summary("infrastructure.domain_provider_account_checked", payload, _event), do: {"Domain provider credential checked", [text(payload, :name), check_result(payload)]}
+  defp summary("infrastructure.enrolment_token_minted", payload, _event), do: {"Enrolment token minted", [suffix("Expires at ", text(payload, :expires_at))]}
+  defp summary("infrastructure.host_enrolled", payload, _event), do: {"Host enrolled", [text(payload, :name)]}
+  defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
+
+  defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
   defp summary("ask.recorded", payload, _event), do: {ask_title(text(payload, :source), text(payload, :from)), [text(payload, :text)]}
 
   defp summary("plan.written", payload, _event) do
@@ -775,6 +792,17 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp environment("live"), do: "on the live server"
   defp environment("fixture"), do: "on the fixtures"
   defp environment(_environment), do: nil
+
+  defp check_result(payload) do
+    case text(payload, :result) do
+      "ok" -> "accepted"
+      "refused" -> text(payload, :reason) || "refused"
+      _other -> nil
+    end
+  end
+
+  defp revision(nil), do: nil
+  defp revision(number), do: "revision #{number}"
 
   defp suffix(_separator, nil), do: ""
   defp suffix(separator, value), do: "#{separator}#{value}"

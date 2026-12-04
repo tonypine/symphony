@@ -6,6 +6,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   require Logger
 
   alias SymphonyElixir.AgentTools.{CodeLookup, GitHub, Linear, QaPictures, RunChecks, RunTests, TicketLedger}
+  alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.QaAndroid.Driver, as: QaAndroidDriver
@@ -522,6 +523,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # changed files (`SymphonyElixir.AgentTools.RunChecks`): a coding run's tools, never the
   # reviewer's or QA's.
   @tool_schemas @tool_schemas ++ [RunTests.tool_spec(), RunChecks.tool_spec()]
+
+  # The infrastructure module's tools (`SymphonyElixir.AgentTools.Infrastructure`), scoped to the
+  # repository of the run's ticket: a coding run's tools, never the reviewer's, the Conductor's or QA's,
+  # since one of them saves.
+  @tool_schemas @tool_schemas ++ InfrastructureTools.tool_specs()
 
   # The Conductor's look at the code (`SymphonyElixir.AgentTools.CodeLookup`), listed and allowed
   # only in the `:conductor` scope: every other run reads its workspace with its own tools.
@@ -1442,6 +1448,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   }
   @allowed_arguments Map.merge(@allowed_arguments, TicketLedger.tool_arguments())
   @allowed_arguments Map.merge(@allowed_arguments, CodeLookup.tool_arguments())
+  @allowed_arguments Map.merge(@allowed_arguments, InfrastructureTools.tool_arguments())
   @legacy_tool_aliases %{
     "linear.update_state" => "linear_update_state",
     "linear.add_comment" => "linear_add_comment",
@@ -1609,6 +1616,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("ticket_plan", context, _args, _opts), do: TicketLedger.plan(context)
   defp execute_tool("ticket_repo", context, _args, _opts), do: TicketLedger.repo(context)
   defp execute_tool("run_tests", context, args, opts), do: RunTests.run(context, args, opts)
+  defp execute_tool("infrastructure_" <> _rest = tool, context, args, _opts), do: InfrastructureTools.call(tool, context, args)
   defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)
   defp execute_tool("code_read", context, args, _opts), do: CodeLookup.read(context, args)
@@ -1938,6 +1946,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:run_tests, error}), do: %{"error" => error}
   defp tool_error_payload({:run_checks, error}), do: %{"error" => error}
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
+  defp tool_error_payload({:infrastructure, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
     %{
@@ -2768,7 +2777,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "code" => "plan_checks_open",
         "message" =>
           "Checks of the ticket's plan are still open (#{Enum.join(ids, ", ")}), so the pull request does not merge yet. " <>
-            "Prove each one (a check the pull request's own CI run proves: `ticket_record` `check.proved` with `by: ci`) and end the turn: Symphony merges it once they are proved."
+            "Prove each one and end the turn: Symphony merges it once they are proved."
       }
     }
   end

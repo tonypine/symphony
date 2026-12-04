@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "credential_refused",
+    "message": "The provider has no API address."
+  }
+}

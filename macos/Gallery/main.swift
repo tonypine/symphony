@@ -2311,6 +2311,30 @@ MainActor.assumeIsolated {
         for (name, providers, selection, keys) in providersStates {
             renderScreen(scheme, to: name) { providersScreen(providers, selection: selection, keys: keys, window: $0) }
         }
+        // Settings › Infrastructure (SY-8): a healthy account with a host reporting and one with no heartbeat, an
+        // account whose check was refused, Owned, a domain account, a Remove refused, the empty pool; then the add
+        // sheet, its check running and its refusal, the domain provider's sheet, and Add a machine….
+        for (name, page, selection, notice) in infrastructureStates {
+            renderScreen(scheme, to: name) { infrastructureScreen(page, selection: selection, notice: notice, window: $0) }
+        }
+        // The Repos page's Infrastructure section (SY-9): no environment, the three steps (with a new host), an apply
+        // under way, live, failed, and the Save sheet of a revision that loses data.
+        for (name, fixture, repo, flow) in repoInfrastructureStates {
+            renderScreen(scheme, to: name) { repoInfrastructureScreen(fixture, repo: repo, flow: flow, window: $0) }
+        }
+        render(repoInfrastructureDataLossSheet(), scheme, to: "repos-infrastructure-data-loss-\(suffix).png")
+        render(infrastructureAddSheet(.host, provider: "prv_locaweb"), scheme, to: "infrastructure-add-host-\(suffix).png")
+        render(infrastructureAddSheet(.host, provider: "prv_locaweb", phase: .checking), scheme, to: "infrastructure-add-checking-\(suffix).png")
+        render(
+            infrastructureAddSheet(.host, provider: "prv_locaweb", phase: .refused("The provider has no API address.")), scheme,
+            to: "infrastructure-add-refused-\(suffix).png"
+        )
+        render(infrastructureAddSheet(.domain, provider: "dpv_cloudflare"), scheme, to: "infrastructure-add-domain-\(suffix).png")
+        render(
+            InfrastructureEnrolmentSheetView(sheet: .minted(galleryEnrolment()), now: ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!, copy: {}, close: {})
+                .background(DesignTokens.Surface.window.color),
+            scheme, to: "infrastructure-add-machine-\(suffix).png"
+        )
         // Move to… (TP-1328): the move's sheet, also with a refusal.
         render(moveSheet(), scheme, to: "move-sheet-\(suffix).png")
         render(moveSheet(error: "Couldn't move SHOP-430 to In Progress: Symphony has no record of SHOP-430 yet, so it can't move it (HTTP 409)"),

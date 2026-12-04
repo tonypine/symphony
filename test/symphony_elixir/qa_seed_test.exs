@@ -4,7 +4,7 @@ defmodule SymphonyElixir.QaSeedTest do
   import Plug.Conn
   import Plug.Test
 
-  alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Orchestrator, Paths, Pauses}
+  alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Infrastructure, Orchestrator, Paths, Pauses}
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.Workflow
@@ -348,6 +348,24 @@ defmodule SymphonyElixir.QaSeedTest do
 
     assert [%{issue_identifier: "QA-110", transcript_path: nil, pull_request_url: nil, runtime_seconds: 0}] =
              RunStore.list_runs(repo_key, :all)
+  end
+
+  test "SY-9: the infrastructure rows give the Repos page a usable account with a host and a domain account with a zone", %{repo_key: repo_key, dir: dir} do
+    assert QaSeed.load(dir, now: @now) == :ok
+
+    assert %{name: "Magalu · qa", credential_check: "ok", credential_secret_id: nil} =
+             Enum.find(Infrastructure.list_provider_accounts(), &(&1.id == "pac_qa_magalu"))
+
+    assert [%{name: "Cloudflare · qa", zones: ["symphony-qa.dev"]}] = Infrastructure.list_domain_provider_accounts()
+    assert [%{id: "hst_qa_br_se1", provider_account_id: "pac_qa_magalu"}] = Infrastructure.list_hosts()
+    # The seed's repository has no environment, and a second load changes nothing.
+    assert Infrastructure.environments(repo_key) == []
+    assert QaSeed.load(dir, now: @now) == :ok
+    assert [_host] = Infrastructure.list_hosts()
+
+    # A row the tables can't take stops the load with the reason.
+    bad_rows = &Map.put(&1, "infrastructure", %{"hosts" => ["not a row"]})
+    assert {:error, {:infrastructure, _reason}} = QaSeed.load(seed_copy(repo_key, bad_rows))
   end
 
   test "a usage-limit hold without a reserve is the limit the provider's own message reported", %{repo_key: repo_key} do

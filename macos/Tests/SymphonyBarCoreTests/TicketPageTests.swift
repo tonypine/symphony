@@ -1040,7 +1040,7 @@ final class TicketPageFeedTests: XCTestCase {
         XCTAssertNil(composer.refusal)
         XCTAssertFalse(composer.sending)
         // The page read what is new in the feed: the message is the timeline's first entry, in full, waiting for a run.
-        XCTAssertEqual(feed.paths.last, "api/v1/repos/web-shop/tickets/SHOP-410/events?group=run&limit=200&since=2026-10-18T11:13:00.000000Z")
+        XCTAssertEqual(feed.paths.last, "api/v1/repos/web-shop/tickets/SHOP-410/events?group=run&limit=200&since=16")
         let after = try fixturePage("ticket-ledger", events: reader.events)
         let message = try XCTUnwrap(messages(after).first)
         XCTAssertEqual(after.timelineModel(calendar: utcCalendar).items.first?.id, "entry-ev-20")
@@ -1516,7 +1516,7 @@ final class TicketPageFeedTests: XCTestCase {
         channel.notice("SHOP-410")
         await settle { feed.paths.count == 2 }
         await reader.settle()
-        XCTAssertEqual(feed.paths.last, "api/v1/repos/web-shop/tickets/SHOP-410/events?group=run&limit=200&since=2026-10-18T11:13:00.000000Z")
+        XCTAssertEqual(feed.paths.last, "api/v1/repos/web-shop/tickets/SHOP-410/events?group=run&limit=200&since=16")
         page = try fixturePage("ticket-ledger", events: reader.events)
         let run = try XCTUnwrap(page.timeline.last)
         XCTAssertEqual(run.title, "QA run 2")
@@ -1613,6 +1613,6 @@ final class TicketPageFeedTests: XCTestCase {
             await reader.settle()
         }
         XCTAssertEqual(feed.paths.count, 4)
-        XCTAssertTrue(feed.paths.dropFirst().allSatisfy { $0.hasSuffix("since=2026-10-18T11:13:00.000000Z") })
+        XCTAssertTrue(feed.paths.dropFirst().allSatisfy { $0.hasSuffix("since=16") })
     }
 }

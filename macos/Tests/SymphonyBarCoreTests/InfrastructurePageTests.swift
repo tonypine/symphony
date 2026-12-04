@@ -1,0 +1,342 @@
+import XCTest
+@testable import SymphonyBarCore
+
+/// Settings › Infrastructure (SY-8), from the fixtures QA walks: `infrastructure` (the design's scenario, section 3.2 of
+/// docs/design/infrastructure.md, with a Magalu host that never reported, and the control answers for a refused add, a
+/// refused Remove and a minted enrolment token) and `infrastructure-empty` (the provider rows, and Owned with no
+/// machine).
+@MainActor
+final class InfrastructurePageTests: XCTestCase {
+    private static let fixtures = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/director-app", isDirectory: true)
+    /// The fixtures' clock: 3 December 2026, 06:15 UTC.
+    private let now = ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!
+
+    private static func data(_ fixture: String, _ name: String) throws -> Data {
+        try Data(contentsOf: fixtures.appendingPathComponent("\(fixture)/api/v1/infrastructure/\(name).json"))
+    }
+
+    /// The page as the fixture's two reads draw it, at the fixture's clock.
+    private func page(_ fixture: String = "infrastructure") throws -> InfrastructurePage {
+        let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data(fixture, "providers")))
+        let hosts = try XCTUnwrap(InfrastructureHosts.decode(Self.data(fixture, "hosts")))
+        return InfrastructurePage(providers: providers, hosts: hosts, now: now)
+    }
+
+    // MARK: - The lists (c1)
+
+    func testHostsListsEveryHostAccountWithItsCheckAndDomainsEveryDomainAccountWithItsZones() throws {
+        let page = try page()
+        XCTAssertEqual(page.hostCards.map(\.title), ["Magalu · main", "Locaweb · tonypine", "Owned"])
+        XCTAssertEqual(page.hostCards.map(\.fact), ["2 hosts", nil, "1 machine"])
+        XCTAssertEqual(page.hostCards.map(\.statusLine), ["Checked 4 min ago", "Refused · 3 min ago", "Enrolled"])
+        XCTAssertEqual(page.hostCards.map(\.status), [.done, .problem, .done])
+        XCTAssertEqual(page.hostCards.map(\.kind), [.host, .host, .host])
+
+        XCTAssertEqual(page.domainCards.map(\.title), ["Cloudflare · tonypine"])
+        XCTAssertEqual(page.domainCards.map(\.fact), ["2 zones"])
+        XCTAssertEqual(page.domainCards.map(\.statusLine), ["Checked 5 min ago"])
+        XCTAssertEqual(page.domainCards.map(\.kind), [.domain])
+
+        // The page opens on the first host account.
+        XCTAssertEqual(page.selected(nil)?.id, "pac_01M8X6A")
+        XCTAssertEqual(page.id(after: "pac_owned", step: 1), "dpa_01M8X6E")
+        XCTAssertNil(page.id(after: "dpa_01M8X6E", step: 1))
+    }
+
+    func testAHostAccountShowsItsProviderItsFieldsItsCheckAndItsHostsWithTheirHeartbeat() throws {
+        let magalu = try XCTUnwrap(page().detail("pac_01M8X6A"))
+        XCTAssertEqual(magalu.name, "Magalu · main")
+        XCTAssertEqual(magalu.provider, "Magalu Cloud")
+        XCTAssertFalse(magalu.owned)
+        XCTAssertEqual(magalu.state.word, "Checked")
+        XCTAssertEqual(magalu.state.status, .done)
+        XCTAssertEqual(magalu.access.map(\.label), ["API key", "Default region"])
+        XCTAssertEqual(magalu.access.map(\.value), [InfrastructurePage.storedCredential, "br-se1"])
+        XCTAssertEqual(magalu.access.map(\.error), [nil, nil])
+        XCTAssertEqual(magalu.lastCheck, "Checked 4 min ago")
+        XCTAssertEqual(magalu.hosts.map(\.name), ["br-se1-a", "br-se1-b"])
+        XCTAssertEqual(magalu.hosts.map(\.spec), ["2 vCPU · 4 GB · 50 GB", nil])
+        XCTAssertEqual(magalu.hosts.map(\.repositories), ["mayor-profile", nil])
+        // A host with a heartbeat and a host without one read differently.
+        XCTAssertEqual(magalu.hosts.map(\.trail), ["R$ 103/mo · 30 s ago", "R$ 103/mo · No heartbeat"])
+        XCTAssertEqual(magalu.hosts.map(\.reporting), [true, false])
+        XCTAssertEqual(magalu.zones, [])
+    }
+
+    func testARefusedAccountShowsTheReasonOnItsCheckAndItsFirstField() throws {
+        let locaweb = try XCTUnwrap(page().detail("pac_01M8X6C"))
+        XCTAssertEqual(locaweb.state.status, .problem)
+        XCTAssertEqual(locaweb.state.word, "Refused")
+        XCTAssertEqual(locaweb.state.waits, "The API key was refused (401).")
+        XCTAssertEqual(locaweb.access.map(\.label), ["API key", "Secret key", "Default region"])
+        XCTAssertEqual(locaweb.access.map(\.error), ["The API key was refused (401).", nil, nil])
+        XCTAssertEqual(locaweb.lastCheck, "Refused · 3 min ago")
+        XCTAssertEqual(locaweb.hosts, [])
+    }
+
+    func testOwnedHasNoCredentialAndListsItsEnrolledMachines() throws {
+        let owned = try XCTUnwrap(page().detail("pac_owned"))
+        XCTAssertTrue(owned.owned)
+        XCTAssertEqual(owned.provider, "Owned")
+        XCTAssertEqual(owned.access, [])
+        XCTAssertNil(owned.lastCheck)
+        XCTAssertEqual(owned.state.word, "1 machine")
+        XCTAssertEqual(owned.state.cause, "every one with a heartbeat")
+        XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm"])
+        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB"])
+        XCTAssertEqual(owned.hosts.map(\.trail), ["enrolled 4 h 34 min ago · 48 s ago"])
+        XCTAssertEqual(try page().ownedAccountID, "pac_owned")
+    }
+
+    func testADomainAccountShowsItsFieldsItsCheckAndItsZones() throws {
+        let cloudflare = try XCTUnwrap(page().detail("dpa_01M8X6E"))
+        XCTAssertEqual(cloudflare.kind, .domain)
+        XCTAssertEqual(cloudflare.provider, "Cloudflare")
+        XCTAssertEqual(cloudflare.access.map(\.label), ["API token"])
+        XCTAssertEqual(cloudflare.lastCheck, "Checked 5 min ago")
+        XCTAssertEqual(cloudflare.zones, ["mayor.com.br", "cycle.app"])
+        XCTAssertEqual(cloudflare.hosts, [])
+    }
+
+    func testAnEmptyPoolHasOnlyOwnedWithNoMachineAndNoDomain() throws {
+        let page = try page("infrastructure-empty")
+        XCTAssertEqual(page.hostCards.map(\.title), ["Owned"])
+        XCTAssertEqual(page.hostCards.map(\.fact), [nil])
+        XCTAssertEqual(page.hostCards.map(\.statusLine), ["No machine yet"])
+        XCTAssertEqual(page.hostCards.map(\.status), [.idle])
+        XCTAssertEqual(page.domainCards, [])
+        let owned = try XCTUnwrap(page.detail(nil))
+        XCTAssertTrue(owned.owned)
+        XCTAssertEqual(owned.hosts, [])
+        XCTAssertEqual(owned.state.word, "No machine yet")
+        XCTAssertEqual(owned.state.cause, "")
+        // The rows are all there, so Add… still offers every provider.
+        XCTAssertEqual(page.addChoices(.host).map(\.name), ["Magalu Cloud", "Locaweb Cloud"])
+        XCTAssertEqual(page.addChoices(.domain).map(\.name), ["Cloudflare"])
+    }
+
+    // MARK: - Add… (c2)
+
+    func testAddOffersTheRowsProvidersWithTheirFieldsANameAndARegionOnlyWhereThereAreRegions() throws {
+        let page = try page()
+        var host = InfrastructureAddDraft(kind: .host, choices: page.addChoices(.host))
+        XCTAssertEqual(host.choices.map(\.id), ["prv_magalu", "prv_locaweb"])
+        XCTAssertEqual(host.title, "Add a host provider")
+        XCTAssertEqual(host.providerID, "prv_magalu")
+        XCTAssertEqual(host.name, "Magalu · main")
+        XCTAssertEqual(host.fields.map(\.label), ["API key"])
+        XCTAssertEqual(host.regions, ["br-se1", "br-ne1"])
+        XCTAssertEqual(host.region, "br-se1")
+
+        host.pick("prv_locaweb")
+        XCTAssertEqual(host.name, "Locaweb · main")
+        XCTAssertEqual(host.fields.map(\.label), ["API key", "Secret key"])
+        XCTAssertEqual(host.regions, ["sao-paulo"])
+        XCTAssertFalse(host.canSubmit)
+        host.values = ["api_key": "lw-key", "secret_key": " lw-secret "]
+        host.name = "Locaweb · tonypine"
+        XCTAssertTrue(host.canSubmit)
+        XCTAssertEqual(
+            host.control,
+            .addAccount(kind: .host, providerID: "prv_locaweb", name: "Locaweb · tonypine", region: "sao-paulo", credentials: ["api_key": "lw-key", "secret_key": "lw-secret"])
+        )
+        let body = host.control.body
+        XCTAssertEqual(body["require_accepted_check"] as? Bool, true)
+        XCTAssertEqual(body["default_region"] as? String, "sao-paulo")
+        XCTAssertEqual(host.control.path, "api/v1/control/infrastructure/provider_accounts")
+
+        let domain = InfrastructureAddDraft(kind: .domain, choices: page.addChoices(.domain))
+        XCTAssertEqual(domain.title, "Add a domain provider")
+        XCTAssertEqual(domain.choices.map(\.id), ["dpv_cloudflare"])
+        XCTAssertEqual(domain.fields.map(\.label), ["API token"])
+        XCTAssertEqual(domain.regions, [])
+        XCTAssertNil(domain.control.body["default_region"])
+        XCTAssertEqual(domain.control.body["kind"] as? String, "domain")
+    }
+
+    func testACredentialFieldReadsAsWords() {
+        XCTAssertEqual(InfrastructureCredentialField(name: "api_key").label, "API key")
+        XCTAssertEqual(InfrastructureCredentialField(name: "secret_key").label, "Secret key")
+        XCTAssertEqual(InfrastructureCredentialField(name: "api_token").label, "API token")
+        XCTAssertEqual(InfrastructureCredentialField(name: "").label, "")
+    }
+
+    // MARK: - The page's reads and writes (c3, c4, c5, c6), through the fixtures QA walks
+
+    /// Every request the page sent, as `METHOD path`.
+    private var requests: [String] = []
+    private var copied: [String] = []
+    /// What the add sheet showed while its request was on its way.
+    private var sheetWhileAdding: InfrastructureSheet??
+
+    private func settings(_ fixture: String = "infrastructure", watch: (() -> InfrastructureSheet?)? = nil) -> InfrastructureSettings {
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("infrastructure-\(UUID().uuidString).jsonl")
+        let fixtures = APIFixtures(directory: Self.fixtures.appendingPathComponent(fixture), requestLog: log, bundledBase: nil)
+        var settings: InfrastructureSettings!
+        let transport: ControlAPI.Transport = { [weak self] request in
+            let line = "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")"
+            await MainActor.run {
+                self?.requests.append(line)
+                if line.hasSuffix("/provider_accounts"), self?.sheetWhileAdding == nil { self?.sheetWhileAdding = .some(settings.sheet) }
+            }
+            return try await fixtures.transport(request)
+        }
+        settings = InfrastructureSettings(
+            api: InfrastructureAPI(endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: APIFixtures.token) }, transport: transport),
+            now: { APIFixtures.clockStart }, copy: { [weak self] in self?.copied.append($0) }
+        )
+        return settings
+    }
+
+    func testTheAddSheetShowsTheCheckWhileItRunsAndTheRefusalAfterItAndNothingJoins() async throws {
+        let settings = settings()
+        await settings.read()
+        let before = try XCTUnwrap(settings.page).hostCards.map(\.id)
+
+        settings.openAdd(.host)
+        settings.editAdd { $0.pick("prv_locaweb") }
+        settings.editAdd { $0.values = ["api_key": "lw-key", "secret_key": "lw-secret"] }
+        await settings.submitAdd()
+
+        guard case let .add(checking)?? = sheetWhileAdding else { return XCTFail("no add sheet while the add ran") }
+        XCTAssertEqual(checking.phase, .checking)
+        XCTAssertEqual(checking.title, "Checking Locaweb Cloud")
+        XCTAssertEqual(checking.waitReason, "Checking the credential")
+
+        guard case let .add(refused)? = settings.sheet else { return XCTFail("the sheet closed on a refusal") }
+        XCTAssertEqual(refused.phase, .refused("The provider has no API address."))
+        XCTAssertEqual(refused.refusal, "The provider has no API address.")
+        XCTAssertEqual(refused.providerID, "prv_locaweb")
+        XCTAssertEqual(try XCTUnwrap(settings.page).hostCards.map(\.id), before)
+
+        // Editing again clears the refusal.
+        settings.editAdd { $0.name = "Locaweb · two" }
+        guard case let .add(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(edited.phase, .editing)
+
+        await settings.closeSheet()
+        XCTAssertNil(settings.sheet)
+    }
+
+    func testAnAccountTheEngineAddsClosesTheSheetAndIsPicked() async throws {
+        let settings = settings("infrastructure-empty")
+        await settings.read()
+        settings.openAdd(.domain)
+        settings.editAdd { $0.values = ["api_token": "cf-token"] }
+        await settings.submitAdd()
+        // The empty pool answers the add with the fixtures' default `{"ok":true}`: no account to pick, the sheet closes.
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(InfrastructureSettings.accountID(Data(#"{"account":{"id":"dpa_new"}}"#.utf8)), "dpa_new")
+    }
+
+    func testRemoveIsRefusedWithTheReasonWhileHostsUseTheAccountAndCheckAgainReadsAgain() async throws {
+        let settings = settings()
+        await settings.read()
+        await settings.remove("pac_01M8X6A", kind: .host)
+        XCTAssertEqual(settings.notice(for: "pac_01M8X6A"), "br-se1-a, br-se1-b still use this account.")
+        XCTAssertNil(settings.notice(for: "pac_01M8X6C"))
+        XCTAssertEqual(try XCTUnwrap(settings.page).hostCards.count, 3)
+        XCTAssertNil(settings.acting)
+
+        await settings.check("pac_01M8X6A", kind: .host)
+        XCTAssertNil(settings.notice)
+        XCTAssertEqual(
+            requests.filter { $0.hasPrefix("POST") },
+            [
+                "POST /api/v1/control/infrastructure/provider_accounts/pac_01M8X6A/remove",
+                "POST /api/v1/control/infrastructure/provider_accounts/pac_01M8X6A/check",
+            ]
+        )
+    }
+
+    func testAddAMachineMintsATokenAndShowsItsUserDataWhichCopyPutsOnTheClipboard() async throws {
+        let settings = settings()
+        await settings.read()
+        await settings.addMachine()
+        guard case let .enrol(.minted(enrolment))? = settings.sheet else { return XCTFail("no token") }
+        XCTAssertTrue(enrolment.token.hasPrefix("sec_01M8YQ2."))
+        XCTAssertTrue(enrolment.userData.hasPrefix("#cloud-config\n"))
+        XCTAssertTrue(enrolment.userData.contains("content: \(enrolment.token)\n"))
+        XCTAssertEqual(InfrastructureEnrolmentSheet.shortToken(enrolment.token), "sec_01M8YQ2.…qE")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(enrolment.expiresAt, now: APIFixtures.clockStart), "one use, expires in 59 min")
+        XCTAssertEqual(InfrastructureEnrolmentSheet.expiry(nil, now: now), "one use")
+
+        settings.copyUserData()
+        XCTAssertEqual(copied, [enrolment.userData])
+        XCTAssertEqual(requests.filter { $0.hasPrefix("POST") }, ["POST /api/v1/control/infrastructure/hosts/enrolment_tokens"])
+
+        await settings.closeSheet()
+        XCTAssertNil(settings.sheet)
+        settings.copyUserData()
+        XCTAssertEqual(copied.count, 1)
+    }
+
+    func testThePageReadsOnlyItsTwoReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
+        let settings = settings()
+        await settings.read()
+        await settings.check("pac_01M8X6C", kind: .host)
+        await settings.remove("pac_01M8X6A", kind: .host)
+        settings.openAdd(.host)
+        settings.editAdd { $0.values = ["api_key": "k"] }
+        await settings.submitAdd()
+        await settings.closeSheet()
+
+        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path].map { "GET /" + $0 })
+        for request in requests {
+            if request.hasPrefix("GET ") {
+                XCTAssertTrue(reads.contains(request), request)
+            } else {
+                XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix), request)
+            }
+        }
+        // Each action is followed by both reads: the first read, then one per check, remove, add and closed sheet.
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 2 * 5)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("POST ") }.count, 3)
+    }
+
+    func testAFailedReadDropsTheEarlierPageRatherThanShowItAgain() async throws {
+        var answers = 0
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: nil) },
+                transport: { request in
+                    answers += 1
+                    let path = request.url?.path ?? ""
+                    let fixture = path.hasSuffix("providers") ? "providers" : "hosts"
+                    let status = answers <= 2 ? 200 : 404
+                    let data = try Self.data("infrastructure", fixture)
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        XCTAssertNotNil(settings.page)
+        await settings.read()
+        XCTAssertNil(settings.page)
+        XCTAssertEqual(settings.readError, .unsupported)
+        // No token: a write says so and sends nothing.
+        await settings.check("pac_01M8X6A", kind: .host)
+        XCTAssertEqual(settings.notice?.message, "Couldn't check the account: no control token")
+    }
+
+    func testAReadThatIsNotThePayloadOrNothingAnsweringSaysWhy() async throws {
+        let garbage = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in (Data("{}".utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!) }
+            ),
+            copy: { _ in }
+        )
+        await garbage.read()
+        XCTAssertEqual(garbage.readError, .failed("Symphony's infrastructure couldn't be read"))
+
+        let silent = InfrastructureSettings(api: InfrastructureAPI(endpoint: { nil }, transport: { _ in throw URLError(.cannotConnectToHost) }), copy: { _ in })
+        await silent.read()
+        XCTAssertEqual(silent.readError, .unreachable)
+        XCTAssertNil(silent.page)
+    }
+}

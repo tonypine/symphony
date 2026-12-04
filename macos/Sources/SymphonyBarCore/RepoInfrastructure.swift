@@ -1,0 +1,1091 @@
+import Combine
+import Foundation
+
+// The Repos page's Infrastructure section (SY-9), as the prototype draws it (`docs/design/prototypes/repos-infrastructure`,
+// Page = Repos, Section = Infrastructure): a repository's environments, each saved as a revision through the
+// infrastructure module (`docs/design/infrastructure.md`, section 3.3 for the catalogue). With no environment the
+// section walks three steps (a host provider account from the pool, a host on it, then the environment: its services,
+// its domain and its rollout); Save writes one revision (`POST /api/v1/control/infrastructure/environments`) and nothing
+// else. With environments it lists each with its host, its revision and its status, and draws what an apply left: its
+// steps while it runs, the environment's URL and each service's health once it is live, its cause once it failed. This
+// file says what each card, line and row says, so it is tested without a window.
+
+// MARK: - The environments read
+
+/// A service of an environment's revision: its size, its disk, its public cache. A service the revision lacks is off.
+public struct InfrastructureService: Equatable {
+    public var size: String?
+    public var diskGB: Int?
+    public var publicCache: Bool?
+
+    public init(size: String? = nil, diskGB: Int? = nil, publicCache: Bool? = nil) {
+        self.size = size
+        self.diskGB = diskGB
+        self.publicCache = publicCache
+    }
+}
+
+/// An environment's domain: its name, the domain provider account that owns its zone, and whether that provider is in front.
+public struct InfrastructureDomain: Equatable {
+    public var name: String
+    public var accountID: String?
+    public var proxied: Bool
+
+    public init(name: String, accountID: String?, proxied: Bool) {
+        self.name = name
+        self.accountID = accountID
+        self.proxied = proxied
+    }
+}
+
+/// How a new version replaces the old: the path its health is read on and how long the old one drains.
+public struct InfrastructureRollout: Equatable {
+    public var healthPath: String?
+    public var drainSeconds: Int?
+
+    public init(healthPath: String?, drainSeconds: Int?) {
+        self.healthPath = healthPath
+        self.drainSeconds = drainSeconds
+    }
+}
+
+/// One immutable revision of an environment.
+public struct InfrastructureRevision: Equatable {
+    public var id: String
+    public var number: Int
+    public var savedBy: String?
+    public var services: [String: InfrastructureService]
+    public var domain: InfrastructureDomain?
+    public var rollout: InfrastructureRollout?
+    public var createdAt: Date?
+
+    public init(
+        id: String, number: Int, savedBy: String? = nil, services: [String: InfrastructureService] = [:], domain: InfrastructureDomain? = nil,
+        rollout: InfrastructureRollout? = nil, createdAt: Date? = nil
+    ) {
+        self.id = id
+        self.number = number
+        self.savedBy = savedBy
+        self.services = services
+        self.domain = domain
+        self.rollout = rollout
+        self.createdAt = createdAt
+    }
+}
+
+/// Where one repository runs, as `GET /api/v1/infrastructure/environments` answers it.
+public struct InfrastructureEnvironment: Equatable, Identifiable {
+    /// A step of an apply under way.
+    public struct Step: Equatable {
+        public enum State: String, Equatable {
+            case done, current, pending
+        }
+
+        public var title: String
+        public var state: State
+        public var seconds: Int?
+
+        public init(title: String, state: State, seconds: Int? = nil) {
+            self.title = title
+            self.state = state
+            self.seconds = seconds
+        }
+    }
+
+    public var id: String
+    public var repositoryID: String
+    public var name: String
+    public var hostID: String?
+    public var currentRevisionID: String?
+    public var appliedRevisionID: String?
+    /// `draft` (saved, never applied), `provisioning`, `live` or `failed`.
+    public var status: String
+    public var steps: [Step]
+    public var cause: String?
+    public var updatedAt: Date?
+    public var revision: InfrastructureRevision?
+
+    public init(
+        id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
+        status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil
+    ) {
+        self.id = id
+        self.repositoryID = repositoryID
+        self.name = name
+        self.hostID = hostID
+        self.currentRevisionID = currentRevisionID
+        self.appliedRevisionID = appliedRevisionID
+        self.status = status
+        self.steps = steps
+        self.cause = cause
+        self.updatedAt = updatedAt
+        self.revision = revision
+    }
+
+    /// Its current revision is the one applied.
+    public var applied: Bool { currentRevisionID != nil && currentRevisionID == appliedRevisionID }
+}
+
+/// What `GET /api/v1/infrastructure/environments` answers.
+public struct InfrastructureEnvironments: Equatable {
+    public static let path = "api/v1/infrastructure/environments"
+
+    public var environments: [InfrastructureEnvironment]
+
+    public init(environments: [InfrastructureEnvironment]) {
+        self.environments = environments
+    }
+
+    /// The environments in a payload, nil when it isn't one.
+    public static func decode(_ data: Data) -> InfrastructureEnvironments? {
+        guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data), let environments = payload.environments else { return nil }
+        return InfrastructureEnvironments(environments: environments.map(\.environment))
+    }
+
+    struct Payload: Decodable {
+        struct Service: Decodable {
+            let size: String?
+            let diskGb: Int?
+            let publicCache: Bool?
+        }
+
+        struct Domain: Decodable {
+            let name: String?
+            let domainProviderAccountId: String?
+            let proxied: Bool?
+        }
+
+        struct Rollout: Decodable {
+            let healthPath: String?
+            let drainSeconds: Int?
+        }
+
+        struct Revision: Decodable {
+            let id: String
+            let number: Int
+            let savedBy: String?
+            let services: [String: Service]?
+            let domain: Domain?
+            let rollout: Rollout?
+            let createdAt: String?
+
+            var revision: InfrastructureRevision {
+                InfrastructureRevision(
+                    id: id, number: number, savedBy: savedBy,
+                    services: (services ?? [:]).mapValues { InfrastructureService(size: $0.size, diskGB: $0.diskGb, publicCache: $0.publicCache) },
+                    domain: domain.flatMap { domain in
+                        domain.name.map { InfrastructureDomain(name: $0, accountID: domain.domainProviderAccountId, proxied: domain.proxied ?? false) }
+                    },
+                    rollout: rollout.map { InfrastructureRollout(healthPath: $0.healthPath, drainSeconds: $0.drainSeconds) },
+                    createdAt: createdAt.flatMap(SymphonyState.parseDate)
+                )
+            }
+        }
+
+        struct Step: Decodable {
+            let title: String
+            let state: String?
+            let seconds: Int?
+        }
+
+        struct Environment: Decodable {
+            let id: String
+            let repositoryId: String
+            let name: String
+            let hostId: String?
+            let currentRevisionId: String?
+            let appliedRevisionId: String?
+            let status: String?
+            let steps: [Step]?
+            let cause: String?
+            let updatedAt: String?
+            let currentRevision: Revision?
+
+            var environment: InfrastructureEnvironment {
+                InfrastructureEnvironment(
+                    id: id, repositoryID: repositoryId, name: name, hostID: hostId, currentRevisionID: currentRevisionId,
+                    appliedRevisionID: appliedRevisionId, status: status ?? "draft",
+                    steps: (steps ?? []).map {
+                        InfrastructureEnvironment.Step(title: $0.title, state: $0.state.flatMap(InfrastructureEnvironment.Step.State.init) ?? .pending, seconds: $0.seconds)
+                    },
+                    cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision
+                )
+            }
+        }
+
+        let environments: [Environment]?
+    }
+}
+
+// MARK: - The catalogue
+
+/// A service of the catalogue (v1), in the tiles' order.
+public enum InfrastructureCatalogue: String, CaseIterable, Identifiable {
+    case site, api, worker, postgres, redis
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .site: "Site"
+        case .api: "API"
+        case .worker: "Worker"
+        case .postgres: "Postgres"
+        case .redis: "Redis"
+        }
+    }
+
+    /// The tile's line under its name.
+    public var what: String {
+        switch self {
+        case .site: "Next.js, ISR, one process per core"
+        case .api: "Node, one process per core, a DB pool"
+        case .worker: "Background jobs, no public port"
+        case .postgres: "One instance, a database per environment"
+        case .redis: "Present when the app declares it"
+        }
+    }
+
+    /// The SF Symbol of its tile.
+    public var symbol: String {
+        switch self {
+        case .site: "globe"
+        case .api: "bolt"
+        case .worker: "square.stack.3d.up"
+        case .postgres: "cylinder"
+        case .redis: "shippingbox"
+        }
+    }
+
+    /// It takes a size (Small, Medium, Large).
+    public var sized: Bool { self == .site || self == .api || self == .worker }
+    /// It keeps data on a disk.
+    public var hasDisk: Bool { self == .postgres }
+    /// It keeps data that removing it loses.
+    public var holdsData: Bool { self == .postgres || self == .redis }
+
+    /// On in a new environment: Redis and Worker are off.
+    public var onByDefault: Bool { self == .site || self == .api || self == .postgres }
+
+    /// The sizes a sized service takes, with their names.
+    public static let sizes: [(id: String, title: String)] = [("s", "Small"), ("m", "Medium"), ("l", "Large")]
+    public static let defaultDiskGB = 20
+
+    public static func sizeTitle(_ id: String) -> String {
+        sizes.first { $0.id == id }?.title ?? id
+    }
+}
+
+// MARK: - The draft
+
+/// What the person describes before Save: the account, the host, and the environment.
+public struct InfrastructureDraft: Equatable {
+    /// The host: one that exists, or a new one on the account with a region and a size.
+    public enum HostChoice: Equatable {
+        case existing(String)
+        case new(region: String?, sizeID: String?)
+    }
+
+    /// One tile.
+    public struct ServiceDraft: Equatable {
+        public var on: Bool
+        public var size: String
+        public var diskGB: Int
+        public var publicCache: Bool
+
+        public init(on: Bool, size: String = "s", diskGB: Int = InfrastructureCatalogue.defaultDiskGB, publicCache: Bool = false) {
+            self.on = on
+            self.size = size
+            self.diskGB = diskGB
+            self.publicCache = publicCache
+        }
+    }
+
+    public var repositoryID: String
+    public var accountID: String?
+    public var host: HostChoice?
+    public var name: String
+    /// An existing environment's next revision: its name is fixed.
+    public var editing: Bool
+    public var services: [InfrastructureCatalogue: ServiceDraft]
+    public var domainName: String
+    public var domainAccountID: String?
+    public var proxied: Bool
+    public var healthPath: String
+    public var drainSeconds: String
+
+    public static let defaultHealthPath = "/healthz"
+    public static let defaultDrainSeconds = "15"
+
+    /// A new environment of `repositoryID` named `name`: the catalogue's defaults, Proxied on.
+    public init(repositoryID: String, name: String, accountID: String? = nil, domainAccountID: String? = nil) {
+        self.repositoryID = repositoryID
+        self.accountID = accountID
+        host = nil
+        self.name = name
+        editing = false
+        services = Dictionary(uniqueKeysWithValues: InfrastructureCatalogue.allCases.map { ($0, ServiceDraft(on: $0.onByDefault)) })
+        domainName = ""
+        self.domainAccountID = domainAccountID
+        proxied = true
+        healthPath = Self.defaultHealthPath
+        drainSeconds = Self.defaultDrainSeconds
+    }
+
+    /// The next revision of `environment`, starting from its current one, on its host (whose account is `accountID`).
+    public init(editing environment: InfrastructureEnvironment, accountID: String?) {
+        self.init(repositoryID: environment.repositoryID, name: environment.name, accountID: accountID)
+        editing = true
+        host = environment.hostID.map(HostChoice.existing)
+        let revision = environment.revision
+        for service in InfrastructureCatalogue.allCases {
+            let saved = revision?.services[service.rawValue]
+            services[service] = ServiceDraft(
+                on: saved != nil, size: saved?.size ?? "s", diskGB: saved?.diskGB ?? InfrastructureCatalogue.defaultDiskGB,
+                publicCache: saved?.publicCache ?? false
+            )
+        }
+        domainName = revision?.domain?.name ?? ""
+        domainAccountID = revision?.domain?.accountID
+        proxied = revision?.domain?.proxied ?? true
+        healthPath = revision?.rollout?.healthPath ?? Self.defaultHealthPath
+        drainSeconds = revision?.rollout?.drainSeconds.map(String.init) ?? Self.defaultDrainSeconds
+    }
+
+    /// The services that are on, in the catalogue's order.
+    public var onServices: [InfrastructureCatalogue] {
+        InfrastructureCatalogue.allCases.filter { services[$0]?.on == true }
+    }
+
+    /// The host that exists, nil for a new one or none.
+    public var existingHostID: String? {
+        if case let .existing(id) = host { return id }
+        return nil
+    }
+
+    /// The revision's body for `POST /api/v1/control/infrastructure/environments`: a service that is off is absent.
+    public func body(savedBy: String) -> [String: Any] {
+        var services: [String: Any] = [:]
+        for service in onServices {
+            let draft = self.services[service] ?? ServiceDraft(on: true)
+            var settings: [String: Any] = [:]
+            if service.sized { settings["size"] = draft.size }
+            if service == .api, draft.publicCache { settings["public_cache"] = true }
+            if service.hasDisk { settings["disk_gb"] = draft.diskGB }
+            services[service.rawValue] = settings
+        }
+        var body: [String: Any] = [
+            "repository_id": repositoryID, "name": name, "services": services, "saved_by": savedBy,
+            "rollout": ["health_path": healthPath.trimmingWhitespace(), "drain_seconds": Int(drainSeconds.trimmingWhitespace()) ?? 0],
+        ]
+        if let hostID = existingHostID { body["host_id"] = hostID }
+        let domain = domainName.trimmingWhitespace()
+        if !domain.isEmpty, let account = domainAccountID {
+            body["domain"] = ["name": domain, "domain_provider_account_id": account, "proxied": proxied]
+        }
+        return body
+    }
+
+    /// What saving this draft over `revision` loses, one line per piece of data: a service that holds data turned off,
+    /// a disk that shrinks. Empty when nothing is lost.
+    public func dataLoss(from revision: InfrastructureRevision?) -> [String] {
+        guard let revision else { return [] }
+        var lost: [String] = []
+        for service in InfrastructureCatalogue.allCases where service.holdsData {
+            guard let saved = revision.services[service.rawValue] else { continue }
+            let draft = services[service]
+            if draft?.on != true {
+                lost.append("\(service.title) and its data are removed.")
+            } else if service.hasDisk, let before = saved.diskGB, let after = draft?.diskGB, after < before {
+                lost.append("\(service.title)'s disk shrinks from \(before) GB to \(after) GB.")
+            }
+        }
+        return lost
+    }
+}
+
+/// A write of the section: the environment's next revision.
+public struct InfrastructureEnvironmentSave: Equatable {
+    public var draft: InfrastructureDraft
+    public var savedBy: String
+
+    public init(draft: InfrastructureDraft, savedBy: String) {
+        self.draft = draft
+        self.savedBy = savedBy
+    }
+}
+
+// MARK: - The section's words
+
+/// The step of the walk from no environment to its Save.
+public enum InfrastructureStep: String, CaseIterable, Equatable {
+    case provider, host, environment
+
+    public var title: String {
+        switch self {
+        case .provider: "Provider"
+        case .host: "Host"
+        case .environment: "Environment"
+        }
+    }
+}
+
+/// The section of one repository drawn from one read of the providers, the hosts and the environments.
+public struct RepoInfrastructure: Equatable {
+    public let providers: InfrastructureProviders
+    public let hosts: InfrastructureHosts
+    public let environments: InfrastructureEnvironments
+    public let now: Date
+
+    public init(providers: InfrastructureProviders, hosts: InfrastructureHosts, environments: InfrastructureEnvironments, now: Date) {
+        self.providers = providers
+        self.hosts = hosts
+        self.environments = environments
+        self.now = now
+    }
+
+    public static let noEnvironmentTitle = "No environment"
+    public static let noEnvironmentLine = "Pick a host from your pool and describe the environment; Symphony creates it and deploys every merge to it."
+    public static let addEnvironmentTitle = "Add an Environment"
+    public static let addAnotherTitle = "Add an Environment…"
+    public static let editTitle = "Edit Environment…"
+    public static let hostsTitle = "Hosts"
+    public static let addProviderTitle = "Add a provider"
+    public static let addMachineTitle = "Add a machine"
+    public static let settingsPath = "Settings › Infrastructure"
+    public static let ownedSettingsPath = "Settings › Infrastructure › Owned"
+    public static let chooseHostTitle = "Choose Host"
+    public static let describeTitle = "Describe the Environment"
+    public static let cancelTitle = "Cancel"
+    public static let backTitle = "Back"
+    public static let saveTitle = "Save"
+    public static let servicesTitle = "Services"
+    public static let environmentsTitle = "Environments"
+    public static let tryAgainTitle = "Try again"
+    /// Why Try again is off: nothing applies an environment before the apply ticket.
+    public static let tryAgainReason = "Symphony can't apply an environment yet."
+    /// Why Save is off on a new host: nothing creates a host before the apply ticket.
+    public static let newHostReason = "Symphony can't create a host yet."
+    public static let proxiedOn = "Cloudflare in front: TLS, cache, DDoS absorbed"
+    public static let proxiedOff = "Direct to the host"
+    public static let drainLine = "the old container stops this long after the new one is healthy"
+    public static let newHostLine = "the agent installed by cloud-init on first boot"
+    public static let environmentNames = ["production", "staging"]
+
+    // MARK: Reads of the rows
+
+    /// The repository's environments, oldest first.
+    public func environments(of repository: String) -> [InfrastructureEnvironment] {
+        environments.environments.filter { $0.repositoryID == repository }
+    }
+
+    public func host(_ id: String?) -> InfrastructureHost? {
+        hosts.hosts.first { $0.id == id }
+    }
+
+    /// The provider of the host account `id` and the account.
+    public func account(_ id: String?) -> (provider: InfrastructureProvider, account: InfrastructureAccount)? {
+        for provider in providers.providers {
+            if let account = provider.accounts.first(where: { $0.id == id }) { return (provider, account) }
+        }
+        return nil
+    }
+
+    public func domainAccount(_ id: String?) -> InfrastructureAccount? {
+        providers.domainProviders.flatMap(\.accounts).first { $0.id == id }
+    }
+
+    /// Every domain provider account, with its provider's name.
+    public var domainAccounts: [InfrastructureAccount] { providers.domainProviders.flatMap(\.accounts) }
+
+    /// The repositories with an environment on the host `id`: a query over the environments, never a field of the host.
+    public func repositories(on hostID: String) -> [String] {
+        var seen: [String] = []
+        for environment in environments.environments where environment.hostID == hostID && !seen.contains(environment.repositoryID) {
+            seen.append(environment.repositoryID)
+        }
+        return seen
+    }
+
+    /// The name a new environment of `repository` starts with: production, else staging, else the next free one.
+    public func newName(for repository: String) -> String {
+        let taken = Set(environments(of: repository).map(\.name))
+        return Self.environmentNames.first { !taken.contains($0) } ?? "environment-\(taken.count + 1)"
+    }
+
+    /// The names the environment step offers for a new environment of `repository`: those it hasn't yet.
+    public func names(for repository: String) -> [String] {
+        let taken = Set(environments(of: repository).map(\.name))
+        let free = Self.environmentNames.filter { !taken.contains($0) }
+        return free.isEmpty ? [newName(for: repository)] : free
+    }
+
+    // MARK: The provider step
+
+    /// An account of the pool as a card.
+    public struct AccountCard: Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let symbol: String
+        /// "from R$ 103/mo", when the provider has a price.
+        public let from: String?
+        public let status: DesignTokens.Status
+        public let live: Bool
+        public let line: String
+        public let hosts: String
+        public let driver: String
+        /// Why it can't be chosen, nil when it can.
+        public let disabledReason: String?
+    }
+
+    /// Every account at a host provider, in the read's order: a refused one, and Owned with no machine, can't be chosen.
+    public var accountCards: [AccountCard] {
+        providers.providers.flatMap { provider in
+            provider.accounts.map { account in
+                let hosts = hostsOf(account.id)
+                let status: DesignTokens.Status
+                let line: String
+                var reason: String?
+                if account.credentialCheck == "refused" {
+                    status = .problem
+                    line = ["Refused", account.credentialCheckedAt.map { InfrastructurePage.ago($0, now: now) }].compactMap { $0 }.joined(separator: " · ")
+                    reason = account.credentialCheckReason ?? "Its credential was refused."
+                } else if provider.isOwned {
+                    status = hosts.isEmpty ? .idle : .done
+                    line = hosts.isEmpty ? "No machine enrolled" : hosts.count == 1 ? "1 machine enrolled" : "\(hosts.count) machines enrolled"
+                    if hosts.isEmpty { reason = "No machine enrolled" }
+                } else {
+                    status = .done
+                    line = account.defaultRegion ?? provider.regions.first ?? provider.name
+                }
+                let cheapest = provider.sizes.compactMap(\.price).min()
+                return AccountCard(
+                    id: account.id, title: account.name, symbol: provider.isOwned ? "server.rack" : "cloud",
+                    from: cheapest.map { "from \(InfrastructurePage.price($0))" }, status: status, live: status == .done, line: line,
+                    hosts: InfrastructurePage.count(hosts.count, "host") ?? "No host yet",
+                    driver: provider.isOwned ? "cloud-init you boot" : "driver \(provider.driver)", disabledReason: reason
+                )
+            }
+        }
+    }
+
+    /// The account a new walk starts on: the first one that can be chosen.
+    public var firstChoosableAccount: String? {
+        accountCards.first { $0.disabledReason == nil }?.id
+    }
+
+    /// Why Choose Host is off for `accountID`: none picked, or one that can't be chosen.
+    public func chooseHostReason(_ accountID: String?) -> String? {
+        guard let card = accountCards.first(where: { $0.id == accountID }) else { return "Pick a host provider account." }
+        return card.disabledReason
+    }
+
+    // MARK: The host step
+
+    /// A host that exists, as a card: its name, its price, what the machine is and what else runs on it, its use and its
+    /// heartbeat.
+    public struct HostCard: Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let price: String?
+        public let line: String
+        public let memory: Int?
+        public let disk: Int?
+        public let heartbeat: String
+        public let reporting: Bool
+    }
+
+    /// A new host's choices: its regions and the sizes with their dated price.
+    public struct NewHost: Equatable {
+        public struct Size: Equatable, Identifiable {
+            public let id: String
+            public let spec: String?
+            public let price: String?
+        }
+
+        public let title: String
+        public let regions: [String]
+        public let defaultRegion: String?
+        public let sizes: [Size]
+        /// "list price on 2026-12-03 · the agent installed by cloud-init on first boot".
+        public let line: String
+    }
+
+    public func hostCards(_ accountID: String) -> [HostCard] {
+        let provider = account(accountID)?.provider
+        return hostsOf(accountID).map { host in
+            let repositories = repositories(on: host.id)
+            let spec = host.machine.map(InfrastructurePage.spec)
+            let on = repositories.isEmpty ? "nothing yet" : repositories.joined(separator: ", ")
+            let heartbeat = host.lastReportedAt.map { InfrastructurePage.ago($0, now: now) } ?? InfrastructurePage.noHeartbeat
+            return HostCard(
+                id: host.id, name: host.name, price: host.sizeID.flatMap { provider?.prices[$0] }.map(InfrastructurePage.price),
+                line: [spec, on].compactMap { $0 }.joined(separator: " · "), memory: host.memoryPercent, disk: host.diskPercent,
+                heartbeat: [host.agentVersion.map { "agent \($0)" }, heartbeat].compactMap { $0 }.joined(separator: " · "),
+                reporting: host.lastReportedAt != nil
+            )
+        }
+    }
+
+    /// A new host on `accountID`: none for Owned, whose machines enrol on their own.
+    public func newHost(_ accountID: String) -> NewHost? {
+        guard let (provider, account) = account(accountID), !provider.isOwned else { return nil }
+        let dated = provider.pricesAsOf.map { "list price on \($0)" }
+        return NewHost(
+            title: "New host on \(account.name)", regions: provider.regions, defaultRegion: account.defaultRegion ?? provider.regions.first,
+            sizes: provider.sizes.map { NewHost.Size(id: $0.id, spec: $0.machine.map(InfrastructurePage.spec), price: $0.price.map(InfrastructurePage.price)) },
+            line: [dated, Self.newHostLine].compactMap { $0 }.joined(separator: " · ")
+        )
+    }
+
+    /// The account is Owned: its step offers Add a machine in place of a new host.
+    public func isOwned(_ accountID: String?) -> Bool { account(accountID)?.provider.isOwned ?? false }
+
+    /// Why Describe the Environment is off: no host picked, or a new host with no size.
+    public func describeReason(_ draft: InfrastructureDraft) -> String? {
+        switch draft.host {
+        case .existing?: return nil
+        case let .new(_, size)?: return size == nil ? "Pick a size." : nil
+        case nil: return "Pick a host."
+        }
+    }
+
+    // MARK: The environment step
+
+    /// "On br-se1-a" and what it costs: the new host's price with its date, ≈ nothing more on a shared host, or the
+    /// person's own machine.
+    public struct CostLine: Equatable {
+        public let host: String
+        public let cost: String
+    }
+
+    public func cost(_ draft: InfrastructureDraft) -> CostLine? {
+        guard let (provider, account) = account(draft.accountID) else { return nil }
+        switch draft.host {
+        case let .new(_, sizeID?)?:
+            let size = provider.sizes.first { $0.id == sizeID }
+            let price = size?.price.map(InfrastructurePage.price)
+            let dated = provider.pricesAsOf.map { "list price on \($0)" }
+            return CostLine(host: "a new \(sizeID) host on \(account.name)", cost: [price, dated].compactMap { $0 }.joined(separator: " · "))
+        case let .existing(id)?:
+            guard let host = host(id) else { return nil }
+            if provider.isOwned { return CostLine(host: host.name, cost: "your machine") }
+            let others = repositories(on: id).filter { $0 != draft.repositoryID }
+            return CostLine(
+                host: host.name, cost: "≈ R$ 0 more · shares \(host.name)" + (others.isEmpty ? "" : " with \(others.joined(separator: ", "))")
+            )
+        default:
+            return nil
+        }
+    }
+
+    /// The domain account's check, as the Domain provider row shows it: "Checked 5 min ago".
+    public func domainCheck(_ accountID: String?) -> (status: DesignTokens.Status, line: String)? {
+        guard let account = domainAccount(accountID) else { return nil }
+        let age = account.credentialCheckedAt.map { InfrastructurePage.ago($0, now: now) }
+        switch account.credentialCheck {
+        case "ok": return (.done, ["Checked", age].compactMap { $0 }.joined(separator: " "))
+        case "refused": return (.problem, ["Refused", age].compactMap { $0 }.joined(separator: " · "))
+        default: return (.idle, "Not checked")
+        }
+    }
+
+    /// Why Save is off: a new host (nothing creates one yet), or a name, health path or drain that can't be sent.
+    public func saveReason(_ draft: InfrastructureDraft) -> String? {
+        if case .new? = draft.host { return Self.newHostReason }
+        if draft.existingHostID == nil { return "Pick a host." }
+        if draft.name.trimmingWhitespace().isEmpty { return "Name the environment." }
+        if Int(draft.drainSeconds.trimmingWhitespace()) == nil { return "The drain is a number of seconds." }
+        return nil
+    }
+
+    // MARK: The environments
+
+    /// Where the repository's environments stand, as the section's head says it.
+    public struct Situation: Equatable {
+        public let status: DesignTokens.Status
+        public let word: String
+        public let cause: String?
+        public let age: String?
+        public let live: Bool
+
+        /// The situation as the providers' situation line draws it.
+        public var state: ProvidersPage.State {
+            ProvidersPage.State(status: status, word: word, cause: cause ?? "", waits: age, short: word, live: live)
+        }
+    }
+
+    /// An environment on one line of the table.
+    public struct EnvironmentRow: Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let status: DesignTokens.Status
+        public let live: Bool
+        public let domain: String?
+        public let host: String
+        public let revision: String
+        public let state: String
+        /// Try again, off with its reason, on a failed environment.
+        public let tryAgain: Bool
+    }
+
+    /// A service and its health from the host's last report.
+    public struct ServiceHealth: Equatable, Identifiable {
+        public var id: String { service.rawValue }
+        public let service: InfrastructureCatalogue
+        public let health: String?
+        public let status: DesignTokens.Status
+    }
+
+    /// A row of "Where production runs".
+    public struct WhereRow: Equatable, Identifiable {
+        public var id: String { label }
+        public let label: String
+        public let value: String
+        public let detail: String?
+        public let mono: Bool
+        public let status: DesignTokens.Status?
+    }
+
+    /// The head's line: an apply under way, a failure, a revision not applied yet, or live.
+    public func situation(_ repository: String) -> Situation? {
+        let environments = environments(of: repository)
+        guard !environments.isEmpty else { return nil }
+        if let applying = environments.first(where: { $0.status == "provisioning" }) {
+            return Situation(status: .working, word: "Applying", cause: on(applying), age: nil, live: true)
+        }
+        if let failed = environments.first(where: { $0.status == "failed" }) {
+            return Situation(status: .problem, word: "Deploy failed", cause: on(failed), age: failed.updatedAt.map { InfrastructurePage.ago($0, now: now) }, live: false)
+        }
+        if let saved = environments.last(where: { !$0.applied }), let revision = saved.revision {
+            let by = [revision.savedBy.map { "by \($0)" }, revision.createdAt.map { InfrastructurePage.ago($0, now: now) }].compactMap { $0 }
+            return Situation(
+                status: .you, word: "Revision \(revision.number) saved", cause: "\(on(saved)) · not applied yet",
+                age: by.isEmpty ? nil : by.joined(separator: " · "), live: false
+            )
+        }
+        let deployed = environments.compactMap(\.updatedAt).max().map { "deployed \(InfrastructurePage.ago($0, now: now))" }
+        return Situation(status: .done, word: "Live", cause: Self.and(environments.map(\.name)), age: deployed, live: true)
+    }
+
+    public func rows(_ repository: String) -> [EnvironmentRow] {
+        environments(of: repository).map { environment in
+            let host = host(environment.hostID)
+            let owned = host?.createdBy == "person"
+            let revision: String = switch (environment.revision?.number, environment.applied) {
+            case let (number?, true): "r\(number)"
+            case let (number?, false): "r\(number) · not applied yet"
+            case (nil, _): "No revision"
+            }
+            let age = environment.updatedAt.map { InfrastructurePage.ago($0, now: now) }
+            let (status, live, state): (DesignTokens.Status, Bool, String) = switch environment.status {
+            case "live": (.done, true, ["Live", age].compactMap { $0 }.joined(separator: " · "))
+            case "failed": (.problem, false, ["Failed", age].compactMap { $0 }.joined(separator: " · "))
+            case "provisioning": (.working, true, "Applying")
+            default: (.you, false, "Not applied yet")
+            }
+            return EnvironmentRow(
+                id: environment.id, name: environment.name, status: status, live: live, domain: environment.revision?.domain?.name,
+                host: (host?.name ?? environment.hostID ?? "No host") + (owned ? " · owned" : ""), revision: revision, state: state,
+                tryAgain: environment.status == "failed"
+            )
+        }
+    }
+
+    /// The apply's steps, of the environment being provisioned.
+    public func applying(_ repository: String) -> InfrastructureEnvironment? {
+        environments(of: repository).first { $0.status == "provisioning" && !$0.steps.isEmpty }
+    }
+
+    /// The failed environment and its cause.
+    public func failure(_ repository: String) -> (environment: InfrastructureEnvironment, cause: String)? {
+        guard let failed = environments(of: repository).first(where: { $0.status == "failed" }) else { return nil }
+        return (failed, failed.cause ?? "The apply failed.")
+    }
+
+    /// The environment "Where … runs" is about: production, else the first live or failed one.
+    public func featured(_ repository: String) -> InfrastructureEnvironment? {
+        let shown = environments(of: repository).filter { $0.status == "live" || $0.status == "failed" }
+        return shown.first { $0.name == "production" } ?? shown.first
+    }
+
+    /// Each service of `environment`'s revision with its health from its host's last report.
+    public func health(_ environment: InfrastructureEnvironment) -> [ServiceHealth] {
+        let report = host(environment.hostID)?.services ?? [:]
+        return InfrastructureCatalogue.allCases.filter { environment.revision?.services[$0.rawValue] != nil }.map { service in
+            let health = report[service.rawValue]
+            let status: DesignTokens.Status = switch health {
+            case "healthy"?, "running"?: .done
+            case nil: .idle
+            default: .problem
+            }
+            return ServiceHealth(service: service, health: health, status: status)
+        }
+    }
+
+    /// The environment's address: its domain over HTTPS.
+    public func url(_ environment: InfrastructureEnvironment) -> URL? {
+        environment.revision?.domain.flatMap { URL(string: "https://\($0.name)") }
+    }
+
+    /// "Where production runs": its provider, its host, its agent, its domain and its rollout. Its services are drawn apart.
+    public func whereRows(_ environment: InfrastructureEnvironment) -> [WhereRow] {
+        var rows: [WhereRow] = []
+        let host = host(environment.hostID)
+        if let host, let (provider, account) = account(host.accountID) {
+            let status = InfrastructurePage.checkStatus(account).status
+            rows.append(WhereRow(
+                label: "Provider", value: account.name, detail: provider.isOwned ? nil : account.defaultRegion, mono: false,
+                status: provider.isOwned ? nil : status
+            ))
+        }
+        if let host {
+            let others = repositories(on: host.id).filter { $0 != environment.repositoryID }
+            let detail = [host.machine.map(InfrastructurePage.spec), others.isEmpty ? nil : "shared with \(others.joined(separator: ", "))"]
+                .compactMap { $0 }.joined(separator: " · ")
+            rows.append(WhereRow(label: "Host", value: host.name, detail: detail.isEmpty ? nil : detail, mono: true, status: nil))
+            let heartbeat = host.lastReportedAt.map { "heartbeat \(InfrastructurePage.ago($0, now: now))" } ?? InfrastructurePage.noHeartbeat
+            rows.append(WhereRow(
+                label: "Agent", value: [host.agentVersion, heartbeat].compactMap { $0 }.joined(separator: " · "), detail: nil, mono: false, status: nil
+            ))
+        }
+        if let domain = environment.revision?.domain, let url = url(environment) {
+            let account = domainAccount(domain.accountID)?.name
+            let detail = [account, domain.proxied ? "proxied" : nil].compactMap { $0 }.joined(separator: ", ")
+            rows.append(WhereRow(label: "Domain", value: url.absoluteString, detail: detail.isEmpty ? nil : detail, mono: true, status: nil))
+        }
+        if let rollout = environment.revision?.rollout {
+            let parts = [rollout.healthPath.map { "health \($0)" }, rollout.drainSeconds.map { "drain \($0) s" }].compactMap { $0 }
+            if !parts.isEmpty { rows.append(WhereRow(label: "Rollout", value: parts.joined(separator: " · "), detail: nil, mono: false, status: nil)) }
+        }
+        return rows
+    }
+
+    /// "production on br-se1-a".
+    private func on(_ environment: InfrastructureEnvironment) -> String {
+        "\(environment.name) on \(host(environment.hostID)?.name ?? "a new host")"
+    }
+
+    private func hostsOf(_ accountID: String) -> [InfrastructureHost] {
+        hosts.hosts.filter { $0.accountID == accountID }
+    }
+
+    /// "production", "production and staging", "a, b and c".
+    static func and(_ names: [String]) -> String {
+        guard names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + (names.last ?? "")
+    }
+}
+
+// MARK: - The section's reads and writes
+
+/// What Save asks before it sends: the data the new revision loses, named.
+public struct InfrastructureDataLoss: Equatable, Identifiable {
+    public var id: String { environment }
+    public let environment: String
+    public let lines: [String]
+
+    public init(environment: String, lines: [String]) {
+        self.environment = environment
+        self.lines = lines
+    }
+
+    public var title: String { "Save \(environment)?" }
+    public static let confirmTitle = "Save and Remove the Data"
+    public static let cancelTitle = "Cancel"
+}
+
+/// The walk under way on one repository: its step and its draft.
+public struct InfrastructureFlow: Equatable {
+    public var repository: String
+    public var step: InfrastructureStep
+    public var draft: InfrastructureDraft
+
+    public init(repository: String, step: InfrastructureStep, draft: InfrastructureDraft) {
+        self.repository = repository
+        self.step = step
+        self.draft = draft
+    }
+}
+
+/// What the section holds while it shows: the last read of the providers, the hosts and the environments, the walk under
+/// way, the Save sheet's question, and the engine's refusal of the last Save. Its one write is Save, followed by a read.
+@MainActor
+public final class RepoInfrastructureModel: ObservableObject {
+    @Published public private(set) var section: RepoInfrastructure?
+    @Published public private(set) var readError: InfrastructureReadError?
+    @Published public private(set) var flow: InfrastructureFlow?
+    /// The Save sheet's question while a Save loses data.
+    @Published public private(set) var dataLoss: InfrastructureDataLoss?
+    @Published public private(set) var saving = false
+    /// Why the last Save failed, shown under its button.
+    @Published public private(set) var saveError: String?
+
+    private let api: InfrastructureAPI
+    private let clock: () -> Date
+    private let person: () -> String
+
+    /// `person` names who saves a revision (`saved_by`).
+    public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, person: @escaping () -> String = { NSUserName() }) {
+        self.api = api
+        clock = now
+        self.person = person
+    }
+
+    /// Reads the three lists again and shows what they answer; a failed read shows why, and no earlier read.
+    public func read() async {
+        async let providers = api.read(InfrastructureProviders.path)
+        async let hosts = api.read(InfrastructureHosts.path)
+        async let environments = api.read(InfrastructureEnvironments.path)
+        let (providersRead, hostsRead, environmentsRead) = await (providers, hosts, environments)
+        switch (providersRead, hostsRead, environmentsRead) {
+        case let (.success(providersData), .success(hostsData), .success(environmentsData)):
+            guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData),
+                let environments = InfrastructureEnvironments.decode(environmentsData)
+            else {
+                section = nil
+                readError = .failed("Symphony's infrastructure couldn't be read")
+                return
+            }
+            section = RepoInfrastructure(providers: providers, hosts: hosts, environments: environments, now: clock())
+            readError = nil
+        case let (.failure(error), _, _), let (_, .failure(error), _), let (_, _, .failure(error)):
+            section = nil
+            readError = error
+        }
+    }
+
+    /// The walk on `repository`, nil when another repository's (or none) is under way.
+    public func flow(for repository: String) -> InfrastructureFlow? {
+        flow?.repository == repository ? flow : nil
+    }
+
+    /// Add an Environment: the first step, on the first account that can be chosen.
+    public func add(_ repository: String) {
+        guard let section else { return }
+        let draft = InfrastructureDraft(
+            repositoryID: repository, name: section.newName(for: repository), accountID: section.firstChoosableAccount,
+            domainAccountID: section.domainAccounts.first?.id
+        )
+        flow = InfrastructureFlow(repository: repository, step: .provider, draft: draft)
+        saveError = nil
+    }
+
+    /// Edit Environment…: the environment step, from the environment's current revision.
+    public func edit(_ environment: InfrastructureEnvironment) {
+        let account = section?.host(environment.hostID)?.accountID
+        var draft = InfrastructureDraft(editing: environment, accountID: account)
+        if draft.domainAccountID == nil { draft.domainAccountID = section?.domainAccounts.first?.id }
+        flow = InfrastructureFlow(repository: environment.repositoryID, step: .environment, draft: draft)
+        saveError = nil
+    }
+
+    /// Cancel: back to the section as the read shows it.
+    public func cancel() {
+        flow = nil
+        dataLoss = nil
+        saveError = nil
+    }
+
+    /// Picks the account `id`; a refused one, or Owned with no machine, can't be picked.
+    public func choose(account id: String) {
+        guard var flow, section?.accountCards.first(where: { $0.id == id })?.disabledReason == nil else { return }
+        if flow.draft.accountID != id { flow.draft.host = nil }
+        flow.draft.accountID = id
+        self.flow = flow
+    }
+
+    /// Picks a host that exists.
+    public func choose(host id: String) {
+        guard var flow else { return }
+        flow.draft.host = .existing(id)
+        self.flow = flow
+    }
+
+    /// Picks a new host on the account, with `region` and `size` (the account's region and its first size by default).
+    public func chooseNewHost(region: String? = nil, size: String? = nil) {
+        guard var flow, let new = section?.newHost(flow.draft.accountID ?? "") else { return }
+        let current: (String?, String?) = if case let .new(region, size)? = flow.draft.host { (region, size) } else { (nil, nil) }
+        flow.draft.host = .new(region: region ?? current.0 ?? new.defaultRegion, sizeID: size ?? current.1 ?? new.sizes.first?.id)
+        self.flow = flow
+    }
+
+    /// Choose Host, Describe the Environment: the next step, once the current one is answered.
+    public func next() {
+        guard var flow, let section else { return }
+        switch flow.step {
+        case .provider:
+            guard section.chooseHostReason(flow.draft.accountID) == nil else { return }
+            flow.step = .host
+        case .host:
+            guard section.describeReason(flow.draft) == nil else { return }
+            flow.step = .environment
+        case .environment:
+            return
+        }
+        self.flow = flow
+    }
+
+    /// Back: the step before; from the first, Cancel. An edit's environment step goes back to the section.
+    public func back() {
+        guard var flow else { return }
+        switch flow.step {
+        case .provider: cancel()
+            return
+        case .host: flow.step = .provider
+        case .environment:
+            if flow.draft.editing {
+                cancel()
+                return
+            }
+            flow.step = .host
+        }
+        self.flow = flow
+    }
+
+    /// Changes the draft in place.
+    public func update(_ change: (inout InfrastructureDraft) -> Void) {
+        guard var flow else { return }
+        change(&flow.draft)
+        self.flow = flow
+        saveError = nil
+    }
+
+    /// Save: asks in the sheet first when the revision loses data, else sends it.
+    public func save() async {
+        guard let flow, let section, section.saveReason(flow.draft) == nil, !saving else { return }
+        let current = section.environments(of: flow.repository).first { $0.name == flow.draft.name }?.revision
+        let lost = flow.draft.dataLoss(from: current)
+        if !lost.isEmpty {
+            dataLoss = InfrastructureDataLoss(environment: flow.draft.name, lines: lost)
+            return
+        }
+        await send(flow.draft)
+    }
+
+    /// The Save sheet's confirmation: sends the revision that loses the named data.
+    public func confirmDataLoss() async {
+        guard dataLoss != nil, let flow else { return }
+        dataLoss = nil
+        await send(flow.draft)
+    }
+
+    /// The Save sheet's Cancel: nothing is sent, the draft stays.
+    public func dismissDataLoss() {
+        dataLoss = nil
+    }
+
+    private func send(_ draft: InfrastructureDraft) async {
+        saving = true
+        saveError = nil
+        let answer = await api.send(.saveEnvironment(InfrastructureEnvironmentSave(draft: draft, savedBy: person())))
+        saving = false
+        switch answer {
+        case .done:
+            flow = nil
+        case let .refused(message), let .failed(message):
+            saveError = message
+        }
+        await read()
+    }
+}

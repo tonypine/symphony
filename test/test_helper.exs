@@ -169,6 +169,9 @@ ExUnit.configure(exclude: [:srt_profile | Keyword.get(ExUnit.configuration(), :e
 # screen, so it runs only with `--only appkit_dialog`, on the `macos-dialog-check` workflow's macOS runner.
 ExUnit.configure(exclude: [:appkit_dialog | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
+# The QA dev server's keychain exists only where macOS's `security` does.
+unless File.exists?("/usr/bin/security"), do: ExUnit.configure(exclude: [:keychain | Keyword.get(ExUnit.configuration(), :exclude, [])])
+
 # Tests that measure an agent's niceness need `setpriority`, which sandboxed
 # agent runs deny; `nice` then warns and runs the command unchanged.
 case System.cmd("nice", ["-n", "1", "true"], stderr_to_stdout: true) do

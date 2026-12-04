@@ -36,12 +36,18 @@ public struct ListCardFace: View {
     let state: DesignTokens.Interaction
     let windowFocused: Bool
     let reduceMotion: Bool
+    let wraps: Bool
 
-    public init(_ content: ListCardContent, state: DesignTokens.Interaction = .rest, windowFocused: Bool = true, reduceMotion: Bool) {
+    /// `wraps`: the title and the status line wrap in place of being cut, and the card fills the height its grid row
+    /// gives it (the Infrastructure section's host cards, whose line is long).
+    public init(
+        _ content: ListCardContent, state: DesignTokens.Interaction = .rest, windowFocused: Bool = true, reduceMotion: Bool, wraps: Bool = false
+    ) {
         self.content = content
         self.state = state
         self.windowFocused = windowFocused
         self.reduceMotion = reduceMotion
+        self.wraps = wraps
     }
 
     public var body: some View {
@@ -54,7 +60,8 @@ public struct ListCardFace: View {
                     .textStyle(.rowTitle)
                     .monospacedDigit()
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
-                    .lineLimit(1)
+                    .lineLimit(wraps ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: wraps)
                 Spacer(minLength: 0)
                 if let fact = content.shownFact {
                     Text(fact)
@@ -70,12 +77,13 @@ public struct ListCardFace: View {
                 Text(content.statusLine)
                     .textStyle(.secondary)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .lineLimit(1)
+                    .lineLimit(wraps ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: wraps)
             }
         }
         .padding(.vertical, card.verticalPadding)
         .padding(.horizontal, card.horizontalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: wraps ? .infinity : nil, alignment: .topLeading)
         .background(DesignTokens.Surface.content.color, in: shape)
         .edgeHighlight(shape)
         .elevation(raised ? .level2 : .level1, in: shape)
@@ -104,17 +112,19 @@ public struct ListCardFace: View {
 public struct ListCard: View {
     let content: ListCardContent
     let selected: Bool
+    let wraps: Bool
     let action: () -> Void
 
-    public init(_ content: ListCardContent, selected: Bool = false, action: @escaping () -> Void) {
+    public init(_ content: ListCardContent, selected: Bool = false, wraps: Bool = false, action: @escaping () -> Void) {
         self.content = content
         self.selected = selected
+        self.wraps = wraps
         self.action = action
     }
 
     public var body: some View {
         Button(action: action) { Text(content.title) }
-            .buttonStyle(ListCardStyle(content: content, selected: selected))
+            .buttonStyle(ListCardStyle(content: content, selected: selected, wraps: wraps))
             .focusEffectDisabled()
             .modifier(ReportsKeyboardFocus())
             .accessibilityLabel(content.spoken)
@@ -126,14 +136,16 @@ public struct ListCard: View {
 private struct ListCardStyle: ButtonStyle {
     let content: ListCardContent
     let selected: Bool
+    let wraps: Bool
 
     func makeBody(configuration _: Configuration) -> some View {
-        Face(content: content, selected: selected)
+        Face(content: content, selected: selected, wraps: wraps)
     }
 
     private struct Face: View {
         let content: ListCardContent
         let selected: Bool
+        let wraps: Bool
         @State private var hovered = false
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.buttonKeyboardFocus) private var keyboardFocus
@@ -144,7 +156,7 @@ private struct ListCardStyle: ButtonStyle {
             ListCardFace(
                 content,
                 state: DesignTokens.Interaction(hovered: hovered, selected: selected, focused: keyboardFocus, disabled: !isEnabled),
-                windowFocused: appearsActive, reduceMotion: reduceMotion
+                windowFocused: appearsActive, reduceMotion: reduceMotion, wraps: wraps
             )
             .contentShape(RoundedRectangle(cornerRadius: DesignTokens.ListCard.radius, style: .continuous))
             .onHover { hovered = $0 }

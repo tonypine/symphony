@@ -87,14 +87,15 @@ defmodule SymphonyElixir.TicketEvents do
           | {:no_head, String.t()}
 
   @typedoc """
-  `query/3`'s options: `types:`, `except:` (types left out), `since:` (exclusive, on `at`), `run_id:`, `open_findings:`,
-  `open_decisions:` and `limit:` (default #{@default_limit}, at most #{@max_limit}; `:all` reads
+  `query/3`'s options: `types:`, `except:` (types left out), `since:` (exclusive, on `at`), `after_seq:`
+  (exclusive, on `seq`: the pager's cursor), `run_id:`, `open_findings:`, `open_decisions:` and `limit:` (default #{@default_limit}, at most #{@max_limit}; `:all` reads
   every event, for the record's views over the stream, `SymphonyElixir.TicketState.signals/1`).
   """
   @type query_opt ::
           {:types, [String.t()] | String.t()}
           | {:except, [String.t()]}
           | {:since, DateTime.t()}
+          | {:after_seq, non_neg_integer()}
           | {:run_id, String.t()}
           | {:open_findings, boolean()}
           | {:open_decisions, boolean()}
@@ -271,9 +272,11 @@ defmodule SymphonyElixir.TicketEvents do
   events no `decision.recorded` or `decision.withdrawn` names in `request`, and, for a question, no
   `question.answered` or `question.withdrawn` names in `question_id` (both together keep either).
 
-  A page holds `limit` events, and more when its last event shares its `at` with the next ones: a
-  page never ends inside a group of events that share one `at`, so a reader that pages with
-  `since:` the last event's `at` never skips an event.
+  `after_seq:` reads the events in the order they were written instead, oldest first by `seq`, and
+  keeps those after that `seq`: a page holds `limit` events, and a reader that pages with
+  `after_seq:` the last event's `seq` never skips an event, whatever `at` a later write carries
+  (SY-15). Without it, a page holds `limit` events, and more when its last event shares its `at`
+  with the next ones: a page never ends inside a group of events that share one `at`.
   """
   @spec query(String.t(), [query_opt()]) :: [Event.t()] | {:error, term()}
   def query(issue_id, opts \\ []), do: issue_id |> RunStore.list_ticket_events([]) |> read(opts)
@@ -292,10 +295,13 @@ defmodule SymphonyElixir.TicketEvents do
 
   @doc """
   The `repo_key` and `issue_id` the events of a subject's own stream carry: none and `symphony` for
-  Symphony, the repository's key and `repository` for a repository. No Linear issue has either id.
+  Symphony, the repository's key and `repository` for a repository, none and `infrastructure` for
+  the infrastructure module's writes (`SymphonyElixir.Infrastructure`), which belong to no ticket.
+  No Linear issue has any of these ids.
   """
-  @spec stream(:symphony | {:repository, String.t()}) :: {String.t() | nil, String.t()}
+  @spec stream(:symphony | :infrastructure | {:repository, String.t()}) :: {String.t() | nil, String.t()}
   def stream(:symphony), do: {nil, "symphony"}
+  def stream(:infrastructure), do: {nil, "infrastructure"}
   def stream({:repository, repo_key}) when is_binary(repo_key), do: {repo_key, "repository"}
 
   @doc """
@@ -305,7 +311,13 @@ defmodule SymphonyElixir.TicketEvents do
   @spec query_subject(:symphony | {:repository, String.t()}, [query_opt()]) :: [Event.t()] | {:error, term()}
   def query_subject(subject, opts \\ []), do: subject |> RunStore.list_subject_events([]) |> read(opts)
 
-  defp read(events, opts) when is_list(events), do: events |> open(opts) |> Enum.filter(&matches?(&1, opts)) |> page(limit(opts))
+  defp read(events, opts) when is_list(events) do
+    case Keyword.get(opts, :after_seq) do
+      nil -> events |> open(opts) |> Enum.filter(&matches?(&1, opts)) |> page(limit(opts))
+      after_seq -> events |> open(opts) |> Enum.filter(&(matches?(&1, opts) and &1.seq > after_seq)) |> Enum.sort_by(& &1.seq) |> seq_page(limit(opts))
+    end
+  end
+
   defp read({:error, reason}, _opts), do: {:error, reason}
 
   @doc """
@@ -451,6 +463,9 @@ defmodule SymphonyElixir.TicketEvents do
       _limit -> @default_limit
     end
   end
+
+  defp seq_page(events, :all), do: events
+  defp seq_page(events, limit), do: Enum.take(events, limit)
 
   defp page(events, :all), do: events
 

@@ -221,11 +221,13 @@ final class ReposPageTests: XCTestCase {
         XCTAssertEqual(page.cards.first?.statusLine, "Not checked")
     }
 
-    func testTheSectionMenuIsSourceLinearWorkflowReviewWithNoInfrastructure() {
-        XCTAssertEqual(RepoSection.allCases.map(\.title), ["Source", "Linear", "Workflow", "Review"])
-        XCTAssertFalse(RepoSection.allCases.map(\.title).contains("Infrastructure"))
+    func testTheSectionMenuIsSourceLinearWorkflowReviewThenInfrastructure() throws {
+        // Infrastructure (SY-9) is last, after Review, and is edited in place on the page: no Edit sheet, no group.
+        XCTAssertEqual(RepoSection.allCases.map(\.title), ["Source", "Linear", "Workflow", "Review", "Infrastructure"])
         XCTAssertEqual(RepoSection.first, .source)
-        XCTAssertEqual(RepoSection.allCases.map(\.edit), [.source, .routing, nil, .review])
+        XCTAssertEqual(RepoSection.allCases.map(\.edit), [.source, .routing, nil, .review, nil])
+        let page = try page()
+        XCTAssertEqual(page.groups(try repo(page, "web-shop"), section: .infrastructure), [])
         for section in RepoSection.allCases {
             XCTAssertFalse(section.symbol.isEmpty)
             XCTAssertEqual(section.id, section.rawValue)

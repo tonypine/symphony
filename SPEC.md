@@ -715,11 +715,10 @@ it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `test
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
 statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome`, `qa` or `evidence`, a `statement` and its
-`proof`, `test`, `qa`, `design`, `attached` or `ci` (the pull request's own CI run, with an optional
-`ci_check` naming the one CI check that proves it), its `size` and, for a split, its `sub_tickets`; the
+`proof`, `test`, `qa`, `design` or `attached`, its `size` and, for a split, its `sub_tickets`; the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
-(any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
-something attached or the pull request's CI run, recorded once per check and head and refused for an id the plan does not hold),
+(any run's, or the machine's: a check of the current plan proved by a test, QA, the design or
+something attached, recorded once per check and head and refused for an id the plan does not hold),
 `check.waived` (machine only: a check nobody has to prove any more, and why; an `outcome` check is
 waived only by the person's own decision, and a plan version may reword one only after a new ask
 and remove one only after a new ask or when the Conductor writes it outside Grooming with a reason
@@ -733,6 +732,13 @@ artifact; QA's design step reads them from there) and
 `note` (which may carry a `tag` its writer gives it: `discovery`, something a run found that is not its
 own to solve, or `base_fault`, a fault of the base branch). `GET /api/v1/events` reads every ticket's events, and
 Symphony's own stream, newest first, with the notable rule set (`docs/control-api.md`).
+
+The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) records each of its writes as
+an `infrastructure.*` event (machine only: an account added or removed, an account's credential checked
+by its driver with the result and the reason of a refusal, an enrolment token minted, a host
+enrolled, an environment saved as a new revision, a secret put) on a stream of its own in the same store,
+which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
+a secret's value.
 
 A run's steps are `step.started` and `step.completed`, each naming the step (`step_id`, `title`)
 and its `mode`: `machine` (a `command` Symphony runs), `orchestrated` (an agent turn Symphony drives
@@ -3876,12 +3882,7 @@ Rules:
   `In Progress` from `Rework`, `Code Review`, `QA` or `Merging` MUST be refused as a `Restart`.
 - **The plan holds the merge.** A move into `Merging`, and a move to `Done` that closes a ticket on
   its own pull request (a merge, a person's move), MUST be refused while a check of the ticket's
-  current plan is open and unwaived. A check the pull request's own CI run proves (`proof: ci`)
-  holds the move to `Done` but neither the handoff nor the move into `Merging`: in `Merging` the PR
-  and CI watcher MUST NOT merge or arm auto-merge while it is open, MUST record it as proved when it
-  names a CI check that passed on the head, and otherwise gives one run per head the turn to read the
-  PR's checks and prove it, sending the ticket to `Rework` when that run leaves it open; no person is
-  asked about it (R28a to R28e). A plan version written after the
+  current plan is open and unwaived. A plan version written after the
   newest implementation or rework run started cancels every approval of the code: from `Code Review`,
   `QA`, `CI Fix` and `Merging` the ticket goes to `Rework` and no approval carries it on. So does a
   Conductor turn's `hold`, at any turn. The PR and CI watcher turns
@@ -7215,7 +7216,7 @@ Minimum endpoints:
 
 - `GET /api/v1/repos/<repo_key>/tickets/<issue_identifier>/events?since=&types=&run_id=&limit=&group=`
   - The ticket's event ledger (Section 4.1.11), the debug API through which it is visible:
-    `{"events": [...], "next_since": "<iso8601>"}`, the events oldest first by `at` then `seq`, each
+    `{"events": [...], "next_since": <seq>}`, the events in the order they were written (by `seq`), each
     with its `summary` rendered on read (an event stored with older words reads as a new one does),
     `bookkeeping` (true for an event that only records Symphony's bookkeeping: a review waiting on
     the PR watcher, a stale check, a workspace already on the PR head, which the Director's timeline
@@ -7226,7 +7227,7 @@ Minimum endpoints:
     `/api/v1/artifacts/<id>`, relative to the server, and `available` is false for an artifact the
     store marks expired and for an id it doesn't know (whose other fields are null). The page's
     artifacts are read in one store read.
-  - `group=run` answers `{"timeline": [...], "next_since": "<iso8601>"}`: the same page, oldest
+  - `group=run` answers `{"timeline": [...], "next_since": <seq>}`: the same page, oldest
     first, with each event that names an earlier event of the page as `parent` in that event's
     `children` (at any depth), each other event whose `run_id` names a run of the ticket in that
     run's `events`, and the rest at the top level. A run is `{"kind": "run", run_id, run_kind,
@@ -7250,9 +7251,10 @@ Minimum endpoints:
     counts toward no loop limit. `verdict` is the
     newest `verdict.recorded` naming the run (`{kind, outcome, head, at}`), else null. A run whose events span two pages shows
     on each with that page's events and its whole header; the client merges by `run_id`.
-  - `since` (ISO 8601, exclusive) pages: `next_since` is the `at` of the last event returned (the
-    `since` given, or null, on an empty page). A page never ends inside a group of events that share
-    one `at`, so paging with `next_since` returns every event exactly once.
+  - `since` (a `seq`, exclusive) pages: `next_since` is the `seq` of the last event returned (the
+    `since` given, or null, on an empty page). The cursor is the write order, never `at`: an event
+    can be written with an `at` equal to or earlier than one already served, and the next page still
+    serves it, so paging with `next_since` returns every event exactly once. `at` is for display.
   - `types` is a comma-separated list of catalog types, `run_id` keeps one run's events, and `limit`
     defaults to 50 and is capped at 200.
   - The identifier resolves through the ticket's state record in that repo: a ticket with none is

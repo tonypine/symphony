@@ -9,7 +9,12 @@ defmodule SymphonyElixir.QaDriver.DevServer do
   `build_cmd`, then `start_cmd`, in that copy, as the QA user and outside any sandbox (the same
   trust as `qa_build`), with `SYMPHONY_VERIFICATION_PORT` set to the playbook's port, `HOME` set
   to the fresh `dev-server/home/` (so no config file of the QA user's is read) and `TMPDIR` to
-  `dev-server/tmp/`. `start_cmd` runs in a process group of its own, its output in
+  `dev-server/tmp/`. On macOS that home has a default keychain of its own,
+  `Library/Keychains/symphony-qa.keychain-db`, unlocked and with no lock timeout, as the
+  operator's login keychain is to the engine on a Mac. The server's real Keychain code runs
+  against it: without it, `security` finds no default keychain under that `HOME`, and a write
+  opens a system window asking to create one, which covers the app for the rest of the pass.
+  The keychain goes with the run directory. `start_cmd` runs in a process group of its own, its output in
   `dev-server/server.log`. The QA host then polls `health_check_url` with `curl` until it answers
   200, the server exits, or `health_timeout_ms` passes. The driver's scripts run in `bash`, whose
   `set -m` makes that group with no terminal; dash, Linux's `/bin/sh`, turns job control off
@@ -32,13 +37,29 @@ defmodule SymphonyElixir.QaDriver.DevServer do
   @log_lines 20
   @stop_outcomes %{"stopped" => :stopped, "killed" => :killed, "gone" => :gone}
   @shell "/bin/bash"
+  # The dev server's default keychain, under its `HOME`.
+  @keychain "Library/Keychains/symphony-qa.keychain-db"
 
   # Creates `$1/dev-server` with a fresh home and temp folder, an empty log and the pass's ticket
-  # (`$2`), which names it to a later pass that finds its server still on the port.
+  # (`$2`), which names it to a later pass that finds its server still on the port. Where
+  # `security` runs (macOS), the home gets its default keychain, with a random password in
+  # `keychain-password`. `security` keeps the default keychain in `Library/Preferences` under
+  # `HOME`, and keeps no setting without that folder. A keychain named `login` would be unlocked
+  # with the QA user's own login password, so this one has a name of its own.
   @prepare_script """
   dir="$1/dev-server"
   umask 077
   rm -rf "$dir" && mkdir -p "$dir/home" "$dir/tmp" && : > "$dir/server.log" && printf '%s\\n' "$2" > "$dir/ticket" || exit 1
+  if command -v security > /dev/null 2>&1; then
+    keychain="$dir/home/#{@keychain}"
+    mkdir -p "$dir/home/Library/Keychains" "$dir/home/Library/Preferences" &&
+      od -An -N16 -tx1 /dev/urandom | tr -d ' \\n' > "$dir/keychain-password" &&
+      HOME="$dir/home" security create-keychain -p "$(cat "$dir/keychain-password")" "$keychain" &&
+      HOME="$dir/home" security set-keychain-settings "$keychain" &&
+      HOME="$dir/home" security list-keychains -d user -s "$keychain" &&
+      HOME="$dir/home" security default-keychain -d user -s "$keychain" ||
+      { printf "the dev server's keychain could not be made in %s\\n" "$dir/home"; exit 1; }
+  fi
   printf 'symphony-qa-dev-server-dir:%s\\n' "$dir"
   """
 
@@ -56,11 +77,17 @@ defmodule SymphonyElixir.QaDriver.DevServer do
   # `NAME=value` pairs after it: `build` waits for it and
   # prints its exit status and the log's tail when it fails; `start` starts it in a process group
   # of its own (`set -m`) and prints that group's leader, a subshell that writes the exit status
-  # (whole, through a rename) before it exits.
+  # (whole, through a rename) before it exits. It unlocks the home's keychain first, if there is
+  # one, for a keychain locked since `prepare` (a restart of the QA host, say).
   @run_script """
   dir="$1/dev-server"; log="$dir/server.log"
   cd "$dir/src" || exit 125
   export SYMPHONY_VERIFICATION_PORT="$2" HOME="$dir/home" TMPDIR="$dir/tmp/"
+  keychain="$HOME/#{@keychain}"
+  if [ -f "$keychain" ] && ! security unlock-keychain -p "$(cat "$dir/keychain-password")" "$keychain"; then
+    printf "the dev server's keychain could not be unlocked: %s\\n" "$keychain"
+    exit 124
+  fi
   mode=$3 command=$4
   shift 4
   for pair in "$@"; do export "$pair"; done

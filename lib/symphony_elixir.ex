@@ -84,6 +84,9 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.WorkspaceCleanup,
           {SymphonyElixir.Config.Cache, config_watch(system_config, env)},
           SymphonyElixir.AuditLog.Writer,
+          # Reads the secret store's key once, at boot, and holds it in memory
+          # (`SymphonyElixir.Infrastructure`).
+          SymphonyElixir.Infrastructure.Secrets.Store,
           SymphonyElixir.DirectorMoves,
           SymphonyElixir.Linear.Usage,
           SymphonyElixir.Linear.Webhook.Deliveries,

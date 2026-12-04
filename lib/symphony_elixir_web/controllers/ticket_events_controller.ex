@@ -5,14 +5,16 @@ defmodule SymphonyElixirWeb.TicketEventsController do
 
       GET /api/v1/repos/:repo_key/tickets/:issue_identifier/events?since=&types=&run_id=&limit=&group=
 
-  answers `{"events": [...], "next_since": iso8601}`: the events oldest first, each with its
-  summary and its artifacts (`SymphonyElixirWeb.Presenter.ticket_events_json/3`), and the `at` of
-  the last one returned, which the next page passes as `since` (exclusive). A page never ends inside
-  a group of events that share one `at`, so paging returns every event once. `types` is a
+  answers `{"events": [...], "next_since": seq}`: the events in the order they were written (by
+  `seq`), each with its summary and its artifacts (`SymphonyElixirWeb.Presenter.ticket_events_json/3`),
+  and the `seq` of the last one returned, which the next page passes as `since` (exclusive); an empty
+  page echoes the `since` it was read with. The cursor is the write order, never `at`: an event can
+  be written with an `at` equal to or earlier than one already served, and paging by `seq` still
+  serves it (SY-15), so paging returns every event once. `at` is for display. `types` is a
   comma-separated list of catalog types (`SymphonyElixir.TicketEvents.Types`), `run_id` keeps one
   run's events, and `limit` defaults to 50 and is capped at 200.
 
-  `group=run` answers `{"timeline": [...], "next_since": iso8601}` instead: the same page grouped
+  `group=run` answers `{"timeline": [...], "next_since": seq}` instead: the same page grouped
   by run and by parent (`SymphonyElixirWeb.Presenter.ticket_timeline_json/4`). Each run's header is
   read from the ticket's whole history, so a page that holds a run's newest events answers the
   run's header as it is now, and a run whose events span two pages shows on each with that page's
@@ -25,7 +27,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
   never looked at.
 
   The identifier resolves through the ticket's record (`SymphonyElixir.TicketState`): a ticket
-  with none is 404. An unknown type, a `since` that is not an ISO 8601 timestamp, a `limit` that
+  with none is 404. An unknown type, a `since` that is not a whole `seq`, a `limit` that
   is not a positive integer or a `group` other than `run` is 400. Like the other reads of
   `/api/v1`, it needs no token.
   """
@@ -48,7 +50,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
          {:ok, opts} <- query_opts(params),
          {:ok, group} <- group(params["group"]),
          events when is_list(events) <- TicketEvents.query(record.issue_id, opts) do
-      json(conn, conn |> page_json(record, events, group) |> Map.put(:next_since, next_since(events, opts[:since])))
+      json(conn, conn |> page_json(record, events, group) |> Map.put(:next_since, next_since(events, opts[:after_seq])))
     else
       # A store error that is neither raises, as any read of a store that failed does.
       {:error, :not_found} -> error_response(conn, 404, "ticket_not_found", "No ticket #{issue_identifier} in #{repo_key}")
@@ -79,7 +81,7 @@ defmodule SymphonyElixirWeb.TicketEventsController do
     with {:ok, types} <- types(params["types"]),
          {:ok, since} <- since(params["since"]),
          {:ok, limit} <- limit(params["limit"]) do
-      {:ok, [types: types, since: since, run_id: blank_to_nil(params["run_id"]), limit: limit] |> Enum.reject(&is_nil(elem(&1, 1)))}
+      {:ok, [types: types, after_seq: since, run_id: blank_to_nil(params["run_id"]), limit: limit] |> Enum.reject(&is_nil(elem(&1, 1)))}
     end
   end
 
@@ -96,16 +98,17 @@ defmodule SymphonyElixirWeb.TicketEventsController do
 
   defp types(_value), do: {:error, {:invalid, "types must be a comma-separated list"}}
 
-  defp since(value) when value in [nil, ""], do: {:ok, nil}
+  # No cursor reads from the first event written: every `seq` is after 0.
+  defp since(value) when value in [nil, ""], do: {:ok, 0}
 
   defp since(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, since, _offset} -> {:ok, since}
-      {:error, _reason} -> {:error, {:invalid, "since must be an ISO 8601 timestamp"}}
+    case Integer.parse(value) do
+      {since, ""} when since >= 0 -> {:ok, since}
+      _invalid -> {:error, {:invalid, "since must be the seq of an event (next_since)"}}
     end
   end
 
-  defp since(_value), do: {:error, {:invalid, "since must be an ISO 8601 timestamp"}}
+  defp since(_value), do: {:error, {:invalid, "since must be the seq of an event (next_since)"}}
 
   defp limit(value) when value in [nil, ""], do: {:ok, nil}
 
@@ -158,8 +161,11 @@ defmodule SymphonyElixirWeb.TicketEventsController do
   # A conn's assign wins over the endpoint's config, as in the control API.
   defp setting(conn, key), do: Map.get_lazy(conn.assigns, key, fn -> Endpoint.config(key) end)
 
-  defp next_since([], since), do: since && DateTime.to_iso8601(since)
-  defp next_since(events, _since), do: events |> List.last() |> Map.fetch!(:at) |> DateTime.to_iso8601()
+  # The page is in `seq` order, so its last event is the newest write it served. An empty first page
+  # has no cursor yet.
+  defp next_since([], 0), do: nil
+  defp next_since([], since), do: since
+  defp next_since(events, _since), do: events |> List.last() |> Map.fetch!(:seq)
 
   defp blank_to_nil(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp blank_to_nil(_value), do: nil

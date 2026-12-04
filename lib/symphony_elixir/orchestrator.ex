@@ -1829,7 +1829,8 @@ defmodule SymphonyElixir.Orchestrator do
   # Each filed ticket's record (`observed_at` set), as the issue it describes (its sub-issues as
   # its children's records say them), or `:removed`.
   defp recorded_issues(records) do
-    records = Enum.map(records, &TicketState.normalize/1)
+    # A record stored for another ticket's Linear issue reads as unknown: a retry of it never starts a run.
+    records = records |> TicketState.drop_external_relations() |> Enum.map(&TicketState.normalize/1)
     issues = records |> Candidates.issues_from_records() |> Map.new(&{&1.id, &1})
 
     records
@@ -2233,7 +2234,9 @@ defmodule SymphonyElixir.Orchestrator do
     settings = Config.settings!()
     # One read of every repo's records for the cycle: each repo's candidates come from its own, and
     # every ticket's sub-tickets are indexed once from all of them (a sub-ticket may be in another repo).
+    # A record stored for another ticket's Linear issue is that ticket's, never a candidate of its own.
     records = with records when not is_list(records) <- RunStore.list_all_ticket_states(), do: []
+    records = TicketState.drop_external_relations(records)
     by_repo = Enum.group_by(records, &Map.get(&1, :repo_key))
     sub_tickets = TicketState.sub_tickets_by_parent(records)
 

@@ -30,6 +30,57 @@
       "issue": "QA-101"
     }
   ],
+  "infrastructure": {
+    "provider_accounts": [
+      {
+        "id": "pac_qa_magalu",
+        "provider_id": "prv_magalu",
+        "name": "Magalu · qa",
+        "default_region": "br-se1",
+        "credential_secret_id": null,
+        "credential_check": "ok",
+        "credential_check_reason": null,
+        "credential_checked_at": "2026-12-03T06:10:02Z"
+      }
+    ],
+    "domain_provider_accounts": [
+      {
+        "id": "dpa_qa_cloudflare",
+        "domain_provider_id": "dpv_cloudflare",
+        "name": "Cloudflare · qa",
+        "credential_secret_id": null,
+        "credential_check": "ok",
+        "credential_check_reason": null,
+        "credential_checked_at": "2026-12-03T06:09:41Z",
+        "zones": [
+          "symphony-qa.dev"
+        ]
+      }
+    ],
+    "hosts": [
+      {
+        "id": "hst_qa_br_se1",
+        "name": "br-se1-qa",
+        "provider_account_id": "pac_qa_magalu",
+        "created_by": "symphony",
+        "region": "br-se1",
+        "size_id": "cloud-bs1.small",
+        "ingress_mode": "public_ip",
+        "public_ip": "203.0.113.10",
+        "enrolled_at": "2026-12-03T06:13:02Z",
+        "agent_version": "0.1.4",
+        "last_reported_at": "2026-12-03T06:14:30Z",
+        "last_report": {
+          "vcpu": 2,
+          "ram_gb": 4,
+          "disk_gb": 50,
+          "cpu_percent": 3,
+          "ram_used_mb": 410,
+          "disk_used_gb": 2.1
+        }
+      }
+    ]
+  },
   "questions": [
     {
       "issue": "QA-108",
@@ -210,8 +261,14 @@
     "QA-114"
   ],
   "dependencies": [
-    {"issue": "QA-115", "on": "QA-114"},
-    {"issue": "QA-116", "on": "QA-114"}
+    {
+      "issue": "QA-115",
+      "on": "QA-114"
+    },
+    {
+      "issue": "QA-116",
+      "on": "QA-114"
+    }
   ],
   "pull_requests": [
     {

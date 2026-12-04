@@ -762,9 +762,14 @@ defmodule SymphonyElixirWeb.Presenter do
   end
 
   # Every ticket state record, read once for the state payload, by ticket. A store error reads as
-  # no record.
+  # no record. A record stored for another ticket's Linear issue is that ticket's, not a ticket of
+  # its own, and is left out.
   defp ticket_state_records do
-    RunStore.list_all_ticket_states() |> List.wrap() |> Enum.map(&TicketState.normalize/1) |> Map.new(&{&1.issue_id, &1})
+    RunStore.list_all_ticket_states()
+    |> List.wrap()
+    |> Enum.map(&TicketState.normalize/1)
+    |> TicketState.drop_external_relations()
+    |> Map.new(&{&1.issue_id, &1})
   end
 
   # The keys of each ticket's external references that differ from its own identifier (its Linear key,
@@ -1536,6 +1541,7 @@ defmodule SymphonyElixirWeb.Presenter do
     |> Map.get(:issue_id)
     |> Transcript.run_now(Map.get(running, :run_id), buffered_transcript_events(running))
     |> Map.merge(%{
+      run_id: Map.get(running, :run_id),
       repo_key: Map.get(running, :repo_key),
       worker_host: Map.get(running, :worker_host),
       workspace_path: Map.get(running, :workspace_path),
