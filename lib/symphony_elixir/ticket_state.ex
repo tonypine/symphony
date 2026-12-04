@@ -816,6 +816,44 @@ defmodule SymphonyElixir.TicketState do
 
   def known_as?(_record, _key), do: false
 
+  @doc """
+  The ids and keys of the issues that stand for a ticket other than themselves: every id and key of
+  each record's external references that differs from that record's own id and identifier (a
+  Symphony ticket's Linear issue, `TP-1745` and its id, for SY-9). Such an issue is that ticket, never
+  a ticket of its own (`external_relation?/2`).
+  """
+  @spec external_relations([t() | map()]) :: MapSet.t(String.t())
+  def external_relations(records) when is_list(records) do
+    for record <- Enum.map(records, &normalize/1),
+        %{id: id, key: key} <- record.references,
+        value <- [id, key],
+        is_binary(value) and value not in [record.issue_id, record.issue_identifier],
+        into: MapSet.new(),
+        do: value
+  end
+
+  @doc """
+  Whether the record is the external relation of another ticket (`external_relations/1`): its id or
+  identifier is the id or key another ticket's reference names. A record stored for a Symphony
+  ticket's Linear issue (filed by an earlier read) is that ticket's, and is neither listed nor
+  dispatched as a ticket of its own.
+  """
+  @spec external_relation?(t() | map(), MapSet.t(String.t())) :: boolean()
+  def external_relation?(record, %MapSet{} = relations) do
+    %{issue_id: id, issue_identifier: identifier} = normalize(record)
+    Enum.any?([id, identifier], &(is_binary(&1) and MapSet.member?(relations, &1)))
+  end
+
+  @doc """
+  The records that are tickets of their own: `records` without those that are another ticket's
+  external relation (`external_relation?/2`), in their order and as given.
+  """
+  @spec drop_external_relations([t() | map()]) :: [t() | map()]
+  def drop_external_relations(records) when is_list(records) do
+    relations = external_relations(records)
+    Enum.reject(records, &external_relation?(&1, relations))
+  end
+
   # Replaces the references of `reference`'s system with it, in the place of the first, keeping the
   # other systems' references.
   defp put_reference(references, %{system: system} = reference) do

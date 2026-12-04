@@ -2,7 +2,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.{QualityGate, TicketObservation}
+  alias SymphonyElixir.{QualityGate, TicketObservation, TicketState}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   defmodule PassProvider do
@@ -295,6 +295,43 @@ defmodule SymphonyElixir.OrchestratorDispatchSourceTest do
       refute_received {:memory_tracker_fetch_issue_states_by_ids, _ids}
       assert {:ok, [%Issue{identifier: "ACME-3", state: "Plan Review"}]} = result.watching_result
       assert {:ok, [%Issue{identifier: "ACME-2", state: "Plan Review"}]} = result.stopped_result
+    end
+  end
+
+  describe "a Symphony ticket's Linear issue" do
+    # SY-n, a Symphony ticket in `phase`, whose Linear issue is `linear`.
+    defp symphony_ticket!(repo_key, n, linear, phase) do
+      record = repo_key |> TicketState.new("sym-#{repo_key}-#{n}", %{issue_identifier: "SY-#{n}", phase: phase}) |> TicketState.observe(linear, @linear_at, :poll)
+      :ok = RunStore.put_ticket_state(record)
+    end
+
+    test "is never a candidate, whatever its ticket's phase and whether a record was stored for it, and a Linear issue no ticket references still is", ctx do
+      in_review = issue(ctx.repo_key, 5)
+      done = issue(ctx.repo_key, 6)
+      loose = issue(ctx.repo_key, 7)
+
+      # An earlier read stored a record for ACME-6 of its own, before SY-6 held it.
+      {:ok, :updated} = observe_existing(ctx.repo_key, done, source: :poll)
+      symphony_ticket!(ctx.repo_key, 5, in_review, "Code Review")
+      symphony_ticket!(ctx.repo_key, 6, done, "Done")
+
+      {_buckets, state} = cycle(orchestrator_state(), ctx.repos, [in_review, done, loose], 0)
+      {%{dispatchable: dispatchable}, state} = capture_cycle(state, ctx.repos, 50)
+
+      # ACME-7, which no Symphony ticket references, is a candidate; SY-5 is one under its own
+      # identifier, and neither Linear issue is. The poll filed no record for ACME-5.
+      assert identifiers(dispatchable) == ["ACME-7", "SY-5"]
+      refute Enum.any?(dispatchable, &(&1.id in [in_review.id, done.id]))
+      assert RunStore.get_ticket_state(in_review.id) == nil
+
+      # The dispatch pass walks the candidates alone: neither Linear issue waits for a slot or is skipped.
+      dispatched = Orchestrator.dispatch_chosen_issues_for_test(dispatchable, %{state | max_concurrent_agents: 0})
+      walked = Map.keys(dispatched.running) ++ Map.keys(dispatched.slot_waiting) ++ Map.keys(dispatched.dispatch_skipped)
+      refute Enum.any?(walked, &(&1 in [in_review.id, done.id]))
+
+      # Read from the records, the stored record is no ticket: a tick or a retry that reads it finds nothing.
+      {result, _state} = Orchestrator.run_repo_poll_task_for_test(%{state | running: %{done.id => %{issue: done, identifier: done.identifier}}}, [], 0)
+      assert {[], {:ok, []}} = {result.running_ids, result.running_result}
     end
   end
 
