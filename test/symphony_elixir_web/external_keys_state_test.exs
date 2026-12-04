@@ -49,4 +49,33 @@ defmodule SymphonyElixirWeb.ExternalKeysStateTest do
 
     assert external_keys() == [%{"identifier" => "QA-104", "key" => "LIN-7"}]
   end
+
+  test "a record stored for a ticket's Linear issue is listed nowhere as a ticket of its own; the ticket is listed once, under its identifier" do
+    at = ~U[2026-12-03 19:00:00Z]
+    linear = %Issue{id: "lin-1745", identifier: "TP-1745", title: "The Linear issue", state: "Todo", priority: 1, url: "https://linear.app/acme/issue/TP-1745"}
+    # The record an earlier read stored under the Linear issue's own id and key, and SY-9, the ticket it is.
+    :ok = RunStore.put_ticket_state("default" |> TicketState.new(linear.id) |> TicketState.observe(linear, at, :poll))
+    :ok = RunStore.put_ticket_state("default" |> TicketState.new("sym-9", %{issue_identifier: "SY-9", phase: "Rework"}) |> TicketState.observe(linear, at, :poll))
+
+    state = build_conn() |> get("/api/v1/state") |> json_response(200)
+    assert state["external_keys"] == [%{"identifier" => "SY-9", "key" => "TP-1745"}]
+
+    for body <- [Map.delete(state, "external_keys"), build_conn() |> get("/api/v1/home") |> json_response(200)] do
+      refute Enum.any?(ticket_names(body), &(&1 in ["lin-1745", "TP-1745"]))
+    end
+
+    tickets = build_conn() |> get("/api/v1/tickets") |> json_response(200) |> Map.fetch!("tickets")
+    assert Enum.map(tickets, & &1["issue_id"]) == ["sym-9"]
+  end
+
+  # Every ticket id and identifier a payload names, at any depth.
+  defp ticket_names(%{} = map) do
+    Enum.flat_map(map, fn
+      {key, value} when key in ["issue_id", "issue_identifier", "identifier"] and is_binary(value) -> [value]
+      {_key, value} -> ticket_names(value)
+    end)
+  end
+
+  defp ticket_names(list) when is_list(list), do: Enum.flat_map(list, &ticket_names/1)
+  defp ticket_names(_value), do: []
 end

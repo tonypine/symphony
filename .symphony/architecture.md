@@ -69,7 +69,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 ### Store
 
 - **Main store:** Mnesia. Runs, ticket records, ticket events, pull requests, pauses, saved views of the Tickets page, the history of usage readings (90 days, `lib/symphony_elixir/usage_readings.ex`), the infrastructure tables. New tables are added here. `lib/symphony_elixir/run_store.ex`
-- **Ticket record:** yes. One record per ticket is the truth. A ticket is created in Linear and read once; after that no Linear edit changes the record. `lib/symphony_elixir/ticket_state.ex`
+- **Ticket record:** yes. One record per ticket is the truth. A ticket is created in Linear and read once; after that no Linear edit changes the record. A Linear issue a Symphony ticket references is that ticket, never a new one: it is neither listed nor dispatched on its own. `lib/symphony_elixir/ticket_state.ex`
 - **Audit log:** yes. What agents and Symphony did to outside systems, in daily hash-chained NDJSON files. `lib/symphony_elixir/audit_log.ex`
 - **Artifacts:** yes. Screenshots and transcripts in a content-addressed folder. `lib/symphony_elixir/artifacts.ex`
 - **Config:** `symphony.yml` for the operator: the managed repositories, run profiles, slots. `WORKFLOW.md` and `.symphony/instructions/` per repository: what a run is told. `lib/symphony_elixir/config/schema.ex`

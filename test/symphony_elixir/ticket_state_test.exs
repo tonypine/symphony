@@ -1193,6 +1193,23 @@ defmodule SymphonyElixir.TicketStateTest do
       refute TicketState.known_as?(record, nil)
     end
 
+    test "a record stored for another ticket's Linear issue is that ticket's relation, never a ticket of its own" do
+      symphony = TicketState.new("repo-a", "sym-1", %{issue_identifier: "QA-104", references: [@linear_ref]})
+      by_id = TicketState.new("repo-b", "lin-uuid-7", %{issue_identifier: "STRAY-1", references: []})
+      by_key = %{issue_id: "lin-other", issue_identifier: "LIN-7"}
+      # A ticket filed under Linear's own id and key references itself: it is a ticket of its own.
+      own = TicketState.new("repo-a", "lin-uuid-9", %{issue_identifier: "LIN-9", references: [%{system: "linear", id: "lin-uuid-9", key: "LIN-9", url: nil}]})
+      relations = TicketState.external_relations([symphony, by_id, by_key, own])
+
+      assert relations == MapSet.new(["lin-uuid-7", "LIN-7"])
+      assert TicketState.external_relation?(by_id, relations)
+      assert TicketState.external_relation?(by_key, relations)
+      refute TicketState.external_relation?(symphony, relations)
+      refute TicketState.external_relation?(%{issue_id: nil}, relations)
+      assert TicketState.drop_external_relations([symphony, by_id, by_key, own]) == [symphony, own]
+      assert TicketState.drop_external_relations([]) == []
+    end
+
     test "an observation writes the linear reference, keeps other systems' and the ticket's own id" do
       record = TicketState.new("repo-a", "sym-1", %{references: [@jira_ref, %{@linear_ref | key: "OLD-1"}]})
       issue = %Issue{id: "lin-uuid-7", identifier: "LIN-7", url: "https://linear.app/acme/issue/LIN-7", state: "Todo"}
