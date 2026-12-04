@@ -215,6 +215,35 @@ final class RepoInfrastructureViewTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(Double(drawn), Double(whole) - 0.5, "drawn whole at \(width) pt")
         }
     }
+
+    /// The environment step's cost line reads "On a new cloud-bs1.small host on Magalu · main" whole, with the price
+    /// and its date whole at its end, on one line at the laptop's content width and wider (QA saw "· main" wrap); where
+    /// the content is narrower, the price goes under the host whole, and nothing is cut or broken mid-word.
+    func testTheCostLineStaysOneLineWithItsPriceAtItsEnd() throws {
+        let section = try section()
+        var draft = InfrastructureDraft(repositoryID: "docs-site", name: "production", accountID: "pac_01M8X6A")
+        draft.host = .new(region: "br-se1", sizeID: "cloud-bs1.small")
+        let cost = try XCTUnwrap(section.cost(draft))
+        XCTAssertTrue(cost.host.hasSuffix("Magalu · main"), cost.host)
+        XCTAssertTrue(cost.cost.contains("list price on"), cost.cost)
+        let padding = 2 * DesignTokens.SettingsRow.horizontalPadding
+        let whole = fittingSize(InfrastructureCostLine(cost: cost).frame(width: 2000))
+        let tokens = DesignTokens.ReposPage.self
+        let laptop = 1440 - DesignTokens.Layout.sidebarWidth - 2 * tokens.sides - tokens.listWidth - tokens.columnGap
+            - DesignTokens.SectionList.width - tokens.sectionGap
+        XCTAssertLessThanOrEqual(Double(fittingSize(InfrastructureCostLine(cost: cost).fixedSize()).width), laptop - padding, "one line fits the laptop")
+        for width in Self.contentWidths + [min(laptop, tokens.contentMaxWidth)] {
+            let line = fittingSize(SettingsLine { InfrastructureCostLine(cost: cost) }.frame(width: width))
+            XCTAssertLessThanOrEqual(Double(line.width), width + 0.5, "no wider than \(width) pt")
+            let drawn = fittingSize(InfrastructureCostLine(cost: cost).frame(width: width - padding))
+            if width >= laptop {
+                XCTAssertEqual(Double(drawn.height), Double(whole.height), accuracy: 0.5, "one line at \(width) pt")
+            } else {
+                XCTAssertLessThanOrEqual(Double(drawn.height), 2 * Double(whole.height) + DesignTokens.Space.s1 + 0.5, "at most two lines at \(width) pt")
+            }
+        }
+    }
+
 }
 
 /// The tiles' heights as the grid placed them.

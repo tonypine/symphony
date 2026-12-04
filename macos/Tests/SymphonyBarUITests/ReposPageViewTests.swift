@@ -51,6 +51,21 @@ final class ReposPageViewTests: XCTestCase {
         XCTAssertGreaterThan(main, DesignTokens.SectionList.width + 400, "the section menu and the groups fit beside the list")
     }
 
+    /// A scrolled column never draws above its top, so the Infrastructure section scrolls under the repo's head (QA
+    /// saw its tiles over Resume); its cards' shadows and rings still draw past its sides and its bottom.
+    func testAColumnClipsItsTopAndKeepsItsSidesForTheShadows() {
+        let rect = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let clip = ColumnClip().path(in: rect).boundingRect
+        let tokens = DesignTokens.ReposPage.self
+        XCTAssertLessThan(ColumnClip.topOverhang, tokens.titleBottom, "the clip stops inside the gap under the head")
+        XCTAssertEqual(Double(clip.minY), -ColumnClip.topOverhang, accuracy: 0.01)
+        XCTAssertEqual(Double(clip.minX), -ColumnClip.overhang, accuracy: 0.01)
+        XCTAssertEqual(Double(clip.maxX), 600 + ColumnClip.overhang, accuracy: 0.01)
+        XCTAssertEqual(Double(clip.maxY), 400 + ColumnClip.overhang, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(ColumnClip.topOverhang, DesignTokens.FocusRing.width + DesignTokens.FocusRing.offset, "a focus ring is whole")
+        XCTAssertGreaterThanOrEqual(ColumnClip.overhang, 10, "a raised card's shadow is whole at the sides")
+    }
+
     func testEverySectionDrawsItsGroups() throws {
         for section in RepoSection.allCases {
             let repo = try XCTUnwrap(page.selected("web-shop"))

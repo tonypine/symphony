@@ -371,22 +371,7 @@ struct InfrastructureWalkView: View {
             }
             if let cost = section.cost(draft) {
                 SettingsGroup {
-                    SettingsLine {
-                        HStack(spacing: DesignTokens.Space.s2) {
-                            Image(systemName: "server.rack")
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .accessibilityHidden(true)
-                            Text("On \(Text(cost.host).fontWeight(.semibold))")
-                                .textStyle(.body)
-                                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: DesignTokens.Space.s2)
-                            Text(cost.cost)
-                                .textStyle(.body)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .fixedSize()
-                        }
-                    }
+                    SettingsLine { InfrastructureCostLine(cost: cost) }
                 }
                 .qaName(QAElementNames.infrastructureCost)
             }
@@ -1007,5 +992,54 @@ public struct InfrastructureDataLossSheet: View {
         .padding(DesignTokens.RepoInfrastructure.sheetPadding)
         .frame(width: DesignTokens.RepoInfrastructure.sheetWidth)
         .qaSection(QAElementNames.infrastructureDataLoss)
+    }
+}
+
+/// What the environment costs, under its rollout: "On a new cloud-bs1.small host on Magalu · main" with the price
+/// and its date at the end, on one line as the prototype's shape state has it. Each part is drawn whole: where the
+/// content is too narrow for both, the price goes under the host, whole (QA saw "· main" break onto a second line).
+struct InfrastructureCostLine: View {
+    let cost: RepoInfrastructure.CostLine
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: DesignTokens.Space.s2) {
+                glyph
+                host
+                Spacer(minLength: DesignTokens.Space.s2)
+                price
+            }
+            VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
+                HStack(spacing: DesignTokens.Space.s2) {
+                    glyph
+                    host
+                }
+                price
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var glyph: some View {
+        Image(systemName: "server.rack")
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .accessibilityHidden(true)
+    }
+
+    private var host: some View {
+        Text("On \(Text(cost.host).fontWeight(.semibold))")
+            .textStyle(.body)
+            .foregroundStyle(DesignTokens.TextColor.primary.color)
+            .lineLimit(1)
+            .fixedSize()
+    }
+
+    private var price: some View {
+        Text(cost.cost)
+            .textStyle(.secondary)
+            .monospacedDigit()
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .lineLimit(1)
+            .fixedSize()
     }
 }

@@ -156,6 +156,7 @@ public struct ReposPageView: View {
         if scrolls {
             ScrollView { padded.frame(maxWidth: .infinity, alignment: .topLeading) }
                 .scrollClipDisabled()
+                .clipShape(ColumnClip())
         } else {
             padded
         }
@@ -190,6 +191,25 @@ public struct ReposPageView: View {
                 ReposRestartView(chip: restart, actions: actions)
             }
         }
+    }
+}
+
+/// A column's clip: the scrolled content never draws above the column's top, so it scrolls under the repo's head
+/// (QA saw the Infrastructure tiles over Resume), while the cards' shadows and selection rings still draw past its
+/// sides and its bottom. The top keeps the focus ring's width, inside the gap under the head.
+struct ColumnClip: Shape {
+    /// How far the clip reaches past the column's sides and bottom: a raised card's shadow.
+    static let overhang = DesignTokens.ReposPage.sides
+    /// How far it reaches above the column's top: the focus ring and its offset, under the gap below the head.
+    static let topOverhang = DesignTokens.FocusRing.width + DesignTokens.FocusRing.offset
+
+    func path(in rect: CGRect) -> Path {
+        Path(
+            CGRect(
+                x: rect.minX - Self.overhang, y: rect.minY - Self.topOverhang,
+                width: rect.width + 2 * Self.overhang, height: rect.height + Self.topOverhang + Self.overhang
+            )
+        )
     }
 }
 
