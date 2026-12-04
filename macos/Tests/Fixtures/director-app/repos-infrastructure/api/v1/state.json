@@ -1,0 +1,393 @@
+{
+  "awaiting_clarification": [],
+  "budget": {
+    "daily_limit": 1000000000,
+    "daily_paused": false,
+    "daily_remaining": 843534886,
+    "daily_used": 156465114,
+    "per_issue_limit": 100000000
+  },
+  "build": {
+    "sha": "9f54098c3a1e5b7d2f4c6a8e0b1d3f5a7c9e1b3d",
+    "version": "0.0.1.412"
+  },
+  "codex_totals": {
+    "cache_creation_input_tokens": 6568666,
+    "cached_input_tokens": 149857148,
+    "input_tokens": 156430436,
+    "output_tokens": 629302,
+    "seconds_running": 23413,
+    "total_tokens": 156465114,
+    "uncached_input_tokens": 4622
+  },
+  "concurrency": {
+    "finishing_max": 2,
+    "max_total": 10
+  },
+  "conflicts": [],
+  "counts": {
+    "claimed": 2,
+    "conflicts": 0,
+    "retrying": 0,
+    "running": 2,
+    "watching": 0
+  },
+  "dispatch_state": {
+    "active?": true,
+    "blockers": []
+  },
+  "finishing": {
+    "running": [
+      {
+        "identifier": "SHOP-305",
+        "issue_id": "i-305",
+        "state": "Merging"
+      }
+    ],
+    "slots": 2,
+    "used": 1
+  },
+  "generated_at": "2026-12-03T06:15:00Z",
+  "linear_usage": {
+    "callers": [
+      {
+        "caller": "poll",
+        "requests": 720
+      },
+      {
+        "caller": "reconcile",
+        "requests": 402
+      },
+      {
+        "caller": "agent_tool",
+        "requests": 151
+      },
+      {
+        "caller": "qa",
+        "requests": 11
+      }
+    ],
+    "queries": [
+      {
+        "query": "CandidateIssues",
+        "requests": 720
+      }
+    ],
+    "total": 1284,
+    "window_ms": 3600000
+  },
+  "orchestrator": {
+    "message_queue_len": 0,
+    "snapshot_age_ms": 420,
+    "snapshot_build_ms": 12,
+    "snapshot_parts_ms": {}
+  },
+  "pause": {
+    "paused": false,
+    "paused_at": null,
+    "reason": null
+  },
+  "pollers": {
+    "ci": {
+      "consecutive_failures": 0,
+      "current_backoff_ms": null,
+      "poll_interval_ms": 60000,
+      "status": "running",
+      "webhooks": {
+        "enabled": true,
+        "events_received": 214,
+        "last_event_at": "2026-12-03T06:13:40Z",
+        "rejected": 2,
+        "relay": "smee.io",
+        "results_via_poll": 7,
+        "results_via_webhook": 96
+      }
+    },
+    "pr_review": {
+      "consecutive_failures": 0,
+      "current_backoff_ms": null,
+      "poll_interval_ms": 60000,
+      "status": "running",
+      "webhooks": null
+    }
+  },
+  "rate_limits": null,
+  "repos": [
+    "mayor-profile",
+    "docs-site",
+    "billing-api"
+  ],
+  "retrying": [],
+  "run_history": [],
+  "running": [
+    {
+      "issue_id": "i-shop-410",
+      "issue_identifier": "SHOP-410",
+      "last_event": "token_count",
+      "last_event_at": "2026-12-03T06:13:00Z",
+      "last_message": "token_count",
+      "pull_request_url": null,
+      "repo_key": "mayor-profile",
+      "run_kind": null,
+      "session_id": "s-shop-410",
+      "started_at": "2026-12-03T06:01:00Z",
+      "state": "In Progress",
+      "title": "Gift card balance on the checkout page",
+      "tokens": {
+        "cache_creation_input_tokens": 121716,
+        "cached_input_tokens": 1047979,
+        "input_tokens": 1169741,
+        "output_tokens": 412,
+        "total_tokens": 1170153,
+        "uncached_input_tokens": 46
+      },
+      "transcript_path": null,
+      "turn_count": 1,
+      "url": "https://linear.app/acme/issue/SHOP-410",
+      "worker_host": null,
+      "workspace_path": "/Projects/symphony-workspaces/mayor-profile/SHOP-410"
+    },
+    {
+      "issue_id": "i-shop-412",
+      "issue_identifier": "SHOP-412",
+      "last_event": "token_count",
+      "last_event_at": "2026-12-03T06:14:30Z",
+      "last_message": "token_count",
+      "pull_request_url": null,
+      "repo_key": "mayor-profile",
+      "run_kind": null,
+      "session_id": "s-shop-412",
+      "started_at": "2026-12-03T06:12:00Z",
+      "state": "In Progress",
+      "title": "Refunds keep the original payment method",
+      "tokens": {
+        "cache_creation_input_tokens": 121716,
+        "cached_input_tokens": 1047979,
+        "input_tokens": 1169741,
+        "output_tokens": 412,
+        "total_tokens": 1170153,
+        "uncached_input_tokens": 46
+      },
+      "transcript_path": null,
+      "turn_count": 1,
+      "url": "https://linear.app/acme/issue/SHOP-412",
+      "worker_host": null,
+      "workspace_path": "/Projects/symphony-workspaces/mayor-profile/SHOP-412"
+    }
+  ],
+  "skipped": [],
+  "stray_processes": [
+    {
+      "command": "node /usr/local/bin/vite --port 5173",
+      "cpu_seconds": 2467,
+      "cpu_time": "00:41:07",
+      "cwd": "/Users/director/symphony-workspaces/mayor-profile/SHOP-288",
+      "pid": 48213
+    }
+  ],
+  "uptime_seconds": 11580,
+  "watching": [],
+  "repositories": [
+    {
+      "repo_key": "mayor-profile",
+      "paused": false,
+      "pause": null
+    },
+    {
+      "repo_key": "docs-site",
+      "paused": true,
+      "pause": {
+        "since": "2026-11-30T01:45:00Z",
+        "set_by": {
+          "kind": "person",
+          "name": "Director"
+        },
+        "reasons": [
+          {
+            "kind": "person",
+            "text": "docs freeze until the release",
+            "waits_on": {
+              "action": "unblock"
+            },
+            "set_by": {
+              "kind": "person",
+              "name": "Director"
+            },
+            "set_at": "2026-11-30T01:45:00Z",
+            "releasable": true
+          }
+        ]
+      }
+    },
+    {
+      "repo_key": "billing-api",
+      "paused": false,
+      "pause": null
+    }
+  ],
+  "all_repositories_paused": false,
+  "setup": {
+    "checked_at": "2026-12-03T06:14:00Z",
+    "linear_checked_at": "2026-12-03T06:14:00Z",
+    "not_checked": [],
+    "problems": []
+  },
+  "providers": [
+    {
+      "fallback_for": [],
+      "harnesses": [
+        "claude"
+      ],
+      "held": true,
+      "held_until": "2026-12-03T10:20:00Z",
+      "in_use": true,
+      "kinds": [
+        "implementation",
+        "rework",
+        "landing",
+        "code_review",
+        "epic_review",
+        "ci_fix",
+        "review_feedback"
+      ],
+      "name": "Anthropic",
+      "paused": false,
+      "paused_since": null,
+      "provider": "anthropic",
+      "reserve": null,
+      "tokens_today": 1840000,
+      "usage_windows": [
+        {
+          "name": "five_hour",
+          "resets_at": "2026-12-03T10:15:00Z",
+          "utilization": 0.97
+        },
+        {
+          "name": "seven_day",
+          "resets_at": "2026-12-06T01:15:00Z",
+          "utilization": 0.64
+        }
+      ],
+      "working": 2
+    },
+    {
+      "fallback_for": [
+        "implementation",
+        "rework"
+      ],
+      "harnesses": [
+        "claude"
+      ],
+      "held": false,
+      "held_until": null,
+      "in_use": true,
+      "kinds": [],
+      "name": "OpenRouter",
+      "paused": true,
+      "paused_since": "2026-12-03T05:45:00Z",
+      "provider": "openrouter",
+      "reserve": null,
+      "tokens_today": 52000,
+      "usage_windows": [],
+      "working": 0
+    },
+    {
+      "fallback_for": [
+        "code_review"
+      ],
+      "harnesses": [
+        "codex"
+      ],
+      "held": false,
+      "held_until": null,
+      "in_use": true,
+      "kinds": [
+        "qa"
+      ],
+      "name": "OpenAI",
+      "paused": false,
+      "paused_since": null,
+      "provider": "openai",
+      "reserve": null,
+      "tokens_today": 310000,
+      "usage_windows": [],
+      "working": 1
+    },
+    {
+      "fallback_for": [],
+      "harnesses": [
+        "claude",
+        "codex",
+        "opencode"
+      ],
+      "held": false,
+      "held_until": null,
+      "in_use": false,
+      "kinds": [],
+      "name": "OpenCode Go",
+      "paused": false,
+      "paused_since": null,
+      "provider": "opencode-go",
+      "reserve": null,
+      "tokens_today": 0,
+      "usage_windows": [],
+      "working": 0
+    }
+  ],
+  "slot_waiting": [
+    {
+      "issue_id": "i-shop-415",
+      "issue_identifier": "SHOP-415",
+      "title": "Wishlist sharing",
+      "repo_key": "mayor-profile",
+      "state": "Todo",
+      "reason": "no free slot",
+      "since": "2026-12-03T04:15:00Z"
+    },
+    {
+      "issue_id": "i-shop-418",
+      "issue_identifier": "SHOP-418",
+      "title": "Order history filters",
+      "repo_key": "mayor-profile",
+      "state": "Todo",
+      "reason": "no free slot",
+      "since": "2026-12-03T04:15:00Z"
+    },
+    {
+      "issue_id": "i-shop-420",
+      "issue_identifier": "SHOP-420",
+      "title": "Coupon stacking rules",
+      "repo_key": "mayor-profile",
+      "state": "Todo",
+      "reason": "no free slot",
+      "since": "2026-12-03T04:15:00Z"
+    },
+    {
+      "issue_id": "i-shop-421",
+      "issue_identifier": "SHOP-421",
+      "title": "Faster product search",
+      "repo_key": "mayor-profile",
+      "state": "Todo",
+      "reason": "no free slot",
+      "since": "2026-12-03T04:15:00Z"
+    },
+    {
+      "issue_id": "i-bil-88",
+      "issue_identifier": "BIL-88",
+      "title": "Invoice PDF footer",
+      "repo_key": "billing-api",
+      "state": "Todo",
+      "reason": "no free slot",
+      "since": "2026-12-03T04:15:00Z"
+    },
+    {
+      "issue_id": "i-bil-90",
+      "issue_identifier": "BIL-90",
+      "title": "Retry failed webhooks",
+      "repo_key": "billing-api",
+      "state": "Todo",
+      "reason": "no free slot",
+      "since": "2026-12-03T04:15:00Z"
+    }
+  ]
+}

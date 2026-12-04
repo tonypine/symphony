@@ -582,7 +582,8 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       assert [environment] = Infrastructure.list_environments("mayor-profile")
 
-      assert %{repository_id: "mayor-profile", name: "production", applied_revision_id: nil, status: "draft"} = environment
+      # An apply's steps and a failure's cause wait for the apply ticket: a saved environment has neither.
+      assert %{repository_id: "mayor-profile", name: "production", applied_revision_id: nil, status: "draft", steps: nil, cause: nil} = environment
       assert {environment.host_id, environment.current_revision_id} == {host.id, first.id}
 
       assert {:ok, second} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id, services: %{site: %{size: "m"}}, status: "live"})

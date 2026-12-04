@@ -1,0 +1,77 @@
+{
+  "hosts": [
+    {
+      "id": "hst_01M8X6G",
+      "name": "br-se1-a",
+      "provider_account_id": "pac_01M8X6A",
+      "created_by": "symphony",
+      "region": "br-se1",
+      "size_id": "cloud-bs1.small",
+      "ingress_mode": "public_ip",
+      "public_ip": "201.23.4.5",
+      "provider_resource_ids": {
+        "instance": "inst-9f2a",
+        "security_group": "sg-11c"
+      },
+      "opentofu_state_secret_id": "sec_01M8X6H",
+      "enrolled_at": "2026-12-03T06:13:02Z",
+      "agent_credential_id": "agc_01M8X6I",
+      "agent_version": "0.1.4",
+      "last_reported_at": "2026-12-03T06:14:30Z",
+      "last_report": {
+        "vcpu": 2,
+        "ram_gb": 4,
+        "disk_gb": 50,
+        "cpu_percent": 12,
+        "ram_used_mb": 1480,
+        "disk_used_gb": 9.2,
+        "services": {
+          "site": "healthy",
+          "api": "unhealthy",
+          "worker": "running",
+          "postgres": "healthy",
+          "redis": "healthy"
+        }
+      },
+      "created_at": "2026-12-03T06:12:10Z",
+      "updated_at": "2026-12-03T06:14:30Z",
+      "repositories": [
+        "mayor-profile"
+      ]
+    },
+    {
+      "id": "hst_01M8X6M",
+      "name": "windows-vm",
+      "provider_account_id": "pac_owned",
+      "created_by": "person",
+      "region": null,
+      "size_id": null,
+      "ingress_mode": "tunnel",
+      "public_ip": null,
+      "provider_resource_ids": null,
+      "opentofu_state_secret_id": null,
+      "enrolled_at": "2026-12-03T01:40:11Z",
+      "agent_credential_id": "agc_01M8X6O",
+      "agent_version": "0.1.4",
+      "last_reported_at": "2026-12-03T06:14:12Z",
+      "last_report": {
+        "vcpu": 4,
+        "ram_gb": 8,
+        "disk_gb": 80,
+        "cpu_percent": 1,
+        "ram_used_mb": 650,
+        "disk_used_gb": 4.0,
+        "services": {
+          "site": "healthy",
+          "api": "healthy",
+          "postgres": "healthy"
+        }
+      },
+      "created_at": "2026-12-03T01:40:11Z",
+      "updated_at": "2026-12-03T06:14:12Z",
+      "repositories": [
+        "mayor-profile"
+      ]
+    }
+  ]
+}

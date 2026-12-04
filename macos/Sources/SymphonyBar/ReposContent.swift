@@ -12,11 +12,13 @@ struct ReposContent: View {
     @ObservedObject var model: SymphonyWindowModel
     let host: ReposPageHost
     @ObservedObject var repos: ReposViewModel
+    @ObservedObject var infrastructure: RepoInfrastructureModel
 
     init(model: SymphonyWindowModel, host: ReposPageHost) {
         self.model = model
         self.host = host
         repos = host.model
+        infrastructure = host.infrastructure
     }
 
     var body: some View {
@@ -29,8 +31,17 @@ struct ReposContent: View {
             state: ReposPageState(
                 banner: repos.shownBanner, restart: repos.restartChip, stopping: repos.stopping, stopFailures: repos.stopFailures
             ),
-            actions: Self.actions(repos)
+            actions: Self.actions(repos),
+            infrastructure: RepoInfrastructureContent(
+                repository: repos.selection ?? "", section: infrastructure.section, readError: infrastructure.readError,
+                flow: infrastructure.flow, saving: infrastructure.saving, saveError: infrastructure.saveError, dataLoss: infrastructure.dataLoss
+            ),
+            infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
+        // The Infrastructure section reads each time it shows (SY-9).
+        .task(id: repos.section) {
+            if repos.section == .infrastructure { await infrastructure.read() }
+        }
         .onAppear { host.enter() }
         .onDisappear { host.leave() }
         .modifier(ReposSheets(model: repos))
@@ -52,6 +63,30 @@ struct ReposContent: View {
             tryAgain: { [weak repos] in repos?.onTryAgain() },
             restartNow: { [weak repos] in repos?.onRestartNow() },
             cancelRestart: { [weak repos] in repos?.onCancelRestart() }
+        )
+    }
+
+    /// What the Infrastructure section's controls do, on the repo shown.
+    static func infrastructureActions(
+        _ infrastructure: RepoInfrastructureModel, repos: ReposViewModel, openSettings: @escaping () -> Void
+    ) -> RepoInfrastructureActions {
+        RepoInfrastructureActions(
+            add: { [weak infrastructure, weak repos] in
+                guard let key = repos?.selected?.key ?? repos?.window.repos.first?.key else { return }
+                infrastructure?.add(key)
+            },
+            edit: { [weak infrastructure] in infrastructure?.edit($0) },
+            cancel: { [weak infrastructure] in infrastructure?.cancel() },
+            back: { [weak infrastructure] in infrastructure?.back() },
+            next: { [weak infrastructure] in infrastructure?.next() },
+            chooseAccount: { [weak infrastructure] in infrastructure?.choose(account: $0) },
+            chooseHost: { [weak infrastructure] in infrastructure?.choose(host: $0) },
+            chooseNewHost: { [weak infrastructure] region, size in infrastructure?.chooseNewHost(region: region, size: size) },
+            update: { [weak infrastructure] change in infrastructure?.update(change) },
+            save: { [weak infrastructure] in Task { await infrastructure?.save() } },
+            confirmDataLoss: { [weak infrastructure] in Task { await infrastructure?.confirmDataLoss() } },
+            dismissDataLoss: { [weak infrastructure] in infrastructure?.dismissDataLoss() },
+            openSettings: openSettings
         )
     }
 

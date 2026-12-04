@@ -51,6 +51,19 @@ public struct InfrastructureAccount: Equatable, Identifiable {
 /// A host provider (Magalu Cloud, Locaweb Cloud, Owned) or a domain provider (Cloudflare): a row of data, with the
 /// credential fields an account at it needs, its regions and sizes, and our accounts at it.
 public struct InfrastructureProvider: Equatable, Identifiable {
+    /// A size a new host can have: what the machine is and its monthly list price.
+    public struct Size: Equatable, Identifiable {
+        public var id: String
+        public var machine: InfrastructureHost.Machine?
+        public var price: Double?
+
+        public init(id: String, machine: InfrastructureHost.Machine? = nil, price: Double? = nil) {
+            self.id = id
+            self.machine = machine
+            self.price = price
+        }
+    }
+
     public var id: String
     public var name: String
     public var driver: String
@@ -59,10 +72,14 @@ public struct InfrastructureProvider: Equatable, Identifiable {
     /// Each size's id and its monthly list price in reais, when the row has one.
     public var prices: [String: Double]
     public var accounts: [InfrastructureAccount]
+    /// The sizes in the row's order.
+    public var sizes: [Size]
+    /// The day the row's prices are from (`2026-12-03`).
+    public var pricesAsOf: String?
 
     public init(
         id: String, name: String, driver: String, credentialFields: [InfrastructureCredentialField] = [], regions: [String] = [],
-        prices: [String: Double] = [:], accounts: [InfrastructureAccount] = []
+        prices: [String: Double] = [:], accounts: [InfrastructureAccount] = [], sizes: [Size] = [], pricesAsOf: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -71,6 +88,8 @@ public struct InfrastructureProvider: Equatable, Identifiable {
         self.regions = regions
         self.prices = prices
         self.accounts = accounts
+        self.sizes = sizes
+        self.pricesAsOf = pricesAsOf
     }
 
     /// Owned: the person's own machines, with no API and no credential.
@@ -106,6 +125,9 @@ public struct InfrastructureProviders: Equatable {
 
         struct Size: Decodable {
             let id: String
+            let vcpu: Int?
+            let ramGb: Double?
+            let diskGb: Double?
             let priceBrlPerMonth: Double?
         }
 
@@ -126,6 +148,7 @@ public struct InfrastructureProviders: Equatable {
             let credentialFields: [Field]?
             let regions: [String]?
             let sizes: [Size]?
+            let pricesAsOf: String?
             let accounts: [Account]?
 
             var provider: InfrastructureProvider {
@@ -140,7 +163,15 @@ public struct InfrastructureProviders: Equatable {
                             credentialCheckReason: $0.credentialCheckReason,
                             credentialCheckedAt: $0.credentialCheckedAt.flatMap(SymphonyState.parseDate), zones: $0.zones ?? []
                         )
-                    }
+                    },
+                    sizes: (sizes ?? []).map { size in
+                        InfrastructureProvider.Size(
+                            id: size.id,
+                            machine: size.vcpu.map { InfrastructureHost.Machine(vcpu: $0, ramGB: size.ramGb ?? 0, diskGB: size.diskGb ?? 0) },
+                            price: size.priceBrlPerMonth
+                        )
+                    },
+                    pricesAsOf: pricesAsOf
                 )
             }
         }
@@ -177,10 +208,17 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var machine: Machine?
     /// The repositories with an environment on it.
     public var repositories: [String]
+    public var agentVersion: String?
+    /// What the machine's last report said it uses: memory in MB and disk in GB.
+    public var ramUsedMB: Double?
+    public var diskUsedGB: Double?
+    /// Each service's health in the last report (`healthy`, `running`, `unhealthy`), by service.
+    public var services: [String: String]
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
-        lastReportedAt: Date? = nil, machine: Machine? = nil, repositories: [String] = []
+        lastReportedAt: Date? = nil, machine: Machine? = nil, repositories: [String] = [], agentVersion: String? = nil,
+        ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:]
     ) {
         self.id = id
         self.name = name
@@ -191,6 +229,21 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.lastReportedAt = lastReportedAt
         self.machine = machine
         self.repositories = repositories
+        self.agentVersion = agentVersion
+        self.ramUsedMB = ramUsedMB
+        self.diskUsedGB = diskUsedGB
+        self.services = services
+    }
+
+    /// Memory and disk in use, in percent of the machine, when its report says both.
+    public var memoryPercent: Int? {
+        guard let used = ramUsedMB, let total = machine?.ramGB, total > 0 else { return nil }
+        return Int((used / (total * 1024) * 100).rounded())
+    }
+
+    public var diskPercent: Int? {
+        guard let used = diskUsedGB, let total = machine?.diskGB, total > 0 else { return nil }
+        return Int((used / total * 100).rounded())
     }
 }
 
@@ -215,7 +268,8 @@ public struct InfrastructureHosts: Equatable {
                 machine: host.lastReport.flatMap { report in
                     report.vcpu.map { InfrastructureHost.Machine(vcpu: $0, ramGB: report.ramGb ?? 0, diskGB: report.diskGb ?? 0) }
                 },
-                repositories: host.repositories ?? []
+                repositories: host.repositories ?? [], agentVersion: host.agentVersion, ramUsedMB: host.lastReport?.ramUsedMb,
+                diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:]
             )
         })
     }
@@ -225,6 +279,9 @@ public struct InfrastructureHosts: Equatable {
             let vcpu: Int?
             let ramGb: Double?
             let diskGb: Double?
+            let ramUsedMb: Double?
+            let diskUsedGb: Double?
+            let services: [String: String]?
         }
 
         struct Host: Decodable {
@@ -237,6 +294,7 @@ public struct InfrastructureHosts: Equatable {
             let lastReportedAt: String?
             let lastReport: Report?
             let repositories: [String]?
+            let agentVersion: String?
         }
 
         let hosts: [Host]?
@@ -259,6 +317,8 @@ public enum InfrastructureControl: Equatable {
     case remove(kind: InfrastructureKind, accountID: String)
     /// Mints an enrolment token under the account `ownerID` (Owned), with the user-data a machine boots with.
     case mintEnrolmentToken(ownerID: String)
+    /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
+    case saveEnvironment(InfrastructureEnvironmentSave)
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -268,6 +328,7 @@ public enum InfrastructureControl: Equatable {
         case let .check(_, id): Self.prefix + "provider_accounts/\(id)/check"
         case let .remove(_, id): Self.prefix + "provider_accounts/\(id)/remove"
         case .mintEnrolmentToken: Self.prefix + "hosts/enrolment_tokens"
+        case .saveEnvironment: Self.prefix + "environments"
         }
     }
 
@@ -283,6 +344,8 @@ public enum InfrastructureControl: Equatable {
             return ["kind": kind.rawValue]
         case let .mintEnrolmentToken(ownerID):
             return ["owner_id": ownerID]
+        case let .saveEnvironment(save):
+            return save.draft.body(savedBy: save.savedBy)
         }
     }
 
@@ -293,6 +356,7 @@ public enum InfrastructureControl: Equatable {
         case .check: "Couldn't check the account"
         case .remove: "Couldn't remove the account"
         case .mintEnrolmentToken: "Couldn't make an enrolment token"
+        case .saveEnvironment: "Couldn't save the environment"
         }
     }
 }
