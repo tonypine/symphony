@@ -176,11 +176,21 @@ defmodule SymphonyElixir.AgentTools.GitHub do
            :ok <- verify_push_protected_paths(context, workspace, branch, opts),
            {:ok, push_check} <- push_check_settings(context, opts),
            :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)),
-           {:ok, output} <- run_git(["push", "origin", branch], workspace, opts),
+           {:ok, output} <- push_branch_to_origin(workspace, branch, opts),
            :ok <- record_handoff(context, opts, %{branch: branch}) do
         {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
       end
     end
+  end
+
+  @doc """
+  Pushes `branch` of the repository at `workspace` to its `origin` with Symphony's own git
+  credentials, through `Workspace.safe_git/2` (or the `:git_runner` option): the push of
+  `github_push_branch` and of a remote run's accepted push (`SymphonyElixir.RemoteRuns.GitEndpoint`).
+  """
+  @spec push_branch_to_origin(Path.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def push_branch_to_origin(workspace, branch, opts) when is_binary(workspace) and is_binary(branch) do
+    run_git(["push", "origin", branch], workspace, opts)
   end
 
   @doc """

@@ -208,6 +208,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
+  defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
+  defp summary("git.push_failed", payload, _event), do: {"Branch push to GitHub failed", [text(payload, :branch)]}
   defp summary("run.finished", payload, _event), do: {"Run finished" <> suffix(": ", words(text(payload, :outcome))), [text(payload, :error)]}
 
   defp summary("run.ended", payload, _event) do

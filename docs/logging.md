@@ -66,6 +66,11 @@ When logging Codex execution lifecycle events, include:
   `needs_person=`, `playbooks=`, the attempt, `retrying` or `self-healing`, and the block's reason.
 - `Codex.AppServer`: log session start/completion/error with issue context and `session_id`.
 - `McpServer`: log JSON decode/framing failures, handler crashes, and response-send failures with MCP method, tool name, request ID, MCP session ID, payload byte size, and transport when available. Raw payload logging must stay redacted and preview-limited.
+- `RemoteRuns.GitEndpoint` (a remote run's git through Symphony): each push it passed on logs one
+  `remote_runs.git_push` line with issue context, `repo_key=`, `run_id=`, `branch=`, `head_sha=`,
+  `recorded=` (whether its ticket event was stored) and `outcome=` (`pushed`, or `failed` at error
+  level with `undone=` and `reason=` when the push to GitHub failed). A `git http-backend` that ends
+  before its answer logs `git http-backend ended before its answer exit_status=`.
 
 ## Audit Events
 

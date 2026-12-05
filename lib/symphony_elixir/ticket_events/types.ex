@@ -558,6 +558,23 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [head: :string, error: {:string, 2_000}] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A remote run's push through Symphony's git endpoint (`SymphonyElixir.RemoteRuns.GitEndpoint`):
+    # its branch pushed on to GitHub, or the GitHub push that failed and was undone in the clone.
+    # Recorded by the endpoint, never reported by the runner.
+    "git.pushed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, branch: :string, head: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "git.push_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, branch: :string, head: :string, error: {:string, 2_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
     "run.ended" => %{
       writers: [:machine],
       run_kinds: [],

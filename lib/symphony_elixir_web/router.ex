@@ -69,11 +69,14 @@ defmodule SymphonyElixirWeb.Router do
   end
 
   # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of
-  # its own run. `log: false` throughout: reports carry output.
+  # its own run. `log: false` throughout: reports carry output. Its git endpoint
+  # (`SymphonyElixirWeb.RunGitController`) reads git's request body raw.
   scope "/api/v1/runs/:run_id", SymphonyElixirWeb do
     pipe_through(:run_api)
 
     post("/reports", RunApiController, :reports, log: false)
+    get("/git/*path", RunGitController, :serve, log: false)
+    post("/git/*path", RunGitController, :serve, log: false)
   end
 
   scope "/api/v1/control", SymphonyElixirWeb do

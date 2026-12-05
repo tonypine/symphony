@@ -657,6 +657,29 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
+  @doc """
+  Keeps the spec a remote run was dispatched with (`SymphonyElixir.RemoteRuns.RunSpec.encode/1`),
+  which the Run API reads by `run_id`: the git endpoint serves the repository it names and guards
+  the push to its branch (`SymphonyElixir.RemoteRuns.GitEndpoint`).
+  """
+  @spec put_run_spec(String.t(), map()) :: :ok | {:error, term()}
+  def put_run_spec(run_id, %{} = spec) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_spec_key(run_id), spec})
+        :ok
+      end)
+    end
+  end
+
+  @doc "The spec of `run_id` (`put_run_spec/2`), nil when none was kept."
+  @spec get_run_spec(String.t()) :: map() | nil | {:error, term()}
+  def get_run_spec(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_spec(run_id) end)
+    end
+  end
+
   @doc "The record of run `run_id` in any repository, nil when there is none."
   @spec find_run(String.t()) :: map() | nil | {:error, term()}
   def find_run(run_id) when is_binary(run_id) do
@@ -3799,10 +3822,18 @@ defmodule SymphonyElixir.RunStore do
   defp rework_base_key(repo_key, issue_id), do: {:rework_base, repo_key, issue_id}
   defp run_token_key(run_id), do: {:run_token, run_id}
   defp run_reports_key(run_id), do: {:run_reports, run_id}
+  defp run_spec_key(run_id), do: {:run_spec, run_id}
 
   defp read_run_token_digest(run_id) do
     case :mnesia.read(@totals_table, run_token_key(run_id)) do
       [{@totals_table, _key, digest}] when is_binary(digest) -> digest
+      _none -> nil
+    end
+  end
+
+  defp read_run_spec(run_id) do
+    case :mnesia.read(@totals_table, run_spec_key(run_id)) do
+      [{@totals_table, _key, %{} = spec}] -> spec
       _none -> nil
     end
   end

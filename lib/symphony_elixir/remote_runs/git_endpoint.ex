@@ -1,0 +1,375 @@
+defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
+  @moduledoc """
+  Symphony's smart-HTTP git server for remote runs (`/api/v1/runs/:run_id/git/*`,
+  `SymphonyElixirWeb.RunGitController`): a runner in a sandbox holds no GitHub credential, so it
+  clones from and pushes to Symphony, which serves its own clone of the run's repository
+  (`SymphonyElixir.ManagedClone`) with `git http-backend`. The runner authenticates as on the rest
+  of the Run API, with its run token in `Authorization: Bearer` (`SymphonyElixirWeb.Plugs.RunCredential`);
+  a git client sends it with `git -c http.extraHeader="Authorization: Bearer <token>" clone <url>`.
+
+  The sandbox runs untrusted code, so only the smart protocol's three requests are served: the ref
+  advertisement (`GET info/refs?service=git-upload-pack|git-receive-pack`), a fetch
+  (`POST git-upload-pack`) and a push (`POST git-receive-pack`). A request body is spooled to a
+  temporary file as it arrives, up to a limit per service, and `git http-backend` reads it from
+  there; its answer to a fetch is streamed back as it is written.
+
+  A push is guarded before git sees it: the receive-pack commands at the head of the body are parsed
+  and `check_push/2` must allow every one, so a run updates `refs/heads/<its spec's branch>` and
+  nothing else, and never deletes it. A refusal is answered as git's own report, `ng <ref> <reason>`
+  and an `error:` line on the side band, so the client prints the reason. The objects of a push are
+  only in its pack, so whether it is a fast-forward is checked by `git receive-pack` itself, run with
+  `receive.denyNonFastForwards` and `receive.denyDeletes` (and `receive.fsckObjects`), and a first
+  push (an old id of zeros) fails there when the branch exists. Hooks are off.
+
+  Once git has moved the branch, Symphony pushes it to GitHub with its own credentials
+  (`SymphonyElixir.AgentTools.GitHub.push_branch_to_origin/3`) and records `git.pushed` on the
+  ticket. When that push fails, the branch is moved back in the clone, `git.push_failed` is
+  recorded, and the client is told its push was refused: nothing reports a push that did not reach
+  GitHub. Each outcome logs one `remote_runs.git_push` line.
+
+  The run is read from its spec (`SymphonyElixir.RunStore.get_run_spec/1`, the map
+  `SymphonyElixir.RemoteRuns.RunSpec.encode/1` returns), kept when the run was dispatched.
+  """
+
+  import Plug.Conn
+
+  require Logger
+
+  alias Plug.Conn
+  alias SymphonyElixir.AgentTools.GitHub
+  alias SymphonyElixir.{Config, RunStore, TicketEvents, Workspace}
+
+  @services ~w(git-upload-pack git-receive-pack)
+  # The most a request body may hold: a fetch's wants and haves, and a push's commands and pack.
+  @request_limits %{"git-upload-pack" => 32 * 1024 * 1024, "git-receive-pack" => 2 * 1024 * 1024 * 1024}
+  @read_bytes 1_048_576
+  # The most of a push's body read for its commands.
+  @commands_bytes 65_536
+  # Side-band packets carry at most 1000 bytes (`side-band`); a report is cut to fit.
+  @band_bytes 990
+  @flush "0000"
+  @command ~r/\A([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) (\S+)\z/
+  @protocol ~r/\Aversion=[0-2]\z/
+  @error_max 2_000
+  @backend_config [
+    {"http.uploadpack", "true"},
+    {"http.receivepack", "true"},
+    {"core.hooksPath", "/dev/null"},
+    {"receive.denyDeletes", "true"},
+    {"receive.denyNonFastForwards", "true"},
+    {"receive.fsckObjects", "true"}
+  ]
+
+  @type ref_update :: {old :: String.t(), new :: String.t(), ref :: String.t()}
+
+  @doc """
+  Serves `path` (the segments after `git/`) of run `run_id`'s repository: a ref advertisement, a
+  fetch or a guarded push (see the moduledoc). `404` for a run with no spec, a repository Symphony
+  keeps no clone of, or any other path.
+  """
+  @spec serve(Conn.t(), String.t(), [String.t()]) :: Conn.t()
+  def serve(%Conn{} = conn, run_id, path) when is_binary(run_id) and is_list(path) do
+    conn = fetch_query_params(conn)
+
+    with {:ok, run} <- run(conn, run_id),
+         {:ok, request} <- request(conn, path) do
+      serve_request(conn, run, request)
+    else
+      {:error, conn, status, message} -> send_resp(conn, status, message)
+    end
+  end
+
+  @doc """
+  Whether a run with `run_spec` may make `ref_updates`, the `{old, new, ref}` commands of a push:
+  every one must update `refs/heads/<run_spec.repo.branch>`, and none may delete it. Whether an
+  update is a fast-forward is git's to check (see the moduledoc).
+  """
+  @spec check_push(map(), [ref_update()]) :: :ok | {:refused, String.t()}
+  def check_push(%{repo: %{branch: branch}}, ref_updates) when is_list(ref_updates) do
+    allowed = "refs/heads/" <> branch
+
+    Enum.find_value(ref_updates, :ok, fn
+      {_old, _new, ref} when ref != allowed -> {:refused, "this run may push only #{allowed}, not #{ref}"}
+      {_old, new, _ref} -> if zero_id?(new), do: {:refused, "this run may not delete #{allowed}"}
+    end)
+  end
+
+  defp run(conn, run_id) do
+    with {:spec, %{ticket: %{repo_key: repo_key}} = spec} <- {:spec, RunStore.get_run_spec(run_id)},
+         {:ok, %{path: clone, workspace: %{github: github}}} when is_binary(github) <- Config.repo(repo_key) do
+      {:ok, %{run_id: run_id, spec: spec, clone: clone}}
+    else
+      {:spec, _none} -> {:error, conn, 404, "No such run"}
+      _other -> {:error, conn, 404, "The run's repository is not served"}
+    end
+  end
+
+  defp request(%Conn{method: "GET", query_params: %{"service" => service}}, ["info", "refs"]) when service in @services,
+    do: {:ok, %{service: service, method: "GET", path_info: "/info/refs", query: "service=" <> service}}
+
+  defp request(%Conn{method: "POST"}, [service]) when service in @services,
+    do: {:ok, %{service: service, method: "POST", path_info: "/" <> service, query: ""}}
+
+  defp request(conn, _path), do: {:error, conn, 404, "Not found"}
+
+  defp serve_request(conn, run, %{method: "GET"} = request) do
+    run_backend(conn, run, Map.merge(request, %{stdin: "/dev/null", size: 0}), &stream_response/2)
+  end
+
+  defp serve_request(conn, run, %{service: service} = request) do
+    spool = Path.join(System.tmp_dir!(), "symphony-run-git-#{System.unique_integer([:positive])}")
+
+    try do
+      with :ok <- content_type(conn, service),
+           {:ok, conn, size} <- spool_body(conn, spool, @request_limits[service]) do
+        answer(conn, run, Map.merge(request, %{stdin: spool, size: size}))
+      else
+        {:error, conn, status, message} -> send_resp(conn, status, message)
+      end
+    after
+      File.rm(spool)
+    end
+  end
+
+  defp content_type(conn, service) do
+    if get_req_header(conn, "content-type") == ["application/x-#{service}-request"],
+      do: :ok,
+      else: {:error, conn, 415, "Content-Type application/x-#{service}-request is required"}
+  end
+
+  defp spool_body(conn, spool, limit) do
+    File.open!(spool, [:write, :binary, :raw], &write_body(conn, &1, limit, 0))
+  end
+
+  defp write_body(conn, file, limit, size) do
+    {status, data, conn} = read_body(conn, length: @read_bytes)
+    size = size + byte_size(data)
+
+    cond do
+      size > limit -> {:error, conn, 413, "The request body is over #{limit} bytes"}
+      status == :more -> write_chunk(file, data, fn -> write_body(conn, file, limit, size) end)
+      true -> write_chunk(file, data, fn -> {:ok, conn, size} end)
+    end
+  end
+
+  defp write_chunk(file, data, next) do
+    :ok = :file.write(file, data)
+    next.()
+  end
+
+  defp answer(conn, run, %{service: "git-upload-pack"} = request), do: run_backend(conn, run, request, &stream_response/2)
+
+  defp answer(conn, run, %{service: "git-receive-pack", stdin: spool} = request) do
+    with {:ok, updates, capabilities} <- parse_commands(read_commands(spool), [], []),
+         :ok <- guard(run, updates, capabilities) do
+      run_backend(conn, run, request, &finish_push(&1, &2, run, {updates, capabilities}))
+    else
+      {:malformed, reason} -> send_resp(conn, 400, "Malformed receive-pack request: " <> reason)
+      {:refused, updates, capabilities, reason} -> refuse_push(conn, updates, capabilities, reason)
+    end
+  end
+
+  defp guard(%{spec: spec}, updates, capabilities) do
+    with {:refused, reason} <- check_push(spec, updates), do: {:refused, updates, capabilities, reason}
+  end
+
+  defp read_commands(spool) do
+    case File.open!(spool, [:read, :binary, :raw], &:file.read(&1, @commands_bytes)) do
+      {:ok, data} -> data
+      :eof -> ""
+    end
+  end
+
+  # The pkt-lines of a push up to its flush: optional `shallow <id>` lines, then `<old> <new> <ref>`,
+  # the first with the client's capabilities after a NUL.
+  defp parse_commands(@flush <> _rest, updates, capabilities), do: {:ok, Enum.reverse(updates), capabilities}
+
+  defp parse_commands(<<length::binary-size(4), rest::binary>>, updates, capabilities) do
+    with {size, ""} when size > 4 <- Integer.parse(length, 16),
+         <<line::binary-size(size - 4), rest::binary>> <- rest do
+      parse_line(String.trim_trailing(line, "\n"), rest, updates, capabilities)
+    else
+      _malformed -> {:malformed, "a pkt-line is cut short or has no valid length"}
+    end
+  end
+
+  defp parse_commands(_data, _updates, _capabilities), do: {:malformed, "the commands end without a flush"}
+
+  defp parse_line("shallow " <> _id, rest, updates, capabilities), do: parse_commands(rest, updates, capabilities)
+
+  defp parse_line(line, rest, updates, capabilities) do
+    [command | listed] = String.split(line, "\0", parts: 2)
+
+    case Regex.run(@command, command, capture: :all_but_first) do
+      [old, new, ref] -> parse_commands(rest, [{old, new, ref} | updates], capabilities ++ Enum.flat_map(listed, &String.split/1))
+      nil -> {:malformed, "a line is not a ref update"}
+    end
+  end
+
+  # `git http-backend` with the request as CGI, reading the body from `stdin` (a file), in an
+  # environment of its own: nothing of Symphony's is passed on.
+  defp run_backend(conn, %{clone: clone}, request, answer) do
+    environment = backend_environment(conn, clone, request)
+
+    inherited =
+      for {name, _value} <- System.get_env(), not List.keymember?(environment, name, 0), do: {to_charlist(name), false}
+
+    port =
+      Port.open({:spawn_executable, "/bin/sh"}, [
+        :binary,
+        :exit_status,
+        args: ["-c", ~s(exec "$0" http-backend < "$1"), git_executable(), request.stdin],
+        env: inherited ++ Enum.map(environment, fn {name, value} -> {to_charlist(name), to_charlist(value)} end)
+      ])
+
+    case read_head(port, "") do
+      {:ok, head} -> answer.(conn, {port, head})
+      {:error, exit_status} -> backend_failed(conn, exit_status)
+    end
+  end
+
+  defp backend_environment(conn, clone, request) do
+    config = Enum.with_index(@backend_config)
+
+    [
+      {"PATH", System.get_env("PATH", "/usr/bin:/bin")},
+      {"GIT_PROJECT_ROOT", clone},
+      {"GIT_HTTP_EXPORT_ALL", "1"},
+      {"GIT_CONFIG_GLOBAL", "/dev/null"},
+      {"GIT_CONFIG_SYSTEM", "/dev/null"},
+      {"GIT_TERMINAL_PROMPT", "0"},
+      {"REQUEST_METHOD", request.method},
+      {"PATH_INFO", request.path_info},
+      {"QUERY_STRING", request.query},
+      {"CONTENT_TYPE", "application/x-#{request.service}-request"},
+      {"CONTENT_LENGTH", Integer.to_string(request.size)},
+      {"HTTP_CONTENT_ENCODING", content_encoding(conn, request.service)},
+      {"HTTP_GIT_PROTOCOL", conn |> get_req_header("git-protocol") |> Enum.find("", &Regex.match?(@protocol, &1))},
+      {"GIT_CONFIG_COUNT", Integer.to_string(length(@backend_config))}
+    ] ++
+      Enum.flat_map(config, fn {{key, value}, index} -> [{"GIT_CONFIG_KEY_#{index}", key}, {"GIT_CONFIG_VALUE_#{index}", value}] end)
+  end
+
+  # A fetch's body may be gzipped; a push's is read as the bytes its commands were parsed from.
+  defp content_encoding(conn, "git-upload-pack"), do: conn |> get_req_header("content-encoding") |> List.first("")
+  defp content_encoding(_conn, "git-receive-pack"), do: ""
+
+  defp git_executable, do: Application.get_env(:symphony_elixir, :remote_runs_git_executable) || System.find_executable("git")
+
+  # The CGI headers, up to the blank line, and the body bytes read with them.
+  defp read_head(port, buffer) do
+    case :binary.split(buffer, "\r\n\r\n") do
+      [head, body] ->
+        {:ok, {parse_head(head), body}}
+
+      [_partial] ->
+        receive do
+          {^port, {:data, data}} -> read_head(port, buffer <> data)
+          {^port, {:exit_status, status}} -> {:error, status}
+        end
+    end
+  end
+
+  defp parse_head(head) do
+    headers = for line <- String.split(head, "\r\n"), [name, value] = String.split(line, ":", parts: 2), do: {String.downcase(name), String.trim(value)}
+    {statuses, headers} = Enum.split_with(headers, &(elem(&1, 0) == "status"))
+    status = Enum.find_value(statuses, 200, fn {_name, value} -> value |> String.slice(0, 3) |> String.to_integer() end)
+    {status, headers}
+  end
+
+  defp stream_response(conn, {port, {{status, headers}, body}}) do
+    {:ok, conn} = conn |> put_headers(headers) |> send_chunked(status) |> chunk(body)
+    stream_body(conn, port)
+  end
+
+  defp stream_body(conn, port) do
+    receive do
+      {^port, {:data, data}} ->
+        {:ok, conn} = chunk(conn, data)
+        stream_body(conn, port)
+
+      {^port, {:exit_status, _status}} ->
+        conn
+    end
+  end
+
+  defp collect_body(port, body) do
+    receive do
+      {^port, {:data, data}} -> collect_body(port, [body, data])
+      {^port, {:exit_status, _status}} -> IO.iodata_to_binary(body)
+    end
+  end
+
+  defp backend_failed(conn, exit_status) do
+    Logger.error("git http-backend ended before its answer exit_status=#{exit_status}")
+    send_resp(conn, 502, "git http-backend failed")
+  end
+
+  defp put_headers(conn, headers), do: Enum.reduce(headers, conn, fn {name, value}, conn -> put_resp_header(conn, name, value) end)
+
+  # The branch git moved goes on to GitHub before the client hears that its push was accepted.
+  defp finish_push(conn, {port, {{status, headers}, body}}, run, {updates, capabilities}) do
+    response = collect_body(port, body)
+
+    case Enum.find(updates, fn {_old, new, ref} -> current_id(run.clone, ref) == new end) do
+      nil -> conn |> put_headers(headers) |> send_resp(status, response)
+      update -> push_to_github(conn, run, update, {status, headers, response}, {updates, capabilities})
+    end
+  end
+
+  defp push_to_github(conn, %{spec: %{repo: %{branch: branch}}} = run, {_old, new, ref} = update, {status, headers, response}, {updates, capabilities}) do
+    case GitHub.push_branch_to_origin(run.clone, branch, git_runner: Application.get_env(:symphony_elixir, :remote_runs_github_git_runner)) do
+      {:ok, _output} ->
+        record(run, "git.pushed", %{run_id: run.run_id, branch: branch, head: new}, {:info, "pushed"})
+        conn |> put_headers(headers) |> send_resp(status, response)
+
+      {:error, reason} ->
+        undone = undo_update(run.clone, update)
+        error = reason |> inspect() |> String.slice(0, @error_max)
+        record(run, "git.push_failed", %{run_id: run.run_id, branch: branch, head: new, error: error}, {:error, "failed undone=#{undone} reason=#{error}"})
+        refuse_push(conn, updates, capabilities, "Symphony could not push #{ref} to GitHub; it was not updated")
+    end
+  end
+
+  defp current_id(clone, ref) do
+    {output, _status} = Workspace.safe_git(["rev-parse", "--verify", "--quiet", ref], cd: clone, stderr_to_stdout: true)
+    String.trim(output)
+  end
+
+  # Moves the ref back to where it was, unless something moved it since.
+  defp undo_update(clone, {old, new, ref}) do
+    args = if zero_id?(old), do: ["update-ref", "-d", ref, new], else: ["update-ref", ref, old, new]
+    {_output, status} = Workspace.safe_git(args, cd: clone, stderr_to_stdout: true)
+    status == 0
+  end
+
+  defp record(%{run_id: run_id, spec: %{ticket: ticket}}, type, payload, {level, outcome}) do
+    result = TicketEvents.record(ticket.repo_key, ticket.issue_id, type, payload, run_id: run_id)
+
+    Logger.log(
+      level,
+      "remote_runs.git_push issue_id=#{ticket.issue_id} issue_identifier=#{Map.get(ticket, :identifier)} repo_key=#{ticket.repo_key} " <>
+        "run_id=#{run_id} branch=#{payload.branch} head_sha=#{payload.head} recorded=#{match?({:ok, _event}, result)} outcome=#{outcome}"
+    )
+  end
+
+  # git's own answer to a refused push: `unpack ok`, then `ng <ref> <reason>` for every update, on
+  # side band 1 with the reason on band 2 when the client asked for a side band.
+  defp refuse_push(conn, updates, capabilities, reason) do
+    report = pkt_line("unpack ok\n") <> Enum.map_join(updates, fn {_old, _new, ref} -> pkt_line("ng #{ref} #{reason}\n") end) <> @flush
+    side_band? = Enum.any?(capabilities, &(&1 in ["side-band", "side-band-64k"]))
+    body = if side_band?, do: band(2, "error: #{reason}\n") <> band(1, report) <> @flush, else: report
+
+    conn
+    |> put_resp_header("content-type", "application/x-git-receive-pack-result")
+    |> put_resp_header("cache-control", "no-cache")
+    |> send_resp(200, body)
+  end
+
+  defp band(number, <<piece::binary-size(@band_bytes), rest::binary>>) when rest != "", do: band(number, piece) <> band(number, rest)
+  defp band(number, data), do: pkt_line(<<number>> <> data)
+
+  defp pkt_line(data), do: (byte_size(data) + 4) |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(4, "0") |> Kernel.<>(data)
+
+  defp zero_id?(id), do: String.trim(id, "0") == ""
+end
