@@ -148,7 +148,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
-  alias SymphonyElixir.PhaseSteps.Transcript
+  alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
   alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaDriver.Pages
   alias SymphonyElixir.QaPreCheck
@@ -334,11 +334,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
         phase: job.issue.state,
         run_id: Map.get(job, :run_id),
         workspace: worktree,
-        worker_host: nil,
+        sink: LocalSink,
         steps: expanded,
         answer_dir: tmp_dir
       }
-      |> Map.merge(for {:qa_step_runner, runner} <- opts, into: %{}, do: {:runner, runner})
+      |> Map.merge(for {:qa_step_runner, runner} <- opts, into: %{}, do: {:command_runner, runner})
 
     %{
       agent_module: agent_module,

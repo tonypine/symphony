@@ -76,7 +76,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         run_id: "run-steps",
         workspace: ctx.workspace,
         changes: @changed,
-        runner: runner(results),
+        command_runner: runner(results),
         on_step: &send(parent, {:notice, &1})
       },
       extra
@@ -101,6 +101,97 @@ defmodule SymphonyElixir.PhaseStepsTest do
   end
 
   defp events(type), do: @issue_id |> TicketEvents.query(types: [type], limit: 200) |> Enum.sort_by(& &1.seq)
+
+  # A sink that keeps what the walker records in memory (`context.sink_store`, an Agent) and answers
+  # its step events from it, as a remote runner's does with no ledger of its own.
+  defmodule TestSink do
+    @behaviour SymphonyElixir.PhaseSteps.StepSink
+
+    @impl true
+    def record_event(%{sink_store: store}, type, payload, opts) do
+      Agent.update(store, fn state ->
+        seq = length(state.events) + 1
+
+        event = %{
+          id: "event-#{seq}",
+          seq: seq,
+          at: DateTime.add(~U[2026-12-05 10:00:00.000000Z], seq, :second),
+          type: type,
+          payload: payload,
+          run_id: "run-steps",
+          actor: %{kind: :machine},
+          artifacts: Keyword.fetch!(opts, :artifacts),
+          head_sha: Keyword.get(opts, :head_sha)
+        }
+
+        %{state | events: state.events ++ [event]}
+      end)
+    end
+
+    @impl true
+    def keep_artifact(%{sink_store: store}, bytes, meta) do
+      Agent.get_and_update(store, fn state ->
+        id = "artifact-#{length(state.artifacts) + 1}"
+        {[id], %{state | artifacts: state.artifacts ++ [{id, bytes, meta}]}}
+      end)
+    end
+
+    @impl true
+    def step_events(%{sink_store: store}), do: Agent.get(store, & &1.events)
+  end
+
+  describe "a walk recorded through a sink" do
+    setup do
+      %{store: start_supervised!({Agent, fn -> %{events: [], artifacts: []} end})}
+    end
+
+    test "two machine steps record their start and end, and keep their output, through the sink alone", %{store: store} = ctx do
+      context = context(ctx, passing(), %{sink: TestSink, sink_store: store})
+      steps = steps()
+
+      assert {:turn, %{id: "handoff"}, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "build"), context)
+
+      state = Agent.get(store, & &1)
+      assert Enum.map(state.events, &{&1.type, &1.payload.step_id}) == [{"step.started", "build"}, {"step.completed", "build"}, {"step.started", "tests"}, {"step.completed", "tests"}]
+      assert [%{artifacts: [first]}, %{artifacts: [second]}] = Enum.filter(state.events, &(&1.type == "step.completed"))
+      assert [{^first, "$ make build\nbuilt\n", build_meta}, {^second, "$ make test\n", %{label: "Tests output"}}] = state.artifacts
+      assert build_meta == %{kind: "step_output", label: "Build output", extension: ".log"}
+      assert events("step.started") == []
+    end
+
+    test "a failed tier's failed files feed the next pass through the sink's events alone", %{store: store} = ctx do
+      results = :counters.new(1, [])
+
+      context =
+        box_context(
+          ctx,
+          fn _command ->
+            :counters.add(results, 1, 1)
+            if :counters.get(results, 1) == 1, do: {:ok, {"boom\n", 2}}, else: {:ok, {"", 0}}
+          end,
+          %{sink: TestSink, sink_store: store}
+        )
+
+      assert run_box(context, "tests_last_failures") == :skipped
+      assert {:failed, _output} = run_box(context, "tests_changed")
+      assert Enum.any?(Agent.get(store, & &1.events), &match?(%{payload: %{step_id: "tests_changed", failed_files: ["test/a_test.exs"]}}, &1))
+      assert run_box(context, "tests_last_failures") == :passed
+      assert Enum.map(box_runs(), &elem(&1, 0)) == ["run-tests test/a_test.exs", "run-tests test/a_test.exs"]
+      assert events("step.completed") == []
+    end
+
+    test "a step paused on an answered Question and a run a restart interrupted are read from the sink's events", %{store: store} = ctx do
+      context = context(ctx, passing(), %{sink: TestSink, sink_store: store})
+      steps = steps()
+
+      assert PhaseSteps.resume_point(steps, context) == nil
+      assert PhaseSteps.restart_point(steps, context) == nil
+
+      TestSink.record_event(context, "step.started", %{step_id: "build", title: "Build", mode: "machine"}, artifacts: [])
+      assert PhaseSteps.resume_point(steps, context) == nil
+      assert PhaseSteps.restart_point(steps, context) == nil
+    end
+  end
 
   defp run_record(run_id, attrs) do
     Map.merge(
@@ -234,7 +325,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert Enum.sort(changes.changed) == [".github/workflows/broken.yml", ".github/workflows/gate.yml", ".github/workflows/list.yaml"]
 
       runner = fn _command, _env, _ms -> {:ok, {"Y\t%%%\n", 0}} end
-      refute Map.has_key?(PhaseSteps.changes(%{workspace: ctx.workspace, runner: runner}), :workflows)
+      refute Map.has_key?(PhaseSteps.changes(%{workspace: ctx.workspace, command_runner: runner}), :workflows)
     end
 
     test "the environment names the changed test files and Swift test targets, and every Swift test when none", _ctx do
@@ -257,7 +348,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       log =
         capture_log(fn ->
           failing = fn _command, _env, _timeout -> {:ok, {"fatal", 128}} end
-          assert PhaseSteps.changes(%{workspace: ctx.workspace, runner: failing}) == @unchanged
+          assert PhaseSteps.changes(%{workspace: ctx.workspace, command_runner: failing}) == @unchanged
         end)
 
       assert log =~ "could not read the changed files"
@@ -300,7 +391,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         if command =~ "merge-base", do: {:ok, {listing, 0}}, else: answer.(command)
       end
 
-      context = ctx |> context(%{}, Map.merge(%{runner: runner, manifest: @box_manifest, steps: box_steps()}, extra)) |> Map.delete(:on_step)
+      context = ctx |> context(%{}, Map.merge(%{command_runner: runner, manifest: @box_manifest, steps: box_steps()}, extra)) |> Map.delete(:on_step)
       Map.put(context, :changes, PhaseSteps.changes(context))
     end
 
@@ -989,7 +1080,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
           assert String.length(PhaseSteps.prompt_section(step(steps, "code"), %{step: step(steps, "lint"), output: output})) < 20_000
         end)
 
-      assert log =~ "could not keep the output of lint"
+      assert log =~ "could not keep Lint output"
       assert [%{artifacts: []}] = events("step.completed")
     end
 
@@ -998,7 +1089,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       on_exit(fn -> System.delete_env("LINEAR_API_KEY") end)
 
       steps = steps([%{"id" => "code", "mode" => "delegated"}, %{"id" => "env", "mode" => "machine", "command" => "echo key=${LINEAR_API_KEY:-unset} files=$SYMPHONY_CHANGED_ELIXIR_FILES; pwd"}])
-      context = context(ctx, %{}) |> Map.delete(:runner)
+      context = context(ctx, %{}) |> Map.delete(:command_runner)
 
       assert {:end, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "env"), context)
       assert [%{artifacts: [artifact_id]}] = events("step.completed")

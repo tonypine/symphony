@@ -20,7 +20,7 @@ defmodule SymphonyElixir.PhaseSteps do
   (`SymphonyElixir.AgentEnv`'s allow-list), plus the changed files of the workspace
   (`SYMPHONY_CHANGED_ELIXIR_FILES`, the Elixir source files and never `mix.lock`,
   `SYMPHONY_CHANGED_TEST_FILES`, `SYMPHONY_CHANGED_SWIFT_TEST_FILTER`). It records `step.started` and `step.completed` on the
-  ticket's ledger (`SymphonyElixir.TicketEvents`), the output kept as a `step_output` artifact. A
+  ticket's ledger through the context's sink (`SymphonyElixir.PhaseSteps.StepSink`), the output kept as a `step_output` artifact. A
   machine step has no agent session, so its output is all of its record.
 
   The outcome picks the next step (`run_machine_steps/3`):
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
-  alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
+  alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, LocalSink, StepAnswer, Transcript, WindowTests}
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TransitionGuard, Workspace}
   alias SymphonyElixir.StepList.Step, as: ListStep
 
@@ -171,7 +171,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @typedoc """
   What a machine step runs for: the ticket (`repo_key`, `issue_id`, `identifier`, `phase`), the run
   (`run_id`), the workspace and its host, the changed files (`changes/1`), the command runner
-  (`runner`, default the workspace's), the options its output is kept with (`artifact_opts`), who
+  (`command_runner`, default the workspace's), where it records and reads (`sink`, a `SymphonyElixir.PhaseSteps.StepSink`, default `LocalSink`), the options its output is kept with (`artifact_opts`), who
   hears the step start and end (`on_step`), on an agent step the lines of its turns so far
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
@@ -185,11 +185,11 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:identifier) => String.t() | nil,
           optional(:phase) => String.t() | nil,
           optional(:run_id) => String.t() | nil,
-          optional(:worker_host) => String.t() | nil,
           optional(:base_branch) => String.t() | nil,
           optional(:changes) => changes(),
           optional(:steps) => [step()],
-          optional(:runner) => (String.t(), map(), pos_integer() -> runner_result()),
+          optional(:sink) => module(),
+          optional(:command_runner) => (String.t(), map(), pos_integer() -> runner_result()),
           optional(:artifact_opts) => [Artifacts.ingest_opt()],
           optional(:on_step) => (notice() -> term()),
           optional(:transcript_lines) => [Transcript.line()],
@@ -494,8 +494,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp command_line(commands), do: String.slice(Enum.join(commands, " && "), 0, @command_max)
 
   defp step_events(context) do
-    events = with {:error, _reason} <- RunStore.list_ticket_events(context.issue_id, []), do: []
-    Enum.filter(events, &(&1.type in ["step.started", "step.completed"] and &1.actor.kind == :machine))
+    Enum.filter(sink(context).step_events(context), &(&1.type in ["step.started", "step.completed"] and &1.actor.kind == :machine))
   end
 
   defp reusable_command?(command, context),
@@ -1122,7 +1121,7 @@ defmodule SymphonyElixir.PhaseSteps do
   """
   @spec resume_point([step()], context()) :: {step(), Questions.question()} | nil
   def resume_point(steps, context) when is_list(steps) do
-    with [_ | _] = events <- RunStore.list_ticket_events(context.issue_id, []),
+    with [_ | _] = events <- sink(context).step_events(context),
          [_ | _] = step_events <- Enum.filter(events, &(&1.type in ["step.started", "step.completed"])),
          %{type: "step.completed", payload: %{outcome: "paused", step_id: id, question_id: question_id}} <-
            Enum.max_by(step_events, &{DateTime.to_unix(&1.at, :microsecond), &1.seq}),
@@ -1163,7 +1162,7 @@ defmodule SymphonyElixir.PhaseSteps do
   """
   @spec restart_point([step()], context()) :: restart() | nil
   def restart_point(steps, context) when is_list(steps) do
-    with [_ | _] = events <- RunStore.list_ticket_events(context.issue_id, []),
+    with [_ | _] = events <- sink(context).step_events(context),
          %{type: type, run_id: run_id} = last when type in ["step.started", "step.completed"] and is_binary(run_id) <- newest_mark(events),
          %{} = run <- interrupted_run(context, run_id),
          %_{} = step <- Enum.find(steps, &(&1.id == Map.get(last.payload, :step_id))),
@@ -1296,11 +1295,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp step_payload(%_{id: id, title: title, mode: mode}), do: %{step_id: id, title: title, mode: mode}
 
   defp record(context, type, payload, artifacts, opts \\ []) do
-    with {:error, reason} <- TicketEvents.record(context.repo_key, context.issue_id, type, payload, [run_id: Map.get(context, :run_id), artifacts: artifacts] ++ opts) do
-      Logger.warning("Step runner could not record #{type} for #{ticket_name(context)}: #{inspect(reason)}")
-    end
-
-    :ok
+    sink(context).record_event(context, type, payload, [artifacts: artifacts] ++ opts)
   end
 
   defp output_artifact(output, step, context), do: keep_artifact(output, ".log", "step_output", "output", step, context)
@@ -1313,25 +1308,8 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  defp keep_artifact(bytes, extension, kind, name, step, context) do
-    path = Path.join(System.tmp_dir!(), "symphony-step-#{step.id}-#{System.unique_integer([:positive])}#{extension}")
-    meta = %{repo_key: context.repo_key, issue_id: context.issue_id, run_id: Map.get(context, :run_id), kind: kind, label: "#{step.title} #{name}"}
-
-    try do
-      File.write!(path, bytes)
-
-      case Artifacts.ingest(path, meta, Map.get(context, :artifact_opts, [])) do
-        {:ok, %{id: id}} ->
-          [id]
-
-        {:error, reason} ->
-          Logger.warning("Step runner could not keep the #{name} of #{step.id} for #{ticket_name(context)}: #{inspect(reason)}")
-          []
-      end
-    after
-      File.rm(path)
-    end
-  end
+  defp keep_artifact(bytes, extension, kind, name, step, context),
+    do: sink(context).keep_artifact(context, bytes, %{kind: kind, label: "#{step.title} #{name}", extension: extension})
 
   # The last `max` bytes of `text`, from the first whole character on.
   defp tail(text, max) when byte_size(text) <= max, do: text
@@ -1346,10 +1324,12 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
+  defp sink(context), do: Map.get(context, :sink, LocalSink)
+
   defp runner(context) do
-    case Map.get(context, :runner) do
+    case Map.get(context, :command_runner) do
       runner when is_function(runner, 3) -> runner
-      nil -> &Workspace.run_step_command(&1, context.workspace, Map.get(context, :worker_host), &2, &3)
+      nil -> &Workspace.run_step_command(&1, context.workspace, nil, &2, &3)
     end
   end
 end

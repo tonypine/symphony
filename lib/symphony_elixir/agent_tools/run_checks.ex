@@ -105,7 +105,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   defp changed_files(ticket, workspace, runner) do
     base_branch = Config.base_branch(ticket.repo_key)
     context = %{repo_key: ticket.repo_key, issue_id: ticket.issue_id, workspace: workspace, base_branch: base_branch}
-    context = if runner, do: Map.put(context, :runner, &runner.(&1, workspace, &2, &3)), else: context
+    context = if runner, do: Map.put(context, :command_runner, &runner.(&1, workspace, &2, &3)), else: context
     PhaseSteps.changes(context).existing
   end
 

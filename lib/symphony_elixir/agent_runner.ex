@@ -42,6 +42,7 @@ defmodule SymphonyElixir.AgentRunner do
     PathUnlock,
     Pauses,
     PhaseSteps,
+    PhaseSteps.LocalSink,
     PhaseSteps.StepAnswer,
     PhaseSteps.Transcript,
     PromptBuilder,
@@ -1643,17 +1644,17 @@ defmodule SymphonyElixir.AgentRunner do
       phase: issue.state,
       run_id: Keyword.get(opts, :run_id),
       workspace: workspace,
-      worker_host: worker_host,
+      sink: LocalSink,
       base_branch: Config.base_branch(repo_key),
       ci_failure: Keyword.get(opts, :ci_failure),
       pr_conflict: Keyword.get(opts, :pr_conflict),
       pr_url: Map.get(run_context, :dispatch_pr_url),
-      runner: Keyword.get(opts, :step_command_runner),
+      command_runner: Keyword.get(opts, :step_command_runner) || (&Workspace.run_step_command(&1, workspace, worker_host, &2, &3)),
       failed_check_opts: Keyword.get(opts, :failed_check_opts),
       manifest: Map.get(Map.get(run_context, :walk) || %{}, :manifest),
       host: local_host()
     }
-    |> Map.reject(fn {key, value} -> key in [:runner, :failed_check_opts] and is_nil(value) end)
+    |> Map.reject(fn {key, value} -> key in [:failed_check_opts] and is_nil(value) end)
   end
 
   # A walk's turn records its step's start, and an orchestrated step's earlier answer is removed;

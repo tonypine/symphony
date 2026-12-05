@@ -107,7 +107,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
         changes: changes(),
         ci_failure: failure(checks),
         pr_url: @pr_url,
-        runner: runner(Map.get(overrides, :answers, %{})),
+        command_runner: runner(Map.get(overrides, :answers, %{})),
         failed_check_opts: [read: reads(jobs)] ++ Map.get(overrides, :opts, [])
       },
       Map.drop(overrides, [:answers, :opts])
