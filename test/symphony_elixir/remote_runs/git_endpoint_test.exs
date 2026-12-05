@@ -25,13 +25,13 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     {"GIT_TERMINAL_PROMPT", "0"}
   ]
 
-  setup do
+  setup context do
     root = Path.join(System.tmp_dir!(), "symphony-git-endpoint-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
     previous = Map.new([Endpoint, :managed_clone_url_base, :remote_runs_github_git_runner, :remote_runs_git_executable], &{&1, Application.get_env(:symphony_elixir, &1)})
     Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
 
-    origin = origin!(root)
+    origin = origin!(root, context[:push_check])
     write_symphony!(root)
     clone = Path.join([root, "clones", "acme/web"])
     :ok = ManagedClone.sync("web", "acme/web", clone)
@@ -210,6 +210,74 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
 
       refute_received {:github_push, _args, _cd}
     end
+
+    test "an added line that starts with ++ is scanned too", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+      File.write!(Path.join(work, "notes.txt"), "++ ghp_" <> String.duplicate("A", 36) <> "\n")
+      git!(work, ["add", "notes.txt"])
+      git!(work, ["commit", "-q", "-m", "notes"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "it adds a line that looks like a secret"
+      end)
+    end
+
+    test "what the base gained after the branch left it is not the branch's", %{root: root, url: url, token: token, origin: origin} do
+      work = clone_and_commit!(root, url, token)
+      seed = Path.join(root, "seed")
+      File.write!(Path.join(seed, "fixture.txt"), "ghp_" <> String.duplicate("B", 36) <> "\n")
+      git!(seed, ["add", "fixture.txt"])
+      git!(seed, ["commit", "-q", "-m", "fixture"])
+      git!(seed, ["push", "-q", origin, "main"])
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, _args, _cd}
+    end
+  end
+
+  describe "the push check, proved from the run's recorded steps" do
+    @describetag push_check: true
+
+    test "a push whose checks have not passed at its head is refused", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      record_step!("fast_checks", "passed", String.duplicate("c", 40))
+      record_step!("types", "failed", head)
+      File.mkdir_p!(Path.join(work, "tmp"))
+      File.write!(Path.join(work, "tmp/push-check"), head <> " pass\n")
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "the push check is not proved: the run's fast_checks and types steps have not passed at #{head}"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+    end
+
+    test "a push whose check steps passed at its head is pushed", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      record_step!("fast_checks", "passed", head)
+      record_step!("types", "passed", head)
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, ["push", "origin", @branch], ^clone}
+      assert [%{payload: %{head: ^head}}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
+    end
+
+    test "a run whose spec has no types step needs only fast_checks", %{root: root, url: url, token: token} do
+      :ok = put_spec("run-1", "web", [%{id: "fast_checks"}])
+      work = clone_and_commit!(root, url, token)
+      record_step!("fast_checks", "passed", rev!(work, "HEAD"))
+
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, _args, _cd}
+    end
   end
 
   describe "what a run can fetch" do
@@ -224,6 +292,17 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert "refs/heads/main" in refs
       assert "refs/remotes/origin/main" in refs
       refute Enum.any?(refs, &String.contains?(&1, "sy-2"))
+    end
+
+    test "protocol v2 is not served, so a hidden branch's commit cannot be asked for by id", %{root: root, url: url, token: token, clone: clone} do
+      hidden = clone |> git!(["commit-tree", "main^{tree}", "-p", "main", "-m", "another ticket's work"]) |> String.trim()
+      git!(clone, ["update-ref", "refs/heads/sy-2", hidden])
+      work = clone_and_commit!(root, url, token)
+
+      assert {output, status} = git(work, token, ["-c", "protocol.version=2", "fetch", "origin", hidden])
+      assert status != 0, output
+      assert {_output, status} = System.cmd("git", ["-C", work, "cat-file", "-e", hidden], env: @git_env, stderr_to_stdout: true)
+      assert status != 0
     end
   end
 
@@ -320,12 +399,19 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     end
   end
 
-  defp put_spec(run_id, repo_key) do
+  defp put_spec(run_id, repo_key, steps \\ [%{id: "fast_checks"}, %{id: "types"}]) do
     RunStore.put_run_spec(run_id, %{
       run_id: run_id,
       ticket: %{repo_key: repo_key, issue_id: @issue_id, identifier: "SY-1"},
-      repo: %{git_url: "unused", base_commit: "unused", branch: @branch}
+      repo: %{git_url: "unused", base_commit: "unused", branch: @branch},
+      steps: steps
     })
+  end
+
+  defp record_step!(step_id, outcome, head) do
+    payload = %{step_id: step_id, title: step_id, mode: "machine", outcome: outcome}
+    payload = if outcome == "failed", do: Map.merge(payload, %{returns_to: "code", returns_to_title: "Write the code", reason: "a check failed"}), else: payload
+    {:ok, _event} = TicketEvents.record("web", @issue_id, "step.completed", payload, run_id: "run-1", head_sha: head)
   end
 
   defp pkt(line), do: (byte_size(line) + 4) |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(4, "0") |> Kernel.<>(line)
@@ -351,14 +437,15 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
   defp rev!(dir, ref), do: dir |> git!(["rev-parse", ref]) |> String.trim()
 
   # GitHub's stand-in: the bare repository the managed clone is made from.
-  defp origin!(root) do
+  defp origin!(root, push_check) do
     origin = Path.join([root, "remotes", "acme/web.git"])
     seed = Path.join(root, "seed")
     File.mkdir_p!(Path.dirname(origin))
     git!(root, ["init", "-q", "--bare", "-b", "main", origin])
     git!(root, ["init", "-q", "-b", "main", seed])
     File.write!(Path.join(seed, "README.md"), "hello\n")
-    File.write!(Path.join(seed, "WORKFLOW.md"), "Work the ticket.\n")
+    front_matter = if push_check, do: "---\npush_check:\n  command: make check\n---\n", else: ""
+    File.write!(Path.join(seed, "WORKFLOW.md"), front_matter <> "Work the ticket.\n")
     git!(seed, ["add", "README.md", "WORKFLOW.md"])
     git!(seed, ["commit", "-q", "-m", "seed"])
     git!(seed, ["push", "-q", origin, "main"])

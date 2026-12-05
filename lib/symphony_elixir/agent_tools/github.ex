@@ -184,7 +184,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   (`context.command_security.origin_url`); the branch changes no protected path but those a
   person's decision unlocked (`opts[:unlocked_paths]`) and adds no line matching a secret pattern
   (`SecretScanner`), both since the remote's base branch and the branch's remote copy; and the
-  repo's push check passes (`PushCheck`). Git runs through `Workspace.safe_git/2` (or the
+  repo's push check passes (`PushCheck`): from its result file in `workspace`, or, given
+  `opts[:proved_heads]`, at one of those heads (`PushCheck.verify_proved/4`). Git runs through `Workspace.safe_git/2` (or the
   `:git_runner` option). The push of `github_push_branch` and of a remote run's accepted push
   (`SymphonyElixir.RemoteRuns.GitEndpoint`).
   """
@@ -194,8 +195,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          :ok <- verify_push_urls(context, workspace, opts),
          :ok <- verify_push_contents(context, workspace, branch, opts),
          {:ok, push_check} <- push_check_settings(context, opts),
-         :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)) do
+         :ok <- verify_push_check(workspace, branch, push_check, opts) do
       run_git(["push", "origin", branch], workspace, opts)
+    end
+  end
+
+  defp verify_push_check(workspace, branch, push_check, opts) do
+    case Keyword.fetch(opts, :proved_heads) do
+      {:ok, heads} -> PushCheck.verify_proved(branch, push_check, heads, &run_git(&1, workspace, opts))
+      :error -> PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts))
     end
   end
 
@@ -515,15 +523,34 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  # The lines the push adds to what the remote already has (the branch's remote copy, else the base
-  # branch) hold no secret pattern.
+  # The lines the push adds to what the remote already has (the branch's remote copy, else where
+  # the branch left the base branch) hold no secret pattern.
   defp verify_push_secrets(context, workspace, branch, heads, opts) do
-    from = heads.branch_sha || heads.base_sha
-
-    with {:ok, diff} <- run_git(["diff", "--no-color", "--no-ext-diff", "--unified=0", from, "refs/heads/#{branch}"], workspace, opts) do
-      added = for "+" <> line <- String.split(diff, "\n"), not String.starts_with?(line, "++"), do: line
-      SecretScanner.reject_if_secret_pattern(Enum.join(added, "\n"), context, "github_push_branch", "diff", opts)
+    with {:ok, from} <- secret_scan_start(workspace, branch, heads, opts),
+         {:ok, diff} <- run_git(["diff", "--no-color", "--no-ext-diff", "--unified=0", from, "refs/heads/#{branch}"], workspace, opts) do
+      SecretScanner.reject_if_secret_pattern(added_lines(diff), context, "github_push_branch", "diff", opts)
     end
+  end
+
+  defp secret_scan_start(_workspace, _branch, %{branch_sha: branch_sha}, _opts) when is_binary(branch_sha), do: {:ok, branch_sha}
+
+  defp secret_scan_start(workspace, branch, %{base_sha: base_sha}, opts) do
+    with {:ok, output} <- run_git(["merge-base", base_sha, "refs/heads/#{branch}"], workspace, opts), do: {:ok, String.trim(output)}
+  end
+
+  # The `+` lines of a diff's hunks; a file's `+++ ` header comes before its first hunk.
+  defp added_lines(diff) do
+    diff
+    |> String.split("\n")
+    |> Enum.reduce({:header, []}, fn
+      "diff --git " <> _rest, {_state, added} -> {:header, added}
+      "@@" <> _rest, {_state, added} -> {:hunk, added}
+      "+" <> line, {:hunk, added} -> {:hunk, [line | added]}
+      _line, acc -> acc
+    end)
+    |> elem(1)
+    |> Enum.reverse()
+    |> Enum.join("\n")
   end
 
   # Read from the remote itself: the agent can rewrite its own `refs/remotes/origin/*`.

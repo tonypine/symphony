@@ -5654,10 +5654,14 @@ Scoped GitHub tool extension contract:
   write-protected workspace path itself, except files identical to the
   branch's `origin` copy.
   It MUST also refuse a push that adds a line matching a secret pattern to
-  what the remote already has (the branch's `origin` copy, else the base
-  branch). A remote run's push through Symphony's git endpoint passes the same
-  guards before Symphony pushes it to GitHub; a refused one is undone in
-  Symphony's clone and refused to the run's git client with the reason.
+  what the remote already has (the branch's `origin` copy, else where the
+  branch left the base branch). A remote run's push through Symphony's git
+  endpoint passes the same guards before Symphony pushes it to GitHub, except
+  that its push check is proved from the run's recorded check steps
+  (`fast_checks`, and `types` when the run has it, passed at the pushed head),
+  never from a file in the clone; a refused one is undone in Symphony's clone
+  and refused to the run's git client with the reason. The endpoint serves
+  fetches at git protocol v0 or v1 only.
 - For both, a write-protected path includes the files a symlink inside one
   points at (`.agents/skills/pull -> ../../priv/skills/pull` protects
   `priv/skills/pull`). Both MUST read the base and branch heads from the remote

@@ -29,8 +29,13 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   client is told its push was refused and why: nothing reports a push that did not reach GitHub.
   Each outcome logs one `remote_runs.git_push` line.
 
+  The push check (`push_check` in the repo's WORKFLOW.md) is proved from what Symphony recorded,
+  never from a file in the clone: the run's `fast_checks` step, and its `types` step when the spec
+  has one, passed (`step.completed`) at the head being pushed.
+
   A run sees only its own branch and the base branch, in the clone and as `origin`'s
-  (`transfer.hideRefs`): never another ticket's branch.
+  (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
+  only, where a client may ask only for what was advertised.
 
   The run is read from its spec (`SymphonyElixir.RunStore.get_run_spec/1`, the map
   `SymphonyElixir.RemoteRuns.RunSpec.encode/1` returns), kept when the run was dispatched.
@@ -54,7 +59,9 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   @band_bytes 990
   @flush "0000"
   @command ~r/\A([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) (\S+)\z/
-  @protocol ~r/\Aversion=[0-2]\z/
+  # Protocol v2 lets a fetch ask for any object by id, past `transfer.hideRefs`; v0 and v1 only.
+  @protocol ~r/\Aversion=[01]\z/
+  @check_steps ["fast_checks", "types"]
   @error_max 2_000
   @backend_config [
     {"http.uploadpack", "true"},
@@ -329,9 +336,11 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   defp push_to_github(conn, %{spec: %{repo: %{branch: branch}}} = run, {_old, new, ref} = update, {status, headers, response}, {updates, capabilities}) do
+    pushed = current_id(run.clone, "refs/heads/#{branch}")
+
     case GitHub.push_branch_to_origin(push_context(run), run.clone, branch, push_options(run)) do
       {:ok, _output} ->
-        record(run, "git.pushed", %{run_id: run.run_id, branch: branch, head: new}, {:info, "pushed"})
+        record(run, "git.pushed", %{run_id: run.run_id, branch: branch, head: pushed}, {:info, "pushed"})
         conn |> put_headers(headers) |> send_resp(status, response)
 
       {:error, reason} ->
@@ -344,6 +353,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   defp describe_refusal({:protected_paths_changed, files}), do: "it changes protected paths (#{Enum.join(files, ", ")})"
   defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
+
+  defp describe_refusal({:push_check_required, _why, %{"head" => head}}),
+    do: "the push check is not proved: the run's #{Enum.join(@check_steps, " and ")} steps have not passed at #{head}"
+
   defp describe_refusal(_reason), do: "Symphony could not push it to GitHub"
 
   # The session `github_push_branch` would have: the run's ticket, Symphony's clone as the workspace,
@@ -357,10 +370,28 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     }
   end
 
-  defp push_options(%{spec: %{ticket: ticket}}) do
+  defp push_options(%{spec: %{ticket: ticket}} = run) do
     unlocked = %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier)} |> PathUnlock.grants() |> PathUnlock.paths()
-    [unlocked_paths: unlocked, git_runner: Application.get_env(:symphony_elixir, :remote_runs_github_git_runner)]
+    git_runner = Application.get_env(:symphony_elixir, :remote_runs_github_git_runner)
+    [unlocked_paths: unlocked, proved_heads: proved_heads(run), git_runner: git_runner]
   end
+
+  # The heads at which the run's check steps all passed, from the steps the run reported
+  # (`step.completed`): `fast_checks`, and `types` when the run's spec has it. Nothing the
+  # sandbox writes into the clone counts.
+  defp proved_heads(%{run_id: run_id, spec: %{ticket: ticket} = spec}) do
+    required = Enum.filter(@check_steps, &(&1 == "fast_checks" or &1 in spec_step_ids(spec)))
+
+    events = with {:error, _reason} <- TicketEvents.query(ticket.issue_id, types: ["step.completed"], run_id: run_id, limit: :all), do: []
+
+    events
+    |> Enum.filter(&(is_binary(&1.head_sha) and &1.payload[:outcome] == "passed" and &1.payload[:step_id] in required))
+    |> Enum.group_by(& &1.head_sha, & &1.payload[:step_id])
+    |> Enum.filter(fn {_head, passed} -> Enum.all?(required, &(&1 in passed)) end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp spec_step_ids(spec), do: spec |> Map.get(:steps, []) |> Enum.map(&Map.get(&1, :id))
 
   defp current_id(clone, ref) do
     {output, _status} = Workspace.safe_git(["rev-parse", "--verify", "--quiet", ref], cd: clone, stderr_to_stdout: true)
