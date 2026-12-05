@@ -9,7 +9,7 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, RunStore, TicketEvents}
+  alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -43,4 +43,49 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   @impl true
   def step_events(context), do: with({:error, _reason} <- RunStore.list_ticket_events(context.issue_id, []), do: [])
+
+  @impl true
+  def read_ticket_events(context) do
+    case RunStore.list_ticket_events(context.issue_id, []) do
+      events when is_list(events) -> {:ok, events}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  def unproved_checks(context), do: TicketJourney.unproved(context.issue_id)
+
+  @impl true
+  def refuse_checks(context, checks), do: ChecksHold.refused(context.repo_key, context.issue_id, checks, %{run_id: Map.get(context, :run_id)})
+
+  @impl true
+  def find_agent_completion(context, step_id, since) do
+    opts = [types: ["step.completed"], since: DateTime.add(since, -1, :microsecond), limit: 200]
+    opts = if run_id = Map.get(context, :run_id), do: Keyword.put(opts, :run_id, run_id), else: opts
+
+    events = with {:error, _reason} <- TicketEvents.query(context.issue_id, opts), do: []
+
+    events
+    |> Enum.filter(&(&1.actor.kind == :agent and &1.payload.step_id == step_id))
+    |> List.last()
+  end
+
+  @impl true
+  def attach_artifacts(_context, %TicketEvents.Event{} = event, artifact_ids), do: TicketEvents.attach_artifacts(event, artifact_ids)
+
+  @impl true
+  def find_interrupted_run(context, run_id) do
+    with runs when is_list(runs) <- RunStore.list_issue_runs(context.repo_key, context.issue_id),
+         %{} = run <- Enum.find(runs, &(Map.get(&1, :run_id) == run_id)),
+         true <- RunStore.restart_interrupted?(run) and Map.get(run, :state) == context.phase do
+      run
+    else
+      _none -> nil
+    end
+  end
+
+  @impl true
+  def read_artifact(_context, artifact_id) do
+    with {:ok, path} <- Artifacts.path(artifact_id), do: File.read(path)
+  end
 end

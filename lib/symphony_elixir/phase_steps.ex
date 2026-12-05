@@ -89,11 +89,11 @@ defmodule SymphonyElixir.PhaseSteps do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, ChecksHold, Config, PromptSafety, Questions, RunStore, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{Artifacts, ChecksHold, Config, PromptSafety, Questions, TicketJourney}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
-  alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, LocalSink, StepAnswer, Transcript, WindowTests}
+  alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TransitionGuard, Workspace}
   alias SymphonyElixir.StepList.Step, as: ListStep
 
@@ -171,7 +171,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @typedoc """
   What a machine step runs for: the ticket (`repo_key`, `issue_id`, `identifier`, `phase`), the run
   (`run_id`), the workspace and its host, the changed files (`changes/1`), the command runner
-  (`command_runner`, default the workspace's), where it records and reads (`sink`, a `SymphonyElixir.PhaseSteps.StepSink`, default `LocalSink`), the options its output is kept with (`artifact_opts`), who
+  (`command_runner`, default the workspace's), where it records and reads (`sink`, a `SymphonyElixir.PhaseSteps.StepSink`; required), the options its output is kept with (`artifact_opts`), who
   hears the step start and end (`on_step`), on an agent step the lines of its turns so far
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
@@ -188,7 +188,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:base_branch) => String.t() | nil,
           optional(:changes) => changes(),
           optional(:steps) => [step()],
-          optional(:sink) => module(),
+          required(:sink) => module(),
           optional(:command_runner) => (String.t(), map(), pos_integer() -> runner_result()),
           optional(:artifact_opts) => [Artifacts.ingest_opt()],
           optional(:on_step) => (notice() -> term()),
@@ -696,14 +696,14 @@ defmodule SymphonyElixir.PhaseSteps do
   # A refusal is recorded, and the second run in a row that meets one asks the person
   # (`SymphonyElixir.ChecksHold`): a check nobody can prove must not send the ticket around for good.
   defp read_checks(context) do
-    case TicketJourney.unproved(context.issue_id) do
+    case sink(context).unproved_checks(context) do
       [] -> {:ok, {"No check of the plan waits on a test or an attachment.\n", 0}}
       checks -> refused_checks(checks, context, TicketJourney.unproved_message(checks) <> "\n")
     end
   end
 
   defp refused_checks(checks, context, output) do
-    case ChecksHold.refused(context.repo_key, context.issue_id, checks, %{run_id: Map.get(context, :run_id)}) do
+    case sink(context).refuse_checks(context, checks) do
       :retry -> {:ok, {output, 1}}
       :ask -> {:ask, output, ChecksHold.question(ticket_name(context), checks, handoff_state(context.repo_key))}
     end
@@ -712,7 +712,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp handoff_state(repo_key), do: TransitionGuard.target(:handoff, %{settings: Config.settings_for_repo!(repo_key)})
 
   defp read_findings(context) do
-    with events when is_list(events) <- RunStore.list_ticket_events(context.issue_id, []) do
+    with {:ok, events} <- sink(context).read_ticket_events(context) do
       answered = Questions.answered({:ticket, context.repo_key, context.issue_id})
 
       case Findings.read(events, answered) do
@@ -998,16 +998,7 @@ defmodule SymphonyElixir.PhaseSteps do
     id |> agent_completion(context, since) |> outcome()
   end
 
-  defp agent_completion(id, context, since) do
-    opts = [types: ["step.completed"], since: DateTime.add(since, -1, :microsecond), limit: 200]
-    opts = if run_id = Map.get(context, :run_id), do: Keyword.put(opts, :run_id, run_id), else: opts
-
-    events = with {:error, _reason} <- TicketEvents.query(context.issue_id, opts), do: []
-
-    events
-    |> Enum.filter(&(&1.actor.kind == :agent and &1.payload.step_id == id))
-    |> List.last()
-  end
+  defp agent_completion(id, context, since), do: sink(context).find_agent_completion(context, id, since)
 
   @doc """
   Puts the step's `transcript_lines` on the `step.completed` the agent recorded for `step` since
@@ -1015,9 +1006,9 @@ defmodule SymphonyElixir.PhaseSteps do
   """
   @spec keep_agent_transcript(step(), context(), DateTime.t()) :: :ok
   def keep_agent_transcript(%_{id: id} = step, context, %DateTime{} = since) do
-    with %TicketEvents.Event{} = event <- agent_completion(id, context, since),
+    with %{} = event <- agent_completion(id, context, since),
          [_ | _] = artifacts <- transcript_artifact(step, context) do
-      event |> TicketEvents.attach_artifacts(artifacts) |> attach_logged(id, context)
+      sink(context).attach_artifacts(context, event, artifacts) |> attach_logged(id, context)
     end
 
     :ok
@@ -1164,9 +1155,9 @@ defmodule SymphonyElixir.PhaseSteps do
   def restart_point(steps, context) when is_list(steps) do
     with [_ | _] = events <- sink(context).step_events(context),
          %{type: type, run_id: run_id} = last when type in ["step.started", "step.completed"] and is_binary(run_id) <- newest_mark(events),
-         %{} = run <- interrupted_run(context, run_id),
+         %{} = run <- sink(context).find_interrupted_run(context, run_id),
          %_{} = step <- Enum.find(steps, &(&1.id == Map.get(last.payload, :step_id))),
-         {:ok, point} <- point_after(steps, step, last, run) do
+         {:ok, point} <- point_after(steps, step, last, run, context) do
       point
     else
       _none -> nil
@@ -1180,47 +1171,36 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  defp interrupted_run(context, run_id) do
-    with runs when is_list(runs) <- RunStore.list_issue_runs(context.repo_key, context.issue_id),
-         %{} = run <- Enum.find(runs, &(Map.get(&1, :run_id) == run_id)),
-         true <- RunStore.restart_interrupted?(run) and Map.get(run, :state) == context.phase do
-      run
-    else
-      _none -> nil
-    end
-  end
-
-  defp point_after(_steps, step, %{type: "step.started"}, run) do
+  defp point_after(_steps, step, %{type: "step.started"}, run, _context) do
     session_id = if machine?(step), do: nil, else: Map.get(run, :session_id)
     {:ok, %{step: step, carry: nil, session_id: if(is_binary(session_id), do: session_id), mid_step: true}}
   end
 
-  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run) when outcome in ["passed", "skipped", "empty"] do
+  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run, _context) when outcome in ["passed", "skipped", "empty"] do
     with {:ok, next_step} <- next(steps, step, :passed),
          do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
   end
 
-  defp point_after(steps, %_{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run) do
+  defp point_after(steps, %_{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run, context) do
     with {:ok, next_step} <- next(steps, step, :failed),
-         do: {:ok, %{step: next_step, carry: carried(step, completed), session_id: nil, mid_step: false}}
+         do: {:ok, %{step: next_step, carry: carried(step, completed, context), session_id: nil, mid_step: false}}
   end
 
   # An agent step that failed goes back to the step it names, as `return_walk` takes it.
-  defp point_after(steps, _step, %{payload: %{outcome: "failed", returns_to: returns_to}}, _run) do
+  defp point_after(steps, _step, %{payload: %{outcome: "failed", returns_to: returns_to}}, _run, _context) do
     with %_{} = next_step <- Enum.find(steps, &(&1.id == returns_to)),
          do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
   end
 
-  defp point_after(_steps, _step, _completed, _run), do: nil
+  defp point_after(_steps, _step, _completed, _run, _context), do: nil
 
-  defp carried(step, completed), do: %{step: step, output: kept_output(completed)}
+  defp carried(step, completed, context), do: %{step: step, output: kept_output(completed, context)}
 
   # What a failed machine step printed, from the output its `step.completed` kept; nothing when it
   # is gone.
-  defp kept_output(completed) do
+  defp kept_output(completed, context) do
     with [id | _rest] <- completed.artifacts,
-         {:ok, path} <- Artifacts.path(id),
-         {:ok, output} <- File.read(path) do
+         {:ok, output} <- sink(context).read_artifact(context, id) do
       output
     else
       _gone -> ""
@@ -1324,7 +1304,7 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  defp sink(context), do: Map.get(context, :sink, LocalSink)
+  defp sink(%{sink: sink}), do: sink
 
   defp runner(context) do
     case Map.get(context, :command_runner) do

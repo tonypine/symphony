@@ -138,6 +138,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
       identifier: "TP-77",
       phase: "In Progress",
       run_id: "run-window-tests",
+      sink: SymphonyElixir.PhaseSteps.LocalSink,
       workspace: ctx.repo,
       base_branch: "main",
       changes: changes(changed),

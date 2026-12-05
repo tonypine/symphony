@@ -138,6 +138,7 @@ defmodule SymphonyElixir.Linear.AuditCallersTest do
         workspace: System.tmp_dir!(),
         changes: %{changed: ["lib/a.ex"], existing: ["lib/a.ex"], tests: []},
         steps: [build],
+        sink: SymphonyElixir.PhaseSteps.LocalSink,
         command_runner: fn _command, _env, _timeout_ms -> {:ok, {"built", 0}} end,
         on_step: fn _notice -> :ok end
       }

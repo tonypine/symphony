@@ -19,9 +19,36 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
   @callback keep_artifact(context :: map(), bytes :: binary(), meta :: artifact_meta()) :: [String.t()]
 
   @doc """
-  The run's step events (`step.started`, `step.completed`, and the phase marks around them) as the
-  walker reads them to skip a step that already passed, to run the failed tests first and to go on
-  where a run stopped. Oldest first.
+  All the ticket's events, as the walker reads them (it filters what it needs): `step.started` and
+  `step.completed` to skip a step that already passed, to run the failed tests first and to go on
+  where a run stopped, the phase marks around them, and the findings QA recorded.
   """
   @callback step_events(context :: map()) :: [map()]
+
+  @doc "All the ticket's events like `step_events/1`, but an error when the ledger cannot be read, which the findings step reports."
+  @callback read_ticket_events(context :: map()) :: {:ok, [map()]} | {:error, term()}
+
+  @doc "The checks of the ticket's plan that no test or attachment proves yet."
+  @callback unproved_checks(context :: map()) :: [map()]
+
+  @doc """
+  Records that the run met `checks` nobody can prove, and answers what to do: `:retry` the first
+  time, `:ask` the person when the run before it met the same.
+  """
+  @callback refuse_checks(context :: map(), checks :: [map()]) :: :retry | :ask
+
+  @doc """
+  The last `step.completed` the agent recorded for `step_id` in the run since `since`, or nil when
+  it recorded none.
+  """
+  @callback find_agent_completion(context :: map(), step_id :: String.t(), since :: DateTime.t()) :: map() | nil
+
+  @doc "Puts the artifacts `artifact_ids` on `event`, an event `find_agent_completion/3` answered."
+  @callback attach_artifacts(context :: map(), event :: map(), artifact_ids :: [String.t()]) :: :ok | {:error, term()}
+
+  @doc "The run `run_id` when a restart interrupted it in the phase the ticket is in now, else nil."
+  @callback find_interrupted_run(context :: map(), run_id :: String.t()) :: map() | nil
+
+  @doc "The bytes of a kept artifact, or an error when it is gone."
+  @callback read_artifact(context :: map(), artifact_id :: String.t()) :: {:ok, binary()} | {:error, term()}
 end

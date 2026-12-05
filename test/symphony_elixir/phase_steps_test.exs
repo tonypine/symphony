@@ -76,6 +76,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         run_id: "run-steps",
         workspace: ctx.workspace,
         changes: @changed,
+        sink: SymphonyElixir.PhaseSteps.LocalSink,
         command_runner: runner(results),
         on_step: &send(parent, {:notice, &1})
       },
@@ -138,11 +139,42 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     @impl true
     def step_events(%{sink_store: store}), do: Agent.get(store, & &1.events)
+
+    @impl true
+    def read_ticket_events(context), do: {:ok, step_events(context)}
+
+    @impl true
+    def unproved_checks(%{sink_store: store}), do: Agent.get(store, & &1.unproved)
+
+    @impl true
+    def refuse_checks(%{sink_store: store}, checks), do: Agent.get_and_update(store, &{:retry, %{&1 | refused: &1.refused ++ [checks]}})
+
+    @impl true
+    def find_agent_completion(%{sink_store: store}, step_id, _since) do
+      store |> Agent.get(& &1.events) |> Enum.filter(&(&1.actor.kind == :agent and &1.payload.step_id == step_id)) |> List.last()
+    end
+
+    @impl true
+    def attach_artifacts(%{sink_store: store}, event, artifact_ids) do
+      Agent.update(store, &%{&1 | attached: &1.attached ++ [{event.id, artifact_ids}]})
+    end
+
+    @impl true
+    def find_interrupted_run(%{sink_store: store}, run_id), do: Agent.get(store, & &1.runs[run_id])
+
+    @impl true
+    def read_artifact(%{sink_store: store}, artifact_id) do
+      case Agent.get(store, &List.keyfind(&1.artifacts, artifact_id, 0)) do
+        {_id, bytes, _meta} -> {:ok, bytes}
+        nil -> {:error, :enoent}
+      end
+    end
   end
 
   describe "a walk recorded through a sink" do
     setup do
-      %{store: start_supervised!({Agent, fn -> %{events: [], artifacts: []} end})}
+      empty = %{events: [], artifacts: [], unproved: [], refused: [], attached: [], runs: %{}}
+      %{store: start_supervised!({Agent, fn -> empty end})}
     end
 
     test "two machine steps record their start and end, and keep their output, through the sink alone", %{store: store} = ctx do
@@ -178,6 +210,24 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert run_box(context, "tests_last_failures") == :passed
       assert Enum.map(box_runs(), &elem(&1, 0)) == ["run-tests test/a_test.exs", "run-tests test/a_test.exs"]
       assert events("step.completed") == []
+    end
+
+    test "the agent's end of a step and its transcript are found and attached through the sink", %{store: store} = ctx do
+      context = context(ctx, passing(), %{sink: TestSink, sink_store: store, transcript_lines: [%{"type" => "assistant"}]})
+      steps = steps()
+      since = DateTime.add(DateTime.utc_now(), -60, :second)
+
+      assert PhaseSteps.agent_outcome(step(steps, "code"), context, since) == :none
+
+      Agent.update(store, fn state ->
+        payload = %{step_id: "code", outcome: "passed"}
+        event = %{id: "agent-end", seq: 1, type: "step.completed", payload: payload, actor: %{kind: :agent}, artifacts: []}
+        %{state | events: [event]}
+      end)
+
+      assert PhaseSteps.agent_outcome(step(steps, "code"), context, since) == {:passed, nil}
+      assert PhaseSteps.keep_agent_transcript(step(steps, "code"), context, since) == :ok
+      assert %{attached: [{"agent-end", [artifact]}], artifacts: [{artifact, _bytes, %{kind: "transcript"}}]} = Agent.get(store, & &1)
     end
 
     test "a step paused on an answered Question and a run a restart interrupted are read from the sink's events", %{store: store} = ctx do
