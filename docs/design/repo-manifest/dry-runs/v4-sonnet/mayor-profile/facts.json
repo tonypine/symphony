@@ -1,0 +1,23 @@
+{
+ "repo": "mayor-profile",
+ "files": 3,
+ "workspaces": [],
+ "projects": [],
+ "stray_manifests": [],
+ "runtimes": {},
+ "lockfiles": [],
+ "dockerfiles": [],
+ "compose_services": [],
+ "ci_jobs": [],
+ "other_ci": [],
+ "git_hooks": [],
+ "docs": [
+  "AGENTS.md",
+  "README.md",
+  "WORKFLOW.md"
+ ],
+ "root_tool_configs": [],
+ "unclassified": [],
+ "unreadable": [],
+ "hash": "f306b7bf8e59e273"
+}

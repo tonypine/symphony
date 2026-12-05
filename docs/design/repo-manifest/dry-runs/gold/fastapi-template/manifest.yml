@@ -1,0 +1,302 @@
+# Gold manifest for fastapi-template, schema v5. From the v4 Opus scan, reshaped and corrected by hand.
+# Pending Tony's review.
+# - Products: the backend and the web frontend. packages/react-email is internal (it exports the
+#   backend's email templates): not a product.
+# - Repo-wide hooks (typos, whitespace, yaml, toml, large files) appear once, on every file.
+# - No `uv run prek install -f` in prepare: it would rerun every hook on each agent commit.
+# - Open: ruff format also on **/*.md (the hook's types_or lists markdown).
+version: 5
+status: mapped
+facts_hash: dea8cbd6e6b0aa89
+
+products:
+  - name: backend
+    kind: backend
+    roles: [api]
+    path: backend
+    build: backend/Dockerfile
+    artifact: "backend:latest"
+    port: 8000
+    source: compose.yml services.backend
+  - name: frontend
+    kind: frontend
+    platform: web
+    path: frontend
+    build: bun run build
+    source: frontend/package.json scripts.build
+
+services:
+  - name: postgres
+    version: "18"
+    port: 5432
+    required_by:
+      - stage: tests
+        products: [backend]
+      - stage: qa
+      - stage: live
+    source: compose.yml services.db
+  - name: mailpit
+    port: 1025
+    required_by:
+      - stage: tests
+        products: [backend]
+      - stage: qa
+    source: compose.override.yml services.mailpit
+  - name: traefik
+    version: v3.7
+    port: 80
+    required_by:
+      - stage: qa
+      - stage: live
+    source: compose.yml services.proxy
+  - name: adminer
+    port: 8080
+    required_by:
+      - stage: qa
+      - stage: live
+    source: compose.yml services.adminer
+
+toolchain:
+  runtimes:
+    python: "3.14"
+    bun: "1.3.12"
+  install:
+    - run: uv sync --all-packages
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Install backend dependencies"
+    - run: bun ci
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Install frontend dependencies"
+  ignore:
+    - "backend/app/email-templates/**"
+    - "frontend/src/client/**"
+    - "frontend/src/routeTree.gen.ts"
+    - "frontend/src/components/ui/**"
+
+  format:
+    - name: ruff format
+      check: uv run ruff format --force-exclude --check {files}
+      fix: uv run ruff format --force-exclude {files}
+      files: ["**/*.py", "**/*.md"]
+      cost: fast
+      tool: ruff
+      source: .pre-commit-config.yaml hooks.local-ruff-format
+    - name: end-of-file-fixer
+      fix: uv run prek run end-of-file-fixer --files {files}
+      cost: fast
+      tool: other
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Run prek" (hook end-of-file-fixer of .pre-commit-config.yaml)
+    - name: trailing-whitespace
+      fix: uv run prek run trailing-whitespace --files {files}
+      cost: fast
+      tool: other
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Run prek" (hook trailing-whitespace of .pre-commit-config.yaml)
+
+  lint:
+    - name: ruff check
+      check: uv run ruff check --force-exclude {files}
+      fix: uv run ruff check --force-exclude --fix {files}
+      files: ["**/*.py"]
+      cost: fast
+      tool: ruff
+      source: .pre-commit-config.yaml hooks.local-ruff-check
+    - name: biome
+      check: bunx biome check --no-errors-on-unmatched --files-ignore-unknown=true {files}
+      fix: bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true {files}
+      dir: "{module_dir}"
+      files: ["frontend/**", "packages/react-email/**"]
+      cost: fast
+      tool: biome
+      source: frontend/package.json scripts.lint; packages/react-email/package.json scripts.lint
+    - name: typos
+      check: uv run prek run typos --files {files}
+      cost: fast
+      tool: other
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Run prek" (hook typos of .pre-commit-config.yaml)
+    - name: check-yaml
+      check: uv run prek run check-yaml --files {files}
+      files: ["**/*.yml", "**/*.yaml"]
+      cost: fast
+      tool: other
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Run prek" (hook check-yaml of .pre-commit-config.yaml)
+    - name: check-toml
+      check: uv run prek run check-toml --files {files}
+      files: ["**/*.toml"]
+      cost: fast
+      tool: other
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Run prek" (hook check-toml of .pre-commit-config.yaml)
+    - name: check-added-large-files
+      check: uv run prek run check-added-large-files --files {files}
+      cost: fast
+      tool: other
+      source: .github/workflows/pre-commit.yml jobs.pre-commit "Run prek" (hook check-added-large-files of .pre-commit-config.yaml)
+    - name: zizmor
+      check: uv run zizmor .
+      files: [".github/workflows/**"]
+      cost: fast
+      tool: other
+      source: .pre-commit-config.yaml hooks.zizmor
+
+  types:
+    - name: mypy
+      check: uv run mypy app
+      dir: backend
+      files: ["backend/**/*.py"]
+      cost: slow
+      tool: mypy
+      source: backend/scripts/lint.sh
+    - name: ty
+      check: uv run ty check app
+      dir: backend
+      files: ["backend/**/*.py"]
+      cost: slow
+      tool: ty
+      source: backend/scripts/lint.sh
+    - name: tsc
+      check: bunx tsc -p tsconfig.build.json
+      dir: frontend
+      files: ["frontend/**/*.ts", "frontend/**/*.tsx"]
+      cost: slow
+      tool: tsc
+      source: frontend/package.json scripts.build
+
+  generated:
+    - run: bash ./scripts/generate-client.sh
+      paths: ["frontend/src/client/**"]
+      when:
+        - "backend/app/**/*.py"
+        - "backend/pyproject.toml"
+        - "uv.lock"
+        - "frontend/openapi-ts.config.ts"
+        - "scripts/generate-client.sh"
+      source: .pre-commit-config.yaml hooks.generate-frontend-sdk
+    - run: uv run python scripts/add_latest_release_date.py
+      paths: ["release-notes.md"]
+      when: ["release-notes.md"]
+      source: .pre-commit-config.yaml hooks.add-release-date
+
+  tests:
+    - name: pytest
+      test_files: ["backend/tests/**/test_*.py"]
+      run: uv run coverage run -m pytest {files}
+      dir: backend
+      env:
+        FASTAPI_ENV: development
+      tool: pytest
+      before:
+        - run: uv run bash scripts/prestart.sh
+          dir: backend
+          source: .github/workflows/test-backend.yml jobs.test-backend "Migrate DB"
+      source: backend/scripts/test.sh
+
+qa:
+  host: linux
+  requires: [docker]
+  prepare:
+    - run: docker compose build
+      source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+    - run: docker compose down -v --remove-orphans
+      source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+    - run: docker compose run --rm backend bash scripts/prestart.sh
+      source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+  start:
+    run: docker compose up -d --wait backend adminer
+    source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+  ready: http://localhost:8000/api/v1/utils/health-check
+  stop:
+    run: docker compose down -v --remove-orphans
+    source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+
+actions:
+  - name: generate-client
+    run: bash ./scripts/generate-client.sh
+    when_to_use: After a backend change that alters the OpenAPI schema, to regenerate frontend/src/client.
+    source: frontend/README.md "Generate Client"
+  - name: create-migration
+    run: uv run alembic revision --autogenerate -m "describe the change"
+    dir: backend
+    when_to_use: After changing a SQLModel model in backend/app/models.py; commit the file it writes under app/alembic/versions.
+    source: backend/README.md "Migrations"
+  - name: apply-migrations
+    run: uv run alembic upgrade head
+    dir: backend
+    when_to_use: After creating a migration, to upgrade the local database.
+    source: backend/README.md "Migrations"
+  - name: export-email-templates
+    run: bun run email:export
+    when_to_use: After editing a React Email component in packages/react-email, to regenerate backend/app/email-templates.
+    source: package.json scripts.email:export
+
+ci:
+  - name: pre-commit
+    boxes: [format, lint, types, generated]
+    trigger: always
+    pushes_commits: true
+    source: .github/workflows/pre-commit.yml jobs.pre-commit
+  - name: pre-commit-alls-green
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/pre-commit.yml jobs.pre-commit-alls-green
+  - name: test-backend
+    boxes: [tests, unmapped]
+    products: [backend]
+    trigger: always
+    source: .github/workflows/test-backend.yml jobs.test-backend
+  - name: test-docker-compose
+    boxes: [app]
+    trigger: always
+    source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+  - name: changes
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/playwright.yml jobs.changes
+  - name: test-playwright
+    boxes: [app]
+    products: [frontend]
+    trigger: "paths: backend/**, frontend/**, .env, compose*.yml, .github/workflows/playwright.yml"
+    shards: 4
+    source: .github/workflows/playwright.yml jobs.test-playwright
+  - name: merge-playwright-reports
+    boxes: [none]
+    trigger: "paths: backend/**, frontend/**, .env, compose*.yml, .github/workflows/playwright.yml"
+    source: .github/workflows/playwright.yml jobs.merge-playwright-reports
+  - name: alls-green-playwright
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/playwright.yml jobs.alls-green-playwright
+  - name: Run zizmor
+    boxes: [lint]
+    trigger: always
+    source: .github/workflows/zizmor.yml jobs.zizmor
+  - name: check-author
+    boxes: [none]
+    trigger: "paths: pyproject.toml, uv.lock"
+    source: .github/workflows/guard-dependencies.yml jobs.check-author
+  - name: main
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/detect-conflicts.yml jobs.main
+  - name: Add to project
+    boxes: [none]
+    trigger: always
+    source: .github/workflows/add-to-project.yml jobs.add-to-project
+  - name: create-draft-release
+    boxes: [none]
+    trigger: "label: release (on merge)"
+    source: .github/workflows/create-draft-release.yml jobs.create-draft-release
+  - name: issue-manager
+    boxes: [none]
+    trigger: "label: any label added"
+    source: .github/workflows/issue-manager.yml jobs.issue-manager
+
+unmapped:
+  - what: Playwright end-to-end tests (bunx playwright test)
+    source: frontend/package.json scripts.test
+    reason: "needs the app running: belongs to QA"
+  - what: Backend coverage threshold (uv run coverage report --fail-under=90)
+    source: .github/workflows/test-backend.yml jobs.test-backend "Coverage report"
+    reason: A whole-suite threshold after the full pytest run; it cannot be judged on the tests of one change.
+  - what: Docker Compose smoke test (curl http://localhost:8000/api/v1/utils/health-check)
+    source: .github/workflows/test-docker-compose.yml jobs.test-docker-compose
+    reason: "needs the app running: belongs to QA (the app's ready check is the same URL)"
+  - what: backend/scripts and scripts shell helpers
+    source: backend/scripts/test.sh
+    reason: "shell helpers the runners and CI call (test, lint, prestart); no shell linter configured"

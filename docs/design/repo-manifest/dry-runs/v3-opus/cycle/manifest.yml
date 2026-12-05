@@ -1,0 +1,394 @@
+version: 3
+status: mapped
+
+environments:
+  workspace:
+    runtimes:
+      java: "21"
+      gradle: "9.8.0"
+    install:
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0"'
+        source: ".github/workflows/ci.yml jobs.build step 'Install the Android SDK platform'; WORKFLOW.md hooks.after_create"
+      - run: ./gradlew --quiet assembleDebug writeRobolectricDeps
+        source: "WORKFLOW.md hooks.after_create (writeRobolectricDeps puts Robolectric's android-all runtime in the Gradle cache)"
+    prepare:
+      - run: git config core.hooksPath .githooks
+        source: WORKFLOW.md hooks.after_create; AGENTS.md Validation
+      - run: |
+          if [ ! -f local.properties ]; then
+            sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+            [ -d "$sdk" ] && echo "sdk.dir=$sdk" > local.properties
+          fi
+        source: WORKFLOW.md hooks.after_create; README.md Build and run
+    network:
+      - services.gradle.org
+      - dl.google.com
+      - plugins.gradle.org
+      - api.foojay.io
+
+projects:
+  - name: cycle
+    path: "."
+    produces:
+      - kind: tooling
+        name: scripts/release
+        source: scripts/release/changelog.sh, scripts/release/linear_update.sh (used by .github/workflows/release.yml)
+      - kind: tooling
+        name: .githooks/pre-push
+        source: .githooks/pre-push
+    format:
+      - name: ktlint
+        check: ./gradlew ktlintCheck
+        fix: ./gradlew ktlintFormat
+        dir: root
+        files: ["*.kts"]
+        when: ["*.kts", ".editorconfig", "gradle/libs.versions.toml"]
+        cost: fast
+        tool: ktlint
+        source: ".githooks/pre-push needs_ktlint; build.gradle.kts (root ktlintCheck also runs build-logic's)"
+    lint:
+      - name: actionlint
+        check: actionlint {files}
+        files: [".github/workflows/*.yml"]
+        cost: fast
+        tool: other
+        source: AGENTS.md Validation ("A change to a workflow under .github/workflows/ is checked with actionlint")
+    tests:
+      - name: changelog
+        test_files: ["scripts/release/changelog_test.sh"]
+        run: scripts/release/changelog_test.sh
+        when: ["scripts/release/changelog.sh"]
+        tool: shell
+        source: ".github/workflows/ci.yml jobs.build step 'Test the release scripts'; AGENTS.md Validation"
+      - name: linear-update
+        test_files: ["scripts/release/linear_update_test.sh"]
+        run: scripts/release/linear_update_test.sh
+        when: ["scripts/release/linear_update.sh"]
+        tool: shell
+        source: ".github/workflows/ci.yml jobs.build step 'Test the release scripts'; AGENTS.md Validation"
+      - name: pre-push-hook
+        test_files: [".githooks/pre-push_test.sh"]
+        run: .githooks/pre-push_test.sh
+        when: [".githooks/pre-push"]
+        tool: shell
+        source: ".github/workflows/ci.yml jobs.build step 'Test the git hooks'; AGENTS.md Validation"
+
+  - name: build-logic
+    path: build-logic
+    produces:
+      - kind: tooling
+        name: build-logic
+        source: build-logic/settings.gradle.kts rootProject.name; build-logic/convention/build.gradle.kts gradlePlugin
+    format:
+      - name: ktlint
+        check: ./gradlew :ktlintCheck
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: "build.gradle.kts tasks.named(\"ktlintCheck\") dependsOn build-logic :convention:ktlintCheck"
+
+  - name: ":app"
+    path: app
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: frontend
+        platform: android
+        name: Cycle
+        build: ./gradlew :app:assembleDebug
+        artifact: app/build/outputs/apk/debug/app-debug.apk
+        app_ids: ["com.tonypine.cycle"]
+        source: WORKFLOW.md auto_review.playbooks.android_app; app/build.gradle.kts applicationId
+    format:
+      - name: ktlint
+        check: ./gradlew :app:ktlintCheck
+        fix: ./gradlew :app:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic KtlintConventionPlugin.kt"
+    lint:
+      - name: android-lint
+        check: ./gradlew :app:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint; build-logic KotlinAndroid.kt lint.abortOnError"
+    types:
+      - name: assemble
+        check: ./gradlew :app:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml jobs.build assembleDebug; README.md Checks"
+    tests:
+      - name: unit-and-screenshots
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :app:testDebugUnitTest {test_names:--tests '*%'} -Proborazzi.test.verify=true"
+        when: ["app/src/test/screenshots/**", "core/designsystem/**", "core/ui/**"]
+        dir: root
+        tool: gradle
+        wider:
+          run: ./gradlew ktlintCheck lint testDebugUnitTest verifyRoborazziDebug assembleDebug
+          when: ["build-logic/**", "gradle/libs.versions.toml"]
+          source: AGENTS.md Validation ("The full set stays available as an optional local run for changes that reach every module")
+        source: AGENTS.md Validation (verifyRoborazziDebug, --tests with -Proborazzi.test.verify=true, dependents map); .github/workflows/ci.yml jobs.build
+
+  - name: ":app-catalog"
+    path: app-catalog
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: frontend
+        platform: android
+        name: Cycle Catalog
+        build: ./gradlew :app-catalog:assembleRelease
+        artifact: app-catalog/build/outputs/apk/release/app-catalog-release.apk
+        app_ids: ["com.tonypine.cycle.catalog"]
+        source: ".github/workflows/release.yml jobs.release steps 'Build the signed release APKs' and 'Verify the APK signatures'; app-catalog/build.gradle.kts applicationId"
+    format:
+      - name: ktlint
+        check: ./gradlew :app-catalog:ktlintCheck
+        fix: ./gradlew :app-catalog:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic KtlintConventionPlugin.kt"
+    lint:
+      - name: android-lint
+        check: ./gradlew :app-catalog:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint"
+    types:
+      - name: assemble
+        check: ./gradlew :app-catalog:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml jobs.build assembleDebug; README.md Checks"
+    tests:
+      - name: unit-and-screenshots
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :app-catalog:testDebugUnitTest {test_names:--tests '*%'} -Proborazzi.test.verify=true"
+        when: ["app-catalog/src/test/screenshots/**", "core/designsystem/**"]
+        dir: root
+        tool: gradle
+        source: AGENTS.md Validation (verifyRoborazziDebug and dependents map); .github/workflows/ci.yml jobs.build
+
+  - name: ":core:designsystem"
+    path: core/designsystem
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: library
+        name: core:designsystem
+        source: core/designsystem/build.gradle.kts; README.md Project layout
+    format:
+      - name: ktlint
+        check: ./gradlew :core:designsystem:ktlintCheck
+        fix: ./gradlew :core:designsystem:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic KtlintConventionPlugin.kt"
+    lint:
+      - name: android-lint
+        check: ./gradlew :core:designsystem:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint"
+    types:
+      - name: assemble
+        check: ./gradlew :core:designsystem:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml jobs.build assembleDebug (runs in every module that has the task)"
+    tests:
+      - name: unit-and-screenshots
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:designsystem:testDebugUnitTest {test_names:--tests '*%'} -Proborazzi.test.verify=true"
+        when: ["core/designsystem/src/test/screenshots/**"]
+        dir: root
+        tool: gradle
+        source: AGENTS.md Validation (example for core:designsystem); .github/workflows/ci.yml jobs.build
+
+  - name: ":core:ui"
+    path: core/ui
+    host: linux
+    requires: ["android-sdk 37"]
+    produces:
+      - kind: library
+        name: core:ui
+        source: core/ui/build.gradle.kts; README.md Project layout
+    format:
+      - name: ktlint
+        check: ./gradlew :core:ui:ktlintCheck
+        fix: ./gradlew :core:ui:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic KtlintConventionPlugin.kt"
+    lint:
+      - name: android-lint
+        check: ./gradlew :core:ui:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint"
+    types:
+      - name: assemble
+        check: ./gradlew :core:ui:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml jobs.build assembleDebug (runs in every module that has the task)"
+    tests:
+      - name: unit
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:ui:testDebugUnitTest {test_names:--tests '*%'}"
+        when: ["core/designsystem/**"]
+        dir: root
+        tool: gradle
+        source: AGENTS.md Validation ("`:core:ui` has no screenshot tests yet, so its check is `testDebugUnitTest`"; dependents map)
+
+  - name: ":core:model"
+    path: core/model
+    host: linux
+    produces:
+      - kind: library
+        name: core:model
+        source: core/model/build.gradle.kts
+    format:
+      - name: ktlint
+        check: ./gradlew :core:model:ktlintCheck
+        fix: ./gradlew :core:model:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic JvmLibraryConventionPlugin.kt applies cycle.ktlint"
+    lint:
+      - name: android-lint
+        check: ./gradlew :core:model:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint; build-logic JvmLibraryConventionPlugin.kt applies com.android.lint"
+    tests:
+      - name: unit
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:model:test {test_names:--tests '*%'}"
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (in the pure Kotlin modules testDebugUnitTest runs `test`); build-logic JvmLibraryConventionPlugin.kt (testDebugUnitTest is a plain alias task, so --tests goes on `test`)"
+
+  - name: ":core:domain"
+    path: core/domain
+    host: linux
+    produces:
+      - kind: library
+        name: core:domain
+        source: core/domain/build.gradle.kts
+    format:
+      - name: ktlint
+        check: ./gradlew :core:domain:ktlintCheck
+        fix: ./gradlew :core:domain:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic JvmLibraryConventionPlugin.kt applies cycle.ktlint"
+    lint:
+      - name: android-lint
+        check: ./gradlew :core:domain:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint; build-logic JvmLibraryConventionPlugin.kt applies com.android.lint"
+    tests:
+      - name: unit
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:domain:test {test_names:--tests '*%'}"
+        when: ["core/model/**"]
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (dependents map: core:model also runs core:domain); build-logic JvmLibraryConventionPlugin.kt"
+
+  - name: ":core:data"
+    path: core/data
+    host: linux
+    requires: ["android-sdk 37"]
+    ignore: ["schemas/**"]
+    produces:
+      - kind: library
+        name: core:data
+        source: core/data/build.gradle.kts
+    format:
+      - name: ktlint
+        check: ./gradlew :core:data:ktlintCheck
+        fix: ./gradlew :core:data:ktlintFormat
+        dir: root
+        files: ["**/*.kt", "**/*.kts"]
+        cost: fast
+        tool: ktlint
+        source: ".github/workflows/ci.yml jobs.build ktlintCheck; build-logic KtlintConventionPlugin.kt"
+    lint:
+      - name: android-lint
+        check: ./gradlew :core:data:lint
+        dir: root
+        cost: slow
+        tool: android-lint
+        source: ".github/workflows/ci.yml jobs.build lint"
+    types:
+      - name: assemble
+        check: ./gradlew :core:data:assembleDebug
+        dir: root
+        cost: slow
+        tool: gradle
+        source: ".github/workflows/ci.yml jobs.build assembleDebug (runs in every module that has the task)"
+    tests:
+      - name: unit
+        test_files: ["src/test/kotlin/**/*Test.kt"]
+        run: "./gradlew :core:data:testDebugUnitTest {test_names:--tests '*%'}"
+        when: ["core/model/**", "core/domain/**", "core/data/schemas/**"]
+        dir: root
+        tool: gradle
+        source: "AGENTS.md Validation (dependents map: core:model and core:domain also run core:data); core/data/build.gradle.kts (migration tests read schemas/)"
+
+actions:
+  - name: record-screenshots
+    run: ./gradlew :core:designsystem:recordRoborazziDebug :app-catalog:recordRoborazziDebug :app:recordRoborazziDebug
+    when_to_use: After an intended UI change in core:designsystem; for another module, record only it and its dependents (app-catalog, app), then commit the images.
+    source: AGENTS.md Validation
+  - name: record-all-screenshots
+    run: ./gradlew recordRoborazziDebug
+    when_to_use: Re-record every module's reference screenshots after an intended UI change that reaches all of them, then commit them.
+    source: README.md Screenshot tests
+  - name: ktlint-format
+    run: ./gradlew ktlintFormat
+    when_to_use: When ktlintCheck or the pre-push hook reports style violations.
+    source: AGENTS.md Validation; .githooks/pre-push
+  - name: write-robolectric-deps
+    run: ./gradlew writeRobolectricDeps
+    when_to_use: After a Robolectric or SDK bump (robolectricAndroidAll in gradle/libs.versions.toml), to fetch the android-all runtime into the Gradle cache.
+    source: README.md Agent sandbox; WORKFLOW.md hooks.after_create
+  - name: preview-changelog
+    run: scripts/release/changelog.sh
+    when_to_use: To see the release notes HEAD would ship, when changing commit-message handling or the release scripts.
+    source: README.md Releases
+
+ci:
+  - name: build
+    projects: ["cycle", ":app", ":app-catalog", ":core:designsystem", ":core:ui", ":core:model", ":core:domain", ":core:data", "build-logic"]
+    trigger: always
+    boxes: [format, lint, types, tests]
+    source: ".github/workflows/ci.yml jobs.build"

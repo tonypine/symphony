@@ -1,0 +1,1754 @@
+{
+ "repo": "full-stack-fastapi-template",
+ "files": 253,
+ "workspaces": [
+  {
+   "path": ".",
+   "ecosystem": "node",
+   "declared_in": "package.json",
+   "members": [
+    "frontend",
+    "packages/react-email"
+   ],
+   "globs": [
+    "frontend",
+    "packages/*"
+   ]
+  },
+  {
+   "path": ".",
+   "ecosystem": "python",
+   "declared_in": "pyproject.toml",
+   "globs": [
+    "backend"
+   ],
+   "members": [
+    "backend"
+   ]
+  }
+ ],
+ "projects": [
+  {
+   "path": ".",
+   "ecosystem": "node",
+   "manifest": "package.json",
+   "name": "fastapi-full-stack-template",
+   "private": true,
+   "scripts": {
+    "dev": "bun run --filter frontend dev",
+    "lint": "bun run --filter frontend lint",
+    "test": "bun run --filter frontend test",
+    "test:ui": "bun run --filter frontend test:ui",
+    "email:dev": "bun run --filter emails dev",
+    "email:export": "bun run --filter emails export"
+   },
+   "bin": null,
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": "root",
+   "workspace_deps": [],
+   "tool_configs": [],
+   "code_files": 66
+  },
+  {
+   "path": ".",
+   "ecosystem": "python",
+   "manifest": "pyproject.toml",
+   "name": null,
+   "scripts": {},
+   "entry_points": [],
+   "manifest_config_keys": [
+    "typos"
+   ],
+   "runtimes": {},
+   "workspace": "root",
+   "workspace_deps": [],
+   "tool_configs": [],
+   "code_files": 0
+  },
+  {
+   "path": "backend",
+   "ecosystem": "python",
+   "manifest": "backend/pyproject.toml",
+   "name": "app",
+   "scripts": {},
+   "entry_points": [],
+   "manifest_config_keys": [
+    "coverage",
+    "fastapi",
+    "mypy",
+    "ruff",
+    "ty"
+   ],
+   "runtimes": {
+    "requires-python": ">=3.14,<4.0"
+   },
+   "workspace": ".",
+   "workspace_deps": [],
+   "tool_configs": [
+    "Dockerfile"
+   ],
+   "code_files": 57
+  },
+  {
+   "path": "frontend",
+   "ecosystem": "node",
+   "manifest": "frontend/package.json",
+   "name": "frontend",
+   "private": true,
+   "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.build.json && vite build",
+    "lint": "biome check --write --unsafe --no-errors-on-unmatched --files-ignore-unknown=true ./",
+    "preview": "vite preview",
+    "generate-client": "openapi-ts",
+    "test": "bunx playwright test",
+    "test:ui": "bunx playwright test --ui"
+   },
+   "bin": null,
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [],
+   "tool_configs": [
+    "biome.json",
+    "playwright.config.ts",
+    "tsconfig.json",
+    "tsconfig.build.json",
+    "tsconfig.node.json"
+   ],
+   "code_files": 119
+  },
+  {
+   "path": "packages/react-email",
+   "ecosystem": "node",
+   "manifest": "packages/react-email/package.json",
+   "name": "emails",
+   "private": true,
+   "scripts": {
+    "build": "email build",
+    "dev": "email dev --port 3333",
+    "lint": "biome check --write --unsafe --no-errors-on-unmatched --files-ignore-unknown=true ./",
+    "export": "email export --outDir ../../backend/app/email-templates"
+   },
+   "bin": null,
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [],
+   "tool_configs": [
+    "biome.json",
+    "tsconfig.json"
+   ],
+   "code_files": 11
+  }
+ ],
+ "stray_manifests": [],
+ "runtimes": {
+  "python": {
+   "version": "3.14",
+   "source": ".python-version"
+  }
+ },
+ "lockfiles": [
+  {
+   "file": "bun.lock",
+   "manager": "bun"
+  },
+  {
+   "file": "uv.lock",
+   "manager": "uv"
+  }
+ ],
+ "dockerfiles": [
+  "backend/Dockerfile",
+  "frontend/Dockerfile.playwright"
+ ],
+ "compose_services": [
+  {
+   "file": "compose.deploy.yml",
+   "service": "proxy",
+   "image": null,
+   "build": false,
+   "ports": [
+    "80:80",
+    "443:443"
+   ],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.deploy.yml",
+   "service": "db",
+   "image": null,
+   "build": false,
+   "ports": [],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.deploy.yml",
+   "service": "adminer",
+   "image": null,
+   "build": false,
+   "ports": [],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.deploy.yml",
+   "service": "backend",
+   "image": null,
+   "build": false,
+   "ports": [],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.override.yml",
+   "service": "proxy",
+   "image": "traefik:v3.7",
+   "build": false,
+   "ports": [
+    "80:80",
+    "8090:8080"
+   ],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.override.yml",
+   "service": "db",
+   "image": null,
+   "build": false,
+   "ports": [
+    "5432:5432"
+   ],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.override.yml",
+   "service": "adminer",
+   "image": null,
+   "build": false,
+   "ports": [
+    "8080:8080"
+   ],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.override.yml",
+   "service": "backend",
+   "image": null,
+   "build": true,
+   "ports": [
+    "8000:8000"
+   ],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.override.yml",
+   "service": "mailpit",
+   "image": "axllent/mailpit",
+   "build": false,
+   "ports": [
+    "8025:8025",
+    "1025:1025"
+   ],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.override.yml",
+   "service": "playwright",
+   "image": null,
+   "build": true,
+   "ports": [
+    "9323:9323"
+   ],
+   "profiles": [],
+   "depends_on": [
+    "backend",
+    "mailpit"
+   ]
+  },
+  {
+   "file": "compose.yml",
+   "service": "proxy",
+   "image": "traefik:v3.7",
+   "build": false,
+   "ports": [],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.yml",
+   "service": "db",
+   "image": "postgres:18",
+   "build": false,
+   "ports": [],
+   "profiles": [],
+   "depends_on": []
+  },
+  {
+   "file": "compose.yml",
+   "service": "adminer",
+   "image": "adminer",
+   "build": false,
+   "ports": [],
+   "profiles": [],
+   "depends_on": [
+    "db"
+   ]
+  },
+  {
+   "file": "compose.yml",
+   "service": "backend",
+   "image": "backend:latest",
+   "build": true,
+   "ports": [],
+   "profiles": [],
+   "depends_on": [
+    "db"
+   ]
+  }
+ ],
+ "ci_jobs": [
+  {
+   "workflow": ".github/workflows/add-to-project.yml",
+   "workflow_name": "Add to Project",
+   "job": "add-to-project",
+   "name": "Add to project",
+   "on": {
+    "pull_request_target": null,
+    "issues": {
+     "types": [
+      "opened",
+      "reopened"
+     ]
+    }
+   },
+   "if": "github.repository_owner == 'fastapi'",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/add-to-project@v2.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "project-url": "https://github.com/orgs/fastapi/projects/2",
+      "github-token": "${{ secrets.PROJECTS_TOKEN }}"
+     }
+    }
+   ],
+   "secrets": [
+    "PROJECTS_TOKEN"
+   ],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/bump-pre-commit-hooks.yml",
+   "workflow_name": "Bump pre-commit hooks",
+   "job": "bump-pre-commit-hooks",
+   "name": "bump-pre-commit-hooks",
+   "on": {
+    "schedule": [
+     {
+      "cron": "0 12 1 * *"
+     }
+    ],
+    "workflow_dispatch": null
+   },
+   "if": "github.repository_owner == 'fastapi'",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Dump GitHub context",
+     "uses": null,
+     "run": "echo \"$GITHUB_CONTEXT\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up Python",
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Setup uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known",
+      "cache-dependency-glob": "pyproject.toml\nuv.lock\n"
+     }
+    },
+    {
+     "name": "Bump pre-commit hooks",
+     "uses": null,
+     "run": "uv run prek update --freeze --cooldown-days 7",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get PR Submit token",
+     "uses": "tiangolo/pr-submit@0.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Create pull request",
+     "uses": null,
+     "run": "set -euo pipefail\nif git diff --quiet; then\n  echo \"No pre-commit hook updates available\"\n  exit 0\nfi\ngit config user.name \"pr-submit[bot]\"\ngit config user.email \"pr-submit[bot]@users.noreply.github.com\"\nbranch=\"bump-pre-commit-hooks\"\ngit switch -C \"$branch\"\ngit add .pre-commit-config.yaml\ngit commit -m \"\u2b06 Bump pre-commit hooks\"\ngh auth setup-git\ngit push --force origin \"$branch\"\nif [ -z \"$(gh pr list --head \"$branch\" --state open --json number --jq '.[].number')\" ]; then\n  gh pr create \\\n    --base \"$BASE_BRANCH\" \\\n    --head \"$branch\" \\\n    --title \"\u2b06 Bump pre-commit hooks\" \\\n    --body \"Bump pre-commit hook versions via \\`prek update --freeze --cooldown-days 7\\`.\" \\\n    --label internal \\\n    --label dependencies \\\n    --label pre-commit\nelse\n  echo \"PR for \\\"$branch\\\" already open; branch updated in place.\"\nfi\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/create-draft-release.yml",
+   "workflow_name": "Create Draft Release",
+   "job": "create-draft-release",
+   "name": "create-draft-release",
+   "on": {
+    "pull_request": {
+     "types": [
+      "closed"
+     ]
+    }
+   },
+   "if": "github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'release')",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Dump GitHub context",
+     "uses": null,
+     "run": "echo \"$GITHUB_CONTEXT\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "ref": "${{ github.event.repository.default_branch }}",
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up Python",
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Install uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known"
+     }
+    },
+    {
+     "name": "Extract release details",
+     "uses": null,
+     "run": "set -euo pipefail\nversion=\"$(uv run python scripts/prepare_release.py current-version)\"\nuv run python scripts/prepare_release.py release-notes > draft-release-notes.md\necho \"version=$version\" >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Create draft release",
+     "uses": null,
+     "run": "set -euo pipefail\ngh release create \"$VERSION\" \\\n  --draft \\\n  --title \"$VERSION\" \\\n  --notes-file draft-release-notes.md \\\n  --target \"$(git rev-parse HEAD)\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/deploy-docker-compose.yml",
+   "workflow_name": "Deploy with Docker Compose",
+   "job": "deploy",
+   "name": "deploy",
+   "on": {
+    "workflow_dispatch": null
+   },
+   "if": "github.repository != 'fastapi/full-stack-fastapi-template'",
+   "runs_on": "self-hosted",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Build",
+     "uses": null,
+     "run": "docker compose -f compose.yml -f compose.deploy.yml build",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Prepare database",
+     "uses": null,
+     "run": "docker compose -f compose.yml -f compose.deploy.yml run --rm backend bash scripts/prestart.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Start application",
+     "uses": null,
+     "run": "docker compose -f compose.yml -f compose.deploy.yml up -d",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [
+    "FIRST_SUPERUSER_PASSWORD",
+    "POSTGRES_PASSWORD",
+    "SECRET_KEY",
+    "SMTP_PASSWORD"
+   ],
+   "vars": [
+    "DOMAIN",
+    "EMAILS_FROM_EMAIL",
+    "FIRST_SUPERUSER",
+    "PROJECT_NAME",
+    "SENTRY_DSN",
+    "SMTP_HOST",
+    "SMTP_USER"
+   ]
+  },
+  {
+   "workflow": ".github/workflows/deploy.yml",
+   "workflow_name": "Deploy",
+   "job": "deploy",
+   "name": "deploy",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ],
+     "paths-ignore": [
+      "release-notes.md"
+     ]
+    },
+    "workflow_dispatch": null
+   },
+   "if": "github.repository != 'fastapi/full-stack-fastapi-template'",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "fetch-depth": 0,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up Bun",
+     "uses": "oven-sh/setup-bun@v2.2.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "bun-version": "1.3.12"
+     }
+    },
+    {
+     "name": "Install frontend dependencies",
+     "uses": null,
+     "run": "bun ci",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Build frontend",
+     "uses": null,
+     "run": "bun run --filter frontend build",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Set up uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known"
+     }
+    },
+    {
+     "name": "Prepare database",
+     "uses": null,
+     "run": "uv run bash scripts/prestart.sh",
+     "working-directory": "backend",
+     "with": null
+    },
+    {
+     "name": "Deploy to FastAPI Cloud",
+     "uses": null,
+     "run": "uv run fastapi deploy",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [
+    "DATABASE_URL",
+    "FASTAPI_CLOUD_APP_ID",
+    "FASTAPI_CLOUD_TOKEN",
+    "FIRST_SUPERUSER_PASSWORD",
+    "SECRET_KEY"
+   ],
+   "vars": [
+    "FIRST_SUPERUSER",
+    "PROJECT_NAME"
+   ]
+  },
+  {
+   "workflow": ".github/workflows/detect-conflicts.yml",
+   "workflow_name": "Conflict detector",
+   "job": "main",
+   "name": "main",
+   "on": {
+    "push": null,
+    "pull_request_target": {
+     "types": [
+      "synchronize"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Check if PRs have merge conflicts",
+     "uses": "eps1lon/actions-label-merge-conflict@v3.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "dirtyLabel": "conflicts",
+      "repoToken": "${{ secrets.GITHUB_TOKEN }}",
+      "commentOnDirty": "This pull request has a merge conflict that needs to be resolved."
+     }
+    }
+   ],
+   "secrets": [
+    "GITHUB_TOKEN"
+   ],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/guard-dependencies.yml",
+   "workflow_name": "Guard Dependencies",
+   "job": "check-author",
+   "name": "check-author",
+   "on": {
+    "pull_request_target": {
+     "branches": [
+      "master"
+     ],
+     "paths": [
+      "pyproject.toml",
+      "uv.lock"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Check if author is org member or allowed bot",
+     "uses": "actions/github-script@v9.0.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "script": "const pr = context.payload.pull_request;\nconst author = pr.user.login;\nconst assoc = pr.author_association;\n\nconst botAllowlist = new Set(['dependabot[bot]']);\nconst orgAuthorAssociations = new Set(['MEMBER', 'OWNER']);\n\nconst allowed =\n  botAllowlist.has(author) ||\n  (assoc != null && orgAuthorAssociations.has(assoc));\n\nif (!allowed) {\n  await github.rest.issues.createComment({\n    owner: context.repo.owner,\n    repo: context.repo.repo,\n    issue_number: context.payload.pull_request.number,\n    body: `This PR modifies dependency files (\\`pyproject.toml\\` or \\`uv.lock\\`), which is restricted to members of the **${context.repo.owner}** organization on GitHub.\\n\\nIf you need a dependency change, please [open a discussion](https://github.com/${context.repo.owner}/${context.repo.repo}/discussions/new) describing what you need and why.\\n\\nClosing this PR automatically.`\n  });\n\n  await github.rest.pulls.update({\n    owner: context.repo.owner,\n    repo: context.repo.repo,\n    pull_number: context.payload.pull_request.number,\n    state: 'closed'\n  });\n\n  core.setFailed('Dependency changes are restricted to organization members.');\n} else {\n  console.log(`Author ${author} (author_association=${assoc}) is allowed to make dependency changes.`);\n}\n"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/issue-manager.yml",
+   "workflow_name": "Issue Manager",
+   "job": "issue-manager",
+   "name": "issue-manager",
+   "on": {
+    "schedule": [
+     {
+      "cron": "21 17 * * *"
+     }
+    ],
+    "issue_comment": {
+     "types": [
+      "created"
+     ]
+    },
+    "issues": {
+     "types": [
+      "labeled"
+     ]
+    },
+    "pull_request_target": {
+     "types": [
+      "labeled"
+     ]
+    },
+    "workflow_dispatch": null
+   },
+   "if": "github.repository_owner == 'fastapi'",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Dump GitHub context",
+     "uses": null,
+     "run": "echo \"$GITHUB_CONTEXT\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "tiangolo/issue-manager@0.8.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "token": "${{ secrets.GITHUB_TOKEN }}"
+     }
+    }
+   ],
+   "secrets": [
+    "GITHUB_TOKEN"
+   ],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/playwright.yml",
+   "workflow_name": "Playwright Tests",
+   "job": "changes",
+   "name": "changes",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null,
+    "workflow_dispatch": {
+     "inputs": {
+      "debug_enabled": {
+       "description": "Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)",
+       "required": false,
+       "default": "false"
+      }
+     }
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "fetch-depth": 2,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": null,
+     "uses": "dorny/paths-filter@v4.0.3",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "filters": "changed:\n  - backend/**\n  - frontend/**\n  - .env\n  - compose*.yml\n  - .github/workflows/playwright.yml\n"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/playwright.yml",
+   "workflow_name": "Playwright Tests",
+   "job": "test-playwright",
+   "name": "test-playwright",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null,
+    "workflow_dispatch": {
+     "inputs": {
+      "debug_enabled": {
+       "description": "Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)",
+       "required": false,
+       "default": "false"
+      }
+     }
+    }
+   },
+   "if": "${{ needs.changes.outputs.changed == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": {
+    "shardIndex": [
+     1,
+     2,
+     3,
+     4
+    ],
+    "shardTotal": [
+     4
+    ]
+   },
+   "needs": [
+    "changes"
+   ],
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": null,
+     "uses": "oven-sh/setup-bun@v2.2.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "bun-version": "1.3.12"
+     }
+    },
+    {
+     "name": null,
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Setup tmate session",
+     "uses": "mxschmitt/action-tmate@v3.24",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "limit-access-to-actor": true
+     }
+    },
+    {
+     "name": "Install uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known"
+     }
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "uv sync",
+     "working-directory": "backend",
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "bun ci",
+     "working-directory": "frontend",
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "bash scripts/generate-client.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose build",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose down -v --remove-orphans",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose run --rm backend bash scripts/prestart.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run Playwright tests",
+     "uses": null,
+     "run": "docker compose run --rm playwright bunx playwright test --fail-on-flaky-tests --trace=retain-on-failure --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose down -v --remove-orphans",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Upload blob report to GitHub Actions Artifacts",
+     "uses": "actions/upload-artifact@v7.0.2",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "blob-report-${{ matrix.shardIndex }}",
+      "path": "frontend/blob-report",
+      "include-hidden-files": true,
+      "retention-days": 1
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/playwright.yml",
+   "workflow_name": "Playwright Tests",
+   "job": "merge-playwright-reports",
+   "name": "merge-playwright-reports",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null,
+    "workflow_dispatch": {
+     "inputs": {
+      "debug_enabled": {
+       "description": "Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)",
+       "required": false,
+       "default": "false"
+      }
+     }
+    }
+   },
+   "if": "${{ !cancelled() && needs.changes.outputs.changed == 'true' }}",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": [
+    "test-playwright",
+    "changes"
+   ],
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": null,
+     "uses": "oven-sh/setup-bun@v2.2.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "bun-version": "1.3.12"
+     }
+    },
+    {
+     "name": "Install dependencies",
+     "uses": null,
+     "run": "bun ci",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Download blob reports from GitHub Actions Artifacts",
+     "uses": "actions/download-artifact@v8.0.2",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "path": "frontend/all-blob-reports",
+      "pattern": "blob-report-*",
+      "merge-multiple": true
+     }
+    },
+    {
+     "name": "Merge into HTML Report",
+     "uses": null,
+     "run": "bunx playwright merge-reports --reporter html ./all-blob-reports",
+     "working-directory": "frontend",
+     "with": null
+    },
+    {
+     "name": "Upload HTML report",
+     "uses": "actions/upload-artifact@v7.0.2",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "html-report--attempt-${{ github.run_attempt }}",
+      "path": "frontend/playwright-report",
+      "retention-days": 30,
+      "include-hidden-files": true
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/playwright.yml",
+   "workflow_name": "Playwright Tests",
+   "job": "alls-green-playwright",
+   "name": "alls-green-playwright",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null,
+    "workflow_dispatch": {
+     "inputs": {
+      "debug_enabled": {
+       "description": "Run the build with tmate debugging enabled (https://github.com/marketplace/actions/debugging-with-tmate)",
+       "required": false,
+       "default": "false"
+      }
+     }
+    }
+   },
+   "if": "always()",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": [
+    "test-playwright"
+   ],
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Decide whether the needed jobs succeeded or failed",
+     "uses": "re-actors/alls-green@v1.3.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "jobs": "${{ toJSON(needs) }}",
+      "allowed-skips": "test-playwright"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/pre-commit.yml",
+   "workflow_name": "pre-commit",
+   "job": "pre-commit",
+   "name": "pre-commit",
+   "on": {
+    "pull_request": null
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Dump GitHub context",
+     "uses": null,
+     "run": "echo \"$GITHUB_CONTEXT\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Checkout PR for own repo",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "ref": "${{ github.head_ref }}",
+      "fetch-depth": 0,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Checkout PR for fork",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "ref": "${{ github.event.pull_request.head.sha }}",
+      "fetch-depth": 0,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": null,
+     "uses": "oven-sh/setup-bun@v2.2.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "bun-version": "1.3.12"
+     }
+    },
+    {
+     "name": "Set up Python",
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Setup uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known",
+      "cache-dependency-glob": "requirements**.txt\npyproject.toml\nuv.lock\n"
+     }
+    },
+    {
+     "name": "Install backend dependencies",
+     "uses": null,
+     "run": "uv sync --all-packages",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install frontend dependencies",
+     "uses": null,
+     "run": "bun ci",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Run prek - pre-commit",
+     "uses": null,
+     "run": "uv run prek run --from-ref origin/${GITHUB_BASE_REF} --to-ref HEAD --show-diff-on-failure",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Check for changes",
+     "uses": null,
+     "run": "if [[ -n \"$(git status --porcelain)\" ]]; then\n  echo \"changed=true\" >> \"$GITHUB_OUTPUT\"\nelse\n  echo \"changed=false\" >> \"$GITHUB_OUTPUT\"\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get PR Push token",
+     "uses": "tiangolo/pr-push@0.0.4",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Commit and push changes",
+     "uses": null,
+     "run": "git config user.name \"pr-push[bot]\"\ngit config user.email \"pr-push[bot]@users.noreply.github.com\"\ngh auth setup-git\ngit add -A\nif git diff --staged --quiet; then\n  echo \"No changes to commit\"\nelse\n  git commit -m \"\ud83c\udfa8 Auto format and update with pre-commit\"\n  git push\nfi\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "pre-commit-ci/lite-action@v1.2.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "msg": "\ud83c\udfa8 Auto format and update with pre-commit"
+     }
+    },
+    {
+     "name": "Error out on pre-commit errors",
+     "uses": null,
+     "run": "exit 1",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/pre-commit.yml",
+   "workflow_name": "pre-commit",
+   "job": "pre-commit-alls-green",
+   "name": "pre-commit-alls-green",
+   "on": {
+    "pull_request": null
+   },
+   "if": "always()",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": [
+    "pre-commit"
+   ],
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Dump GitHub context",
+     "uses": null,
+     "run": "echo \"$GITHUB_CONTEXT\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Decide whether the needed jobs succeeded or failed",
+     "uses": "re-actors/alls-green@v1.3.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "jobs": "${{ toJSON(needs) }}"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/prepare-release.yml",
+   "workflow_name": "Prepare Release",
+   "job": "prepare-release",
+   "name": "prepare-release",
+   "on": {
+    "workflow_dispatch": {
+     "inputs": {
+      "bump": {
+       "description": "Release bump",
+       "required": true,
+       "type": "choice",
+       "options": [
+        "patch",
+        "minor",
+        "major"
+       ]
+      },
+      "date": {
+       "description": "Release date in YYYY-MM-DD format. Defaults to today.",
+       "required": false,
+       "type": "string"
+      }
+     }
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Dump GitHub context",
+     "uses": null,
+     "run": "echo \"$GITHUB_CONTEXT\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up Python",
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Install uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known"
+     }
+    },
+    {
+     "name": "Prepare release",
+     "uses": null,
+     "run": "uv run python scripts/prepare_release.py prepare \"$BUMP\" --date \"$RELEASE_DATE\"",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get release version",
+     "uses": null,
+     "run": "version=\"$(uv run python scripts/prepare_release.py current-version)\"\necho \"$version\"\necho \"version=$version\" >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Get PR Submit token",
+     "uses": "tiangolo/pr-submit@0.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Create release pull request",
+     "uses": null,
+     "run": "set -euo pipefail\nbranch=\"release-${VERSION}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}\"\ngit config user.name \"pr-submit[bot]\"\ngit config user.email \"pr-submit[bot]@users.noreply.github.com\"\ngit switch -c \"$branch\"\ngit add release-notes.md\ngit commit -m \"\ud83d\udd16 Release version ${VERSION}\"\ngh auth setup-git\ngit push --set-upstream origin \"$branch\"\ngh label create release \\\n  --description \"Release preparation\" \\\n  --color ededed \\\n  --force\ngh pr create \\\n  --base \"$BASE_BRANCH\" \\\n  --head \"$branch\" \\\n  --title \"\ud83d\udd16 Release version ${VERSION}\" \\\n  --body \"Prepare release ${VERSION}.\" \\\n  --label release\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/smokeshow.yml",
+   "workflow_name": "Smokeshow",
+   "job": "smokeshow",
+   "name": "smokeshow",
+   "on": {
+    "workflow_run": {
+     "workflows": [
+      "Test Backend"
+     ],
+     "types": [
+      "completed"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": null,
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Setup uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known",
+      "cache-dependency-glob": "pyproject.toml\nuv.lock\n"
+     }
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "uv sync --all-packages --no-dev --group github-actions",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/download-artifact@v8.0.2",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "coverage-html",
+      "path": "backend/htmlcov",
+      "github-token": "${{ secrets.GITHUB_TOKEN }}",
+      "run-id": "${{ github.event.workflow_run.id }}"
+     }
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "uv run smokeshow upload backend/htmlcov",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [
+    "GITHUB_TOKEN",
+    "SMOKESHOW_AUTH_KEY"
+   ],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/test-backend.yml",
+   "workflow_name": "Test Backend",
+   "job": "test-backend",
+   "name": "test-backend",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Set up Python",
+     "uses": "actions/setup-python@v7.1.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "python-version-file": ".python-version"
+     }
+    },
+    {
+     "name": "Install uv",
+     "uses": "astral-sh/setup-uv@v10.4.0",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "version": "latest-known"
+     }
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose down -v --remove-orphans",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose up -d --wait db mailpit",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Migrate DB",
+     "uses": null,
+     "run": "uv run bash scripts/prestart.sh",
+     "working-directory": "backend",
+     "with": null
+    },
+    {
+     "name": "Run tests",
+     "uses": null,
+     "run": "uv run bash scripts/tests-start.sh \"Coverage for ${{ github.sha }}\"",
+     "working-directory": "backend",
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose down -v --remove-orphans",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Store coverage files",
+     "uses": "actions/upload-artifact@v7.0.2",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "coverage-html",
+      "path": "backend/htmlcov",
+      "include-hidden-files": true
+     }
+    },
+    {
+     "name": "Coverage report",
+     "uses": null,
+     "run": "uv run coverage report --fail-under=90",
+     "working-directory": "backend",
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/test-docker-compose.yml",
+   "workflow_name": "Test Docker Compose",
+   "job": "test-docker-compose",
+   "name": "test-docker-compose",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose build",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose down -v --remove-orphans",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose run --rm backend bash scripts/prestart.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose up -d --wait backend adminer",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test backend is up",
+     "uses": null,
+     "run": "curl http://localhost:8000/api/v1/utils/health-check",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test frontend is up",
+     "uses": null,
+     "run": "curl http://localhost:8000",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": null,
+     "run": "docker compose down -v --remove-orphans",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/zizmor.yml",
+   "workflow_name": "Zizmor",
+   "job": "zizmor",
+   "name": "Run zizmor",
+   "on": {
+    "push": {
+     "branches": [
+      "master"
+     ]
+    },
+    "pull_request": null,
+    "workflow_dispatch": null
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Checkout repository",
+     "uses": "actions/checkout@v7.0.1",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Run zizmor",
+     "uses": "zizmorcore/zizmor-action@v0.9.2",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "advanced-security": "${{ github.repository_owner == 'fastapi' }}",
+      "annotations": "${{ github.repository_owner != 'fastapi' }}"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  }
+ ],
+ "other_ci": [],
+ "git_hooks": [
+  ".pre-commit-config.yaml"
+ ],
+ "docs": [
+  "CONTRIBUTING.md",
+  "README.md",
+  "backend/README.md",
+  "deployment-docker-compose.md",
+  "deployment.md",
+  "development.md",
+  "frontend/README.md",
+  "release-notes.md"
+ ],
+ "root_tool_configs": [],
+ "unclassified": [
+  {
+   "path": "backend/scripts",
+   "files_by_kind": {
+    "shell": 5
+   }
+  },
+  {
+   "path": "scripts",
+   "files_by_kind": {
+    "shell": 3
+   }
+  }
+ ],
+ "unreadable": [],
+ "hash": "dea8cbd6e6b0aa89"
+}

@@ -197,6 +197,7 @@ defmodule SymphonyElixir.MixProject do
       {:jason, "~> 1.4"},
       {:file_system, "~> 1.1"},
       {:yaml_elixir, "~> 2.13"},
+      {:ex_json_schema, "~> 0.10"},
       {:solid, "~> 1.3"},
       {:ecto, "~> 3.14"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

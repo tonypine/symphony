@@ -1,0 +1,560 @@
+{
+ "repo": "cycle",
+ "files": 585,
+ "workspaces": [
+  {
+   "path": "build-logic",
+   "ecosystem": "gradle",
+   "declared_in": "build-logic/settings.gradle.kts",
+   "members": [
+    "build-logic/convention"
+   ],
+   "included_builds": []
+  },
+  {
+   "path": ".",
+   "ecosystem": "gradle",
+   "declared_in": "settings.gradle.kts",
+   "members": [
+    "app",
+    "app-catalog",
+    "core/data",
+    "core/designsystem",
+    "core/domain",
+    "core/model",
+    "core/ui"
+   ],
+   "included_builds": [
+    "build-logic"
+   ]
+  }
+ ],
+ "projects": [
+  {
+   "path": ".",
+   "ecosystem": "gradle",
+   "manifest": "build.gradle.kts",
+   "name": "cycle",
+   "scripts": {},
+   "plugins": [
+    "android.application",
+    "android.library",
+    "cycle.ktlint",
+    "kotlin.compose",
+    "kotlin.jvm",
+    "ksp",
+    "ktlint",
+    "roborazzi",
+    "room"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": "root",
+   "workspace_deps": [],
+   "tool_configs": [
+    ".editorconfig"
+   ],
+   "code_files": 42
+  },
+  {
+   "path": "app",
+   "ecosystem": "gradle",
+   "manifest": "app/build.gradle.kts",
+   "name": ":app",
+   "scripts": {},
+   "plugins": [
+    "cycle.android.application",
+    "cycle.android.compose",
+    "cycle.screenshot.tests"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [
+    ":core:designsystem",
+    ":core:ui"
+   ],
+   "tool_configs": [],
+   "code_files": 16
+  },
+  {
+   "path": "app-catalog",
+   "ecosystem": "gradle",
+   "manifest": "app-catalog/build.gradle.kts",
+   "name": ":app-catalog",
+   "scripts": {},
+   "plugins": [
+    "cycle.android.application",
+    "cycle.android.compose",
+    "cycle.screenshot.tests"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [
+    ":core:designsystem"
+   ],
+   "tool_configs": [],
+   "code_files": 117
+  },
+  {
+   "path": "build-logic",
+   "ecosystem": "gradle",
+   "manifest": "build-logic/settings.gradle.kts",
+   "name": "build-logic",
+   "scripts": {},
+   "plugins": [],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ". (included build)",
+   "workspace_deps": [],
+   "tool_configs": [],
+   "code_files": 3
+  },
+  {
+   "path": "build-logic/convention",
+   "ecosystem": "gradle",
+   "manifest": "build-logic/convention/build.gradle.kts",
+   "name": ":convention",
+   "scripts": {},
+   "plugins": [
+    "ktlint"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": "build-logic",
+   "workspace_deps": [],
+   "tool_configs": [],
+   "code_files": 13
+  },
+  {
+   "path": "core/data",
+   "ecosystem": "gradle",
+   "manifest": "core/data/build.gradle.kts",
+   "name": ":core:data",
+   "scripts": {},
+   "plugins": [
+    "cycle.android.library",
+    "cycle.robolectric.tests",
+    "ksp",
+    "room"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [
+    ":core:domain",
+    ":core:model"
+   ],
+   "tool_configs": [],
+   "code_files": 17
+  },
+  {
+   "path": "core/designsystem",
+   "ecosystem": "gradle",
+   "manifest": "core/designsystem/build.gradle.kts",
+   "name": ":core:designsystem",
+   "scripts": {},
+   "plugins": [
+    "cycle.android.compose",
+    "cycle.android.library",
+    "cycle.screenshot.tests"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [],
+   "tool_configs": [],
+   "code_files": 361
+  },
+  {
+   "path": "core/domain",
+   "ecosystem": "gradle",
+   "manifest": "core/domain/build.gradle.kts",
+   "name": ":core:domain",
+   "scripts": {},
+   "plugins": [
+    "cycle.jvm.library"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [
+    ":core:model"
+   ],
+   "tool_configs": [],
+   "code_files": 8
+  },
+  {
+   "path": "core/model",
+   "ecosystem": "gradle",
+   "manifest": "core/model/build.gradle.kts",
+   "name": ":core:model",
+   "scripts": {},
+   "plugins": [
+    "cycle.jvm.library"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [],
+   "tool_configs": [],
+   "code_files": 7
+  },
+  {
+   "path": "core/ui",
+   "ecosystem": "gradle",
+   "manifest": "core/ui/build.gradle.kts",
+   "name": ":core:ui",
+   "scripts": {},
+   "plugins": [
+    "cycle.android.compose",
+    "cycle.android.library"
+   ],
+   "manifest_config_keys": [],
+   "runtimes": {},
+   "workspace": ".",
+   "workspace_deps": [
+    ":core:designsystem"
+   ],
+   "tool_configs": [],
+   "code_files": 1
+  }
+ ],
+ "stray_manifests": [],
+ "runtimes": {},
+ "lockfiles": [
+  {
+   "file": "gradle/wrapper/gradle-wrapper.properties",
+   "manager": "gradle"
+  }
+ ],
+ "dockerfiles": [],
+ "compose_services": [],
+ "ci_jobs": [
+  {
+   "workflow": ".github/workflows/ci.yml",
+   "workflow_name": "CI",
+   "job": "build",
+   "name": "build",
+   "on": {
+    "pull_request": null,
+    "push": {
+     "branches": [
+      "main"
+     ]
+    }
+   },
+   "if": null,
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/checkout@v7",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the release scripts",
+     "uses": null,
+     "run": "scripts/release/changelog_test.sh\nscripts/release/linear_update_test.sh\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Test the git hooks",
+     "uses": null,
+     "run": ".githooks/pre-push_test.sh",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/setup-java@v6",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "distribution": "temurin",
+      "java-version": "21"
+     }
+    },
+    {
+     "name": null,
+     "uses": "gradle/actions/setup-gradle@v6",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install the Android SDK platform",
+     "uses": null,
+     "run": "\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\" --install \"platforms;android-37.0\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Lint, test, verify screenshots and build",
+     "uses": null,
+     "run": "./gradlew ktlintCheck lint testDebugUnitTest verifyRoborazziDebug assembleDebug",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Upload reports",
+     "uses": "actions/upload-artifact@v7",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "name": "reports",
+      "path": "**/build/reports/\n**/build/outputs/roborazzi/\n",
+      "if-no-files-found": "ignore"
+     }
+    }
+   ],
+   "secrets": [],
+   "vars": []
+  },
+  {
+   "workflow": ".github/workflows/release.yml",
+   "workflow_name": "Release",
+   "job": "release",
+   "name": "release",
+   "on": {
+    "workflow_run": {
+     "workflows": [
+      "CI"
+     ],
+     "types": [
+      "completed"
+     ],
+     "branches": [
+      "main"
+     ]
+    },
+    "workflow_dispatch": {
+     "inputs": {
+      "tag": {
+       "description": "Release tag to post the Linear update for, for example v0.1.42",
+       "required": true,
+       "type": "string"
+      }
+     }
+    }
+   },
+   "if": "github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": null,
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": "Check the signing inputs",
+     "uses": null,
+     "run": "missing=0\nfor secret in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_PASSWORD; do\n  if [ -z \"${!secret}\" ]; then\n    echo \"::error title=Missing signing secret::The repository secret $secret is not set. Add it as described in README.md (Releases > One-time setup); no release was created.\"\n    missing=1\n  fi\ndone\nif [ -z \"$RELEASE_KEY_ALIAS\" ]; then\n  echo \"::error title=Missing signing variable::The repository variable RELEASE_KEY_ALIAS is not set. Add it as described in README.md (Releases > One-time setup); no release was created.\"\n  missing=1\nfi\nexit \"$missing\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/checkout@v7",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "ref": "${{ github.event.workflow_run.head_sha }}",
+      "fetch-depth": 0,
+      "persist-credentials": false
+     }
+    },
+    {
+     "name": "Compute the version",
+     "uses": null,
+     "run": "code=\"$(git rev-list --count HEAD)\"\nmajor_minor=\"$(sed -n 's/^cycle\\.versionMajorMinor=\\([0-9]*\\.[0-9]*\\)$/\\1/p' gradle.properties)\"\nif [ -z \"$major_minor\" ]; then\n  echo \"::error::Could not read cycle.versionMajorMinor from gradle.properties\"\n  exit 1\nfi\nname=\"$major_minor.$code\"\ntag=\"v$name\"\n\n# versionCode is the last part of every release tag; Android only updates to a higher one.\nfor existing in $(git tag --list 'v*'); do\n  existing_code=\"${existing##*.}\"\n  if [ \"$existing\" != \"$tag\" ] && [ \"$existing_code\" -ge \"$code\" ] 2>/dev/null; then\n    echo \"::error::versionCode $code is not greater than release $existing: a newer commit is already released, or main was rewritten\"\n    exit 1\n  fi\ndone\n\necho \"Releasing $tag (versionCode $code) from $(git rev-parse --short HEAD)\"\n{\n  echo \"code=$code\"\n  echo \"name=$name\"\n  echo \"tag=$tag\"\n} >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": null,
+     "uses": "actions/setup-java@v6",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "distribution": "temurin",
+      "java-version": "21"
+     }
+    },
+    {
+     "name": null,
+     "uses": "gradle/actions/setup-gradle@v6",
+     "run": null,
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Install the Android SDK platform",
+     "uses": null,
+     "run": "\"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\" --install \"platforms;android-37.0\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Decode the release keystore",
+     "uses": null,
+     "run": "keystore=\"$RUNNER_TEMP/cycle-release.jks\"\nprintf '%s' \"$RELEASE_KEYSTORE_BASE64\" | base64 --decode > \"$keystore\"\nif [ ! -s \"$keystore\" ]; then\n  echo \"::error::RELEASE_KEYSTORE_BASE64 did not decode to a keystore\"\n  exit 1\nfi\necho \"RELEASE_KEYSTORE_PATH=$keystore\" >> \"$GITHUB_ENV\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Build the signed release APKs",
+     "uses": null,
+     "run": "./gradlew :app:assembleRelease :app-catalog:assembleRelease \\\n  \"-Pcycle.versionCode=$VERSION_CODE\" \"-Pcycle.versionName=$VERSION_NAME\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Verify the APK signatures and versions",
+     "uses": null,
+     "run": "build_tools=\"$(find \"$ANDROID_HOME/build-tools\" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)\"\n\n# verify <module> <package> <asset>: checks the module's release APK and copies it to\n# $RUNNER_TEMP/<asset>.\nverify() {\n  local module=\"$1\" package=\"$2\" asset=\"$RUNNER_TEMP/$3\"\n  # A signed build writes <module>-release.apk; <module>-release-unsigned.apk means signing\n  # was skipped.\n  local apk=\"$module/build/outputs/apk/release/$module-release.apk\"\n  if [ ! -f \"$apk\" ]; then\n    echo \"::error::$apk is missing; never publish an unsigned APK\"\n    ls -l \"$module/build/outputs/apk/release/\" || true\n    exit 1\n  fi\n  \"$build_tools/apksigner\" verify --verbose \"$apk\"\n\n  local badging\n  badging=\"$(\"$build_tools/aapt2\" dump badging \"$apk\" | head -n 1)\"\n  echo \"$badging\"\n  case \"$badging\" in\n    \"package: name='$package' versionCode='$VERSION_CODE' versionName='$VERSION_NAME' \"*) ;;\n    *)\n      echo \"::error::$apk is not package $package, versionCode $VERSION_CODE, versionName $VERSION_NAME\"\n      exit 1\n      ;;\n  esac\n  cp \"$apk\" \"$asset\"\n}\nverify app com.tonypine.cycle \"cycle-v$VERSION_NAME.apk\"\nverify app-catalog com.tonypine.cycle.catalog \"cycle-catalog-v$VERSION_NAME.apk\"\n\n# Both must carry the one release certificate.\ncertificate() { \"$build_tools/apksigner\" verify --print-certs \"$1\" | grep 'certificate SHA-256 digest'; }\nif [ \"$(certificate \"$RUNNER_TEMP/cycle-v$VERSION_NAME.apk\")\" != \"$(certificate \"$RUNNER_TEMP/cycle-catalog-v$VERSION_NAME.apk\")\" ]; then\n  echo \"::error::The app and the catalog APKs are signed with different certificates\"\n  exit 1\nfi\n\n{\n  echo \"app=$RUNNER_TEMP/cycle-v$VERSION_NAME.apk\"\n  echo \"catalog=$RUNNER_TEMP/cycle-catalog-v$VERSION_NAME.apk\"\n} >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Build the changelog",
+     "uses": null,
+     "run": "notes=\"$RUNNER_TEMP/release-notes.md\"\nscripts/release/changelog.sh HEAD > \"$notes\"\ncat \"$notes\"\necho \"path=$notes\" >> \"$GITHUB_OUTPUT\"\ndelimiter=\"changelog-$(openssl rand -hex 16)\"\n{\n  echo \"changelog<<$delimiter\"\n  cat \"$notes\"\n  echo \"$delimiter\"\n} >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Publish the GitHub Release",
+     "uses": null,
+     "run": "# Re-running the job for the same commit gives the same tag; keep the release it already made.\nif gh release view \"$TAG\" --repo \"$GITHUB_REPOSITORY\" > /dev/null 2>&1; then\n  echo \"::notice::Release $TAG already exists; leaving it as it is\"\n  created=false\nelse\n  gh release create \"$TAG\" \"$APK\" \"$CATALOG_APK\" \\\n    --repo \"$GITHUB_REPOSITORY\" \\\n    --target \"$SHA\" \\\n    --title \"$TAG\" \\\n    --notes-file \"$NOTES\" \\\n    --latest\n  created=true\nfi\nrelease_url=\"$(gh release view \"$TAG\" --repo \"$GITHUB_REPOSITORY\" --json url --jq .url)\"\ndownload_url=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG\"\necho \"Published $release_url\"\n{\n  echo \"created=$created\"\n  echo \"release_url=$release_url\"\n  echo \"apk_url=$download_url/$(basename \"$APK\")\"\n  echo \"catalog_apk_url=$download_url/$(basename \"$CATALOG_APK\")\"\n} >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Remove the keystore",
+     "uses": null,
+     "run": "rm -f \"$RUNNER_TEMP/cycle-release.jks\"",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [
+    "RELEASE_KEYSTORE_BASE64",
+    "RELEASE_KEYSTORE_PASSWORD",
+    "RELEASE_KEY_PASSWORD"
+   ],
+   "vars": [
+    "RELEASE_KEY_ALIAS"
+   ]
+  },
+  {
+   "workflow": ".github/workflows/release.yml",
+   "workflow_name": "Release",
+   "job": "linear-update",
+   "name": "linear-update",
+   "on": {
+    "workflow_run": {
+     "workflows": [
+      "CI"
+     ],
+     "types": [
+      "completed"
+     ],
+     "branches": [
+      "main"
+     ]
+    },
+    "workflow_dispatch": {
+     "inputs": {
+      "tag": {
+       "description": "Release tag to post the Linear update for, for example v0.1.42",
+       "required": true,
+       "type": "string"
+      }
+     }
+    }
+   },
+   "if": "!cancelled() && (\n  github.event_name == 'workflow_dispatch' ||\n  (needs.release.result == 'success' && needs.release.outputs.created == 'true')\n)",
+   "runs_on": "ubuntu-latest",
+   "matrix": null,
+   "needs": "release",
+   "uses": null,
+   "services": {},
+   "steps": [
+    {
+     "name": null,
+     "uses": "actions/checkout@v7",
+     "run": null,
+     "working-directory": null,
+     "with": {
+      "persist-credentials": false,
+      "sparse-checkout": "scripts/release"
+     }
+    },
+    {
+     "name": "Read the release",
+     "uses": null,
+     "run": "release=\"$RUNNER_TEMP/release.json\"\nif ! gh release view \"$TAG\" --repo \"$GITHUB_REPOSITORY\" --json url,body,assets > \"$release\"; then\n  echo \"::error::There is no GitHub Release for tag '$TAG'\"\n  exit 1\nfi\nhas_asset() { jq --exit-status --arg name \"$1\" 'any(.assets[]; .name == $name)' \"$release\" > /dev/null; }\ndownload_url=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG\"\napk=\"cycle-$TAG.apk\"\nif ! has_asset \"$apk\"; then\n  echo \"::error::Release $TAG has no APK asset $apk\"\n  exit 1\nfi\n# Releases from before the catalog shipped have no catalog APK; their update links the app only.\ncatalog_apk=\"cycle-catalog-$TAG.apk\"\ncatalog_apk_url=\"\"\nif has_asset \"$catalog_apk\"; then\n  catalog_apk_url=\"$download_url/$catalog_apk\"\nelse\n  echo \"::notice::Release $TAG has no catalog APK $catalog_apk; the update links the app only\"\nfi\nnotes=\"$RUNNER_TEMP/release-notes.md\"\njq --raw-output .body \"$release\" > \"$notes\"\n{\n  echo \"tag=$TAG\"\n  echo \"release_url=$(jq --raw-output .url \"$release\")\"\n  echo \"apk_url=$download_url/$apk\"\n  echo \"catalog_apk_url=$catalog_apk_url\"\n  echo \"notes=$notes\"\n} >> \"$GITHUB_OUTPUT\"\n",
+     "working-directory": null,
+     "with": null
+    },
+    {
+     "name": "Post the Linear initiative update",
+     "uses": null,
+     "run": "scripts/release/linear_update.sh body \"$TAG\" \"$RELEASE_URL\" \"$APK_URL\" \"$CATALOG_APK_URL\" \"$NOTES\"\nscripts/release/linear_update.sh post \"$TAG\" \"$RELEASE_URL\" \"$APK_URL\" \"$CATALOG_APK_URL\" \"$NOTES\"\n",
+     "working-directory": null,
+     "with": null
+    }
+   ],
+   "secrets": [
+    "LINEAR_RELEASE_API_KEY"
+   ],
+   "vars": [
+    "LINEAR_INITIATIVE_ID"
+   ]
+  }
+ ],
+ "other_ci": [],
+ "git_hooks": [
+  ".githooks/pre-push",
+  ".githooks/pre-push_test.sh"
+ ],
+ "docs": [
+  "AGENTS.md",
+  "CLAUDE.md",
+  "README.md",
+  "WORKFLOW.md"
+ ],
+ "root_tool_configs": [
+  ".editorconfig"
+ ],
+ "unclassified": [
+  {
+   "path": ".ai/skills",
+   "files_by_kind": {
+    "python": 1
+   }
+  },
+  {
+   "path": ".githooks",
+   "files_by_kind": {
+    "shell": 1
+   }
+  },
+  {
+   "path": "scripts/release",
+   "files_by_kind": {
+    "shell": 4
+   }
+  }
+ ],
+ "unreadable": [],
+ "hash": "d464abdc302935b5"
+}

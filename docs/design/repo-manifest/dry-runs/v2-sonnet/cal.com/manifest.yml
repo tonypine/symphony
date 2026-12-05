@@ -1,0 +1,925 @@
+version: 2
+status: mapped
+environments:
+  workspace:
+    host: linux
+    runtimes:
+      node: "22"
+      yarn: "4.12.0"
+    install:
+      - run: "yarn install --inline-builds"
+        env:
+          HUSKY: "0"
+        source: ".github/actions/yarn-install/action.yml Install dependencies (CI sets YARN_ENABLE_IMMUTABLE_INSTALLS=false, HUSKY=0)"
+      - run: "yarn prisma generate"
+        source: ".github/workflows/unit-tests.yml steps"
+      - run: "yarn workspace @calcom/trpc build"
+        source: "turbo.json tasks.type-check:ci dependsOn @calcom/trpc#build; packages/trpc/package.json scripts.build"
+    prepare:
+      - run: "cp .env.example .env"
+        source: "README.md setup step 4"
+      - run: "cp .env.appStore.example .env.appStore"
+        source: "agents/commands.md Environment Setup"
+    env:
+      NODE_OPTIONS: "--max-old-space-size=12288"
+  app:
+    host: linux
+    services:
+      - "postgres 18"
+    prepare:
+      - run: "cp .env.example .env"
+        source: "README.md setup step 4"
+      - run: "cp .env.appStore.example .env.appStore"
+        source: "agents/commands.md Environment Setup"
+      - run: "yarn workspace @calcom/prisma db-deploy"
+        source: "README.md database step 3"
+      - run: "yarn db-seed"
+        source: "package.json scripts.db-seed; .github/actions/cache-db/action.yml"
+    start:
+      run: "yarn dev"
+      source: "README.md step 5; package.json scripts.dev"
+    foreground: true
+    ready: "http://localhost:3000"
+    secrets:
+      - "DATABASE_URL"
+      - "DATABASE_DIRECT_URL"
+      - "NEXTAUTH_SECRET"
+      - "CALENDSO_ENCRYPTION_KEY"
+projects:
+  - name: "root"
+    path: "."
+    ignore:
+      - "**/node_modules/**"
+      - "**/.next/**"
+      - "**/.turbo/**"
+      - "**/dist/**"
+      - "**/build/**"
+      - "**/public/**"
+      - "**/*.d.ts"
+      - "packages/prisma/zod/**"
+      - "packages/prisma/enums/**"
+      - "packages/prisma/generated/**"
+      - "apps/api/v2/generated/**"
+      - "packages/app-store/*.generated.*"
+      - "apps/web/public/embed/**"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "package.json scripts.lint (turbo lint -> biome lint .); lint-staged.config.mjs"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+      - name: "vitest integration"
+        test_files:
+          - "**/*.integration-test.ts"
+        run: "yarn test {files}"
+        dir: root
+        before:
+          - run: "yarn db-seed"
+            source: ".github/actions/cache-db/action.yml; .github/workflows/integration-tests.yml"
+        needs:
+          - "postgres 18"
+          - "mailhog 1.0.1"
+        tool: vitest
+        secrets:
+          - "DATABASE_URL"
+          - "DATABASE_DIRECT_URL"
+          - "CALENDSO_ENCRYPTION_KEY"
+          - "NEXTAUTH_SECRET"
+          - "NEXTAUTH_URL"
+          - "DAILY_API_KEY"
+          - "GOOGLE_API_CREDENTIALS"
+          - "EMAIL_SERVER_HOST"
+          - "EMAIL_SERVER_PORT"
+          - "EMAIL_SERVER_USER"
+          - "EMAIL_SERVER_PASSWORD"
+          - "SENDGRID_API_KEY"
+          - "SENDGRID_EMAIL"
+          - "STRIPE_PRIVATE_KEY"
+          - "STRIPE_CLIENT_ID"
+          - "STRIPE_WEBHOOK_SECRET"
+          - "SAML_ADMINS"
+          - "SAML_DATABASE_URL"
+        env:
+          VITEST_MODE: "integration"
+          INTEGRATION_TESTS: "true"
+        source: ".github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts"
+  - name: "web"
+    path: "apps/web"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "apps/web/package.json scripts.lint"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "apps/web/package.json scripts.type-check:ci; .github/workflows/check-types.yml (yarn type-check:ci)"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+      - name: "vitest timezone"
+        test_files:
+          - "**/*.timezone.test.ts"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        env:
+          TZ: "America/Los_Angeles"
+          VITEST_MODE: "timezone"
+        source: ".github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test); vitest.workspace.ts"
+      - name: "vitest integration"
+        test_files:
+          - "**/*.integration-test.ts"
+        run: "yarn test {files}"
+        dir: root
+        before:
+          - run: "yarn db-seed"
+            source: ".github/actions/cache-db/action.yml; .github/workflows/integration-tests.yml"
+        needs:
+          - "postgres 18"
+          - "mailhog 1.0.1"
+        tool: vitest
+        secrets:
+          - "DATABASE_URL"
+          - "DATABASE_DIRECT_URL"
+          - "CALENDSO_ENCRYPTION_KEY"
+          - "NEXTAUTH_SECRET"
+          - "NEXTAUTH_URL"
+          - "DAILY_API_KEY"
+          - "GOOGLE_API_CREDENTIALS"
+          - "EMAIL_SERVER_HOST"
+          - "EMAIL_SERVER_PORT"
+          - "EMAIL_SERVER_USER"
+          - "EMAIL_SERVER_PASSWORD"
+          - "SENDGRID_API_KEY"
+          - "SENDGRID_EMAIL"
+          - "STRIPE_PRIVATE_KEY"
+          - "STRIPE_CLIENT_ID"
+          - "STRIPE_WEBHOOK_SECRET"
+          - "SAML_ADMINS"
+          - "SAML_DATABASE_URL"
+        env:
+          VITEST_MODE: "integration"
+          INTEGRATION_TESTS: "true"
+        source: ".github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts"
+  - name: "app-store"
+    path: "packages/app-store"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/app-store/package.json scripts.lint"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "packages/app-store/package.json scripts.type-check:ci; .github/workflows/check-types.yml (yarn type-check:ci)"
+    generated:
+      - run: "yarn app-store:build"
+        dir: root
+        paths:
+          - "*.generated.ts"
+          - "*.generated.tsx"
+        when:
+          - "packages/app-store/**/package.json"
+          - "packages/app-store/**/config.json"
+          - "packages/app-store/**/api/**"
+          - "packages/app-store/**/components/**"
+          - "packages/app-store/**/lib/**"
+          - "packages/app-store/**/pages/**"
+          - "packages/app-store-cli/src/**"
+        source: ".husky/pre-commit (yarn app-store:build && git add packages/app-store/*.generated.*); turbo.json tasks.@calcom/app-store-cli#build inputs/outputs"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+  - name: "ui"
+    path: "packages/ui"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/ui/package.json scripts.lint"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "packages/ui/package.json scripts.type-check:ci; .github/workflows/check-types.yml (yarn type-check:ci)"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+  - name: "coss-ui"
+    path: "packages/coss-ui"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/coss-ui/package.json scripts.lint (biome lint src)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "packages/coss-ui/package.json scripts.type-check:ci; .github/workflows/check-types.yml (yarn type-check:ci)"
+  - name: "lib"
+    path: "packages/lib"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/lib/package.json scripts.lint"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+      - name: "vitest timezone"
+        test_files:
+          - "**/*.timezone.test.ts"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        env:
+          TZ: "America/Los_Angeles"
+          VITEST_MODE: "timezone"
+        source: ".github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test); vitest.workspace.ts"
+      - name: "vitest integration"
+        test_files:
+          - "**/*.integration-test.ts"
+        run: "yarn test {files}"
+        dir: root
+        before:
+          - run: "yarn db-seed"
+            source: ".github/actions/cache-db/action.yml; .github/workflows/integration-tests.yml"
+        needs:
+          - "postgres 18"
+          - "mailhog 1.0.1"
+        tool: vitest
+        secrets:
+          - "DATABASE_URL"
+          - "DATABASE_DIRECT_URL"
+          - "CALENDSO_ENCRYPTION_KEY"
+          - "NEXTAUTH_SECRET"
+          - "NEXTAUTH_URL"
+          - "DAILY_API_KEY"
+          - "GOOGLE_API_CREDENTIALS"
+          - "EMAIL_SERVER_HOST"
+          - "EMAIL_SERVER_PORT"
+          - "EMAIL_SERVER_USER"
+          - "EMAIL_SERVER_PASSWORD"
+          - "SENDGRID_API_KEY"
+          - "SENDGRID_EMAIL"
+          - "STRIPE_PRIVATE_KEY"
+          - "STRIPE_CLIENT_ID"
+          - "STRIPE_WEBHOOK_SECRET"
+          - "SAML_ADMINS"
+          - "SAML_DATABASE_URL"
+        env:
+          VITEST_MODE: "integration"
+          INTEGRATION_TESTS: "true"
+        source: ".github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts"
+  - name: "features"
+    path: "packages/features"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/features/package.json scripts.lint"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+      - name: "vitest timezone"
+        test_files:
+          - "**/*.timezone.test.ts"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        env:
+          TZ: "America/Los_Angeles"
+          VITEST_MODE: "timezone"
+        source: ".github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test); vitest.workspace.ts"
+      - name: "vitest integration"
+        test_files:
+          - "**/*.integration-test.ts"
+        run: "yarn test {files}"
+        dir: root
+        before:
+          - run: "yarn db-seed"
+            source: ".github/actions/cache-db/action.yml; .github/workflows/integration-tests.yml"
+        needs:
+          - "postgres 18"
+          - "mailhog 1.0.1"
+        tool: vitest
+        secrets:
+          - "DATABASE_URL"
+          - "DATABASE_DIRECT_URL"
+          - "CALENDSO_ENCRYPTION_KEY"
+          - "NEXTAUTH_SECRET"
+          - "NEXTAUTH_URL"
+          - "DAILY_API_KEY"
+          - "GOOGLE_API_CREDENTIALS"
+          - "EMAIL_SERVER_HOST"
+          - "EMAIL_SERVER_PORT"
+          - "EMAIL_SERVER_USER"
+          - "EMAIL_SERVER_PASSWORD"
+          - "SENDGRID_API_KEY"
+          - "SENDGRID_EMAIL"
+          - "STRIPE_PRIVATE_KEY"
+          - "STRIPE_CLIENT_ID"
+          - "STRIPE_WEBHOOK_SECRET"
+          - "SAML_ADMINS"
+          - "SAML_DATABASE_URL"
+        env:
+          VITEST_MODE: "integration"
+          INTEGRATION_TESTS: "true"
+        source: ".github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts"
+  - name: "trpc"
+    path: "packages/trpc"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/trpc/package.json scripts.lint"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+      - name: "vitest timezone"
+        test_files:
+          - "**/*.timezone.test.ts"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        env:
+          TZ: "America/Los_Angeles"
+          VITEST_MODE: "timezone"
+        source: ".github/workflows/unit-tests.yml (TZ=America/Los_Angeles VITEST_MODE=timezone yarn test); vitest.workspace.ts"
+      - name: "vitest integration"
+        test_files:
+          - "**/*.integration-test.ts"
+        run: "yarn test {files}"
+        dir: root
+        before:
+          - run: "yarn db-seed"
+            source: ".github/actions/cache-db/action.yml; .github/workflows/integration-tests.yml"
+        needs:
+          - "postgres 18"
+          - "mailhog 1.0.1"
+        tool: vitest
+        secrets:
+          - "DATABASE_URL"
+          - "DATABASE_DIRECT_URL"
+          - "CALENDSO_ENCRYPTION_KEY"
+          - "NEXTAUTH_SECRET"
+          - "NEXTAUTH_URL"
+          - "DAILY_API_KEY"
+          - "GOOGLE_API_CREDENTIALS"
+          - "EMAIL_SERVER_HOST"
+          - "EMAIL_SERVER_PORT"
+          - "EMAIL_SERVER_USER"
+          - "EMAIL_SERVER_PASSWORD"
+          - "SENDGRID_API_KEY"
+          - "SENDGRID_EMAIL"
+          - "STRIPE_PRIVATE_KEY"
+          - "STRIPE_CLIENT_ID"
+          - "STRIPE_WEBHOOK_SECRET"
+          - "SAML_ADMINS"
+          - "SAML_DATABASE_URL"
+        env:
+          VITEST_MODE: "integration"
+          INTEGRATION_TESTS: "true"
+        source: ".github/workflows/integration-tests.yml (VITEST_MODE=integration yarn test); vitest.workspace.ts"
+  - name: "testing"
+    path: "packages/testing"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/testing/package.json scripts.lint"
+  - name: "embed-core"
+    path: "packages/embeds/embed-core"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/embeds/embed-core/package.json scripts.lint (biome lint src)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "packages/embeds/embed-core/package.json scripts.type-check:ci; .github/workflows/check-types.yml (yarn type-check:ci)"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+  - name: "embed-react"
+    path: "packages/embeds/embed-react"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/embeds/embed-react/package.json scripts.lint (biome lint ./src)"
+    types:
+      - name: "tsc"
+        check: "yarn workspace @calcom/embed-core build && yarn workspace @calcom/embed-snippet build && yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "turbo.json tasks.@calcom/embed-react#type-check dependsOn embed-core#build, embed-snippet#build; packages/embeds/embed-react/package.json scripts.type-check:ci"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "**/*.{test,spec}.{ts,tsx,js,jsx}"
+        run: "yarn test {files}"
+        dir: root
+        tool: vitest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          TZ: "UTC"
+        source: "package.json scripts.test; .github/workflows/unit-tests.yml; vitest.workspace.ts"
+  - name: "embed-snippet"
+    path: "packages/embeds/embed-snippet"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "packages/embeds/embed-snippet/package.json scripts.lint (biome lint src)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: slow
+        tool: tsc
+        source: "packages/embeds/embed-snippet/package.json scripts.type-check:ci; .github/workflows/check-types.yml (yarn type-check:ci)"
+  - name: "platform-utils"
+    path: "packages/platform/utils"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "root package.json scripts.lint (turbo lint has no script here; biome root config)"
+    tests:
+      - name: "jest"
+        test_files:
+          - "tests/**/*.{test,spec}.ts"
+        run: "yarn test"
+        dir: project
+        tool: jest
+        source: "packages/platform/utils/package.json scripts.test (jest ./tests); jest.config.ts"
+  - name: "api-v2"
+    path: "apps/api/v2"
+    ignore:
+      - "generated/**"
+      - "dist/**"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        dir: root
+        cost: fast
+        tool: biome
+        source: "package.json scripts.format (biome format --write .); AGENTS.md Commands"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        dir: root
+        files:
+          - "**/*.{js,ts,jsx,tsx}"
+        cost: fast
+        tool: biome
+        source: "apps/api/v2/package.json scripts.format (biome format --write src test); root biome.json"
+    tests:
+      - name: "jest"
+        test_files:
+          - "**/*.spec.ts"
+        run: "yarn test {files}"
+        dir: project
+        tool: jest
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        env:
+          NODE_OPTIONS: "--max_old_space_size=8192"
+        source: ".github/workflows/api-v2-unit-tests.yml; apps/api/v2/package.json scripts.test; jest.config.ts testRegex"
+actions:
+  - name: "generate-prisma"
+    run: "yarn prisma generate"
+    when_to_use: "Regenerate Prisma client and types after changing packages/prisma/schema.prisma."
+    source: "AGENTS.md Commands"
+  - name: "rebuild-app-store"
+    run: "yarn app-store:build"
+    when_to_use: "Regenerate packages/app-store/*.generated.* after adding or changing an app-store app."
+    source: "AGENTS.md Don't; .husky/pre-commit"
+  - name: "create-migration"
+    run: "yarn workspace @calcom/prisma db-migrate"
+    when_to_use: "Create a Prisma migration after a schema.prisma change (needs a local postgres)."
+    source: "README.md database step 3; packages/prisma/package.json scripts.db-migrate"
+  - name: "format-schema"
+    run: "yarn prisma format"
+    when_to_use: "Format packages/prisma/schema.prisma."
+    source: "lint-staged.config.mjs"
+  - name: "seed-database"
+    run: "yarn db-seed"
+    when_to_use: "Reseed the local database with test users."
+    source: "package.json scripts.db-seed; README.md"
+  - name: "update-embed-snapshots"
+    run: "yarn turbo run embed-tests-update-snapshots:ci"
+    when_to_use: "Re-record embed Playwright snapshots when embed UI changes on purpose."
+    source: "turbo.json tasks.embed-tests-update-snapshots:ci"
+  - name: "regenerate-api-v2-swagger"
+    run: "yarn workspace @calcom/api-v2 generate-swagger"
+    when_to_use: "Regenerate the API v2 OpenAPI document after changing API v2 endpoints."
+    source: "apps/api/v2/package.json scripts.generate-swagger"
+ci:
+  - name: "Linters / lint"
+    box: lint
+    projects:
+      - "root"
+      - "web"
+      - "app-store"
+      - "ui"
+      - "coss-ui"
+      - "lib"
+      - "features"
+      - "trpc"
+      - "testing"
+      - "embed-core"
+      - "embed-react"
+      - "embed-snippet"
+      - "platform-utils"
+      - "api-v2"
+    trigger: "paths: any except docs, *.md(x), .vscode, i18n common.json, i18n.lock"
+    source: ".github/workflows/lint.yml (yarn lint)"
+  - name: "Type Checks / check-types"
+    box: types
+    projects:
+      - "web"
+      - "app-store"
+      - "ui"
+      - "coss-ui"
+      - "embed-core"
+      - "embed-react"
+      - "embed-snippet"
+    trigger: "paths: any except docs, *.md(x), .vscode, i18n common.json, i18n.lock"
+    source: ".github/workflows/check-types.yml (yarn type-check:ci)"
+  - name: "Tests / Unit"
+    box: tests
+    projects:
+      - "root"
+      - "web"
+      - "app-store"
+      - "ui"
+      - "lib"
+      - "features"
+      - "trpc"
+      - "embed-core"
+      - "embed-react"
+    trigger: "paths: any except docs, *.md(x), .vscode, i18n common.json, i18n.lock"
+    source: ".github/workflows/unit-tests.yml"
+  - name: "Tests / API v2 Unit"
+    box: tests
+    projects:
+      - "api-v2"
+    trigger: "paths: any except docs, *.md(x), .vscode, i18n common.json, i18n.lock"
+    source: ".github/workflows/api-v2-unit-tests.yml"
+  - name: "Security Audit / audit"
+    box: unmapped
+    trigger: "paths: any except docs, *.md(x), .vscode, i18n common.json, i18n.lock"
+    source: ".github/workflows/security-audit.yml"
+  - name: "Check Prisma Migrations"
+    box: unmapped
+    trigger: "paths: packages/prisma/schema.prisma, packages/prisma/migrations/**"
+    source: ".github/workflows/check-prisma-migrations.yml"
+  - name: "Production builds / Build Web App"
+    box: unmapped
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/production-build-without-database.yml"
+  - name: "Production builds / API v2"
+    box: unmapped
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/api-v2-production-build.yml"
+  - name: "Production builds / Atoms"
+    box: unmapped
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/atoms-production-build.yml"
+  - name: "Tests / Integration"
+    box: tests
+    projects:
+      - "root"
+      - "web"
+      - "lib"
+      - "features"
+      - "trpc"
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/integration-tests.yml"
+  - name: "Tests / E2E (shard)"
+    box: app
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e.yml"
+  - name: "Tests / E2E API v2"
+    box: app
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-api-v2.yml"
+  - name: "Tests / E2E App Store"
+    box: app
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-app-store.yml"
+  - name: "Tests / E2E Embed"
+    box: app
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-embed.yml"
+  - name: "Tests / E2E Embed React"
+    box: app
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-embed-react.yml"
+  - name: "Tests / E2E Atoms"
+    box: app
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-atoms.yml"
+  - name: "Setup Database"
+    box: none
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/setup-db.yml"
+  - name: "Analyze Build"
+    box: none
+    source: ".github/workflows/nextjs-bundle-analysis.yml"
+  - name: "Validate PR title"
+    box: none
+    trigger: "always"
+    source: ".github/workflows/semantic-pull-requests.yml"
+  - name: "required"
+    box: none
+    source: ".github/workflows/pr.yml jobs.required"
+unmapped:
+  - what: "Playwright e2e (web), e2e API v2, app-store, embed, embed-react, atoms"
+    source: ".github/workflows/e2e*.yml; playwright.config.ts"
+    reason: "needs the app running: belongs to QA"
+  - what: "yarn npm audit --all --recursive --severity critical"
+    source: ".github/workflows/security-audit.yml"
+    reason: "dependency advisory audit of the lockfile, not a per-file check; needs the network advisory service; fits no box"
+  - what: "prisma migrate diff --exit-code (migrations match schema)"
+    source: ".github/workflows/check-prisma-migrations.yml"
+    reason: "needs postgres 18 as shadow database and CI_DATABASE_URL; checks a whole-repo invariant, fits no box"
+  - what: "turbo build --filter=@calcom/web... (production build)"
+    source: ".github/workflows/production-build-without-database.yml"
+    reason: "build, not a check box; needs a long list of CI env values; runs only on ready-for-e2e label"
+  - what: "yarn turbo run build --filter=@calcom/api-v2 (after generate-schemas)"
+    source: ".github/workflows/api-v2-production-build.yml"
+    reason: "build compile of API v2; runs only on ready-for-e2e label; not placed as types because it needs generate-schemas and a heavy turbo build"
+  - what: "yarn workspace @calcom/atoms run build-npm"
+    source: ".github/workflows/atoms-production-build.yml"
+    reason: "production build of the atoms package; runs only on ready-for-e2e label"
+  - what: "vitest tests of packages/platform/** (atoms *.test.ts)"
+    source: "vitest.workspace.ts exclude packages/platform/**"
+    reason: "the root vitest workspace excludes them and atoms' jest only matches *.spec.ts, so no command in the repository runs them"
+  - what: "TypeScript type check of apps/api/v2, platform packages, packages/features, lib, trpc"
+    source: "packages/*/tsconfig.json"
+    reason: "these packages have a tsconfig but no type-check script and CI's turbo type-check:ci does not reach them"
+  - what: "jest tests of platform-enums and platform-atoms"
+    source: "packages/platform/enums/package.json scripts.test; packages/platform/atoms/package.json scripts.test"
+    reason: "enums has no tests directory; atoms has no *.spec.ts files; no CI job runs either"
+  - what: "closecom vitest (packages/app-store/closecom scripts.test)"
+    source: "packages/app-store/closecom/package.json"
+    reason: "covered by the root vitest workspace @calcom/closecom, which the app-store project's unit runner runs"

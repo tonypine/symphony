@@ -1,0 +1,578 @@
+version: 3
+status: "mapped"
+
+environments:
+  workspace:
+    runtimes:
+      node: "22"
+      yarn: "4.12.0"
+    install:
+      - run: "yarn install --inline-builds"
+        env:
+          YARN_ENABLE_IMMUTABLE_INSTALLS: "false"
+          HUSKY: "0"
+        source: ".github/actions/yarn-install/action.yml 'Install dependencies' (CI disables immutable installs; lockfile not enforced)"
+      - run: "yarn prisma generate"
+        source: ".github/workflows/unit-tests.yml 'yarn prisma generate'"
+  app:
+    host: "linux"
+    prepare:
+      - run: "yarn db-seed"
+        source: ".github/actions/cache-db/action.yml 'yarn db-seed'"
+    start:
+      run: "yarn workspace @calcom/web copy-app-store-static && yarn workspace @calcom/web start -p 3000"
+      env:
+        NEXT_PUBLIC_IS_E2E: "1"
+        NODE_OPTIONS: "--dns-result-order=ipv4first"
+      source: "playwright.config.ts webServer[0].command"
+    foreground: true
+    ready: "http://localhost:3000"
+    requires:
+      - "chromium"
+    secrets:
+      - "DATABASE_URL"
+      - "CALENDSO_ENCRYPTION_KEY"
+      - "NEXTAUTH_SECRET"
+      - "NEXTAUTH_URL"
+      - "DAILY_API_KEY"
+      - "STRIPE_PRIVATE_KEY"
+      - "SENDGRID_API_KEY"
+      - "GOOGLE_API_CREDENTIALS"
+
+projects:
+  - name: "calcom-monorepo"
+    path: "."
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "package.json scripts.format (check derived by dropping --write)"
+    tests:
+      - name: "vitest unit"
+        test_files:
+          - "packages/**/*.{test,spec}.{ts,js,tsx}"
+          - "apps/**/*.{test,spec}.{ts,js,tsx}"
+        run: "yarn test -- --no-isolate"
+        tool: "vitest"
+        when:
+          - "**"
+        secrets:
+          - "LINGO_DOT_DEV_API_KEY"
+        source: ".github/workflows/unit-tests.yml job test (Unit); vitest.workspace.ts default mode"
+      - name: "vitest timezone"
+        test_files:
+          - "packages/**/*.timezone.test.ts"
+          - "apps/**/*.timezone.test.ts"
+        run: "yarn test -- --no-isolate"
+        env:
+          TZ: "America/Los_Angeles"
+          VITEST_MODE: "timezone"
+        tool: "vitest"
+        when:
+          - "**"
+        source: ".github/workflows/unit-tests.yml job test, second run (root test script sets TZ=UTC, see report)"
+      - name: "vitest integration"
+        test_files:
+          - "packages/**/*.integration-test.ts"
+          - "apps/**/*.integration-test.ts"
+        run: "yarn test"
+        env:
+          VITEST_MODE: "integration"
+        tool: "vitest"
+        secrets:
+          - "DATABASE_URL"
+          - "SENDGRID_API_KEY"
+          - "EMAIL_SERVER_HOST"
+          - "EMAIL_SERVER_PORT"
+          - "EMAIL_SERVER_USER"
+          - "EMAIL_SERVER_PASSWORD"
+          - "CALENDSO_ENCRYPTION_KEY"
+          - "NEXTAUTH_SECRET"
+          - "NEXTAUTH_URL"
+        source: ".github/workflows/integration-tests.yml job integration"
+    host: "linux"
+
+  - name: "@calcom/web"
+    path: "apps/web"
+    ignore:
+      - "public/app-store/**"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "apps/web/package.json scripts.lint (fix: scripts.lint:fix)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "apps/web/package.json scripts.type-check:ci"
+    produces:
+      - kind: "frontend"
+        platform: "web"
+        name: "@calcom/web"
+        build: "yarn workspace @calcom/web build"
+        source: "apps/web/package.json; playwright.config.ts webServer port 3000"
+    host: "linux"
+
+  - name: "@calcom/api-v2"
+    path: "apps/api/v2"
+    format:
+      - name: "biome format"
+        check: "biome format {files}"
+        fix: "biome format --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "apps/api/v2/package.json scripts.format"
+    tests:
+      - name: "jest"
+        test_files:
+          - "**/*.spec.ts"
+        run: "yarn test"
+        env:
+          NODE_OPTIONS: "--max_old_space_size=8192"
+        before:
+          - run: "yarn workspace @calcom/platform-libraries build"
+            dir: "."
+            source: ".github/workflows/api-v2-unit-tests.yml 'yarn workspace @calcom/platform-libraries build'"
+        tool: "jest"
+        when:
+          - "**"
+        source: ".github/workflows/api-v2-unit-tests.yml job test; apps/api/v2/jest.config.ts testRegex"
+    produces:
+      - kind: "backend"
+        name: "@calcom/api-v2"
+        roles:
+          - "api"
+        build: "yarn workspace @calcom/api-v2 build"
+        source: "apps/api/v2/package.json scripts.start (nest start)"
+    host: "linux"
+
+  - name: "@calcom/app-store"
+    path: "packages/app-store"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/app-store/package.json scripts.lint (fix: scripts.lint:fix)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "packages/app-store/package.json scripts.type-check:ci"
+    generated:
+      - run: "yarn app-store:build"
+        dir: "root"
+        paths:
+          - "*.generated.*"
+        source: ".husky/pre-commit 'yarn app-store:build && git add packages/app-store/*.generated.*' (not run in CI)"
+    produces:
+      - kind: "library"
+        name: "@calcom/app-store"
+        source: "packages/app-store/package.json"
+    host: "linux"
+
+  - name: "@coss/ui"
+    path: "packages/coss-ui"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/coss-ui/package.json scripts.lint (fix: scripts.lint:fix)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "packages/coss-ui/package.json scripts.type-check:ci"
+    produces:
+      - kind: "library"
+        name: "@coss/ui"
+        source: "packages/coss-ui/package.json"
+    host: "linux"
+
+  - name: "@calcom/embed-core"
+    path: "packages/embeds/embed-core"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/embeds/embed-core/package.json scripts.lint (fix: scripts.lint:fix)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "packages/embeds/embed-core/package.json scripts.type-check:ci"
+    produces:
+      - kind: "library"
+        name: "@calcom/embed-core"
+        source: "packages/embeds/embed-core/package.json"
+    host: "linux"
+
+  - name: "@calcom/embed-react"
+    path: "packages/embeds/embed-react"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/embeds/embed-react/package.json scripts.lint (no lint:fix script)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "packages/embeds/embed-react/package.json scripts.type-check:ci"
+    produces:
+      - kind: "library"
+        name: "@calcom/embed-react"
+        source: "packages/embeds/embed-react/package.json"
+    host: "linux"
+
+  - name: "@calcom/embed-snippet"
+    path: "packages/embeds/embed-snippet"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/embeds/embed-snippet/package.json scripts.lint (no lint:fix script)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "packages/embeds/embed-snippet/package.json scripts.type-check:ci"
+    produces:
+      - kind: "library"
+        name: "@calcom/embed-snippet"
+        source: "packages/embeds/embed-snippet/package.json"
+    host: "linux"
+
+  - name: "@calcom/features"
+    path: "packages/features"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/features/package.json scripts.lint (no lint:fix script; fix from lint:fix of the same tool)"
+    produces:
+      - kind: "library"
+        name: "@calcom/features"
+        source: "packages/features/package.json"
+    host: "linux"
+
+  - name: "@calcom/lib"
+    path: "packages/lib"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/lib/package.json scripts.lint (fix: scripts.lint:fix)"
+    produces:
+      - kind: "library"
+        name: "@calcom/lib"
+        source: "packages/lib/package.json"
+    host: "linux"
+
+  - name: "@calcom/testing"
+    path: "packages/testing"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/testing/package.json scripts.lint (fix: scripts.lint:fix)"
+    produces:
+      - kind: "library"
+        name: "@calcom/testing"
+        source: "packages/testing/package.json"
+    host: "linux"
+
+  - name: "@calcom/trpc"
+    path: "packages/trpc"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/trpc/package.json scripts.lint (fix: scripts.lint:fix)"
+    produces:
+      - kind: "library"
+        name: "@calcom/trpc"
+        source: "packages/trpc/package.json"
+    host: "linux"
+
+  - name: "@calcom/ui"
+    path: "packages/ui"
+    lint:
+      - name: "biome lint"
+        check: "biome lint {files}"
+        fix: "biome lint --write {files}"
+        cost: "fast"
+        tool: "biome"
+        source: "packages/ui/package.json scripts.lint (fix: scripts.lint:fix)"
+    types:
+      - name: "tsc"
+        check: "yarn type-check:ci"
+        cost: "slow"
+        tool: "tsc"
+        source: "packages/ui/package.json scripts.type-check:ci"
+    produces:
+      - kind: "library"
+        name: "@calcom/ui"
+        source: "packages/ui/package.json"
+    host: "linux"
+
+  - name: "@calcom/atoms"
+    path: "packages/platform/atoms"
+    produces:
+      - kind: "library"
+        name: "@calcom/atoms"
+        build: "yarn workspace @calcom/atoms run build-npm"
+        source: "packages/platform/atoms/package.json; atoms-production-build.yml"
+    host: "linux"
+
+  - name: "@calcom/platform-constants"
+    path: "packages/platform/constants"
+    produces:
+      - kind: "library"
+        name: "@calcom/platform-constants"
+        source: "packages/platform/constants/package.json"
+    host: "linux"
+
+  - name: "@calcom/platform-enums"
+    path: "packages/platform/enums"
+    produces:
+      - kind: "library"
+        name: "@calcom/platform-enums"
+        source: "packages/platform/enums/package.json"
+    host: "linux"
+
+  - name: "@calcom/platform-utils"
+    path: "packages/platform/utils"
+    produces:
+      - kind: "library"
+        name: "@calcom/platform-utils"
+        source: "packages/platform/utils/package.json"
+    host: "linux"
+
+  - name: "@calcom/platform-types"
+    path: "packages/platform/types"
+    produces:
+      - kind: "library"
+        name: "@calcom/platform-types"
+        source: "packages/platform/types/package.json"
+    host: "linux"
+
+  - name: "@calcom/platform-libraries"
+    path: "packages/platform/libraries"
+    produces:
+      - kind: "library"
+        name: "@calcom/platform-libraries"
+        source: "packages/platform/libraries/package.json"
+    host: "linux"
+
+  - name: "@calcom/app-store-cli"
+    path: "packages/app-store-cli"
+    produces:
+      - kind: "tooling"
+        name: "@calcom/app-store-cli"
+        source: "packages/app-store-cli/package.json scripts.build"
+    host: "linux"
+
+actions:
+  - name: "db-seed"
+    run: "yarn db-seed"
+    when_to_use: "Reset the local database to the seed data."
+    source: "package.json scripts.db-seed"
+  - name: "prisma-generate"
+    run: "yarn prisma generate"
+    when_to_use: "After editing packages/prisma/schema.prisma, regenerate the Prisma client."
+    source: ".github/workflows/unit-tests.yml 'yarn prisma generate'"
+  - name: "app-store-generate"
+    run: "yarn app-store:build"
+    when_to_use: "After changing an app's metadata, regenerate the app store files it writes (packages/app-store/*.generated.*)."
+    source: "package.json scripts.app-store:build; .husky/pre-commit"
+
+ci:
+  - name: "Lint"
+    boxes:
+      - "lint"
+    projects:
+      - "@calcom/web"
+      - "@calcom/app-store"
+      - "@coss/ui"
+      - "@calcom/embed-core"
+      - "@calcom/embed-react"
+      - "@calcom/embed-snippet"
+      - "@calcom/features"
+      - "@calcom/lib"
+      - "@calcom/testing"
+      - "@calcom/trpc"
+      - "@calcom/ui"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/lint.yml job lint (runs root yarn lint = turbo lint)"
+  - name: "Check types"
+    boxes:
+      - "types"
+    projects:
+      - "@calcom/web"
+      - "@calcom/app-store"
+      - "@coss/ui"
+      - "@calcom/embed-core"
+      - "@calcom/embed-react"
+      - "@calcom/embed-snippet"
+      - "@calcom/ui"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/check-types.yml job check-types (yarn type-check:ci)"
+  - name: "Unit"
+    boxes:
+      - "tests"
+    projects:
+      - "calcom-monorepo"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/unit-tests.yml job test"
+  - name: "API v2 Unit"
+    boxes:
+      - "tests"
+    projects:
+      - "@calcom/api-v2"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/api-v2-unit-tests.yml job test"
+  - name: "Integration"
+    boxes:
+      - "tests"
+    projects:
+      - "calcom-monorepo"
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/integration-tests.yml job integration; pr.yml gates on run-e2e"
+  - name: "Security audit"
+    boxes:
+      - "none"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/security-audit.yml (first step has || true, so only the critical step can fail)"
+  - name: "Check Prisma migrations"
+    boxes:
+      - "unmapped"
+    projects:
+      - "calcom-monorepo"
+    trigger: "paths: packages/prisma/schema.prisma, packages/prisma/migrations/**"
+    source: ".github/workflows/check-prisma-migrations.yml job"
+  - name: "Production build"
+    boxes:
+      - "none"
+    projects:
+      - "@calcom/web"
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/production-build-without-database.yml"
+  - name: "API v2 production build"
+    boxes:
+      - "none"
+    projects:
+      - "@calcom/api-v2"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/api-v2-production-build.yml"
+  - name: "Atoms production build"
+    boxes:
+      - "none"
+    projects:
+      - "@calcom/atoms"
+    trigger: "paths: ** except .vscode/**, **/*.md, **/*.mdx, .github/CODEOWNERS, docs/**, help/**, packages/i18n/locales/**/common.json, i18n.lock"
+    source: ".github/workflows/atoms-production-build.yml"
+  - name: "E2E web"
+    boxes:
+      - "app"
+    projects:
+      - "calcom-monorepo"
+    trigger: "label: ready-for-e2e"
+    shards: 8
+    source: ".github/workflows/e2e.yml job e2e (yarn e2e)"
+  - name: "E2E app store"
+    boxes:
+      - "app"
+    projects:
+      - "calcom-monorepo"
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-app-store.yml (yarn e2e:app-store)"
+  - name: "E2E embed"
+    boxes:
+      - "app"
+    projects:
+      - "calcom-monorepo"
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-embed.yml (yarn e2e:embed)"
+  - name: "E2E embed react"
+    boxes:
+      - "app"
+    projects:
+      - "calcom-monorepo"
+    trigger: "label: ready-for-e2e"
+    source: ".github/workflows/e2e-embed-react.yml (yarn e2e:embed-react)"
+  - name: "E2E API v2"
+    boxes:
+      - "app"
+    projects:
+      - "@calcom/api-v2"
+    trigger: "label: ready-for-e2e"
+    shards: 4
+    source: ".github/workflows/e2e-api-v2.yml job e2e (yarn test:e2e:ci in apps/api/v2)"
+
+unmapped:
+  - what: "Playwright suite apps/web (yarn e2e)"
+    source: ".github/workflows/e2e.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Playwright suite app store (yarn e2e:app-store)"
+    source: ".github/workflows/e2e-app-store.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Playwright suite embed (yarn e2e:embed)"
+    source: ".github/workflows/e2e-embed.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Playwright suite embed react (yarn e2e:embed-react)"
+    source: ".github/workflows/e2e-embed-react.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "API v2 e2e (yarn test:e2e:ci in apps/api/v2)"
+    source: ".github/workflows/e2e-api-v2.yml"
+    reason: "needs the app running: belongs to QA"
+  - what: "Prisma migrations vs schema drift check (prisma migrate diff against a shadow database)"
+    source: ".github/workflows/check-prisma-migrations.yml"
+    reason: "not a code box: a database schema check that needs a shadow Postgres"
+
+services:
+  - name: "postgres"
+    version: "18"
+    port: 5432
+    required_by:
+      - stage: "tests"
+        projects:
+          - "calcom-monorepo"
+      - stage: "qa"
+    source: ".github/workflows/integration-tests.yml services.postgres (also e2e.yml, check-prisma-migrations.yml)"
+  - name: "mailhog"
+    version: "v1.0.1"
+    port: 1025
+    required_by:
+      - stage: "tests"
+        projects:
+          - "calcom-monorepo"
+      - stage: "qa"
+    source: ".github/workflows/integration-tests.yml services.mailhog (also e2e.yml)"

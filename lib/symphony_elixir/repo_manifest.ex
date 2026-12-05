@@ -1,0 +1,131 @@
+defmodule SymphonyElixir.RepoManifest do
+  @moduledoc """
+  A repository's `.symphony/manifest.yml` (format v5): what Symphony runs a change
+  to the repository with.
+
+  `read/2` takes the file from a git commit, `parse/1` takes YAML text. Both validate
+  against `priv/manifest.schema.json` and return the manifest or the list of problems.
+  The manifest carries commands only; the step list is Symphony's.
+
+  The v5 schema holds one `toolchain` object per repository; `toolchains` is a list so
+  callers need not change when a repository gains more than one. A toolchain's `host`
+  is its default host class; a single check can narrow it with `hosts`.
+  """
+
+  alias SymphonyElixir.RepoManifest.Schema
+
+  @manifest_path ".symphony/manifest.yml"
+
+  defmodule Toolchain do
+    @moduledoc "The `toolchain` of a repo manifest: how a workspace is set up and how a change is checked."
+
+    @enforce_keys [:host]
+    defstruct host: :linux,
+              requires: [],
+              runtimes: %{},
+              install: [],
+              prepare: [],
+              secrets: [],
+              network: [],
+              env: %{},
+              ignore: [],
+              format: [],
+              lint: [],
+              types: [],
+              generated: [],
+              tests: [],
+              wider: [],
+              raw: %{}
+
+    @type t :: %__MODULE__{
+            host: :linux | :macos,
+            requires: [String.t()],
+            runtimes: %{optional(String.t()) => String.t()},
+            install: [map],
+            prepare: [map],
+            secrets: [String.t()],
+            network: [String.t()],
+            env: %{optional(String.t()) => String.t()},
+            ignore: [String.t()],
+            format: [map],
+            lint: [map],
+            types: [map],
+            generated: [map],
+            tests: [map],
+            wider: [map],
+            raw: map
+          }
+  end
+
+  @enforce_keys [:version]
+  defstruct version: 5, toolchains: [], raw: %{}
+
+  @type t :: %__MODULE__{version: 5, toolchains: [Toolchain.t()], raw: map}
+
+  @toolchain_keys ~w(requires runtimes install prepare secrets network env ignore format lint types generated tests wider)
+
+  @spec read(Path.t(), String.t()) ::
+          {:ok, t} | {:error, :no_manifest | {:invalid, [String.t()]}}
+  def read(clone_path, commit) do
+    case System.cmd("git", ["-C", clone_path, "show", "#{commit}:#{@manifest_path}"], stderr_to_stdout: true) do
+      {yaml, 0} -> parse(yaml)
+      {_output, _status} -> {:error, :no_manifest}
+    end
+  end
+
+  @spec parse(String.t()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
+  def parse(yaml) when is_binary(yaml) do
+    with {:ok, document} <- decode(yaml),
+         :ok <- validate(document) do
+      {:ok, build(document)}
+    end
+  end
+
+  @doc "The host class a run for this manifest needs: macos when any toolchain, or any check in one, targets macos."
+  @spec host_kind(t) :: :linux | :macos
+  def host_kind(%__MODULE__{toolchains: toolchains}) do
+    if Enum.any?(toolchains, &macos?/1), do: :macos, else: :linux
+  end
+
+  defp macos?(%Toolchain{host: :macos}), do: true
+
+  defp macos?(%Toolchain{raw: raw}) do
+    raw
+    |> Map.take(~w(format lint types generated tests wider))
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.any?(fn check -> is_map(check) and "macos" in List.wrap(check["hosts"]) end)
+  end
+
+  defp decode(yaml) do
+    case YamlElixir.read_from_string(yaml) do
+      {:ok, document} -> {:ok, document}
+      {:error, error} -> {:error, {:invalid, ["yaml: " <> Exception.message(error)]}}
+    end
+  end
+
+  defp validate(document) do
+    case Schema.validate(document) do
+      :ok -> :ok
+      {:error, problems} -> {:error, {:invalid, problems}}
+    end
+  end
+
+  defp build(%{"version" => version} = document) do
+    toolchains =
+      case document["toolchain"] do
+        %{} = toolchain -> [build_toolchain(toolchain)]
+        nil -> []
+      end
+
+    %__MODULE__{version: version, toolchains: toolchains, raw: document}
+  end
+
+  defp build_toolchain(raw) do
+    fields = for key <- @toolchain_keys, Map.has_key?(raw, key), do: {String.to_existing_atom(key), raw[key]}
+    struct!(Toolchain, [host: host(raw["host"]), raw: raw] ++ fields)
+  end
+
+  defp host("macos"), do: :macos
+  defp host(_linux_or_missing), do: :linux
+end
