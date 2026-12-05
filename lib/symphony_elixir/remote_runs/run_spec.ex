@@ -1,0 +1,102 @@
+defmodule SymphonyElixir.RemoteRuns.RunSpec do
+  @moduledoc """
+  What Symphony hands a runner in a remote sandbox to run a ticket: the ticket and repository it
+  works on, the run `kind` and its prompt and plan, the repository's manifest, the central step
+  list for the kind (`SymphonyElixir.StepList`), the sandbox's limits and egress, the image and
+  runner tree it runs from, the NAMES of the credentials the runner asks Symphony for, and the
+  session to resume. It carries no secret: a credential's value is fetched by the runner, and the
+  run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`).
+
+  The runner's reports (`SymphonyElixir.RemoteRuns.Report`) carry `protocol`; the engine accepts
+  this one and the one before it (`accepted_protocols/0`).
+  """
+
+  alias SymphonyElixir.{RepoManifest, RunKind, StepList}
+  alias SymphonyElixir.StepList.Step
+
+  @protocol 1
+
+  @enforce_keys [:run_id, :ticket, :repo, :kind, :manifest, :steps, :limits, :image, :runner_tree]
+  defstruct protocol: @protocol,
+            run_id: nil,
+            ticket: nil,
+            repo: nil,
+            kind: nil,
+            prompt: nil,
+            plan: nil,
+            manifest: %{},
+            steps: [],
+            limits: %{},
+            egress: [],
+            image: nil,
+            runner_tree: nil,
+            credentials: [],
+            session: %{resume_id: nil}
+
+  @type t :: %__MODULE__{
+          protocol: pos_integer(),
+          run_id: String.t(),
+          ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()},
+          repo: %{git_url: String.t(), base_commit: String.t(), branch: String.t()},
+          kind: RunKind.t(),
+          prompt: String.t() | nil,
+          plan: map() | nil,
+          manifest: map(),
+          steps: [map()],
+          limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
+          egress: [String.t()],
+          image: String.t(),
+          runner_tree: String.t(),
+          credentials: [String.t()],
+          session: %{resume_id: String.t() | nil}
+        }
+
+  @doc "The protocol version this engine speaks and puts in a spec."
+  @spec protocol() :: pos_integer()
+  def protocol, do: @protocol
+
+  @doc "The protocol versions a report may carry: this one and the one before it."
+  @spec accepted_protocols() :: [non_neg_integer()]
+  def accepted_protocols, do: [@protocol, @protocol - 1]
+
+  @doc """
+  The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
+  in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `limits`
+  (`cpus`, `memory_mb`), `image` and `runner_tree` are required; `prompt`, `plan`, `egress`,
+  `credentials` (names) and `resume_id` are optional.
+  """
+  @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
+  def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
+    %__MODULE__{
+      run_id: Keyword.fetch!(opts, :run_id),
+      ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
+      repo: %{git_url: Keyword.fetch!(opts, :git_url), base_commit: Keyword.fetch!(opts, :base_commit), branch: Keyword.fetch!(opts, :branch)},
+      kind: kind,
+      prompt: Keyword.get(opts, :prompt),
+      plan: Keyword.get(opts, :plan),
+      manifest: manifest.raw,
+      steps: kind |> StepList.steps(manifest) |> Enum.map(&encode_step/1),
+      limits: Keyword.fetch!(opts, :limits),
+      egress: Keyword.get(opts, :egress, []),
+      image: Keyword.fetch!(opts, :image),
+      runner_tree: Keyword.fetch!(opts, :runner_tree),
+      credentials: Keyword.get(opts, :credentials, []),
+      session: %{resume_id: Keyword.get(opts, :resume_id)}
+    }
+  end
+
+  @doc "The spec as a JSON-safe map: what the runner receives."
+  @spec encode(t()) :: map()
+  def encode(%__MODULE__{} = spec) do
+    spec |> Map.from_struct() |> Map.update!(:kind, &Atom.to_string/1)
+  end
+
+  defp encode_step(%Step{} = step) do
+    step
+    |> Map.from_struct()
+    |> Map.new(fn
+      {key, value} when is_atom(value) and not is_nil(value) and not is_boolean(value) -> {key, Atom.to_string(value)}
+      pair -> pair
+    end)
+  end
+end

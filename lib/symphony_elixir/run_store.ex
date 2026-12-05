@@ -603,6 +603,69 @@ defmodule SymphonyElixir.RunStore do
   def delete_merged_wait(_issue_id), do: {:error, :invalid_issue_id}
 
   @doc """
+  Keeps the SHA-256 `digest` of the bearer token a remote run reports with
+  (`SymphonyElixir.RemoteRuns.RunToken`); the token itself is never stored.
+  """
+  @spec put_run_token_digest(String.t(), String.t()) :: :ok | {:error, term()}
+  def put_run_token_digest(run_id, digest) when is_binary(run_id) and is_binary(digest) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_token_key(run_id), digest})
+        :ok
+      end)
+    end
+  end
+
+  @doc "The digest of the run token of `run_id`, nil when none is minted or it was revoked."
+  @spec get_run_token_digest(String.t()) :: String.t() | nil | {:error, term()}
+  def get_run_token_digest(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_token_digest(run_id) end)
+    end
+  end
+
+  @spec delete_run_token_digest(String.t()) :: :ok | {:error, term()}
+  def delete_run_token_digest(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.delete({@totals_table, run_token_key(run_id)})
+        :ok
+      end)
+    end
+  end
+
+  @doc """
+  Keeps how far a remote run's reports were applied (`SymphonyElixir.RemoteRuns.Report`): the last
+  `seq` applied (`applied_through`) and the ticket the run belongs to, so a restart neither applies
+  a report twice nor searches the runs again.
+  """
+  @spec put_run_reports(String.t(), map()) :: :ok | {:error, term()}
+  def put_run_reports(run_id, %{applied_through: seq} = progress) when is_binary(run_id) and is_integer(seq) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, run_reports_key(run_id), progress})
+        :ok
+      end)
+    end
+  end
+
+  @doc "How far the reports of `run_id` were applied (`put_run_reports/2`), nil when none was."
+  @spec get_run_reports(String.t()) :: map() | nil | {:error, term()}
+  def get_run_reports(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_run_reports(run_id) end)
+    end
+  end
+
+  @doc "The record of run `run_id` in any repository, nil when there is none."
+  @spec find_run(String.t()) :: map() | nil | {:error, term()}
+  def find_run(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> select_run(run_id) end)
+    end
+  end
+
+  @doc """
   Deletes the forced-ticket queue a release before TP-1611 kept for the repo, so a store written by
   that release carries no row nothing reads. Run once at start.
   """
@@ -3734,6 +3797,30 @@ defmodule SymphonyElixir.RunStore do
   defp scoped_key(repo_key, id), do: {repo_key, id}
 
   defp rework_base_key(repo_key, issue_id), do: {:rework_base, repo_key, issue_id}
+  defp run_token_key(run_id), do: {:run_token, run_id}
+  defp run_reports_key(run_id), do: {:run_reports, run_id}
+
+  defp read_run_token_digest(run_id) do
+    case :mnesia.read(@totals_table, run_token_key(run_id)) do
+      [{@totals_table, _key, digest}] when is_binary(digest) -> digest
+      _none -> nil
+    end
+  end
+
+  defp read_run_reports(run_id) do
+    case :mnesia.read(@totals_table, run_reports_key(run_id)) do
+      [{@totals_table, _key, %{} = progress}] -> progress
+      _none -> nil
+    end
+  end
+
+  defp select_run(run_id) do
+    case :mnesia.select(@runs_table, [{{@runs_table, :_, :_, run_id, :"$1"}, [], [:"$1"]}]) do
+      [record | _rest] -> record
+      [] -> nil
+    end
+  end
+
   defp qa_pass_key(repo_key, issue_id), do: {:qa_pass, repo_key, issue_id}
 
   defp read_qa_pass(repo_key, issue_id) do

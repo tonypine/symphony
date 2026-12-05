@@ -1,0 +1,38 @@
+defmodule SymphonyElixirWeb.Plugs.RunCredential do
+  @moduledoc """
+  Admits a runner's request on the Run API (`/api/v1/runs/:run_id/*`): its `Authorization: Bearer
+  <run token>` must be the live token of the run the path names
+  (`SymphonyElixir.RemoteRuns.RunToken.verify/2`), so a token opens its own run only and a revoked
+  one opens nothing. Anything else is `401`, the same answer for a missing, malformed, wrong or
+  revoked token.
+  """
+
+  @behaviour Plug
+
+  import Plug.Conn
+
+  alias Plug.Conn
+  alias SymphonyElixir.RemoteRuns.RunToken
+
+  @impl true
+  def init(opts), do: opts
+
+  @impl true
+  def call(%Conn{path_params: %{"run_id" => run_id}} = conn, _opts) do
+    with [value] <- get_req_header(conn, "authorization"),
+         [scheme, token] <- String.split(value, " ", parts: 2),
+         "bearer" <- String.downcase(scheme),
+         :ok <- RunToken.verify(run_id, String.trim(token)) do
+      assign(conn, :run_id, run_id)
+    else
+      _refused -> refuse(conn)
+    end
+  end
+
+  defp refuse(conn) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> send_resp(401, Jason.encode!(%{error: %{code: "unauthorized", message: "Invalid or missing run token"}}))
+    |> halt()
+  end
+end

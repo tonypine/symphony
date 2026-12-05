@@ -206,6 +206,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"#{run_name(payload)} started by #{text(payload, :by) || "you"}", [text(payload, :note)]}
   end
 
+  defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
+  defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
+  defp summary("run.finished", payload, _event), do: {"Run finished" <> suffix(": ", words(text(payload, :outcome))), [text(payload, :error)]}
+
   defp summary("run.ended", payload, _event) do
     title = "#{run_name(payload)} ended" <> suffix(": ", words(text(payload, :exit)))
     transcript = if text(payload, :transcript), do: "transcript"

@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.Router do
 
   use Phoenix.Router
 
-  alias SymphonyElixirWeb.Plugs.{AgentCredential, BearerToken, SameOriginOrAllowlisted}
+  alias SymphonyElixirWeb.Plugs.{AgentCredential, BearerToken, RunCredential, SameOriginOrAllowlisted}
 
   pipeline :api_state_changing do
     plug(SameOriginOrAllowlisted)
@@ -22,6 +22,10 @@ defmodule SymphonyElixirWeb.Router do
 
   pipeline :agent_channel do
     plug(AgentCredential)
+  end
+
+  pipeline :run_api do
+    plug(RunCredential)
   end
 
   scope "/", SymphonyElixirWeb do
@@ -62,6 +66,14 @@ defmodule SymphonyElixirWeb.Router do
     get("/manifest", AgentChannelController, :manifest, log: false)
     get("/secrets", AgentChannelController, :secret, log: false)
     post("/report", AgentChannelController, :report, log: false)
+  end
+
+  # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of
+  # its own run. `log: false` throughout: reports carry output.
+  scope "/api/v1/runs/:run_id", SymphonyElixirWeb do
+    pipe_through(:run_api)
+
+    post("/reports", RunApiController, :reports, log: false)
   end
 
   scope "/api/v1/control", SymphonyElixirWeb do

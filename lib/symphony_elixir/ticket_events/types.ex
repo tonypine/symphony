@@ -535,6 +535,29 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [note: {:string, 500}, run_id: :string] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # The remote runs' own events (`SymphonyElixir.RemoteRuns.Report`): a sandbox that is ready, what
+    # its agent did, and how the runner ended. The runner's step events are the walker's.
+    "run.prepared" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string],
+      optional: [host_id: :string, image: :string, runner_tree: :string] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    "agent.event" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, kind: {:string, 100}],
+      optional: [text: {:string, 2_000}, data: :map] ++ @signal,
+      idempotency: :writer
+    },
+    "run.finished" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, outcome: {:enum, ~w(passed failed cancelled)}],
+      optional: [head: :string, error: {:string, 2_000}] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     "run.ended" => %{
       writers: [:machine],
       run_kinds: [],

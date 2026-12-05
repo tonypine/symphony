@@ -1,0 +1,76 @@
+defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.RemoteRuns.RunSpec
+  alias SymphonyElixir.RepoManifest
+
+  @fake_token "sk-ant-oat-test-0123456789abcdef-not-a-real-token"
+  @ticket %{repo_key: "symphony", issue_id: "issue-1", identifier: "SY-9"}
+
+  setup do
+    previous = System.get_env("CLAUDE_CODE_OAUTH_TOKEN")
+    System.put_env("CLAUDE_CODE_OAUTH_TOKEN", @fake_token)
+
+    on_exit(fn ->
+      if previous, do: System.put_env("CLAUDE_CODE_OAUTH_TOKEN", previous), else: System.delete_env("CLAUDE_CODE_OAUTH_TOKEN")
+    end)
+
+    {:ok, %RepoManifest{} = manifest} = ".symphony/manifest.yml" |> Path.expand(File.cwd!()) |> File.read!() |> RepoManifest.parse()
+    %{manifest: manifest}
+  end
+
+  defp options(extra \\ []) do
+    [
+      run_id: "run-1",
+      git_url: "https://symphony.test/git/symphony.git",
+      base_commit: String.duplicate("a", 40),
+      branch: "auto/SY-9",
+      prompt: "Fix the parser.",
+      plan: %{"version" => 1, "checks" => []},
+      limits: %{cpus: 4, memory_mb: 8192},
+      egress: ["hex.pm"],
+      image: "ghcr.io/symphony/sandbox:abc",
+      runner_tree: "tree-123",
+      credentials: ["claude_token"]
+    ] ++ extra
+  end
+
+  test "an encoded spec round-trips through JSON, carries protocol 1 and no credential value", %{manifest: manifest} do
+    spec = RunSpec.build(@ticket, :implementation, manifest, options())
+    json = spec |> RunSpec.encode() |> Jason.encode!()
+    decoded = Jason.decode!(json)
+
+    assert decoded["protocol"] == 1
+    assert decoded["credentials"] == ["claude_token"]
+    assert decoded["ticket"] == %{"repo_key" => "symphony", "issue_id" => "issue-1", "identifier" => "SY-9"}
+    assert decoded["repo"]["branch"] == "auto/SY-9"
+    assert decoded["kind"] == "implementation"
+    assert decoded["limits"] == %{"cpus" => 4, "memory_mb" => 8192}
+    assert decoded["session"] == %{"resume_id" => nil}
+    assert decoded["manifest"]["version"] == 5
+    refute json =~ @fake_token
+  end
+
+  test "the steps are the central list for the kind, each a JSON-safe map", %{manifest: manifest} do
+    steps = fn kind ->
+      @ticket |> RunSpec.build(kind, manifest, options()) |> RunSpec.encode() |> Jason.encode!() |> Jason.decode!() |> Map.fetch!("steps")
+    end
+
+    assert [%{"id" => "prepare", "mode" => "machine", "box" => nil} | _rest] = steps.(:implementation)
+    assert [%{"id" => "findings"} | _rest] = steps.(:rework)
+    assert [%{"id" => "fix"} | _rest] = steps.(:ci_fix)
+    assert %{"box" => "tests", "tier" => "changed"} = Enum.find(steps.(:implementation), &(&1["id"] == "tests_changed"))
+  end
+
+  test "a spec resumes a session and defaults the optional fields", %{manifest: manifest} do
+    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :prompt, :plan]))
+
+    assert spec.session == %{resume_id: "sess-1"}
+    assert spec.egress == [] and spec.credentials == [] and spec.prompt == nil and spec.plan == nil
+  end
+
+  test "this engine speaks protocol 1 and accepts the one before it" do
+    assert RunSpec.protocol() == 1
+    assert RunSpec.accepted_protocols() == [1, 0]
+  end
+end
