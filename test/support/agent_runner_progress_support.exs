@@ -6,6 +6,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   """
 
   alias SymphonyElixir.AgentRunner
+  alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
@@ -17,15 +18,6 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   import SymphonyElixir.TestSupport, only: [on_ticket_record: 1, ticket_signals: 1, write_workflow_file!: 2]
 
   @pr_url "https://github.com/example/repo/pull/337"
-
-  # These tests follow how a run ends, so a CI Fix run is one agent session unless a test gives a
-  # list: the default list's failed-check step (TP-1555) has its own tests.
-  @one_session_ci_fix """
-  phases:
-    ci_fix:
-      steps:
-        - {id: fix, title: Fix the failed check, mode: delegated}
-  """
 
   defmodule ProgressAgent do
     # Coding-agent stand-in: every turn completes and is reported to the test, or, with
@@ -90,6 +82,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   # `states` is the phase the ticket's record holds after each turn (the last one repeats); the record
   # starts in `state`. `handoff` is a head the
   # push and PR tool hooks already emitted the handoff signal for, as a run that pushed it would.
+  # `run_kind` runs the ticket as a run of that kind, as the orchestrator's `:run_profile` would, so a
+  # list under `phases` (`symphony_steps`) applies to a ticket in a coding state.
   def run_issue!(state, opts) do
     heads = Keyword.fetch!(opts, :heads)
 
@@ -113,7 +107,9 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
       review_agent: if(reviewer?, do: %{enabled: true, kind: "codex", command: "reviewer app-server"})
     )
 
-    append_symphony_steps!(Keyword.get(opts, :symphony_steps, @one_session_ci_fix))
+    # These tests follow how a run ends: a coding run's workspace holds no repository manifest, so the
+    # run is one agent session unless a test gives a kind `phases` takes a list.
+    if steps = Keyword.get(opts, :symphony_steps), do: append_symphony_steps!(steps)
 
     issue =
       Keyword.get(opts, :issue, %Issue{
@@ -138,13 +134,16 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
           agent_module: ProgressAgent,
           github: ProgressGitHub,
           workspace_head_reader: fn ^workspace, nil -> at_turn(heads) end
-        ] ++ Keyword.get(opts, :runner_opts, [])
+        ] ++ run_kind_opts(Keyword.get(opts, :run_kind)) ++ Keyword.get(opts, :runner_opts, [])
       )
     after
       Application.delete_env(:symphony_elixir, :progress_states)
       File.rm_rf(test_root)
     end
   end
+
+  defp run_kind_opts(nil), do: []
+  defp run_kind_opts(kind), do: [run_profile: hd(Config.runs(Config.settings!(), kind))]
 
   def at_turn(values, offset \\ 0) do
     Enum.at(values, turns() + offset) || List.last(values)

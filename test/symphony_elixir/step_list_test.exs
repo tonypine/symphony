@@ -1,0 +1,154 @@
+defmodule SymphonyElixir.StepListTest do
+  use ExUnit.Case, async: true
+
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.StepList
+  alias SymphonyElixir.StepList.Step
+
+  @repo_root Path.expand("../..", __DIR__)
+  @fixtures Path.expand("../fixtures/manifests", __DIR__)
+
+  defp manifest!(path) do
+    assert {:ok, %RepoManifest{} = manifest} = path |> File.read!() |> RepoManifest.parse()
+    manifest
+  end
+
+  defp symphony, do: manifest!(Path.join(@repo_root, ".symphony/manifest.yml"))
+  defp formbricks, do: manifest!(Path.join(@fixtures, "formbricks.yml"))
+
+  defp ids(steps), do: Enum.map(steps, & &1.id)
+
+  defp step!(steps, id), do: Enum.find(steps, &(&1.id == id)) || flunk("no step #{id}")
+
+  defp with_toolchain(fields), do: %RepoManifest{version: 5, toolchains: [struct!(Toolchain, Keyword.merge([host: :linux], fields))]}
+
+  test "an Implementation run of Symphony's manifest follows the central list, in order" do
+    assert ids(StepList.steps(:implementation, symphony())) ==
+             ~w(prepare code fast_checks types build tests_last_failures tests_changed tests_related tests_wider window_tests plan_checks handoff)
+  end
+
+  test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check after the wider tests" do
+    assert ["findings", "code" | _rest] = ids(StepList.steps(:rework, symphony()))
+
+    ci_fix = ids(StepList.steps(:ci_fix, symphony()))
+    assert hd(ci_fix) == "fix"
+    assert Enum.drop_while(ci_fix, &(&1 != "tests_wider")) |> Enum.take(2) == ["tests_wider", "failed_check"]
+    refute "prepare" in ci_fix
+    refute "code" in ci_fix
+  end
+
+  test "each machine step returns to the agent step of its kind; the agent steps are delegated" do
+    for {kind, agent_step} <- [implementation: "code", rework: "code", ci_fix: "fix"] do
+      steps = StepList.steps(kind, symphony())
+
+      for %Step{mode: "machine", id: id} = step <- steps, id != "prepare" do
+        assert step.on_fail == agent_step, "#{kind}: #{id}"
+      end
+
+      assert %Step{mode: "delegated"} = step!(steps, agent_step)
+      assert %Step{mode: "delegated"} = step!(steps, "handoff")
+    end
+  end
+
+  test "a step bound to a box names it, the test tiers name their tier" do
+    steps = StepList.steps(:implementation, symphony())
+
+    assert %Step{box: :fast, tier: nil} = step!(steps, "fast_checks")
+    assert %Step{box: :types} = step!(steps, "types")
+    assert %Step{box: :generated} = step!(steps, "build")
+    assert %Step{box: :tests, tier: :last_failures} = step!(steps, "tests_last_failures")
+    assert %Step{box: :tests, tier: :changed} = step!(steps, "tests_changed")
+    assert %Step{box: :tests, tier: :related} = step!(steps, "tests_related")
+    assert %Step{box: :wider, tier: :wider} = step!(steps, "tests_wider")
+    assert %Step{box: nil, tier: nil} = step!(steps, "window_tests")
+    assert StepList.boxes(step!(steps, "fast_checks")) == [:format, :lint]
+    assert StepList.boxes(step!(steps, "types")) == [:types]
+    assert StepList.boxes(step!(steps, "code")) == []
+  end
+
+  test "Window tests are a step only for a manifest that declares a desktop app" do
+    assert "window_tests" in ids(StepList.steps(:implementation, symphony()))
+    assert StepList.desktop_app?(symphony())
+
+    refute StepList.desktop_app?(formbricks())
+
+    for kind <- StepList.kinds() do
+      refute "window_tests" in ids(StepList.steps(kind, formbricks())), "#{kind}"
+    end
+  end
+
+  test "a box the manifest leaves empty keeps its step, which is empty, never passed" do
+    manifest = with_toolchain(lint: [%{"check" => "credo", "files" => ["lib/**"], "tool" => "credo", "source" => "s"}])
+    steps = StepList.steps(:implementation, manifest)
+
+    assert "types" in ids(steps)
+    assert StepList.empty?(step!(steps, "types"), manifest)
+    assert StepList.empty?(step!(steps, "tests_changed"), manifest)
+    assert StepList.empty?(step!(steps, "tests_wider"), manifest)
+    refute StepList.empty?(step!(steps, "fast_checks"), manifest)
+    refute StepList.empty?(step!(steps, "code"), manifest)
+    refute StepList.empty?(step!(steps, "plan_checks"), manifest)
+
+    no_toolchain = %RepoManifest{version: 5, toolchains: []}
+    assert StepList.empty?(step!(steps, "fast_checks"), no_toolchain)
+
+    assert StepList.skip_reason(step!(steps, "types"), manifest, ["lib/a.ex"], []) ==
+             "empty: the repository's manifest has no types check"
+
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], []) ==
+             "empty: the repository's manifest has no wider test run"
+  end
+
+  test "a box step runs when an entry of its box applies to the changed files on the run's host" do
+    manifest =
+      with_toolchain(
+        format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**/*.ex"], "tool" => "mix-format", "source" => "s"}],
+        types: [%{"check" => "swift build", "files" => ["macos/**/*.swift"], "hosts" => ["macos"], "tool" => "swift", "source" => "s"}],
+        tests: [%{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test", "tool" => "exunit", "source" => "s"}],
+        wider: [%{"run" => "scripts/test-parts.sh", "when" => ["lib/core/**"], "source" => "s"}]
+      )
+
+    steps = StepList.steps(:implementation, manifest)
+    fast = step!(steps, "fast_checks")
+    types = step!(steps, "types")
+
+    assert StepList.skip_reason(fast, manifest, ["lib/a.ex"], []) == nil
+    assert StepList.command_lines(fast, manifest, ["lib/a.ex"], []) == ["mix format --check-formatted"]
+    assert StepList.skip_reason(fast, manifest, ["README.md"], []) == "no fast check of the repository's manifest applies to the changed files"
+
+    assert StepList.skip_reason(types, manifest, ["macos/A.swift"], host: :macos) == nil
+    assert StepList.skip_reason(types, manifest, ["macos/A.swift"], host: :linux) == "no types check of the repository's manifest applies to the changed files"
+
+    assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], []) == nil
+    assert StepList.command_lines(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], []) == ["mix test {files}"]
+    assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["lib/a.ex"], []) == "no test of the repository's manifest runs in the changed tests tier"
+    assert StepList.skip_reason(step!(steps, "tests_related"), manifest, ["lib/a.ex"], []) == nil
+    assert StepList.skip_reason(step!(steps, "tests_last_failures"), manifest, ["lib/a.ex"], []) != nil
+    assert StepList.skip_reason(step!(steps, "tests_last_failures"), manifest, ["lib/a.ex"], last_failures: ["test/a_test.exs"]) == nil
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/core/a.ex"], []) == nil
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], []) != nil
+
+    # A step of Symphony's own, or an agent step, is never the manifest's to skip.
+    assert StepList.skip_reason(step!(steps, "plan_checks"), manifest, [], []) == nil
+    assert StepList.command_lines(step!(steps, "plan_checks"), manifest, [], []) == []
+  end
+
+  test "prepare runs the toolchain's install and prepare commands, and is empty without them" do
+    steps = StepList.steps(:implementation, symphony())
+    prepare = step!(steps, "prepare")
+
+    assert ["mise install" | _rest] = StepList.command_lines(prepare, symphony(), [], [])
+    assert StepList.skip_reason(prepare, symphony(), [], []) == nil
+
+    bare = with_toolchain([])
+    assert StepList.empty?(prepare, bare)
+    assert StepList.skip_reason(prepare, bare, [], []) == "empty: the repository's manifest has no install or prepare command"
+  end
+
+  test "only the coding kinds have the central list" do
+    assert StepList.kinds() == [:implementation, :rework, :ci_fix]
+    assert StepList.coding_kind?(:rework)
+    refute StepList.coding_kind?(:qa)
+  end
+end

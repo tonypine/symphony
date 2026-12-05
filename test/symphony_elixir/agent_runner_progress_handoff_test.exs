@@ -137,12 +137,11 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
     end
 
     test "a machine handoff step with review comments pending emits nothing and moves nothing, in Rework or In Progress" do
-      # In Progress, the pending comments make the run a `review_feedback` one, so its list sits there.
-      for {state, list} <- [{"Rework", "rework"}, {"In Progress", "review_feedback"}] do
+      for state <- ["Rework", "In Progress"] do
         put_pending_review()
         Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
 
-        assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), state: state, list: list)
+        assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), state: state)
 
         assert_received :machine_push
         refute_received {:memory_tracker_state_update, "issue-progress", _state}
@@ -154,7 +153,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
     test "an In Progress list's machine handoff step moves the ticket with nothing pending and the PR on its head" do
       Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_status("sha-old"))
 
-      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), state: "In Progress", list: "implementation")
+      assert :ok = run_machine_handoff!(step_runner(pushes: "sha-new"), state: "In Progress")
 
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert_handoff_recorded("sha-new", "machine_handoff")
@@ -358,24 +357,24 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
     defp pr_status(head), do: {:ok, %{commit_sha: head, checks: []}}
 
     # A list whose last step is a machine `handoff`: the agent commits `sha-new` in the code turn, and
-    # the step's command is the push.
+    # the step's command is the push. The coding kinds follow Symphony's central list, whose handoff is
+    # the agent's, so the list is a Review Feedback run's: a run in Rework or In Progress that review
+    # comments continue.
     defp run_machine_handoff!(runner, opts \\ []) do
-      list = Keyword.get(opts, :list, "rework")
-      steps = machine_handoff_steps(list)
-
       run_issue!(
         Keyword.get(opts, :state, "Rework"),
         heads: Keyword.get(opts, :heads, ["sha-old", "sha-new"]),
         repos: designed_repos(),
-        symphony_steps: steps,
+        symphony_steps: machine_handoff_steps(),
+        run_kind: :review_feedback,
         runner_opts: [step_command_runner: runner, run_id: "run-progress"]
       )
     end
 
-    defp machine_handoff_steps(list) do
+    defp machine_handoff_steps do
       """
       phases:
-        #{list}:
+        review_feedback:
           steps:
             - {id: code, title: Write the code, mode: delegated}
             - {id: handoff, title: Push, mode: machine, command: make push, on_fail: code}
@@ -1009,7 +1008,8 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
                run_issue!("Rework",
                  heads: ["sha-rework"],
                  repos: designed_repos(),
-                 symphony_steps: machine_handoff_steps("rework"),
+                 symphony_steps: machine_handoff_steps(),
+                 run_kind: :review_feedback,
                  runner_opts: [
                    step_command_runner: step_runner(pushes: "sha-rework", on_push: fn -> :counters.add(dirty, 1, 1) end),
                    run_id: "run-progress",
@@ -1115,7 +1115,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
 
       steps = """
       phases:
-        implementation:
+        review_feedback:
           steps:
             - {id: code, title: Write the code, mode: delegated}
             - {id: checks, title: Run the checks, mode: machine, command: make check, on_fail: code}
@@ -1137,6 +1137,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
           max_turns: 5,
           repos: designed_repos(),
           symphony_steps: steps,
+          run_kind: :review_feedback,
           runner_opts: runner_opts
         )
       end)
@@ -1199,7 +1200,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
   test "a run on its last step is parked after two turns that change nothing, its head unpushed or not" do
     steps = """
     phases:
-      implementation:
+      review_feedback:
         steps:
           - {id: code, title: Write the code, mode: delegated}
           - {id: handoff, title: Hand off, mode: delegated}
@@ -1223,6 +1224,7 @@ defmodule SymphonyElixir.AgentRunnerProgressHandoffTest do
             max_turns: 5,
             repos: designed_repos(),
             symphony_steps: steps,
+            run_kind: :review_feedback,
             runner_opts: runner_opts
           )
         end)

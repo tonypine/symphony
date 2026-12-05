@@ -1,5 +1,5 @@
 phases:
-  implementation:
+  code_review:
     steps:
       - id: code
         title: Write the code
@@ -9,38 +9,20 @@ phases:
         mode: machine
         command:
           - run: cd macos && make build
-            when: macos_changed
           - run: mix compile --warnings-as-errors
-            when: elixir_changed
         timeout_ms: 900000
         on_fail: code
       - id: tests
-        title: Tests and coverage
+        title: Tests
         mode: machine
-        command:
-          - run: mix cover.changed $SYMPHONY_CHANGED_TEST_FILES
-            when: elixir_source_changed
-          - run: cd macos && swift test --filter "$SYMPHONY_CHANGED_SWIFT_TEST_FILTER"
-            when: macos_changed
+        command: mix test
         timeout_ms: 1800000
         on_fail: code
       - id: checks
-        title: Format and static checks
+        title: Checks
         mode: machine
-        command: symphony:static_checks
+        command: mix credo --strict
         timeout_ms: 600000
-        on_fail: code
-      - id: window_tests
-        title: Window tests
-        mode: machine
-        command: symphony:window_tests
-        timeout_ms: 7200000
-        on_fail: code
-      - id: plan_checks
-        title: The plan's checks are proved
-        mode: machine
-        command: symphony:checks
-        timeout_ms: 60000
         on_fail: code
       - id: handoff
         title: "Hand off: push and open the pull request"

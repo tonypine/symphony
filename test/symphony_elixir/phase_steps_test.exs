@@ -9,12 +9,19 @@ defmodule SymphonyElixir.PhaseStepsTest do
   alias SymphonyElixir.PhaseSteps.Findings
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.StepList
+  alias SymphonyElixir.StepList.Step, as: ListStep
 
   @repo_key "default"
   @issue_id "issue-steps"
   @changed %{changed: ["lib/symphony_elixir/foo.ex"], existing: ["lib/symphony_elixir/foo.ex"], tests: ["test/symphony_elixir/foo_test.exs"]}
   @unchanged %{changed: [], existing: [], tests: []}
   @clean Map.merge(@changed, %{head: "1111111122222222", clean: true})
+  # A manifest whose one check applies to `@changed`: a Rework run's list with it.
+  @format_only %RepoManifest{
+    version: 5,
+    toolchains: [%Toolchain{host: :linux, format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**"], "tool" => "mix-format", "source" => "s"}]}]
+  }
 
   setup do
     :ok = RunStore.clear()
@@ -74,19 +81,6 @@ defmodule SymphonyElixir.PhaseStepsTest do
       },
       extra
     )
-  end
-
-  # Runs `command` in a shell whose `mix` only writes down its arguments, one call a line.
-  defp run_with_fake_mix(ctx, command, env) do
-    bin = Path.join(ctx.workspace, "bin")
-    log = Path.join(ctx.workspace, "mix.log")
-    File.mkdir_p!(bin)
-    File.write!(Path.join(bin, "mix"), "#!/bin/sh\necho \"$*\" >> \"#{log}\"\n")
-    File.chmod!(Path.join(bin, "mix"), 0o755)
-    File.rm(log)
-
-    assert {_output, 0} = System.cmd("sh", ["-c", command], env: Map.put(env, "PATH", bin <> ":" <> System.get_env("PATH")), cd: ctx.workspace)
-    log |> File.read!() |> String.split("\n", trim: true)
   end
 
   defp passing, do: %{"make build" => [{:ok, {"built\n", 0}}], "make test" => [{:ok, {"", 0}}]}
@@ -158,13 +152,13 @@ defmodule SymphonyElixir.PhaseStepsTest do
   end
 
   describe "the step list" do
-    test "a run walks its list only when a step of it is a machine step" do
-      assert [%Step{id: "code"} | _rest] = implementation = PhaseSteps.steps(:implementation)
-      assert PhaseSteps.walk?(implementation)
-      assert PhaseSteps.steps(:implementation, {:error, {:missing_symphony_file, "symphony.yml", :enoent}}) == implementation
-      assert PhaseSteps.steps(:implementation, {:error, :unreadable}) == []
+    test "a run walks its list only when a step of it is a machine step; a coding kind's list is the central one, not phases'" do
+      assert PhaseSteps.steps(:implementation) == []
+      assert PhaseSteps.steps(:code_review, {:error, {:missing_symphony_file, "symphony.yml", :enoent}}) == []
+      assert PhaseSteps.steps(:code_review, {:error, :unreadable}) == []
       assert PhaseSteps.steps(:code_review) == []
       assert PhaseSteps.steps(:not_a_run_kind) == []
+      assert PhaseSteps.walk?(StepList.steps(:implementation, @format_only))
       refute PhaseSteps.walk?(steps([%{"id" => "code", "mode" => "delegated"}]))
       refute PhaseSteps.machine?(:not_a_step)
     end
@@ -206,8 +200,6 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {head, 0} = git.(["rev-parse", "HEAD"])
       assert changes.head == String.trim(head)
       refute changes.clean
-      assert PhaseSteps.holds?("elixir_changed", changes)
-      assert PhaseSteps.holds?("macos_changed", changes)
       assert PhaseSteps.holds?("always", @unchanged)
 
       assert PhaseSteps.step_env(changes) == %{
@@ -221,12 +213,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert %{clean: true} = PhaseSteps.changes(%{workspace: ctx.workspace, base_branch: "main"})
     end
 
-    test "a lock-file change holds the build's condition, not the lint's and tests', and gives credo no generated file" do
+    test "a lock-file change gives credo no generated file" do
       changes = %{changed: ["mix.lock"], existing: ["mix.lock", "lib/a.ex"], tests: []}
 
-      assert PhaseSteps.holds?("elixir_changed", changes)
-      refute PhaseSteps.holds?("elixir_source_changed", changes)
-      assert PhaseSteps.holds?("elixir_source_changed", %{changes | changed: ["mix.exs"]})
       assert %{"SYMPHONY_CHANGED_ELIXIR_FILES" => "lib/a.ex"} = PhaseSteps.step_env(changes)
       assert %{"SYMPHONY_CHANGED_ELIXIR_FILES" => ""} = PhaseSteps.step_env(%{changes | existing: ["mix.lock"]})
     end
@@ -264,50 +253,6 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert %{"SYMPHONY_CHANGED_SWIFT_TEST_FILTER" => "."} = PhaseSteps.step_env(@unchanged)
     end
 
-    test "the default tests step runs no test file when none is selected", ctx do
-      steps = PhaseSteps.steps(:implementation)
-      tests = Enum.find(step(steps, "tests").command, &(&1.when == "elixir_source_changed"))
-
-      assert run_with_fake_mix(ctx, tests.run, %{"SYMPHONY_CHANGED_TEST_FILES" => ""}) == ["cover.changed"]
-      assert run_with_fake_mix(ctx, tests.run, %{"SYMPHONY_CHANGED_TEST_FILES" => "test/a_test.exs test/b_test.exs"}) == ["cover.changed test/a_test.exs test/b_test.exs"]
-    end
-
-    test "a change the default list selects nothing for skips its lint and tests with a plain reason, and a lock change only compiles", ctx do
-      steps = PhaseSteps.steps(:implementation)
-      ok = {:ok, {"", 0}}
-      results = for step <- steps, step.mode == "machine", command <- step.command, into: %{}, do: {command.run, [ok]}
-
-      walk = fn changed ->
-        RunStore.clear()
-        changes = %{changed: changed, existing: changed, tests: ["test/a_test.exs"]}
-        context = context(ctx, results, %{run_id: "run-#{System.unique_integer([:positive])}", changes: changes})
-        assert {:turn, %Step{id: "handoff"}, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "build"), context)
-        ran = ran_commands([])
-        ends = for %{payload: payload} <- events("step.completed"), into: %{}, do: {payload.step_id, {payload.outcome, Map.get(payload, :reason)}}
-        {Enum.map(ran, &elem(&1, 0)), ends, Enum.map(ran, &elem(&1, 1))}
-      end
-
-      nothing = "no Elixir source or test file changed"
-      unchecked = "the repository's manifest has no fast format, lint or types check for the changed files"
-
-      assert {["mix compile --warnings-as-errors"], ends, _env} = walk.(["mix.lock"])
-      assert %{"build" => {"passed", nil}, "checks" => {"skipped", ^unchecked}, "tests" => {"skipped", reason}} = ends
-      assert reason == nothing <> " and nothing in the Mac app changed"
-
-      for changed <- [["README.md"], [".github/workflows/ci.yml"]] do
-        assert {[], %{"build" => {"skipped", _}, "checks" => {"skipped", ^unchecked}, "tests" => {"skipped", _}}, _env} = walk.(changed)
-      end
-
-      tests = Enum.find(step(steps, "tests").command, &(&1.when == "elixir_source_changed"))
-
-      assert {[_compile, tests_run], _ends, [_, env]} = walk.(["lib/a.ex"])
-      assert tests_run == tests.run
-      assert %{"SYMPHONY_CHANGED_TEST_FILES" => "test/a_test.exs"} = env
-
-      assert {[_compile, _tests], _ends, [_, %{"SYMPHONY_CHANGED_TEST_FILES" => "test/b_test.exs"}]} = walk.(["test/b_test.exs"])
-      assert {[_compile, _tests], _ends, [_, %{"SYMPHONY_CHANGED_TEST_FILES" => ""}]} = walk.(["lib/no_test.ex"])
-    end
-
     test "a workspace git can't read changed nothing", ctx do
       log =
         capture_log(fn ->
@@ -319,20 +264,16 @@ defmodule SymphonyElixir.PhaseStepsTest do
     end
   end
 
-  describe "the static checks step (symphony:static_checks)" do
-    @static [
-      %{"id" => "code", "title" => "Write the code", "mode" => "delegated"},
-      %{"id" => "checks", "title" => "Format and static checks", "mode" => "machine", "command" => "symphony:static_checks", "on_fail" => "code", "timeout_ms" => 60_000},
-      %{"id" => "handoff", "title" => "Hand off", "mode" => "delegated"}
-    ]
-
-    # Elixir checks at the root and Go checks in `tools/`, each with a changed file; the slow one never runs here.
-    @static_manifest %RepoManifest{
+  describe "a box step of the central list" do
+    # Elixir checks at the root and Go checks in `tools/`, each with a changed file, an Elixir test
+    # runner and an install command; no generated check and no wider run.
+    @box_manifest %RepoManifest{
       version: 5,
       toolchains: [
         %Toolchain{
           host: :linux,
           env: %{"MIX_ENV" => "test"},
+          install: [%{"run" => "mise install", "source" => "s"}],
           format: [
             %{"name" => "mix format", "check" => "mix format --check-formatted", "files" => ["**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"},
             %{"name" => "gofmt", "check" => "gofmt -l {files}", "dir" => "tools", "files" => ["tools/**/*.go"], "cost" => "fast", "tool" => "other", "source" => "s"}
@@ -341,99 +282,150 @@ defmodule SymphonyElixir.PhaseStepsTest do
           types: [
             %{"name" => "compile", "check" => "mix compile --warnings-as-errors", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-compile", "source" => "s"},
             %{"name" => "dialyzer", "check" => "mix dialyzer", "files" => ["lib/**/*.ex"], "cost" => "slow", "tool" => "other", "source" => "s"}
-          ]
+          ],
+          tests: [%{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "run-tests {files}", "tool" => "other", "source" => "s"}]
         }
       ]
     }
 
-    defp static_context(ctx, answer, manifest \\ @static_manifest) do
+    defp box_context(ctx, answer, extra \\ %{}) do
       parent = self()
-
-      listing = "M\tlib/a.ex\nA\ttools/cmd/main.go\nD\tlib/gone.ex\n"
+      listing = "M\tlib/a.ex\nA\ttools/cmd/main.go\nD\tlib/gone.ex\nA\ttest/a_test.exs\n"
 
       runner = fn command, env, timeout_ms ->
         send(parent, {:ran, command, env, timeout_ms})
         if command =~ "merge-base", do: {:ok, {listing, 0}}, else: answer.(command)
       end
 
-      context = Map.delete(context(ctx, %{}, %{runner: runner, manifest: manifest}), :on_step)
+      context = ctx |> context(%{}, Map.merge(%{runner: runner, manifest: @box_manifest, steps: box_steps()}, extra)) |> Map.delete(:on_step)
       Map.put(context, :changes, PhaseSteps.changes(context))
     end
 
-    defp run_static(context) do
-      steps = steps(@static)
-      PhaseSteps.run_machine_steps(steps, step(steps, "checks"), context)
-    end
+    defp box_steps(manifest \\ @box_manifest), do: StepList.steps(:implementation, manifest)
 
-    defp static_runs, do: Enum.reject(ran_commands([]), &(elem(&1, 0) =~ "merge-base"))
+    defp run_box(context, id), do: PhaseSteps.run_machine_step(step(context.steps, id), context)
 
-    test "passes when every fast check of the manifest passes, each run from its entry's directory and changing no file", ctx do
-      context = static_context(ctx, fn _command -> {:ok, {"", 0}} end)
-      assert context.changes.static_checks
-      assert Phases.static_checks_command() == "symphony:static_checks"
+    defp box_runs, do: Enum.reject(ran_commands([]), &(elem(&1, 0) =~ "merge-base"))
 
-      assert {:turn, %Step{id: "handoff"}, nil} = run_static(context)
+    test "the format and lint checks pass when every one that applies passes, each run from its entry's directory and changing no file", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 
-      runs = static_runs()
+      assert run_box(context, "fast_checks") == :passed
 
-      assert Enum.map(runs, &elem(&1, 0)) == [
-               "mix format --check-formatted",
-               "cd tools && gofmt -l cmd/main.go",
-               "cd tools && go vet ./...",
-               "mix compile --warnings-as-errors"
-             ]
-
+      runs = box_runs()
+      assert Enum.map(runs, &elem(&1, 0)) == ["mix format --check-formatted", "cd tools && gofmt -l cmd/main.go", "cd tools && go vet ./..."]
       assert Enum.all?(runs, fn {_command, env} -> env["MIX_ENV"] == "test" end)
-      assert [%{payload: %{step_id: "checks", outcome: "passed"}}] = events("step.completed")
-      assert [%{payload: %{command: "symphony:static_checks"}}] = events("step.started")
+      assert [%{payload: %{step_id: "fast_checks", outcome: "passed"}}] = events("step.completed")
+      assert [%{payload: %{command: "mix format --check-formatted && gofmt -l {files} && go vet ./..."}}] = events("step.started")
     end
 
-    test "fails back to the code with the findings as its output, a check that did not run listed beside them", ctx do
+    test "the types step runs every types check that applies, fast or slow", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
+
+      assert run_box(context, "types") == :passed
+      assert Enum.map(box_runs(), &elem(&1, 0)) == ["mix compile --warnings-as-errors", "mix dialyzer"]
+    end
+
+    test "a finding fails back to the code with the findings as its output, a check that did not run listed beside them", ctx do
       context =
-        static_context(ctx, fn
+        box_context(ctx, fn
           "mix format" <> _files -> {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/a.ex\n", 1}}
           "cd tools && gofmt" <> _files -> {:ok, {"sh: gofmt: command not found\n", 127}}
           _command -> {:ok, {"", 0}}
         end)
 
-      assert {:turn, %Step{id: "code"}, %{output: output}} = run_static(context)
+      assert {:failed, output} = run_box(context, "fast_checks")
 
       assert output =~ "format: ran mix format, 1 finding, 1 not run\n"
       assert output =~ "  mix format: lib/a.ex: not formatted\n"
       assert output =~ "  gofmt: not run: not installed on this host (exit status 127)\n"
-      assert output =~ "types: ran compile, no findings\n"
-      assert output =~ "1 finding. 1 check did not run.\n\n(exit status 1)"
+      assert output =~ "\n(exit status 1)\n"
 
-      assert [%{payload: %{outcome: "failed", returns_to: "code"}}] = events("step.completed")
+      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: reason}}] = events("step.completed")
+      assert reason =~ "exited 1"
     end
 
     test "with no finding, a check that did not run ends the step with no result, not a failure of the code", ctx do
-      context = static_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
-      steps = steps(@static)
+      context = box_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
 
-      assert {:again, output} = PhaseSteps.run_machine_step(step(steps, "checks"), context)
+      assert {:again, output} = run_box(context, "fast_checks")
       assert output =~ ~r/  go vet: not run: stopped: no result within \d+ s\n/
       assert output =~ "No findings. 1 check did not run.\n"
       refute output =~ "(exit status"
     end
 
-    test "is skipped when the manifest has no fast check for the changed files, the run has no manifest, or the workspace is on a worker host", ctx do
-      context = static_context(ctx, fn _command -> {:ok, {"", 0}} end)
-      dialyzer = %{"name" => "dialyzer", "check" => "mix dialyzer", "cost" => "slow", "tool" => "other", "source" => "s"}
-      slow_only = %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, types: [dialyzer]}]}
+    test "a tests tier runs the manifest's runners on the changed test files, and a failing one fails back to the code", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end)
 
-      for changes <- [
-            @changed,
-            PhaseSteps.changes(Map.put(context, :worker_host, "w1")),
-            PhaseSteps.changes(Map.put(context, :manifest, nil)),
-            PhaseSteps.changes(Map.put(context, :manifest, slow_only))
-          ] do
-        RunStore.clear()
-        refute Map.has_key?(changes, :static_checks)
-        assert {:turn, %Step{id: "handoff"}, nil} = run_static(%{context | changes: changes})
-        assert [%{payload: %{outcome: "skipped", reason: "the repository's manifest has no fast format, lint or types check for the changed files"}}] = events("step.completed")
-        refute PhaseSteps.runs_anything?(steps(@static), step(steps(@static), "checks"), changes)
-      end
+      assert run_box(context, "tests_changed") == :passed
+      assert ["run-tests test/a_test.exs"] = Enum.map(box_runs(), &elem(&1, 0))
+      assert [%{payload: %{command: "run-tests {files}"}}] = events("step.started")
+
+      RunStore.clear()
+      context = box_context(ctx, fn _command -> {:ok, {"boom\n", 2}} end)
+      assert {:failed, output} = run_box(context, "tests_changed")
+      assert output =~ "0 passed, 1 failed, 0 skipped\n"
+      assert output =~ "boom"
+      assert [%{payload: %{outcome: "failed", returns_to: "code"}}] = events("step.completed")
+    end
+
+    test "a test runner whose tool is missing or that timed out ends the step with no result; one that exited non-zero with no test read fails it", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"sh: run-tests: command not found\n", 127}} end)
+      assert {:again, output} = run_box(context, "tests_changed")
+      assert output =~ "unit: not installed on this host (exit status 127)"
+
+      RunStore.clear()
+      context = box_context(ctx, fn _command -> {:timeout, "compiling"} end)
+      assert {:again, output} = run_box(context, "tests_changed")
+      assert output =~ ~r/unit: stopped after \d+ s with no result/
+
+      RunStore.clear()
+      runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
+      manifest = %{@box_manifest | toolchains: [%{hd(@box_manifest.toolchains) | tests: [runner]}]}
+      context = box_context(ctx, fn _command -> {:ok, {"** (CompileError) lib/a.ex:1\n", 1}} end, %{manifest: manifest})
+      assert {:failed, output} = run_box(context, "tests_changed")
+      assert output =~ "unit: the tests did not run (exit status 1)"
+    end
+
+    test "the last failures' tier runs the test files the last run failed", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{last_failures: ["test/old_test.exs"]})
+
+      assert run_box(context, "tests_last_failures") == :passed
+      assert ["run-tests test/old_test.exs"] = Enum.map(box_runs(), &elem(&1, 0))
+    end
+
+    test "prepare runs the manifest's install commands in the workspace", ctx do
+      context = box_context(ctx, fn "mise install" -> {:ok, {"installed\n", 0}} end)
+
+      assert run_box(context, "prepare") == :passed
+      assert [{"mise install", _env}] = box_runs()
+    end
+
+    test "a box the manifest leaves empty is skipped as empty, never passed; one with nothing for the changed files is skipped saying so", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
+
+      for id <- ["build", "tests_wider"], do: assert(run_box(context, id) == :skipped)
+
+      assert [%{payload: %{step_id: "build", outcome: "skipped", reason: "empty: the repository's manifest has no generated check"}}, %{payload: %{reason: "empty: " <> _}}] =
+               events("step.completed")
+
+      RunStore.clear()
+      readme = %{context | changes: %{changed: ["README.md"], existing: ["README.md"], tests: []}}
+      assert run_box(readme, "fast_checks") == :skipped
+      refute PhaseSteps.runs_anything?(readme.steps, step(readme.steps, "fast_checks"), readme)
+      assert [%{payload: %{reason: "no fast check of the repository's manifest applies to the changed files"}}] = events("step.completed")
+      assert box_runs() == []
+    end
+
+    test "with no manifest, a box step is skipped saying the run has none, and Symphony's own steps still run", ctx do
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{manifest: nil})
+
+      assert run_box(context, "fast_checks") == :skipped
+      refute PhaseSteps.runs_anything?(context.steps, step(context.steps, "fast_checks"), context)
+      assert [%{payload: %{reason: "the run has no repository manifest (.symphony/manifest.yml) to take the step's commands from"}}] = events("step.completed")
+
+      assert run_box(context, "plan_checks") == :passed
+      assert %ListStep{id: "plan_checks"} = step(context.steps, "plan_checks")
     end
   end
 
@@ -472,7 +464,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       refute_received {:ran, _command, _env, _timeout}
       refute_received {:notice, _notice}
-      refute PhaseSteps.runs_anything?(steps, step(steps, "plan_checks"), @changed)
+      refute PhaseSteps.runs_anything?(steps, step(steps, "plan_checks"), context(ctx, %{}))
       assert [%{payload: %{step_id: "plan_checks", outcome: "passed"}}] = TicketEvents.query(@issue_id, types: ["step.completed"])
     end
 
@@ -541,7 +533,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
     end
 
     defp run_findings(ctx) do
-      steps = Phases.default_steps(:rework)
+      steps = StepList.steps(:rework, @format_only)
       PhaseSteps.run_machine_steps(steps, step(steps, "findings"), context(ctx, %{}))
     end
 
@@ -552,14 +544,15 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     test "with nothing repeated it passes on to the code step without a shell or giving up the slot", ctx do
       fail_qa!("qa-1", "clipped", "The table is clipped")
-      steps = Phases.default_steps(:rework)
+      steps = StepList.steps(:rework, @format_only)
+      context = context(ctx, %{}, %{manifest: @format_only})
 
-      assert {:turn, %Step{id: "code"}, nil} = run_findings(ctx)
+      assert {:turn, %ListStep{id: "code"}, nil} = run_findings(ctx)
 
       refute_received {:ran, _command, _env, _timeout}
       refute_received {:notice, _notice}
-      refute PhaseSteps.runs_anything?(steps, step(steps, "findings"), @changed)
-      assert PhaseSteps.runs_anything?(steps, step(steps, "build"), @changed)
+      refute PhaseSteps.runs_anything?(steps, step(steps, "findings"), context)
+      assert PhaseSteps.runs_anything?(steps, step(steps, "fast_checks"), context)
 
       assert [%{payload: %{step_id: "findings", outcome: "passed"}, artifacts: [_output]}] = events("step.completed")
     end
@@ -589,7 +582,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       fail_qa!("qa-1", "clipped", "The table is clipped at the right edge.")
       fail_qa!("qa-2", "clipped", "The header is clipped at `lib/app.ex`")
 
-      assert {:paused, %Step{id: "findings"}, question_id} = run_findings(ctx)
+      assert {:paused, %ListStep{id: "findings"}, question_id} = run_findings(ctx)
 
       refute_received {:ran, _command, _env, _timeout}
       assert [%{payload: %{outcome: "paused", question_id: ^question_id}, artifacts: [_output]}] = events("step.completed")
@@ -673,12 +666,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
     end
 
     test "a ledger it can't read fails the step and says so, rather than reporting no findings", ctx do
-      steps = Phases.default_steps(:rework)
+      steps = StepList.steps(:rework, @format_only)
       context = context(ctx, %{}, %{issue_id: :not_a_ticket})
 
       log =
         capture_log(fn ->
-          assert {:turn, %Step{id: "code"}, %{step: %Step{id: "findings"}, output: output}} =
+          assert {:turn, %ListStep{id: "code"}, %{step: %ListStep{id: "findings"}, output: output}} =
                    PhaseSteps.run_machine_steps(steps, step(steps, "findings"), context)
 
           assert output =~ "(could not run: :invalid_issue_id)"
@@ -715,7 +708,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:paused, _step, question_id} = run_findings(ctx)
       {:ok, _answered} = Questions.answer(ticket, question_id, "1")
 
-      assert {:turn, %Step{id: "code"}, nil} = run_findings(ctx)
+      assert {:turn, %ListStep{id: "code"}, nil} = run_findings(ctx)
 
       fail_qa!("qa-3", "clipped", "Three")
       assert {:paused, _step, next_question} = run_findings(ctx)
@@ -895,47 +888,6 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = ctx |> context(%{"lint" => [{:ok, {"ok", 0}}]}) |> Map.delete(:on_step)
 
       assert {:end, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "lint"), context)
-    end
-
-    test "a step its when, or every command's, does not match is skipped with the reason, and runs nothing", ctx do
-      steps =
-        steps([
-          %{"id" => "code", "mode" => "delegated"},
-          %{"id" => "checks", "title" => "Checks", "mode" => "machine", "when" => "elixir_changed", "command" => "mix format"},
-          %{
-            "id" => "build",
-            "title" => "Build",
-            "mode" => "machine",
-            "command" => [%{"run" => "swift build", "when" => "macos_changed"}, %{"run" => "mix compile", "when" => "elixir_changed"}]
-          },
-          %{"id" => "handoff", "mode" => "delegated"}
-        ])
-
-      context = context(ctx, %{}, %{changes: @unchanged})
-      refute PhaseSteps.runs_anything?(steps, step(steps, "checks"), @unchanged)
-      assert PhaseSteps.runs_anything?(steps, step(steps, "checks"), @changed)
-
-      assert {:turn, %Step{id: "handoff"}, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "checks"), context)
-      refute_received {:ran, _command, _env, _timeout}
-      assert events("step.started") == []
-
-      assert [checks, %{payload: %{reason: reason}}] = events("step.completed")
-      assert %{payload: %{step_id: "checks", outcome: "skipped", reason: "no Elixir changed"}} = checks
-      assert checks.summary.title == "Checks skipped: no Elixir changed"
-
-      assert reason == "nothing in the Mac app changed and no Elixir changed"
-    end
-
-    test "a command that changed files don't call for is left out of the step", ctx do
-      steps =
-        steps([
-          %{"id" => "code", "mode" => "delegated"},
-          %{"id" => "build", "mode" => "machine", "command" => [%{"run" => "swift build", "when" => "macos_changed"}, %{"run" => "mix compile", "when" => "elixir_changed"}]}
-        ])
-
-      assert {:end, nil} = PhaseSteps.run_machine_steps(steps, step(steps, "build"), context(ctx, %{"mix compile" => [{:ok, {"", 0}}]}))
-      assert_received {:ran, "mix compile", _env, _timeout}
-      refute_received {:ran, "swift build", _env, _timeout}
     end
 
     test "one with no result runs again, and with none twice pauses the ticket on a Question in the Inbox with the output and the ways forward", ctx do

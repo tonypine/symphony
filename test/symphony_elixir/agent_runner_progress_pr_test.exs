@@ -479,6 +479,15 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
   end
 
   describe "a CI Fix run on the default step list (TP-1555)" do
+    @base_manifest """
+    version: 5
+    status: mapped
+    facts_hash: "0000000000000000"
+    products: []
+    toolchain:
+      host: linux
+    """
+
     @red_test_job %{
       failed_steps: ["Run coverage partition"],
       annotations: ["failure ExUnit failure: 1) test it works (App.ThingTest)\n test/app/thing_test.exs:12"],
@@ -520,7 +529,7 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
         run_issue!("In Progress",
           heads: ["sha-red", "sha-fix"],
           max_turns: 6,
-          symphony_steps: "",
+          workspace_setup: &put_base_manifest!/1,
           runner_opts: [
             step_command_runner: failed_check_runner(test_result),
             failed_check_opts: [read: red_job_read()],
@@ -528,6 +537,22 @@ defmodule SymphonyElixir.AgentRunnerProgressPrTest do
           ]
         )
       end)
+    end
+
+    # The central list runs for a repository whose manifest is on the base branch: one with no
+    # command in any box, so every box step is empty and the failed check is the one that runs.
+    defp put_base_manifest!(workspace) do
+      File.mkdir_p!(Path.join(workspace, ".symphony"))
+      File.write!(Path.join(workspace, ".symphony/manifest.yml"), @base_manifest)
+
+      for args <- [
+            ["init", "-q", "-b", "main"],
+            ["-c", "user.email=test@example.com", "-c", "user.name=Test", "add", "."],
+            ["-c", "user.email=test@example.com", "-c", "user.name=Test", "commit", "-q", "-m", "base"],
+            ["update-ref", "refs/remotes/origin/main", "HEAD"]
+          ] do
+        assert {_output, 0} = System.cmd("git", ["-C", workspace | args], stderr_to_stdout: true)
+      end
     end
 
     defp step_events(type, step_id) do

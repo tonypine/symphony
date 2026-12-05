@@ -71,7 +71,7 @@ final class SettingsViewModel: ObservableObject {
     /// `phases.qa.stepped` and each QA playbook's list (`phases.qa.playbooks.<kind>.steps`).
     @Published var phases = PhaseSettings()
     /// The run kind whose list the Phases group shows.
-    @Published var phaseKind: PhaseKind = .implementation
+    @Published var phaseKind: PhaseKind = .landing
     /// The QA playbook whose list the Phases group shows while the run kind is QA; nil shows QA's own list
     /// (`phases.qa.steps`).
     @Published var phaseQAPlaybook: QAPlaybookKind?

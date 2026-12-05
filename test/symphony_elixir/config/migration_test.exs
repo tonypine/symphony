@@ -291,6 +291,21 @@ defmodule SymphonyElixir.Config.MigrationTest do
     end
   end
 
+  describe "a previous release's live file" do
+    @live Path.expand("../../fixtures/previous_release/symphony_live_config.yml", __DIR__)
+
+    test "loads once its coding phases are removed, keeping phases.qa" do
+      text = File.read!(@live)
+      assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
+
+      assert {:ok, migrated, notes} = Migration.plan(text, @backup)
+      assert length(notes) == 3
+      assert {:ok, %{} = document} = YamlElixir.read_from_string(migrated)
+      assert Map.keys(document["phases"]) == ["qa"]
+      assert {:ok, _config} = SystemSchema.parse(document)
+    end
+  end
+
   describe "migrate_file/1" do
     test "rewrites the file, keeps its permissions and leaves it as it was beside it", %{root: root} do
       path = Path.join(root, "symphony.yml")
@@ -461,6 +476,72 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert document["runs"]["landing"] == %{"effort" => "low"}
       assert document["phases"] == %{"qa" => %{"stepped" => true}}
       assert [%{"runs" => %{"landing" => %{"effort" => "medium"}}}] = document["repositories"]
+      assert {:ok, _config} = SystemSchema.parse(document)
+      assert Migration.migrate_file(path) == {:ok, [], nil}
+    end
+
+    test "the coding kinds' phases are removed, phases.qa stays, and the file as it was is kept", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      phases:
+        qa:
+          stepped: true
+        implementation:
+          steps:
+            - id: code
+              title: Write the code
+              mode: delegated
+            - id: build
+              title: Build
+              mode: machine
+              command:
+                - {run: cd macos && make build, when: macos_changed}
+              on_fail: code
+        rework:
+          steps:
+            - {id: code, title: Write the code, mode: delegated}
+        ci_fix:
+          steps:
+            - {id: fix, title: Fix, mode: delegated}
+            - id: tests
+              title: Tests
+              mode: machine
+              when: elixir_source_changed
+              command: mix test
+              on_fail: fix
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      original = File.read!(path)
+      assert {:error, {:invalid_symphony_config, refused}} = path |> YamlElixir.read_from_file!() |> SystemSchema.parse()
+      assert refused =~ "phases"
+
+      assert {:ok, notes, backup} = Migration.migrate_file(path)
+
+      assert Enum.sort(notes) ==
+               Enum.sort(
+                 for kind <- ~w(implementation rework ci_fix),
+                     do: "v0.0.1.1223 removed `phases.#{kind}` from your settings: coding steps are central; commands come from the repo manifest"
+               )
+
+      assert File.read!(backup) == original
+      migrated = File.read!(path)
+      assert migrated =~ "commands come from the repo manifest (feat/remote-runs). The file as it was: "
+      refute migrated =~ ~r/^\s*(implementation|rework|ci_fix):/m
+
+      document = YamlElixir.read_from_file!(path)
+      assert document["phases"] == %{"qa" => %{"stepped" => true}}
       assert {:ok, _config} = SystemSchema.parse(document)
       assert Migration.migrate_file(path) == {:ok, [], nil}
     end

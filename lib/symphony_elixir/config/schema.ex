@@ -2160,11 +2160,10 @@ defmodule SymphonyElixir.Config.Schema do
     `prompt`) or a `delegated` step (work the agent does in its session and reports itself); the
     step model is `SymphonyElixir.TicketEvents.Types`'s.
 
-    A kind the file doesn't set follows its default list (`default_steps/1`): the steps of
-    decision 2 for `implementation` (`code`, `build`, `checks`, `tests`, then TP-1554's
-    `window_tests`, the `plan_checks` guard of a ticket with a plan, and `handoff`), the same with
-    `findings` before them for `rework`, TP-1555's list for `ci_fix` (`fix`, the same checks, then
-    `failed_check` before `window_tests`, and `handoff`), none for every other kind. A step list is refused at load, naming the step, when a step's `on_fail` names a step
+    The coding kinds (Implementation, Rework, CI Fix) are not `phases`' to set: they follow
+    Symphony's central list (`SymphonyElixir.StepList`), with the commands of the repository's
+    manifest. A kind the file doesn't set has no steps (`default_steps/1`). A step list is refused at
+    load, naming the step, when a step's `on_fail` names a step
     not in the list, when failures can loop with no delegated step in the loop (the same commands
     would run again with nothing changed), and when a machine step has no command.
     """
@@ -2184,7 +2183,6 @@ defmodule SymphonyElixir.Config.Schema do
     @window_tests_command "symphony:window_tests"
     @checks_command "symphony:checks"
     @failed_check_command "symphony:failed_check"
-    @static_checks_command "symphony:static_checks"
     # The checks the CI Fix run's failed-check step can't run outside GitHub (TP-1555): a check, or
     # one step of it, and why. Short on purpose; the Director's Settings › Phases lists them
     # (`PhaseDefaults.ciOnlyChecks`).
@@ -2209,8 +2207,8 @@ defmodule SymphonyElixir.Config.Schema do
       `list` or `object`), which Symphony checks before the step passes.
 
       A machine step's `command` is a shell command, or a list of `{run, when}` entries run in
-      order, each only when its condition holds: `build` runs `make build` (`swift build`)
-      when `macos/` changed and `mix compile` when Elixir files did.
+      order. `always` is the one condition (`conditions/0`): what a coding step runs for the changed
+      files is the repository manifest's to say (`SymphonyElixir.StepList`).
 
       An agent step (orchestrated or delegated) may also set what its turn runs with and where:
       `model` (a model id of the run's provider, or `small` for the run's small model) and `effort`
@@ -2229,7 +2227,7 @@ defmodule SymphonyElixir.Config.Schema do
 
       @primary_key false
       @modes ~w(machine orchestrated delegated)
-      @conditions ~w(always macos_changed elixir_changed elixir_source_changed)
+      @conditions ~w(always)
       @keys ~w(id title mode command prompt answer timeout_ms on_fail no_result_limit when model effort session repeat)
       @agent_keys ~w(model effort session repeat)
       @cast ~w(id title mode prompt answer timeout_ms on_fail no_result_limit when model effort session repeat)a
@@ -2670,15 +2668,6 @@ defmodule SymphonyElixir.Config.Schema do
     def failed_check_command, do: @failed_check_command
 
     @doc """
-    The machine step command Symphony runs itself for the step that checks the changed files: each
-    formatter's check and each fast static check their projects declare, the ones the `run_checks`
-    tool runs for an agent (`SymphonyElixir.StaticChecks`). It fails with their findings and is
-    skipped when no changed file has one.
-    """
-    @spec static_checks_command() :: String.t()
-    def static_checks_command, do: @static_checks_command
-
-    @doc """
     The checks that only CI can prove (TP-1555): the failed-check step does not run them, says so
     with the check's name, and lets the push go ahead. Each is a check's name (`check`, as GitHub
     names the job), the one step of it when only that step is CI's (`step`, nil for the whole
@@ -2724,36 +2713,14 @@ defmodule SymphonyElixir.Config.Schema do
     end
 
     @doc """
-    A kind's default step list, for a `symphony.yml` that doesn't set `phases.<kind>` (decision 2 of
-    TP-1085): `implementation` writes the code (delegated), builds it (`make build` when
-    `macos/` changed; `mix compile --warnings-as-errors` when Elixir files did, `mix.lock` included), checks it (`checks`,
-    Symphony's own `static_checks_command/0`: the formatters' checks and the fast static checks the
-    changed files' projects declare, skipped when no changed file has one), tests it (`mix cover.changed` with the changed test files: one pass
-    runs them and the tests of the changed modules and checks those modules' coverage, never the
-    whole suite, only when an Elixir source or test file changed, plus
-    `swift test` for the changed targets when `macos/` changed), runs the window tests the change
-    selects in the QA VM (`window_tests`, Symphony's own `window_tests_command/0`; skipped when the
-    change touches nothing a declared window test covers), each returning to `code` on failure, then
-    makes sure the plan's checks a test or an attachment proves are proved (`plan_checks`, Symphony's
-    own `checks_command/0`, which returns to `code` too and passes at once for a ticket with no
-    plan), then hands off (delegated). `rework` reads the open findings first (`findings`, machine),
-    which pauses on a Question when a failure came back, then follows the same steps. `ci_fix`
-    (TP-1555) fixes the failed check (`fix`, delegated), runs the same build, checks and tests,
-    then runs again what failed on GitHub (`failed_check`, Symphony's own `failed_check_command/0`),
-    then the window tests, each returning to `fix` on failure, and hands off (delegated). Every
-    other kind has none: its run is one agent session.
-
-    The changed files come from the environment the step runner gives a machine step:
-    `SYMPHONY_CHANGED_ELIXIR_FILES`, `SYMPHONY_CHANGED_TEST_FILES` and
-    `SYMPHONY_CHANGED_SWIFT_TEST_FILTER`.
+    A kind's default step list, for a `symphony.yml` that doesn't set `phases.<kind>`: none, so its
+    run is one agent session. The coding kinds follow Symphony's central list instead
+    (`SymphonyElixir.StepList`), which `phases` does not hold.
     """
     @spec default_steps(RunKind.t()) :: [Step.t()]
-    def default_steps(:implementation), do: default_list(default_implementation_steps())
-    def default_steps(:rework), do: default_list([default_findings_step() | default_implementation_steps()])
-    def default_steps(:ci_fix), do: default_list(default_ci_fix_steps())
     def default_steps(kind) when kind in @kinds, do: []
 
-    defp default_list(steps, owner \\ :run_kind) do
+    defp default_list(steps, owner) do
       %Phase{}
       |> Phase.changeset(%{"steps" => steps}, owner)
       |> apply_action!(:validate)
@@ -2809,105 +2776,6 @@ defmodule SymphonyElixir.Config.Schema do
         %{"id" => "attach", "title" => "Attach the evidence", "mode" => "machine", "command" => "symphony:qa_attach", "timeout_ms" => 60_000},
         %{"id" => "review", "title" => "Review and verdict", "mode" => "orchestrated", "session" => "lead", "effort" => "high", "prompt" => prompt.("review")}
       ]
-    end
-
-    defp default_findings_step do
-      %{
-        "id" => "findings",
-        "title" => "Read the open findings",
-        "mode" => "machine",
-        "command" => @findings_command,
-        "timeout_ms" => 60_000,
-        "on_fail" => "code"
-      }
-    end
-
-    defp default_implementation_steps do
-      [%{"id" => "code", "title" => "Write the code", "mode" => "delegated"}] ++
-        default_check_steps("code") ++
-        [
-          default_window_tests_step("code"),
-          default_plan_checks_step(),
-          %{"id" => "handoff", "title" => "Hand off: push and open the pull request", "mode" => "delegated"}
-        ]
-    end
-
-    # The guard reads the ticket's events and runs no shell: a ticket with no plan passes it at once.
-    defp default_plan_checks_step do
-      %{
-        "id" => "plan_checks",
-        "title" => "The plan's checks are proved",
-        "mode" => "machine",
-        "command" => @checks_command,
-        "timeout_ms" => 60_000,
-        "on_fail" => "code"
-      }
-    end
-
-    # The failed check runs after the build, checks and tests, on what they passed, and before the
-    # window tests, which take the QA VM.
-    defp default_ci_fix_steps do
-      [%{"id" => "fix", "title" => "Fix the failed check", "mode" => "delegated"}] ++
-        default_check_steps("fix") ++
-        [
-          %{
-            "id" => "failed_check",
-            "title" => "The failed check",
-            "mode" => "machine",
-            "command" => @failed_check_command,
-            "timeout_ms" => 3_600_000,
-            "on_fail" => "fix"
-          },
-          default_window_tests_step("fix"),
-          %{"id" => "handoff", "title" => "Hand off: push the fix", "mode" => "delegated"}
-        ]
-    end
-
-    defp default_check_steps(agent_step) do
-      [
-        %{
-          "id" => "build",
-          "title" => "Build",
-          "mode" => "machine",
-          "command" => [
-            %{"run" => "cd macos && make build", "when" => "macos_changed"},
-            %{"run" => "mix compile --warnings-as-errors", "when" => "elixir_changed"}
-          ],
-          "timeout_ms" => 900_000,
-          "on_fail" => agent_step
-        },
-        %{
-          "id" => "checks",
-          "title" => "Format and static checks",
-          "mode" => "machine",
-          "command" => @static_checks_command,
-          "timeout_ms" => 600_000,
-          "on_fail" => agent_step
-        },
-        %{
-          "id" => "tests",
-          "title" => "Tests and coverage",
-          "mode" => "machine",
-          "command" => [
-            %{"run" => "mix cover.changed $SYMPHONY_CHANGED_TEST_FILES", "when" => "elixir_source_changed"},
-            %{"run" => "cd macos && swift test --filter \"$SYMPHONY_CHANGED_SWIFT_TEST_FILTER\"", "when" => "macos_changed"}
-          ],
-          "timeout_ms" => 1_800_000,
-          "on_fail" => agent_step
-        }
-      ]
-    end
-
-    # The wait for the QA VM, while a QA pass holds it, is part of the step's time.
-    defp default_window_tests_step(agent_step) do
-      %{
-        "id" => "window_tests",
-        "title" => "Window tests",
-        "mode" => "machine",
-        "command" => @window_tests_command,
-        "timeout_ms" => 7_200_000,
-        "on_fail" => agent_step
-      }
     end
   end
 

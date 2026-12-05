@@ -147,6 +147,27 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "#1163",
       release: "0.0.1.1186",
       why: "a ticket labelled plan is planned by the Conductor like any other, so no breakdown run starts"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "phases.implementation",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "coding steps are central; commands come from the repo manifest"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "phases.rework",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "coding steps are central; commands come from the repo manifest"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "phases.ci_fix",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "coding steps are central; commands come from the repo manifest"
     })
   ]
 

@@ -10,11 +10,25 @@ final class PhaseSettingsTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    private var defaults: [PhaseStep] { PhaseDefaults.steps(for: .implementation) }
+    /// A list a code review run may follow, as symphony.yml sets it. The coding kinds follow Symphony's own list,
+    /// which no setting changes, so they are no `PhaseKind`.
+    private var sample: [PhaseStep] {
+        [
+            PhaseStep(stepID: "code", title: "Write the code", mode: .delegated),
+            PhaseStep(
+                stepID: "build", title: "Build", mode: .machine,
+                commands: [StepCommand(run: "cd macos && make build"), StepCommand(run: "mix compile --warnings-as-errors")],
+                timeoutMs: 900_000, onFail: "code"
+            ),
+            PhaseStep(stepID: "checks", title: "Checks", mode: .machine, commands: [StepCommand(run: "mix credo --strict")], timeoutMs: 600_000, onFail: "code"),
+            PhaseStep(stepID: "tests", title: "Tests", mode: .machine, commands: [StepCommand(run: "mix test")], timeoutMs: 1_800_000, onFail: "code"),
+            PhaseStep(stepID: "handoff", title: "Hand off: push and open the pull request", mode: .delegated),
+        ]
+    }
 
-    /// The default list with the tests step dragged above checks.
+    /// The sample list with the tests step dragged above checks.
     private func reordered() -> PhaseSteps {
-        var list = PhaseSteps.defaults(for: .implementation)
+        var list = PhaseSteps(steps: sample, isDefault: false)
         list.move(fromOffsets: IndexSet(integer: 3), toOffset: 2)
         return list
     }
@@ -23,40 +37,30 @@ final class PhaseSettingsTests: XCTestCase {
 
     func testDraggingTestsAboveChecksSavesTheNewOrderAndPreviewsItAsSymphonyDoes() throws {
         let list = reordered()
-        XCTAssertEqual(list.steps.map(\.stepID), ["code", "build", "tests", "checks", "window_tests", "plan_checks", "handoff"])
+        XCTAssertEqual(list.steps.map(\.stepID), ["code", "build", "tests", "checks", "handoff"])
         XCTAssertFalse(list.isDefault)
 
         var new = PhaseSettings()
-        new[.implementation] = list
+        new[.codeReview] = list
         let saved = try PhaseSettings.updating("", from: PhaseSettings(), to: new)
         XCTAssertEqual(saved, try fixture("reordered.yml"))
 
         let read = try PhaseSettings.values(in: saved)
-        XCTAssertEqual(read[.implementation], list)
-        XCTAssertEqual(PhasePreview.text(kind: .implementation, list: read[.implementation]), try fixture("reordered.preview.txt"))
+        XCTAssertEqual(read[.codeReview], list)
+        XCTAssertEqual(PhasePreview.text(kind: .codeReview, list: read[.codeReview]), try fixture("reordered.preview.txt"))
     }
 
-    func testTheDefaultListPreviewsAsSymphonyDoes() throws {
+    // The coding kinds' lists are Symphony's own: no kind `phases` takes has a default list, and the checks only CI
+    // can prove stay listed for the CI Fix run's failed-check step, as Symphony prints them.
+    func testNoKindHasADefaultListAndTheCIOnlyChecksStay() throws {
         let settings = try PhaseSettings.values(in: "execution:\n  max_turns: 3\n")
-        XCTAssertEqual(settings[.implementation], .defaults(for: .implementation))
-        XCTAssertEqual(PhasePreview.text(kind: .implementation, list: settings[.implementation]), try fixture("default.preview.txt"))
-    }
-
-    // TP-1555: a CI Fix run fixes the failed check, runs the implementation list's checks, then what failed on GitHub,
-    // each failure returning to the fix; the preview lists the checks only CI can prove, as Symphony prints them.
-    func testTheCIFixDefaultRunsTheFailedCheckAgainAndPreviewsAsSymphonyDoes() throws {
-        let steps = PhaseDefaults.steps(for: .ciFix)
-        XCTAssertEqual(steps.map(\.stepID), ["fix", "build", "checks", "tests", "failed_check", "window_tests", "handoff"])
-        XCTAssertEqual(steps.filter { $0.mode == .machine }.map(\.onFail), Array(repeating: Optional("fix"), count: 5))
-        XCTAssertEqual(steps[4].title, "The failed check")
-        XCTAssertEqual(steps[4].commands.map(\.run), [PhaseDefaults.failedCheckCommand])
-        XCTAssertEqual(Array(steps[1...3].map(\.commands)), Array(defaults[1...3].map(\.commands)))
+        for kind in PhaseKind.allCases {
+            XCTAssertEqual(PhaseDefaults.steps(for: kind), [], "\(kind)")
+            XCTAssertEqual(settings[kind], .defaults(for: kind), "\(kind)")
+        }
+        XCTAssertEqual(PhaseKind.allCases.map(\.rawValue), ["landing", "code_review", "epic_review", "review_feedback", "qa"])
         XCTAssertEqual(PhaseDefaults.ciOnlyChecks.first?.name, "dialyzer")
         XCTAssertEqual(PhaseDefaults.ciOnlyChecks.last?.name, "macos checks › Test update, restart and rollback")
-
-        let settings = try PhaseSettings.values(in: "execution:\n  max_turns: 3\n")
-        XCTAssertEqual(settings[.ciFix], .defaults(for: .ciFix))
-        XCTAssertEqual(PhasePreview.text(kind: .ciFix, list: settings[.ciFix]), try fixture("ci_fix.preview.txt"))
     }
 
     func testAKindWithNoListPreviewsAsOneAgentSession() {
@@ -78,11 +82,11 @@ final class PhaseSettingsTests: XCTestCase {
             PhaseStep(stepID: "lint", mode: .machine, commands: [StepCommand(run: "mix credo")]),
         ]
         XCTAssertEqual(
-            PhasePreview.text(kind: .rework, list: PhaseSteps(steps: steps, isDefault: false)),
+            PhasePreview.text(kind: .reviewFeedback, list: PhaseSteps(steps: steps, isDefault: false)),
             """
             ## Steps
 
-            A rework run follows these steps (symphony.yml, `phases.rework.steps`):
+            A review_feedback run follows these steps (symphony.yml, `phases.review_feedback.steps`):
 
             1. `code` code · delegated
             2. `build` build · machine · times out after 1500 ms · on failure returns to `code`
@@ -103,7 +107,7 @@ final class PhaseSettingsTests: XCTestCase {
     // MARK: Walkthrough step 2: a return-to naming no step in the list is refused on its row
 
     func testAReturnToNamingNoStepInTheListIsRefusedOnItsRow() {
-        var steps = defaults
+        var steps = sample
         steps[3].onFail = "lint"
         let validation = PhaseValidation.check(steps)
         XCTAssertFalse(validation.isValid)
@@ -112,15 +116,15 @@ final class PhaseSettingsTests: XCTestCase {
     }
 
     func testRemovingTheStepOthersReturnToIsRefusedOnTheirRows() {
-        var list = PhaseSteps.defaults(for: .implementation)
+        var list = PhaseSteps(steps: sample, isDefault: false)
         list.removeStep(list.steps[0].id)
         let validation = PhaseValidation.check(list.steps)
-        XCTAssertEqual(validation.reasons.count, 5)
+        XCTAssertEqual(validation.reasons.count, 3)
         XCTAssertEqual(validation.reason(for: list.steps[0]), "Returns to `code` on failure, but no step in this list has that id.")
     }
 
-    func testTheDefaultListIsValid() {
-        XCTAssertTrue(PhaseValidation.check(defaults).isValid)
+    func testTheSampleListIsValid() {
+        XCTAssertTrue(PhaseValidation.check(sample).isValid)
         XCTAssertTrue(PhaseValidation.check([]).isValid)
     }
 
@@ -170,26 +174,26 @@ final class PhaseSettingsTests: XCTestCase {
     // MARK: Editing the list
 
     func testAddingMovingAndRemovingSteps() {
-        var list = PhaseSteps.defaults(for: .implementation)
+        var list = PhaseSteps(steps: sample, isDefault: true)
         let added = list.addStep()
         XCTAssertFalse(list.isDefault)
         XCTAssertEqual(list.steps.last?.stepID, "step")
         XCTAssertEqual(list.steps.last?.id, added)
         XCTAssertEqual(PhaseStep.new(in: list.steps).stepID, "step_2")
-        XCTAssertEqual(PhaseValidation.check(list.steps).reason(for: list.steps[7]), "Every command needs a shell line to run.")
+        XCTAssertEqual(PhaseValidation.check(list.steps).reason(for: list.steps[5]), "Every command needs a shell line to run.")
 
         list.move(added, by: -1)
-        XCTAssertEqual(list.steps.map(\.stepID), ["code", "build", "checks", "tests", "window_tests", "plan_checks", "step", "handoff"])
+        XCTAssertEqual(list.steps.map(\.stepID), ["code", "build", "checks", "tests", "step", "handoff"])
         list.move(list.steps[0].id, by: -1)
         XCTAssertEqual(list.steps[0].stepID, "code")
-        list.move(fromOffsets: IndexSet(integer: 0), toOffset: 8)
-        XCTAssertEqual(list.steps.map(\.stepID), ["build", "checks", "tests", "window_tests", "plan_checks", "step", "handoff", "code"])
+        list.move(fromOffsets: IndexSet(integer: 0), toOffset: 6)
+        XCTAssertEqual(list.steps.map(\.stepID), ["build", "checks", "tests", "step", "handoff", "code"])
         list.removeStep(added)
-        XCTAssertEqual(list.steps.map(\.stepID), ["build", "checks", "tests", "window_tests", "plan_checks", "handoff", "code"])
+        XCTAssertEqual(list.steps.map(\.stepID), ["build", "checks", "tests", "handoff", "code"])
     }
 
     func testAnUnchangedListStaysTheDefault() {
-        var list = PhaseSteps.defaults(for: .implementation)
+        var list = PhaseSteps(steps: sample, isDefault: true)
         let same = list.steps
         list.steps = same
         XCTAssertTrue(list.isDefault)
@@ -202,7 +206,7 @@ final class PhaseSettingsTests: XCTestCase {
     func testReadsFlowStepsAndALiteralPrompt() throws {
         let yaml = """
             phases:
-              implementation:
+              code_review:
                 steps:
                   - {id: code, title: Write the code, mode: delegated}
                   - {id: build, mode: machine, command: mix compile, on_fail: code, timeout_ms: 1500}  # build it
@@ -215,9 +219,9 @@ final class PhaseSettingsTests: XCTestCase {
                   # a comment between steps
                   - id: tests
                     mode: machine
-                    when: elixir_changed
+                    when: always
                     command:
-                      - {run: "mix test, then more", when: elixir_changed}
+                      - {run: "mix test, then more", when: always}
                       - run: 'it''s fine' # quoted
                     no_result_limit: 3
                   - {id: handoff, title: "Hand off: \\"push\\"", mode: delegated}
@@ -225,39 +229,24 @@ final class PhaseSettingsTests: XCTestCase {
                 steps: []
             """
         let settings = try PhaseSettings.values(in: yaml)
-        let steps = settings[.implementation].steps
-        XCTAssertFalse(settings[.implementation].isDefault)
+        let steps = settings[.codeReview].steps
+        XCTAssertFalse(settings[.codeReview].isDefault)
         XCTAssertEqual(steps.map(\.stepID), ["code", "build", "review", "tests", "handoff"])
         XCTAssertEqual(steps[0].title, "Write the code")
         XCTAssertEqual(steps[1], PhaseStep(stepID: "build", mode: .machine, commands: [StepCommand(run: "mix compile")], timeoutMs: 1_500, onFail: "code"))
         XCTAssertEqual(steps[2].prompt, "Review the diff.\n\nSay what is missing.\n")
-        XCTAssertEqual(steps[3].when, .elixirChanged)
-        XCTAssertEqual(steps[3].commands, [StepCommand(run: "mix test, then more", when: .elixirChanged), StepCommand(run: "it's fine")])
+        XCTAssertEqual(steps[3].when, .always)
+        XCTAssertEqual(steps[3].commands, [StepCommand(run: "mix test, then more"), StepCommand(run: "it's fine")])
         XCTAssertEqual(steps[3].noResultLimit, 3)
         XCTAssertEqual(steps[4].title, "Hand off: \"push\"")
         XCTAssertEqual(settings[.qa], PhaseSteps(steps: [], isDefault: false))
-        XCTAssertEqual(settings[.rework], .defaults(for: .rework))
-    }
-
-    func testTheReworkDefaultReadsTheFindingsFirst() {
-        let steps = PhaseDefaults.steps(for: .rework)
-        XCTAssertEqual(steps.map(\.stepID), ["findings", "code", "build", "checks", "tests", "window_tests", "plan_checks", "handoff"])
-        XCTAssertEqual(steps[0], PhaseStep(
-            stepID: "findings",
-            title: "Read the open findings",
-            mode: .machine,
-            commands: [StepCommand(run: "symphony:findings")],
-            timeoutMs: 60_000,
-            onFail: "code"
-        ))
-        XCTAssertEqual(Array(steps.dropFirst()), defaults)
-        XCTAssertEqual(PhaseDefaults.steps(for: .qa), [])
+        XCTAssertEqual(settings[.landing], .defaults(for: .landing))
     }
 
     func testReadsAKeepAndAStripPrompt() throws {
         let yaml = """
             phases:
-              rework:
+              landing:
                 steps:
                   - id: ask
                     mode: orchestrated
@@ -269,7 +258,7 @@ final class PhaseSettingsTests: XCTestCase {
                     prompt: ~
                     on_fail: null
             """
-        let steps = try PhaseSettings.values(in: yaml)[.rework].steps
+        let steps = try PhaseSettings.values(in: yaml)[.landing].steps
         XCTAssertEqual(steps[0].prompt, "One.\nTwo.")
         XCTAssertEqual(steps[1].prompt, "")
         XCTAssertNil(steps[1].onFail)
@@ -278,7 +267,7 @@ final class PhaseSettingsTests: XCTestCase {
     func testYAMLTheEditorDoesntReadIsReportedWithItsLine() {
         func error(_ steps: String) -> PhaseSettingsError? {
             do {
-                _ = try PhaseSettings.values(in: "phases:\n  implementation:\n" + steps)
+                _ = try PhaseSettings.values(in: "phases:\n  code_review:\n" + steps)
                 return nil
             } catch {
                 return error as? PhaseSettingsError
@@ -287,14 +276,14 @@ final class PhaseSettingsTests: XCTestCase {
         XCTAssertEqual(error("    steps: [code]\n"), .unsupported(line: 3, reason: "write the steps as an indented list under `steps:`"))
         XCTAssertEqual(error("    steps:\n"), .unsupported(line: 3, reason: "`steps:` is empty; write `steps: []` for no steps"))
         XCTAssertEqual(error("    steps:\n    - id: code\n"), .unsupported(line: 4, reason: "indent the steps under `steps:`"))
-        XCTAssertEqual(error("    other: 1\n"), .unsupported(line: 2, reason: "`implementation:` has no `steps:` list"))
+        XCTAssertEqual(error("    other: 1\n"), .unsupported(line: 2, reason: "`code_review:` has no `steps:` list"))
         XCTAssertEqual(error("    steps:\n      - id: code\n        mode: delegated\n        color: red\n"), .unsupported(line: 6, reason: "a step has an unknown key `color`"))
         XCTAssertEqual(error("    steps:\n      - id: code\n"), .unsupported(line: 4, reason: "step `code` has no `mode`"))
         XCTAssertEqual(error("    steps:\n      - mode: delegated\n"), .unsupported(line: 4, reason: "a step has no `id`"))
         XCTAssertEqual(error("    steps:\n      - {id: code, mode: robot}\n"), .unsupported(line: 4, reason: "`mode: robot` is not machine, orchestrated or delegated"))
         XCTAssertEqual(
             error("    steps:\n      - {id: code, mode: machine, command: x, when: monday}\n"),
-            .unsupported(line: 4, reason: "`when: monday` is not always, macos_changed, elixir_changed or elixir_source_changed")
+            .unsupported(line: 4, reason: "`when: monday` is not always")
         )
         XCTAssertEqual(error("    steps:\n      - {id: code, mode: delegated, timeout_ms: soon}\n"), .unsupported(line: 4, reason: "`timeout_ms: soon` is not a whole number"))
         XCTAssertEqual(error("    steps:\n      - {id: code, mode: delegated\n"), .unsupported(line: 4, reason: "a `{...}` step doesn't close on its line"))
@@ -354,7 +343,7 @@ final class PhaseSettingsTests: XCTestCase {
             execution:
               max_turns: 3
             phases:
-              implementation:
+              code_review:
                 steps:  # the list
                   - {id: code, mode: delegated}
                   # trailing note
@@ -366,14 +355,14 @@ final class PhaseSettingsTests: XCTestCase {
             """
         var new = try PhaseSettings.values(in: yaml)
         let old = new
-        new[.implementation].steps.append(PhaseStep(stepID: "handoff", title: "yes", mode: .delegated, timeoutMs: 60_000, noResultLimit: 4))
+        new[.codeReview].steps.append(PhaseStep(stepID: "handoff", title: "yes", mode: .delegated, timeoutMs: 60_000, noResultLimit: 4))
         XCTAssertEqual(
             try PhaseSettings.updating(yaml, from: old, to: new),
             """
             execution:
               max_turns: 3
             phases:
-              implementation:
+              code_review:
                 steps: # the list
                   - id: code
                     mode: delegated
@@ -394,10 +383,10 @@ final class PhaseSettingsTests: XCTestCase {
 
     func testSavingAnEmptyListWritesNoSteps() throws {
         var new = PhaseSettings()
-        new[.rework] = PhaseSteps(steps: [], isDefault: false)
+        new[.epicReview] = PhaseSteps(steps: [], isDefault: false)
         let yaml = try PhaseSettings.updating("execution:\n  max_turns: 3\n", from: PhaseSettings(), to: new)
-        XCTAssertEqual(yaml, "execution:\n  max_turns: 3\nphases:\n  rework:\n    steps: []\n")
-        XCTAssertEqual(try PhaseSettings.values(in: yaml)[.rework], PhaseSteps(steps: [], isDefault: false))
+        XCTAssertEqual(yaml, "execution:\n  max_turns: 3\nphases:\n  epic_review:\n    steps: []\n")
+        XCTAssertEqual(try PhaseSettings.values(in: yaml)[.epicReview], PhaseSteps(steps: [], isDefault: false))
     }
 
     func testOnlyTheFieldsOfTheStepsModeAreWritten() throws {
@@ -407,14 +396,13 @@ final class PhaseSettingsTests: XCTestCase {
             mode: .orchestrated,
             commands: [StepCommand(run: "mix test")],
             prompt: "Check it.",
-            onFail: " ",
-            when: .macosChanged
+            onFail: " "
         )
         XCTAssertEqual(StepsWriter.lines([step], indent: 0, step: 2), ["- id: ask", "  mode: orchestrated", "  prompt: Check it."])
         step.mode = .delegated
         XCTAssertEqual(StepsWriter.lines([step], indent: 0, step: 2), ["- id: ask", "  mode: delegated"])
         step.mode = .machine
-        XCTAssertEqual(StepsWriter.lines([step], indent: 0, step: 2), ["- id: ask", "  mode: machine", "  when: macos_changed", "  command: mix test"])
+        XCTAssertEqual(StepsWriter.lines([step], indent: 0, step: 2), ["- id: ask", "  mode: machine", "  command: mix test"])
     }
 
     func testValuesRoundTripThroughTheirQuoting() throws {
@@ -423,7 +411,7 @@ final class PhaseSettingsTests: XCTestCase {
             " leading", "ends:", "say \"hi\"", "back\\slash", "tab\there", "{brace}", "[list]", "*star", "it's", "", "cr\rhere",
         ]
         let steps = texts.enumerated().map { index, text in
-            PhaseStep(stepID: "s\(index)", title: "t", mode: .machine, commands: [StepCommand(run: text, when: .elixirChanged)])
+            PhaseStep(stepID: "s\(index)", title: "t", mode: .machine, commands: [StepCommand(run: text)])
         }
         var new = PhaseSettings()
         new[.landing] = PhaseSteps(steps: steps, isDefault: false)
@@ -447,10 +435,10 @@ final class PhaseSettingsTests: XCTestCase {
     }
 
     func testResettingRemovesTheKindAndAnEmptiedPhasesKey() throws {
-        let yaml = "execution:\n  max_turns: 3\nphases:\n  implementation:\n    steps: []\n    # under it\n  qa:\n    steps: []\nnext: 1\n"
+        let yaml = "execution:\n  max_turns: 3\nphases:\n  code_review:\n    steps: []\n    # under it\n  qa:\n    steps: []\nnext: 1\n"
         let old = try PhaseSettings.values(in: yaml)
         var new = old
-        new[.implementation] = .defaults(for: .implementation)
+        new[.codeReview] = .defaults(for: .codeReview)
         let once = try PhaseSettings.updating(yaml, from: old, to: new)
         XCTAssertEqual(once, "execution:\n  max_turns: 3\nphases:\n  qa:\n    steps: []\nnext: 1\n")
         new[.qa] = .defaults(for: .qa)
@@ -482,7 +470,7 @@ final class PhaseSettingsTests: XCTestCase {
         try "execution:\n  max_turns: 3\n".write(toFile: path, atomically: true, encoding: .utf8)
         let file = SymphonyConfigFile(path: path)
         var new = PhaseSettings()
-        new[.implementation] = reordered()
+        new[.codeReview] = reordered()
 
         let rejected = try await file.writePhaseSettings(new, from: PhaseSettings()) { _ in .failed("nope") }
         XCTAssertEqual(rejected, .failed("nope"))
@@ -490,7 +478,7 @@ final class PhaseSettingsTests: XCTestCase {
 
         let passed = try await file.writePhaseSettings(new, from: PhaseSettings()) { _ in .passed }
         XCTAssertEqual(passed, .passed)
-        XCTAssertEqual(try file.readPhaseSettings()[.implementation].steps.map(\.stepID), ["code", "build", "tests", "checks", "window_tests", "plan_checks", "handoff"])
+        XCTAssertEqual(try file.readPhaseSettings()[.codeReview].steps.map(\.stepID), ["code", "build", "tests", "checks", "handoff"])
     }
 
     // MARK: An orchestrated step's answer fields
@@ -636,7 +624,7 @@ final class PhaseSettingsTests: XCTestCase {
                     answer:
                       layout: string   # odd spacing kept
                       columns: number
-              implementation:
+              code_review:
                 steps:
                   - {id: code, mode: delegated}
 
@@ -646,9 +634,9 @@ final class PhaseSettingsTests: XCTestCase {
 
         // Another kind's change leaves the qa block as it is.
         var new = old
-        new[.implementation].steps.append(PhaseStep(stepID: "handoff", mode: .delegated))
+        new[.codeReview].steps.append(PhaseStep(stepID: "handoff", mode: .delegated))
         let saved = try PhaseSettings.updating(yaml, from: old, to: new)
-        XCTAssertTrue(saved.hasPrefix(yaml.components(separatedBy: "  implementation:")[0]))
+        XCTAssertTrue(saved.hasPrefix(yaml.components(separatedBy: "  code_review:")[0]))
         XCTAssertEqual(try PhaseSettings.values(in: saved)[.qa], old[.qa])
     }
 
@@ -701,11 +689,11 @@ final class PhaseSettingsTests: XCTestCase {
         )
         let delegated = PhaseStep(stepID: "code", mode: .delegated, model: "claude-opus-5-5", effort: .xhigh, session: "lead")
         var new = PhaseSettings()
-        new[.implementation] = PhaseSteps(steps: [walk, delegated], isDefault: false)
+        new[.codeReview] = PhaseSteps(steps: [walk, delegated], isDefault: false)
         let yaml = try PhaseSettings.updating("", from: PhaseSettings(), to: new)
         let read = try PhaseSettings.values(in: yaml)
-        XCTAssertEqual(read[.implementation], new[.implementation])
-        XCTAssertEqual(read[.implementation].steps[1].effort, .xhigh)
+        XCTAssertEqual(read[.codeReview], new[.codeReview])
+        XCTAssertEqual(read[.codeReview].steps[1].effort, .xhigh)
 
         // Each one is part of the step: changing it changes the list.
         var changed = walk
@@ -1004,8 +992,8 @@ final class PhaseSettingsTests: XCTestCase {
             "3. `plan` Plan the pass · orchestrated · on failure ends the run\n   - prompt: Symphony's own (`priv/qa_steps/macos_app/plan.md`)\n"
                 + "   - answer: `needs_app` boolean, `notes` string, `screens` list, `walk` list\n"
         ))
-        let list = PhaseSteps.defaults(for: .implementation)
-        XCTAssertEqual(PhasePreview.text(owner: .runKind(.implementation), list: list), PhasePreview.text(kind: .implementation, list: list))
+        let list = PhaseSteps(steps: sample, isDefault: false)
+        XCTAssertEqual(PhasePreview.text(owner: .runKind(.codeReview), list: list), PhasePreview.text(kind: .codeReview, list: list))
     }
 
     func testEveryEffortRepeatAndPlaybookKindHasWords() {

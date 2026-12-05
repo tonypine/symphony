@@ -51,12 +51,14 @@ defmodule SymphonyElixir.AgentRunner do
     QaBuild,
     QaVerification,
     Questions,
+    RepoManifest,
     RuleActions,
     RunClaim,
     RunKind,
     RunStore,
     SetupBlock,
     StateMachine,
+    StepList,
     SubIssueWait,
     TicketEvents,
     TicketJourney,
@@ -802,6 +804,11 @@ defmodule SymphonyElixir.AgentRunner do
         |> put_ticket_state(issue)
         |> put_decisions(issue)
 
+      # The prompt says the run walks a step list only when it does: a coding run with no manifest
+      # is one agent session.
+      walk = new_walk(Keyword.fetch!(opts, :run_profile), %{issue: issue, workspace: workspace, worker_host: worker_host, repo_key: run_repo_key(issue, opts)})
+      run_opts = Keyword.put_new(run_opts, :step_runner, walk != nil)
+
       run_context = %{
         workspace: workspace,
         issue: issue,
@@ -810,7 +817,7 @@ defmodule SymphonyElixir.AgentRunner do
         worker_host: worker_host,
         progress: initial_progress(workspace, worker_host, issue, run_opts),
         dispatch_pr_url: ticket_pr_url(issue, run_opts),
-        walk: new_walk(Keyword.fetch!(opts, :run_profile))
+        walk: walk
       }
 
       send_start_head(codex_update_recipient, issue, run_context.progress.start_head)
@@ -826,12 +833,56 @@ defmodule SymphonyElixir.AgentRunner do
   # A run of a kind whose step list holds a machine step walks it (`SymphonyElixir.PhaseSteps`):
   # each delegated or orchestrated step is an agent turn, each machine step runs between turns with
   # the session stopped and the slot free. Any other run is one agent session, turn after turn.
-  defp new_walk(%{kind: kind}) do
-    steps = PhaseSteps.steps(kind)
-    if PhaseSteps.walk?(steps), do: %{steps: steps, step: hd(steps), carry: nil, started_ms: nil, started_at: nil, notes: %{}, answers: [], session_id: nil, lines: [], transcript_offsets: %{}}
+  defp new_walk(%{kind: kind}, run) do
+    {steps, manifest} = walk_steps(kind, run)
+
+    if PhaseSteps.walk?(steps),
+      do: %{
+        steps: steps,
+        step: hd(steps),
+        manifest: manifest,
+        carry: nil,
+        started_ms: nil,
+        started_at: nil,
+        notes: %{},
+        answers: [],
+        session_id: nil,
+        lines: [],
+        transcript_offsets: %{}
+      }
   end
 
-  defp new_walk(_profile), do: nil
+  defp new_walk(_profile, _run), do: nil
+
+  # A coding run follows the central list (`SymphonyElixir.StepList`) with the repository's manifest
+  # as its base branch holds it in the workspace's clone. With none (none committed, one Symphony
+  # can't read, a workspace on a worker host, whose clone is not here) the run is one agent
+  # session, and the log says why. Any other kind follows its `phases` list.
+  defp walk_steps(kind, run) do
+    if StepList.coding_kind?(kind) do
+      case base_manifest(run) do
+        {:ok, manifest} ->
+          {StepList.steps(kind, manifest), manifest}
+
+        {:error, reason} ->
+          Logger.warning("No repository manifest for the #{kind} run of #{issue_context(run.issue)}, so it runs as one agent session: #{inspect(reason)}")
+          {[], nil}
+      end
+    else
+      {PhaseSteps.steps(kind), nil}
+    end
+  end
+
+  defp base_manifest(%{worker_host: worker_host}) when worker_host not in [nil, ""], do: {:error, {:worker_host, worker_host}}
+  defp base_manifest(%{workspace: workspace, repo_key: repo_key}), do: RepoManifest.read(workspace, "origin/" <> Config.base_branch(repo_key))
+
+  # The host a local workspace's step commands run on, as a manifest names hosts.
+  defp local_host do
+    case :os.type() do
+      {:unix, :darwin} -> :macos
+      _other -> :linux
+    end
+  end
 
   # A list that opens on machine steps runs them before the first turn. A ticket whose last step
   # paused on a Question that is answered now, by a run that is gone (Symphony restarted while it
@@ -1466,7 +1517,7 @@ defmodule SymphonyElixir.AgentRunner do
   defp run_machine_steps(agent_module, app_session, %{walk: walk} = run_context, step, turn_number, max_turns) do
     context = step_context(run_context)
     context = Map.put(context, :changes, PhaseSteps.changes(context))
-    frees_slot? = PhaseSteps.runs_anything?(walk.steps, step, context.changes)
+    frees_slot? = PhaseSteps.runs_anything?(walk.steps, step, context)
 
     if frees_slot?, do: stop_current_session(agent_module)
 
@@ -1598,7 +1649,9 @@ defmodule SymphonyElixir.AgentRunner do
       pr_conflict: Keyword.get(opts, :pr_conflict),
       pr_url: Map.get(run_context, :dispatch_pr_url),
       runner: Keyword.get(opts, :step_command_runner),
-      failed_check_opts: Keyword.get(opts, :failed_check_opts)
+      failed_check_opts: Keyword.get(opts, :failed_check_opts),
+      manifest: Map.get(Map.get(run_context, :walk) || %{}, :manifest),
+      host: local_host()
     }
     |> Map.reject(fn {key, value} -> key in [:runner, :failed_check_opts] and is_nil(value) end)
   end

@@ -4,10 +4,11 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
   # that step through the step runner, with GitHub's read and the workspace's shell faked.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Config.Schema.Phases
-  alias SymphonyElixir.{PhaseSteps, Questions, TicketEvents}
+  alias SymphonyElixir.{PhaseSteps, Questions, RepoManifest, StepList, TicketEvents}
   alias SymphonyElixir.PhaseSteps.{FailedCheck, WindowTests}
 
+  # A repository whose manifest declares a desktop app, so its coding runs have the Window tests step.
+  @desktop_app %RepoManifest{version: 5, raw: %{"products" => [%{"name" => "App", "kind" => "frontend", "platform" => "macos"}]}}
   @repo_key "default"
   @issue_id "issue-failed-check"
   @pr_url "https://github.com/acme/app/pull/42"
@@ -114,7 +115,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
   end
 
   defp walk(context) do
-    steps = Phases.default_steps(:ci_fix)
+    steps = StepList.steps(:ci_fix, @desktop_app)
     PhaseSteps.run_machine_steps(steps, Enum.find(steps, &(&1.id == "failed_check")), context)
   end
 

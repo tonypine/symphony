@@ -42,8 +42,13 @@ defmodule SymphonyElixir.TestRunner do
   @typedoc "Which tests a run runs (see the moduledoc)."
   @type tier :: :last_failures | :changed | :related | :wider
 
-  @typedoc "A command that reached no results: its runner's name, why, and the last lines it printed."
-  @type runner_error :: %{runner: String.t(), reason: String.t(), lines: [String.t()]}
+  @typedoc """
+  A command that reached no results: its runner's name, why, the last lines it printed, and how it
+  ended (`ended`): `:failed` when the code may be at fault (a `before` step or the command exited
+  non-zero with no failing test read), `:no_result` when it is not (the command timed out, its tool
+  is missing, it could not run or start).
+  """
+  @type runner_error :: %{runner: String.t(), reason: String.t(), lines: [String.t()], ended: :failed | :no_result}
 
   @typedoc """
   What a run says, merged over its commands: the counts (nil when none reached results), the
@@ -95,9 +100,7 @@ defmodule SymphonyElixir.TestRunner do
   """
   @spec run(Toolchain.t(), tier(), [String.t()], keyword()) :: {:ok, outcome()} | {:empty, tier()}
   def run(%Toolchain{} = toolchain, tier, files, opts) when tier in @tiers do
-    host = Keyword.get(opts, :host) || toolchain.host
-
-    case plan(tier, toolchain, Enum.filter(toolchain.tests, &on_host?(&1, host)), files, opts) do
+    case planned(toolchain, tier, files, opts) do
       [] ->
         {:empty, tier}
 
@@ -106,6 +109,19 @@ defmodule SymphonyElixir.TestRunner do
         deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
         {:ok, commands |> Enum.map(&run_command(&1, toolchain, workspace, deadline, opts)) |> merge()}
     end
+  end
+
+  @doc """
+  The commands `run/4` would run for `tier` and `files`, as the manifest writes them (placeholders
+  unbound), in order; none when the tier is empty. `opts` as `run/4`'s (`:host`, `:last_failures`).
+  """
+  @spec planned_commands(Toolchain.t(), tier(), [String.t()], keyword()) :: [String.t()]
+  def planned_commands(%Toolchain{} = toolchain, tier, files, opts) when tier in @tiers,
+    do: toolchain |> planned(tier, files, opts) |> Enum.map(& &1.template)
+
+  defp planned(toolchain, tier, files, opts) do
+    host = Keyword.get(opts, :host) || toolchain.host
+    plan(tier, toolchain, Enum.filter(toolchain.tests, &on_host?(&1, host)), files, opts)
   end
 
   # Each command of a tier: its runner's entry, its name, its template, its reader, and the test
@@ -173,7 +189,7 @@ defmodule SymphonyElixir.TestRunner do
         command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
       else
         {:error, reason} -> unrun(command, reason, "")
-        {:failed_before, reason, output} -> unrun(command, reason, output)
+        {:failed_before, reason, output, ended} -> unrun(command, reason, output, ended)
       end
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
@@ -205,9 +221,9 @@ defmodule SymphonyElixir.TestRunner do
 
       case runner.(step["run"], project_dir, step_env, max(deadline - System.monotonic_time(:millisecond), 1)) do
         {:ok, {_output, 0}} -> {:cont, :ok}
-        {:ok, {output, status}} -> {:halt, {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output}}
-        {:timeout, output} -> {:halt, {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output}}
-        {:error, reason} -> {:halt, {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", ""}}
+        {:ok, {output, status}} -> {:halt, {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output, :failed}}
+        {:timeout, output} -> {:halt, {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output, :no_result}}
+        {:error, reason} -> {:halt, {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", "", :no_result}}
       end
     end)
   end
@@ -238,17 +254,21 @@ defmodule SymphonyElixir.TestRunner do
   defp read_outcome(read, {output, status}, command, elapsed_ms) do
     case read do
       {:ok, {counts, failures, duration_ms}} ->
-        error = if status != 0 and counts.failed == 0, do: [runner_error(command, "the command ended with exit status #{status} and no failing test", output)], else: []
+        error =
+          if status != 0 and counts.failed == 0,
+            do: [runner_error(command, "the command ended with exit status #{status} and no failing test", output, :failed)],
+            else: []
+
         %{results: {counts, failures, duration_ms || elapsed_ms}, ran: command.tests ++ command.sources, errors: error}
 
       :none ->
-        unrun(command, "the tests did not run (exit status #{status})", output)
+        unrun(command, "the tests did not run (exit status #{status})", output, :failed)
     end
   end
 
-  defp unrun(command, reason, output), do: %{results: nil, ran: [], errors: [runner_error(command, reason, output)]}
+  defp unrun(command, reason, output, ended \\ :no_result), do: %{results: nil, ran: [], errors: [runner_error(command, reason, output, ended)]}
 
-  defp runner_error(command, reason, output), do: %{runner: command.name, reason: reason, lines: error_lines(output)}
+  defp runner_error(command, reason, output, ended), do: %{runner: command.name, reason: reason, lines: error_lines(output), ended: ended}
 
   defp merge(outcomes) do
     {counts, failures, duration_ms} =

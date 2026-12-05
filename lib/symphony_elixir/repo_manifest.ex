@@ -64,6 +64,9 @@ defmodule SymphonyElixir.RepoManifest do
   @type t :: %__MODULE__{version: 5, toolchains: [Toolchain.t()], raw: map}
 
   @toolchain_keys ~w(requires runtimes install prepare secrets network env ignore format lint types generated tests wider)
+  # The fields' atoms, made here: `String.to_existing_atom/1` at parse time fails when nothing has
+  # loaded `Toolchain` yet, as in a test run that reads a manifest first.
+  @toolchain_fields Map.new(@toolchain_keys, &{&1, String.to_atom(&1)})
 
   @spec read(Path.t(), String.t()) ::
           {:ok, t} | {:error, :no_manifest | {:invalid, [String.t()]} | {:git, String.t()}}
@@ -141,7 +144,7 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   defp build_toolchain(raw) do
-    fields = for key <- @toolchain_keys, Map.has_key?(raw, key), do: {String.to_existing_atom(key), raw[key]}
+    fields = for {key, field} <- @toolchain_fields, Map.has_key?(raw, key), do: {field, raw[key]}
     struct!(Toolchain, [host: host(raw["host"]), raw: raw] ++ fields)
   end
 

@@ -12,20 +12,24 @@ defmodule SymphonyElixir.WorkflowPreview do
   ticket history summary agents get; no store is read.
 
   With `:run_kind`, the preview opens with the step list a run of that kind follows
-  (`symphony.yml`'s `phases.<kind>.steps`, else the kind's default list, `Config.Schema.Phases`):
-  each step's id, title and mode, its commands or prompt, and the step a failure returns to. The
+  (`symphony.yml`'s `phases.<kind>.steps`, else the kind's default list, `Config.Schema.Phases`;
+  for a coding kind Symphony's central list, `SymphonyElixir.StepList`, with the repository's
+  manifest next to the workflow file): each step's id, title and mode, its commands, prompt or
+  manifest box, and the step a failure returns to. The
   prompt below it is that kind's: its managed context says what the run records with the ticket
   tools, and a kind whose list runs the checks gets the instructions that leave them to it
   (`PromptBuilder.prompt_run/1`).
   """
 
-  alias SymphonyElixir.{Config, Linear.Issue, PromptBuilder, Workflow}
+  alias SymphonyElixir.{Config, Linear.Issue, PromptBuilder, RepoManifest, StepList, Workflow}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
+  alias SymphonyElixir.StepList.Step, as: ListStep
   alias SymphonyElixir.TicketEvents.{Brief, Event}
 
   @default_file "WORKFLOW.md"
   @default_agent_kind "codex"
+  @manifest_path ".symphony/manifest.yml"
 
   @type render_opts :: [file: String.t(), agent_kind: String.t(), repo_key: String.t(), run_kind: String.t()]
 
@@ -44,7 +48,7 @@ defmodule SymphonyElixir.WorkflowPreview do
     repo_key = Keyword.get(opts, :repo_key)
     run_kind = Keyword.get(opts, :run_kind)
 
-    with {:ok, steps} <- render_steps(run_kind),
+    with {:ok, steps} <- render_steps(run_kind, Path.dirname(Path.expand(file))),
          {:ok, workflow} <- load_workflow(file),
          {:ok, prompt} <- render_workflow(workflow, agent_kind, repo_key, run_kind) do
       {:ok, steps <> prompt}
@@ -61,22 +65,37 @@ defmodule SymphonyElixir.WorkflowPreview do
   @doc """
   The step list a run of `run_kind` follows, as the preview prints it above the prompt: `symphony.yml`'s
   `phases.<kind>.steps`, the kind's default list when the file doesn't set it or doesn't exist, and an
-  error naming what the file gets wrong when it is refused. Nil renders nothing.
+  error naming what the file gets wrong when it is refused. A coding kind's is the central list,
+  with the repository manifest under `repo_dir` (`.symphony/manifest.yml`), or none when there is
+  no manifest Symphony can read there. Nil renders nothing.
   """
-  @spec render_steps(String.t() | nil) :: {:ok, String.t()} | {:error, String.t()}
-  def render_steps(nil), do: {:ok, ""}
+  @spec render_steps(String.t() | nil, Path.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def render_steps(nil, _repo_dir), do: {:ok, ""}
 
-  def render_steps(run_kind) when is_binary(run_kind) do
+  def render_steps(run_kind, repo_dir) when is_binary(run_kind) do
     with {:ok, kind} <- run_kind(run_kind),
-         {:ok, steps, source} <- phase_steps(kind) do
+         {:ok, steps, source} <- kind_steps(kind, repo_dir) do
       {:ok, steps_text(run_kind, steps, source) <> "\n---\n\n"}
     end
   end
 
   defp run_kind(name) do
-    case Phases.kind(name) do
-      nil -> {:error, "Unknown run kind `#{name}`; one of: #{Enum.join(Phases.kinds(), ", ")}"}
+    case Phases.kind(name) || Enum.find(StepList.kinds(), &(Atom.to_string(&1) == name)) do
+      nil -> {:error, "Unknown run kind `#{name}`; one of: #{Enum.join(Enum.map(StepList.kinds(), &Atom.to_string/1) ++ Phases.kinds(), ", ")}"}
       kind -> {:ok, kind}
+    end
+  end
+
+  defp kind_steps(kind, repo_dir) do
+    if StepList.coding_kind?(kind), do: central_steps(kind, repo_dir), else: phase_steps(kind)
+  end
+
+  defp central_steps(kind, repo_dir) do
+    with {:ok, yaml} <- File.read(Path.join(repo_dir, @manifest_path)),
+         {:ok, manifest} <- RepoManifest.parse(yaml) do
+      {:ok, StepList.steps(kind, manifest), {"Symphony's central list", "the commands of `#{@manifest_path}`"}}
+    else
+      _none -> {:ok, [], "no repository manifest Symphony can read at `#{@manifest_path}`"}
     end
   end
 
@@ -106,22 +125,22 @@ defmodule SymphonyElixir.WorkflowPreview do
       |> Enum.with_index(1)
       |> Enum.map_join(fn {step, n} -> step_text(step, n) end)
 
-    "## Steps\n\n#{article(run_kind)} #{run_kind} run follows these steps (#{source}, `phases.#{run_kind}.steps`):\n\n" <> lines <> "\n"
+    "## Steps\n\n#{article(run_kind)} #{run_kind} run follows these steps (#{list_source(run_kind, source)}):\n\n" <> lines <> "\n"
   end
+
+  defp list_source(_run_kind, {list, commands}), do: "#{list}, with #{commands}"
+  defp list_source(run_kind, source), do: "#{source}, `phases.#{run_kind}.steps`"
 
   defp article(<<vowel, _rest::binary>>) when vowel in ~c"aeiou", do: "An"
   defp article(_kind), do: "A"
 
-  defp step_text(%Step{} = step, n) do
-    facts = [step.mode, condition(step.when), timeout(step), on_fail(step)] |> Enum.reject(&is_nil/1) |> Enum.join(" · ")
+  defp step_text(step, n) do
+    facts = [step.mode, timeout(step), on_fail(step)] |> Enum.reject(&is_nil/1) |> Enum.join(" · ")
     "#{n}. `#{step.id}` #{step.title} · #{facts}\n" <> step_body(step)
   end
 
   defp step_body(%Step{mode: "machine", command: commands}) do
-    Enum.map_join(commands, fn command ->
-      prefix = if when_text = condition(command.when), do: when_text <> ": ", else: ""
-      "   - #{prefix}`#{command.run}`\n"
-    end) <> ci_only_lines(commands)
+    Enum.map_join(commands, &"   - `#{&1.run}`\n") <> ci_only_lines(commands)
   end
 
   defp step_body(%Step{mode: "orchestrated", prompt: prompt}) do
@@ -129,6 +148,14 @@ defmodule SymphonyElixir.WorkflowPreview do
   end
 
   defp step_body(%Step{}), do: ""
+  defp step_body(%ListStep{id: "prepare"}), do: "   - the manifest's `install` and `prepare` commands\n"
+  defp step_body(%ListStep{box: box, tier: tier}) when box in [:tests, :wider], do: "   - the manifest's test runners, #{tier} tier, for the changed files\n"
+
+  defp step_body(%ListStep{box: box} = step) when box != nil,
+    do: "   - the manifest's #{Enum.map_join(StepList.boxes(step), " and ", &"`#{&1}`")} checks that apply to the changed files\n"
+
+  defp step_body(%ListStep{id: "failed_check"}), do: ci_only_lines([%{run: Phases.failed_check_command()}])
+  defp step_body(%ListStep{}), do: ""
 
   # The failed-check step lists the checks it leaves to CI (`Phases.ci_only_checks/0`), as the
   # Director's Settings › Phases shows them.
@@ -142,18 +169,13 @@ defmodule SymphonyElixir.WorkflowPreview do
     end
   end
 
-  defp condition("macos_changed"), do: "when macos/ changed"
-  defp condition("elixir_changed"), do: "when Elixir files changed"
-  defp condition("elixir_source_changed"), do: "when Elixir source files changed"
-  defp condition(_always), do: nil
+  defp timeout(%_{timeout_ms: nil}), do: nil
+  defp timeout(%_{timeout_ms: ms}) when rem(ms, 60_000) == 0, do: "times out after #{div(ms, 60_000)} min"
+  defp timeout(%_{timeout_ms: ms}), do: "times out after #{ms} ms"
 
-  defp timeout(%Step{timeout_ms: nil}), do: nil
-  defp timeout(%Step{timeout_ms: ms}) when rem(ms, 60_000) == 0, do: "times out after #{div(ms, 60_000)} min"
-  defp timeout(%Step{timeout_ms: ms}), do: "times out after #{ms} ms"
-
-  defp on_fail(%Step{on_fail: id}) when is_binary(id), do: "on failure returns to `#{id}`"
-  defp on_fail(%Step{mode: "delegated"}), do: nil
-  defp on_fail(%Step{}), do: "on failure ends the run"
+  defp on_fail(%_{on_fail: id}) when is_binary(id), do: "on failure returns to `#{id}`"
+  defp on_fail(%_{mode: "delegated"}), do: nil
+  defp on_fail(%_{}), do: "on failure ends the run"
 
   # `Workflow.load/1` reports a few distinct shapes; translate each into a
   # human-readable line since this is surfaced directly by the preview command.

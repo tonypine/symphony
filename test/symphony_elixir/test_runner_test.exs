@@ -78,7 +78,10 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert [%{test: "test fails (AppTest)", location: "test/app_test.exs:3"}] = outcome.failures
     assert outcome.duration_ms == 500
     assert outcome.ran == ["test/app_test.exs"]
-    assert outcome.errors == [%{runner: "swift tests", reason: "the tests did not run (exit status 1)", lines: ["error: emit-module command failed", "Shift.swift:3: error: cannot find 'x'"]}]
+
+    assert outcome.errors == [
+             %{runner: "swift tests", reason: "the tests did not run (exit status 1)", lines: ["error: emit-module command failed", "Shift.swift:3: error: cannot find 'x'"], ended: :failed}
+           ]
 
     # Off its hosts a runner does not run; with nothing left, the tier is empty.
     assert {:empty, :changed} = TestRunner.run(toolchain([]), :changed, ["macos/Tests/Core/ShiftTests.swift"], opts)
@@ -148,10 +151,13 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, outcome} = run.({:ok, {passing, 1}}, [@exunit])
     assert %{counts: %{passed: 2}, duration_ms: duration_ms, errors: [error]} = outcome
     assert error.reason == "the command ended with exit status 1 and no failing test"
+    assert error.ended == :failed
     assert is_integer(duration_ms)
 
-    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"]}]}} = run.({:timeout, "compiling\n"}, [@exunit])
-    assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: []}]}} = run.({:error, :enoent}, [@exunit])
+    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
+             run.({:timeout, "compiling\n"}, [@exunit])
+
+    assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
 
     modules = %{@exunit | "run" => "mix test {module}"}
     assert {:ok, %{errors: [%{runner: "exunit", reason: "could not expand the command: {module} has no value here"}]}} = run.({:ok, {"", 0}}, [modules])
@@ -163,12 +169,19 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, %{errors: [%{reason: "could not expand the command: {test_names} has no value here"}]}} = run.({:ok, {"", 0}}, [names])
 
     before = Map.put(@exunit, "before", [%{"run" => "mix ecto.reset", "source" => "s"}])
-    assert {:ok, %{counts: nil, errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"]}]}} = run.({:ok, {"no database\n", 1}}, [before])
-    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"]}]}} = run.({:timeout, "waiting\n"}, [before])
-    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` could not run: :enoent", lines: []}]}} = run.({:error, :enoent}, [before])
+
+    assert {:ok, %{counts: nil, errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"], ended: :failed}]}} =
+             run.({:ok, {"no database\n", 1}}, [before])
+
+    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"], ended: :no_result}]}} =
+             run.({:timeout, "waiting\n"}, [before])
+
+    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [before])
 
     # A tool the host lacks ran no test: an error, never a failed test.
-    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "not installed on this host (exit status 127)"}]}} = run.({:ok, {"sh: mix: command not found\n", 127}}, [@exunit])
+    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "not installed on this host (exit status 127)", ended: :no_result}]}} =
+             run.({:ok, {"sh: mix: command not found\n", 127}}, [@exunit])
+
     # A failing test whose own output says "command not found" is still a failing test.
     failing = "  1) test runs the tool (AppTest)\n     test/app_test.exs:3\n     ** (ErlangError) sh: lint: command not found\n\n1 test, 1 failure\n"
     assert {:ok, %{counts: %{failed: 1}, failures: [%{test: "test runs the tool (AppTest)"}], errors: []}} = run.({:ok, {failing, 2}}, [@exunit])

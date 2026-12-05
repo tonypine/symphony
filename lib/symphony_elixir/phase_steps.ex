@@ -1,9 +1,20 @@
 defmodule SymphonyElixir.PhaseSteps do
   @moduledoc """
   The step runner: walks a run's step list (`phases.<kind>.steps`,
-  `SymphonyElixir.Config.Schema.Phases`) and runs its **machine** steps itself, between agent turns.
+  `SymphonyElixir.Config.Schema.Phases`, or for a coding run Symphony's central list,
+  `SymphonyElixir.StepList`) and runs its **machine** steps itself, between agent turns.
 
-  A machine step runs each of its commands whose `when` holds, in order, in the ticket's workspace
+  A step of the central list carries no command. A step bound to a box of the repository's manifest
+  (`manifest` in the context, `SymphonyElixir.RepoManifest`) runs that box's entries that apply to
+  the changed files on the run's host (`host` in the context): the static-check boxes through
+  `SymphonyElixir.StaticChecks`, the tests' tiers through `SymphonyElixir.TestRunner` (the
+  `last_failures` tier with the context's `last_failures`). A finding or a failing test fails it.
+  It is `skipped` when nothing of its box applies, and `skipped` as `empty: ...` when the manifest
+  leaves its box empty, never passed; with no manifest at all it is `skipped` saying so. The
+  central list's own steps (`findings`, `plan_checks`, `window_tests`, `failed_check`) run the
+  commands of Symphony's own below.
+
+  A machine step runs each of its commands (whose `when` is `always`), in order, in the ticket's workspace
   through the workspace command runner (`SymphonyElixir.Workspace.run_step_command/5`): a login
   shell with the step's `timeout_ms` for the whole step and the environment an agent child gets
   (`SymphonyElixir.AgentEnv`'s allow-list), plus the changed files of the workspace
@@ -22,8 +33,8 @@ defmodule SymphonyElixir.PhaseSteps do
     (`SymphonyElixir.Questions.ask/3`) carrying the output's last lines and the ways forward: go on
     past the step, run it again, or the person's own words. The Question pauses the ticket, and its
     answer is what lets it run again;
-  - a step whose `when`, or every command's, does not match the changed files is `skipped`, with
-    the reason;
+  - a step of the central list with nothing of its box to run, as above, or a Window tests step
+    with no window test to run, is `skipped`, with the reason;
   - a step whose last run of the same commands passed on the head the workspace holds now, with
     nothing uncommitted then and now (`changes/1`'s `head` and `clean`), is `skipped` naming that
     pass: a run restarted on the same head goes on past it. A pass records the head it ran on
@@ -45,11 +56,7 @@ defmodule SymphonyElixir.PhaseSteps do
   command of a CI Fix run (`Phases.failed_check_command/0`, `SymphonyElixir.PhaseSteps.FailedCheck`)
   runs again what failed on GitHub, read from the check's own result, running its shell lines
   through the step's runner and its window tests in the QA VM; a run sent for no failed check skips
-  it. The static-checks command (`Phases.static_checks_command/0`, `SymphonyElixir.StaticChecks`)
-  runs, through the step's runner and changing no file, each fast `format`, `lint` and `types`
-  check the repository's manifest (`manifest` in the context, `SymphonyElixir.RepoManifest`) has
-  for the changed files, the ones the `run_checks` tool runs for an agent: it fails with their
-  findings, and is skipped when the manifest has none for them or the run has no manifest. A walk may bring
+  it. A walk may bring
   commands of its own the same way (`builtins` in the context): the QA pass's
   (`Phases.qa_commands/0`, `SymphonyElixir.QaAgent.Steps`) run with the QA host the pass holds, one
   step at a time (`run_machine_step/3`).
@@ -87,7 +94,8 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
-  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, TestRunner, TransitionGuard, Workspace}
+  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TransitionGuard, Workspace}
+  alias SymphonyElixir.StepList.Step, as: ListStep
 
   @output_max_bytes 512 * 1024
   @kept_for_the_rest 64 * 1024
@@ -105,12 +113,14 @@ defmodule SymphonyElixir.PhaseSteps do
   @answer_max_bytes 64 * 1024
   # The changed-files script's lines that are not a changed file.
   @listing_statuses ["T", "W", "Y", "H", "C"]
-  @skip_reasons %{
-    "macos_changed" => "nothing in the Mac app changed",
-    "elixir_changed" => "no Elixir changed",
-    "elixir_source_changed" => "no Elixir source or test file changed"
+  @no_manifest "the run has no repository manifest (.symphony/manifest.yml) to take the step's commands from"
+  # The steps of the central list that run a command of Symphony's own, by id.
+  @own_commands %{
+    "findings" => Phases.findings_command(),
+    "plan_checks" => Phases.checks_command(),
+    "window_tests" => Phases.window_tests_command(),
+    "failed_check" => Phases.failed_check_command()
   }
-  @no_static_checks "the repository's manifest has no fast format, lint or types check for the changed files"
   @back_to_code "Send it back to the code"
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
   # then `T\t<path>` for each test file the workspace tracks, and `W\t<manifest>` with the window
@@ -135,9 +145,7 @@ defmodule SymphonyElixir.PhaseSteps do
   The files a workspace changed against its base branch, and its tracked test files; with the window
   tests its manifest declares (`window_tests`, `SymphonyElixir.PhaseSteps.WindowTests`) when it has one,
   its GitHub workflow files as YAML reads them (`workflows`) when it has any, its head commit
-  (`head`) when git reads one, `clean: true` when nothing is uncommitted, and `static_checks: true`
-  when a project of the workspace has a formatter or a static check for a changed file
-  (`SymphonyElixir.StaticChecks`).
+  (`head`) when git reads one and `clean: true` when nothing is uncommitted.
   """
   @type changes :: %{
           required(:changed) => [String.t()],
@@ -145,13 +153,19 @@ defmodule SymphonyElixir.PhaseSteps do
           required(:tests) => [String.t()],
           optional(:head) => String.t(),
           optional(:clean) => boolean(),
-          optional(:static_checks) => boolean(),
           optional(:window_tests) => WindowTests.manifest(),
           optional(:workflows) => [map()]
         }
 
+  @typedoc """
+  A step a walk runs: one of `phases` (a QA playbook's, or another kind's,
+  `SymphonyElixir.Config.Schema.Phases.Step`) or one of the central list of a coding run
+  (`SymphonyElixir.StepList.Step`).
+  """
+  @type step :: Step.t() | ListStep.t()
+
   @typedoc "A step run's notice to its owner: a machine step starting (with its deadline) and ending."
-  @type notice :: {:started, Step.t(), DateTime.t()} | {:finished, Step.t()}
+  @type notice :: {:started, step(), DateTime.t()} | {:finished, step()}
 
   @typedoc """
   What a machine step runs for: the ticket (`repo_key`, `issue_id`, `identifier`, `phase`), the run
@@ -173,7 +187,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:worker_host) => String.t() | nil,
           optional(:base_branch) => String.t() | nil,
           optional(:changes) => changes(),
-          optional(:steps) => [Step.t()],
+          optional(:steps) => [step()],
           optional(:runner) => (String.t(), map(), pos_integer() -> runner_result()),
           optional(:artifact_opts) => [Artifacts.ingest_opt()],
           optional(:on_step) => (notice() -> term()),
@@ -185,26 +199,29 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:pr_conflict) => map() | nil,
           optional(:pr_url) => String.t() | nil,
           optional(:failed_check_opts) => keyword(),
-          optional(:manifest) => RepoManifest.t() | nil
+          optional(:manifest) => RepoManifest.t() | nil,
+          optional(:host) => :linux | :macos | nil,
+          optional(:last_failures) => [String.t()]
         }
 
   @type runner_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
 
   @typedoc "A machine step's failure the next agent turn reads: the step and its output."
-  @type carry :: %{step: Step.t(), output: String.t()} | nil
+  @type carry :: %{step: step(), output: String.t()} | nil
 
   @typedoc """
   Where `run_machine_steps/3` leaves the run: at an agent `{:turn, step, carry}`, `{:paused, step,
   question_id}` on a Question, or `{:end, carry}` past the last step (or a failure that ends it).
   """
-  @type walk :: {:turn, Step.t(), carry()} | {:paused, Step.t(), String.t()} | {:end, carry()}
+  @type walk :: {:turn, step(), carry()} | {:paused, step(), String.t()} | {:end, carry()}
 
   @doc """
   The steps a run of `kind` follows (`Phases.steps/2`): `symphony.yml`'s `phases.<kind>.steps`
   (`system`, default `Config.system/0`), else the kind's default list, also when there is no
-  `symphony.yml`. A kind `phases` doesn't take, or a file Symphony can't read, has none.
+  `symphony.yml`. A kind `phases` doesn't take, or a file Symphony can't read, has none: so does a
+  coding kind, whose list is the central one (`SymphonyElixir.StepList.steps/2`).
   """
-  @spec steps(atom(), {:ok, map()} | {:error, term()}) :: [Step.t()]
+  @spec steps(atom(), {:ok, map()} | {:error, term()}) :: [step()]
   def steps(kind, system \\ SymphonyElixir.Config.system()) when is_atom(kind) do
     case {Phases.kind(kind), system} do
       {nil, _system} -> []
@@ -215,27 +232,27 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   @doc "Whether a run walks `steps`: it does when one of them is a machine step; else it is one agent session."
-  @spec walk?([Step.t()]) :: boolean()
+  @spec walk?([step()]) :: boolean()
   def walk?(steps) when is_list(steps), do: Enum.any?(steps, &machine?/1)
 
   @doc "Whether `step` is a machine step."
-  @spec machine?(Step.t() | term()) :: boolean()
-  def machine?(%Step{mode: "machine"}), do: true
+  @spec machine?(step() | term()) :: boolean()
+  def machine?(%_{mode: "machine"}), do: true
   def machine?(_step), do: false
 
   @doc """
   The step after `step` in `steps` once it ended with `outcome`: `:passed` goes to the next one,
   `:failed` to the one its `on_fail` names; `:end` when there is none.
   """
-  @spec next([Step.t()], Step.t(), :passed | :failed) :: {:ok, Step.t()} | :end
-  def next(steps, %Step{on_fail: on_fail}, :failed) do
+  @spec next([step()], step(), :passed | :failed) :: {:ok, step()} | :end
+  def next(steps, %_{on_fail: on_fail}, :failed) do
     case Enum.find(steps, &(&1.id == on_fail)) do
-      %Step{} = step -> {:ok, step}
+      %_{} = step -> {:ok, step}
       nil -> :end
     end
   end
 
-  def next(steps, %Step{id: id}, :passed) do
+  def next(steps, %_{id: id}, :passed) do
     case steps |> Enum.drop_while(&(&1.id != id)) |> Enum.drop(1) do
       [step | _rest] -> {:ok, step}
       [] -> :end
@@ -247,10 +264,7 @@ defmodule SymphonyElixir.PhaseSteps do
   `origin/<base_branch>` (else `HEAD`), committed or not, and the files nobody tracks yet, with the
   test files the workspace tracks, the window tests its manifest declares
   (`WindowTests.manifest_path/0`) and its GitHub workflow files (`.github/workflows`), each as YAML
-  reads it; one YAML can't read is left out. A workspace git can't read changed nothing. It says
-  too whether the repository's manifest (`manifest` in the context) has a fast `format`, `lint` or
-  `types` check for them (`static_checks`): never for a workspace on a worker host, whose files are
-  not here.
+  reads it; one YAML can't read is left out. A workspace git can't read changed nothing.
   """
   @spec changes(context()) :: changes()
   def changes(context) do
@@ -258,7 +272,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case runner(context).(@changes_script, env, 60_000) do
       {:ok, {output, 0}} ->
-        output |> parse_changes() |> put_static_checks(context)
+        parse_changes(output)
 
       other ->
         Logger.warning("Step runner could not read the changed files of #{context.workspace}: #{inspect(other)}")
@@ -273,22 +287,6 @@ defmodule SymphonyElixir.PhaseSteps do
     changes = %{changed: changed, existing: existing, tests: for({"T", path} <- lines, do: path)}
 
     changes |> put_window_tests(lines) |> put_workflows(lines) |> put_head(lines)
-  end
-
-  @static_check_boxes [:format, :lint, :types]
-
-  defp put_static_checks(changes, context) do
-    local? = Map.get(context, :worker_host) in [nil, ""]
-
-    case Map.get(context, :manifest) do
-      %RepoManifest{toolchains: [toolchain | _rest]} when local? ->
-        if Enum.any?(@static_check_boxes, &(StaticChecks.entries(toolchain, &1, changes.existing, cost: "fast") != [])),
-          do: Map.put(changes, :static_checks, true),
-          else: changes
-
-      _none ->
-        changes
-    end
   end
 
   defp put_head(changes, lines) do
@@ -321,17 +319,13 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  @doc "Whether `condition` (a step's or a command's `when`) holds for `changes`."
+  @doc """
+  Whether `condition` (a step's or a command's `when`) holds for `changes`: `always`, the one
+  condition a step of `phases` takes. What a coding step runs for the changed files is the
+  repository manifest's to say (`SymphonyElixir.StepList`).
+  """
   @spec holds?(String.t(), changes()) :: boolean()
   def holds?("always", _changes), do: true
-  def holds?("macos_changed", %{changed: changed}), do: Enum.any?(changed, &String.starts_with?(&1, "macos/"))
-  def holds?("elixir_changed", %{changed: changed}), do: Enum.any?(changed, &elixir_file?/1)
-  def holds?("elixir_source_changed", %{changed: changed}), do: Enum.any?(changed, &elixir_source?/1)
-
-  # `mix.lock` changes what the Elixir code compiles against, so it holds `elixir_changed` (the
-  # build); it is generated, not source, so it holds no `elixir_source_changed` (lint and tests) and
-  # no step is given it to lint. A dependency update is proved by CI's full suite.
-  defp elixir_file?(path), do: elixir_source?(path) or path == "mix.lock"
 
   defp elixir_source?(path), do: Path.extname(path) in [".ex", ".exs"]
 
@@ -379,18 +373,18 @@ defmodule SymphonyElixir.PhaseSteps do
 
   @doc """
   Whether a machine step from `step` on (up to the next agent step) would run a command for
-  `changes`, rather than be skipped: only then does the agent's session end for it.
+  `context`'s `changes`, rather than be skipped: only then does the agent's session end for it.
   """
-  @spec runs_anything?([Step.t()], Step.t(), changes()) :: boolean()
-  def runs_anything?(steps, %Step{id: id}, changes) do
+  @spec runs_anything?([step()], step(), context()) :: boolean()
+  def runs_anything?(steps, %_{id: id}, context) do
     steps
     |> Enum.drop_while(&(&1.id != id))
     |> Enum.take_while(&machine?/1)
-    |> Enum.any?(&(skip_reason(&1, changes) == nil and shell_command?(&1, changes)))
+    |> Enum.any?(&(skip_reason(&1, context) == nil and shell_command?(&1, context)))
   end
 
-  defp shell_command?(step, changes),
-    do: Enum.any?(commands(step, changes), &(&1 not in [Phases.findings_command(), Phases.checks_command()]))
+  defp shell_command?(step, context),
+    do: Enum.any?(commands(step, context), &(&1 not in [Phases.findings_command(), Phases.checks_command()]))
 
   @doc """
   The built-in command of the step that guards the handoff of a groomed ticket (`symphony:checks`):
@@ -405,10 +399,10 @@ defmodule SymphonyElixir.PhaseSteps do
   Runs the machine steps of `steps` from `step` on (see the moduledoc) and returns where the run
   goes next. `context` needs `changes` (`changes/1`).
   """
-  @spec run_machine_steps([Step.t()], Step.t(), context()) :: walk()
-  def run_machine_steps(steps, %Step{} = step, context), do: walk(steps, step, Map.put(context, :steps, steps), nil, 1)
+  @spec run_machine_steps([step()], step(), context()) :: walk()
+  def run_machine_steps(steps, %_{} = step, context), do: walk(steps, step, Map.put(context, :steps, steps), nil, 1)
 
-  defp walk(steps, %Step{} = step, context, carry, attempt) do
+  defp walk(steps, %_{} = step, context, carry, attempt) do
     if machine?(step) do
       step |> run_machine(context, attempt) |> after_machine(steps, step, context, attempt)
     else
@@ -426,8 +420,8 @@ defmodule SymphonyElixir.PhaseSteps do
   `{:paused, question_id}` (no result at the limit, or a command that asked). `context` needs
   `changes` (`changes/1`).
   """
-  @spec run_machine_step(Step.t(), context(), pos_integer()) :: machine_outcome()
-  def run_machine_step(%Step{} = step, context, attempt \\ 1), do: run_machine(step, context, attempt)
+  @spec run_machine_step(step(), context(), pos_integer()) :: machine_outcome()
+  def run_machine_step(%_{} = step, context, attempt \\ 1), do: run_machine(step, context, attempt)
 
   defp after_machine(:passed, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
   defp after_machine(:skipped, steps, step, context, _attempt), do: go_on(steps, step, :passed, context, nil)
@@ -444,8 +438,8 @@ defmodule SymphonyElixir.PhaseSteps do
 
   # One attempt of a machine step: `:passed`, `:skipped`, `{:failed, output}`, `{:again, output}`
   # (no result, under the cap) or `{:paused, question_id}` (no result at the cap).
-  defp run_machine(%Step{} = step, context, attempt) do
-    case skip_reason(step, context.changes) || builtin_skip_reason(step, context) || passed_reason(step, context) do
+  defp run_machine(%_{} = step, context, attempt) do
+    case skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) do
       nil ->
         execute(step, context, attempt)
 
@@ -461,7 +455,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # that ran the commands (failed, paused) is the step's last result. A skip ran nothing, so it
   # never counts. Symphony's own commands read the ticket's state, which a head does not hold.
   defp passed_reason(step, context) do
-    commands = commands(step, context.changes)
+    commands = commands(step, context)
     head = clean_head(context)
 
     if head && Enum.all?(commands, &reusable_command?(&1, context)) do
@@ -500,38 +494,68 @@ defmodule SymphonyElixir.PhaseSteps do
   defp clean_head(%{changes: %{head: head, clean: true}}) when is_binary(head), do: head
   defp clean_head(_context), do: nil
 
-  defp skip_reason(%Step{when: condition} = step, changes) do
+  # A step of the central list skips as the repository's manifest says (`StepList.skip_reason/4`):
+  # a box the manifest leaves empty is `empty: ...`, never passed. With no manifest, a step that
+  # runs the manifest's commands has none to run.
+  defp skip_reason(step, context) do
     cond do
-      not holds?(condition, changes) -> Map.fetch!(@skip_reasons, condition)
-      commands(step, changes) == [] -> step.command |> Enum.map(&Map.get(@skip_reasons, &1.when)) |> Enum.uniq() |> Enum.join(" and ")
-      commands(step, changes) == [Phases.window_tests_command()] -> WindowTests.skip_reason(changes)
-      commands(step, changes) == [Phases.static_checks_command()] and not Map.get(changes, :static_checks, false) -> @no_static_checks
+      reason = manifest_skip_reason(step, context) -> reason
+      commands(step, context) == [Phases.window_tests_command()] -> WindowTests.skip_reason(context.changes)
       true -> nil
     end
   end
 
+  defp manifest_skip_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
+    do: StepList.skip_reason(step, manifest, context.changes.existing, manifest_opts(context))
+
+  defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
+  defp manifest_skip_reason(_step, _context), do: nil
+
+  defp manifest_opts(context), do: [host: Map.get(context, :host), last_failures: Map.get(context, :last_failures) || []]
+
   # The failed-check step of a CI Fix run sent for a merge conflict and no failed check has nothing
   # to run again.
   defp builtin_skip_reason(step, context) do
-    if commands(step, context.changes) == [Phases.failed_check_command()], do: FailedCheck.skip_reason(context)
+    if commands(step, context) == [Phases.failed_check_command()], do: FailedCheck.skip_reason(context)
   end
 
-  defp commands(%Step{command: commands}, changes), do: for(command <- commands, holds?(command.when, changes), do: command.run)
+  # The commands a machine step runs, as its `step.started` names them: for a step of `phases`, each
+  # command whose `when` holds; for a step of the central list, Symphony's own command for it, or
+  # the manifest's commands for its box (`StepList.command_lines/4`).
+  defp commands(%Step{command: commands}, context), do: for(command <- commands, holds?(command.when, context.changes), do: command.run)
+  defp commands(%ListStep{id: id}, _context) when is_map_key(@own_commands, id), do: [Map.fetch!(@own_commands, id)]
+
+  defp commands(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
+    do: StepList.command_lines(step, manifest, context.changes.existing, manifest_opts(context))
+
+  defp commands(%ListStep{}, _context), do: []
 
   defp execute(step, context, attempt) do
-    commands = commands(step, context.changes)
+    commands = commands(step, context)
     started_ms = System.monotonic_time(:millisecond)
     deadline = DateTime.add(DateTime.utc_now(), step.timeout_ms, :millisecond)
 
     record(context, "step.started", Map.put(step_payload(step), :command, command_line(commands)), [])
-    if shell_command?(step, context.changes), do: notify(context, {:started, step, deadline})
+    if shell_command?(step, context), do: notify(context, {:started, step, deadline})
 
-    result = run_commands(commands, context, step_env(context.changes), started_ms + step.timeout_ms, [])
-    if shell_command?(step, context.changes), do: notify(context, {:finished, step})
+    result = run_step(step, commands, context, step_env(context.changes), started_ms + step.timeout_ms)
+    if shell_command?(step, context), do: notify(context, {:finished, step})
 
     duration_ms = System.monotonic_time(:millisecond) - started_ms
     complete(result, step, context, attempt, duration_ms)
   end
+
+  # A box step of the central list runs its box through the manifest's runners, which bind each
+  # command's files and directory; any other step runs its commands one after the other.
+  defp run_step(%ListStep{box: box} = step, commands, context, env, deadline_ms) when box != nil do
+    {outcome, text} = run_box(step, context, env, deadline_ms)
+    {outcome, ["$ ", command_line(commands), "\n", text, box_end(outcome)], %{}}
+  end
+
+  defp run_step(_step, commands, context, env, deadline_ms), do: run_commands(commands, context, env, deadline_ms, [])
+
+  defp box_end(:failed), do: "\n(exit status 1)\n"
+  defp box_end(_outcome), do: ""
 
   defp run_commands([], _context, _env, _deadline_ms, output), do: {:passed, output, %{}}
 
@@ -545,7 +569,6 @@ defmodule SymphonyElixir.PhaseSteps do
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
-      {:no_result, text} -> {:no_result, [output, text], %{}}
       {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
     end
   end
@@ -575,31 +598,60 @@ defmodule SymphonyElixir.PhaseSteps do
       command == Phases.checks_command() -> read_checks(context)
       command == Phases.window_tests_command() -> Map.get(context, :window_tests, &WindowTests.run/2).(context, timeout_ms)
       command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2))
-      command == Phases.static_checks_command() -> run_static_checks(context, env, timeout_ms)
       builtin = Map.get(Map.get(context, :builtins, %{}), command) -> builtin.(context)
       true -> runner(context).(command, env, timeout_ms)
     end
   end
 
-  # The manifest's fast format, lint and types checks of the changed files, each run from its
-  # entry's directory through the step's runner, which runs in the workspace, within the step's
-  # timeout for all of them. A finding fails the step; a check that did not run (the host lacks
-  # its tool, the time ran out) with no finding ends it with no result: the code is not at fault.
-  defp run_static_checks(context, env, timeout_ms) do
-    %RepoManifest{toolchains: [toolchain | _rest]} = context.manifest
-    workspace = Path.expand(context.workspace)
-    run = runner(context)
-    command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    opts = [workspace: workspace, cost: "fast", command_runner: command_runner, deadline: deadline]
-    outcomes = Enum.map(@static_check_boxes, &StaticChecks.run(toolchain, &1, context.changes.existing, opts))
+  # The manifest's commands of a box step, each run from its entry's directory through the step's
+  # runner, which runs in the workspace, within the step's timeout for all of them. A finding or a
+  # failing test fails the step; a check that did not run (the host lacks its tool, the time ran
+  # out) with no finding ends it with no result: the code is not at fault.
+  defp run_box(%ListStep{box: box, tier: tier}, context, env, deadline_ms) when box in [:tests, :wider] do
+    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, box_opts(context, env, deadline_ms))
+    tests_result(outcome)
+  end
+
+  defp run_box(%ListStep{} = step, context, env, deadline_ms) do
+    outcomes = Enum.map(StepList.boxes(step), &StaticChecks.run(toolchain(context), &1, context.changes.existing, box_opts(context, env, deadline_ms)))
     report = StaticChecks.report(outcomes)
 
     cond do
-      StaticChecks.findings_count(outcomes) > 0 -> {:ok, {report, 1}}
+      StaticChecks.findings_count(outcomes) > 0 -> {:failed, report}
       Enum.any?(outcomes, &(&1.unrun != [])) -> {:no_result, report}
-      true -> {:ok, {report, 0}}
+      true -> {:passed, report}
     end
+  end
+
+  defp toolchain(%{manifest: %RepoManifest{toolchains: [toolchain | _rest]}}), do: toolchain
+
+  defp box_opts(context, env, deadline_ms) do
+    workspace = Path.expand(context.workspace)
+    run = runner(context)
+    command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
+    timeout_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
+
+    [workspace: workspace, command_runner: command_runner, deadline: deadline_ms, timeout_ms: timeout_ms, report_dir: Map.get(context, :answer_dir)] ++
+      manifest_opts(context)
+  end
+
+  # A failing test, or a command that ended non-zero with none read, fails the step; a command that
+  # reached no result through no fault of the code (timed out, its tool missing) ends it with none.
+  defp tests_result(%{failures: failures, errors: errors} = outcome) do
+    report = tests_report(outcome)
+
+    cond do
+      failures != [] -> {:failed, report}
+      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report}
+      errors != [] -> {:no_result, report}
+      true -> {:passed, report}
+    end
+  end
+
+  defp tests_report(%{counts: counts, failures: failures, errors: errors}) do
+    counted = if counts, do: "#{counts.passed} passed, #{counts.failed} failed, #{counts.skipped} skipped\n", else: ""
+    errored = for error <- errors, do: ["#{error.runner}: #{error.reason}\n", Enum.map(error.lines, &[&1, "\n"])]
+    IO.iodata_to_binary([counted, TestRunner.failures_block(failures), errored])
   end
 
   defp in_dir(".", command), do: command
@@ -700,9 +752,9 @@ defmodule SymphonyElixir.PhaseSteps do
   defp how_ended("(exit status " <> status), do: "exited " <> String.trim_trailing(status, ")")
   defp how_ended(how), do: how |> String.trim_leading("(") |> String.trim_trailing(")")
 
-  defp failed_to(context, %Step{on_fail: on_fail}) do
+  defp failed_to(context, %_{on_fail: on_fail}) do
     case Enum.find(Map.get(context, :steps, []), &(&1.id == on_fail)) do
-      %Step{id: id, title: title} -> %{outcome: "failed", returns_to: id, returns_to_title: title}
+      %_{id: id, title: title} -> %{outcome: "failed", returns_to: id, returns_to_title: title}
       nil -> %{outcome: "failed", returns_to: @ended, returns_to_title: @ended_title}
     end
   end
@@ -734,8 +786,8 @@ defmodule SymphonyElixir.PhaseSteps do
   the last lines of its output, and the ways forward (go on past the step, run it again; the Inbox
   takes the person's own words too).
   """
-  @spec question(Step.t(), context(), String.t()) :: map()
-  def question(%Step{} = step, context, output) do
+  @spec question(step(), context(), String.t()) :: map()
+  def question(%_{} = step, context, output) do
     name = ticket_name(context)
     title = PlainWords.scrub(step.title)
     times = step.no_result_limit
@@ -794,7 +846,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:answer_error) => String.t(),
           optional(:resume) => Questions.question(),
           optional(:restarted) => :mid_step | :between_steps,
-          optional(:answers) => [{Step.t(), map()}]
+          optional(:answers) => [{step(), map()}]
         }
 
   @doc """
@@ -803,8 +855,8 @@ defmodule SymphonyElixir.PhaseSteps do
   with `notes` (`t:turn_notes/0`), the reminder, the answer file, the Question it resumes from and
   the earlier steps' answers.
   """
-  @spec prompt_section(Step.t(), carry(), turn_notes()) :: String.t()
-  def prompt_section(%Step{} = step, carry, notes \\ %{}) do
+  @spec prompt_section(step(), carry(), turn_notes()) :: String.t()
+  def prompt_section(%_{} = step, carry, notes \\ %{}) do
     [
       "Step runner:",
       "",
@@ -821,7 +873,7 @@ defmodule SymphonyElixir.PhaseSteps do
     |> Enum.join("\n")
   end
 
-  defp how_it_ends(%Step{mode: "delegated", id: id}, _notes) do
+  defp how_it_ends(%_{mode: "delegated", id: id}, _notes) do
     [
       ~s(- End this step by recording `step.completed` for it with `ticket_record` (payload `step_id: "#{id}"`, `mode: "delegated"`, its title and an ) <>
         "`outcome`): `passed` when its work is done; `failed` with the step it `returns_to`; `skipped` with a `reason`. If only a person can settle " <>
@@ -829,7 +881,7 @@ defmodule SymphonyElixir.PhaseSteps do
     ]
   end
 
-  defp how_it_ends(%Step{mode: "orchestrated", answer: answer} = step, notes) when map_size(answer) > 0 do
+  defp how_it_ends(%_{mode: "orchestrated", answer: answer} = step, notes) when map_size(answer) > 0 do
     fields = answer |> Enum.sort() |> Enum.map_join(", ", fn {name, type} -> "`#{name}` (#{type})" end)
 
     [
@@ -841,11 +893,11 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp how_it_ends(_step, _notes), do: []
 
-  defp reminder(%Step{mode: "delegated", id: id}, %{reminder: true}) do
+  defp reminder(%_{mode: "delegated", id: id}, %{reminder: true}) do
     ["- Reminder: the last turn ended without recording `step.completed` for the `#{id}` step. Record it now; a second turn without it fails the step."]
   end
 
-  defp reminder(%Step{mode: "orchestrated"}, %{answer_error: error}) when is_binary(error) do
+  defp reminder(%_{mode: "orchestrated"}, %{answer_error: error}) when is_binary(error) do
     ["- Your last answer was refused: #{error}. Write it again; a second refused answer fails the step."]
   end
 
@@ -881,15 +933,15 @@ defmodule SymphonyElixir.PhaseSteps do
   defp earlier_answers([]), do: []
 
   defp earlier_answers(answers) do
-    ["- Earlier steps of this run answered:" | Enum.map(answers, fn {%Step{id: id, title: title}, answer} -> "  - `#{id}` (#{title}): #{Jason.encode!(answer)}" end)]
+    ["- Earlier steps of this run answered:" | Enum.map(answers, fn {%_{id: id, title: title}, answer} -> "  - `#{id}` (#{title}): #{Jason.encode!(answer)}" end)]
   end
 
-  defp step_prompt(%Step{mode: "orchestrated", prompt: prompt}) when is_binary(prompt), do: ["", prompt]
+  defp step_prompt(%_{mode: "orchestrated", prompt: prompt}) when is_binary(prompt), do: ["", prompt]
   defp step_prompt(_step), do: []
 
   defp failure(nil), do: []
 
-  defp failure(%{step: %Step{} = step, output: output}) do
+  defp failure(%{step: %_{} = step, output: output}) do
     [
       "- The `#{step.id}` step (#{step.title}) failed. Fix what its output shows; Symphony runs it again after this turn.",
       "",
@@ -905,8 +957,8 @@ defmodule SymphonyElixir.PhaseSteps do
   recorded for the step in this run (`context.run_id`), read from the ticket's ledger; `:none` when
   it recorded none.
   """
-  @spec agent_outcome(Step.t(), context(), DateTime.t()) :: outcome()
-  def agent_outcome(%Step{id: id}, context, %DateTime{} = since) do
+  @spec agent_outcome(step(), context(), DateTime.t()) :: outcome()
+  def agent_outcome(%_{id: id}, context, %DateTime{} = since) do
     id |> agent_completion(context, since) |> outcome()
   end
 
@@ -925,8 +977,8 @@ defmodule SymphonyElixir.PhaseSteps do
   Puts the step's `transcript_lines` on the `step.completed` the agent recorded for `step` since
   `since`, once its turn is over. No such event, or no lines, leaves the ledger as it is.
   """
-  @spec keep_agent_transcript(Step.t(), context(), DateTime.t()) :: :ok
-  def keep_agent_transcript(%Step{id: id} = step, context, %DateTime{} = since) do
+  @spec keep_agent_transcript(step(), context(), DateTime.t()) :: :ok
+  def keep_agent_transcript(%_{id: id} = step, context, %DateTime{} = since) do
     with %TicketEvents.Event{} = event <- agent_completion(id, context, since),
          [_ | _] = artifacts <- transcript_artifact(step, context) do
       event |> TicketEvents.attach_artifacts(artifacts) |> attach_logged(id, context)
@@ -964,12 +1016,12 @@ defmodule SymphonyElixir.PhaseSteps do
   Where the agent of the orchestrated `step` writes its answer: a file named after the step in
   `context`'s `answer_dir` (the run's private temp folder), else the system's temp folder.
   """
-  @spec answer_path(Step.t(), context()) :: Path.t()
-  def answer_path(%Step{id: id}, context), do: Path.join(Map.get(context, :answer_dir) || System.tmp_dir!(), "symphony-step-answer-#{id}.json")
+  @spec answer_path(step(), context()) :: Path.t()
+  def answer_path(%_{id: id}, context), do: Path.join(Map.get(context, :answer_dir) || System.tmp_dir!(), "symphony-step-answer-#{id}.json")
 
   @doc "Removes an earlier answer of `step`, so only one written in its turn counts."
-  @spec clear_answer(Step.t(), context()) :: :ok
-  def clear_answer(%Step{} = step, context) do
+  @spec clear_answer(step(), context()) :: :ok
+  def clear_answer(%_{} = step, context) do
     _result = runner(context).("rm -f #{shell_quote(answer_path(step, context))}", %{}, 30_000)
     :ok
   end
@@ -979,10 +1031,10 @@ defmodule SymphonyElixir.PhaseSteps do
   `answer` (`check_answer/2`): `{:ok, answer}`, or `{:error, why}` in plain words. A step with no
   `answer` passes with an empty one.
   """
-  @spec read_answer(Step.t(), context()) :: {:ok, map()} | {:error, String.t()}
-  def read_answer(%Step{answer: answer}, _context) when map_size(answer) == 0, do: {:ok, %{}}
+  @spec read_answer(step(), context()) :: {:ok, map()} | {:error, String.t()}
+  def read_answer(%_{answer: answer}, _context) when map_size(answer) == 0, do: {:ok, %{}}
 
-  def read_answer(%Step{} = step, context) do
+  def read_answer(%_{} = step, context) do
     path = answer_path(step, context)
 
     case runner(context).("cat #{shell_quote(path)}", %{}, 30_000) do
@@ -995,8 +1047,8 @@ defmodule SymphonyElixir.PhaseSteps do
   Checks `text` against `step`'s `answer`: a JSON object holding each field with its type
   (`string`, `number`, `boolean`, `list`, `object`). Other fields are kept.
   """
-  @spec check_answer(Step.t(), String.t()) :: {:ok, map()} | {:error, String.t()}
-  def check_answer(%Step{answer: schema}, text) when is_binary(text) do
+  @spec check_answer(step(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  def check_answer(%_{answer: schema}, text) when is_binary(text) do
     with true <- byte_size(text) <= @answer_max_bytes || {:error, "the answer is over #{div(@answer_max_bytes, 1024)} KB"},
          {:ok, %{} = answer} <- decode_answer(text),
          [] <- missed(schema, answer) do
@@ -1031,13 +1083,13 @@ defmodule SymphonyElixir.PhaseSteps do
   Question; else nil. It is how a step paused by a run that is gone (Symphony restarted while it
   waited) resumes on its answer.
   """
-  @spec resume_point([Step.t()], context()) :: {Step.t(), Questions.question()} | nil
+  @spec resume_point([step()], context()) :: {step(), Questions.question()} | nil
   def resume_point(steps, context) when is_list(steps) do
     with [_ | _] = events <- RunStore.list_ticket_events(context.issue_id, []),
          [_ | _] = step_events <- Enum.filter(events, &(&1.type in ["step.started", "step.completed"])),
          %{type: "step.completed", payload: %{outcome: "paused", step_id: id, question_id: question_id}} <-
            Enum.max_by(step_events, &{DateTime.to_unix(&1.at, :microsecond), &1.seq}),
-         %Step{} = step <- Enum.find(steps, &(&1.id == id)),
+         %_{} = step <- Enum.find(steps, &(&1.id == id)),
          %{state: :answered} = question <- Questions.find({:ticket, context.repo_key, context.issue_id}, question_id) do
       {step, question}
     else
@@ -1050,7 +1102,7 @@ defmodule SymphonyElixir.PhaseSteps do
   machine step that failed before it carries to its turn, the agent session to resume (the
   interrupted turn's, for a step stopped mid-turn) and whether the step was stopped mid-turn.
   """
-  @type restart :: %{step: Step.t(), carry: carry(), session_id: String.t() | nil, mid_step: boolean()}
+  @type restart :: %{step: step(), carry: carry(), session_id: String.t() | nil, mid_step: boolean()}
 
   @doc """
   The step a new run of `context`'s ticket goes on at because Symphony restarted while the ticket's
@@ -1072,12 +1124,12 @@ defmodule SymphonyElixir.PhaseSteps do
 
   No step that ended runs again, and the workspace the run worked in is kept.
   """
-  @spec restart_point([Step.t()], context()) :: restart() | nil
+  @spec restart_point([step()], context()) :: restart() | nil
   def restart_point(steps, context) when is_list(steps) do
     with [_ | _] = events <- RunStore.list_ticket_events(context.issue_id, []),
          %{type: type, run_id: run_id} = last when type in ["step.started", "step.completed"] and is_binary(run_id) <- newest_mark(events),
          %{} = run <- interrupted_run(context, run_id),
-         %Step{} = step <- Enum.find(steps, &(&1.id == Map.get(last.payload, :step_id))),
+         %_{} = step <- Enum.find(steps, &(&1.id == Map.get(last.payload, :step_id))),
          {:ok, point} <- point_after(steps, step, last, run) do
       point
     else
@@ -1112,14 +1164,14 @@ defmodule SymphonyElixir.PhaseSteps do
          do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
   end
 
-  defp point_after(steps, %Step{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run) do
+  defp point_after(steps, %_{mode: "machine"} = step, %{payload: %{outcome: "failed"}} = completed, _run) do
     with {:ok, next_step} <- next(steps, step, :failed),
          do: {:ok, %{step: next_step, carry: carried(step, completed), session_id: nil, mid_step: false}}
   end
 
   # An agent step that failed goes back to the step it names, as `return_walk` takes it.
   defp point_after(steps, _step, %{payload: %{outcome: "failed", returns_to: returns_to}}, _run) do
-    with %Step{} = next_step <- Enum.find(steps, &(&1.id == returns_to)),
+    with %_{} = next_step <- Enum.find(steps, &(&1.id == returns_to)),
          do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
   end
 
@@ -1174,20 +1226,20 @@ defmodule SymphonyElixir.PhaseSteps do
   Records a delegated or orchestrated step's start, as the turn for it starts, with `extra` fields
   on its payload (what the turn runs with: its `model`, `effort` and `session`).
   """
-  @spec record_turn_started(Step.t(), context(), map()) :: :ok
-  def record_turn_started(%Step{} = step, context, extra \\ %{}), do: record(context, "step.started", Map.merge(extra, step_payload(step)), [])
+  @spec record_turn_started(step(), context(), map()) :: :ok
+  def record_turn_started(%_{} = step, context, extra \\ %{}), do: record(context, "step.started", Map.merge(extra, step_payload(step)), [])
 
   @doc "Records a delegated or orchestrated step `passed` after `duration_ms`, as its turn ended."
-  @spec record_turn_passed(Step.t(), context(), non_neg_integer()) :: :ok
-  def record_turn_passed(%Step{} = step, context, duration_ms), do: record_turn_completed(step, context, %{outcome: "passed"}, duration_ms)
+  @spec record_turn_passed(step(), context(), non_neg_integer()) :: :ok
+  def record_turn_passed(%_{} = step, context, duration_ms), do: record_turn_completed(step, context, %{outcome: "passed"}, duration_ms)
 
   @doc """
   Records the end of `step`'s turn Symphony saw, after `duration_ms`: `fields` say how
   (`outcome: "passed"`; `"failed"` with `returns_to`, whose title it fills; `"paused"` with
   `question_id`).
   """
-  @spec record_turn_completed(Step.t(), context(), map(), non_neg_integer()) :: :ok
-  def record_turn_completed(%Step{} = step, context, fields, duration_ms) do
+  @spec record_turn_completed(step(), context(), map(), non_neg_integer()) :: :ok
+  def record_turn_completed(%_{} = step, context, fields, duration_ms) do
     fields =
       case fields do
         %{returns_to: returns_to} -> Map.put(fields, :returns_to_title, title_of(context, returns_to))
@@ -1199,12 +1251,12 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp title_of(context, id) do
     case Enum.find(Map.get(context, :steps, []), &(&1.id == id)) do
-      %Step{title: title} -> title
+      %_{title: title} -> title
       nil -> id
     end
   end
 
-  defp step_payload(%Step{id: id, title: title, mode: mode}), do: %{step_id: id, title: title, mode: mode}
+  defp step_payload(%_{id: id, title: title, mode: mode}), do: %{step_id: id, title: title, mode: mode}
 
   defp record(context, type, payload, artifacts, opts \\ []) do
     with {:error, reason} <- TicketEvents.record(context.repo_key, context.issue_id, type, payload, [run_id: Map.get(context, :run_id), artifacts: artifacts] ++ opts) do

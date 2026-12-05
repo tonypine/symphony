@@ -4,11 +4,12 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
   # temporary folder, where the step's run script runs for real.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Config.Schema.Phases
-  alias SymphonyElixir.{PathSafety, PhaseSteps, Questions, TicketEvents}
+  alias SymphonyElixir.{PathSafety, PhaseSteps, Questions, RepoManifest, StepList, TicketEvents}
   alias SymphonyElixir.PhaseSteps.WindowTests
   alias SymphonyElixir.QaDriver.{DevServerLease, Host}
 
+  # A repository whose manifest declares a desktop app, so its coding runs have the Window tests step.
+  @desktop_app %RepoManifest{version: 5, raw: %{"products" => [%{"name" => "App", "kind" => "frontend", "platform" => "macos"}]}}
   @repo_key "default"
   @issue_id "issue-window-tests"
   @qa_vm "99999999-8888-7777-6666-555544443333"
@@ -145,7 +146,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
   end
 
   defp walk(context) do
-    steps = Phases.default_steps(:implementation)
+    steps = StepList.steps(:implementation, @desktop_app)
     PhaseSteps.run_machine_steps(steps, Enum.find(steps, &(&1.id == "window_tests")), context)
   end
 

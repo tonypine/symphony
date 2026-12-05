@@ -1,0 +1,193 @@
+defmodule SymphonyElixir.StepList do
+  @moduledoc """
+  The step list an Implementation, Rework or CI Fix run follows (`kinds/0`): Symphony's own, the
+  same for every repository, which no repository and no `symphony.yml` can change. A repository
+  supplies only the commands, through its manifest's boxes (`SymphonyElixir.RepoManifest`).
+
+  An Implementation run prepares the workspace (`prepare`: the toolchain's `install` and `prepare`
+  commands), writes the code (`code`, delegated), runs the code loop's checks on the changed files
+  (`fast_checks`: the `format` and `lint` boxes), then the end gate: the `types` box, the build
+  (`build`: the `generated` box) and the tests in four tiers (`tests_last_failures`,
+  `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the window tests
+  of a repository whose manifest declares a desktop app (`window_tests`, `desktop_app?/1`), the
+  plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
+  to `code` on failure. A Rework run reads the open findings first (`findings`) and enters at
+  `code`; a CI Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after
+  the wider tests (`failed_check`), and hands off with no plan check, as before.
+
+  A step bound to a box runs when an entry of that box applies to the changed files on the run's
+  host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
+  `SymphonyElixir.TestRunner.planned_commands/4`); a box the manifest leaves empty keeps its step,
+  which the walker skips as empty (`empty?/2`), never as passed.
+  """
+
+  alias SymphonyElixir.{RepoManifest, RunKind, StaticChecks, TestRunner}
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.StepList.Step
+
+  @desktop_platforms ~w(macos windows linux)
+  @static_boxes %{fast: [:format, :lint], types: [:types], generated: [:generated]}
+  @empty_words %{
+    fast: "format or lint check",
+    types: "types check",
+    generated: "generated check",
+    tests: "test runner",
+    wider: "wider test run"
+  }
+  @tier_words %{last_failures: "last failures", changed: "changed tests", related: "related tests"}
+
+  @doc "The run kinds that follow the central list: Implementation, Rework and CI Fix."
+  @spec kinds() :: [RunKind.t()]
+  def kinds, do: RunKind.coding_kinds()
+
+  @doc "Whether a run of `kind` follows the central list."
+  @spec coding_kind?(term()) :: boolean()
+  def coding_kind?(kind), do: kind in kinds()
+
+  @doc """
+  The steps a run of `kind` follows for a repository with `manifest`, in order (see the
+  moduledoc). The Window tests step is in the list only when the manifest declares a desktop app.
+  """
+  @spec steps(RunKind.t(), RepoManifest.t()) :: [Step.t()]
+  def steps(:implementation, %RepoManifest{} = manifest), do: [prepare() | coding_steps(manifest, "code")]
+  def steps(:rework, %RepoManifest{} = manifest), do: [findings() | coding_steps(manifest, "code")]
+  def steps(:ci_fix, %RepoManifest{} = manifest), do: ci_fix_steps(manifest)
+
+  @doc """
+  Whether `manifest` declares a desktop app: a `frontend` product on a desktop platform
+  (`macos`, `windows`, `linux`), whose windows the Window tests step drives.
+  """
+  @spec desktop_app?(RepoManifest.t()) :: boolean()
+  def desktop_app?(%RepoManifest{raw: raw}) do
+    raw
+    |> Map.get("products", [])
+    |> Enum.any?(&(is_map(&1) and &1["kind"] == "frontend" and &1["platform"] in @desktop_platforms))
+  end
+
+  @doc "The static-check boxes of the manifest a step runs (`SymphonyElixir.StaticChecks`); none for any other step."
+  @spec boxes(Step.t()) :: [StaticChecks.box()]
+  def boxes(%Step{box: box}), do: Map.get(@static_boxes, box, [])
+
+  @doc """
+  Whether `step` has nothing to run in `manifest` at all, whatever changed: a box step whose box
+  the manifest leaves empty, or `prepare` with no `install` or `prepare` command. Its run is
+  empty, never passed.
+  """
+  @spec empty?(Step.t(), RepoManifest.t()) :: boolean()
+  def empty?(%Step{} = step, %RepoManifest{} = manifest) do
+    if manifest_step?(step) do
+      case toolchain(manifest) do
+        nil -> true
+        toolchain -> entries(step, toolchain) == []
+      end
+    else
+      false
+    end
+  end
+
+  @doc """
+  Why `step` does not run for `files` (the changed files, relative to the workspace) on the run's
+  host, or nil when it runs: `"empty: ..."` for a step `empty?/2` says has nothing to run, else
+  that no entry of its box applies to the changed files. `opts`: `:host` (`:linux` or `:macos`,
+  default the toolchain's) and `:last_failures` (the test files the last run failed). A step of
+  Symphony's own or an agent step is never the manifest's to skip.
+  """
+  @spec skip_reason(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: String.t() | nil
+  def skip_reason(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
+    cond do
+      not manifest_step?(step) -> nil
+      empty?(step, manifest) -> "empty: the repository's manifest has no #{empty_words(step)}"
+      command_lines(step, manifest, files, opts) == [] -> not_applying(step)
+      true -> nil
+    end
+  end
+
+  @doc """
+  The manifest's commands `step` runs for `files` on the run's host, as the manifest writes them
+  (`opts` as `skip_reason/4`'s): each applying check's `check` (else its `fix`), a `generated`
+  entry's `run`, each planned test command, or `prepare`'s `install` and `prepare` commands. None
+  for a step of Symphony's own or an agent step.
+  """
+  @spec command_lines(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: [String.t()]
+  def command_lines(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
+    case {manifest_step?(step), toolchain(manifest)} do
+      {true, %Toolchain{} = toolchain} -> applying_commands(step, toolchain, files, opts)
+      _none -> []
+    end
+  end
+
+  defp applying_commands(%Step{id: "prepare"} = step, toolchain, _files, _opts), do: Enum.map(entries(step, toolchain), & &1["run"])
+
+  defp applying_commands(%Step{box: box, tier: tier}, toolchain, files, opts) when box in [:tests, :wider],
+    do: TestRunner.planned_commands(toolchain, tier, files, opts)
+
+  defp applying_commands(%Step{} = step, toolchain, files, opts) do
+    for box <- boxes(step),
+        entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.get(opts, :host)),
+        do: entry["check"] || entry["fix"] || entry["run"]
+  end
+
+  defp manifest_step?(%Step{id: "prepare"}), do: true
+  defp manifest_step?(%Step{box: box}), do: box != nil
+
+  defp toolchain(%RepoManifest{toolchains: [toolchain | _rest]}), do: toolchain
+  defp toolchain(%RepoManifest{}), do: nil
+
+  # Every entry of the step's box, on any host.
+  defp entries(%Step{id: "prepare"}, toolchain), do: toolchain.install ++ toolchain.prepare
+  defp entries(%Step{box: :tests}, toolchain), do: toolchain.tests
+  defp entries(%Step{box: :wider}, toolchain), do: toolchain.wider
+  defp entries(%Step{} = step, toolchain), do: Enum.flat_map(boxes(step), &Map.fetch!(toolchain, &1))
+
+  defp empty_words(%Step{id: "prepare"}), do: "install or prepare command"
+  defp empty_words(%Step{box: box}), do: Map.fetch!(@empty_words, box)
+
+  defp not_applying(%Step{box: :tests, tier: tier}), do: "no test of the repository's manifest runs in the #{Map.fetch!(@tier_words, tier)} tier"
+  defp not_applying(%Step{box: :wider}), do: "no wider test run of the repository's manifest applies to the changed files"
+  defp not_applying(%Step{box: box}), do: "no #{box} check of the repository's manifest applies to the changed files"
+
+  defp coding_steps(manifest, agent_step) do
+    [code_step(agent_step) | checks(agent_step)] ++
+      window_tests(manifest, agent_step) ++
+      [plan_checks(agent_step), handoff("Hand off: push and open the pull request")]
+  end
+
+  defp ci_fix_steps(manifest) do
+    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | checks("fix")] ++
+      [
+        %Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}
+        | window_tests(manifest, "fix")
+      ] ++ [handoff("Hand off: push the fix")]
+  end
+
+  defp code_step(agent_step), do: %Step{id: agent_step, title: "Write the code", mode: "delegated"}
+
+  defp handoff(title), do: %Step{id: "handoff", title: title, mode: "delegated"}
+
+  defp prepare, do: %Step{id: "prepare", title: "Prepare the workspace", mode: "machine", timeout_ms: 1_800_000}
+
+  defp findings, do: %Step{id: "findings", title: "Read the open findings", mode: "machine", timeout_ms: 60_000, on_fail: "code"}
+
+  defp checks(agent_step) do
+    [
+      %Step{id: "fast_checks", title: "Format and lint", mode: "machine", box: :fast, timeout_ms: 600_000},
+      %Step{id: "types", title: "Types", mode: "machine", box: :types, timeout_ms: 1_800_000},
+      %Step{id: "build", title: "Build", mode: "machine", box: :generated, timeout_ms: 900_000},
+      %Step{id: "tests_last_failures", title: "Tests that failed last", mode: "machine", box: :tests, tier: :last_failures, timeout_ms: 1_800_000},
+      %Step{id: "tests_changed", title: "Changed tests", mode: "machine", box: :tests, tier: :changed, timeout_ms: 1_800_000},
+      %Step{id: "tests_related", title: "Related tests", mode: "machine", box: :tests, tier: :related, timeout_ms: 1_800_000},
+      %Step{id: "tests_wider", title: "Wider tests", mode: "machine", box: :wider, tier: :wider, timeout_ms: 3_600_000}
+    ]
+    |> Enum.map(&Map.put(&1, :on_fail, agent_step))
+  end
+
+  # The wait for the QA VM, while a QA pass holds it, is part of the step's time.
+  defp window_tests(manifest, agent_step) do
+    if desktop_app?(manifest),
+      do: [%Step{id: "window_tests", title: "Window tests", mode: "machine", timeout_ms: 7_200_000, on_fail: agent_step}],
+      else: []
+  end
+
+  # The guard reads the ticket's events and runs no shell: a ticket with no plan passes it at once.
+  defp plan_checks(agent_step), do: %Step{id: "plan_checks", title: "The plan's checks are proved", mode: "machine", timeout_ms: 60_000, on_fail: agent_step}
+end
