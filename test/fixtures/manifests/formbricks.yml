@@ -1,0 +1,387 @@
+# Draft manifest for Formbricks (upstream formbricks/formbricks at 03865b2), schema v5. Written by hand
+# for the remote-runs acceptance; pending Tony's review before it goes into the fork.
+# - Linux only. Playwright end-to-end tests are left out (QA is skipped for Formbricks).
+# - No secret: the unit tests mock the database, and `pnpm dev:setup` writes .env from .env.example
+#   with local defaults (DATABASE_URL on localhost, generated keys), which prisma generate reads.
+# - Prisma generate has no step of its own: @formbricks/database#build runs it, and every task that
+#   needs the client (the tests' before step, lint:code, typecheck) builds it through Turbo first.
+# - Package tests run per workspace with {module_dir}; the web app and the root scripts have runners
+#   of their own.
+# - Open: CODING_STANDARDS.md asks for `pnpm test` before a PR; left to CI, not a wider run.
+version: 5
+status: mapped
+facts_hash: a03211769a2e189f
+
+products:
+  - name: "@formbricks/web"
+    kind: frontend
+    platform: web
+    path: apps/web
+    build: apps/web/Dockerfile
+    port: 3000
+    source: "apps/web/Dockerfile"
+  - name: "@formbricks/survey-ui"
+    kind: library
+    path: packages/survey-ui
+    source: "packages/survey-ui/package.json name"
+
+services:
+  - name: postgres
+    version: pg18
+    port: 5432
+    required_by:
+      - stage: qa
+      - stage: live
+    source: "docker-compose.dev.yml services.postgres"
+  - name: valkey
+    port: 6379
+    required_by:
+      - stage: qa
+      - stage: live
+    source: "docker-compose.dev.yml services.valkey"
+  - name: authzed/spicedb
+    version: v1.57.1
+    port: 50051
+    required_by:
+      - stage: qa
+      - stage: live
+    source: "docker-compose.dev.yml services.spicedb"
+  - name: mailhog
+    port: 1025
+    required_by:
+      - stage: qa
+    source: "docker-compose.dev.yml services.mailhog"
+  - name: rustfs/rustfs
+    version: 1.0.0-rc.2
+    port: 9000
+    required_by:
+      - stage: qa
+      - stage: live
+    source: "docker-compose.dev.yml services.rustfs"
+  - name: ghcr.io/formbricks/hub
+    version: 0.14.3
+    required_by:
+      - stage: qa
+      - stage: live
+    source: "docker-compose.dev.yml services.hub"
+  - name: cubejs/cube
+    version: v1.8.35
+    required_by:
+      - stage: qa
+      - stage: live
+    source: "docker-compose.dev.yml services.cube"
+
+toolchain:
+  host: linux
+  runtimes:
+    node: "26.13.1"
+    pnpm: "11.7.0"
+  install:
+    - run: pnpm install --frozen-lockfile
+      source: ".github/actions/setup-unit-tests/action.yml Install dependencies"
+  prepare:
+    - run: pnpm dev:setup
+      source: ".github/actions/setup-unit-tests/action.yml Create .env"
+    - run: sed -i "s|REDIS_URL=.*|REDIS_URL=|" .env
+      source: ".github/actions/setup-unit-tests/action.yml Adjust CI-specific env values"
+  ignore:
+    - "**/node_modules/**"
+    - "**/dist/**"
+    - "**/.next/**"
+    - "**/.turbo/**"
+    - "packages/database/generated/**"
+    - "pnpm-lock.yaml"
+    - "docs/api-v3-reference/openapi.yml"
+    - ".agents/skills/**"
+    - "charts/**/templates/**"
+
+  format:
+    - name: prettier
+      check: pnpm prettier --check --ignore-unknown {files}
+      fix: pnpm prettier --write --ignore-unknown {files}
+      files: ["**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,json,css,md,mdx,yml,yaml}"]
+      cost: fast
+      tool: prettier
+      source: "package.json scripts.format:check (prettier --check .)"
+    - name: prisma format
+      fix: pnpm format
+      dir: packages/database
+      files: ["packages/database/schema/**/*.prisma"]
+      cost: fast
+      tool: other
+      source: "packages/database/package.json scripts.format"
+
+  lint:
+    - name: oxlint (type-aware)
+      check: pnpm turbo run lint:code -- {files}
+      fix: pnpm turbo run lint:code -- --fix {files}
+      files: ["**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"]
+      cost: fast
+      tool: other
+      source: "AGENTS.md Build, Test & Development Commands (pnpm turbo run lint:code)"
+    - name: database migrations (squawk)
+      check: pnpm lint:migrations {files}
+      dir: packages/database
+      files: ["packages/database/migration/*/migration.sql"]
+      cost: fast
+      tool: other
+      source: "packages/database/package.json scripts.lint:migrations"
+    - name: api v3 spec lint
+      check: pnpm api:v3:lint
+      files: ["docs/api-v3-reference/**"]
+      cost: fast
+      tool: other
+      source: "package.json scripts.api:v3:lint"
+    - name: api v3 bundle is fresh
+      check: pnpm api:v3:check
+      files: ["docs/api-v3-reference/**"]
+      cost: fast
+      tool: other
+      source: "package.json scripts.api:v3:check"
+    - name: api v3 schemas are fresh
+      check: pnpm api:v3:schemas:check
+      files: ["docs/api-v3-reference/**", "packages/api-v3-schemas/**"]
+      cost: fast
+      tool: other
+      source: "package.json scripts.api:v3:schemas:check"
+    - name: dependency catalog
+      check: pnpm catalog:check
+      files: ["package.json", "**/package.json", "pnpm-workspace.yaml"]
+      cost: fast
+      tool: other
+      source: "package.json scripts.catalog:check"
+    - name: workflow conventions
+      check: pnpm workflow:check
+      files: [".github/workflows/**", ".github/actions/**", "scripts/check-workflows.mjs"]
+      cost: fast
+      tool: other
+      source: "package.json scripts.workflow:check"
+    - name: no links into .local
+      check: pnpm local-refs:check
+      cost: fast
+      tool: other
+      source: "package.json scripts.local-refs:check"
+    - name: ADR numbers
+      check: pnpm adr:check
+      files: ["docs/adr/**"]
+      cost: fast
+      tool: other
+      source: "package.json scripts.adr:check"
+    - name: translation keys
+      check: pnpm scan-translations
+      files:
+        - "apps/web/**/*.{ts,tsx}"
+        - "packages/surveys/**/*.{ts,tsx}"
+        - "packages/email/**/*.{ts,tsx}"
+        - "apps/web/**/locales/*.json"
+        - "packages/surveys/**/locales/*.json"
+      cost: fast
+      tool: other
+      source: ".lintstagedrc.mjs (pnpm scan-translations)"
+
+  types:
+    - name: typecheck (turbo, every workspace)
+      check: pnpm turbo run typecheck --
+      files: ["**/*.{ts,tsx,mts,cts}", "**/tsconfig*.json"]
+      cost: slow
+      tool: tsc
+      source: "package.json scripts.typecheck (turbo run typecheck)"
+
+  tests:
+    - name: web unit tests
+      test_files: ["apps/web/**/*.test.{ts,tsx}"]
+      run: pnpm test {files}
+      related: pnpm exec dotenv -e ../../.env -- vitest related --run {sources}
+      dir: apps/web
+      before:
+        - run: pnpm turbo run build --filter=@formbricks/web^...
+          source: ".github/workflows/test.yml web Build the packages the web app imports"
+      tool: vitest
+      source: "apps/web/package.json scripts.test"
+    - name: workspace unit tests
+      test_files:
+        - "packages/**/*.test.{ts,tsx}"
+        - "docker/**/*.test.ts"
+        - "apps/deployment-check/src/**/*.test.ts"
+      run: pnpm exec vitest run {files}
+      related: pnpm exec vitest related --run {sources}
+      dir: "{module_dir}"
+      before:
+        - run: pnpm turbo run build --filter=@formbricks/web^...
+          source: ".github/workflows/test.yml web Build the packages the web app imports"
+      tool: vitest
+      source: "packages/logger/package.json scripts.test (vitest run)"
+    - name: root script tests
+      test_files: ["scripts/**/*.test.ts", ".github/**/*.test.ts"]
+      run: pnpm exec vitest run --config vitest.root.config.mts {files}
+      related: pnpm exec vitest related --run --config vitest.root.config.mts {sources}
+      tool: vitest
+      source: "package.json scripts.test:root"
+  wider:
+    - run: pnpm --filter @formbricks/web exec vitest run lib/turbo-
+      when: ["turbo.json"]
+      source: "docs/agents/monorepo-builds.md Turbo Task Matrix (pnpm --filter @formbricks/web exec vitest run lib/turbo-)"
+
+actions:
+  - name: regenerate translations
+    run: pnpm i18n
+    when_to_use: After adding or changing an en-US string; needs LINGO_API_KEY.
+    source: "package.json scripts.i18n"
+  - name: bundle the api v3 reference
+    run: pnpm api:v3:sync
+    when_to_use: After changing the api v3 reference sources, so the bundle and the generated schemas match.
+    source: "package.json scripts.api:v3:sync"
+  - name: create a database migration
+    run: pnpm fb-migrate-dev
+    when_to_use: After changing the Prisma schema; needs a running Postgres.
+    source: "package.json scripts.fb-migrate-dev"
+
+ci:
+  - name: "Run Unit Tests"
+    trigger: "always"
+    boxes: [tests]
+    source: ".github/workflows/pr.yml test"
+  - name: "Run Linters"
+    trigger: "always"
+    boxes: [format, lint, unmapped]
+    source: ".github/workflows/pr.yml lint"
+  - name: "Run Typecheck"
+    trigger: "always"
+    boxes: [types]
+    source: ".github/workflows/pr.yml typecheck"
+  - name: "SonarQube"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/pr.yml sonarqube"
+  - name: "Validate Helm Chart"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/pr.yml helm-chart-validation"
+  - name: "Validate CodeRabbit Config"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/pr.yml coderabbit-config-validation"
+  - name: "Run E2E Tests"
+    trigger: "always"
+    boxes: [app, unmapped]
+    source: ".github/workflows/pr.yml e2e-test"
+  - name: "Validate AuthZed Schema"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/pr.yml validate-authzed-schema"
+  - name: "Run API v3 Contract Tests"
+    trigger: "always"
+    boxes: [app, unmapped]
+    source: ".github/workflows/pr.yml api-v3-contract-tests"
+  - name: "PR Check Summary"
+    trigger: "always"
+    boxes: [none]
+    source: ".github/workflows/pr.yml required"
+  - name: "Lint source & verify bundle freshness"
+    trigger: "paths: docs/api-v3-reference/**"
+    boxes: [lint]
+    source: ".github/workflows/api-v3-spec.yml validate"
+  - name: "Build, scan and smoke-test"
+    trigger: "paths: docker/cube-image/**"
+    boxes: [unmapped]
+    source: ".github/workflows/cube-image.yml verify"
+  - name: "Publish ghcr.io/formbricks/cube"
+    trigger: "paths: docker/cube-image/**"
+    boxes: [none]
+    source: ".github/workflows/cube-image.yml publish"
+  - name: "Request review"
+    trigger: "always (dependabot pull requests)"
+    boxes: [none]
+    source: ".github/workflows/dependabot-reviewer.yml request-review"
+  - name: "Validate AuthZed Compose"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/docker-build-validation.yml validate-authzed-compose"
+  - name: "Validate SpiceDB Datastores"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/docker-build-validation.yml validate-spicedb-datastores"
+  - name: "Validate Deployment Check Image"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/docker-build-validation.yml validate-deployment-check-image"
+  - name: "Validate One-Click Traefik Auth Routes"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/docker-build-validation.yml validate-traefik-auth"
+  - name: "Validate Docker Build"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/docker-build-validation.yml validate-docker-build"
+  - name: "Better Auth integration tests"
+    trigger: "always"
+    boxes: [unmapped]
+    source: ".github/workflows/integration-tests.yml integration"
+  - name: "labeler"
+    trigger: "always"
+    boxes: [none]
+    source: ".github/workflows/labeler.yml labeler"
+  - name: "Sync the release branch to Linear"
+    trigger: "push: release branches"
+    boxes: [none]
+    source: ".github/workflows/linear-release-cut.yml linear-release-cut"
+  - name: "Run a release command by hand"
+    trigger: "manual (workflow_dispatch)"
+    boxes: [none]
+    source: ".github/workflows/linear-release-cut.yml linear-release-dispatch"
+  - name: "sync-labels"
+    trigger: "always"
+    boxes: [none]
+    source: ".github/workflows/pr-label-sync.yml sync-labels"
+  - name: "PR title"
+    trigger: "always"
+    boxes: [none]
+    source: ".github/workflows/semantic-pull-requests.yml validate-pr"
+  - name: "Validate Translation Keys"
+    trigger: "always"
+    boxes: [lint]
+    source: ".github/workflows/translation-check.yml validate-translations"
+
+unmapped:
+  - what: Playwright end-to-end tests (apps/web/playwright, playwright test)
+    source: ".github/workflows/e2e.yml build"
+    reason: "Need the whole app and its services running; QA is skipped for Formbricks."
+  - what: deployment checks (apps/deployment-check/checks/*.spec.ts, playwright test)
+    source: "apps/deployment-check/package.json scripts.check"
+    reason: Playwright checks of a deployed instance, not of a change.
+  - what: Better Auth integration tests (cd apps/web && pnpm test:integration)
+    source: ".github/workflows/integration-tests.yml integration"
+    reason: Need a real Postgres, Redis and SpiceDB (docker) next to the tests.
+  - what: database migration drift (pnpm --filter @formbricks/database check:migration-drift)
+    source: ".github/workflows/lint.yml Check database migration drift"
+    reason: Needs a Postgres shadow database.
+  - what: AuthZed schema validation (bash authzed/validate.sh)
+    source: ".github/workflows/pr.yml validate-authzed-schema"
+    reason: Needs the zed binary or docker; the run image has neither.
+  - what: API v3 contract tests (schemathesis against a running app)
+    source: ".github/workflows/api-v3-contract-tests.yml contract-tests"
+    reason: Need the app, Postgres, SpiceDB and Cube running.
+  - what: Helm chart validation and Envoy integration on kind (charts/formbricks)
+    source: ".github/workflows/helm-chart-validation.yml validate"
+    reason: Needs helm and a kind cluster.
+  - what: Docker image builds, smoke tests and scans (docker/, docker/cube-image, apps/web/Dockerfile)
+    source: ".github/workflows/docker-build-validation.yml validate-docker-build"
+    reason: Need docker; release-time checks of the images, not of a change.
+  - what: CodeRabbit config validation
+    source: ".github/workflows/coderabbit-config-validation.yml validate"
+    reason: Checks a bot's config file against its hosted schema.
+  - what: SonarQube scan and coverage thresholds (pnpm test:coverage)
+    source: ".github/workflows/sonarqube.yml sonarqube"
+    reason: Needs the SonarCloud token; coverage thresholds are checked on the merged suite only.
+  - what: Storybook (apps/storybook) and Chromatic
+    source: ".github/workflows/chromatic.yml chromatic"
+    reason: No unit tests by policy; visual review runs on Chromatic with its token.
+  - what: shell scripts (.devcontainer, .github/actions, .github/scripts, apps/deployment-check, apps/web, authzed, charts/formbricks, docker, docker/cube-image, scripts)
+    source: "scripts/setup-dev-env.sh"
+    reason: No check or runner in the repository lints them; scripts/*.test.ts cover some through the root script tests.
+  - what: "compose helper and optional services (authzed-db-bootstrap, spicedb-migrate, authzed-cli, authzed-ui, rustfs-perms, rustfs-init, hub-db-create, hub-migrate, hub-worker, taxonomy, vllm, formbricks-migrate, authzed-ops, authzed-initialize)"
+    source: "docker-compose.dev.yml services"
+    reason: One-shot setup containers, profile-only tools, or the app's own image; the services they serve are listed.
+  - what: docs/api-v3-reference (1 python file)
+    source: "docs/api-v3-reference"
+    reason: A helper of the reference docs; no check or runner covers it.
