@@ -742,6 +742,8 @@ public struct RunGroupModel: Equatable, Identifiable {
             return (.failed, back.map { "back to \($0)" } ?? payload.reason?.trimmingWhitespace().nonEmpty)
         case "paused": return (.paused, "waiting on your answer")
         case "skipped": return (.skipped, payload.reason?.trimmingWhitespace().nonEmpty)
+        // A step of the central list whose box the repository's manifest leaves empty: it ran nothing.
+        case "empty": return (.skipped, payload.reason?.trimmingWhitespace().nonEmpty.map { "nothing to run: \($0)" } ?? "nothing to run")
         default: return (.done, payload.reason?.trimmingWhitespace().nonEmpty)
         }
     }

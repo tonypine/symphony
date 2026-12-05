@@ -180,7 +180,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       skipped: outcome.counts.skipped + outcome.counts.excluded,
       duration_ms: outcome.duration_ms,
       files: outcome.ran,
-      failed_files: failed_files(outcome)
+      failed_files: TestRunner.failed_files(outcome)
     }
 
     actor = {:agent, Map.get(context, :run_id), Map.get(context, :run_kind)}
@@ -193,18 +193,6 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         Logger.warning("run_tests could not record tests.ran issue_id=#{ticket.issue_id}: #{inspect(reason)}")
         nil
     end
-  end
-
-  # The files that ran with a failure of their own: a failure's `file:line` names its file (relative to the
-  # runner's directory, or to the workspace); the failures of a call with one file ran are that file's.
-  defp failed_files(%{ran: [only], failures: [_ | _]}), do: [only]
-  defp failed_files(%{ran: ran, failures: failures}), do: Enum.filter(ran, fn file -> Enum.any?(failures, &names_file?(&1.location, file)) end)
-
-  defp names_file?(nil, _file), do: false
-
-  defp names_file?(location, file) do
-    path = location |> String.split(":") |> hd()
-    path != "" and (String.ends_with?(file, "/" <> path) or String.ends_with?(path, "/" <> file) or path == file)
   end
 
   defp response(outcome, event_id) do

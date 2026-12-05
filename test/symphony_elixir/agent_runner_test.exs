@@ -221,7 +221,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:session_started, 2}
     assert_receive {:turn, 2, 2, retry_prompt}
     assert retry_prompt =~ "This turn is the `code` step"
-    assert retry_prompt =~ "The `types` step (Types) failed"
+    assert retry_prompt =~ "The `types` step (Types and slow checks) failed"
     assert retry_prompt =~ "error: undefined function boom/0"
     assert retry_prompt =~ "Symphony runtime context:"
 
@@ -238,21 +238,21 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     completed = for %{type: "step.completed", payload: payload} <- step_events(), do: {payload.step_id, payload.outcome, Map.get(payload, :returns_to)}
 
-    # The manifest has no install command, no format, lint or generated check and no wider run, and no
-    # test file changed: those steps are skipped.
+    # The manifest has no install command, no format, lint or generated check and no wider run:
+    # those steps are empty. No test file changed and no test failed: those tiers are skipped.
     assert completed == [
-             {"prepare", "skipped", nil},
+             {"prepare", "empty", nil},
              {"code", "passed", nil},
-             {"fast_checks", "skipped", nil},
+             {"fast_checks", "empty", nil},
              {"types", "failed", "code"},
              {"code", "passed", nil},
-             {"fast_checks", "skipped", nil},
+             {"fast_checks", "empty", nil},
              {"types", "passed", nil},
-             {"build", "skipped", nil},
+             {"build", "empty", nil},
              {"tests_last_failures", "skipped", nil},
              {"tests_changed", "skipped", nil},
              {"tests_related", "passed", nil},
-             {"tests_wider", "skipped", nil},
+             {"tests_wider", "empty", nil},
              {"plan_checks", "passed", nil},
              {"handoff", "passed", nil}
            ]
@@ -282,8 +282,21 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_received {:session_started, 1}
     refute_received {:session_started, 2}
 
-    skipped = for %{type: "step.completed", payload: %{outcome: "skipped"} = payload} <- step_events(), do: payload.step_id
-    assert skipped == ~w(prepare fast_checks types build tests_last_failures tests_changed tests_related tests_wider)
+    ended =
+      for %{type: "step.completed", payload: %{outcome: outcome, step_id: step_id}} <- step_events(),
+          outcome in ["skipped", "empty"],
+          do: {step_id, outcome}
+
+    assert ended == [
+             {"prepare", "empty"},
+             {"fast_checks", "empty"},
+             {"types", "skipped"},
+             {"build", "empty"},
+             {"tests_last_failures", "skipped"},
+             {"tests_changed", "skipped"},
+             {"tests_related", "skipped"},
+             {"tests_wider", "empty"}
+           ]
   end
 
   test "a run starts from the ticket it was given: its prompt carries the record's description (TP-1708)", ctx do
@@ -380,7 +393,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     ran =
       for %{type: "step.completed", payload: %{outcome: outcome, step_id: step_id}} <- step_events(),
-          outcome != "skipped",
+          outcome not in ["skipped", "empty"],
           do: {step_id, outcome}
 
     assert ran == [{"code", "passed"}, {"types", "passed"}, {"tests_related", "passed"}, {"plan_checks", "passed"}, {"handoff", "passed"}]
@@ -641,7 +654,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:turn_resumes, 2, nil}
     assert :ok = Task.await(task, 10_000)
 
-    assert [{"code", "passed"}, {"fast_checks", "skipped"}, {"types", "passed"} | _rest] =
+    assert [{"code", "passed"}, {"fast_checks", "empty"}, {"types", "passed"} | _rest] =
              for(%{type: "step.completed", payload: p} <- step_events(), do: {p.step_id, p.outcome})
   end
 
@@ -672,7 +685,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert_receive {:turn, 1, 1, prompt}, 5_000
     assert prompt =~ "This turn is the `code` step"
     assert prompt =~ "Symphony restarted (to install an update) between this run's steps"
-    assert prompt =~ "The `types` step (Types) failed"
+    assert prompt =~ "The `types` step (Types and slow checks) failed"
     assert_receive {:turn_resumes, 1, nil}
 
     assert_receive {:run_step, @issue_id, {:turn_wanted, runner, %{id: "handoff"}}}, 5_000
@@ -737,7 +750,7 @@ defmodule SymphonyElixir.AgentRunnerTest do
     refute_received {:run_step, @issue_id, _notice}
 
     assert [%{payload: %{step_id: "code"}}] = for(%{type: "step.started"} = event <- step_events(), do: event)
-    assert [%{payload: %{step_id: "prepare", outcome: "skipped"}}, %{payload: failed, actor: %{kind: :machine}}] = step_completed()
+    assert [%{payload: %{step_id: "prepare", outcome: "empty"}}, %{payload: failed, actor: %{kind: :machine}}] = step_completed()
     assert %{step_id: "code", outcome: "failed", returns_to: "code", returns_to_title: "Write the code"} = failed
     assert failed.reason == "The agent ended two turns of the Write the code step without recording how it ended."
     assert TicketEvents.query(@issue_id, types: ["note"]) == []

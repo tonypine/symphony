@@ -495,6 +495,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp step_outcome("paused", payload), do: {"Paused on your answer", [text(payload, :title)]}
 
+  defp step_outcome("empty", payload) do
+    {name, detail} = step_name(payload, "", "Step")
+    {name <> " had nothing to run" <> suffix(": ", text(payload, :reason)), detail}
+  end
+
   defp step_outcome("skipped", payload) do
     case step_name(payload, "", "Step") do
       {name, []} -> {name <> " skipped" <> suffix(": ", text(payload, :reason)), []}

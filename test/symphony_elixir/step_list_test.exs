@@ -62,9 +62,7 @@ defmodule SymphonyElixir.StepListTest do
     assert %Step{box: :tests, tier: :related} = step!(steps, "tests_related")
     assert %Step{box: :wider, tier: :wider} = step!(steps, "tests_wider")
     assert %Step{box: nil, tier: nil} = step!(steps, "window_tests")
-    assert StepList.boxes(step!(steps, "fast_checks")) == [:format, :lint]
-    assert StepList.boxes(step!(steps, "types")) == [:types]
-    assert StepList.boxes(step!(steps, "code")) == []
+    assert StepList.checks(step!(steps, "code")) == []
   end
 
   test "Window tests are a step only for a manifest that declares a desktop app" do
@@ -79,7 +77,7 @@ defmodule SymphonyElixir.StepListTest do
   end
 
   test "a box the manifest leaves empty keeps its step, which is empty, never passed" do
-    manifest = with_toolchain(lint: [%{"check" => "credo", "files" => ["lib/**"], "tool" => "credo", "source" => "s"}])
+    manifest = with_toolchain(lint: [%{"check" => "credo", "files" => ["lib/**"], "cost" => "fast", "tool" => "credo", "source" => "s"}])
     steps = StepList.steps(:implementation, manifest)
 
     assert "types" in ids(steps)
@@ -93,18 +91,35 @@ defmodule SymphonyElixir.StepListTest do
     no_toolchain = %RepoManifest{version: 5, toolchains: []}
     assert StepList.empty?(step!(steps, "fast_checks"), no_toolchain)
 
-    assert StepList.skip_reason(step!(steps, "types"), manifest, ["lib/a.ex"], []) ==
-             "empty: the repository's manifest has no types check"
+    assert StepList.empty_reason(step!(steps, "types"), manifest) == "the repository's manifest has no types or slow format or lint check"
+    assert StepList.empty_reason(step!(steps, "tests_wider"), manifest) == "the repository's manifest has no wider test run"
+    assert StepList.empty_reason(step!(steps, "fast_checks"), manifest) == nil
 
-    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], []) ==
-             "empty: the repository's manifest has no wider test run"
+    # An empty step is the empty reason's, never a skip's.
+    assert StepList.skip_reason(step!(steps, "types"), manifest, ["lib/a.ex"], []) == nil
+  end
+
+  test "the code loop runs only the fast format and lint checks; the slow ones run in the types step" do
+    slow_lint = %{"check" => "mix credo --strict", "files" => ["lib/**/*.ex"], "cost" => "slow", "tool" => "credo", "source" => "s"}
+    manifest = with_toolchain(lint: [slow_lint])
+    steps = StepList.steps(:implementation, manifest)
+    fast = step!(steps, "fast_checks")
+    types = step!(steps, "types")
+
+    assert %Step{title: "Types and slow checks"} = types
+    assert StepList.empty?(fast, manifest)
+    refute StepList.empty?(types, manifest)
+    assert StepList.command_lines(fast, manifest, ["lib/a.ex"], []) == []
+    assert StepList.command_lines(types, manifest, ["lib/a.ex"], []) == ["mix credo --strict"]
+    assert StepList.checks(fast) == [format: "fast", lint: "fast"]
+    assert StepList.checks(types) == [types: nil, format: "slow", lint: "slow"]
   end
 
   test "a box step runs when an entry of its box applies to the changed files on the run's host" do
     manifest =
       with_toolchain(
-        format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**/*.ex"], "tool" => "mix-format", "source" => "s"}],
-        types: [%{"check" => "swift build", "files" => ["macos/**/*.swift"], "hosts" => ["macos"], "tool" => "swift", "source" => "s"}],
+        format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"}],
+        types: [%{"check" => "swift build", "files" => ["macos/**/*.swift"], "hosts" => ["macos"], "cost" => "slow", "tool" => "swift", "source" => "s"}],
         tests: [%{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test", "tool" => "exunit", "source" => "s"}],
         wider: [%{"run" => "scripts/test-parts.sh", "when" => ["lib/core/**"], "source" => "s"}]
       )
@@ -143,7 +158,7 @@ defmodule SymphonyElixir.StepListTest do
 
     bare = with_toolchain([])
     assert StepList.empty?(prepare, bare)
-    assert StepList.skip_reason(prepare, bare, [], []) == "empty: the repository's manifest has no install or prepare command"
+    assert StepList.empty_reason(prepare, bare) == "the repository's manifest has no install or prepare command"
   end
 
   test "only the coding kinds have the central list" do

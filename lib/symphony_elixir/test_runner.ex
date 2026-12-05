@@ -112,6 +112,22 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   @doc """
+  The files of `outcome` that ran with a failure of their own: a failure's `file:line` names its
+  file (relative to the runner's directory, or to the workspace); the failures of a run given one
+  file are that file's.
+  """
+  @spec failed_files(outcome()) :: [String.t()]
+  def failed_files(%{ran: [only], failures: [_ | _]}), do: [only]
+  def failed_files(%{ran: ran, failures: failures}), do: Enum.filter(ran, fn file -> Enum.any?(failures, &names_file?(&1.location, file)) end)
+
+  defp names_file?(nil, _file), do: false
+
+  defp names_file?(location, file) do
+    path = location |> String.split(":") |> hd()
+    path != "" and (String.ends_with?(file, "/" <> path) or String.ends_with?(path, "/" <> file) or path == file)
+  end
+
+  @doc """
   The commands `run/4` would run for `tier` and `files`, as the manifest writes them (placeholders
   unbound), in order; none when the tier is empty. `opts` as `run/4`'s (`:host`, `:last_failures`).
   """

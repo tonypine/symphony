@@ -43,7 +43,7 @@ defmodule SymphonyElixir.Conductor.Blocks do
   @caption_max 80
   @title_max 100
   @line_max 200
-  @step_outcomes ["passed", "failed", "skipped"]
+  @step_outcomes ["passed", "failed", "skipped", "empty"]
   @normal_path ["In Progress", "Code Review", "QA", "Merging", "Done"]
   @terminal ["Done", "Canceled", "Cancelled"]
   @verdict_kinds %{"Code Review" => "code_review", "QA" => "qa"}

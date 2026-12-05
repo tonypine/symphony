@@ -20,7 +20,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
   # A manifest whose one check applies to `@changed`: a Rework run's list with it.
   @format_only %RepoManifest{
     version: 5,
-    toolchains: [%Toolchain{host: :linux, format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**"], "tool" => "mix-format", "source" => "s"}]}]
+    toolchains: [%Toolchain{host: :linux, format: [%{"check" => "mix format --check-formatted", "files" => ["lib/**"], "cost" => "fast", "tool" => "mix-format", "source" => "s"}]}]
   }
 
   setup do
@@ -265,8 +265,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
   end
 
   describe "a box step of the central list" do
-    # Elixir checks at the root and Go checks in `tools/`, each with a changed file, an Elixir test
-    # runner and an install command; no generated check and no wider run.
+    # Elixir checks at the root and Go checks in `tools/`, each with a changed file, a slow lint
+    # check, an Elixir test runner and an install command; no generated check and no wider run.
     @box_manifest %RepoManifest{
       version: 5,
       toolchains: [
@@ -278,7 +278,10 @@ defmodule SymphonyElixir.PhaseStepsTest do
             %{"name" => "mix format", "check" => "mix format --check-formatted", "files" => ["**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"},
             %{"name" => "gofmt", "check" => "gofmt -l {files}", "dir" => "tools", "files" => ["tools/**/*.go"], "cost" => "fast", "tool" => "other", "source" => "s"}
           ],
-          lint: [%{"name" => "go vet", "check" => "go vet ./...", "dir" => "tools", "files" => ["tools/**/*.go"], "cost" => "fast", "tool" => "other", "source" => "s"}],
+          lint: [
+            %{"name" => "go vet", "check" => "go vet ./...", "dir" => "tools", "files" => ["tools/**/*.go"], "cost" => "fast", "tool" => "other", "source" => "s"},
+            %{"name" => "credo", "check" => "mix credo --strict {files}", "files" => ["lib/**/*.ex"], "cost" => "slow", "tool" => "other", "source" => "s"}
+          ],
           types: [
             %{"name" => "compile", "check" => "mix compile --warnings-as-errors", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-compile", "source" => "s"},
             %{"name" => "dialyzer", "check" => "mix dialyzer", "files" => ["lib/**/*.ex"], "cost" => "slow", "tool" => "other", "source" => "s"}
@@ -307,7 +310,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     defp box_runs, do: Enum.reject(ran_commands([]), &(elem(&1, 0) =~ "merge-base"))
 
-    test "the format and lint checks pass when every one that applies passes, each run from its entry's directory and changing no file", ctx do
+    test "the fast format and lint checks pass when every one that applies passes, each run from its entry's directory and changing no file; a slow one waits for the types step", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 
       assert run_box(context, "fast_checks") == :passed
@@ -319,11 +322,12 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{payload: %{command: "mix format --check-formatted && gofmt -l {files} && go vet ./..."}}] = events("step.started")
     end
 
-    test "the types step runs every types check that applies, fast or slow", ctx do
+    test "the types step runs every types check that applies, fast or slow, and the slow format and lint checks", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 
       assert run_box(context, "types") == :passed
-      assert Enum.map(box_runs(), &elem(&1, 0)) == ["mix compile --warnings-as-errors", "mix dialyzer"]
+      assert Enum.map(box_runs(), &elem(&1, 0)) == ["mix compile --warnings-as-errors", "mix dialyzer", "mix credo --strict lib/a.ex"]
+      assert %ListStep{title: "Types and slow checks"} = step(context.steps, "types")
     end
 
     test "a finding fails back to the code with the findings as its output, a check that did not run listed beside them", ctx do
@@ -394,6 +398,26 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert ["run-tests test/old_test.exs"] = Enum.map(box_runs(), &elem(&1, 0))
     end
 
+    test "the last failures' tier is skipped on the first pass and runs the files a failed tier failed on the next", ctx do
+      results = :counters.new(1, [])
+      # The changed tests fail once; every later run passes.
+      context =
+        box_context(ctx, fn _command ->
+          :counters.add(results, 1, 1)
+          if :counters.get(results, 1) == 1, do: {:ok, {"boom\n", 2}}, else: {:ok, {"", 0}}
+        end)
+
+      assert run_box(context, "tests_last_failures") == :skipped
+      assert {:failed, _output} = run_box(context, "tests_changed")
+      assert [%{payload: %{step_id: "tests_changed", failed_files: ["test/a_test.exs"]}} | _rest] = Enum.reverse(events("step.completed"))
+
+      assert run_box(context, "tests_last_failures") == :passed
+      assert Enum.map(box_runs(), &elem(&1, 0)) == ["run-tests test/a_test.exs", "run-tests test/a_test.exs"]
+
+      # Once a tier passed after it, nothing failed last: the tier is skipped again.
+      assert run_box(context, "tests_last_failures") == :skipped
+    end
+
     test "prepare runs the manifest's install commands in the workspace", ctx do
       context = box_context(ctx, fn "mise install" -> {:ok, {"installed\n", 0}} end)
 
@@ -401,13 +425,15 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [{"mise install", _env}] = box_runs()
     end
 
-    test "a box the manifest leaves empty is skipped as empty, never passed; one with nothing for the changed files is skipped saying so", ctx do
+    test "a box the manifest leaves empty ends as empty, never passed or skipped; one with nothing for the changed files is skipped saying so", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 
       for id <- ["build", "tests_wider"], do: assert(run_box(context, id) == :skipped)
 
-      assert [%{payload: %{step_id: "build", outcome: "skipped", reason: "empty: the repository's manifest has no generated check"}}, %{payload: %{reason: "empty: " <> _}}] =
-               events("step.completed")
+      assert [
+               %{payload: %{step_id: "build", outcome: "empty", reason: "the repository's manifest has no generated check"}},
+               %{payload: %{step_id: "tests_wider", outcome: "empty", reason: "the repository's manifest has no wider test run"}}
+             ] = events("step.completed")
 
       RunStore.clear()
       readme = %{context | changes: %{changed: ["README.md"], existing: ["README.md"], tests: []}}

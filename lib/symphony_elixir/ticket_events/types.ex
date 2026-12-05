@@ -123,8 +123,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `effort` and `session`, and `model_ignored` (with `model_ignored_reason`) when a run on a fallback
   provider kept its own model (`SymphonyElixir.QaAgent.Steps`). `step.completed` says how the step ended (`outcome`): `passed`; `failed`,
   with the step the run goes back to (`returns_to`, and its title in `returns_to_title`) and why (`reason`); `paused`,
-  with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); or `skipped`, with
-  why (`reason`); and how long it took (`duration_ms`). Those fields are `conditional`: each is
+  with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
+  why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
+  empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
+  the central list names the test files that failed (`failed_files`). Those fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
   (`SymphonyElixir.Artifacts`) on its `step.completed`; an agent step's slice of the session
@@ -417,7 +419,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     idempotency: :writer
   }
 
-  @step_outcomes ~w(passed failed paused skipped)
+  @step_outcomes ~w(passed failed paused skipped empty)
   @step [step_id: {:string, 200}, title: {:string, 200}, mode: {:enum, @step_modes}]
   # An agent records only a delegated step; Symphony records the machine and orchestrated ones.
   @agent_steps [mode: ["delegated"]]
@@ -706,6 +708,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
           question_id: :string,
           reason: {:string, 300},
           duration_ms: :non_neg_integer,
+          failed_files: {:list, {:string, 500}, 100},
           result: @step_answer,
           results: {:list, {:map, [step: :non_neg_integer] ++ @step_answer_fields}, 20},
           plan:
@@ -738,7 +741,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
                 base: {:optional, {:map, [exit_status: :non_neg_integer, printed: {:optional, {:string, 1_200}}]}}
               ]}, 10}
         ] ++ @signal,
-      conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused"]}],
+      conditional: [returns_to: {:outcome, "failed"}, question_id: {:outcome, "paused"}, reason: {:outcome, "skipped", ["failed", "paused", "empty"]}],
       agent_values: @agent_steps,
       idempotency: :writer
     },

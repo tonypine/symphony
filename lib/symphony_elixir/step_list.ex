@@ -5,8 +5,9 @@ defmodule SymphonyElixir.StepList do
   supplies only the commands, through its manifest's boxes (`SymphonyElixir.RepoManifest`).
 
   An Implementation run prepares the workspace (`prepare`: the toolchain's `install` and `prepare`
-  commands), writes the code (`code`, delegated), runs the code loop's checks on the changed files
-  (`fast_checks`: the `format` and `lint` boxes), then the end gate: the `types` box, the build
+  commands), writes the code (`code`, delegated), runs the code loop's fast checks on the changed
+  files (`fast_checks`: the `format` and `lint` entries whose `cost` is `fast`), then the end gate:
+  the `types` box with the slow `format` and `lint` entries (`types`), the build
   (`build`: the `generated` box) and the tests in four tiers (`tests_last_failures`,
   `tests_changed`, `tests_related`, `tests_wider`, `SymphonyElixir.TestRunner`), the window tests
   of a repository whose manifest declares a desktop app (`window_tests`, `desktop_app?/1`), the
@@ -18,7 +19,7 @@ defmodule SymphonyElixir.StepList do
   A step bound to a box runs when an entry of that box applies to the changed files on the run's
   host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
   `SymphonyElixir.TestRunner.planned_commands/4`); a box the manifest leaves empty keeps its step,
-  which the walker skips as empty (`empty?/2`), never as passed.
+  which the walker ends as empty (`empty_reason/2`), never as passed or skipped.
   """
 
   alias SymphonyElixir.{RepoManifest, RunKind, StaticChecks, TestRunner}
@@ -26,10 +27,14 @@ defmodule SymphonyElixir.StepList do
   alias SymphonyElixir.StepList.Step
 
   @desktop_platforms ~w(macos windows linux)
-  @static_boxes %{fast: [:format, :lint], types: [:types], generated: [:generated]}
+  @static_checks %{
+    fast: [format: "fast", lint: "fast"],
+    types: [types: nil, format: "slow", lint: "slow"],
+    generated: [generated: nil]
+  }
   @empty_words %{
-    fast: "format or lint check",
-    types: "types check",
+    fast: "fast format or lint check",
+    types: "types or slow format or lint check",
     generated: "generated check",
     tests: "test runner",
     wider: "wider test run"
@@ -64,9 +69,12 @@ defmodule SymphonyElixir.StepList do
     |> Enum.any?(&(is_map(&1) and &1["kind"] == "frontend" and &1["platform"] in @desktop_platforms))
   end
 
-  @doc "The static-check boxes of the manifest a step runs (`SymphonyElixir.StaticChecks`); none for any other step."
-  @spec boxes(Step.t()) :: [StaticChecks.box()]
-  def boxes(%Step{box: box}), do: Map.get(@static_boxes, box, [])
+  @doc """
+  The static checks of the manifest a step runs (`SymphonyElixir.StaticChecks`): each box with the
+  `cost` of its entries that run (nil for any); none for any other step.
+  """
+  @spec checks(Step.t()) :: [{StaticChecks.box(), String.t() | nil}]
+  def checks(%Step{box: box}), do: Map.get(@static_checks, box, [])
 
   @doc """
   Whether `step` has nothing to run in `manifest` at all, whatever changed: a box step whose box
@@ -85,21 +93,23 @@ defmodule SymphonyElixir.StepList do
     end
   end
 
+  @doc "Why `step` is empty in `manifest` (`empty?/2`): what the manifest lacks; nil when it is not."
+  @spec empty_reason(Step.t(), RepoManifest.t()) :: String.t() | nil
+  def empty_reason(%Step{} = step, %RepoManifest{} = manifest) do
+    if empty?(step, manifest), do: "the repository's manifest has no #{empty_words(step)}"
+  end
+
   @doc """
-  Why `step` does not run for `files` (the changed files, relative to the workspace) on the run's
-  host, or nil when it runs: `"empty: ..."` for a step `empty?/2` says has nothing to run, else
-  that no entry of its box applies to the changed files. `opts`: `:host` (`:linux` or `:macos`,
-  default the toolchain's) and `:last_failures` (the test files the last run failed). A step of
-  Symphony's own or an agent step is never the manifest's to skip.
+  Why `step`, not empty (`empty_reason/2`), does not run for `files` (the changed files, relative
+  to the workspace) on the run's host: no entry of its box applies to them; nil when it runs or is
+  empty. `opts`: `:host` (`:linux` or `:macos`, default the toolchain's) and `:last_failures` (the
+  test files the last run failed). A step of Symphony's own or an agent step is never the
+  manifest's to skip.
   """
   @spec skip_reason(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: String.t() | nil
   def skip_reason(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
-    cond do
-      not manifest_step?(step) -> nil
-      empty?(step, manifest) -> "empty: the repository's manifest has no #{empty_words(step)}"
-      command_lines(step, manifest, files, opts) == [] -> not_applying(step)
-      true -> nil
-    end
+    if manifest_step?(step) and not empty?(step, manifest) and command_lines(step, manifest, files, opts) == [],
+      do: not_applying(step)
   end
 
   @doc """
@@ -122,8 +132,8 @@ defmodule SymphonyElixir.StepList do
     do: TestRunner.planned_commands(toolchain, tier, files, opts)
 
   defp applying_commands(%Step{} = step, toolchain, files, opts) do
-    for box <- boxes(step),
-        entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.get(opts, :host)),
+    for {box, cost} <- checks(step),
+        entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.get(opts, :host), cost: cost),
         do: entry["check"] || entry["fix"] || entry["run"]
   end
 
@@ -137,7 +147,10 @@ defmodule SymphonyElixir.StepList do
   defp entries(%Step{id: "prepare"}, toolchain), do: toolchain.install ++ toolchain.prepare
   defp entries(%Step{box: :tests}, toolchain), do: toolchain.tests
   defp entries(%Step{box: :wider}, toolchain), do: toolchain.wider
-  defp entries(%Step{} = step, toolchain), do: Enum.flat_map(boxes(step), &Map.fetch!(toolchain, &1))
+
+  defp entries(%Step{} = step, toolchain) do
+    for {box, cost} <- checks(step), entry <- Map.fetch!(toolchain, box), cost in [nil, entry["cost"]], do: entry
+  end
 
   defp empty_words(%Step{id: "prepare"}), do: "install or prepare command"
   defp empty_words(%Step{box: box}), do: Map.fetch!(@empty_words, box)
@@ -147,13 +160,13 @@ defmodule SymphonyElixir.StepList do
   defp not_applying(%Step{box: box}), do: "no #{box} check of the repository's manifest applies to the changed files"
 
   defp coding_steps(manifest, agent_step) do
-    [code_step(agent_step) | checks(agent_step)] ++
+    [code_step(agent_step) | check_steps(agent_step)] ++
       window_tests(manifest, agent_step) ++
       [plan_checks(agent_step), handoff("Hand off: push and open the pull request")]
   end
 
   defp ci_fix_steps(manifest) do
-    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | checks("fix")] ++
+    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | check_steps("fix")] ++
       [
         %Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}
         | window_tests(manifest, "fix")
@@ -168,10 +181,10 @@ defmodule SymphonyElixir.StepList do
 
   defp findings, do: %Step{id: "findings", title: "Read the open findings", mode: "machine", timeout_ms: 60_000, on_fail: "code"}
 
-  defp checks(agent_step) do
+  defp check_steps(agent_step) do
     [
       %Step{id: "fast_checks", title: "Format and lint", mode: "machine", box: :fast, timeout_ms: 600_000},
-      %Step{id: "types", title: "Types", mode: "machine", box: :types, timeout_ms: 1_800_000},
+      %Step{id: "types", title: "Types and slow checks", mode: "machine", box: :types, timeout_ms: 1_800_000},
       %Step{id: "build", title: "Build", mode: "machine", box: :generated, timeout_ms: 900_000},
       %Step{id: "tests_last_failures", title: "Tests that failed last", mode: "machine", box: :tests, tier: :last_failures, timeout_ms: 1_800_000},
       %Step{id: "tests_changed", title: "Changed tests", mode: "machine", box: :tests, tier: :changed, timeout_ms: 1_800_000},

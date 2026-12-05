@@ -887,7 +887,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
 
       completed = Types.shape("step.completed")
       assert completed =~ "returns_to?: string(200) (required when outcome is failed)"
-      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused)"
+      assert completed =~ "reason?: string(300) (required when outcome is skipped, allowed when failed or paused or empty)"
       assert completed =~ "result?: step_answer,"
       assert completed =~ "[{step: integer, status: pass|fail|blocked|skipped|unprovable|plan_mismatch, expected?: string(1500)"
       assert completed =~ "(at most 30)"
@@ -905,7 +905,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert Types.shape("hold.set") =~ "waits_on?: object"
       assert %{name: "mode", agent_values: ["delegated"], values: ~w(machine orchestrated delegated)} = Enum.find(Types.schema("step.started").required, &(&1.name == "mode"))
 
-      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused"]} =
+      assert %{required_when: %{field: "outcome", equals: "skipped"}, allowed_when: ["failed", "paused", "empty"]} =
                Enum.find(Types.schema("step.completed").optional, &(&1.name == "reason"))
     end
   end

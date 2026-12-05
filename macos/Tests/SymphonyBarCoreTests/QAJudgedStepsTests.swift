@@ -67,6 +67,9 @@ final class QAJudgedStepsTests: XCTestCase {
         XCTAssertEqual(RunGroupModel.completion(payload(page(#""outcome":"passed","result":{"status":"plan_mismatch"}"#))).0, .done)
         XCTAssertEqual(RunGroupModel.completion(payload(page(#""outcome":"failed","returns_to":"code""#))).0, .failed)
         XCTAssertEqual(RunGroupModel.completion(payload(page(#""outcome":"skipped","result":{"status":"fail"}"#))).0, .skipped)
+        let empty = RunGroupModel.completion(payload(page(#""outcome":"empty","reason":"the repository's manifest has no generated check""#)))
+        XCTAssertEqual(empty.0, .skipped)
+        XCTAssertEqual(empty.1, "nothing to run: the repository's manifest has no generated check")
         XCTAssertEqual(RunGroupModel.completion(payload(page(#""outcome":"passed","result":{"status":"Blocked"}"#))).0, .blocked)
     }
 

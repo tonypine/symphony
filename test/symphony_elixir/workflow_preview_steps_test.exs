@@ -48,7 +48,11 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
 
     assert steps =~
              "3. `fast_checks` Format and lint · machine · times out after 10 min · on failure returns to `code`\n" <>
-               "   - the manifest's `format` and `lint` checks that apply to the changed files\n"
+               "   - the manifest's fast `format` and fast `lint` checks that apply to the changed files\n"
+
+    assert steps =~
+             "4. `types` Types and slow checks · machine · times out after 30 min · on failure returns to `code`\n" <>
+               "   - the manifest's `types` and slow `format` and slow `lint` checks that apply to the changed files\n"
 
     assert steps =~ "5. `build` Build · machine · times out after 15 min · on failure returns to `code`\n   - the manifest's `generated` checks"
     assert steps =~ "6. `tests_last_failures` Tests that failed last · machine · times out after 30 min · on failure returns to `code`\n   - the manifest's test runners, last_failures tier"

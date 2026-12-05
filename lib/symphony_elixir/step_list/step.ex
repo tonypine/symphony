@@ -9,7 +9,8 @@ defmodule SymphonyElixir.StepList.Step do
   (`SymphonyElixir.Config.Schema.Phases.Step`) has them.
 
   A machine step carries no command: it is bound to a box of the repository's manifest (`box`:
-  `:fast` for the code loop's format and lint checks, `:types`, `:generated`, `:tests`, `:wider`)
+  `:fast` for the code loop's fast format and lint checks, `:types` for the types checks with the
+  slow format and lint checks, `:generated`, `:tests`, `:wider`)
   and, for the tests, to a tier (`tier`, `SymphonyElixir.TestRunner.tier/0`), and runs the
   manifest's commands for it. A machine step with no box is one of Symphony's own (`prepare`,
   `findings`, `window_tests`, `failed_check`, `plan_checks`).
@@ -31,7 +32,7 @@ defmodule SymphonyElixir.StepList.Step do
             session: nil,
             repeat: nil
 
-  @typedoc "A box of the manifest a machine step runs: `:fast` is the format and lint boxes."
+  @typedoc "A box of the manifest a machine step runs: `:fast` is the fast format and lint entries, `:types` the types box with the slow ones."
   @type box :: :fast | :types | :generated | :tests | :wider
 
   @type t :: %__MODULE__{

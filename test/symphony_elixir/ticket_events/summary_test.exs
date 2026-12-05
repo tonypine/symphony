@@ -408,6 +408,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert completed.(%{outcome: "passed"}) == %{title: "Build passed", detail: nil}
       assert completed.(%{outcome: "paused", question_id: "q-1"}) == %{title: "Paused on your answer", detail: "Build"}
       assert completed.(%{title: "Checks", outcome: "skipped", reason: "no Elixir changed"}) == %{title: "Checks skipped: no Elixir changed", detail: nil}
+
+      assert completed.(%{outcome: "empty", reason: "the repository's manifest has no generated check"}) ==
+               %{title: "Build had nothing to run: the repository's manifest has no generated check", detail: nil}
+
       assert completed.(%{outcome: "failed", returns_to: "code", duration_ms: 45_000}) == %{title: "Build failed after 45 s: back to step code", detail: nil}
       assert completed.(%{outcome: "failed"}) == %{title: "Build failed", detail: nil}
     end

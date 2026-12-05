@@ -105,6 +105,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @question_lines 6
   @question_chars 400
   @command_max 2_000
+  @failed_files_max 100
   @ended "end"
   @ended_title "the end of the run"
   @asker_name "Symphony"
@@ -439,15 +440,24 @@ defmodule SymphonyElixir.PhaseSteps do
   # One attempt of a machine step: `:passed`, `:skipped`, `{:failed, output}`, `{:again, output}`
   # (no result, under the cap) or `{:paused, question_id}` (no result at the cap).
   defp run_machine(%_{} = step, context, attempt) do
-    case skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) do
-      nil ->
-        execute(step, context, attempt)
+    cond do
+      reason = empty_reason(step, context) ->
+        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [])
+        :skipped
 
-      reason ->
+      reason = skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) ->
         record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [])
         :skipped
+
+      true ->
+        execute(step, context, attempt)
     end
   end
+
+  # A step of the central list whose box the repository's manifest leaves empty ends as `empty`:
+  # never passed, and not skipped for what changed (`StepList.empty_reason/2`).
+  defp empty_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest}), do: StepList.empty_reason(step, manifest)
+  defp empty_reason(_step, _context), do: nil
 
   # A step whose last run, of the same commands, passed on the head the workspace holds now, with
   # nothing uncommitted then and now, would only pass again: a run restarted on that head goes on
@@ -461,7 +471,7 @@ defmodule SymphonyElixir.PhaseSteps do
     if head && Enum.all?(commands, &reusable_command?(&1, context)) do
       events = Enum.sort_by(step_events(context), &{DateTime.to_unix(&1.at, :microsecond), &1.seq})
 
-      case Enum.filter(events, &(&1.type == "step.completed" and &1.payload.step_id == step.id and &1.payload.outcome != "skipped")) do
+      case Enum.filter(events, &(&1.type == "step.completed" and &1.payload.step_id == step.id and &1.payload.outcome not in ["skipped", "empty"])) do
         [_ | _] = ends -> ends |> List.last() |> reused(events, head, command_line(commands))
         [] -> nil
       end
@@ -494,9 +504,9 @@ defmodule SymphonyElixir.PhaseSteps do
   defp clean_head(%{changes: %{head: head, clean: true}}) when is_binary(head), do: head
   defp clean_head(_context), do: nil
 
-  # A step of the central list skips as the repository's manifest says (`StepList.skip_reason/4`):
-  # a box the manifest leaves empty is `empty: ...`, never passed. With no manifest, a step that
-  # runs the manifest's commands has none to run.
+  # A step of the central list skips as the repository's manifest says (`StepList.skip_reason/4`)
+  # when none of its box's entries applies to the changed files. With no manifest, a step that runs
+  # the manifest's commands has none to run.
   defp skip_reason(step, context) do
     cond do
       reason = manifest_skip_reason(step, context) -> reason
@@ -506,12 +516,34 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp manifest_skip_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: StepList.skip_reason(step, manifest, context.changes.existing, manifest_opts(context))
+    do: StepList.skip_reason(step, manifest, context.changes.existing, manifest_opts(step, context))
 
   defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
   defp manifest_skip_reason(_step, _context), do: nil
 
-  defp manifest_opts(context), do: [host: Map.get(context, :host), last_failures: Map.get(context, :last_failures) || []]
+  defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [host: Map.get(context, :host), last_failures: last_failures(context)]
+  defp manifest_opts(_step, context), do: [host: Map.get(context, :host)]
+
+  @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
+
+  # The test files the last pass through the tests failed: the `failed_files` of the newest test
+  # tier that failed on a test, else none once a tier passed after it. A tier that ended with no
+  # result, or was skipped, says nothing of them. A context may give them (`:last_failures`).
+  defp last_failures(%{last_failures: files}) when is_list(files), do: files
+
+  defp last_failures(context) do
+    context
+    |> step_events()
+    |> Enum.filter(&(&1.type == "step.completed" and &1.payload.step_id in @test_steps and said_failures?(&1.payload)))
+    |> Enum.max_by(&{DateTime.to_unix(&1.at, :microsecond), &1.seq}, fn -> nil end)
+    |> case do
+      %{payload: %{failed_files: files}} -> files
+      _passed_or_none -> []
+    end
+  end
+
+  defp said_failures?(%{outcome: "passed"}), do: true
+  defp said_failures?(payload), do: is_map_key(payload, :failed_files)
 
   # The failed-check step of a CI Fix run sent for a merge conflict and no failed check has nothing
   # to run again.
@@ -526,7 +558,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp commands(%ListStep{id: id}, _context) when is_map_key(@own_commands, id), do: [Map.fetch!(@own_commands, id)]
 
   defp commands(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: StepList.command_lines(step, manifest, context.changes.existing, manifest_opts(context))
+    do: StepList.command_lines(step, manifest, context.changes.existing, manifest_opts(step, context))
 
   defp commands(%ListStep{}, _context), do: []
 
@@ -548,8 +580,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # A box step of the central list runs its box through the manifest's runners, which bind each
   # command's files and directory; any other step runs its commands one after the other.
   defp run_step(%ListStep{box: box} = step, commands, context, env, deadline_ms) when box != nil do
-    {outcome, text} = run_box(step, context, env, deadline_ms)
-    {outcome, ["$ ", command_line(commands), "\n", text, box_end(outcome)], %{}}
+    {outcome, text, details} = run_box(step, context, env, deadline_ms)
+    {outcome, ["$ ", command_line(commands), "\n", text, box_end(outcome)], details}
   end
 
   defp run_step(_step, commands, context, env, deadline_ms), do: run_commands(commands, context, env, deadline_ms, [])
@@ -607,44 +639,49 @@ defmodule SymphonyElixir.PhaseSteps do
   # runner, which runs in the workspace, within the step's timeout for all of them. A finding or a
   # failing test fails the step; a check that did not run (the host lacks its tool, the time ran
   # out) with no finding ends it with no result: the code is not at fault.
-  defp run_box(%ListStep{box: box, tier: tier}, context, env, deadline_ms) when box in [:tests, :wider] do
-    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, box_opts(context, env, deadline_ms))
+  defp run_box(%ListStep{box: box, tier: tier} = step, context, env, deadline_ms) when box in [:tests, :wider] do
+    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, box_opts(step, context, env, deadline_ms))
     tests_result(outcome)
   end
 
   defp run_box(%ListStep{} = step, context, env, deadline_ms) do
-    outcomes = Enum.map(StepList.boxes(step), &StaticChecks.run(toolchain(context), &1, context.changes.existing, box_opts(context, env, deadline_ms)))
+    outcomes =
+      for {box, cost} <- StepList.checks(step),
+          do: StaticChecks.run(toolchain(context), box, context.changes.existing, [cost: cost] ++ box_opts(step, context, env, deadline_ms))
+
     report = StaticChecks.report(outcomes)
 
     cond do
-      StaticChecks.findings_count(outcomes) > 0 -> {:failed, report}
-      Enum.any?(outcomes, &(&1.unrun != [])) -> {:no_result, report}
-      true -> {:passed, report}
+      StaticChecks.findings_count(outcomes) > 0 -> {:failed, report, %{}}
+      Enum.any?(outcomes, &(&1.unrun != [])) -> {:no_result, report, %{}}
+      true -> {:passed, report, %{}}
     end
   end
 
   defp toolchain(%{manifest: %RepoManifest{toolchains: [toolchain | _rest]}}), do: toolchain
 
-  defp box_opts(context, env, deadline_ms) do
+  defp box_opts(step, context, env, deadline_ms) do
     workspace = Path.expand(context.workspace)
     run = runner(context)
     command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
     timeout_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
 
     [workspace: workspace, command_runner: command_runner, deadline: deadline_ms, timeout_ms: timeout_ms, report_dir: Map.get(context, :answer_dir)] ++
-      manifest_opts(context)
+      manifest_opts(step, context)
   end
 
   # A failing test, or a command that ended non-zero with none read, fails the step; a command that
   # reached no result through no fault of the code (timed out, its tool missing) ends it with none.
+  # A failed tier's `step.completed` names the test files that failed (`failed_files`), which the
+  # next pass's last failures' tier runs first.
   defp tests_result(%{failures: failures, errors: errors} = outcome) do
     report = tests_report(outcome)
 
     cond do
-      failures != [] -> {:failed, report}
-      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report}
-      errors != [] -> {:no_result, report}
-      true -> {:passed, report}
+      failures != [] -> {:failed, report, %{failed_files: Enum.take(TestRunner.failed_files(outcome), @failed_files_max)}}
+      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, %{}}
+      errors != [] -> {:no_result, report, %{}}
+      true -> {:passed, report, %{}}
     end
   end
 
@@ -1159,7 +1196,7 @@ defmodule SymphonyElixir.PhaseSteps do
     {:ok, %{step: step, carry: nil, session_id: if(is_binary(session_id), do: session_id), mid_step: true}}
   end
 
-  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run) when outcome in ["passed", "skipped"] do
+  defp point_after(steps, step, %{payload: %{outcome: outcome}}, _run) when outcome in ["passed", "skipped", "empty"] do
     with {:ok, next_step} <- next(steps, step, :passed),
          do: {:ok, %{step: next_step, carry: nil, session_id: nil, mid_step: false}}
   end
