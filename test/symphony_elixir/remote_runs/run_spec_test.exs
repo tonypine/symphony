@@ -31,7 +31,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
       egress: ["hex.pm"],
       image: "ghcr.io/symphony/sandbox:abc",
       runner_tree: "tree-123",
-      credentials: ["claude_token"]
+      credentials: ["claude_token"],
+      host_id: "host-1"
     ] ++ extra
   end
 
@@ -47,6 +48,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["kind"] == "implementation"
     assert decoded["limits"] == %{"cpus" => 4, "memory_mb" => 8192}
     assert decoded["session"] == %{"resume_id" => nil}
+    assert decoded["host_id"] == "host-1"
     assert decoded["manifest"]["version"] == 5
     refute json =~ @fake_token
   end
@@ -63,10 +65,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
   end
 
   test "a spec resumes a session and defaults the optional fields", %{manifest: manifest} do
-    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :prompt, :plan]))
+    spec = RunSpec.build(@ticket, :rework, manifest, Keyword.drop(options(resume_id: "sess-1"), [:egress, :credentials, :prompt, :plan, :host_id]))
 
     assert spec.session == %{resume_id: "sess-1"}
-    assert spec.egress == [] and spec.credentials == [] and spec.prompt == nil and spec.plan == nil
+    assert spec.egress == [] and spec.credentials == [] and spec.prompt == nil and spec.plan == nil and spec.host_id == nil
   end
 
   test "this engine speaks protocol 1 and accepts the one before it" do

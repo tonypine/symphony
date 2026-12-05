@@ -89,6 +89,7 @@ defmodule SymphonyElixir.Questions do
 
   alias SymphonyElixir.HumanActions.Request
   alias SymphonyElixir.Pauses.Projector
+  alias SymphonyElixir.RemoteRuns.RunQuestions
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -280,7 +281,9 @@ defmodule SymphonyElixir.Questions do
   answer, kept as given. `opts[:option]` names the option picked the same way when `answer` is the
   person's words given with it (the control API's pick with its `text`): the option is the pick,
   and the words are the answer's text. Records `question.answered` and clears the question's pause
-  reason; `opts[:then_pause]` puts the reason it returns in its place, in the same write.
+  reason; `opts[:then_pause]` puts the reason it returns in its place, in the same write. The answer
+  to a remote run's question then goes down its host's command stream
+  (`SymphonyElixir.RemoteRuns.RunQuestions.send_answer/1`).
   """
   @spec answer(subject(), String.t(), String.t(), [end_opt()]) :: {:ok, question()} | {:error, term()}
   def answer(subject, id, answer, opts \\ []) do
@@ -294,6 +297,7 @@ defmodule SymphonyElixir.Questions do
 
       with {:ok, question} <- update(subject, at, &answered(subject, &1, &2, id, given, picking)) do
         supersede_stage_questions(subject, question)
+        RunQuestions.send_answer(question)
         {:ok, question}
       end
     end

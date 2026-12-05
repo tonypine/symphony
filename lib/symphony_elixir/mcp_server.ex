@@ -5,6 +5,7 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
+  alias SymphonyElixir.AgentTools.{CodeLookup, QaPictures}
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
@@ -20,6 +21,19 @@ defmodule SymphonyElixir.McpServer do
   @max_socket_path_bytes 103
   @shim_prefix "symphony-mcp-shim-"
   @orphaned_socket_dir_grace_seconds 5
+
+  # A remote run's tools (`SymphonyElixir.RemoteRuns`). The runner in the sandbox answers the tools
+  # that only touch its workspace; it forwards to Symphony's Run API the ones that need Symphony's
+  # state or credentials (`SymphonyElixir.RemoteRuns.ForwardedTools`), of these families: the
+  # Linear and GitHub tools, the ticket's ledger and repository, the infrastructure tools and the
+  # Conductor's look at the code.
+  @local_tool_names ["run_checks", "run_tests" | QaPictures.tools()]
+  @forwarded_families ~w(linear_ github_ ticket_ infrastructure_ code_)
+  # Of those families, the tools that read or write the run's workspace, which Symphony does not
+  # hold: a run fetches and pushes through Symphony's git endpoint
+  # (`SymphonyElixir.RemoteRuns.GitEndpoint`), and opening its pull request waits on the dependency
+  # audit of a workspace.
+  @workspace_tool_names ~w(github_push_branch github_fetch_origin github_sync_base github_create_pull_request linear_attach_file)
 
   @type session :: %{
           id: String.t(),
@@ -69,6 +83,20 @@ defmodule SymphonyElixir.McpServer do
   @doc false
   @spec tool_specs() :: [map()]
   def tool_specs, do: DynamicTool.tool_specs()
+
+  @doc "The tools a remote run's runner answers in its sandbox: they only touch its workspace."
+  @spec local_tool_names() :: [String.t()]
+  def local_tool_names, do: @local_tool_names
+
+  @doc "The tools a remote run's runner forwards to Symphony's Run API: they need Symphony's state or credentials."
+  @spec forwarded_tool_names() :: [String.t()]
+  def forwarded_tool_names do
+    (DynamicTool.tool_specs() ++ CodeLookup.tool_specs())
+    |> Enum.map(& &1["name"])
+    |> Enum.filter(&String.starts_with?(&1, @forwarded_families))
+    |> Kernel.--(@workspace_tool_names)
+    |> Enum.uniq()
+  end
 
   @impl true
   def init(opts) do

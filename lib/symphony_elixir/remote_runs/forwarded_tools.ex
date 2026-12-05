@@ -1,0 +1,80 @@
+defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
+  @moduledoc """
+  Runs a tool a remote run's runner forwards (`POST /api/v1/runs/:run_id/tools/:name`,
+  `SymphonyElixirWeb.RunApiController`): one of `SymphonyElixir.McpServer.forwarded_tool_names/0`,
+  the tools that need Symphony's state or credentials (Linear, GitHub reads and comments, the
+  ticket's ledger and repository, infrastructure, the Conductor's look at the code). The coding
+  agent in the sandbox calls it over MCP as it would on the Mac; the runner sends its name and
+  arguments here and hands the MCP result back.
+
+  The sandbox runs untrusted code, so the tool's session is rebuilt from the run's spec
+  (`SymphonyElixir.RunStore.get_run_spec/1`), never from the request: the run's ticket, its id and
+  kind, the repository of its ticket and the run's branch. An argument that names a ticket or a
+  repository (`issue_id`, `ticket`, `repo_key`, ...) is dropped, so every call acts on the run's own
+  ticket; the tools refuse any other argument they do not take
+  (`SymphonyElixir.Codex.DynamicTool`). The session holds no workspace: a tool that reads a file or
+  pushes is not forwarded (`SymphonyElixir.McpServer.forwarded_tool_names/0`), and the ledger tool
+  (`ticket_record`) records as the agent of the run with today's writer rules
+  (`SymphonyElixir.AgentTools.TicketLedger`), with no artifact, since the files of a remote run reach
+  Symphony with its reports.
+  """
+
+  alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.{Config, McpServer}
+  alias SymphonyElixir.RemoteRuns.RunSpec
+  alias SymphonyElixir.Repo.Status
+
+  # The arguments that would name another ticket or repository than the run's.
+  @ticket_arguments ~w(issue_id issueId issue issue_identifier identifier ticket ticket_id repo_key)
+
+  @typedoc "The result of an MCP `tools/call`: the tool's output as text, and whether it refused."
+  @type result :: %{String.t() => term()}
+
+  @type refusal :: :not_forwarded | :unknown_run | :invalid_arguments
+
+  @doc """
+  Runs tool `name` with `arguments` for run `run_id`. `opts` are passed to the tool as a session's
+  clients are (`linear_client`, `gh_runner`), below what the run's spec sets. `:not_forwarded` for a
+  tool that is not forwarded, `:unknown_run` for a run with no spec, `:invalid_arguments` for
+  arguments that are not an object.
+  """
+  @spec call(String.t(), String.t(), term(), keyword()) :: {:ok, result()} | {:error, refusal()}
+  def call(run_id, name, arguments, opts \\ []) when is_binary(run_id) and is_binary(name) do
+    with :ok <- forwarded(name),
+         {:ok, spec} <- RunSpec.stored(run_id),
+         {:ok, arguments} <- arguments(arguments) do
+      response = DynamicTool.execute(name, arguments, Keyword.merge(opts, session(run_id, spec)))
+      {:ok, %{"content" => [%{"type" => "text", "text" => response["output"]}], "isError" => response["success"] != true}}
+    end
+  end
+
+  defp forwarded(name), do: if(name in McpServer.forwarded_tool_names(), do: :ok, else: {:error, :not_forwarded})
+
+  defp arguments(arguments) when is_map(arguments), do: {:ok, Map.drop(arguments, @ticket_arguments)}
+  defp arguments(_arguments), do: {:error, :invalid_arguments}
+
+  # The session a tool of this run would have on the Mac, from the spec alone. A remote run is of a
+  # coding kind (`SymphonyElixir.RemoteRuns.RunSpec`), whose session has no tool scope.
+  defp session(run_id, %{ticket: ticket} = spec) do
+    github = github_repository(ticket.repo_key)
+
+    [
+      issue: %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier), repo_key: ticket.repo_key},
+      issue_id: ticket.issue_id,
+      workspace: nil,
+      agent_tmp_dir: nil,
+      comment_registry: nil,
+      command_security: %{origin_repo: github, origin_gh_repo: github, current_branch: get_in(spec, [:repo, :branch])},
+      tool_scope: nil,
+      run_id: run_id,
+      run_kind: spec |> Map.get(:kind, "implementation") |> to_string()
+    ]
+  end
+
+  defp github_repository(repo_key) do
+    case Config.repo(repo_key) do
+      {:ok, repo} -> Status.github_repo(repo)
+      {:error, _not_configured} -> nil
+    end
+  end
+end

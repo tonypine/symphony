@@ -5,6 +5,9 @@ defmodule SymphonyElixirWeb.RunApiController do
 
       POST /api/v1/runs/:run_id/reports  {protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}
                                          -> {"applied_through"}
+      POST /api/v1/runs/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
+                                         -> {"question_id"}
+      POST /api/v1/runs/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this
@@ -14,12 +17,20 @@ defmodule SymphonyElixirWeb.RunApiController do
   (`error.reports` names each one's `seq` and reasons; nothing of the batch is applied) and `503`
   when storage failed (what was applied stays; `error.applied_through` is where to resend from). The router keeps
   Phoenix from logging the parameters (`log: false`): reports carry output.
+
+  A question goes through the one decision path (`SymphonyElixir.RemoteRuns.RunQuestions`): `422`
+  (`invalid_question`) for a body of the wrong shape or one the writing standard refuses, with the
+  standard's message, `404` for a run Symphony has no spec of and `503` when it could not be stored.
+  A forwarded tool (`SymphonyElixir.RemoteRuns.ForwardedTools`) answers `200` with its MCP result,
+  a refusal of the tool's own included (`isError`); `404` (`not_forwarded`) for a tool the runner
+  answers itself or no tool at all, `404` (`not_found`) for a run with no spec and `422`
+  (`invalid_arguments`) for a body that is not a JSON object.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.RemoteRuns.{Report, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec}
 
   @spec reports(Conn.t(), map()) :: Conn.t()
   def reports(conn, %{"protocol" => protocol, "reports" => reports}) when is_integer(protocol) and is_list(reports) do
@@ -38,6 +49,29 @@ defmodule SymphonyElixirWeb.RunApiController do
       {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
       {:error, {:invalid, problems}} -> refuse(conn, 422, "invalid_reports", "Nothing was applied", reports: problems)
       {:error, {:unavailable, applied_through}} -> refuse(conn, 503, "unavailable", "Resend from applied_through", applied_through: applied_through)
+    end
+  end
+
+  @spec questions(Conn.t(), map()) :: Conn.t()
+  def questions(conn, _params) do
+    case RunQuestions.ask(conn.assigns.run_id, conn.body_params) do
+      {:ok, question_id} -> json(conn, %{question_id: question_id})
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+      {:error, {:invalid, message}} -> refuse(conn, 422, "invalid_question", message)
+      {:error, _reason} -> refuse(conn, 503, "unavailable", "The question could not be stored; ask again")
+    end
+  end
+
+  # The body is the MCP arguments, a JSON object; any other JSON comes wrapped in `_json`.
+  @spec tools(Conn.t(), map()) :: Conn.t()
+  def tools(conn, %{"name" => name}) do
+    arguments = if Map.has_key?(conn.body_params, "_json"), do: :not_an_object, else: conn.body_params
+
+    case ForwardedTools.call(conn.assigns.run_id, name, arguments) do
+      {:ok, result} -> json(conn, result)
+      {:error, :not_forwarded} -> refuse(conn, 404, "not_forwarded", "#{name} is not a tool Symphony answers for a run")
+      {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+      {:error, :invalid_arguments} -> refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
     end
   end
 

@@ -61,6 +61,9 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
     # The issue-scoping quality gate's clarification: its questions for a ticket scored below the
     # threshold, answered in the Inbox.
     "lib/symphony_elixir/quality_gate/question.ex" => [:quality_gate],
+    # A remote run's question at a step, posted by its runner to the Run API, its answer sent down
+    # its host's command stream.
+    "lib/symphony_elixir/remote_runs/run_questions.ex" => [:remote_run_step],
     # A run that spent its per-issue token budget: the spend, the limit and the ways forward.
     "lib/symphony_elixir/token_budget.ex" => [:token_budget],
     # A run's block report that names no blocker: "The run on <id> cannot continue on its own".
@@ -97,7 +100,8 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
 
   test "the modules named here are every one that asks a Question directly" do
     writers = ["lib/symphony_elixir/questions.ex", @writer]
-    callers = for {path, text} <- lib_files(), path not in writers, text =~ "Questions.ask(", into: MapSet.new(), do: path
+    # `Questions.ask(` itself, not a call of another module whose name ends in it (`RunQuestions.ask(`).
+    callers = for {path, text} <- lib_files(), path not in writers, text =~ ~r/(?<!\w)Questions\.ask\(/, into: MapSet.new(), do: path
     assert callers == MapSet.new(Map.keys(@question_sources))
 
     orchestrator = Map.new(lib_files())["lib/symphony_elixir/orchestrator.ex"]

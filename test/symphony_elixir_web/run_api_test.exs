@@ -5,8 +5,10 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{Paths, TicketEvents}
-  alias SymphonyElixir.RemoteRuns.RunToken
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents}
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.{Control, RunToken}
+  alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.RunCredential
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -122,5 +124,154 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
     {unrecorded, _digest} = RunToken.mint("run-9")
     assert post_reports(batch([1]), unrecorded, "run-9") |> json_response(404)
+  end
+
+  describe "questions and forwarded tools" do
+    setup do
+      repo_key = Config.repo_key!()
+      :ok = put_ticket_record(@issue_id, repo_key)
+      :ok = RunStore.update_ticket_state(@issue_id, %{issue_identifier: "SY-1", phase: "In Progress"})
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix the parser", state: "In Progress", labels: []}
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_issues) end)
+
+      :ok =
+        RunStore.put_run_spec("run-1", %{
+          run_id: "run-1",
+          kind: "implementation",
+          ticket: %{repo_key: repo_key, issue_id: @issue_id, identifier: "SY-1"},
+          repo: %{git_url: "unused", base_commit: "unused", branch: "auto/SY-1"},
+          steps: [],
+          host_id: "host-1"
+        })
+
+      %{repo_key: repo_key}
+    end
+
+    defp post_json(path, body, token) do
+      build_conn()
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> post("/api/v1/runs/run-1" <> path, Jason.encode!(body))
+    end
+
+    defp question_body(extra \\ %{}) do
+      Map.merge(
+        %{
+          "step_id" => "code",
+          "title" => "Keep the old parser",
+          "question" => "Should the new parser replace the old one now, or run beside it for a week?",
+          "why" => "The new parser reads every file the old one reads. Two files in the samples read differently.",
+          "if_unanswered" => "SY-1 waits on this step and the run keeps its session open.",
+          "recommendation_reason" => "Running both for a week shows any other difference before the old one goes.",
+          "options" => [
+            %{"label" => "Run both for a week", "effect" => "Both parsers run and the differences are logged.", "recommended" => true},
+            %{
+              "label" => "Replace it now",
+              "effect" => "The old parser is removed in this change.",
+              "tradeoffs" => [%{"kind" => "risk", "text" => "A difference the samples miss reaches the users."}]
+            }
+          ]
+        },
+        extra
+      )
+    end
+
+    defp decide(identifier, question_id, answer) do
+      server = :"run_api_moves_#{System.unique_integer([:positive])}"
+      start_supervised!({DirectorMoves, name: server})
+      params = %{"issue_identifier" => identifier, "question_id" => question_id, "picks" => [%{"question" => "q", "answer" => answer}]}
+
+      conn =
+        build_conn()
+        |> Plug.Conn.assign(:director_moves, server: server)
+        |> Map.put(:body_params, params)
+        |> ControlApiController.decide(params)
+
+      {conn.status, Jason.decode!(conn.resp_body)}
+    end
+
+    test "a question lands in the Inbox, and the Director's answer goes down the host's command stream", %{token: token, repo_key: repo_key} do
+      Phoenix.PubSub.subscribe(SymphonyElixir.PubSub, Control.topic("host-1"))
+
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      # A resent question is the same one.
+      assert %{"question_id" => ^question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      assert [%{id: ^question_id, step: "code", asked_by: %{kind: :run, run_id: "run-1"}}] = Questions.open({:ticket, repo_key, @issue_id})
+      assert Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id and &1.review.question_id == question_id))
+
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
+      assert_receive {:answer, "run-1", ^question_id, %{text: "Replace it now", option: 2, label: "Replace it now"}}
+    end
+
+    test "an answer to a question no remote run asked sends nothing", %{repo_key: repo_key} do
+      Phoenix.PubSub.subscribe(SymphonyElixir.PubSub, Control.topic("host-1"))
+      fields = Map.drop(question_body(), ["step_id", "options"])
+      request = Map.new(fields, fn {key, value} -> {String.to_existing_atom(key), value} end)
+      options = [%{label: "Run both for a week", effect: "Both run.", recommended: true}, %{label: "Replace it now", effect: "It goes."}]
+
+      asked_by = %{kind: :symphony, name: "Step runner", run_id: "run-local"}
+      {:ok, local} = Questions.ask({:ticket, repo_key, @issue_id}, Map.put(request, :options, options), step: "code", asked_by: asked_by)
+      {:ok, _answered} = Questions.answer({:ticket, repo_key, @issue_id}, local.id, "1")
+      refute_receive {:answer, _run_id, _question_id, _answer}, 100
+    end
+
+    test "a question that misses the writing standard or is malformed is 422; a run with no spec is 404", %{token: token} do
+      refused = post_json("/questions", question_body(%{"why" => ""}), token)
+      assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
+      assert message =~ "why"
+
+      bad_tradeoff = [%{"label" => "A", "effect" => "B", "tradeoffs" => ["risky"]}, %{"label" => "C", "effect" => "D", "recommended" => "yes"}]
+
+      for broken <- [%{"step_id" => ""}, %{"step_id" => 7}, %{"options" => "two"}, %{"options" => ["a", "b"]}, %{"options" => bad_tradeoff}, %{"title" => 3}] do
+        assert %{"error" => %{"code" => "invalid_question"}} = post_json("/questions", question_body(broken), token) |> json_response(422)
+      end
+
+      {unrecorded, _digest} = RunToken.mint("run-9")
+
+      conn =
+        build_conn()
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("authorization", "Bearer " <> unrecorded)
+        |> post("/api/v1/runs/run-9/questions", Jason.encode!(question_body()))
+
+      assert json_response(conn, 404)
+
+      # A spec whose ticket the store cannot name holds no question.
+      :ok =
+        RunStore.put_run_spec("run-9", %{
+          run_id: "run-9",
+          ticket: %{repo_key: " ", issue_id: "issue-9", identifier: "SY-9"},
+          repo: %{git_url: "unused", base_commit: "unused", branch: "auto/SY-9"}
+        })
+
+      conn =
+        build_conn()
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("authorization", "Bearer " <> unrecorded)
+        |> post("/api/v1/runs/run-9/questions", Jason.encode!(question_body()))
+
+      assert %{"error" => %{"code" => "unavailable"}} = json_response(conn, 503)
+    end
+
+    test "a forwarded tool answers with its MCP result; a local or unknown one is 404, a body that is no object 422", %{token: token, repo_key: repo_key} do
+      assert %{"content" => [%{"type" => "text", "text" => text}], "isError" => false} = post_json("/tools/ticket_repo", %{"issue_id" => "issue-other"}, token) |> json_response(200)
+      assert %{"key" => ^repo_key} = Jason.decode!(text)
+
+      assert %{"error" => %{"code" => "not_forwarded"}} = post_json("/tools/run_tests", %{"files" => []}, token) |> json_response(404)
+      assert %{"error" => %{"code" => "not_forwarded"}} = post_json("/tools/nope", %{}, token) |> json_response(404)
+      assert %{"error" => %{"code" => "invalid_arguments"}} = post_json("/tools/ticket_repo", ["a"], token) |> json_response(422)
+
+      {unrecorded, _digest} = RunToken.mint("run-9")
+
+      conn =
+        build_conn()
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("authorization", "Bearer " <> unrecorded)
+        |> post("/api/v1/runs/run-9/tools/ticket_repo", "{}")
+
+      assert %{"error" => %{"code" => "not_found"}} = json_response(conn, 404)
+    end
   end
 end
