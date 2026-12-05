@@ -2,8 +2,9 @@ import Combine
 import Foundation
 
 // Settings › Infrastructure (SY-8), as the prototype draws it (`docs/design/prototypes/repos-infrastructure`, Page =
-// Settings): two lists of List cards, Hosts (every account at a host provider, Owned among them) and Domains (every
-// account at a domain provider), each with its Add…, and beside them the picked account: its name and its check as a
+// Settings): lists of List cards, Hosts (every account at a host provider, Owned among them), Networks (every account
+// at a network provider: the tailnet a machine joins when it enrols) and Domains (every account at a domain provider),
+// each with its Add…, and beside them the picked account: its name and its check as a
 // Situation line, Remove…, its Access (the credential fields, the default region, the last check and Check again), and
 // its hosts or, for Owned, its machines with Add a machine…; a domain account's zones. Everything comes from the last
 // read; the page computes only words and ages.
@@ -21,8 +22,10 @@ public struct InfrastructurePage: Equatable {
     }
 
     public static let hostsTitle = "Hosts"
+    public static let networksTitle = "Networks"
     public static let domainsTitle = "Domains"
     public static let addHostProviderTitle = "Add a Host Provider…"
+    public static let addNetworkTitle = "Add a Network…"
     public static let addDomainProviderTitle = "Add a Domain Provider…"
     public static let addMachineTitle = "Add a machine…"
     public static let accessTitle = "Access"
@@ -87,8 +90,15 @@ public struct InfrastructurePage: Equatable {
 
     /// Every account at a host provider, in the read's order: Owned among them, always, with no credential line.
     public var hostCards: [Card] {
-        providers.providers.flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .host) } }
+        providers.providers.filter { !$0.isNetwork }.flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .host) } }
     }
+
+    /// Every account at a network provider: the tailnet a machine joins when it enrols.
+    public var networkCards: [Card] {
+        providers.providers.filter(\.isNetwork).flatMap { provider in provider.accounts.map { card($0, at: provider, kind: .network) } }
+    }
+
+    private var cards: [Card] { hostCards + networkCards + domainCards }
 
     /// Every account at a domain provider.
     public var domainCards: [Card] {
@@ -97,13 +107,12 @@ public struct InfrastructurePage: Equatable {
 
     /// The card shown picked: `selection`, else the first host account.
     public func selected(_ selection: String?) -> Card? {
-        let cards = hostCards + domainCards
-        return cards.first { $0.id == selection } ?? cards.first
+        cards.first { $0.id == selection } ?? cards.first
     }
 
-    /// The id `step` cards from `selection` across both lists, for the arrow keys; nil past either end.
+    /// The id `step` cards from `selection` across the lists, for the arrow keys; nil past either end.
     public func id(after selection: String?, step: Int) -> String? {
-        let ids = (hostCards + domainCards).map(\.id)
+        let ids = cards.map(\.id)
         guard let current = selected(selection), let index = ids.firstIndex(of: current.id) else { return nil }
         let next = index + step
         return ids.indices.contains(next) ? ids[next] : nil
@@ -118,20 +127,24 @@ public struct InfrastructurePage: Equatable {
     /// credential to add).
     public func addChoices(_ kind: InfrastructureKind) -> [InfrastructureProvider] {
         switch kind {
-        case .host: providers.providers.filter { !$0.isOwned }
+        case .host: providers.providers.filter { !$0.isOwned && !$0.isNetwork }
+        case .network: providers.providers.filter(\.isNetwork)
         case .domain: providers.domainProviders
         }
     }
 
     public func provider(_ id: String, kind: InfrastructureKind) -> InfrastructureProvider? {
-        (kind == .host ? providers.providers : providers.domainProviders).first { $0.id == id }
+        rows(kind).first { $0.id == id }
+    }
+
+    private func rows(_ kind: InfrastructureKind) -> [InfrastructureProvider] {
+        kind == .domain ? providers.domainProviders : providers.providers
     }
 
     /// The picked account's page.
     public func detail(_ selection: String?) -> Detail? {
         guard let card = selected(selection) else { return nil }
-        let rows = card.kind == .host ? providers.providers : providers.domainProviders
-        guard let provider = rows.first(where: { $0.accounts.contains { $0.id == card.id } }),
+        guard let provider = rows(card.kind).first(where: { $0.accounts.contains { $0.id == card.id } }),
             let account = provider.accounts.first(where: { $0.id == card.id })
         else { return nil }
         let owned = provider.isOwned
@@ -154,10 +167,11 @@ public struct InfrastructurePage: Equatable {
     // MARK: - Words
 
     private func card(_ account: InfrastructureAccount, at provider: InfrastructureProvider, kind: InfrastructureKind) -> Card {
-        if kind == .domain {
+        if kind != .host {
             let status = Self.checkStatus(account)
+            let fact = kind == .domain ? Self.count(account.zones.count, "zone") : nil
             return Card(
-                id: account.id, kind: kind, title: account.name, fact: Self.count(account.zones.count, "zone"), status: status.status,
+                id: account.id, kind: kind, title: account.name, fact: fact, status: status.status,
                 statusLine: checkLine(account), live: status.live
             )
         }
@@ -289,7 +303,11 @@ public struct InfrastructureAddDraft: Equatable {
 
     public var title: String {
         if phase == .checking, let provider { return "Checking \(provider.name)" }
-        return kind == .host ? "Add a host provider" : "Add a domain provider"
+        switch kind {
+        case .host: return "Add a host provider"
+        case .network: return "Add a network"
+        case .domain: return "Add a domain provider"
+        }
     }
 
     public static let submitTitle = "Check and Add"

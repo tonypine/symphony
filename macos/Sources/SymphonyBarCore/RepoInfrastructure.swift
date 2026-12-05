@@ -539,8 +539,9 @@ public struct RepoInfrastructure: Equatable {
     }
 
     /// Every account at a host provider, in the read's order: a refused one, and Owned with no machine, can't be chosen.
+    /// A network account is no place to run hosts: it isn't offered.
     public var accountCards: [AccountCard] {
-        providers.providers.flatMap { provider in
+        providers.providers.filter { !$0.isNetwork }.flatMap { provider in
             provider.accounts.map { account in
                 let hosts = hostsOf(account.id)
                 let status: DesignTokens.Status

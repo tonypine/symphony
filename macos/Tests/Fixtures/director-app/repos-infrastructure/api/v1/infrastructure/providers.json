@@ -82,6 +82,42 @@
       ]
     },
     {
+      "id": "prv_tailscale",
+      "name": "Tailscale",
+      "driver": "tailscale",
+      "role": "network",
+      "api_url": "https://api.tailscale.com",
+      "credential_fields": [
+        {
+          "name": "oauth_client_id",
+          "secret": false
+        },
+        {
+          "name": "oauth_client_secret",
+          "secret": true
+        }
+      ],
+      "regions": [],
+      "sizes": [],
+      "prices_as_of": null,
+      "created_at": "2026-12-03T01:20:00Z",
+      "updated_at": "2026-12-03T01:20:00Z",
+      "accounts": [
+        {
+          "id": "pac_01M8X7T",
+          "provider_id": "prv_tailscale",
+          "name": "Tailnet · tonypine",
+          "default_region": null,
+          "credential_secret_id": "sec_01M8X7U",
+          "credential_check": "ok",
+          "credential_check_reason": null,
+          "credential_checked_at": "2026-12-03T06:10:30Z",
+          "created_at": "2026-12-03T06:05:00Z",
+          "updated_at": "2026-12-03T06:10:30Z"
+        }
+      ]
+    },
+    {
       "id": "prv_owned",
       "name": "Owned",
       "driver": "none",

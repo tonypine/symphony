@@ -40,9 +40,16 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(page.domainCards.map(\.statusLine), ["Checked 5 min ago"])
         XCTAssertEqual(page.domainCards.map(\.kind), [.domain])
 
-        // The page opens on the first host account.
+        // A tailnet is a network, not a host: it has its own list, with its check and no fact.
+        XCTAssertEqual(page.networkCards.map(\.title), ["Tailnet · tonypine"])
+        XCTAssertEqual(page.networkCards.map(\.fact), [nil])
+        XCTAssertEqual(page.networkCards.map(\.statusLine), ["Checked 4 min ago"])
+        XCTAssertEqual(page.networkCards.map(\.kind), [.network])
+
+        // The page opens on the first host account; the arrows walk Hosts, Networks, then Domains.
         XCTAssertEqual(page.selected(nil)?.id, "pac_01M8X6A")
-        XCTAssertEqual(page.id(after: "pac_owned", step: 1), "dpa_01M8X6E")
+        XCTAssertEqual(page.id(after: "pac_owned", step: 1), "pac_01M8X7T")
+        XCTAssertEqual(page.id(after: "pac_01M8X7T", step: 1), "dpa_01M8X6E")
         XCTAssertNil(page.id(after: "dpa_01M8X6E", step: 1))
     }
 
@@ -101,6 +108,17 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(cloudflare.hosts, [])
     }
 
+    func testANetworkAccountShowsItsProviderAndItsFieldsAndNoHosts() throws {
+        let tailnet = try XCTUnwrap(page().detail("pac_01M8X7T"))
+        XCTAssertEqual(tailnet.kind, .network)
+        XCTAssertEqual(tailnet.provider, "Tailscale")
+        XCTAssertFalse(tailnet.owned)
+        XCTAssertEqual(tailnet.state.word, "Checked")
+        XCTAssertEqual(tailnet.access.map(\.value), [InfrastructurePage.storedCredential, InfrastructurePage.storedCredential])
+        XCTAssertEqual(tailnet.hosts, [])
+        XCTAssertEqual(tailnet.zones, [])
+    }
+
     func testAnEmptyPoolHasOnlyOwnedWithNoMachineAndNoDomain() throws {
         let page = try page("infrastructure-empty")
         XCTAssertEqual(page.hostCards.map(\.title), ["Owned"])
@@ -108,6 +126,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(page.hostCards.map(\.statusLine), ["No machine yet"])
         XCTAssertEqual(page.hostCards.map(\.status), [.idle])
         XCTAssertEqual(page.domainCards, [])
+        XCTAssertEqual(page.networkCards, [])
         let owned = try XCTUnwrap(page.detail(nil))
         XCTAssertTrue(owned.owned)
         XCTAssertEqual(owned.hosts, [])
@@ -115,6 +134,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(owned.state.cause, "")
         // The rows are all there, so Add… still offers every provider.
         XCTAssertEqual(page.addChoices(.host).map(\.name), ["Magalu Cloud", "Locaweb Cloud"])
+        XCTAssertEqual(page.addChoices(.network).map(\.name), ["Tailscale"])
         XCTAssertEqual(page.addChoices(.domain).map(\.name), ["Cloudflare"])
     }
 
@@ -155,6 +175,15 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(domain.regions, [])
         XCTAssertNil(domain.control.body["default_region"])
         XCTAssertEqual(domain.control.body["kind"] as? String, "domain")
+
+        // A network is added as a row of the host providers' table, with no region.
+        let network = InfrastructureAddDraft(kind: .network, choices: page.addChoices(.network))
+        XCTAssertEqual(network.title, "Add a network")
+        XCTAssertEqual(network.choices.map(\.id), ["prv_tailscale"])
+        XCTAssertEqual(network.regions, [])
+        XCTAssertEqual(network.control.body["kind"] as? String, "host")
+        XCTAssertNil(network.control.body["default_region"])
+        XCTAssertEqual(InfrastructureControl.check(kind: .network, accountID: "pac_01M8X7T").body["kind"] as? String, "host")
     }
 
     func testACredentialFieldReadsAsWords() {
