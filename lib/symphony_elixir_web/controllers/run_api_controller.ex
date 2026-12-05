@@ -10,7 +10,9 @@ defmodule SymphonyElixirWeb.RunApiController do
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this
   engine's or the one before it (`SymphonyElixir.RemoteRuns.RunSpec.accepted_protocols/0`) is `426`.
   A refusal is `{"error": {"code", "message"}}`: `401` for a token that does not open the run (the
-  plug), `404` for a run Symphony has no record of and `422` for a malformed body. The router keeps
+  plug), `404` for a run Symphony has no record of, `422` for a malformed body or any invalid report
+  (`error.reports` names each one's `seq` and reasons; nothing of the batch is applied) and `503`
+  when storage failed (what was applied stays; `error.applied_through` is where to resend from). The router keeps
   Phoenix from logging the parameters (`log: false`): reports carry output.
   """
 
@@ -34,15 +36,17 @@ defmodule SymphonyElixirWeb.RunApiController do
     case Report.apply(conn.assigns.run_id, reports) do
       {:ok, applied_through} -> json(conn, %{applied_through: applied_through})
       {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+      {:error, {:invalid, problems}} -> refuse(conn, 422, "invalid_reports", "Nothing was applied", reports: problems)
+      {:error, {:unavailable, applied_through}} -> refuse(conn, 503, "unavailable", "Resend from applied_through", applied_through: applied_through)
     end
   end
 
   defp report?(%{"seq" => seq, "type" => type, "payload" => payload}), do: is_integer(seq) and seq >= 1 and is_binary(type) and is_map(payload)
   defp report?(_report), do: false
 
-  defp refuse(conn, status, code, message) do
+  defp refuse(conn, status, code, message, details \\ []) do
     conn
     |> put_status(status)
-    |> json(%{error: %{code: code, message: message}})
+    |> json(%{error: Map.merge(%{code: code, message: message}, Map.new(details))})
   end
 end

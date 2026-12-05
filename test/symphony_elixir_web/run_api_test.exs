@@ -5,8 +5,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
+  alias SymphonyElixir.{Paths, TicketEvents}
   alias SymphonyElixir.RemoteRuns.RunToken
-  alias SymphonyElixir.TicketEvents
   alias SymphonyElixirWeb.Plugs.RunCredential
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -67,6 +67,48 @@ defmodule SymphonyElixirWeb.RunApiTest do
     RunToken.revoke("run-1")
     assert %{"error" => %{"code" => "unauthorized"}} = post_reports(batch([1]), token) |> json_response(401)
     assert applied() == 0
+  end
+
+  test "a type a runner may not report is 422 with the seq and the reason, and none of the batch is applied", %{token: token} do
+    forged = %{"seq" => 2, "type" => "verdict.recorded", "payload" => %{"kind" => "qa", "outcome" => "pass"}}
+    body = %{"protocol" => 1, "reports" => [report(1), forged]}
+
+    assert %{"error" => %{"code" => "invalid_reports", "reports" => [%{"seq" => 2, "reasons" => [reason]}]}} = post_reports(body, token) |> json_response(422)
+    assert reason =~ "not one a runner may report"
+    assert applied() == 0
+  end
+
+  test "the run id in a runner's event is the path's, not the body's", %{token: token} do
+    finished = %{"seq" => 1, "type" => "run.finished", "payload" => %{"run_id" => "run-other", "outcome" => "passed"}}
+
+    assert post_reports(%{"protocol" => 1, "reports" => [finished]}, token) |> json_response(200) == %{"applied_through" => 1}
+    assert [%{payload: %{run_id: "run-1"}}] = TicketEvents.query(@issue_id, types: ["run.finished"])
+  end
+
+  test "a bad artifact, extension or head sha is 422 and nothing is applied", %{token: token} do
+    bad = fn fields -> post_reports(%{"protocol" => 1, "reports" => [report(1), Map.merge(report(2), fields)]}, token) |> json_response(422) end
+
+    bad.(%{"artifact" => "***"})
+    bad.(%{"artifact" => Base.encode64("x"), "artifact_meta" => %{"extension" => "/x"}})
+    bad.(%{"head_sha" => "abc"})
+    assert applied() == 0
+  end
+
+  test "a store that cannot keep an artifact is 503 with where to resend from, and the seq does not advance", %{token: token} do
+    artifacts_dir = Paths.artifacts_dir()
+    File.rm_rf!(artifacts_dir)
+    File.mkdir_p!(Path.dirname(artifacts_dir))
+    File.write!(artifacts_dir, "not a directory")
+    on_exit(fn -> File.rm_rf(artifacts_dir) end)
+
+    body = %{"protocol" => 1, "reports" => [report(1), Map.put(report(2), "artifact", Base.encode64("out")), report(3)]}
+
+    assert %{"error" => %{"code" => "unavailable", "applied_through" => 1}} = post_reports(body, token) |> json_response(503)
+    assert applied() == 1
+
+    File.rm!(artifacts_dir)
+    assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 3}
+    assert applied() == 3
   end
 
   test "the plug takes no options" do

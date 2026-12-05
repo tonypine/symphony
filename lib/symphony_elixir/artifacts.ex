@@ -96,6 +96,19 @@ defmodule SymphonyElixir.Artifacts do
     end
   end
 
+  @doc "The kinds an artifact may be."
+  @spec kinds() :: [kind()]
+  def kinds, do: @kinds
+
+  @doc """
+  Whether `bytes` could be ingested as an artifact of `kind` named with `extension`: within
+  `ledger.artifact_max_bytes` (`:too_large`) and of a type the kind accepts (`:unsupported_mime`).
+  """
+  @spec check_bytes(kind(), binary(), String.t()) :: :ok | {:error, :too_large | :unsupported_mime}
+  def check_bytes(kind, bytes, extension) when is_binary(bytes) do
+    with :ok <- within(byte_size(bytes), Config.artifact_max_bytes()), do: accepts(kind, Store.sniff(bytes, "artifact" <> extension))
+  end
+
   @doc "The artifact of `id`."
   @spec get(String.t()) :: {:ok, artifact()} | {:error, :not_found}
   def get(id) do

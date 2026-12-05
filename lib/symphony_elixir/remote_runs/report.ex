@@ -5,82 +5,240 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   the Mac through `SymphonyElixir.PhaseSteps.LocalSink`.
 
   A report is `%{"seq", "type", "payload", "artifact", "artifact_meta", "head_sha"}`: the runner
-  numbers its reports from 1 and resends what Symphony has not acknowledged. `apply/2` applies the
-  reports in `seq` order and only the next one in line: a report at or below the last applied `seq`
-  is skipped, a gap stops the batch, and the answer is the last `seq` applied, which the runner
-  resends from. The last applied `seq` is kept with the run (`SymphonyElixir.RunStore`), so a restart
-  applies nothing twice; the ticket event also carries the report's `seq` as its idempotency key,
-  so a crash between the event and the `seq` does not record it twice.
+  numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
+  untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
+  must be one the walker records through its sink (`step.started`, `step.completed`) or one of the
+  runner's own (`run.prepared`, `agent.event`, `run.finished`); the payload must pass the ticket
+  event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of the
+  events that name one set to the run's own, never the body's; an `artifact` must be base64 of a size
+  and type the store keeps, described by an `artifact_meta` with a store `kind`, a short `label` and
+  a plain `extension` (`.log`); `head_sha` is a 40-digit hex string or nothing. A batch with any
+  invalid report is refused with each report's `seq` and reasons, and nothing of it is applied.
 
-  A report's `type` is a ticket event type of the catalog (`SymphonyElixir.TicketEvents.Types`; the
-  runner's own are `run.prepared`, `agent.event` and `run.finished`), recorded as the machine's.
-  Its `artifact` (base64 bytes, described by `artifact_meta`: `kind`, `label`, `extension`) is kept
-  in the artifact store and put on that event. A report the catalog refuses is logged and skipped,
-  never retried: one malformed report must not hold up the ones behind it.
+  `apply/2` applies a valid batch in `seq` order and only the next one in line: a report at or below
+  the last applied `seq` is skipped, a gap stops the batch, and the answer is the last `seq` applied,
+  which the runner resends from. The last applied `seq` is kept with the run
+  (`SymphonyElixir.RunStore`), so a restart applies nothing twice; the ticket event also carries the
+  report's `seq` as its idempotency key, so a crash between the event and the `seq` does not record
+  it twice. A storage failure stops the batch where it is: what was applied stays, the `seq` is not
+  advanced past a report that was not applied, and the answer is `{:error, {:unavailable, applied_through}}`
+  for the runner to resend.
   """
 
   import Kernel, except: [apply: 2]
 
   require Logger
 
+  alias SymphonyElixir.{Artifacts, RunStore, TicketEvents}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.{RunStore, TicketEvents}
+  alias SymphonyElixir.TicketEvents.Types
 
-  @default_artifact_meta %{"kind" => "step_output", "extension" => ".txt"}
+  # What the step walker records through its sink, and the runner's own events. Nothing else a
+  # machine may write to a ticket (a verdict, a proved check, a cleared hold) is a runner's to write.
+  @reportable_types ~w(step.started step.completed run.prepared agent.event run.finished)
+  # The reportable types whose payload names the run: set from the path, never from the body.
+  @run_types ~w(run.prepared agent.event run.finished)
+  @extension ~r/\A\.[a-z0-9]{1,10}\z/
+  @head_sha ~r/\A[0-9a-f]{40}\z/
+  @label_max 200
+  @default_extension ".txt"
+  @default_kind "step_output"
 
-  @doc "Applies `reports` of run `run_id` and answers the last `seq` applied in a row."
-  @spec apply(String.t(), [map()]) :: {:ok, non_neg_integer()} | {:error, :unknown_run}
+  @type problem :: %{seq: integer(), reasons: [String.t()]}
+  @type applied_through :: non_neg_integer() | nil
+
+  @doc "The event types a runner may report."
+  @spec reportable_types() :: [String.t()]
+  def reportable_types, do: @reportable_types
+
+  @doc """
+  Checks every report of a batch for run `run_id` (see the moduledoc): the batch ready to apply, or
+  the problems of the reports that are not valid.
+  """
+  @spec validate(String.t(), [map()]) :: {:ok, [map()]} | {:error, [problem()]}
+  def validate(run_id, reports) when is_binary(run_id) and is_list(reports) do
+    checked = Enum.map(reports, &check(run_id, &1))
+
+    case Enum.flat_map(checked, fn
+           {:error, problem} -> [problem]
+           {:ok, _report} -> []
+         end) do
+      [] -> {:ok, Enum.map(checked, fn {:ok, report} -> report end)}
+      problems -> {:error, problems}
+    end
+  end
+
+  @doc """
+  Validates and applies `reports` of run `run_id` and answers the last `seq` applied in a row.
+  """
+  @spec apply(String.t(), [map()]) ::
+          {:ok, non_neg_integer()}
+          | {:error, :unknown_run}
+          | {:error, {:invalid, [problem()]}}
+          | {:error, {:unavailable, applied_through()}}
   def apply(run_id, reports) when is_binary(run_id) and is_list(reports) do
     :global.trans({{__MODULE__, run_id}, self()}, fn ->
-      with {:ok, progress} <- progress(run_id) do
-        pending = reports |> Enum.uniq_by(& &1["seq"]) |> Enum.sort_by(& &1["seq"])
-        {:ok, advance(run_id, progress, pending)}
+      with {:ok, checked} <- invalid(validate(run_id, reports)),
+           {:ok, progress} <- progress(run_id) do
+        pending = checked |> Enum.uniq_by(& &1.seq) |> Enum.sort_by(& &1.seq)
+        advance(run_id, progress, pending)
       end
     end)
   end
 
+  defp invalid({:ok, checked}), do: {:ok, checked}
+  defp invalid({:error, problems}), do: {:error, {:invalid, problems}}
+
   defp progress(run_id) do
     case RunStore.get_run_reports(run_id) do
-      %{} = progress ->
-        {:ok, progress}
-
-      nil ->
-        case RunStore.find_run(run_id) do
-          %{repo_key: repo_key, issue_id: issue_id} = run -> {:ok, %{applied_through: 0, repo_key: repo_key, issue_id: issue_id, identifier: Map.get(run, :issue_identifier)}}
-          _none -> {:error, :unknown_run}
-        end
+      %{} = progress -> {:ok, progress}
+      nil -> start_progress(run_id)
+      {:error, reason} -> unavailable(run_id, nil, reason)
     end
   end
 
-  defp advance(run_id, %{applied_through: applied} = progress, [%{"seq" => seq} | rest]) when seq <= applied, do: advance(run_id, progress, rest)
+  defp start_progress(run_id) do
+    case RunStore.find_run(run_id) do
+      %{repo_key: repo_key, issue_id: issue_id} = run ->
+        {:ok, %{applied_through: 0, repo_key: repo_key, issue_id: issue_id, identifier: Map.get(run, :issue_identifier)}}
 
-  defp advance(run_id, %{applied_through: applied} = progress, [%{"seq" => seq} = report | rest]) when seq == applied + 1 do
-    keep(run_id, progress, report)
-    progress = %{progress | applied_through: seq}
-    :ok = RunStore.put_run_reports(run_id, progress)
-    advance(run_id, progress, rest)
+      {:error, reason} ->
+        unavailable(run_id, nil, reason)
+
+      _absent ->
+        {:error, :unknown_run}
+    end
   end
 
-  defp advance(_run_id, %{applied_through: applied}, _gap_or_done), do: applied
+  defp advance(_run_id, %{applied_through: applied}, []), do: {:ok, applied}
 
-  defp keep(run_id, progress, %{"seq" => seq, "type" => type} = report) do
+  defp advance(run_id, %{applied_through: applied} = progress, [%{seq: seq} | rest]) when seq <= applied, do: advance(run_id, progress, rest)
+
+  defp advance(run_id, %{applied_through: applied} = progress, [%{seq: seq} = report | rest]) when seq == applied + 1 do
+    with :ok <- keep(run_id, progress, report),
+         advanced = %{progress | applied_through: seq},
+         :ok <- put_progress(run_id, progress, advanced) do
+      advance(run_id, advanced, rest)
+    end
+  end
+
+  # A gap: the runner resends from what was applied.
+  defp advance(_run_id, %{applied_through: applied}, _gap), do: {:ok, applied}
+
+  defp put_progress(run_id, %{applied_through: applied}, advanced) do
+    with {:error, reason} <- RunStore.put_run_reports(run_id, advanced), do: unavailable(run_id, applied, reason)
+  end
+
+  defp keep(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
-    artifacts = keep_artifact(context, report)
-    opts = [run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report["head_sha"]]
 
-    with {:error, reason} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report["payload"] || %{}, opts) do
-      Logger.warning("Remote run #{run_id} report #{seq} (#{inspect(type)}) was refused and skipped: #{inspect(reason)}")
+    with {:ok, artifacts} <- keep_artifact(context, report),
+         opts = [run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
+         {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts) do
+      :ok
+    else
+      {:error, reason} -> unavailable(run_id, applied, reason)
     end
   end
 
-  defp keep_artifact(context, %{"artifact" => encoded} = report) when is_binary(encoded) do
-    meta = Map.merge(@default_artifact_meta, Map.merge(%{"label" => report["type"]}, report["artifact_meta"] || %{}))
+  defp keep_artifact(_context, %{artifact: nil}), do: {:ok, []}
+  defp keep_artifact(context, %{artifact: bytes, artifact_meta: meta}), do: LocalSink.ingest_artifact(context, bytes, meta)
 
+  defp unavailable(run_id, applied, reason) do
+    Logger.error("Remote run #{run_id} reports could not be stored after #{inspect(applied)}: #{inspect(reason)}")
+    {:error, {:unavailable, applied}}
+  end
+
+  # A report is checked into what `keep/3` records, or into its problems.
+  defp check(run_id, %{"seq" => seq, "type" => type} = report) when is_integer(seq) do
+    with {:ok, payload} <- check_payload(run_id, type, report["payload"]),
+         {:ok, artifact, meta} <- check_artifact(report),
+         {:ok, head_sha} <- check_head_sha(report["head_sha"]) do
+      {:ok, %{seq: seq, type: type, payload: payload, artifact: artifact, artifact_meta: meta, head_sha: head_sha}}
+    else
+      {:error, reasons} -> {:error, %{seq: seq, reasons: reasons}}
+    end
+  end
+
+  defp check(_run_id, _report), do: {:error, %{seq: 0, reasons: ["a report needs an integer seq and a type"]}}
+
+  defp check_payload(_run_id, type, _payload) when type not in @reportable_types, do: {:error, ["type #{inspect(type)} is not one a runner may report"]}
+
+  defp check_payload(run_id, type, %{} = payload) do
+    payload = if type in @run_types, do: Map.put(payload, "run_id", run_id), else: payload
+
+    case Types.validate(type, payload, :machine, nil) do
+      {:ok, normalized} -> {:ok, normalized}
+      {:error, {:invalid_payload, fields}} -> {:error, ["payload is invalid: " <> Enum.map_join(fields, ", ", &to_string/1)]}
+    end
+  end
+
+  defp check_payload(_run_id, _type, _payload), do: {:error, ["payload must be an object"]}
+
+  defp check_artifact(%{"artifact" => nil} = report), do: no_artifact(report)
+  defp check_artifact(%{"artifact" => encoded} = report) when is_binary(encoded), do: decode_artifact(encoded, report)
+  defp check_artifact(%{"artifact" => _other}), do: {:error, ["artifact must be base64 text"]}
+  defp check_artifact(report), do: no_artifact(report)
+
+  defp no_artifact(%{"artifact_meta" => nil}), do: {:ok, nil, nil}
+  defp no_artifact(%{"artifact_meta" => _meta}), do: {:error, ["artifact_meta needs an artifact"]}
+  defp no_artifact(_report), do: {:ok, nil, nil}
+
+  defp decode_artifact(encoded, report) do
+    with {:ok, bytes} <- decode(encoded),
+         {:ok, meta} <- check_meta(report["artifact_meta"], report["type"]),
+         :ok <- fits(meta, bytes) do
+      {:ok, bytes, meta}
+    end
+  end
+
+  defp decode(encoded) do
     case Base.decode64(encoded) do
-      {:ok, bytes} -> LocalSink.keep_artifact(context, bytes, %{kind: meta["kind"], label: meta["label"], extension: meta["extension"]})
-      :error -> []
+      {:ok, bytes} -> {:ok, bytes}
+      :error -> {:error, ["artifact is not valid base64"]}
     end
   end
 
-  defp keep_artifact(_context, _report), do: []
+  defp fits(%{kind: kind, extension: extension}, bytes) do
+    case Artifacts.check_bytes(kind, bytes, extension) do
+      :ok -> :ok
+      {:error, reason} -> {:error, ["artifact is refused: #{reason}"]}
+    end
+  end
+
+  defp check_meta(meta, type) when is_nil(meta) or is_map(meta) do
+    meta = meta || %{}
+    kind = Map.get(meta, "kind", @default_kind)
+    extension = Map.get(meta, "extension", @default_extension)
+    label = Map.get(meta, "label", type)
+
+    case Enum.reject([check_kind(kind), check_extension(extension), check_label(label)], &(&1 == :ok)) do
+      [] -> {:ok, %{kind: kind, label: label, extension: extension}}
+      reasons -> {:error, Enum.map(reasons, &elem(&1, 1))}
+    end
+  end
+
+  defp check_meta(_meta, _type), do: {:error, ["artifact_meta must be an object"]}
+
+  defp check_kind(kind), do: if(kind in Artifacts.kinds(), do: :ok, else: {:error, "artifact_meta.kind is not an artifact kind"})
+
+  defp check_extension(extension) do
+    if is_binary(extension) and Regex.match?(@extension, extension),
+      do: :ok,
+      else: {:error, "artifact_meta.extension must be a dot and up to 10 letters or digits"}
+  end
+
+  defp check_label(label) do
+    if is_binary(label) and String.trim(label) != "" and String.length(label) <= @label_max,
+      do: :ok,
+      else: {:error, "artifact_meta.label must be 1 to #{@label_max} characters"}
+  end
+
+  defp check_head_sha(nil), do: {:ok, nil}
+
+  defp check_head_sha(head_sha) when is_binary(head_sha) do
+    if Regex.match?(@head_sha, head_sha), do: {:ok, head_sha}, else: {:error, ["head_sha must be 40 hex digits"]}
+  end
+
+  defp check_head_sha(_head_sha), do: {:error, ["head_sha must be 40 hex digits"]}
 end

@@ -10,6 +10,7 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   require Logger
 
   alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
+  alias SymphonyElixir.PhaseSteps.StepSink
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -21,7 +22,20 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   end
 
   @impl true
-  def keep_artifact(context, bytes, %{kind: kind, label: label, extension: extension}) do
+  def keep_artifact(context, bytes, meta) do
+    case ingest_artifact(context, bytes, meta) do
+      {:ok, ids} ->
+        ids
+
+      {:error, reason} ->
+        Logger.warning("Step runner could not keep #{meta.label} for #{Map.get(context, :identifier) || "this ticket"}: #{inspect(reason)}")
+        []
+    end
+  end
+
+  @doc "Keeps `bytes` like `keep_artifact/3`, but answers why when it could not."
+  @spec ingest_artifact(map(), binary(), StepSink.artifact_meta()) :: {:ok, [String.t()]} | {:error, term()}
+  def ingest_artifact(context, bytes, %{kind: kind, label: label, extension: extension}) do
     path = Path.join(System.tmp_dir!(), "symphony-step-#{System.unique_integer([:positive])}#{extension}")
     meta = %{repo_key: context.repo_key, issue_id: context.issue_id, run_id: Map.get(context, :run_id), kind: kind, label: label}
 
@@ -29,12 +43,8 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
       File.write!(path, bytes)
 
       case Artifacts.ingest(path, meta, Map.get(context, :artifact_opts, [])) do
-        {:ok, %{id: id}} ->
-          [id]
-
-        {:error, reason} ->
-          Logger.warning("Step runner could not keep #{label} for #{Map.get(context, :identifier) || "this ticket"}: #{inspect(reason)}")
-          []
+        {:ok, %{id: id}} -> {:ok, [id]}
+        {:error, reason} -> {:error, reason}
       end
     after
       File.rm(path)
