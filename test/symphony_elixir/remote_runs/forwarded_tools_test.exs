@@ -70,7 +70,7 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert %{"key" => ^repo_key} = output(result)
   end
 
-  test "a GitHub read targets the run's branch, and a push is not forwarded" do
+  test "a GitHub read targets the run's branch, and a push, fetch or sync is not forwarded" do
     test_pid = self()
 
     gh_runner = fn args, _opts ->
@@ -88,9 +88,33 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "github_get_pull_request", %{}, gh_runner: gh_runner)
     assert_received {:gh, ["pr", "view", "auto/SY-1", "--repo", "acme/app" | _rest]}
 
-    for name <- ~w(github_push_branch github_sync_base github_fetch_origin github_create_pull_request) do
+    for name <- ~w(github_push_branch github_sync_base github_fetch_origin) do
       assert ForwardedTools.call("run-1", name, %{}) == {:error, :not_forwarded}
     end
+  end
+
+  test "a forwarded pull request opens the run's branch into its repository's base, whatever head the arguments name" do
+    test_pid = self()
+
+    gh_runner = fn args, opts ->
+      send(test_pid, {:gh, args, Keyword.get(opts, :cwd)})
+      {:ok, "https://github.com/acme/app/pull/8\n"}
+    end
+
+    repo = Path.join(System.tmp_dir!(), "forwarded-tools-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(repo) end)
+    {_output, 0} = System.cmd("git", ["init", "-q", repo])
+    {_output, 0} = System.cmd("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/app.git"])
+    write_workflow_file!(Workflow.workflow_file_path(), workspace_repo: repo)
+
+    arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser.", "draft" => false, "head" => "evil", "branch" => "evil", "base" => "evil"}
+
+    assert {:ok, %{"isError" => false} = result} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: gh_runner)
+    assert %{"url" => "https://github.com/acme/app/pull/8", "head" => "auto/SY-1", "repo" => "acme/app"} = output(result)
+
+    assert_received {:gh, ["pr", "create", "--repo", "acme/app", "--head", "auto/SY-1", "--base", "main", "--title", "SY-1: Fix the parser" | _rest] = args, cwd}
+    refute "evil" in args
+    assert {:ok, %{path: ^cwd}} = Config.repo(Config.repo_key!())
   end
 
   test "a run whose ticket's repository is not configured has no GitHub repository: a GitHub read refuses" do
@@ -126,7 +150,8 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
     assert ["run_checks", "run_tests" | _pictures] = local
     assert "qa_screenshot" in local
     assert Enum.all?(~w(linear_add_comment ticket_record ticket_events ticket_plan ticket_repo infrastructure_status code_search github_get_pull_request), &(&1 in forwarded))
-    refute Enum.any?(~w(github_push_branch linear_attach_file run_tests), &(&1 in forwarded))
+    assert "github_create_pull_request" in forwarded
+    refute Enum.any?(~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file run_tests), &(&1 in forwarded))
     assert MapSet.disjoint?(MapSet.new(local), MapSet.new(forwarded))
   end
 end

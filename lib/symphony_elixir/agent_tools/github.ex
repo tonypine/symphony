@@ -105,8 +105,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, branch} <- current_branch(context, opts),
          {:ok, output} <-
            PullRequest.run_gh(
-             ["pr", "create", "--repo", origin_repo, "--head", branch, "--title", title, "--body", body] ++
-               draft_args(draft?),
+             ["pr", "create", "--repo", origin_repo, "--head", branch] ++
+               base_args(context) ++ ["--title", title, "--body", body] ++ draft_args(draft?),
              github_opts(context, opts)
            ) do
       pr_url = String.trim(output)
@@ -827,6 +827,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
       end
     else
       _error -> nil
+    end
+  end
+
+  # The base a session names (a remote run's, from its ticket's repository); `gh` picks the
+  # repository's default branch otherwise.
+  defp base_args(context) do
+    case Map.get(command_security(context), :base_branch) do
+      base when is_binary(base) and base != "" -> ["--base", base]
+      _none -> []
     end
   end
 

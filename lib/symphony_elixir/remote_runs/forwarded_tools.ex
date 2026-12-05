@@ -9,11 +9,12 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
 
   The sandbox runs untrusted code, so the tool's session is rebuilt from the run's spec
   (`SymphonyElixir.RunStore.get_run_spec/1`), never from the request: the run's ticket, its id and
-  kind, the repository of its ticket and the run's branch. An argument that names a ticket or a
-  repository (`issue_id`, `ticket`, `repo_key`, ...) is dropped, so every call acts on the run's own
-  ticket; the tools refuse any other argument they do not take
-  (`SymphonyElixir.Codex.DynamicTool`). The session holds no workspace: a tool that reads a file or
-  pushes is not forwarded (`SymphonyElixir.McpServer.forwarded_tool_names/0`), and the ledger tool
+  kind, the repository of its ticket and the run's branch. An argument that names a ticket, a
+  repository or a branch (`issue_id`, `ticket`, `repo_key`, `head`, ...) is dropped, so every call
+  acts on the run's own ticket and branch; the tools refuse any other argument they do not take
+  (`SymphonyElixir.Codex.DynamicTool`). The session holds no workspace: a tool that reads a file,
+  fetches or pushes is not forwarded (`SymphonyElixir.McpServer.forwarded_tool_names/0`), the
+  pull request tool opens the run's branch into its repository's base, and the ledger tool
   (`ticket_record`) records as the agent of the run with today's writer rules
   (`SymphonyElixir.AgentTools.TicketLedger`), with no artifact, since the files of a remote run reach
   Symphony with its reports.
@@ -24,8 +25,8 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.Repo.Status
 
-  # The arguments that would name another ticket or repository than the run's.
-  @ticket_arguments ~w(issue_id issueId issue issue_identifier identifier ticket ticket_id repo_key)
+  # The arguments that would name another ticket, repository or branch than the run's.
+  @ticket_arguments ~w(issue_id issueId issue issue_identifier identifier ticket ticket_id repo_key head branch base)
 
   @typedoc "The result of an MCP `tools/call`: the tool's output as text, and whether it refused."
   @type result :: %{String.t() => term()}
@@ -54,9 +55,14 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
   defp arguments(_arguments), do: {:error, :invalid_arguments}
 
   # The session a tool of this run would have on the Mac, from the spec alone. A remote run is of a
-  # coding kind (`SymphonyElixir.RemoteRuns.RunSpec`), whose session has no tool scope.
+  # coding kind (`SymphonyElixir.RemoteRuns.RunSpec`), whose session has no tool scope. A pull request
+  # is opened from the run's branch (`current_branch`) into its ticket's repository's base, with
+  # `gh` run in Symphony's clone of that repository (`cwd`). The clone is not the session's
+  # workspace: its checkout is not the run's branch, so no handoff is bound to its head.
   defp session(run_id, %{ticket: ticket} = spec) do
-    github = github_repository(ticket.repo_key)
+    repository = repository(ticket.repo_key)
+    github = repository && Status.github_repo(repository)
+    security = %{origin_repo: github, origin_gh_repo: github, current_branch: get_in(spec, [:repo, :branch])}
 
     [
       issue: %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier), repo_key: ticket.repo_key},
@@ -64,16 +70,17 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedTools do
       workspace: nil,
       agent_tmp_dir: nil,
       comment_registry: nil,
-      command_security: %{origin_repo: github, origin_gh_repo: github, current_branch: get_in(spec, [:repo, :branch])},
+      command_security: Map.put(security, :base_branch, Config.base_branch(ticket.repo_key)),
+      cwd: repository && repository.path,
       tool_scope: nil,
       run_id: run_id,
       run_kind: spec |> Map.get(:kind, "implementation") |> to_string()
     ]
   end
 
-  defp github_repository(repo_key) do
+  defp repository(repo_key) do
     case Config.repo(repo_key) do
-      {:ok, repo} -> Status.github_repo(repo)
+      {:ok, repository} -> repository
       {:error, _not_configured} -> nil
     end
   end

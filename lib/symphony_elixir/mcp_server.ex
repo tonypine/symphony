@@ -33,7 +33,7 @@ defmodule SymphonyElixir.McpServer do
   # hold: a run fetches and pushes through Symphony's git endpoint
   # (`SymphonyElixir.RemoteRuns.GitEndpoint`), and opening its pull request waits on the dependency
   # audit of a workspace.
-  @workspace_tool_names ~w(github_push_branch github_fetch_origin github_sync_base github_create_pull_request linear_attach_file)
+  @workspace_tool_names ~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file)
 
   @type session :: %{
           id: String.t(),
