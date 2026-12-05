@@ -169,6 +169,10 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     # A tool the host lacks ran no test: an error, never a failed test.
     assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "not installed on this host (exit status 127)"}]}} = run.({:ok, {"sh: mix: command not found\n", 127}}, [@exunit])
+    # A failing test whose own output says "command not found" is still a failing test.
+    failing = "  1) test runs the tool (AppTest)\n     test/app_test.exs:3\n     ** (ErlangError) sh: lint: command not found\n\n1 test, 1 failure\n"
+    assert {:ok, %{counts: %{failed: 1}, failures: [%{test: "test runs the tool (AppTest)"}], errors: []}} = run.({:ok, {failing, 2}}, [@exunit])
+
     script = %{@exunit | "tool" => "shell"}
     assert {:ok, %{counts: nil, errors: [%{reason: "not installed on this host (exit status 1)"}]}} = run.({:ok, {"error Command \"vitest\" not found.\n", 1}}, [script])
   end

@@ -137,6 +137,12 @@ defmodule SymphonyElixir.StaticChecksTest do
     braces = Map.put(entry, "dir", "{module_dir}")
     assert unrun.({:ok, {"", 0}}, braces) == "could not expand the command: {module_dir} has no value here"
 
+    # What the adapter reads wins over a "command not found" in the tool's own output.
+    plain = %{entry | "tool" => "other"}
+
+    assert %{ran: ["./lint.sh"], findings: [%{file: "lib/app.ex", line: 3, message: "sh: command not found is printed here"}], unrun: []} =
+             run.({:ok, {"lib/app.ex:3: sh: command not found is printed here\n", 1}}, plain)
+
     compile = %{entry | "check" => "mix compile", "tool" => "mix-compile"}
     assert %{findings: [%{file: nil, line: nil, message: "** (Mix) Could not start the compiler"}]} = run.({:ok, {"Compiling 2 files (.ex)\n** (Mix) Could not start the compiler\n", 1}}, compile)
 

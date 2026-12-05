@@ -212,10 +212,20 @@ defmodule SymphonyElixir.TestRunner do
     end)
   end
 
-  defp command_outcome({:ok, {output, status}}, command, finished, elapsed_ms, _timeout_ms) do
-    if ProjectFiles.tool_missing?(output, status),
-      do: unrun(command, "not installed on this host (exit status #{status})", output),
-      else: read_outcome(output, status, command, finished, elapsed_ms)
+  # Exit status 127 is the shell's own "no such program". Otherwise the results a framework's reader
+  # parsed win: a failing test whose output says "command not found" is still a failing test. Only
+  # without them (no reader, or nothing read) does a package manager's "no such command" mean the
+  # tests did not run.
+  defp command_outcome({:ok, {_output, 127} = ended}, command, _finished, _elapsed_ms, _timeout_ms), do: missing_tool(ended, command)
+
+  defp command_outcome({:ok, {output, status} = ended}, command, finished, elapsed_ms, _timeout_ms) do
+    read = command.adapter.read_results(Map.merge(finished, %{output: output, exit_status: status}))
+
+    cond do
+      command.adapter != ExitStatus and match?({:ok, _results}, read) -> read_outcome(read, ended, command, elapsed_ms)
+      ProjectFiles.tool_missing?(output, status) -> missing_tool(ended, command)
+      true -> read_outcome(read, ended, command, elapsed_ms)
+    end
   end
 
   defp command_outcome({:timeout, output}, command, _finished, _elapsed_ms, timeout_ms),
@@ -223,8 +233,10 @@ defmodule SymphonyElixir.TestRunner do
 
   defp command_outcome({:error, reason}, command, _finished, _elapsed_ms, _timeout_ms), do: unrun(command, "could not run: #{inspect(reason)}", "")
 
-  defp read_outcome(output, status, command, finished, elapsed_ms) do
-    case command.adapter.read_results(Map.merge(finished, %{output: output, exit_status: status})) do
+  defp missing_tool({output, status}, command), do: unrun(command, "not installed on this host (exit status #{status})", output)
+
+  defp read_outcome(read, {output, status}, command, elapsed_ms) do
+    case read do
       {:ok, {counts, failures, duration_ms}} ->
         error = if status != 0 and counts.failed == 0, do: [runner_error(command, "the command ended with exit status #{status} and no failing test", output)], else: []
         %{results: {counts, failures, duration_ms || elapsed_ms}, ran: command.tests ++ command.sources, errors: error}

@@ -271,13 +271,18 @@ defmodule SymphonyElixir.StaticChecks do
     end
   end
 
+  # What the adapter reads wins: a finding whose text says "command not found" is still a finding.
+  # Exit status 127 is the shell's own "no such program", whatever the output says.
   defp ended(output, status, adapter, dirs) do
     cond do
-      ProjectFiles.tool_missing?(output, status) -> {:unrun, "not installed on this host (exit status #{status})"}
+      status == 127 -> missing_tool(status)
       (read = adapter.read(output, status)) != [] -> {:ran, read |> Enum.map(&in_workspace(&1, dirs)) |> Enum.uniq()}
+      ProjectFiles.tool_missing?(output, status) -> missing_tool(status)
       true -> {:ran, output |> TestRunner.error_lines() |> Enum.take(-@fallback_lines) |> Enum.map(&%{file: nil, line: nil, message: &1})}
     end
   end
+
+  defp missing_tool(status), do: {:unrun, "not installed on this host (exit status #{status})"}
 
   # A tool names a file from its command's directory, or by its absolute path.
   defp in_workspace(%{file: nil} = finding, _dirs), do: finding
