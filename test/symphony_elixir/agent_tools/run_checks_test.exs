@@ -3,6 +3,8 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
   alias SymphonyElixir.AgentTools.{CodeStep, RunChecks}
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
@@ -11,12 +13,28 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
   # What the changed-files listing says: two changed files, one new, one deleted.
   @listing "M\tlib/app.ex\nM\tREADME.md\nA\tlib/new.ex\nD\tlib/gone.ex\n"
 
+  # Symphony's own checks, as its manifest names them; the slow Swift build is left out of the tool.
+  @manifest %RepoManifest{
+    version: 5,
+    toolchains: [
+      %Toolchain{
+        host: :linux,
+        format: [%{"name" => "mix format", "check" => "mix format --check-formatted", "fix" => "mix format", "files" => ["**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"}],
+        lint: [%{"name" => "credo", "check" => "mix credo --strict {files}", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "credo", "source" => "s"}],
+        types: [
+          %{"name" => "compile", "check" => "mix compile --warnings-as-errors", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-compile", "source" => "s"},
+          %{"name" => "swift build", "check" => "swift build", "files" => ["**/*.ex"], "cost" => "slow", "tool" => "swift", "source" => "s"}
+        ]
+      }
+    ]
+  }
+
   setup do
     :ok = RunStore.clear()
     :ok = put_ticket_record(@issue_id, @repo_key)
 
     workspace = Path.join(System.tmp_dir!(), "run-checks-#{System.unique_integer([:positive])}")
-    for {path, text} <- [{"mix.exs", "{:credo, \"~> 1.7\"}"}, {"lib/app.ex", "defmodule  App do\nend\n"}, {"lib/new.ex", ""}, {"README.md", ""}], do: write!(workspace, path, text)
+    for {path, text} <- [{"lib/app.ex", "defmodule  App do\nend\n"}, {"lib/new.ex", ""}, {"README.md", ""}], do: write!(workspace, path, text)
     on_exit(fn -> File.rm_rf(workspace) end)
 
     test_pid = self()
@@ -33,7 +51,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
         command =~ "mix format" ->
           send(test_pid, {:ran, command})
           File.write!(Path.join(dir, "lib/app.ex"), "defmodule App do\nend\n")
-          {:ok, {"", 0}}
+          Process.get(:format, {:ok, {"", 0}})
 
         true ->
           send(test_pid, {:ran, command})
@@ -50,7 +68,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
   end
 
   defp session(ctx, extra \\ []) do
-    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", checks_command_runner: ctx.runner]
+    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", checks_command_runner: ctx.runner, manifest: @manifest]
     |> Keyword.merge(extra)
   end
 
@@ -87,13 +105,14 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert {true, result} = call(session(ctx))
 
-    assert ran() == ["mix format", "mix compile --warnings-as-errors", "mix credo --strict --format oneline lib/app.ex lib/new.ex"]
+    assert ran() == ["mix format", "mix credo --strict lib/app.ex lib/new.ex --format oneline", "mix compile --warnings-as-errors"]
 
     assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "run_checks rewrote these files: commit them.", "calls_left" => 2, "recorded" => event_id} = result
 
     assert result["checks"] == [
-             %{"check" => "mix compile", "project" => ".", "result" => "ok"},
-             %{"check" => "credo", "project" => ".", "result" => "findings", "findings" => ["lib/new.ex:1: Modules should have a @moduledoc tag."]}
+             %{"box" => "format", "ran" => ["mix format"], "result" => "ok"},
+             %{"box" => "lint", "ran" => ["credo"], "result" => "findings", "findings" => ["credo: lib/new.ex:1: Modules should have a @moduledoc tag."]},
+             %{"box" => "types", "ran" => ["compile"], "result" => "ok"}
            ]
 
     refute Map.has_key?(result, "more_findings")
@@ -102,22 +121,21 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert %{id: ^event_id, run_id: "run-1", actor: %{kind: :agent}, payload: %{findings: 1, formatted: 1}} = event
   end
 
-  test "it returns at most 30 findings over all the checks; a tool the host lacks is unavailable", ctx do
+  test "it returns at most 30 findings over all the checks; a tool the host lacks or a timeout is a finding", ctx do
     issues = Enum.map_join(1..33, "\n", &"[R] ↗ lib/new.ex:#{&1}:1 Issue #{&1}.")
     Process.put(:credo, {:ok, {issues, 8}})
     File.write!(Path.join(ctx.workspace, "lib/app.ex"), "defmodule App do\nend\n")
 
-    assert {true, %{"formatted" => [], "checks" => [_compile, %{"findings" => findings}], "more_findings" => "and 3 more"} = result} = call(session(ctx))
+    assert {true, %{"formatted" => [], "checks" => [_format, %{"findings" => findings}, _types], "more_findings" => "and 3 more"} = result} = call(session(ctx))
     assert length(findings) == 30
     refute Map.has_key?(result, "formatted_note")
     assert [%{payload: %{findings: 33, formatted: 0}}] = RunStore.list_ticket_events(@issue_id, types: ["checks.ran"])
 
     Process.put(:credo, {:ok, {"sh: mix: command not found\n", 127}})
-    assert {true, %{"checks" => [_compile, %{"check" => "credo", "result" => "unavailable"} = credo]}} = call(session(ctx))
-    refute Map.has_key?(credo, "findings")
+    assert {true, %{"checks" => [_format, %{"findings" => ["credo: not installed on this host (exit status 127)"]}, _types]}} = call(session(ctx))
 
     Process.put(:credo, {:timeout, ""})
-    assert {true, %{"checks" => [_compile, %{"result" => "no_result", "findings" => ["stopped: no result within 300 s"]}], "calls_left" => 0}} = call(session(ctx))
+    assert {true, %{"checks" => [_format, %{"findings" => ["credo: stopped: no result within 300 s"]}, _types], "calls_left" => 0}} = call(session(ctx))
   end
 
   test "it runs at most 3 times per round of the code step: the round starts at the code step, else at the run", ctx do
@@ -137,11 +155,27 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert {true, %{"calls_left" => 2}} = call(session(ctx))
   end
 
-  test "a change with nothing to format or check runs nothing and counts for nothing", ctx do
+  test "a finding with no line names its file alone", ctx do
+    Process.put(:format, {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/new.ex\n", 1}})
+
+    assert {true, %{"checks" => [%{"box" => "format", "result" => "findings", "findings" => ["mix format: lib/new.ex: not formatted"]}, _lint, _types]}} = call(session(ctx))
+  end
+
+  test "a change with nothing to format or check runs nothing and counts for nothing; a box with nothing for the files is empty", ctx do
     Process.put(:listing, "M\tREADME.md\nD\tlib/gone.ex\n")
 
     assert {true, %{"formatted" => [], "checks" => [], "message" => message} = result} = call(session(ctx))
     assert message =~ "nothing ran"
+    refute Map.has_key?(result, "recorded")
+    assert ran() == []
+
+    Process.put(:listing, "M\ttest/a.ex\n")
+    assert {true, %{"checks" => [%{"box" => "format", "result" => "ok"}, %{"box" => "lint", "result" => "empty"}, %{"box" => "types", "result" => "empty"}]}} = call(session(ctx))
+    assert ran() == ["mix format"]
+    :ok = RunStore.clear()
+    :ok = put_ticket_record(@issue_id, @repo_key)
+    Process.put(:listing, "M\tREADME.md\n")
+    assert {true, %{"checks" => [], "message" => _nothing} = result} = call(session(ctx))
     refute Map.has_key?(result, "recorded")
     assert ran() == []
     assert RunStore.list_ticket_events(@issue_id, types: ["checks.ran"]) == []
@@ -164,6 +198,8 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert refused.(session(ctx, command_security: %{worker_host: "w1"})) == "unsupported_for_ssh_worker"
     assert refused.(session(ctx, workspace: nil)) == "no_workspace"
+    assert refused.(session(ctx, manifest: nil)) == "no_manifest"
+    assert refused.(session(ctx, manifest: %RepoManifest{version: 5, toolchains: []})) == "no_manifest"
     assert {:error, {:run_checks, %{"reason" => "no_workspace"}}} = RunChecks.run(%{})
 
     capture_log(fn -> assert refused.(session(ctx, issue: %Issue{id: "no-record"})) == "no_repo" end)

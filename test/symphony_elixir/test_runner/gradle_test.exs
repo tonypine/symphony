@@ -35,36 +35,14 @@ defmodule SymphonyElixir.TestRunner.GradleTest do
     path
   end
 
-  test "it knows a build's root and its modules' unit tests", %{root: root} do
-    assert Gradle.name() == "Gradle"
-    assert Gradle.project?(root)
-    refute Gradle.project?(Path.join(root, "app"))
-    assert Gradle.test_file?("app/src/test/kotlin/com/tonypine/cycle/ShiftTest.kt")
-    refute Gradle.test_file?("app/src/main/kotlin/com/tonypine/cycle/Shift.kt")
-  end
-
-  test "one call runs each module's task, Android modules with testDebugUnitTest, each file as its class", %{root: root} do
+  test "each test file's name is its class: its package line and its name", %{root: root} do
+    assert Gradle.name() == "gradle"
     files = ["core/model/src/test/kotlin/com/tonypine/cycle/model/DayTest.kt", "app/src/test/kotlin/com/tonypine/cycle/ShiftTest.kt", "src/test/java/RootTest.java"]
+    assert Gradle.test_names(files ++ ["app/src/test/kotlin/com/tonypine/cycle/ShiftTest.kt"], root) == ["com.tonypine.cycle.model.DayTest", "com.tonypine.cycle.ShiftTest", "RootTest"]
 
-    assert Gradle.command(files, %{project_dir: root}) == [
-             "./gradlew",
-             "--continue",
-             ":app:testDebugUnitTest",
-             "--rerun",
-             "--tests",
-             "com.tonypine.cycle.ShiftTest",
-             ":core:model:test",
-             "--rerun",
-             "--tests",
-             "com.tonypine.cycle.model.DayTest",
-             ":test",
-             "--rerun",
-             "--tests",
-             "RootTest"
-           ]
-
-    # A file it cannot read is named by its path under the test sources.
+    # A file it cannot read is named by its path under the test sources, one outside them by its name.
     assert Gradle.test_class(root, "app/src/test/kotlin/com/tonypine/cycle/GoneTest.kt") == "com.tonypine.cycle.GoneTest"
+    assert Gradle.test_class(root, "app/src/androidTest/kotlin/GoneTest.kt") == "GoneTest"
   end
 
   test "the results are the reports this run wrote in the module's task folder", %{root: root} do
@@ -76,5 +54,9 @@ defmodule SymphonyElixir.TestRunner.GradleTest do
     finished = %{project_dir: root, files: ["app/src/test/kotlin/com/tonypine/cycle/ShiftTest.kt"], started_at: started_at}
     assert {:ok, {%{passed: 1, failed: 0}, [], 10}} = Gradle.read_results(finished)
     assert Gradle.read_results(%{finished | started_at: started_at + 100}) == :none
+
+    # A file under no module's build file is the root project's, whose task with no build file is the plain `test`.
+    write!(root, "build/test-results/test/TEST-RootTest.xml", @report)
+    assert {:ok, {%{passed: 1}, [], 10}} = Gradle.read_results(%{finished | files: ["src/test/java/RootTest.java"]})
   end
 end

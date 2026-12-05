@@ -1,19 +1,15 @@
 defmodule SymphonyElixir.TestRunner.Gradle do
   @moduledoc """
-  The `SymphonyElixir.TestRunner.Adapter` of a Gradle build, one module or many: its root holds
-  `settings.gradle(.kts)` and `gradlew`. Its test files are a module's unit tests,
-  `<module>/src/test/(kotlin|java)/…`.
+  The `SymphonyElixir.TestRunner.Adapter` of a Gradle build (`tool: gradle`), one module or many.
+  A test file's name (`{test_names}`, for `--tests`) is its class: the `package` line of the file
+  plus the file's name.
 
-  A file's module is the nearest directory above it holding `build.gradle(.kts)`, and its Gradle
-  path follows the directories (`core/model` is `:core:model`, the root is `:`). A module whose build
-  file applies an Android plugin (`com.android.application` or `com.android.library`, or a plugin
-  block naming `android`, as a convention plugin such as `cycle.android.library` does) runs its unit
-  tests with `testDebugUnitTest`, any other with `test`. Each file runs as `--tests` with its class:
-  the `package` line of the file plus the file's name.
-
-  One `./gradlew` call runs every module's task, each with `--rerun` (an up-to-date task would run
-  nothing) and `--continue` (a module that fails stops no other). The results are the JUnit XML of
-  `<module>/build/test-results/<task>/`, only the files this run wrote.
+  The results are the JUnit XML of `<module>/build/test-results/<task>/`, only the files this run
+  wrote. A file's module is the nearest directory above it holding `build.gradle(.kts)`; a module
+  whose build file applies an Android plugin (`com.android.application` or
+  `com.android.library`, or a plugin block naming `android`, as a convention plugin such as
+  `cycle.android.library` does) writes its unit tests' results under `testDebugUnitTest`, any other
+  under `test`.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
@@ -24,26 +20,10 @@ defmodule SymphonyElixir.TestRunner.Gradle do
   @build_files ["build.gradle.kts", "build.gradle"]
 
   @impl true
-  def name, do: "Gradle"
+  def name, do: "gradle"
 
   @impl true
-  def project?(dir) do
-    File.regular?(Path.join(dir, "gradlew")) and Enum.any?(["settings.gradle.kts", "settings.gradle"], &File.regular?(Path.join(dir, &1)))
-  end
-
-  @impl true
-  def test_file?(path), do: Regex.match?(@test_source, path)
-
-  @impl true
-  def command(files, %{project_dir: project_dir}) do
-    tasks =
-      files
-      |> Enum.group_by(&task(project_dir, &1), &test_class(project_dir, &1))
-      |> Enum.sort()
-      |> Enum.flat_map(fn {task, classes} -> [task, "--rerun" | Enum.flat_map(classes, &["--tests", &1])] end)
-
-    ["./gradlew", "--continue" | tasks]
-  end
+  def test_names(files, project_dir), do: files |> Enum.map(&test_class(project_dir, &1)) |> Enum.uniq()
 
   @impl true
   def read_results(%{project_dir: project_dir, files: files, started_at: started_at}) do
@@ -55,17 +35,15 @@ defmodule SymphonyElixir.TestRunner.Gradle do
     |> JUnitReport.read_files()
   end
 
-  @doc "The Gradle task that runs the test file `path` (relative to the build's root `project_dir`): `:core:model:test`."
-  @spec task(Path.t(), String.t()) :: String.t()
-  def task(project_dir, path) do
-    module = module_dir(project_dir, path)
-    gradle_path(module) <> ":" <> test_task(project_dir, module)
-  end
-
-  @doc "The class `--tests` names for the test file `path`: its `package` line plus its name, else the directories under `src/test/<language>/`."
+  @doc "The class `--tests` names for the test file `path`: its `package` line plus its name, else the directories under `src/test/<language>/` (the file's name alone outside them)."
   @spec test_class(Path.t(), String.t()) :: String.t()
   def test_class(project_dir, path) do
-    [relative] = Regex.run(@test_source, path, capture: :all_but_first)
+    relative =
+      case Regex.run(@test_source, path, capture: :all_but_first) do
+        [relative] -> relative
+        nil -> Path.rootname(Path.basename(path))
+      end
+
     name = Path.basename(relative)
 
     case project_dir |> Path.join(path) |> File.read() |> package() do
@@ -93,9 +71,6 @@ defmodule SymphonyElixir.TestRunner.Gradle do
   end
 
   defp build_file(project_dir, module), do: Enum.find_value(@build_files, &(File.regular?(Path.join([project_dir, module, &1])) && Path.join([project_dir, module, &1])))
-
-  defp gradle_path(""), do: ""
-  defp gradle_path(module), do: ":" <> String.replace(module, "/", ":")
 
   defp test_task(project_dir, module), do: if(android_module?(project_dir, module), do: "testDebugUnitTest", else: "test")
 

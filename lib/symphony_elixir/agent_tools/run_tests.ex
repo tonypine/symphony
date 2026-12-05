@@ -6,7 +6,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   returns what failed, never the raw output (`SymphonyElixir.TestRunner` and its adapters run them).
 
   `files` are plain paths relative to the workspace: each must be a file there, with no `..`, and a
-  test file of the project it sits in. A file whose last run passed runs once per round of the run's
+  test file of a test runner the repository's manifest names (`manifest` in the session context,
+  `SymphonyElixir.RepoManifest`); they run as the manifest's `changed` tier. A file whose last run passed runs once per round of the run's
   `code` step (`SymphonyElixir.AgentTools.CodeStep`): a round starts at the latest `step.started` of
   the step `code` this run recorded, else at the run's `run.started`. A file whose last run in the
   round failed may run again, #{@reruns_after_failure} more times, so the fix can be checked; the
@@ -16,14 +17,14 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   a call with one file ran fails that file when it has any failure, and a file in a failed call
   with no failure of its own counts as passed), on the ticket.
 
-  A group of files that reached no results (a build error, a timeout) is reported with its last
+  A runner's command that reached no results (a build error, a timeout) is reported with its last
   lines and recorded nowhere, so its files may run again once fixed.
   """
 
   require Logger
 
   alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
-  alias SymphonyElixir.{TestRunner, TicketEvents, WorkspaceHead}
+  alias SymphonyElixir.{RepoManifest, TestRunner, TicketEvents, WorkspaceHead}
 
   @max_files 50
   @failure_limit 20
@@ -65,12 +66,21 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     with {:ok, files} <- files_argument(Map.get(args, "files")),
          {:ok, workspace} <- local_workspace(context),
          {:ok, ticket} <- ticket(context),
+         {:ok, toolchain} <- toolchain(context),
          :ok <- in_workspace(files, workspace),
-         {:ok, groups} <- group(ticket.repo_key, workspace, files),
-         :ok <- not_run_this_round(ticket.issue_id, Map.get(context, :run_id), files) do
-      runner_opts = [command_runner: Keyword.get(opts, :test_command_runner), report_dir: Map.get(context, :agent_tmp_dir)]
-      outcome = TestRunner.run(workspace, groups, Enum.reject(runner_opts, &is_nil(elem(&1, 1))))
+         :ok <- test_files(toolchain, files),
+         :ok <- not_run_this_round(ticket.issue_id, Map.get(context, :run_id), files),
+         {:ok, outcome} <- run_changed(toolchain, files, workspace, context, opts) do
       {:ok, response(outcome, record(outcome, ticket, context, workspace))}
+    end
+  end
+
+  defp run_changed(toolchain, files, workspace, context, opts) do
+    runner_opts = [workspace: workspace, command_runner: Keyword.get(opts, :test_command_runner), report_dir: Map.get(context, :agent_tmp_dir)]
+
+    case TestRunner.run(toolchain, :changed, files, Enum.reject(runner_opts, &is_nil(elem(&1, 1)))) do
+      {:ok, outcome} -> {:ok, outcome}
+      {:empty, :changed} -> refusal("no_test_runner", "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host.")
     end
   end
 
@@ -98,6 +108,13 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
+  defp toolchain(context) do
+    case Map.get(context, :manifest) do
+      %RepoManifest{toolchains: [toolchain | _rest]} -> {:ok, toolchain}
+      _none -> refusal("no_manifest", "This run has no repository manifest with a toolchain (.symphony/manifest.yml): run_tests runs the test runners it names.")
+    end
+  end
+
   defp in_workspace(files, workspace) do
     case Enum.find(files, &(not plain_file?(&1, workspace))) do
       nil -> :ok
@@ -107,16 +124,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   defp plain_file?(file, workspace), do: Path.type(file) == :relative and ".." not in Path.split(file) and File.regular?(Path.join(workspace, file))
 
-  defp group(repo_key, workspace, files) do
-    case TestRunner.group_by_project(repo_key, workspace, files) do
-      {:ok, groups} ->
-        {:ok, groups}
-
-      {:error, {:no_project, file}} ->
-        refusal("no_test_runner", "#{inspect(file)} is in no project whose tests Symphony knows how to run.")
-
-      {:error, {:not_a_test_file, file, framework, project_dir}} ->
-        refusal("invalid_files", "#{inspect(file)} is not a test file of the #{framework} project at #{inspect(project_dir)}.")
+  defp test_files(toolchain, files) do
+    case Enum.find(files, &(not TestRunner.test_file?(toolchain, &1, :any))) do
+      nil -> :ok
+      file -> refusal("invalid_files", "#{inspect(file)} is not a test file of any test runner in the repository's manifest.")
     end
   end
 
@@ -185,7 +196,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   end
 
   # The files that ran with a failure of their own: a failure's `file:line` names its file (relative to the
-  # file's project, or to the workspace); the failures of a call with one file ran are that file's.
+  # runner's directory, or to the workspace); the failures of a call with one file ran are that file's.
   defp failed_files(%{ran: [only], failures: [_ | _]}), do: [only]
   defp failed_files(%{ran: ran, failures: failures}), do: Enum.filter(ran, fn file -> Enum.any?(failures, &names_file?(&1.location, file)) end)
 
@@ -211,7 +222,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     do: %{"passed" => counts.passed, "failed" => counts.failed, "skipped" => counts.skipped, "excluded" => counts.excluded, "duration_ms" => outcome.duration_ms, "ran" => outcome.ran}
 
   defp failure_json(failure), do: %{"test" => failure.test, "location" => failure.location, "lines" => failure.lines}
-  defp error_json(error), do: %{"project" => error.project_dir, "reason" => error.reason, "lines" => error.lines}
+  defp error_json(error), do: %{"runner" => error.runner, "reason" => error.reason, "lines" => error.lines}
 
   defp put_when(map, true, key, value), do: Map.put(map, key, value)
   defp put_when(map, false, _key, _value), do: map

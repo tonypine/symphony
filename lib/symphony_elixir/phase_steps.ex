@@ -46,9 +46,10 @@ defmodule SymphonyElixir.PhaseSteps do
   runs again what failed on GitHub, read from the check's own result, running its shell lines
   through the step's runner and its window tests in the QA VM; a run sent for no failed check skips
   it. The static-checks command (`Phases.static_checks_command/0`, `SymphonyElixir.StaticChecks`)
-  runs, through the step's runner and changing no file, each formatter's check and each fast
-  static check the changed files' projects declare, the ones the `run_checks` tool runs for an
-  agent: it fails with their findings, and is skipped when no changed file has one. A walk may bring
+  runs, through the step's runner and changing no file, each fast `format`, `lint` and `types`
+  check the repository's manifest (`manifest` in the context, `SymphonyElixir.RepoManifest`) has
+  for the changed files, the ones the `run_checks` tool runs for an agent: it fails with their
+  findings, and is skipped when the manifest has none for them or the run has no manifest. A walk may bring
   commands of its own the same way (`builtins` in the context): the QA pass's
   (`Phases.qa_commands/0`, `SymphonyElixir.QaAgent.Steps`) run with the QA host the pass holds, one
   step at a time (`run_machine_step/3`).
@@ -86,7 +87,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
-  alias SymphonyElixir.{ProjectFiles, StaticChecks, TestRunner, TransitionGuard, Workspace}
+  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, TestRunner, TransitionGuard, Workspace}
 
   @output_max_bytes 512 * 1024
   @kept_for_the_rest 64 * 1024
@@ -109,7 +110,7 @@ defmodule SymphonyElixir.PhaseSteps do
     "elixir_changed" => "no Elixir changed",
     "elixir_source_changed" => "no Elixir source or test file changed"
   }
-  @no_static_checks "no changed file has a formatter or a static check"
+  @no_static_checks "the repository's manifest has no fast format, lint or types check for the changed files"
   @back_to_code "Send it back to the code"
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
   # then `T\t<path>` for each test file the workspace tracks, and `W\t<manifest>` with the window
@@ -183,7 +184,8 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:ci_failure) => map() | nil,
           optional(:pr_conflict) => map() | nil,
           optional(:pr_url) => String.t() | nil,
-          optional(:failed_check_opts) => keyword()
+          optional(:failed_check_opts) => keyword(),
+          optional(:manifest) => RepoManifest.t() | nil
         }
 
   @type runner_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
@@ -246,8 +248,9 @@ defmodule SymphonyElixir.PhaseSteps do
   test files the workspace tracks, the window tests its manifest declares
   (`WindowTests.manifest_path/0`) and its GitHub workflow files (`.github/workflows`), each as YAML
   reads it; one YAML can't read is left out. A workspace git can't read changed nothing. It says
-  too whether a formatter or a static check applies to them (`static_checks`), read from the
-  projects' own files: never for a workspace on a worker host, whose files are not here.
+  too whether the repository's manifest (`manifest` in the context) has a fast `format`, `lint` or
+  `types` check for them (`static_checks`): never for a workspace on a worker host, whose files are
+  not here.
   """
   @spec changes(context()) :: changes()
   def changes(context) do
@@ -272,12 +275,20 @@ defmodule SymphonyElixir.PhaseSteps do
     changes |> put_window_tests(lines) |> put_workflows(lines) |> put_head(lines)
   end
 
+  @static_check_boxes [:format, :lint, :types]
+
   defp put_static_checks(changes, context) do
     local? = Map.get(context, :worker_host) in [nil, ""]
 
-    if local? and StaticChecks.group_by_project(Map.get(context, :repo_key), context.workspace, changes.existing) != [],
-      do: Map.put(changes, :static_checks, true),
-      else: changes
+    case Map.get(context, :manifest) do
+      %RepoManifest{toolchains: [toolchain | _rest]} when local? ->
+        if Enum.any?(@static_check_boxes, &(StaticChecks.entries(toolchain, &1, changes.existing, cost: "fast") != [])),
+          do: Map.put(changes, :static_checks, true),
+          else: changes
+
+      _none ->
+        changes
+    end
   end
 
   defp put_head(changes, lines) do
@@ -532,19 +543,19 @@ defmodule SymphonyElixir.PhaseSteps do
     case result do
       {:ok, {text, 0}} -> run_commands(rest, context, env, deadline_ms, [output, text])
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
-      {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text, context), "\n(exit status #{status})\n"], details}
+      {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
       {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
     end
   end
 
   # The tests a failed command's output names, as the test adapters read their framework's output
-  # (`SymphonyElixir.TestRunner.failures_in_output/2`), put after it: a framework that prints a
+  # (`SymphonyElixir.TestRunner.failures_in_output/1`), put after it: a framework that prints a
   # failure as it happens, then thousands of lines, leaves none in the last lines, which are what
   # the step's reason, the next turn's prompt and a cut output keep.
-  defp failed_tests(text, context) do
+  defp failed_tests(text) do
     printed = text |> IO.iodata_to_binary() |> String.replace_invalid()
-    TestRunner.failures_block(TestRunner.failures_in_output(context.repo_key, printed))
+    TestRunner.failures_block(TestRunner.failures_in_output(printed))
   end
 
   # A failed command's output, cut to its last bytes before what is put after it, so the output the
@@ -569,22 +580,23 @@ defmodule SymphonyElixir.PhaseSteps do
     end
   end
 
-  # The formatters' checks and the static checks of the changed files' projects, each run from its
-  # project's directory through the step's runner, which runs in the workspace.
+  # The manifest's fast format, lint and types checks of the changed files, each run from its
+  # entry's directory through the step's runner, which runs in the workspace, within the step's
+  # timeout for all of them.
   defp run_static_checks(context, env, timeout_ms) do
+    %RepoManifest{toolchains: [toolchain | _rest]} = context.manifest
     workspace = Path.expand(context.workspace)
     run = runner(context)
-    command_runner = fn command, dir, _env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), env, ms) end
+    command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
+    deadline_ms = System.monotonic_time(:millisecond) + timeout_ms
 
-    groups = StaticChecks.group_by_project(context.repo_key, workspace, context.changes.existing)
-    outcome = StaticChecks.check(workspace, groups, command_runner: command_runner, timeout_ms: timeout_ms)
-    report = StaticChecks.report(outcome)
+    outcomes =
+      Enum.map(@static_check_boxes, fn box ->
+        remaining_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
+        StaticChecks.run(toolchain, box, context.changes.existing, workspace: workspace, cost: "fast", command_runner: command_runner, timeout_ms: remaining_ms)
+      end)
 
-    cond do
-      StaticChecks.timed_out?(outcome) -> {:timeout, report}
-      StaticChecks.findings_count(outcome) > 0 -> {:ok, {report, 1}}
-      true -> {:ok, {report, 0}}
-    end
+    {:ok, {StaticChecks.report(outcomes), if(StaticChecks.findings_count(outcomes) > 0, do: 1, else: 0)}}
   end
 
   defp in_dir(".", command), do: command

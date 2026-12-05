@@ -2,32 +2,22 @@ defmodule SymphonyElixir.ProjectFilesTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.ProjectFiles
-  alias SymphonyElixir.StaticChecks.{MixProject, NodePackage, SwiftPackage}
 
-  setup do
-    workspace = Path.join(System.tmp_dir!(), "project-files-#{System.unique_integer([:positive])}")
-
-    for path <- ["mix.exs", "package.json", "macos/Package.swift"] do
-      File.mkdir_p!(Path.dirname(Path.join(workspace, path)))
-      File.write!(Path.join(workspace, path), "")
-    end
-
-    on_exit(fn -> File.rm_rf(workspace) end)
-    %{workspace: workspace}
+  test "a manifest entry runs in its dir, the root without one; a dir with a placeholder has none here" do
+    assert ProjectFiles.command_dir(%{}) == {:ok, "."}
+    assert ProjectFiles.command_dir(%{"dir" => "./macos/"}) == {:ok, "macos"}
+    assert ProjectFiles.command_dir(%{"dir" => "./"}) == {:ok, "."}
+    assert ProjectFiles.command_dir(%{"dir" => "{module_dir}"}) == {:error, "could not expand the command: {module_dir} has no value here"}
   end
 
-  test "a file's project is the nearest directory an adapter knows, with every adapter that knows it", %{workspace: workspace} do
-    adapters = [MixProject, SwiftPackage, NodePackage]
-
-    assert ProjectFiles.nearest("macos/Sources/Core/Shift.swift", workspace, adapters) == {"macos", [SwiftPackage]}
-    assert ProjectFiles.nearest("lib/app.ex", workspace, adapters) == {".", [MixProject, NodePackage]}
-    assert ProjectFiles.nearest("README.md", workspace, adapters) == {".", [MixProject, NodePackage]}
-    assert ProjectFiles.nearest("lib/app.ex", workspace, [SwiftPackage]) == nil
+  test "a command expands its placeholders, or says why it cannot" do
+    assert ProjectFiles.expand("mix test {files}", %{files: ["test/a_test.exs"]}) == {:ok, ["mix", "test", "test/a_test.exs"]}
+    assert ProjectFiles.expand("mix test {files:}", %{}) == {:error, "could not expand the command: {files:} is not a placeholder Symphony knows"}
   end
 
-  test "a file is named from its project, and a command line quotes what the shell would read otherwise" do
-    assert ProjectFiles.relative("macos/Sources/Core/Shift.swift", "macos") == "Sources/Core/Shift.swift"
-    assert ProjectFiles.relative("lib/app.ex", ".") == "lib/app.ex"
+  test "the files under a dir are named from it, and a command line quotes what the shell would read otherwise" do
+    assert ProjectFiles.under_dir(["macos/Sources/Core/Shift.swift", "lib/app.ex", "macosx/a"], "macos") == ["Sources/Core/Shift.swift"]
+    assert ProjectFiles.under_dir(["lib/app.ex"], ".") == ["lib/app.ex"]
     assert ProjectFiles.command_line(["mix", "format", "lib/it's here.ex"]) == "mix format 'lib/it'\\''s here.ex'"
   end
 end

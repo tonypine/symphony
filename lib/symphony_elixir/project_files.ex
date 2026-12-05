@@ -1,37 +1,43 @@
 defmodule SymphonyElixir.ProjectFiles do
   @moduledoc """
-  Finds the project a file of a workspace belongs to, for the tools that run a project's own
-  commands on some of its files: `SymphonyElixir.TestRunner` (tests) and
-  `SymphonyElixir.StaticChecks` (formatters and static checks).
-
-  A repository may hold several projects (Symphony: Elixir at the root, a Swift package in
-  `macos/`). A file's project is the nearest directory at or above it, up to the workspace, that one
-  of the given adapters knows by its marker (`project?/1`: it holds `mix.exs`, `Package.swift`, …).
+  The paths and command lines of a repository manifest's commands, for the tools that run them on
+  some of a workspace's files: `SymphonyElixir.TestRunner` (tests) and
+  `SymphonyElixir.StaticChecks` (formatters and static checks). A manifest entry runs in its `dir`
+  (default the workspace's root), with the files under it, relative to it.
   """
+
+  alias SymphonyElixir.RepoManifest.Command
 
   @doc """
-  The project of `file` (relative to `workspace`): its directory relative to the workspace (`.` at
-  the root) and the `adapters` that know it, in their order; nil when no directory up to the
-  workspace is a project of one of them.
+  The directory a manifest entry runs in, relative to the workspace (`.` at the root), or why it
+  has none: a `dir` with a placeholder this caller cannot fill (`{module_dir}`).
   """
-  @spec nearest(String.t(), Path.t(), [module()]) :: {String.t(), [module(), ...]} | nil
-  def nearest(file, workspace, adapters) do
-    file
-    |> Path.dirname()
-    |> Stream.iterate(&Path.dirname/1)
-    |> Enum.reduce_while(nil, fn dir, nil ->
-      case Enum.filter(adapters, & &1.project?(Path.join(workspace, dir))) do
-        [] when dir == "." -> {:halt, nil}
-        [] -> {:cont, nil}
-        known -> {:halt, {dir, known}}
+  @spec command_dir(map()) :: {:ok, String.t()} | {:error, String.t()}
+  def command_dir(entry) do
+    dir = Map.get(entry, "dir", ".")
+
+    with {:ok, _argv} <- expand(dir, %{}) do
+      case dir |> String.trim_leading("./") |> String.trim_trailing("/") do
+        "" -> {:ok, "."}
+        dir -> {:ok, dir}
       end
-    end)
+    end
   end
 
-  @doc "`file` (relative to the workspace) relative to its project directory `dir`."
-  @spec relative(String.t(), String.t()) :: String.t()
-  def relative(file, "."), do: file
-  def relative(file, dir), do: Path.relative_to(file, dir)
+  @doc "`template` expanded with `bindings` (`SymphonyElixir.RepoManifest.Command.expand/2`), or why it could not be, in words."
+  @spec expand(String.t(), %{optional(atom()) => Command.binding()}) :: {:ok, [String.t()]} | {:error, String.t()}
+  def expand(template, bindings) do
+    case Command.expand(template, bindings) do
+      {:ok, argv} -> {:ok, argv}
+      {:error, {:unbound, name}} -> {:error, "could not expand the command: {#{name}} has no value here"}
+      {:error, {:unsupported_placeholder, text}} -> {:error, "could not expand the command: #{text} is not a placeholder Symphony knows"}
+    end
+  end
+
+  @doc "The `files` (relative to the workspace) under the directory `dir`, relative to it."
+  @spec under_dir([String.t()], String.t()) :: [String.t()]
+  def under_dir(files, "."), do: files
+  def under_dir(files, dir), do: for(file <- files, String.starts_with?(file, dir <> "/"), do: Path.relative_to(file, dir))
 
   @doc "The shell line of the command `argv`: each argument quoted when the shell would read it otherwise."
   @spec command_line([String.t()]) :: String.t()

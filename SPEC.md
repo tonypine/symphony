@@ -3388,8 +3388,8 @@ run to the step its `on_fail` names, with its output; a step that ends with no r
 `no_result_limit` times in a row (default 2) pauses the run on a Question. The implementation
 default is `code` (delegated), `build`, `checks`, `tests`, `window_tests` and `plan_checks` (machine, each
 returning to `code` on failure) and `handoff` (delegated). `checks` (`symphony:static_checks`) runs,
-changing no file, the formatters' checks and the fast static checks the changed files' projects
-declare, the ones the `run_checks` tool runs, and is skipped when no changed file has one. `plan_checks` (`symphony:checks`) runs no
+changing no file, the fast `format`, `lint` and `types` checks the repository's manifest has for the
+changed files, the ones the `run_checks` tool runs, and is skipped when it has none for them. `plan_checks` (`symphony:checks`) runs no
 shell: it fails, naming them, while a check of the ticket's plan that a test or an attachment proves
 is open, and passes at once for a ticket with no plan; the second coding run in a row it (or the
 handoff itself) refuses, with no new plan version and no waiver in between, pauses the ticket on a

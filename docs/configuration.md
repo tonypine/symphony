@@ -4296,14 +4296,15 @@ Whatever the step list holds, Symphony does not move such a ticket to Code Revie
 those checks is open: the run ends with `checks_unproved` and a note on the ticket names them.
 
 `symphony:static_checks` is the command of the default lists' `checks` step, which Symphony runs
-itself: the formatters' checks and the fast static checks of the files the change touches that still
-exist, by the same adapters the [`run_checks` tool](#the-run_checks-tool) uses, changing no file. Each
-runs from its project's directory through the step's runner. The step fails back to its `on_fail`
-with the findings as its output (each tool, how it ended, and its `file:line: message` lines), ends
-with no result when its timeout stops a tool, and is skipped ("no changed file has a formatter or a
-static check") when no adapter has something to run for the changed files, or the workspace is on an
-SSH worker, whose project files Symphony cannot read. A tool the host does not have is reported as
-unavailable and fails nothing. It is not `symphony:checks`, which guards the plan's checks. A
+itself: the fast (`cost: fast`) `format`, `lint` and `types` checks the repository's manifest
+(`.symphony/manifest.yml`) has for the files the change touches that still exist, as the
+[`run_checks` tool](#the-run_checks-tool) runs them, changing no file. Each runs from its entry's
+`dir` through the step's runner, all within the step's timeout. The step fails back to its `on_fail`
+with the findings as its output (per box, the checks that ran and their `check: file:line: message`
+lines), and is skipped ("the repository's manifest has no fast format, lint or types check for the
+changed files") when the manifest has none for them, the run has no manifest, or the workspace is on
+an SSH worker, whose files Symphony cannot read. A tool the host does not have, or one the timeout
+stops, is a finding: the manifest says the command runs here. It is not `symphony:checks`, which guards the plan's checks. A
 `symphony.yml` that lists its own steps is not changed: to use it, set the step's command:
 
 ```yaml
@@ -4790,7 +4791,7 @@ A coding run (not the reviewer, not QA) runs test files with `run_tests`, which 
 paths of test files relative to the workspace, and runs them on Symphony's host in the run's workspace
 (a workspace on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why,
-plus `more_failures`) and, for a project whose tests reached no result (a build error, a timeout), its
+plus `more_failures`) and, for a runner whose tests reached no result (a build error, a timeout), its
 last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
@@ -4799,19 +4800,22 @@ A file whose last run passed runs once per round of the run's `code` step: a rou
 of the run named since then is refused. A file whose last run in the round failed (it has a failure of
 its own, named in the `tests.ran` `failed_files`) may run again, at most 3 more times. A file must be a file in the workspace, with no `..`.
 
-Symphony finds the test framework itself, per file: the file's project is the nearest directory at or
-above it that holds a marker one adapter knows, and the files of each project run in one command from
-that project's directory, all within 10 minutes. A file under no known project, or that is not a test
-file of its project, is refused.
+The repository's manifest (`.symphony/manifest.yml`) names the test runners: a file must match the
+`test_files` of one of its `tests` entries, else it is refused, and a file whose only runner runs on
+another host is refused as `no_test_runner`. The files run as the manifest's `changed` tier: each
+runner that has some of them runs its `run` once, from its `dir`, after its `before` steps, all
+within 10 minutes. Symphony keeps only the readers of each framework's results, picked by the
+entry's `tool`, and adds the arguments its reader needs (a report file) after the command:
 
-| Adapter | Project marker | Test files | Command |
-| --- | --- | --- | --- |
-| ExUnit | `mix.exs` | `test/**/*_test.exs` | `mix test <files>`, its text output read |
-| Gradle | `settings.gradle(.kts)` and `gradlew` | `<module>/src/test/(kotlin\|java)/…` | `./gradlew --continue <task> --rerun --tests <class>…`: `testDebugUnitTest` for a module applying an Android plugin, else `test`; the JUnit XML of `<module>/build/test-results/<task>/` the run wrote |
-| Swift package | `Package.swift` | `Tests/<Target>/…/*.swift` | `swift test --disable-sandbox --build-system native --parallel --xunit-output <report> --filter <Target>.<File>` |
-| Go | `go.mod` | `*_test.go` | `go test -json <package dirs> -run '^(<the file's test functions>)$'` |
-| Vitest | `package.json` listing `vitest` | `*.test.*`, `*.spec.*`, `__tests__/…` | `vitest run <files> --reporter=junit --outputFile=<report>`, through the lockfile's package manager (`pnpm exec`, `yarn`, `bunx`, else `npx`) |
-| Jest | `package.json` listing `jest` | as Vitest | `jest <files> --json --outputFile=<report>`, through the lockfile's package manager |
+| `tool` | Reads | Added to the command |
+| --- | --- | --- |
+| `exunit` | the text output | nothing |
+| `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the test classes | nothing |
+| `swift` | the xUnit report; `{test_names}` are `<Target>.<File>` | `--parallel --xunit-output <report>` |
+| `go` | the JSON event stream; `{test_names}` are the files' test functions | `-json` |
+| `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
+| `jest` | the JSON report | `--json --outputFile=<report>` |
+| any other | the exit status: one passed or one failed test named after the runner | nothing |
 
 ### The `run_checks` tool
 
@@ -4821,33 +4825,28 @@ changed against the merge-base with the repository's base branch, committed or n
 tracks yet included and the deleted ones left out. It runs on Symphony's host in the run's workspace
 (a workspace on an SSH worker is refused).
 
-Symphony finds what to run itself, per file, as `run_tests` finds a test framework: the file's
-project is the nearest directory at or above it that holds a marker an adapter knows. Each adapter
-has two lists. Its fixers are formatters, run in write mode on the changed files: the fix is
-mechanical, so the tool applies it. Its checks are fast static checks that only report. A fixer or a
-check runs only when the project declares the tool, and never otherwise. Per project the fixers run
-first, then the checks, all within 5 minutes.
+The repository's manifest (`.symphony/manifest.yml`) names the checks: the tool runs the fast
+(`cost: fast`) entries of its `format`, `lint` and `types` boxes whose `files` (or `when`) match a
+changed file, in fix mode (an entry's `fix`, else its `check`), each from its `dir`, all within 5
+minutes. `{files}` is bound to the changed files in the entry's scope, `{sources}` to those that are
+no runner's test files. Symphony keeps only the readers of each tool's output, picked by the
+entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `prettier`, `tsc`, else
+plain `file:line: message` lines), and adds the arguments its reader needs (`--reporter=json`,
+`-f json`, `--format oneline`, `--pretty false`) after the command.
 
-| Adapter | Project marker | Fixers | Checks |
-| --- | --- | --- | --- |
-| Elixir | `mix.exs` | `mix format` with no file argument, when a `.ex`, `.exs` or `.heex` file changed: the project's `.formatter.exs` says which files it formats (step: `mix format --check-formatted`) | `mix compile --warnings-as-errors`; `mix credo --strict --format oneline <changed .ex, .exs files>` when `mix.exs` names `:credo`; `mix specs.check` when the project has `lib/mix/tasks/specs.check.ex` and a `.ex` file changed |
-| Gradle | `settings.gradle(.kts)` and `gradlew` | `./gradlew ktlintFormat`, when a Kotlin file changed and a build file names ktlint (the root's build or settings file, `gradle/libs.versions.toml`, or the build file of a changed file's module) | `./gradlew ktlintCheck`, on the same condition |
-| Swift package | `Package.swift` | `swiftformat <changed .swift files>` when the package has `.swiftformat` (step: `--lint`) | `swiftlint lint --quiet <changed .swift files>` when it has `.swiftlint.yml`. No compile |
-| Go | `go.mod` | `gofmt -w <changed .go files>` (step: `gofmt -l`, which fails when it lists a file) | `go vet <the changed files' package dirs>` |
-| Node package | `package.json` | `prettier --write --ignore-unknown <changed files>` when the package lists `prettier` (step: `--check`) | `tsc --noEmit --pretty false` when it lists `typescript` and has `tsconfig.json`; `eslint <changed js, jsx, ts, tsx files>` when it lists `eslint`. All through the lockfile's package manager |
-
-It returns `formatted`, the files a fixer rewrote (the changed files whose contents differ afterwards,
-and any other file `git status --porcelain` lists only afterwards), which the run must commit, and `checks`: each check with its `project` and its `result`, `ok`, `findings` with
-its findings as `file:line: message` lines read from what the tool printed (its last 30 lines when
-nothing reads), `unavailable` when the host does not have the tool (exit status 127, or a package
-manager that finds no such command), which is not a failure, or `no_result` when the time ran out. At
-most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
-fixer is listed only when it failed or is unavailable.
+It returns `formatted`, the files a fix rewrote (the changed files whose contents differ afterwards,
+and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
+`checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
+findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
+when nothing reads), or `empty` when the manifest has nothing in that box for the files, which is
+never a pass. A tool the host does not have, a timeout or a command that cannot start is a finding.
+At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
+run with no manifest is refused (`no_manifest`).
 
 It runs at most 3 times per round of the run's `code` step (a round as `run_tests` counts it). Each
 call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
 counts, and the fourth call of a round is refused: the step list checks again after the step ends,
-with the `checks` step (`symphony:static_checks`), which runs the same adapters and changes no file.
+with the `checks` step (`symphony:static_checks`), which runs the same checks and changes no file.
 
 ### Push check
 

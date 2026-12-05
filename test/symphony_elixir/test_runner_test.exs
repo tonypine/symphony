@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.TestRunnerTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.TestRunner
-  alias SymphonyElixir.TestRunner.{ExUnit, SwiftPackage}
 
   @ex_unit_output """
     1) test fails (AppTest)
@@ -13,99 +13,172 @@ defmodule SymphonyElixir.TestRunnerTest do
   2 tests, 1 failure
   """
 
-  # A workspace shaped like Symphony's: Elixir at the root, a Swift package in `macos/`.
+  @exunit %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test --stale {sources}", "tool" => "exunit", "source" => "s"}
+  @swift %{
+    "name" => "swift tests",
+    "test_files" => ["macos/Tests/**/*.swift"],
+    "run" => "swift test {test_names:--filter %}",
+    "dir" => "macos",
+    "when" => ["macos/Sources/**"],
+    "hosts" => ["macos"],
+    "before" => [%{"run" => "make fixtures", "env" => %{"FIXTURES" => "1"}, "source" => "s"}],
+    "tool" => "swift",
+    "source" => "s"
+  }
+  @script %{"name" => "script test", "test_files" => ["scripts/*-test.sh"], "run" => "sh {files}", "tool" => "shell", "source" => "s"}
+
   setup do
     workspace = Path.join(System.tmp_dir!(), "test-runner-#{System.unique_integer([:positive])}")
-
-    for path <- ["mix.exs", "test/app_test.exs", "lib/app.ex", "macos/Package.swift", "macos/Tests/Core/ShiftTests.swift", "macos/Sources/Core/Shift.swift"] do
-      File.mkdir_p!(Path.dirname(Path.join(workspace, path)))
-      File.write!(Path.join(workspace, path), "")
-    end
-
+    File.mkdir_p!(workspace)
+    on_exit(fn -> File.rm_rf(workspace) end)
     %{workspace: workspace}
   end
 
-  test "each file belongs to the nearest project its marker names, grouped by adapter and project", %{workspace: workspace} do
-    assert TestRunner.adapters("default") |> length() == 6
+  defp toolchain(fields), do: struct!(Toolchain, Keyword.merge([host: :linux, tests: [@exunit, @swift, @script]], fields))
 
-    assert TestRunner.group_by_project("default", workspace, ["macos/Tests/Core/ShiftTests.swift", "test/app_test.exs"]) ==
-             {:ok,
-              [
-                %{adapter: ExUnit, project_dir: ".", files: ["test/app_test.exs"]},
-                %{adapter: SwiftPackage, project_dir: "macos", files: ["macos/Tests/Core/ShiftTests.swift"]}
-              ]}
+  defp recording(answer) do
+    parent = self()
 
-    assert TestRunner.group_by_project("default", workspace, ["macos/Sources/Core/Shift.swift"]) ==
-             {:error, {:not_a_test_file, "macos/Sources/Core/Shift.swift", "Swift package", "macos"}}
-
-    File.rm!(Path.join(workspace, "mix.exs"))
-    assert TestRunner.group_by_project("default", workspace, ["test/app_test.exs"]) == {:error, {:no_project, "test/app_test.exs"}}
+    fn command, dir, env, timeout_ms ->
+      send(parent, {:ran, command, dir, env, timeout_ms})
+      answer.(command)
+    end
   end
 
-  test "each group runs once in its project's directory, and the results merge", %{workspace: workspace} do
-    {:ok, groups} = TestRunner.group_by_project("default", workspace, ["test/app_test.exs", "macos/Tests/Core/ShiftTests.swift"])
-    test_pid = self()
-
-    runner = fn command, dir, _env, timeout_ms ->
-      send(test_pid, {:ran, command, dir, timeout_ms})
-
-      if String.starts_with?(command, "mix"),
-        do: {:ok, {@ex_unit_output, 2}},
-        else: {:ok, {"error: emit-module command failed\n\n\e[31mShift.swift:3: error: cannot find 'x'\e[0m\n", 1}}
+  defp ran do
+    receive do
+      {:ran, command, dir, env, _timeout_ms} -> [{command, dir, env} | ran()]
+    after
+      0 -> []
     end
+  end
 
-    outcome = TestRunner.run(workspace, groups, command_runner: runner, report_dir: workspace)
+  test "changed test files run with their runner, in its dir, with the reader's report flags, and the results merge", ctx do
+    runner =
+      recording(fn
+        "mix test" <> _files -> {:ok, {@ex_unit_output, 2}}
+        "make fixtures" -> {:ok, {"", 0}}
+        "swift test" <> _args -> {:ok, {"error: emit-module command failed\n\n\e[31mShift.swift:3: error: cannot find 'x'\e[0m\n", 1}}
+      end)
 
-    assert_received {:ran, "mix test test/app_test.exs", ^workspace, timeout_ms} when timeout_ms <= 600_000
-    macos = Path.join(workspace, "macos")
-    assert_received {:ran, "swift test" <> swift_args, ^macos, _timeout_ms}
-    assert swift_args =~ "--filter Core.ShiftTests"
+    files = ["test/app_test.exs", "macos/Tests/Core/ShiftTests.swift", "lib/app.ex"]
+    opts = [workspace: ctx.workspace, command_runner: runner, report_dir: ctx.workspace]
+
+    assert {:ok, outcome} = TestRunner.run(toolchain([]), :changed, files, [host: :macos] ++ opts)
+
+    macos = Path.join(ctx.workspace, "macos")
+    workspace = ctx.workspace
+
+    assert [{"mix test test/app_test.exs", ^workspace, %{}}, {"make fixtures", ^macos, %{"FIXTURES" => "1"}}, {"swift test --filter Core.ShiftTests --parallel --xunit-output " <> report, ^macos, %{}}] =
+             ran()
+
+    assert String.starts_with?(report, ctx.workspace)
 
     assert outcome.counts == %{passed: 1, failed: 1, skipped: 0, excluded: 0}
     assert [%{test: "test fails (AppTest)", location: "test/app_test.exs:3"}] = outcome.failures
     assert outcome.duration_ms == 500
     assert outcome.ran == ["test/app_test.exs"]
+    assert outcome.errors == [%{runner: "swift tests", reason: "the tests did not run (exit status 1)", lines: ["error: emit-module command failed", "Shift.swift:3: error: cannot find 'x'"]}]
 
-    assert outcome.errors == [
-             %{project_dir: "macos", reason: "the tests did not run (exit status 1)", lines: ["error: emit-module command failed", "Shift.swift:3: error: cannot find 'x'"]}
-           ]
+    # Off its hosts a runner does not run; with nothing left, the tier is empty.
+    assert {:empty, :changed} = TestRunner.run(toolchain([]), :changed, ["macos/Tests/Core/ShiftTests.swift"], opts)
+    assert {:empty, :changed} = TestRunner.run(toolchain([]), :changed, ["README.md"], opts)
   end
 
-  test "a command that fails with no failing test, times out or cannot start says so", %{workspace: workspace} do
-    {:ok, groups} = TestRunner.group_by_project("default", workspace, ["test/app_test.exs"])
+  test "`when` runs a runner for a changed file that is not one of its tests", ctx do
+    runner = recording(fn _command -> {:ok, {"", 0}} end)
+    TestRunner.run(toolchain([]), :changed, ["macos/Sources/Core/Shift.swift"], workspace: ctx.workspace, command_runner: runner, host: :macos)
+    assert [{"make fixtures", _dir, _env}, {"swift test --parallel --xunit-output " <> _report, _dir2, _env2}] = ran()
+  end
+
+  test "a runner whose tool Symphony has no reader for passes or fails by its exit status", ctx do
+    runner = recording(fn _command -> {:ok, {"checking\nFAIL: retry count\n", 1}} end)
+
+    opts = [workspace: ctx.workspace, command_runner: runner]
+    assert {:ok, %{counts: %{passed: 0, failed: 1}, failures: [failure], ran: ["scripts/apt-test.sh"], errors: []}} = TestRunner.run(toolchain([]), :changed, ["scripts/apt-test.sh"], opts)
+    assert %{test: "script test", location: nil, lines: lines} = failure
+
+    assert lines == ["checking", "FAIL: retry count"]
+
+    assert [{"sh scripts/apt-test.sh", _dir, _env}] = ran()
+
+    passing = fn _command, _dir, _env, _timeout -> {:ok, {"ok\n", 0}} end
+    assert {:ok, %{counts: %{passed: 1, failed: 0}, failures: []}} = TestRunner.run(toolchain([]), :changed, ["scripts/apt-test.sh"], workspace: ctx.workspace, command_runner: passing)
+  end
+
+  test ":related runs each runner's `related` on the changed source files; with none in the manifest it is empty", ctx do
+    runner = recording(fn _command -> {:ok, {"3 tests, 0 failures\n", 0}} end)
+
+    assert {:ok, %{counts: %{passed: 3}, ran: ["lib/app.ex"]}} =
+             TestRunner.run(toolchain([]), :related, ["lib/app.ex", "test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+
+    assert [{"mix test --stale lib/app.ex", _dir, _env}] = ran()
+
+    assert {:empty, :related} = TestRunner.run(toolchain(tests: [@script]), :related, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner)
+    assert {:empty, :related} = TestRunner.run(toolchain([]), :related, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+  end
+
+  test ":wider runs the toolchain's wider runs whose paths changed; :last_failures reruns the files that failed last", ctx do
+    wider = [%{"run" => "mix test", "when" => ["lib/orchestrator/**"], "source" => "s"}]
+    runner = recording(fn _command -> {:ok, {"1 test, 0 failures\n", 0}} end)
+    opts = [workspace: ctx.workspace, command_runner: runner]
+
+    assert {:ok, %{counts: %{passed: 1}, ran: []}} = TestRunner.run(toolchain(wider: wider), :wider, ["lib/orchestrator/state.ex"], opts)
+    assert [{"mix test", _dir, _env}] = ran()
+    assert {:empty, :wider} = TestRunner.run(toolchain(wider: wider), :wider, ["lib/app.ex"], opts)
+
+    assert {:ok, %{ran: ["test/a_test.exs"]}} = TestRunner.run(toolchain([]), :last_failures, ["ignored"], [last_failures: ["test/a_test.exs", "README.md"]] ++ opts)
+    assert [{"mix test test/a_test.exs", _dir, _env}] = ran()
+    assert {:empty, :last_failures} = TestRunner.run(toolchain([]), :last_failures, ["test/a_test.exs"], opts)
+  end
+
+  test "a command that fails with no failing test, times out, cannot start or cannot expand says so", ctx do
+    run = fn answer, tests -> TestRunner.run(toolchain(tests: tests), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end) end
     passing = "Coverage below 100%\n2 tests, 0 failures\n"
 
-    assert %{counts: %{passed: 2}, duration_ms: duration_ms, errors: [%{reason: "the command ended with exit status 1 and no failing test"}]} =
-             TestRunner.run(workspace, groups, command_runner: fn _command, _dir, _env, _timeout -> {:ok, {passing, 1}} end)
-
+    assert {:ok, outcome} = run.({:ok, {passing, 1}}, [@exunit])
+    assert %{counts: %{passed: 2}, duration_ms: duration_ms, errors: [error]} = outcome
+    assert error.reason == "the command ended with exit status 1 and no failing test"
     assert is_integer(duration_ms)
 
-    assert %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"]}]} =
-             TestRunner.run(workspace, groups, command_runner: fn _command, _dir, _env, _timeout -> {:timeout, "compiling\n"} end)
+    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"]}]}} = run.({:timeout, "compiling\n"}, [@exunit])
+    assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: []}]}} = run.({:error, :enoent}, [@exunit])
 
-    assert %{errors: [%{reason: "could not run: :enoent", lines: []}]} = TestRunner.run(workspace, groups, command_runner: fn _command, _dir, _env, _timeout -> {:error, :enoent} end)
+    modules = %{@exunit | "run" => "mix test {module}"}
+    assert {:ok, %{errors: [%{runner: "exunit", reason: "could not expand the command: {module} has no value here"}]}} = run.({:ok, {"", 0}}, [modules])
+
+    names = %{@exunit | "run" => "mix test {test_names}"}
+    assert {:ok, %{errors: [%{reason: "could not expand the command: {test_names} has no value here"}]}} = run.({:ok, {"", 0}}, [names])
+
+    before = Map.put(@exunit, "before", [%{"run" => "mix ecto.reset", "source" => "s"}])
+    assert {:ok, %{counts: nil, errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"]}]}} = run.({:ok, {"no database\n", 1}}, [before])
+    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"]}]}} = run.({:timeout, "waiting\n"}, [before])
+    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` could not run: :enoent", lines: []}]}} = run.({:error, :enoent}, [before])
   end
 
-  test "a file path that needs quoting is quoted for the shell", %{workspace: workspace} do
-    File.write!(Path.join(workspace, "test/it's_test.exs"), "")
-    {:ok, groups} = TestRunner.group_by_project("default", workspace, ["test/it's_test.exs"])
-    test_pid = self()
-
-    TestRunner.run(workspace, groups, command_runner: fn command, _dir, _env, _timeout -> send(test_pid, {:ran, command}) && {:error, :stopped} end)
-    assert_received {:ran, "mix test 'test/it'\\''s_test.exs'"}
+  test "a file path that needs quoting is quoted for the shell", ctx do
+    runner = recording(fn _command -> {:error, :stopped} end)
+    TestRunner.run(toolchain([]), :changed, ["test/it's_test.exs"], workspace: ctx.workspace, command_runner: runner)
+    assert [{"mix test 'test/it'\\''s_test.exs'", _dir, _env}] = ran()
     assert TestRunner.timeout_ms() == 600_000
-    assert TestRunner.run(workspace, []) == %{counts: nil, failures: [], duration_ms: 0, ran: [], errors: []}
+  end
+
+  test "test_file? says whether a file is a test of one of the runners on this host" do
+    assert TestRunner.test_file?(toolchain([]), "test/app_test.exs")
+    refute TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift")
+    assert TestRunner.test_file?(toolchain([]), "macos/Tests/Core/ShiftTests.swift", :macos)
+    refute TestRunner.test_file?(toolchain([]), "lib/app.ex")
   end
 
   test "the failed tests a command's output names are read by the adapters, and listed so the last line names them" do
     output = "\e[31m/w/Tests/CoreTests/ATests.swift:3: error: -[CoreTests.ATests testOne] : boom\e[0m\nTest Case '-[CoreTests.ATests testOne]' failed (0.1 seconds).\n"
 
-    assert [%{test: "CoreTests.ATests testOne", location: "/w/Tests/CoreTests/ATests.swift:3", lines: ["boom"]}] = failures = TestRunner.failures_in_output("default", output)
+    assert [%{test: "CoreTests.ATests testOne", location: "/w/Tests/CoreTests/ATests.swift:3", lines: ["boom"]}] = failures = TestRunner.failures_in_output(output)
 
     assert TestRunner.failures_block(failures) ==
              "\nFailed tests, read from the output above:\n- CoreTests.ATests testOne (/w/Tests/CoreTests/ATests.swift:3)\n    boom\n1 test(s) failed: CoreTests.ATests testOne\n"
 
-    assert TestRunner.failures_in_output("default", "all good\n") == []
+    assert TestRunner.failures_in_output("all good\n") == []
     assert TestRunner.failures_block([]) == ""
 
     many = for n <- 1..7, do: %{test: "T test#{n}", location: nil, lines: []}

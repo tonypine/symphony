@@ -1562,6 +1562,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       run_kind: run_kind(opts),
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
       workspace: Keyword.get(opts, :workspace),
+      manifest: Keyword.get(opts, :manifest),
       comment_registry: Keyword.get(opts, :comment_registry),
       command_security: Keyword.get(opts, :command_security) || %{}
     }

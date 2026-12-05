@@ -3,10 +3,17 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
 
   alias SymphonyElixir.AgentTools.RunTests
   alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
   @issue_id "issue-run-tests"
+
+  @exunit %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
+  @app_exunit %{"name" => "app tests", "test_files" => ["app/test/**/*_test.exs"], "run" => "mix test {files}", "dir" => "app", "tool" => "exunit", "source" => "s"}
+  @swift %{"name" => "swift tests", "test_files" => ["macos/Tests/**/*.swift"], "run" => "swift test", "hosts" => ["macos"], "tool" => "swift", "source" => "s"}
+  @manifest %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, tests: [@exunit, @app_exunit, @swift]}]}
 
   @failing """
     1) test adds (AppTest)
@@ -24,7 +31,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     :ok = put_ticket_record(@issue_id, @repo_key)
 
     workspace = Path.join(System.tmp_dir!(), "run-tests-#{System.unique_integer([:positive])}")
-    for path <- ["mix.exs", "test/a_test.exs", "test/b_test.exs", "lib/app.ex"], do: write!(workspace, path)
+    for path <- ["mix.exs", "test/a_test.exs", "test/b_test.exs", "lib/app.ex", "macos/Tests/AppTests.swift"], do: write!(workspace, path)
     on_exit(fn -> File.rm_rf(workspace) end)
 
     test_pid = self()
@@ -43,7 +50,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   end
 
   defp session(ctx, extra \\ []) do
-    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", test_command_runner: ctx.runner]
+    [issue: %Issue{id: @issue_id, identifier: "TP-1"}, workspace: ctx.workspace, run_id: "run-1", run_kind: "implementation", test_command_runner: ctx.runner, manifest: @manifest]
     |> Keyword.merge(extra)
   end
 
@@ -119,9 +126,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert message =~ "test/a_test.exs failed 4 times"
     end
 
-    test "a failure names its file by a path relative to its project or to the workspace; a failure naming none fails no file of a many-file call", ctx do
+    test "a failure names its file by a path relative to its runner's directory or to the workspace; a failure naming none fails no file of a many-file call", ctx do
       write!(ctx.workspace, "app/test/c_test.exs")
-      write!(ctx.workspace, "app/mix.exs")
       Process.put(:test_output, "  1) test x (CTest)\n     test/c_test.exs:4\n     boom\n\n  2) test y (Other)\n     nowhere\n\n3 tests, 2 failures\n")
 
       assert {true, %{"failed" => 4}} = call(%{"files" => ["app/test/c_test.exs", "test/b_test.exs"]}, session(ctx))
@@ -131,10 +137,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     end
   end
 
-  test "a group that reaches no results is reported with its lines and recorded nowhere", ctx do
+  test "a runner that reaches no results is reported with its lines and recorded nowhere", ctx do
     Process.put(:test_output, "== Compilation error in file lib/app.ex ==\n** (CompileError) lib/app.ex:3: undefined function x/0\n")
 
-    assert {true, %{"ran" => false, "recorded" => nil, "errors" => [%{"project" => ".", "lines" => [_header, "** (CompileError) lib/app.ex:3: undefined function x/0"]}]}} =
+    assert {true, %{"ran" => false, "recorded" => nil, "errors" => [%{"runner" => "exunit", "lines" => [_header, "** (CompileError) lib/app.ex:3: undefined function x/0"]}]}} =
              call(%{"files" => ["test/a_test.exs"]}, session(ctx))
 
     assert RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]) == []
@@ -170,10 +176,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "is not a file in the workspace"
     assert {"invalid_files", _message} = refused.(%{"files" => ["test"]}, session(ctx))
     assert {"invalid_files", _message} = refused.(%{"files" => ["test/a_test.exs:4"]}, session(ctx))
-    assert {"invalid_files", ~s("lib/app.ex" is not a test file of the ExUnit project at ".".)} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
-
-    File.rm!(Path.join(ctx.workspace, "mix.exs"))
-    assert {"no_test_runner", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx))
+    assert {"invalid_files", ~s("lib/app.ex" is not a test file of any test runner in the repository's manifest.)} = refused.(%{"files" => ["lib/app.ex"]}, session(ctx))
+    assert {"no_test_runner", message} = refused.(%{"files" => ["macos/Tests/AppTests.swift"]}, session(ctx))
+    assert message =~ "No test runner of the repository's manifest runs macos/Tests/AppTests.swift on this host."
+    assert {"no_manifest", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: nil))
 
     assert {"unsupported_for_ssh_worker", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, command_security: %{worker_host: "w1"}))
     assert {"no_workspace", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, workspace: nil))

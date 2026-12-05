@@ -1,26 +1,19 @@
 defmodule SymphonyElixir.TestRunner.Jest do
   @moduledoc """
-  The `SymphonyElixir.TestRunner.Adapter` of a JavaScript or TypeScript package that tests with Jest
-  (`SymphonyElixir.TestRunner.NodePackage`): `jest <files> --json` writing Jest's own JSON report to
-  the report path (a JUnit reporter is an extra package the project may lack), read by `parse/2`.
+  The `SymphonyElixir.TestRunner.Adapter` of Jest (`tool: jest`): `--json` writes Jest's own JSON
+  report to the report path (a JUnit reporter is an extra package the project may lack), read by
+  `parse/2`.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.{JUnitReport, NodePackage}
+  alias SymphonyElixir.TestRunner.JUnitReport
 
   @impl true
-  def name, do: "Jest"
+  def name, do: "jest"
 
   @impl true
-  def project?(dir), do: NodePackage.lists_runner?(dir, "jest")
-
-  @impl true
-  def test_file?(path), do: NodePackage.test_file?(path)
-
-  @impl true
-  def command(files, %{workspace: workspace, project_dir: project_dir, report_path: report_path}),
-    do: NodePackage.exec_prefix(project_dir, workspace) ++ ["jest" | files] ++ ["--json", "--outputFile=" <> report_path]
+  def report_arguments(%{report_path: report_path}), do: ["--json", "--outputFile=" <> report_path]
 
   @impl true
   def read_results(%{report_path: report_path, project_dir: project_dir}) do

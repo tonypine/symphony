@@ -194,7 +194,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
              {"build", "failed", "code"},
              {"code", "passed", nil},
              {"build", "passed", nil},
-             {"checks", "passed", nil},
+             # No repository manifest reaches the run yet, so the static checks step has nothing to run.
+             {"checks", "skipped", nil},
              {"tests", "passed", nil},
              {"window_tests", "skipped", nil},
              {"plan_checks", "passed", nil},
@@ -320,11 +321,12 @@ defmodule SymphonyElixir.AgentRunnerTest do
     assert :ok = Task.await(task, 10_000)
 
     assert_received {:step_command, "mix compile --warnings-as-errors", %{"SYMPHONY_CHANGED_ELIXIR_FILES" => "lib/a.ex"}}
-    assert_received {:step_command, "mix format --check-formatted", _env}
+    # No repository manifest reaches the run yet, so the static checks step runs nothing.
+    refute_received {:step_command, "mix format --check-formatted", _env}
 
     completed = for %{type: "step.completed", payload: payload} <- step_events(), do: {payload.step_id, payload.outcome}
 
-    assert completed == [{"code", "passed"}, {"build", "passed"}, {"checks", "passed"}, {"tests", "passed"}, {"window_tests", "skipped"}, {"plan_checks", "passed"}, {"handoff", "passed"}]
+    assert completed == [{"code", "passed"}, {"build", "passed"}, {"checks", "skipped"}, {"tests", "passed"}, {"window_tests", "skipped"}, {"plan_checks", "passed"}, {"handoff", "passed"}]
   end
 
   test "a test that hangs twice pauses the run on a Question with no session; going on past it resumes the run at once", ctx do

@@ -7,6 +7,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
 
   @repo_key "default"
   @issue_id "issue-steps"
@@ -286,7 +288,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       end
 
       nothing = "no Elixir source or test file changed"
-      unchecked = "no changed file has a formatter or a static check"
+      unchecked = "the repository's manifest has no fast format, lint or types check for the changed files"
 
       assert {["mix compile --warnings-as-errors"], ends, _env} = walk.(["mix.lock"])
       assert %{"build" => {"passed", nil}, "checks" => {"skipped", ^unchecked}, "tests" => {"skipped", reason}} = ends
@@ -324,13 +326,27 @@ defmodule SymphonyElixir.PhaseStepsTest do
       %{"id" => "handoff", "title" => "Hand off", "mode" => "delegated"}
     ]
 
-    # An Elixir project at the root and a Go module in `tools/`, each with a changed file.
-    defp static_context(ctx, answer) do
-      for path <- ["mix.exs", "lib/a.ex", "tools/go.mod", "tools/cmd/main.go"] do
-        File.mkdir_p!(Path.dirname(Path.join(ctx.workspace, path)))
-        File.write!(Path.join(ctx.workspace, path), "")
-      end
+    # Elixir checks at the root and Go checks in `tools/`, each with a changed file; the slow one never runs here.
+    @static_manifest %RepoManifest{
+      version: 5,
+      toolchains: [
+        %Toolchain{
+          host: :linux,
+          env: %{"MIX_ENV" => "test"},
+          format: [
+            %{"name" => "mix format", "check" => "mix format --check-formatted", "files" => ["**/*.ex"], "cost" => "fast", "tool" => "mix-format", "source" => "s"},
+            %{"name" => "gofmt", "check" => "gofmt -l {files}", "dir" => "tools", "files" => ["tools/**/*.go"], "cost" => "fast", "tool" => "other", "source" => "s"}
+          ],
+          lint: [%{"name" => "go vet", "check" => "go vet ./...", "dir" => "tools", "files" => ["tools/**/*.go"], "cost" => "fast", "tool" => "other", "source" => "s"}],
+          types: [
+            %{"name" => "compile", "check" => "mix compile --warnings-as-errors", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix-compile", "source" => "s"},
+            %{"name" => "dialyzer", "check" => "mix dialyzer", "files" => ["lib/**/*.ex"], "cost" => "slow", "tool" => "other", "source" => "s"}
+          ]
+        }
+      ]
+    }
 
+    defp static_context(ctx, answer, manifest \\ @static_manifest) do
       parent = self()
 
       listing = "M\tlib/a.ex\nA\ttools/cmd/main.go\nD\tlib/gone.ex\n"
@@ -340,7 +356,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         if command =~ "merge-base", do: {:ok, {listing, 0}}, else: answer.(command)
       end
 
-      context = Map.delete(context(ctx, %{}, %{runner: runner}), :on_step)
+      context = Map.delete(context(ctx, %{}, %{runner: runner, manifest: manifest}), :on_step)
       Map.put(context, :changes, PhaseSteps.changes(context))
     end
 
@@ -349,59 +365,66 @@ defmodule SymphonyElixir.PhaseStepsTest do
       PhaseSteps.run_machine_steps(steps, step(steps, "checks"), context)
     end
 
-    test "passes when every formatter's check and static check passes, each run from its project's directory and changing no file", ctx do
+    defp static_runs, do: Enum.reject(ran_commands([]), &(elem(&1, 0) =~ "merge-base"))
+
+    test "passes when every fast check of the manifest passes, each run from its entry's directory and changing no file", ctx do
       context = static_context(ctx, fn _command -> {:ok, {"", 0}} end)
       assert context.changes.static_checks
       assert Phases.static_checks_command() == "symphony:static_checks"
 
       assert {:turn, %Step{id: "handoff"}, nil} = run_static(context)
 
-      assert ran_commands([]) |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 =~ "merge-base")) == [
+      runs = static_runs()
+
+      assert Enum.map(runs, &elem(&1, 0)) == [
                "mix format --check-formatted",
-               "mix compile --warnings-as-errors",
                "cd tools && gofmt -l cmd/main.go",
-               "cd tools && go vet ./cmd"
+               "cd tools && go vet ./...",
+               "mix compile --warnings-as-errors"
              ]
 
+      assert Enum.all?(runs, fn {_command, env} -> env["MIX_ENV"] == "test" end)
       assert [%{payload: %{step_id: "checks", outcome: "passed"}}] = events("step.completed")
       assert [%{payload: %{command: "symphony:static_checks"}}] = events("step.started")
     end
 
-    test "fails back to the code with the findings as its output, and a tool the host lacks fails nothing", ctx do
+    test "fails back to the code with the findings as its output; a tool the host lacks or a timeout is a finding", ctx do
       context =
         static_context(ctx, fn
           "mix format" <> _files -> {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/a.ex\n", 1}}
           "cd tools && gofmt" <> _files -> {:ok, {"sh: gofmt: command not found\n", 127}}
+          "cd tools && go vet" <> _rest -> {:timeout, "vetting"}
           _command -> {:ok, {"", 0}}
         end)
 
       assert {:turn, %Step{id: "code"}, %{output: output}} = run_static(context)
 
-      assert output =~ "mix format (.): failed\n  lib/a.ex: not formatted\n"
-      assert output =~ "mix compile (.): ok\n"
-      assert output =~ "gofmt (tools): unavailable on this host\n"
-      assert output =~ "1 finding.\n\n(exit status 1)"
+      assert output =~ "format: ran mix format, gofmt, 2 findings\n"
+      assert output =~ "  mix format: lib/a.ex: not formatted\n"
+      assert output =~ "  gofmt: not installed on this host (exit status 127)\n"
+      assert output =~ ~r/  go vet: stopped: no result within \d+ s\n/
+      assert output =~ "types: ran compile, no findings\n"
+      assert output =~ "3 findings.\n\n(exit status 1)"
 
       assert [%{payload: %{outcome: "failed", returns_to: "code", reason: reason}}] = events("step.completed")
-      assert reason == "`symphony:static_checks` exited 1: 1 finding."
+      assert reason == "`symphony:static_checks` exited 1: 3 findings."
     end
 
-    test "a tool the step's timeout stops ends the step with no result", ctx do
-      context = static_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
-      steps = steps(@static)
-
-      assert {:again, output} = PhaseSteps.run_machine_step(step(steps, "checks"), context)
-      assert output =~ ~r/go vet \(tools\): no result\n  stopped: no result within \d+ s\n/
-    end
-
-    test "is skipped when no changed file has a formatter or a static check, or the workspace is on a worker host", ctx do
+    test "is skipped when the manifest has no fast check for the changed files, the run has no manifest, or the workspace is on a worker host", ctx do
       context = static_context(ctx, fn _command -> {:ok, {"", 0}} end)
+      dialyzer = %{"name" => "dialyzer", "check" => "mix dialyzer", "cost" => "slow", "tool" => "other", "source" => "s"}
+      slow_only = %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, types: [dialyzer]}]}
 
-      for changes <- [@changed, PhaseSteps.changes(Map.put(context, :worker_host, "w1"))] do
+      for changes <- [
+            @changed,
+            PhaseSteps.changes(Map.put(context, :worker_host, "w1")),
+            PhaseSteps.changes(Map.put(context, :manifest, nil)),
+            PhaseSteps.changes(Map.put(context, :manifest, slow_only))
+          ] do
         RunStore.clear()
         refute Map.has_key?(changes, :static_checks)
         assert {:turn, %Step{id: "handoff"}, nil} = run_static(%{context | changes: changes})
-        assert [%{payload: %{outcome: "skipped", reason: "no changed file has a formatter or a static check"}}] = events("step.completed")
+        assert [%{payload: %{outcome: "skipped", reason: "the repository's manifest has no fast format, lint or types check for the changed files"}}] = events("step.completed")
         refute PhaseSteps.runs_anything?(steps(@static), step(steps(@static), "checks"), changes)
       end
     end

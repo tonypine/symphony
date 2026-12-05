@@ -1,157 +1,214 @@
 defmodule SymphonyElixir.TestRunner do
   @moduledoc """
-  Runs some test files of a repository's workspace with the frameworks their projects use, for the
-  `run_tests` agent tool (`SymphonyElixir.AgentTools.RunTests`).
+  Runs a tier of a repository's tests with the test runners its manifest's toolchain names
+  (`tests` and `wider`, `SymphonyElixir.RepoManifest`), and reads their results with the reader of
+  each runner's `tool` (`SymphonyElixir.TestRunner.Adapter`, `adapter/1`). The manifest names the
+  commands; Symphony keeps only the readers.
 
-  A repository may hold several projects (Symphony: Elixir at the root, a Swift package in
-  `macos/`). `group_by_project/3` finds each file's project, the nearest directory at or above it,
-  up to the workspace, whose marker one of the repository's adapters (`adapters/1`,
-  `SymphonyElixir.TestRunner.Adapter`) knows (`SymphonyElixir.ProjectFiles`), and groups the files
-  by adapter and project. `run/3`
-  runs each group's one command in its project directory and merges what the groups' results say.
+  `run/4` plans the tier's commands, then runs them one after the other, all within
+  `timeout_ms/0`, and merges what they say:
 
-  The adapters are found by detection only. `adapters/1` takes the repository, the seam where a
-  later per-repository setting would name them.
+  - `:changed`: each runner on a host its `hosts` allow (default every host) with the changed files
+    that are its `test_files`, or with none when only its `when` matched a changed file;
+  - `:last_failures`: the same with the test files the last run failed (`:last_failures`);
+  - `:related`: each runner's `related` command on the changed files that are no runner's test
+    files, not ignored and under its `dir`;
+  - `:wider`: each of the toolchain's `wider` runs whose `when` matched a changed file.
+
+  A tier with nothing to run is `{:empty, tier}`. A runner's command runs in its `dir` (default the
+  workspace) with the toolchain's and its own `env`, after its `before` steps. Its placeholders
+  are bound (`SymphonyElixir.RepoManifest.Command`): `{files}` its test files, `{sources}` the
+  source files, both relative to its `dir`, and `{test_names}` the names its reader gives those test
+  files, when it gives any. The reader's report arguments are added after it.
   """
 
   alias SymphonyElixir.ProjectFiles
-  alias SymphonyElixir.TestRunner.{Adapter, ExUnit, GoTest, Gradle, Jest, SwiftPackage, Vitest}
+  alias SymphonyElixir.QaAgent.Selection
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.TestRunner.{Adapter, ExitStatus, ExUnit, GoTest, Gradle, Jest, SwiftPackage, Vitest}
   alias SymphonyElixir.Workspace
 
   @timeout_ms 600_000
   @error_line_limit 40
   @named_failures 5
-  # In a directory holding more than one marker, the first adapter here wins: a package that lists
-  # both runners is a Vitest one.
-  @adapters [ExUnit, Gradle, SwiftPackage, GoTest, Vitest, Jest]
+  @adapters [ExUnit, Gradle, SwiftPackage, GoTest, Vitest, Jest, ExitStatus]
+  @tiers [:last_failures, :changed, :related, :wider]
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
 
-  @typedoc "The files of one project: its adapter, its directory relative to the workspace (`.` at the root), and its files relative to the workspace."
-  @type group :: %{adapter: module(), project_dir: String.t(), files: [String.t()]}
+  @typedoc "Which tests a run runs (see the moduledoc)."
+  @type tier :: :last_failures | :changed | :related | :wider
 
-  @typedoc "A group that reached no results: its project, why, and the last lines its command printed."
-  @type group_error :: %{project_dir: String.t(), reason: String.t(), lines: [String.t()]}
+  @typedoc "A command that reached no results: its runner's name, why, and the last lines it printed."
+  @type runner_error :: %{runner: String.t(), reason: String.t(), lines: [String.t()]}
 
   @typedoc """
-  What a run says, merged over its groups: the counts (nil when no group reached results), the
-  failures, the duration in milliseconds, the files of the groups that reached results (`ran`), and
-  the groups that did not or whose command failed with no failing test (`errors`).
+  What a run says, merged over its commands: the counts (nil when none reached results), the
+  failures, the duration in milliseconds, the files the commands that reached results were given
+  (`ran`), and the commands that did not or that failed with no failing test (`errors`).
   """
   @type outcome :: %{
           counts: Adapter.counts() | nil,
           failures: [Adapter.failure()],
           duration_ms: non_neg_integer(),
           ran: [String.t()],
-          errors: [group_error()]
+          errors: [runner_error()]
         }
-
-  @typedoc "A file no adapter takes: under no project the repository's adapters know, or not a test file of its project."
-  @type refusal :: {:no_project, String.t()} | {:not_a_test_file, String.t(), String.t(), String.t()}
 
   @typedoc "Runs a shell command in a directory with an environment and a timeout, as `SymphonyElixir.Workspace.run_step_command/5`."
   @type command_runner :: (String.t(), Path.t(), map(), pos_integer() -> command_result())
 
   @type command_result :: {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()}
 
-  @doc "How long one `run/3` may take, in milliseconds."
+  @doc "How long one `run/4` may take, in milliseconds."
   @spec timeout_ms() :: pos_integer()
   def timeout_ms, do: @timeout_ms
 
-  @doc "The adapters the repository `repo_key` may use: every adapter Symphony knows, found by each project's marker."
-  @spec adapters(String.t()) :: [module()]
-  def adapters(_repo_key), do: @adapters
+  @doc "The results reader of the manifest's `tool`: the one whose `name/0` it is, else `SymphonyElixir.TestRunner.ExitStatus`."
+  @spec adapter(String.t() | nil) :: module()
+  def adapter(tool), do: Enum.find(@adapters, ExitStatus, &(&1.name() == tool))
 
   @doc """
-  Groups `files` (relative to `workspace`) by the adapter and the project that run them, or refuses
-  the first file under no project the adapters of `repo_key` know, or that is not one of its
-  project's test files.
+  Whether `file` (relative to the workspace) is a test file of one of the toolchain's runners on
+  `host` (`:linux` or `:macos`, default the toolchain's; `:any` for every runner).
   """
-  @spec group_by_project(String.t(), Path.t(), [String.t()]) :: {:ok, [group()]} | {:error, refusal()}
-  def group_by_project(repo_key, workspace, files) do
-    adapters = adapters(repo_key)
-
-    files
-    |> Enum.reduce_while([], fn file, located ->
-      case locate(file, workspace, adapters) do
-        {:ok, adapter, project_dir} -> {:cont, [{file, adapter, project_dir} | located]}
-        {:error, refusal} -> {:halt, {:error, refusal}}
-      end
-    end)
-    |> case do
-      {:error, refusal} -> {:error, refusal}
-      located -> {:ok, groups(Enum.reverse(located))}
-    end
+  @spec test_file?(Toolchain.t(), String.t(), :linux | :macos | :any | nil) :: boolean()
+  def test_file?(%Toolchain{} = toolchain, file, host \\ nil) do
+    toolchain.tests
+    |> Enum.filter(&(host == :any or on_host?(&1, host || toolchain.host)))
+    |> Enum.any?(&matches?(file, &1["test_files"]))
   end
 
-  defp locate(file, workspace, adapters) do
-    case ProjectFiles.nearest(file, workspace, adapters) do
-      nil -> {:error, {:no_project, file}}
-      {dir, [adapter | _rest]} -> test_file(file, adapter, dir)
-    end
-  end
+  defp on_host?(entry, host), do: Atom.to_string(host) in Map.get(entry, "hosts", [Atom.to_string(host)])
 
-  defp test_file(file, adapter, dir) do
-    if adapter.test_file?(ProjectFiles.relative(file, dir)), do: {:ok, adapter, dir}, else: {:error, {:not_a_test_file, file, adapter.name(), dir}}
-  end
-
-  defp groups(located) do
-    located
-    |> Enum.group_by(fn {_file, adapter, dir} -> {adapter, dir} end, &elem(&1, 0))
-    |> Enum.map(fn {{adapter, dir}, files} -> %{adapter: adapter, project_dir: dir, files: files} end)
-    |> Enum.sort_by(& &1.project_dir)
-  end
+  defp matches?(file, globs), do: Enum.any?(globs || [], &Selection.glob_match?(file, &1))
 
   @doc """
-  Runs each of `groups` in `workspace`, one after the other, all within `timeout_ms/0`, and merges
-  what they say. `opts`: `:command_runner` (`t:command_runner/0`, default the workspace's step
-  command runner) and `:report_dir`, where report files are written and removed (default the
+  Runs `tier` for `files` (relative to the workspace), see the moduledoc. `opts`: `:workspace`
+  (required), `:host` (default the toolchain's), `:last_failures` (the test files the last run
+  failed, for `:last_failures`), `:command_runner` (`t:command_runner/0`, default the workspace's
+  step command runner) and `:report_dir`, where report files are written and removed (default the
   system's temporary directory).
   """
-  @spec run(Path.t(), [group()], keyword()) :: outcome()
-  def run(workspace, groups, opts \\ []) do
-    deadline = System.monotonic_time(:millisecond) + @timeout_ms
+  @spec run(Toolchain.t(), tier(), [String.t()], keyword()) :: {:ok, outcome()} | {:empty, tier()}
+  def run(%Toolchain{} = toolchain, tier, files, opts) when tier in @tiers do
+    host = Keyword.get(opts, :host) || toolchain.host
 
-    groups
-    |> Enum.map(&run_group(&1, workspace, deadline, opts))
-    |> merge()
+    case plan(tier, toolchain, Enum.filter(toolchain.tests, &on_host?(&1, host)), files, opts) do
+      [] ->
+        {:empty, tier}
+
+      commands ->
+        workspace = Path.expand(Keyword.fetch!(opts, :workspace))
+        deadline = System.monotonic_time(:millisecond) + @timeout_ms
+        {:ok, commands |> Enum.map(&run_command(&1, toolchain, workspace, deadline, opts)) |> merge()}
+    end
   end
 
-  defp run_group(group, workspace, deadline, opts) do
-    project_dir = workspace |> Path.join(group.project_dir) |> Path.expand()
-    files = Enum.map(group.files, &ProjectFiles.relative(&1, group.project_dir))
+  # Each command of a tier: its runner's entry, its name, its template, its reader, and the test
+  # files and source files it is given.
+  defp plan(:changed, _toolchain, runners, files, _opts) do
+    for runner <- runners, tests = Enum.filter(files, &matches?(&1, runner["test_files"])), tests != [] or matches_when?(runner, files) do
+      command(runner, runner["run"], tests, [])
+    end
+  end
+
+  defp plan(:last_failures, _toolchain, runners, _files, opts) do
+    failed = Keyword.get(opts, :last_failures, [])
+    for runner <- runners, tests = Enum.filter(failed, &matches?(&1, runner["test_files"])), tests != [], do: command(runner, runner["run"], tests, [])
+  end
+
+  defp plan(:related, toolchain, runners, files, _opts) do
+    sources = Enum.reject(files, &(test_file?(toolchain, &1, :any) or matches?(&1, toolchain.ignore)))
+
+    for %{"related" => related} = runner <- runners,
+        {:ok, dir} <- [ProjectFiles.command_dir(runner)],
+        under_dir = Enum.filter(sources, &(dir == "." or String.starts_with?(&1, dir <> "/"))),
+        under_dir != [],
+        do: command(runner, related, [], under_dir)
+  end
+
+  defp plan(:wider, toolchain, _runners, files, _opts) do
+    for wider <- toolchain.wider, matches_when?(wider, files), do: command(wider, wider["run"], [], [])
+  end
+
+  defp matches_when?(entry, files), do: Enum.any?(files, &matches?(&1, entry["when"]))
+
+  defp command(entry, template, tests, sources) do
+    adapter = adapter(entry["tool"])
+    %{entry: entry, name: entry["name"] || template, template: template, adapter: adapter, tests: tests, sources: sources}
+  end
+
+  defp run_command(command, toolchain, workspace, deadline, opts) do
     report_path = Path.join(Keyword.get(opts, :report_dir) || System.tmp_dir!(), "symphony-run-tests-#{System.unique_integer([:positive])}.xml")
-    setup = %{workspace: workspace, project_dir: project_dir, report_path: report_path}
-    command = files |> group.adapter.command(setup) |> ProjectFiles.command_line()
-    started_at = System.os_time(:second)
-    started_ms = System.monotonic_time(:millisecond)
-    runner = Keyword.get(opts, :command_runner, &Workspace.run_step_command(&1, &2, nil, &3, &4))
+    runner = Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4))
+    env = Map.merge(toolchain.env, Map.get(command.entry, "env", %{}))
 
-    result = runner.(command, project_dir, %{}, max(deadline - started_ms, 1))
-    elapsed_ms = System.monotonic_time(:millisecond) - started_ms
+    outcome =
+      with {:ok, dir} <- ProjectFiles.command_dir(command.entry),
+           project_dir = workspace |> Path.join(dir) |> Path.expand(),
+           setup = %{workspace: workspace, project_dir: project_dir, report_path: report_path},
+           tests = ProjectFiles.under_dir(command.tests, dir),
+           {:ok, argv} <- ProjectFiles.expand(command.template, bindings(command, tests, dir, project_dir)),
+           :ok <- run_before(command.entry, project_dir, env, runner, deadline) do
+        started_at = System.os_time(:second)
+        started_ms = System.monotonic_time(:millisecond)
+        command_line = ProjectFiles.command_line(argv ++ report_arguments(command.adapter, setup))
+        result = runner.(command_line, project_dir, env, max(deadline - started_ms, 1))
+        elapsed_ms = System.monotonic_time(:millisecond) - started_ms
+        command_outcome(result, command, Map.merge(setup, %{runner: command.name, files: tests, started_at: started_at}), elapsed_ms)
+      else
+        {:error, reason} -> unrun(command, reason, "")
+        {:failed_before, reason, output} -> unrun(command, reason, output)
+      end
 
-    outcome = group_outcome(result, group, Map.merge(setup, %{files: files, started_at: started_at}), elapsed_ms)
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
     outcome
   end
 
-  defp group_outcome({:ok, {output, status}}, group, finished, elapsed_ms) do
-    case group.adapter.read_results(Map.put(finished, :output, output)) do
+  defp bindings(command, tests, dir, project_dir) do
+    bindings = %{files: tests, sources: ProjectFiles.under_dir(command.sources, dir)}
+
+    if exports?(command.adapter, :test_names, 2),
+      do: Map.put(bindings, :test_names, command.adapter.test_names(tests, project_dir)),
+      else: bindings
+  end
+
+  defp report_arguments(adapter, setup), do: if(exports?(adapter, :report_arguments, 1), do: adapter.report_arguments(setup), else: [])
+
+  defp exports?(adapter, function, arity), do: Code.ensure_loaded?(adapter) and function_exported?(adapter, function, arity)
+
+  # A runner's `before` steps, in order, from its directory, with its `env` and the step's own.
+  defp run_before(entry, project_dir, env, runner, deadline) do
+    Enum.reduce_while(Map.get(entry, "before", []), :ok, fn step, :ok ->
+      step_env = Map.merge(env, Map.get(step, "env", %{}))
+
+      case runner.(step["run"], project_dir, step_env, max(deadline - System.monotonic_time(:millisecond), 1)) do
+        {:ok, {_output, 0}} -> {:cont, :ok}
+        {:ok, {output, status}} -> {:halt, {:failed_before, "`#{step["run"]}` failed before the tests (exit status #{status})", output}}
+        {:timeout, output} -> {:halt, {:failed_before, "`#{step["run"]}` stopped before the tests with no result", output}}
+        {:error, reason} -> {:halt, {:failed_before, "`#{step["run"]}` could not run: #{inspect(reason)}", ""}}
+      end
+    end)
+  end
+
+  defp command_outcome({:ok, {output, status}}, command, finished, elapsed_ms) do
+    case command.adapter.read_results(Map.merge(finished, %{output: output, exit_status: status})) do
       {:ok, {counts, failures, duration_ms}} ->
-        error = if status != 0 and counts.failed == 0, do: [group_error(group, "the command ended with exit status #{status} and no failing test", output)], else: []
-        %{results: {counts, failures, duration_ms || elapsed_ms}, ran: group.files, errors: error}
+        error = if status != 0 and counts.failed == 0, do: [runner_error(command, "the command ended with exit status #{status} and no failing test", output)], else: []
+        %{results: {counts, failures, duration_ms || elapsed_ms}, ran: command.tests ++ command.sources, errors: error}
 
       :none ->
-        %{results: nil, ran: [], errors: [group_error(group, "the tests did not run (exit status #{status})", output)]}
+        unrun(command, "the tests did not run (exit status #{status})", output)
     end
   end
 
-  defp group_outcome({:timeout, output}, group, _finished, _elapsed_ms),
-    do: %{results: nil, ran: [], errors: [group_error(group, "stopped after #{div(@timeout_ms, 1000)} s with no result", output)]}
+  defp command_outcome({:timeout, output}, command, _finished, _elapsed_ms), do: unrun(command, "stopped after #{div(@timeout_ms, 1000)} s with no result", output)
 
-  defp group_outcome({:error, reason}, group, _finished, _elapsed_ms),
-    do: %{results: nil, ran: [], errors: [group_error(group, "could not run: #{inspect(reason)}", "")]}
+  defp command_outcome({:error, reason}, command, _finished, _elapsed_ms), do: unrun(command, "could not run: #{inspect(reason)}", "")
 
-  defp group_error(group, reason, output), do: %{project_dir: group.project_dir, reason: reason, lines: error_lines(output)}
+  defp unrun(command, reason, output), do: %{results: nil, ran: [], errors: [runner_error(command, reason, output)]}
+
+  defp runner_error(command, reason, output), do: %{runner: command.name, reason: reason, lines: error_lines(output)}
 
   defp merge(outcomes) do
     {counts, failures, duration_ms} =
@@ -180,18 +237,17 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   @doc """
-  The failed tests the output of a command names, as the adapters of `repo_key` read their own
-  framework's output (`c:SymphonyElixir.TestRunner.Adapter.failures_in_output/1`), each once, in
-  order. For a command Symphony did not build, which leaves no report: a machine step's. `[]` when
-  no adapter reads a failure in it.
+  The failed tests the output of a command names, as the adapters read their own framework's
+  output (`c:SymphonyElixir.TestRunner.Adapter.failures_in_output/1`), each once, in order. For a
+  command Symphony did not build, which leaves no report: a machine step's. `[]` when no adapter
+  reads a failure in it.
   """
-  @spec failures_in_output(String.t(), String.t()) :: [Adapter.failure()]
-  def failures_in_output(repo_key, output) when is_binary(output) do
+  @spec failures_in_output(String.t()) :: [Adapter.failure()]
+  def failures_in_output(output) when is_binary(output) do
     plain = String.replace(output, @ansi, "")
 
-    repo_key
-    |> adapters()
-    |> Enum.filter(&(Code.ensure_loaded?(&1) and function_exported?(&1, :failures_in_output, 1)))
+    @adapters
+    |> Enum.filter(&exports?(&1, :failures_in_output, 1))
     |> Enum.flat_map(& &1.failures_in_output(plain))
     |> Enum.uniq_by(& &1.test)
   end
