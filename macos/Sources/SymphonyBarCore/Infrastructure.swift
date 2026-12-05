@@ -67,6 +67,8 @@ public struct InfrastructureProvider: Equatable, Identifiable {
     public var id: String
     public var name: String
     public var driver: String
+    /// What the provider is for: `host`, or `network` (a tailnet machines join, Tailscale).
+    public var role: String
     public var credentialFields: [InfrastructureCredentialField]
     public var regions: [String]
     /// Each size's id and its monthly list price in reais, when the row has one.
@@ -78,12 +80,14 @@ public struct InfrastructureProvider: Equatable, Identifiable {
     public var pricesAsOf: String?
 
     public init(
-        id: String, name: String, driver: String, credentialFields: [InfrastructureCredentialField] = [], regions: [String] = [],
-        prices: [String: Double] = [:], accounts: [InfrastructureAccount] = [], sizes: [Size] = [], pricesAsOf: String? = nil
+        id: String, name: String, driver: String, role: String = "host", credentialFields: [InfrastructureCredentialField] = [],
+        regions: [String] = [], prices: [String: Double] = [:], accounts: [InfrastructureAccount] = [], sizes: [Size] = [],
+        pricesAsOf: String? = nil
     ) {
         self.id = id
         self.name = name
         self.driver = driver
+        self.role = role
         self.credentialFields = credentialFields
         self.regions = regions
         self.prices = prices
@@ -94,6 +98,9 @@ public struct InfrastructureProvider: Equatable, Identifiable {
 
     /// Owned: the person's own machines, with no API and no credential.
     public var isOwned: Bool { driver == "none" }
+
+    /// A network: a tailnet a machine joins at enrolment, not a place hosts run.
+    public var isNetwork: Bool { role == "network" }
 }
 
 /// What `GET /api/v1/infrastructure/providers` answers: the host providers and the domain providers, each with its
@@ -145,6 +152,7 @@ public struct InfrastructureProviders: Equatable {
             let id: String
             let name: String
             let driver: String?
+            let role: String?
             let credentialFields: [Field]?
             let regions: [String]?
             let sizes: [Size]?
@@ -153,7 +161,7 @@ public struct InfrastructureProviders: Equatable {
 
             var provider: InfrastructureProvider {
                 InfrastructureProvider(
-                    id: id, name: name, driver: driver ?? "",
+                    id: id, name: name, driver: driver ?? "", role: role ?? "host",
                     credentialFields: (credentialFields ?? []).map { InfrastructureCredentialField(name: $0.name, secret: $0.secret ?? true) },
                     regions: regions ?? [],
                     prices: Dictionary((sizes ?? []).compactMap { size in size.priceBrlPerMonth.map { (size.id, $0) } }, uniquingKeysWith: { a, _ in a }),
@@ -301,10 +309,13 @@ public struct InfrastructureHosts: Equatable {
     }
 }
 
-/// Which list an account is on: Hosts (an account at a host provider) or Domains (at a domain provider). The control
-/// API's `kind`.
+/// Which list an account is on: Hosts (an account at a host provider), Networks (at a network provider) or Domains (at
+/// a domain provider).
 public enum InfrastructureKind: String, Equatable, CaseIterable {
-    case host, domain
+    case host, network, domain
+
+    /// The control API's `kind`: a network provider is a row of the host providers' table.
+    public var apiKind: String { self == .domain ? "domain" : "host" }
 }
 
 /// A write of the page, one `POST /api/v1/control/infrastructure/*` each.
@@ -336,12 +347,12 @@ public enum InfrastructureControl: Equatable {
         switch self {
         case let .addAccount(kind, providerID, name, region, credentials):
             var body: [String: Any] = [
-                "kind": kind.rawValue, "provider_id": providerID, "name": name, "credentials": credentials, "require_accepted_check": true,
+                "kind": kind.apiKind, "provider_id": providerID, "name": name, "credentials": credentials, "require_accepted_check": true,
             ]
             if let region { body["default_region"] = region }
             return body
         case let .check(kind, _), let .remove(kind, _):
-            return ["kind": kind.rawValue]
+            return ["kind": kind.apiKind]
         case let .mintEnrolmentToken(ownerID):
             return ["owner_id": ownerID]
         case let .saveEnvironment(save):

@@ -236,6 +236,19 @@ no web dashboard). The read endpoints have no built-in authentication and the se
 loopback only — to expose it remotely, front it with a reverse proxy that handles auth (Tailscale,
 Cloudflare Access, nginx). See [docs/security.md](docs/security.md) for details.
 
+**Machines that run your environments** (Settings › Infrastructure) reach Symphony on its agent channel,
+`/agent/*`, and nothing else. Publish that path to your tailnet only, with Tailscale Serve, and build the
+agent the machines download (Go, from `mise install`):
+
+```bash
+tailscale serve --bg --set-path /agent http://127.0.0.1:4000/agent
+make host-agent
+```
+
+With a Tailscale account added under Networks (an OAuth client allowed to create auth keys tagged
+`tag:symphony-host`), each machine's cloud-init joins the tailnet with a single-use key. See the
+[infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
+
 ## Configuration
 
 Symphony reads two files:

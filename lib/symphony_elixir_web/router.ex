@@ -5,7 +5,7 @@ defmodule SymphonyElixirWeb.Router do
 
   use Phoenix.Router
 
-  alias SymphonyElixirWeb.Plugs.{BearerToken, SameOriginOrAllowlisted}
+  alias SymphonyElixirWeb.Plugs.{AgentCredential, BearerToken, SameOriginOrAllowlisted}
 
   pipeline :api_state_changing do
     plug(SameOriginOrAllowlisted)
@@ -18,6 +18,10 @@ defmodule SymphonyElixirWeb.Router do
 
   pipeline :control_api do
     plug(BearerToken)
+  end
+
+  pipeline :agent_channel do
+    plug(AgentCredential)
   end
 
   scope "/", SymphonyElixirWeb do
@@ -42,6 +46,22 @@ defmodule SymphonyElixirWeb.Router do
   scope "/", SymphonyElixirWeb do
     post("/api/v1/github/webhook", GitHubWebhookController, :create, log: false)
     post("/api/v1/linear/webhook", LinearWebhookController, :create, log: false)
+  end
+
+  # The agent channel (`SymphonyElixirWeb.AgentChannelController`): enrolment trades a token and the
+  # binary holds no secret; the rest needs the agent's credential. `log: false` throughout: tokens,
+  # secrets and reports are in the parameters.
+  scope "/agent", SymphonyElixirWeb do
+    post("/enrol", AgentChannelController, :enrol, log: false)
+    get("/binary/:arch", AgentChannelController, :binary, log: false)
+  end
+
+  scope "/agent", SymphonyElixirWeb do
+    pipe_through(:agent_channel)
+
+    get("/manifest", AgentChannelController, :manifest, log: false)
+    get("/secrets", AgentChannelController, :secret, log: false)
+    post("/report", AgentChannelController, :report, log: false)
   end
 
   scope "/api/v1/control", SymphonyElixirWeb do

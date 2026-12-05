@@ -35,9 +35,9 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Driver do
   @doc "The cloud-init user-data of a host: not yet."
   @callback user_data(map()) :: {:ok, String.t()} | {:error, :not_yet}
 
-  alias SymphonyElixir.Infrastructure.Drivers.{Cloudflare, Cloudstack, Magalu, None}
+  alias SymphonyElixir.Infrastructure.Drivers.{Cloudflare, Cloudstack, Magalu, None, Tailscale}
 
-  @drivers %{"magalu" => Magalu, "cloudstack" => Cloudstack, "cloudflare" => Cloudflare, "none" => None}
+  @drivers %{"magalu" => Magalu, "cloudstack" => Cloudstack, "cloudflare" => Cloudflare, "none" => None, "tailscale" => Tailscale}
   @timeout_ms 15_000
 
   @doc "The driver names a provider row may hold, sorted."

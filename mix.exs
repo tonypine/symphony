@@ -196,7 +196,7 @@ defmodule SymphonyElixir.MixProject do
       {:req, "~> 0.7.4"},
       {:jason, "~> 1.4"},
       {:file_system, "~> 1.1"},
-      {:yaml_elixir, "~> 2.12"},
+      {:yaml_elixir, "~> 2.13"},
       {:solid, "~> 1.3"},
       {:ecto, "~> 3.14"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

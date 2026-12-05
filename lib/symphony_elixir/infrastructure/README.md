@@ -12,15 +12,21 @@ Symphony agent runs on, and each repository's environments, saved as immutable r
 `SymphonyElixir.Infrastructure` (`lib/symphony_elixir/infrastructure.ex`), is the only module callers use;
 the control API, the agent tools and the Mac pages are thin callers of its functions.
 
-Built so far: the entities and their tables, the seeded providers, the secret store, the four drivers with
+Built so far: the entities and their tables, the seeded providers, the secret store, the five drivers with
 their credential checks, and the context's functions over them. An account's credential is checked when the
-account is added and on `check_provider_account/1` / `check_domain_provider_account/1`.
+account is added and on `check_provider_account/1` / `check_domain_provider_account/1`. A machine you own
+enrols itself: cloud-init installs the host agent (`host_agent/`, Go), which trades its token for a credential
+on the agent channel (`/agent/*`), fetches its manifest (`manifest_for_host/1`: one Compose project per
+environment on the host, postgres and redis so far, `compose.ex`), reads its secrets, runs the projects with
+Docker Compose and reports (`report_host/2`): every report is the host's heartbeat, and settles the
+environments it applied (live, applying, failed with its cause). With a Tailscale account (a network provider),
+the machine joins the tailnet first, with a single-use key minted for it.
 
 Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
 modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
-need OpenTofu, cloud-init, the host agent, a plan, an apply, a deploy or a rendered manifest
-(`create_host/2`, `report_host/2`, `plan_environment/1`, `apply_environment/1`, `publish_deploy/2`,
-`manifest_for_host/1`). The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+need OpenTofu, a plan, an apply or a deploy (`create_host/2`, `plan_environment/1`, `apply_environment/1`,
+`publish_deploy/2`). A manifest renders postgres and redis only; an environment's other services (site, api,
+worker) render nothing yet. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
 removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
 environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
 control API, and draws an environment's apply steps, its services' health and its failure's cause from the reads. There
@@ -56,9 +62,26 @@ still uses an account) is the message.
 | `POST /api/v1/control/infrastructure/provider_accounts` | `kind`, `provider_id`, `name`, `default_region`, `credentials`, `zones`, `require_accepted_check` | `add_provider_account/2`, `add_domain_provider_account/2` |
 | `POST …/provider_accounts/:id/check` | `kind` | `check_provider_account/1`, `check_domain_provider_account/1` |
 | `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
-| `POST …/hosts/enrolment_tokens` | `owner_id` | `mint_enrolment_token/1` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/1`) |
+| `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url`, else this Mac's tailnet name (`agent_url.ex`); with none, `422` `no_agent_url`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
+
+**Agent channel** (`lib/symphony_elixir_web/controllers/agent_channel_controller.ex`), the host agent's
+routes, apart from the control API because the caller is a machine. Every route but the enrolment and the
+binary needs `Authorization: Bearer <agent credential>` (`plugs/agent_credential.ex`: one `401` for a missing,
+malformed or unknown credential). Phoenix logs none of their parameters (`log: false`). On the Mac, Tailscale
+Serve publishes `/agent` to the tailnet only, never to the internet. A refusal is `{"error": {"code",
+"message"}}`. The contract the Go agent and these routes share is a pair of fixtures,
+`test/support/fixtures/host_agent/manifest.json` and `report.json`: the server's tests render the one and
+accept the other, the agent's tests decode the one and emit the other.
+
+| Route | Body or answer | Context |
+| --- | --- | --- |
+| `POST /agent/enrol` | `token`, `name`, `agent_version` → `host_id`, `agent_credential` (once) | `enrol_host/2` |
+| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
+| `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
+| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `error` | `report_host/2` |
+| `GET /agent/binary/:arch` | the agent for `amd64` or `arm64`, no credential (`agent_binary.ex`) | none |
 
 **Agent tools** (`lib/symphony_elixir/agent_tools/infrastructure.ex`), offered to coding runs by Symphony's MCP
 server and the codex harness (`SymphonyElixir.Codex.DynamicTool`), never to the reviewer, the Conductor or QA.
@@ -98,8 +121,8 @@ save an environment.
 | Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report |
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
-| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it (rendering comes later) |
-| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said on one loop |
+| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it: its Compose projects and their digest. A new row only when the digest changes |
+| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said when it said something new (another manifest, status, services or error); every report, new or not, is the host's heartbeat (`last_reported_at`, `last_report`) |
 | Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name); values live only in the encrypted store |
 
 Every table's Mnesia name is `:symphony_infrastructure_<table>`, listed in `@infrastructure_tables` in
@@ -117,7 +140,10 @@ Other pieces:
   same shape (the QA seed's accounts and hosts).
 - `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
   `memory_key.ex`).
-- `drivers/`: the driver behaviour (`driver.ex`) and the four drivers (see "Drivers" below).
+- `drivers/`: the driver behaviour (`driver.ex`) and the five drivers (see "Drivers" below).
+- `compose.ex`: renders an environment's services into one Compose project (postgres and redis, each reading
+  its password from a file).
+- `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
 
 ## Invariants
 
@@ -128,6 +154,9 @@ Other pieces:
   environments (`Infrastructure.repositories_on_host/1`).
 - **A revision is immutable.** Environment revisions and host reports are append-only: `Store.insert/2`
   refuses an id the table holds, and `Store.update/4` and `Store.delete/2` refuse them.
+- **A secret reaches a host only over the agent channel, and only its own.** The `user_data` carries the
+  enrolment token and, with a tailnet, a single-use key, nothing else; the agent reads an application secret
+  by name, and only one of an environment on its host.
 - **OpenTofu creates provider resources only, and the agent applies manifests only.** OpenTofu never logs
   into a machine and never deploys; the agent never creates provider resources.
 - **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
@@ -160,8 +189,10 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
   the value is taken back out of the store (or the id gets its previous value back).
 - An enrolment token is single use and expires in an hour; it is the only secret cloud-init will carry. The
   agent trades it for its own credential, which Symphony keeps as a SHA-256 only.
-- An application secret is named `<repository>/<NAME>`; `secret_names_for_host/1` answers the names of the
-  repositories with an environment on that host.
+- An application secret is named `<repository>/<environment>/<NAME>` (`mayor-profile/staging/POSTGRES_PASSWORD`).
+  A manifest that needs one that does not exist yet generates it (32 random bytes) when it renders. Only the
+  host the environment is on reads it, over the agent channel (`agent_secret/2`); the agent writes it to the
+  project's `secrets/` folder (its root's alone, 0700) as the file Compose mounts.
 - Losing the Mac loses the store: an export the person keeps elsewhere is a later ticket.
 
 ## How to add a provider
@@ -178,7 +209,8 @@ A driver is the code that talks to one API family. A provider row names its driv
 `Drivers.Driver.module/1` finds the module from that name out of a closed map (a name it lacks is an error,
 never an atom made from the row). Each implements one behaviour (`drivers/driver.ex`): `check/1` (an
 account's credential), `sizes/0`, `resources/1` (an OpenTofu module and its variables) and `user_data/1`
-(cloud-init). Only `check/1` is built; the other three answer `{:error, :not_yet}`.
+(cloud-init). Only `check/1` is built; the other three answer `{:error, :not_yet}`. The `tailscale`
+driver adds `auth_key/1`, the key a machine joins the tailnet with.
 
 What each check calls:
 
@@ -187,6 +219,7 @@ What each check calls:
 | `magalu` | Magalu Cloud | `GET <api_url>/<first region>/compute/v1/availability-zones` with header `x-api-key` (`api_url` defaults to `https://api.magalu.cloud`) |
 | `cloudstack` | Locaweb Cloud and every CloudStack cloud | `GET <api_url>?command=listZones&response=json&apikey=…&signature=…`, signed with the account's `secret_key` as CloudStack's developer guide says. The address is the provider row's `api_url`: a row without one is refused before any request. Locaweb's row has none yet; set it when its CloudStack address is known |
 | `cloudflare` | Cloudflare | `GET <api_url>/user/tokens/verify` with `Authorization: Bearer`; a token that is `active` then lists `GET <api_url>/zones` (50 a page, at most 20 pages) and the check answers the zones' names (`api_url` defaults to `https://api.cloudflare.com/client/v4`) |
+| `tailscale` | Tailscale (a network provider: `role` `network`) | `POST <api_url>/api/v2/oauth/token` with the account's OAuth client id and secret (`api_url` defaults to `https://api.tailscale.com`). A mint also calls `POST …/api/v2/tailnet/-/keys` for a single-use, pre-authorized key tagged `tag:symphony-host` (`auth_key/1`), which only the `user_data` carries |
 | `none` | Owned | nothing to call: always ok |
 
 The Magalu and Cloudflare paths follow the providers' public documentation; the first check with a real
@@ -218,8 +251,12 @@ the credential.
   secrets in the encrypted file under Application Support.
 - **OpenTofu (later):** run by the engine with a module and variables; its state lives in the secret store,
   never in a file on disk.
-- **The host agent (later):** a Go binary on every host, installed by cloud-init. It pulls its manifest,
-  applies it with Docker Compose and reports, over a tunnel to the engine.
+- **The host agent:** a Go binary (`host_agent/`) on every host, installed by cloud-init as a systemd
+  service. Every 30 seconds it pulls its manifest, writes each project under `/var/lib/symphony-agent/projects/`,
+  runs `docker compose up -d --remove-orphans` and reports. A file the project no longer names (the secret
+  of a service the environment dropped) is deleted once the project is up. A project the manifest dropped is taken down
+  without `-v`: its volumes, an environment's data, stay. `make host-agent` cross-compiles it into
+  `host_agent/dist/`; `make release` copies it into the release's `priv/host_agent/`, which the engine serves.
 - **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading
   through the read API and acting through the control API (see "Ways in").
 
@@ -228,4 +265,5 @@ the credential.
 - Design: [`docs/design/infrastructure.md`](../../../docs/design/infrastructure.md) (sections 3.1 entities,
   3.2 the scenario as rows, 3.4 secrets, 3.5 the codebase).
 - Prototype: [`docs/design/prototypes/repos-infrastructure`](../../../docs/design/prototypes/repos-infrastructure/README.md).
-- The host agent's code: not written yet (a later ticket, in Go).
+- The host agent's code: [`host_agent/`](../../../host_agent) (`cmd/symphony-agent`, and `internal/` by
+  concern: channel, manifest, apply, machine, state, agent).

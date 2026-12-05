@@ -1,0 +1,25 @@
+{
+  "id": "hmf_contract",
+  "projects": [
+    {
+      "files": {
+        "compose.yml": "{\n  \"name\": \"mayor-profile-staging\",\n  \"secrets\": {\n    \"postgres_password\": {\n      \"file\": \"./secrets/postgres_password\"\n    },\n    \"redis_password\": {\n      \"file\": \"./secrets/redis_password\"\n    }\n  },\n  \"services\": {\n    \"postgres\": {\n      \"environment\": {\n        \"POSTGRES_DB\": \"app\",\n        \"POSTGRES_PASSWORD_FILE\": \"/run/secrets/postgres_password\",\n        \"POSTGRES_USER\": \"app\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"pg_isready -U app -d app\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"postgres:17-alpine\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"postgres_password\"\n      ],\n      \"volumes\": [\n        \"postgres_data:/var/lib/postgresql/data\"\n      ]\n    },\n    \"redis\": {\n      \"command\": [\n        \"sh\",\n        \"-c\",\n        \"exec redis-server --appendonly yes --requirepass \\\"$$(cat /run/secrets/redis_password)\\\"\"\n      ],\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"redis-cli -a \\\"$$(cat /run/secrets/redis_password)\\\" --no-auth-warning ping | grep -q PONG\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"redis:7-alpine\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"redis_password\"\n      ],\n      \"volumes\": [\n        \"redis_data:/data\"\n      ]\n    }\n  },\n  \"volumes\": {\n    \"postgres_data\": {},\n    \"redis_data\": {}\n  }\n}\n"
+      },
+      "name": "mayor-profile-staging",
+      "secrets": [
+        {
+          "file": "secrets/postgres_password",
+          "name": "mayor-profile/staging/POSTGRES_PASSWORD"
+        },
+        {
+          "file": "secrets/redis_password",
+          "name": "mayor-profile/staging/REDIS_PASSWORD"
+        }
+      ],
+      "services": [
+        "postgres",
+        "redis"
+      ]
+    }
+  ]
+}

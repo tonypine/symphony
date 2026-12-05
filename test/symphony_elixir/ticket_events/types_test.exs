@@ -18,6 +18,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
     infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
     infrastructure.enrolment_token_minted infrastructure.host_enrolled infrastructure.environment_saved infrastructure.secret_put
+    infrastructure.host_manifest_rendered infrastructure.host_reported
   )
 
   describe "catalog/0" do

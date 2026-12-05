@@ -120,7 +120,7 @@ jobs:
       - name: Select the pinned Xcode
         run: echo "DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)" >> "$GITHUB_ENV"
 
-      # Homebrew's tools (minisign, jq) and mise's Erlang and Elixir, which the runner's service
+      # Homebrew's tools (minisign, jq) and mise's Erlang, Elixir and Go, which the runner's service
       # does not have on its PATH.
       - name: Prepare the runner
         run: |
@@ -132,6 +132,7 @@ jobs:
           mise trust -q && mise install -q
           echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which go)")" >> "$GITHUB_PATH"
 
       # The release the gate's smoke test built from nothing for this commit and build number and
       # smoke-tested, from the build store; built here, from nothing, when the store has none.

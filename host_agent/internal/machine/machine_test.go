@@ -1,0 +1,74 @@
+package machine
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+const meminfo = `MemTotal:        8131148 kB
+MemFree:          512000 kB
+MemAvailable:    7197200 kB
+Buffers:           10000 kB
+`
+
+const stat = `cpu  100 0 100 700 100 0 0 0 0 0
+cpu0 50 0 50 350 50 0 0 0 0 0
+intr 1
+`
+
+func TestMeminfoGivesTotalAndAvailable(t *testing.T) {
+	total, available := ParseMeminfo(strings.NewReader(meminfo + "garbage\nMemShared: x kB\n"))
+	if total != 8131148 || available != 7197200 {
+		t.Fatalf("total %d available %d", total, available)
+	}
+	if total, available := ParseMeminfo(strings.NewReader("MemTotal: 10 kB\nMemAvailable: 20 kB\n")); available != total {
+		t.Fatalf("available %d over total %d", available, total)
+	}
+}
+
+func TestCPUUseIsTheShareNotIdleBetweenTwoReadings(t *testing.T) {
+	before, ok := ParseStat(strings.NewReader(stat))
+	if !ok || before != (CPUTimes{Idle: 800, Total: 1000}) {
+		t.Fatalf("before = %+v", before)
+	}
+	after := CPUTimes{Idle: 1700, Total: 2000}
+	if got := CPUPercent(before, after); got != 10 {
+		t.Fatalf("cpu = %v", got)
+	}
+	if got := CPUPercent(after, before); got != 0 {
+		t.Fatalf("backwards cpu = %v", got)
+	}
+	if _, ok := ParseStat(strings.NewReader("cpu a b c d e\n")); ok {
+		t.Fatal("parsed a bad line")
+	}
+	if _, ok := ParseStat(strings.NewReader("intr 1\n")); ok {
+		t.Fatal("parsed no cpu line")
+	}
+}
+
+func TestReadSamplesProcAndTheDisk(t *testing.T) {
+	proc := t.TempDir()
+	_ = os.WriteFile(filepath.Join(proc, "meminfo"), []byte(meminfo), 0o644)
+	_ = os.WriteFile(filepath.Join(proc, "stat"), []byte(stat), 0o644)
+	sampler := &Sampler{Proc: proc, Disk: t.TempDir()}
+
+	first := sampler.Read()
+	if first.VCPU != runtime.NumCPU() || first.RAMGB != 7.8 || first.RAMUsedMB != 912.1 || first.CPUPercent != 0 {
+		t.Fatalf("first = %+v", first)
+	}
+	if first.DiskGB <= 0 || first.DiskUsedGB <= 0 {
+		t.Fatalf("disk = %+v", first)
+	}
+	_ = os.WriteFile(filepath.Join(proc, "stat"), []byte("cpu  200 0 200 1500 100 0 0 0 0 0\n"), 0o644)
+	if second := sampler.Read(); second.CPUPercent != 20 {
+		t.Fatalf("second = %+v", second)
+	}
+
+	none := (&Sampler{Proc: filepath.Join(proc, "none"), Disk: filepath.Join(proc, "none")}).Read()
+	if none.RAMGB != 0 || none.DiskGB != 0 || none.CPUPercent != 0 {
+		t.Fatalf("none = %+v", none)
+	}
+}

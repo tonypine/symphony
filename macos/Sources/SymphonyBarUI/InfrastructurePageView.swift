@@ -94,6 +94,7 @@ public struct InfrastructurePageView: View {
     private var lists: some View {
         VStack(alignment: .leading, spacing: DesignTokens.ProvidersPage.groupGap) {
             list(InfrastructurePage.hostsTitle, cards: page.hostCards, add: InfrastructurePage.addHostProviderTitle, kind: .host)
+            list(InfrastructurePage.networksTitle, cards: page.networkCards, add: InfrastructurePage.addNetworkTitle, kind: .network)
             list(InfrastructurePage.domainsTitle, cards: page.domainCards, add: InfrastructurePage.addDomainProviderTitle, kind: .domain)
         }
         .onMoveCommand { direction in

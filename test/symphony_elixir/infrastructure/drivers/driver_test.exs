@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.DriverTest do
   @stub Driver
 
   test "a provider row's driver name finds its module, out of a closed list" do
-    assert Driver.names() == ["cloudflare", "cloudstack", "magalu", "none"]
+    assert Driver.names() == ["cloudflare", "cloudstack", "magalu", "none", "tailscale"]
     assert Driver.module("magalu") == {:ok, Magalu}
     assert Driver.module("cloudstack") == {:ok, Cloudstack}
     assert Driver.module("cloudflare") == {:ok, Cloudflare}

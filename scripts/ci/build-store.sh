@@ -63,7 +63,7 @@ MIN_FREE_GB=${SYMPHONY_CI_MIN_FREE_GB:-20}
 # are not in it: `make app` assembles those around it on every build.
 APP_INPUTS="macos/Sources macos/Package.swift macos/Makefile .xcode-version"
 # What feeds `make release`.
-SERVER_INPUTS="lib config priv rel mix.exs mix.lock mise.toml Makefile"
+SERVER_INPUTS="lib config priv rel host_agent mix.exs mix.lock mise.toml Makefile"
 
 die() { echo "build-store: $*" >&2; exit 2; }
 note() { echo "build-store: $*" >&2; }

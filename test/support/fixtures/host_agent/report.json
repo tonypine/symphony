@@ -1,0 +1,17 @@
+{
+  "status": "live",
+  "host_manifest_id": "hmf_contract",
+  "services": {
+    "mayor-profile-staging/postgres": "healthy",
+    "mayor-profile-staging/redis": "healthy"
+  },
+  "machine": {
+    "vcpu": 4,
+    "ram_gb": 8,
+    "disk_gb": 60,
+    "cpu_percent": 3.5,
+    "ram_used_mb": 912,
+    "disk_used_gb": 7.2
+  },
+  "agent_version": "0.1.0"
+}
