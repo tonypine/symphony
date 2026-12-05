@@ -12,6 +12,7 @@ defmodule SymphonyElixir.RepoManifest do
   is its default host class; a single check can narrow it with `hosts`.
   """
 
+  alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.RepoManifest.Schema
 
   @manifest_path ".symphony/manifest.yml"
@@ -83,7 +84,7 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   defp git(clone_path, args) do
-    case System.cmd("git", ["-C", clone_path | args], stderr_to_stdout: true) do
+    case System.cmd("git", ["-C", clone_path | GitConfigCommands.subcommand_args(args)], stderr_to_stdout: true) do
       {output, 0} -> {:ok, output}
       {output, _status} -> {:error, {:git, String.trim(output)}}
     end
