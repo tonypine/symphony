@@ -143,10 +143,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       s = scenario!()
 
       %{"providers" => providers, "domain_providers" => [cloudflare]} = read!("providers")
-      assert providers |> Enum.map(& &1["id"]) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned"]
+      assert providers |> Enum.map(& &1["id"]) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned", "prv_tailscale"]
 
       accounts = Map.new(providers, &{&1["id"], Enum.map(&1["accounts"], fn account -> account["id"] end)})
-      assert accounts == %{"prv_magalu" => [s.magalu["id"]], "prv_locaweb" => [s.locaweb["id"]], "prv_owned" => ["pac_owned"]}
+      assert accounts == %{"prv_magalu" => [s.magalu["id"]], "prv_locaweb" => [s.locaweb["id"]], "prv_owned" => ["pac_owned"], "prv_tailscale" => []}
       assert %{"id" => "dpv_cloudflare", "accounts" => [%{"id" => id, "zones" => zones, "credential_check" => "ok"}]} = cloudflare
       assert id == s.cloudflare["id"] and zones != []
 
@@ -287,7 +287,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
     test "a minted enrolment token comes with the cloud-init user-data that carries it" do
       %{"token" => token, "user_data" => user_data} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
-      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert user_data == Infrastructure.enrolment_user_data(token, %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil})
       assert user_data =~ "#cloud-config"
       assert user_data =~ token
     end

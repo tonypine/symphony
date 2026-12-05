@@ -65,6 +65,10 @@ defmodule SymphonyElixir.InfrastructureTest do
   defp provider_answer(:accept, "api.magalu.cloud", _path, _page), do: {200, fixture("magalu/availability_zones_ok.json")}
   defp provider_answer(:accept, "api.cloudflare.com", "/client/v4/user/tokens/verify", _page), do: {200, fixture("cloudflare/verify_ok.json")}
   defp provider_answer(:accept, "api.cloudflare.com", "/client/v4/zones", page), do: {200, fixture("cloudflare/zones_page_#{page}.json")}
+  defp provider_answer(:accept, "api.tailscale.com", "/api/v2/oauth/token", _page), do: {200, %{"access_token" => "ts-access"}}
+  defp provider_answer(:accept, "api.tailscale.com", "/api/v2/tailnet/-/keys", _page), do: {200, %{"id" => "k1", "key" => "tskey-auth-marker"}}
+  defp provider_answer(:refuse_keys, "api.tailscale.com", "/api/v2/oauth/token", _page), do: {200, %{"access_token" => "ts-access"}}
+  defp provider_answer(:refuse_keys, "api.tailscale.com", "/api/v2/tailnet/-/keys", _page), do: {403, %{"message" => "missing scope"}}
   defp provider_answer(:refuse, "api.magalu.cloud", _path, _page), do: {401, fixture("magalu/refused.json")}
   defp provider_answer(:refuse, "api.cloudflare.com", _path, _page), do: {401, fixture("cloudflare/verify_refused.json")}
 
@@ -113,7 +117,8 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert providers |> Enum.map(&{&1.id, &1.name, &1.driver, &1.role}) |> Enum.sort() == [
                {"prv_locaweb", "Locaweb Cloud", "cloudstack", "host"},
                {"prv_magalu", "Magalu Cloud", "magalu", "host"},
-               {"prv_owned", "Owned", "none", "host"}
+               {"prv_owned", "Owned", "none", "host"},
+               {"prv_tailscale", "Tailscale", "tailscale", "network"}
              ]
 
       magalu = Enum.find(providers, &(&1.id == "prv_magalu"))
@@ -129,6 +134,10 @@ defmodule SymphonyElixir.InfrastructureTest do
       owned = Enum.find(providers, &(&1.id == "prv_owned"))
       assert {owned.credential_fields, owned.regions, owned.sizes} == {[], [], []}
 
+      tailscale = Enum.find(providers, &(&1.id == "prv_tailscale"))
+      assert tailscale.credential_fields == [%{"name" => "oauth_client_id", "secret" => false}, %{"name" => "oauth_client_secret", "secret" => true}]
+      assert {tailscale.api_url, tailscale.regions, tailscale.sizes} == {"https://api.tailscale.com", [], []}
+
       assert [%{id: "dpv_cloudflare", name: "Cloudflare", driver: "cloudflare", credential_fields: [%{"name" => "api_token", "secret" => true}]}] =
                Infrastructure.list_domain_providers()
 
@@ -136,7 +145,7 @@ defmodule SymphonyElixir.InfrastructureTest do
     end
 
     test "the seed is data from its file, written once: a repeat changes nothing" do
-      assert Seed.rows()["providers"] |> Enum.map(& &1["id"]) == ["prv_magalu", "prv_locaweb", "prv_owned"]
+      assert Seed.rows()["providers"] |> Enum.map(& &1["id"]) == ["prv_magalu", "prv_locaweb", "prv_owned", "prv_tailscale"]
       before = Infrastructure.list_providers()
 
       {:ok, :ok, []} = Store.write(fn -> {:ok, Seed.write(DateTime.add(DateTime.utc_now(), 60)), []} end)
@@ -150,7 +159,7 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       restart_run_store()
 
-      assert Infrastructure.list_providers() |> Enum.map(& &1.id) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned"]
+      assert Infrastructure.list_providers() |> Enum.map(& &1.id) |> Enum.sort() == ["prv_locaweb", "prv_magalu", "prv_owned", "prv_tailscale"]
       assert [%{id: "dpv_cloudflare"}] = Infrastructure.list_domain_providers()
     end
   end
@@ -478,9 +487,9 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:ok, minted} = Infrastructure.mint_enrolment_token("pac_owned")
       %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data} = minted
       assert String.starts_with?(token, secret_id <> ".")
-      assert user_data == Infrastructure.enrolment_user_data(token)
+      assert user_data == Infrastructure.enrolment_user_data(token, %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil})
       assert String.starts_with?(user_data, "#cloud-config\n")
-      assert user_data =~ "content: #{token}\n"
+      assert user_data =~ "content: \"#{token}\"\n"
       {:ok, expires, 0} = DateTime.from_iso8601(expires_at)
       assert DateTime.diff(expires, before) in 3_599..3_601
 
@@ -554,8 +563,6 @@ defmodule SymphonyElixir.InfrastructureTest do
 
     test "the steps that need a driver or the agent wait for them" do
       assert Infrastructure.create_host("pac_owned", %{}) == {:error, :not_yet}
-      assert Infrastructure.report_host("hst_1", %{}) == {:error, :not_yet}
-      assert Infrastructure.manifest_for_host("hst_1") == {:error, :not_yet}
     end
   end
 

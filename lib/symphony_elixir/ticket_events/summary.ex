@@ -422,6 +422,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.domain_provider_account_checked", payload, _event), do: {"Domain provider credential checked", [text(payload, :name), check_result(payload)]}
   defp summary("infrastructure.enrolment_token_minted", payload, _event), do: {"Enrolment token minted", [suffix("Expires at ", text(payload, :expires_at))]}
   defp summary("infrastructure.host_enrolled", payload, _event), do: {"Host enrolled", [text(payload, :name)]}
+  defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
+  defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
 
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}

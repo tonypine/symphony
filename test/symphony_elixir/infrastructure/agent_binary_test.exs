@@ -1,0 +1,34 @@
+defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
+  # Changes the app's `:host_agent` environment: not async.
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.Infrastructure.AgentBinary
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: tmp_dir} do
+    previous = Application.get_env(:symphony_elixir, :host_agent)
+    on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+    Application.put_env(:symphony_elixir, :host_agent, binary_dir: tmp_dir)
+    :ok
+  end
+
+  test "the configured folder's binary answers for its architecture", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "symphony-agent-linux-arm64")
+    File.write!(path, "binary")
+    assert AgentBinary.path("arm64") == {:ok, path}
+    assert AgentBinary.arches() == ["amd64", "arm64"]
+  end
+
+  test "an architecture not served, or not built anywhere, has none" do
+    assert AgentBinary.path("riscv64") == {:error, :unknown_arch}
+    assert AgentBinary.path("amd64") == {:error, :not_built}
+  end
+
+  test "with no folder configured, the release's priv folder, then the checkout's build" do
+    Application.put_env(:symphony_elixir, :host_agent, [])
+    built = Path.join(File.cwd!(), "host_agent/dist/symphony-agent-linux-amd64")
+    expected = if File.regular?(built), do: {:ok, built}, else: {:error, :not_built}
+    assert AgentBinary.path("amd64") == expected
+  end
+end

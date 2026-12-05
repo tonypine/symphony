@@ -16,17 +16,28 @@ defmodule SymphonyElixir.Infrastructure do
   An account's credential is checked by its provider's driver
   (`SymphonyElixir.Infrastructure.Drivers.Driver`) when the account is added and again on
   `check_provider_account/1` or `check_domain_provider_account/1`; the account keeps the result,
-  never the credential. The functions of the design that need OpenTofu, cloud-init, the host agent,
-  a plan, an apply, a deploy or a rendered manifest answer `{:error, :not_yet}`.
+  never the credential.
+
+  A host's agent talks to Symphony over the agent channel (`SymphonyElixir.Infrastructure.AgentUrl`):
+  it authenticates with its credential (`authenticate_agent/1`), fetches the manifest of what it must
+  run (`manifest_for_host/1`, one Compose project per environment), reads the application secrets
+  those projects name (`agent_secret/2`) and reports what runs (`report_host/2`). A machine reaches
+  the channel over the tailnet when a network account (Tailscale) exists: minting its enrolment
+  token mints the single-use key it joins with. The functions of the design that need OpenTofu, a
+  plan, an apply or a deploy answer `{:error, :not_yet}`.
   """
 
   alias SymphonyElixir.Infrastructure.{
+    AgentUrl,
+    Compose,
     DomainProvider,
     DomainProviderAccount,
     Entity,
     Environment,
     EnvironmentRevision,
     Host,
+    HostManifest,
+    HostReport,
     Provider,
     ProviderAccount,
     Secret,
@@ -34,7 +45,7 @@ defmodule SymphonyElixir.Infrastructure do
     Store
   }
 
-  alias SymphonyElixir.Infrastructure.Drivers.Driver
+  alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.{RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
@@ -43,6 +54,28 @@ defmodule SymphonyElixir.Infrastructure do
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
+  # The host agent's systemd unit: it starts after Docker and the network, and again when it stops.
+  @agent_unit """
+  [Unit]
+  Description=Symphony host agent
+  After=network-online.target docker.service
+  Wants=network-online.target docker.service
+
+  [Service]
+  ExecStart=/usr/local/bin/symphony-agent
+  Restart=always
+  RestartSec=10
+
+  [Install]
+  WantedBy=multi-user.target
+  """
+  # Joins the tailnet with the single-use key, then forgets it.
+  @tailnet_commands [
+    "curl -fsSL https://tailscale.com/install.sh | sh",
+    "tailscale up --auth-key=\"$(cat /etc/symphony-agent/tailnet-auth-key)\" && rm -f /etc/symphony-agent/tailnet-auth-key"
+  ]
+  @report_statuses ~w(live applying failed)
+  @machine_fields ~w(vcpu ram_gb disk_gb cpu_percent ram_used_mb disk_used_gb)
 
   # What the host and the domain accounts differ by: their entities, the field naming their provider
   # and the types of their events.
@@ -69,9 +102,15 @@ defmodule SymphonyElixir.Infrastructure do
 
   @typedoc """
   A minted enrolment token: the token, answered once, its secret's id, its expiry and the cloud-init
-  user-data that carries it to the machine (`enrolment_user_data/1`).
+  user-data that carries it to the machine (`enrolment_user_data/2`).
   """
   @type enrolment_token :: %{token: String.t(), secret_id: String.t(), expires_at: String.t(), user_data: String.t()}
+
+  @typedoc """
+  What cloud-init carries besides the token: the agent channel's address and, when a network account
+  exists, the single-use key the machine joins the tailnet with.
+  """
+  @type enrolment :: %{agent_url: String.t(), tailnet_auth_key: String.t() | nil}
 
   @typedoc "An environment with its current revision (nil before its first save) and its host."
   @type environment_view :: %{environment: record(), revision: record() | nil, host: record() | nil}
@@ -187,18 +226,58 @@ defmodule SymphonyElixir.Infrastructure do
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
 
-  @doc "Records what a host's agent reported: not yet."
-  @spec report_host(String.t(), map()) :: error()
-  def report_host(_host_id, _report), do: {:error, :not_yet}
+  @doc """
+  The host whose agent holds `credential` (`agc_<id>.<random>`, answered once by `enrol_host/2`):
+  found by the credential's id, matched by its SHA-256. Anything else is `:unauthorized`.
+  """
+  @spec authenticate_agent(String.t()) :: {:ok, record()} | {:error, :unauthorized}
+  def authenticate_agent(credential) when is_binary(credential) do
+    with [credential_id, _random] <- String.split(credential, ".", parts: 2),
+         %{agent_credential_hash: stored} = host when is_binary(stored) <- Store.read(fn -> credential_host(credential_id) end),
+         true <- Plug.Crypto.secure_compare(stored, hash(credential)) do
+      {:ok, host}
+    else
+      _refused -> {:error, :unauthorized}
+    end
+  end
+
+  @doc """
+  Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
+  the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
+  `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}), the
+  `error` when it failed and its `agent_version`.
+
+  Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
+  services and the status, what Settings › Infrastructure shows). A report that changes the status,
+  the services, the manifest or the error is also a `host_reports` row and an
+  `infrastructure.host_reported` event, and settles the environments of its manifest: `live` sets
+  each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
+  with the error as its `cause`.
+  """
+  @spec report_host(String.t(), map()) :: {:ok, record()} | error()
+  def report_host(host_id, report) when is_binary(host_id) and is_map(report) do
+    now = now()
+
+    with {:ok, report} <- read_report(report) do
+      fn -> record_report(host_id, report, now) end
+      |> Store.write()
+      |> drop_events()
+    end
+  end
 
   @doc """
   Mints an enrolment token for `owner_id`: a provider account (the host that enrols is new, under
   it) or a host (the host that enrols is that one). The token is single use and expires in an hour;
   its value is kept in the secret store and answered here once, with its expiry and the user-data a
-  machine boots with to enrol (`enrolment_user_data/1`).
+  machine boots with to enrol (`enrolment_user_data/2`).
+
+  The user-data names the agent channel's address: `opts`' `agent_url` (a home-network address, say),
+  else the tailnet's (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`); with neither, the mint is
+  refused (`:no_agent_url`). When a network account exists, its driver mints the key the machine
+  joins the tailnet with, valid as long as the token; a refused key refuses the mint.
   """
-  @spec mint_enrolment_token(String.t()) :: {:ok, enrolment_token()} | error()
-  def mint_enrolment_token(owner_id) when is_binary(owner_id) do
+  @spec mint_enrolment_token(String.t(), keyword()) :: {:ok, enrolment_token()} | error()
+  def mint_enrolment_token(owner_id, opts \\ []) when is_binary(owner_id) and is_list(opts) do
     now = now()
     expires_at = now |> DateTime.add(@enrolment_token_seconds) |> DateTime.to_iso8601()
     secret_id = Entity.new_id("sec", now)
@@ -208,39 +287,71 @@ defmodule SymphonyElixir.Infrastructure do
     minted = event("infrastructure.enrolment_token_minted", %{secret_id: secret_id, owner_id: owner_id, expires_at: expires_at}, now)
 
     with :ok <- Store.read(fn -> token_owner(owner_id) end),
+         {:ok, agent_url} <- agent_url(Keyword.get(opts, :agent_url)),
+         {:ok, tailnet_auth_key} <- tailnet_auth_key(),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
-      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: enrolment_user_data(token)}}
+      user_data = enrolment_user_data(token, %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key})
+      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}}
     end
   end
 
   @doc """
-  The cloud-init user-data a machine boots with to enrol under an enrolment token (Owned's Add a
-  machine…): the packages a host runs on, and the token written where the host agent reads it, for
-  root only. The token is the only secret it carries. The agent's own install joins it in the
-  host agent's ticket (layer 4a of the design).
+  The cloud-init user-data a machine (Ubuntu 24.04) boots with to enrol under an enrolment token
+  (Owned's Add a machine…). It installs Docker with Compose, writes the token (root only) and the
+  agent channel's address where the host agent reads them, joins the tailnet when it carries a key
+  (the key file is removed once used), downloads the agent from the channel
+  (`<agent_url>/binary/<arch>`) and starts it as the `symphony-agent` service. The token and the
+  tailnet key are the only secrets it carries, both single use.
   """
-  @spec enrolment_user_data(String.t()) :: String.t()
-  def enrolment_user_data(token) when is_binary(token) do
-    """
-    #cloud-config
-    packages: [docker.io, caddy]
-    write_files:
-      - path: /etc/symphony-agent/enrolment-token
-        permissions: "0600"
-        content: #{token}
-    """
+  @spec enrolment_user_data(String.t(), enrolment()) :: String.t()
+  def enrolment_user_data(token, %{agent_url: agent_url} = enrolment) when is_binary(token) and is_binary(agent_url) do
+    tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
+
+    files = [
+      {"/etc/symphony-agent/enrolment-token", "0600", token},
+      {"/etc/symphony-agent/url", "0644", agent_url},
+      {"/etc/systemd/system/symphony-agent.service", "0644", @agent_unit}
+    ]
+
+    files = if tailnet_auth_key, do: files ++ [{"/etc/symphony-agent/tailnet-auth-key", "0600", tailnet_auth_key}], else: files
+
+    commands =
+      if(tailnet_auth_key, do: @tailnet_commands, else: []) ++
+        [
+          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5 -o /usr/local/bin/symphony-agent \"$(cat /etc/symphony-agent/url)/binary/$(dpkg --print-architecture)\"",
+          "chmod 0755 /usr/local/bin/symphony-agent",
+          "systemctl enable --now docker",
+          "systemctl daemon-reload",
+          "systemctl enable --now symphony-agent"
+        ]
+
+    Enum.join(
+      [
+        "#cloud-config",
+        "package_update: true",
+        "packages: [docker.io, docker-compose-v2, curl]",
+        "write_files:",
+        Enum.map_join(files, "\n", fn {path, permissions, content} ->
+          "  - path: #{path}\n    permissions: \"#{permissions}\"\n    content: #{Jason.encode!(content)}"
+        end),
+        "runcmd:",
+        Enum.map_join(commands, "\n", &"  - [sh, -c, #{Jason.encode!(&1)}]")
+      ],
+      "\n"
+    ) <> "\n"
   end
 
   @doc """
   The sentence a person reads for a refusal that has one: the driver's reason for a credential
   refused on an add that required an accepted check, and what still uses an account a Remove
-  refuses. Nil for any other refusal.
+  refuses, and a mint with no address for the agent channel. Nil for any other refusal.
   """
   @spec refusal_message(term()) :: String.t() | nil
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
+  def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac."
   def refusal_message(_reason), do: nil
 
   @doc """
@@ -330,9 +441,40 @@ defmodule SymphonyElixir.Infrastructure do
   @spec publish_deploy(String.t(), String.t()) :: error()
   def publish_deploy(_repository_id, _tree), do: {:error, :not_yet}
 
-  @doc "The manifest a host's agent fetches: not yet."
-  @spec manifest_for_host(String.t()) :: error()
-  def manifest_for_host(_host_id), do: {:error, :not_yet}
+  @doc """
+  What the host `host_id` must run, as its agent fetches it: one Compose project per environment on
+  it whose current revision runs a service the renderer knows (`SymphonyElixir.Infrastructure.Compose`).
+  A password a project reads and the secret store lacks is generated first, as an application
+  secret. A new `host_manifests` row (and an `infrastructure.host_manifest_rendered` event) is
+  written only when what the host must run changed; otherwise the last one is answered.
+  """
+  @spec manifest_for_host(String.t()) :: {:ok, record()} | error()
+  def manifest_for_host(host_id) when is_binary(host_id) do
+    with {:ok, rendered} <- Store.read(fn -> host_projects(host_id) end),
+         :ok <- generate_secrets(rendered) do
+      now = now()
+
+      fn -> put_manifest(host_id, rendered, now) end
+      |> Store.write()
+      |> drop_events()
+    end
+  end
+
+  @doc """
+  The value of the application secret `name` for the agent of `host_id`: only a secret of a
+  repository with an environment on that host; any other name is `:not_found`.
+  """
+  @spec agent_secret(String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
+  def agent_secret(host_id, name) when is_binary(host_id) and is_binary(name) do
+    with names when is_list(names) <- secret_names_for_host(host_id),
+         true <- name in names,
+         %{id: secret_id} <- Store.read(fn -> application_secret(name) end),
+         {:ok, value} <- Vault.fetch(secret_id) do
+      {:ok, value}
+    else
+      _none -> {:error, :not_found}
+    end
+  end
 
   # Secrets
 
@@ -590,6 +732,195 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp host_repositories(host_id), do: Environment |> Store.where(:host_id, host_id) |> Enum.map(& &1.repository_id) |> Enum.uniq() |> Enum.sort()
+
+  defp credential_host(credential_id), do: Enum.find(Store.all(Host), &(&1.agent_credential_id == credential_id))
+
+  defp agent_url(nil) do
+    case AgentUrl.resolve() do
+      nil -> {:error, :no_agent_url}
+      url -> agent_url(url)
+    end
+  end
+
+  defp agent_url(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host} when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        {:ok, String.trim_trailing(url, "/")}
+
+      _invalid ->
+        {:error, {:invalid_agent_url, url}}
+    end
+  end
+
+  defp agent_url(url), do: {:error, {:invalid_agent_url, url}}
+
+  # The key a new machine joins the tailnet with, from the oldest network account; nil with none.
+  defp tailnet_auth_key do
+    case Store.read(&network_account/0) do
+      nil ->
+        {:ok, nil}
+
+      {account, provider} ->
+        with {:ok, credentials} <- stored_credentials(account.credential_secret_id),
+             request = %{credentials: credentials, provider: provider, seconds: @enrolment_token_seconds},
+             {:ok, key} <- Tailscale.auth_key(request) do
+          {:ok, key}
+        else
+          {:refused, reason} -> {:error, {:credential_refused, reason}}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  defp network_account do
+    networks = for %{role: "network", driver: "tailscale"} = provider <- Store.all(Provider), into: %{}, do: {provider.id, provider}
+
+    Enum.find_value(Store.all(ProviderAccount), fn account ->
+      if provider = networks[account.provider_id], do: {account, provider}
+    end)
+  end
+
+  defp read_report(report) do
+    status = attr(report, :status)
+    services = attr(report, :services) || %{}
+    machine = attr(report, :machine) || %{}
+
+    if status in @report_statuses and is_map(services) and is_map(machine) and Enum.all?(services, fn {_name, state} -> is_binary(state) end) do
+      {:ok,
+       %{
+         status: status,
+         services: Map.new(services, fn {name, state} -> {to_string(name), state} end),
+         machine: machine_figures(machine),
+         host_manifest_id: text_or_nil(attr(report, :host_manifest_id)),
+         error: text_or_nil(attr(report, :error)),
+         agent_version: text_or_nil(attr(report, :agent_version))
+       }}
+    else
+      {:error, :invalid_report}
+    end
+  end
+
+  defp record_report(host_id, report, now) do
+    case Store.get(Host, host_id) do
+      nil ->
+        {:error, {:unknown_host, host_id}}
+
+      host ->
+        last_report = report.machine |> Map.put("services", report.services) |> Map.put("status", report.status)
+        agent_version = report.agent_version || host.agent_version
+        reported_at = DateTime.to_iso8601(now)
+        heartbeat = %{last_reported_at: reported_at, last_report: last_report, agent_version: agent_version}
+        {:ok, host} = Store.update(Host, host_id, heartbeat, now)
+        {:ok, host, report_events(host_id, report, now)}
+    end
+  end
+
+  # A row and an event only when the report says something the last one did not.
+  defp report_events(host_id, report, now) do
+    fields = Map.take(report, [:host_manifest_id, :status, :services, :error])
+    previous = HostReport |> Store.where(:host_id, host_id) |> List.last()
+
+    if previous && Map.take(previous, Map.keys(fields)) == fields do
+      []
+    else
+      row = Entity.new(HostReport, Map.merge(fields, %{host_id: host_id, machine: report.machine}), now)
+      :ok = Store.insert(HostReport, row)
+      environment_ids = settle_environments(host_id, report, now)
+
+      payload =
+        %{host_report_id: row.id, host_id: host_id, status: report.status, environment_ids: environment_ids}
+        |> put_present(:host_manifest_id, report.host_manifest_id)
+
+      [event("infrastructure.host_reported", payload, now)]
+    end
+  end
+
+  # The environments of the reported manifest that are still on this host, brought to what the report says.
+  defp settle_environments(host_id, %{host_manifest_id: manifest_id} = report, now) when is_binary(manifest_id) do
+    case Store.get(HostManifest, manifest_id) do
+      %{host_id: ^host_id, environment_revision_ids: revision_ids} ->
+        for revision_id <- revision_ids,
+            %{environment_id: environment_id} <- [Store.get(EnvironmentRevision, revision_id)],
+            %{host_id: ^host_id} = environment <- [Store.get(Environment, environment_id)],
+            changes <- [settled(report, revision_id)],
+            Map.take(environment, Map.keys(changes)) != changes do
+          {:ok, _environment} = Store.update(Environment, environment_id, changes, now)
+          environment_id
+        end
+
+      _other ->
+        []
+    end
+  end
+
+  defp settle_environments(_host_id, _report, _now), do: []
+
+  defp settled(%{status: "live"}, revision_id), do: %{applied_revision_id: revision_id, status: "live", cause: nil}
+  defp settled(%{status: "failed", error: error}, _revision_id), do: %{status: "failed", cause: error}
+  defp settled(%{status: "applying"}, _revision_id), do: %{status: "applying"}
+
+  defp machine_figures(machine) do
+    for {field, value} <- machine, to_string(field) in @machine_fields, is_number(value), into: %{} do
+      {to_string(field), value}
+    end
+  end
+
+  defp text_or_nil(value), do: if(filled?(value), do: value)
+
+  # The projects the host must run, each with the revision it renders.
+  defp host_projects(host_id) do
+    if Store.get(Host, host_id) do
+      rendered =
+        for environment <- Store.where(Environment, :host_id, host_id),
+            %{services: services} = revision <- [environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)],
+            project <- [Compose.project(environment.repository_id, environment.name, services || %{})],
+            project != nil,
+            do: {project, revision.id}
+
+      {:ok, Enum.sort_by(rendered, fn {project, _revision_id} -> project.name end)}
+    else
+      {:error, {:unknown_host, host_id}}
+    end
+  end
+
+  defp generate_secrets(rendered) do
+    names = for {project, _revision_id} <- rendered, %{name: name} <- project.secrets, do: name
+    existing = Store.read(fn -> for %{kind: "application_secret", name: name} <- Store.all(Secret), do: name end)
+
+    Enum.reduce_while(names -- existing, :ok, fn name, :ok ->
+      case put_secret("application_secret", name, random()) do
+        {:ok, _secret_id} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp put_manifest(host_id, rendered, now) do
+    projects = Enum.map(rendered, fn {project, _revision_id} -> Map.take(project, [:name, :files, :secrets, :services]) end)
+    revision_ids = Enum.map(rendered, fn {_project, revision_id} -> revision_id end)
+    digest = hash(:erlang.term_to_binary({projects, revision_ids}, [:deterministic]))
+
+    case HostManifest |> Store.where(:host_id, host_id) |> List.last() do
+      %{digest: ^digest} = manifest ->
+        {:ok, manifest, []}
+
+      _changed ->
+        fields = %{
+          host_id: host_id,
+          environment_revision_ids: revision_ids,
+          projects: projects,
+          images: rendered |> Enum.flat_map(fn {project, _revision_id} -> project.images end) |> Enum.uniq() |> Enum.sort(),
+          secret_names: projects |> Enum.flat_map(fn project -> Enum.map(project.secrets, & &1.name) end) |> Enum.sort(),
+          digest: digest
+        }
+
+        manifest = Entity.new(HostManifest, fields, now)
+        payload = %{host_manifest_id: manifest.id, host_id: host_id, environment_revision_ids: revision_ids}
+        insert_with_events(HostManifest, manifest, manifest, [event("infrastructure.host_manifest_rendered", payload, now)])
+    end
+  end
+
+  defp application_secret(name), do: Enum.find(Store.where(Secret, :kind, "application_secret"), &(&1.name == name))
 
   # Environments
 

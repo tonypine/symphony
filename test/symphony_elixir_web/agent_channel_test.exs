@@ -1,0 +1,165 @@
+defmodule SymphonyElixirWeb.AgentChannelTest do
+  # The agent channel (SymphonyElixirWeb.AgentChannelController): a host enrols with its token, fetches
+  # its manifest and its secrets, and reports, as the Go agent (`host_agent/`) does. The shared
+  # contract fixtures (`test/support/fixtures/host_agent/`) are what the Go agent's tests decode and
+  # emit: the manifest here must equal the fixture, and the fixture's report must be accepted.
+  use SymphonyElixir.TestSupport
+
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, json_response: 2, response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias SymphonyElixir.{ControlToken, Infrastructure}
+  alias SymphonyElixir.Infrastructure.{Environment, HostManifest, Store}
+  alias SymphonyElixirWeb.Plugs.AgentCredential
+
+  @endpoint SymphonyElixirWeb.Endpoint
+  @contract Path.expand("../support/fixtures/host_agent", __DIR__)
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+
+    endpoint_config =
+      :symphony_elixir
+      |> Application.get_env(SymphonyElixirWeb.Endpoint, [])
+      |> Keyword.merge(server: false, secret_key_base: String.duplicate("s", 64))
+
+    Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, endpoint_config)
+    start_supervised!({SymphonyElixirWeb.Endpoint, []})
+    :ok
+  end
+
+  defp contract(name), do: @contract |> Path.join(name) |> File.read!() |> Jason.decode!()
+
+  defp control_token do
+    case :persistent_term.get(SymphonyElixirWeb.Plugs.BearerToken, :unresolved) do
+      :unresolved -> ControlToken.current()
+      token -> token
+    end
+  end
+
+  defp mint(body) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> control_token())
+    |> put_req_header("content-type", "application/json")
+    |> post("/api/v1/control/infrastructure/hosts/enrolment_tokens", Jason.encode!(body))
+  end
+
+  defp post_json(path, body, credential \\ nil) do
+    conn = put_req_header(build_conn(), "content-type", "application/json")
+    conn = if credential, do: put_req_header(conn, "authorization", "Bearer " <> credential), else: conn
+    post(conn, path, Jason.encode!(body))
+  end
+
+  defp agent_get(path, credential, params \\ %{}), do: build_conn() |> put_req_header("authorization", "Bearer " <> credential) |> get(path, params)
+
+  defp enrolled! do
+    %{"token" => token} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
+    post_json("/agent/enrol", %{token: token, name: "windows-vm", agent_version: "0.1.0"}) |> json_response(200)
+  end
+
+  describe "enrolment" do
+    test "the cloud-init token trades for the agent's credential once" do
+      %{"token" => token, "user_data" => user_data} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
+      assert user_data =~ ~s(content: "https://symphony.test/agent")
+
+      assert %{"host_id" => "hst_" <> _id, "agent_credential" => "agc_" <> _rest} = post_json("/agent/enrol", %{token: token, name: "windows-vm"}) |> json_response(200)
+      assert %{"error" => %{"code" => "enrolment_token_used"}} = post_json("/agent/enrol", %{token: token, name: "again"}) |> json_response(401)
+      assert %{"error" => %{"code" => "invalid_enrolment_token"}} = post_json("/agent/enrol", %{token: "sec_x.y", name: "x"}) |> json_response(401)
+      assert %{"error" => %{"code" => "missing_token"}} = post_json("/agent/enrol", %{name: "x"}) |> json_response(422)
+
+      %{"token" => unnamed} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
+      assert %{"error" => %{"code" => "missing_name"}} = post_json("/agent/enrol", %{token: unnamed}) |> json_response(422)
+    end
+
+    test "a mint carries the caller's address, and says so when it has none" do
+      %{"user_data" => user_data} = mint(%{owner_id: "pac_owned", agent_url: "http://192.168.1.20:4000/agent"}) |> json_response(200)
+      assert user_data =~ ~s(content: "http://192.168.1.20:4000/agent")
+
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, tailscale_cli: "/nonexistent/tailscale")
+
+      assert %{"error" => %{"code" => "no_agent_url", "message" => message}} = mint(%{owner_id: "pac_owned"}) |> json_response(422)
+      assert message =~ "Tailscale"
+    end
+  end
+
+  describe "an enrolled agent" do
+    setup do
+      %{"host_id" => host_id, "agent_credential" => credential} = enrolled!()
+      %{host_id: host_id, credential: credential}
+    end
+
+    test "needs its credential for everything but enrolment and the binary", %{credential: credential} do
+      [credential_id, _random] = String.split(credential, ".", parts: 2)
+
+      for headers <- [[], [{"authorization", "Bearer " <> credential_id <> ".wrong"}], [{"authorization", "Basic x"}]] do
+        conn = Enum.reduce(headers, build_conn(), fn {key, value}, conn -> put_req_header(conn, key, value) end)
+        assert %{"error" => %{"code" => "unauthorized"}} = conn |> get("/agent/manifest") |> json_response(401)
+      end
+
+      assert %{"error" => %{"code" => "unauthorized"}} = post_json("/agent/report", %{status: "live"}, "agc_x.y") |> json_response(401)
+      assert %{"error" => %{"code" => "unauthorized"}} = build_conn() |> get("/agent/secrets", %{name: "x"}) |> json_response(401)
+    end
+
+    test "fetches the manifest of the contract, reads its secrets and reports in the contract's shape", %{host_id: host_id, credential: credential} do
+      {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+
+      manifest = agent_get("/agent/manifest", credential) |> json_response(200)
+      assert %{"id" => "hmf_" <> _rest, "projects" => projects} = manifest
+      assert projects == contract("manifest.json")["projects"]
+
+      for %{"secrets" => secrets} <- projects, %{"name" => name} <- secrets do
+        assert %{"name" => ^name, "value" => value} = agent_get("/agent/secrets", credential, %{name: name}) |> json_response(200)
+        assert byte_size(value) >= 32
+      end
+
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "cycle/dev/REDIS_PASSWORD"}) |> json_response(404)
+      assert %{"error" => %{"code" => "missing_name"}} = agent_get("/agent/secrets", credential) |> json_response(422)
+
+      report = Map.put(contract("report.json"), "host_manifest_id", manifest["id"])
+      assert %{"host_id" => ^host_id, "reported_at" => reported_at} = post_json("/agent/report", report, credential) |> json_response(200)
+      assert is_binary(reported_at)
+
+      assert [%{applied_revision_id: applied, status: "live"}] = Store.read(fn -> Store.where(Environment, :host_id, host_id) end)
+      assert is_binary(applied)
+
+      hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
+      assert [%{"last_report" => %{"services" => %{"mayor-profile-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
+
+      assert %{"error" => %{"code" => "invalid_report"}} = post_json("/agent/report", %{status: "dancing"}, credential) |> json_response(422)
+    end
+
+    test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
+      {:ok, _revision} = Infrastructure.save_environment("cycle", "dev", %{host_id: host_id, services: %{"redis" => %{}}})
+      table = HostManifest.table()
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert %{"error" => %{"code" => _code}} = agent_get("/agent/manifest", credential) |> json_response(422)
+    end
+  end
+
+  test "the plug takes no options" do
+    assert AgentCredential.init([]) == []
+  end
+
+  describe "the binary" do
+    @describetag :tmp_dir
+
+    test "is served to anyone for a built architecture, and refused for others", %{tmp_dir: tmp_dir} do
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, url: "https://symphony.test/agent", binary_dir: tmp_dir)
+      File.write!(Path.join(tmp_dir, "symphony-agent-linux-amd64"), "ELF-marker")
+
+      conn = build_conn() |> get("/agent/binary/amd64")
+      assert response(conn, 200) == "ELF-marker"
+      assert ["application/octet-stream" <> _rest] = Plug.Conn.get_resp_header(conn, "content-type")
+
+      assert %{"error" => %{"code" => "unknown_arch"}} = build_conn() |> get("/agent/binary/mips") |> json_response(404)
+      assert %{"error" => %{"code" => "not_built"}} = build_conn() |> get("/agent/binary/arm64") |> json_response(404)
+    end
+  end
+end

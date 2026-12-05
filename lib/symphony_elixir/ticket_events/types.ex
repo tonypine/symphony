@@ -1072,6 +1072,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    "infrastructure.host_manifest_rendered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_manifest_id: :string, host_id: :string, environment_revision_ids: {:list, :string}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_reported" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_report_id: :string, host_id: :string, status: {:enum, ~w(live applying failed)}],
+      optional: [host_manifest_id: :string, environment_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
     "infrastructure.secret_put" => %{
       writers: [:machine],
       run_kinds: [],

@@ -49,6 +49,9 @@ if config_env() == :test do
     # goes to the plug a test stubs under this name, answering from the driver's recorded fixture:
     # no test reaches a real provider or uses a real key.
     infrastructure_drivers: [req_options: [plug: {Req.Test, SymphonyElixir.Infrastructure.Drivers.Driver}]],
+    # The agent channel's address an enrolment's cloud-init carries: fixed in tests, so no test asks
+    # this machine's Tailscale (`SymphonyElixir.Infrastructure.AgentUrl`).
+    host_agent: [url: "https://symphony.test/agent"],
     # A git fetch that fails on `cannot lock ref` is retried at once in tests.
     repo_fetch_retry_delay_ms: 0,
     # The app starts no config file watcher in tests: a watcher per folder bloats the host's file

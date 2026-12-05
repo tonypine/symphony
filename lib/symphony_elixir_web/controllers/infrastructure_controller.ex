@@ -11,7 +11,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
-      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id} -> {"token", "secret_id", "expires_at", "user_data"}
+      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data"}
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
 
@@ -108,7 +108,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec mint_enrolment_token(Conn.t(), map()) :: Conn.t()
   def mint_enrolment_token(conn, params) do
     with {:ok, owner_id} <- field(params, "owner_id") do
-      Infrastructure.mint_enrolment_token(owner_id)
+      Infrastructure.mint_enrolment_token(owner_id, Enum.reject([agent_url: params["agent_url"]], &is_nil(elem(&1, 1))))
     end
     |> answer(conn)
   end
