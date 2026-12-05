@@ -104,6 +104,31 @@ func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {
 	}
 }
 
+func TestADroppedServiceLeavesNoSecretBehind(t *testing.T) {
+	a, _ := applier(t)
+	both := staging
+	both.Secrets = append([]manifest.Secret{{Name: "mayor-profile/staging/REDIS_PASSWORD", File: "secrets/redis_password"}}, staging.Secrets...)
+	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{both}}, true); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(a.Root, "mayor-profile-staging")
+	if _, err := os.Stat(filepath.Join(dir, "secrets", "redis_password")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secrets", "redis_password")); !os.IsNotExist(err) {
+		t.Fatalf("redis_password still there: %v", err)
+	}
+	for _, kept := range []string{"compose.yml", "secrets/postgres_password"} {
+		if _, err := os.Stat(filepath.Join(dir, kept)); err != nil {
+			t.Errorf("%s: %v", kept, err)
+		}
+	}
+}
+
 func TestAFailureNamesItsProject(t *testing.T) {
 	a, f := applier(t)
 	f.fail = "up -d"

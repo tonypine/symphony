@@ -253,7 +253,8 @@ the credential.
   never in a file on disk.
 - **The host agent:** a Go binary (`host_agent/`) on every host, installed by cloud-init as a systemd
   service. Every 30 seconds it pulls its manifest, writes each project under `/var/lib/symphony-agent/projects/`,
-  runs `docker compose up -d --remove-orphans` and reports. A project the manifest dropped is taken down
+  runs `docker compose up -d --remove-orphans` and reports. A file the project no longer names (the secret
+  of a service the environment dropped) is deleted once the project is up. A project the manifest dropped is taken down
   without `-v`: its volumes, an environment's data, stay. `make host-agent` cross-compiles it into
   `host_agent/dist/`; `make release` copies it into the release's `priv/host_agent/`, which the engine serves.
 - **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading

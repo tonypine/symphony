@@ -54,6 +54,9 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		if err := a.compose(ctx, project.Name, "up", "-d", "--remove-orphans"); err != nil {
 			return fmt.Errorf("%s: %w", project.Name, err)
 		}
+		if err := removeDroppedFiles(filepath.Join(a.Root, project.Name), project); err != nil {
+			return fmt.Errorf("%s: %w", project.Name, err)
+		}
 	}
 	present, err := a.Projects()
 	if err != nil {
@@ -129,6 +132,28 @@ func (a Applier) write(ctx context.Context, project manifest.Project, fetchSecre
 		}
 	}
 	return nil
+}
+
+// removeDroppedFiles deletes the files in the project's folder that the project no longer names,
+// such as the secret of a service the environment dropped. It runs after `up`, once no container
+// mounts them.
+func removeDroppedFiles(dir string, project manifest.Project) error {
+	named := map[string]bool{}
+	for name := range project.Files {
+		named[filepath.Join(dir, name)] = true
+	}
+	for _, secret := range project.Secrets {
+		named[filepath.Join(dir, secret.File)] = true
+	}
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || named[path] {
+			return nil
+		}
+		return os.Remove(path)
+	})
 }
 
 func (a Applier) compose(ctx context.Context, project string, args ...string) error {

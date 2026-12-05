@@ -3,9 +3,9 @@ defmodule SymphonyElixir.Infrastructure.AgentUrl do
   The address a host's agent reaches Symphony's agent channel at (`/agent`), the one cloud-init
   carries (`SymphonyElixir.Infrastructure.enrolment_user_data/2`).
 
-  Symphony runs on the person's Mac, so a host reaches it through Tailscale Funnel, which publishes
-  the `/agent` path only. The address is Funnel's: `https://<this machine's tailnet name>/agent`,
-  read from `tailscale status --json`. A caller that knows better passes the address itself
+  Symphony runs on the person's Mac, so a host reaches it over the tailnet: Tailscale Serve
+  publishes the `/agent` path to the tailnet only, never to the internet. The address is Serve's:
+  `https://<this machine's tailnet name>/agent`, read from `tailscale status --json`. A caller that knows better passes the address itself
   (`SymphonyElixir.Infrastructure.mint_enrolment_token/2`'s `agent_url`); tests set it under
   `:host_agent` `url` in the app's environment, or the Tailscale CLI it asks under `tailscale_cli`.
   """
