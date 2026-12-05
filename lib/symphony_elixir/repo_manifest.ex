@@ -65,12 +65,30 @@ defmodule SymphonyElixir.RepoManifest do
   @toolchain_keys ~w(requires runtimes install prepare secrets network env ignore format lint types generated tests wider)
 
   @spec read(Path.t(), String.t()) ::
-          {:ok, t} | {:error, :no_manifest | {:invalid, [String.t()]}}
+          {:ok, t} | {:error, :no_manifest | {:invalid, [String.t()]} | {:git, String.t()}}
   def read(clone_path, commit) do
-    case System.cmd("git", ["-C", clone_path, "show", "#{commit}:#{@manifest_path}"], stderr_to_stdout: true) do
-      {yaml, 0} -> parse(yaml)
-      {_output, _status} -> {:error, :no_manifest}
+    with {:ok, _sha} <- git(clone_path, ["rev-parse", "--verify", "--quiet", "#{commit}^{commit}"]),
+         :ok <- manifest_presence(clone_path, commit),
+         {:ok, yaml} <- git(clone_path, ["show", "#{commit}:#{@manifest_path}"]) do
+      parse(yaml)
     end
+  end
+
+  # The commit resolved, so a path missing there is a repository without a manifest.
+  defp manifest_presence(clone_path, commit) do
+    case git(clone_path, ["cat-file", "-e", "#{commit}:#{@manifest_path}"]) do
+      {:ok, _output} -> :ok
+      {:error, {:git, _output}} -> {:error, :no_manifest}
+    end
+  end
+
+  defp git(clone_path, args) do
+    case System.cmd("git", ["-C", clone_path | args], stderr_to_stdout: true) do
+      {output, 0} -> {:ok, output}
+      {output, _status} -> {:error, {:git, String.trim(output)}}
+    end
+  rescue
+    error in ErlangError -> {:error, {:git, Exception.message(error)}}
   end
 
   @spec parse(String.t()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}

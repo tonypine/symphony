@@ -102,9 +102,31 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:error, :no_manifest} = RepoManifest.read(repo_with(%{}), "HEAD")
     end
 
+    test "a commit that does not resolve is a git error, not no manifest" do
+      dir = repo_with(%{".symphony/manifest.yml" => @minimal})
+      assert {:error, {:git, _}} = RepoManifest.read(dir, "deadbeefdeadbeefdeadbeef")
+    end
+
+    test "a clone path that does not exist is a git error" do
+      assert {:error, {:git, _}} = RepoManifest.read("/nonexistent/clone/path", "HEAD")
+    end
+
     test "an invalid manifest at the commit reports the problems" do
       dir = repo_with(%{".symphony/manifest.yml" => "version: 4\n"})
       assert {:error, {:invalid, [_ | _]}} = RepoManifest.read(dir, "HEAD")
     end
+  end
+end
+
+defmodule SymphonyElixir.RepoManifestMissingGitTest do
+  use ExUnit.Case, async: false
+
+  test "a machine without git is a git error" do
+    path = System.get_env("PATH")
+    System.put_env("PATH", "/nonexistent-bin")
+    on_exit(fn -> System.put_env("PATH", path) end)
+
+    assert {:error, {:git, message}} = SymphonyElixir.RepoManifest.read(System.tmp_dir!(), "HEAD")
+    assert is_binary(message)
   end
 end
