@@ -7,7 +7,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, get: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{ManagedClone, TicketEvents}
+  alias SymphonyElixir.{ManagedClone, TicketEvents, WorkflowSource}
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, RunToken}
   alias SymphonyElixirWeb.Endpoint
 
@@ -35,13 +35,22 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     write_symphony!(root)
     clone = Path.join([root, "clones", "acme/web"])
     :ok = ManagedClone.sync("web", "acme/web", clone)
+    {:ok, system_config} = Config.system()
+    :ok = WorkflowSource.refresh_all(system_config)
 
     test_pid = self()
 
-    Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn args, opts ->
-      send(test_pid, {:github_push, args, Keyword.fetch!(opts, :cd)})
-      {"pushed\n", 0}
+    # Only the network push to GitHub is stubbed; the guards before it run real git.
+    Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+      ["push" | _rest] = args, opts ->
+        send(test_pid, {:github_push, args, Keyword.fetch!(opts, :cd)})
+        {"pushed\n", 0}
+
+      args, opts ->
+        Workspace.safe_git(args, opts)
     end)
+
+    :ok = put_ticket_record(@issue_id, "web")
 
     endpoint_config =
       (previous[Endpoint] || [])
@@ -143,14 +152,18 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     end
 
     test "a failed GitHub push is refused to the client, undone in the clone and recorded", %{root: root, url: url, token: token, clone: clone} do
-      Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn _args, _opts -> {"remote: permission denied\n", 128} end)
+      Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+        ["push" | _rest], _opts -> {"remote: permission denied\n", 128}
+        args, opts -> Workspace.safe_git(args, opts)
+      end)
+
       work = clone_and_commit!(root, url, token)
 
       log =
         capture_log(fn ->
           assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
           assert status != 0
-          assert output =~ "could not push refs/heads/#{@branch} to GitHub"
+          assert output =~ "refs/heads/#{@branch} was not updated: Symphony could not push it to GitHub"
         end)
 
       assert log =~ "remote_runs.git_push"
@@ -159,6 +172,58 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert status != 0
       assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
       assert payload.error =~ "permission denied"
+    end
+  end
+
+  describe "the guards of github_push_branch" do
+    test "a push changing a protected path is refused and undone", %{root: root, url: url, token: token, clone: clone} do
+      work = clone_and_commit!(root, url, token)
+      File.mkdir_p!(Path.join(work, ".github/workflows"))
+      File.write!(Path.join(work, ".github/workflows/x.yml"), "on: push\n")
+      git!(work, ["add", ".github"])
+      git!(work, ["commit", "-q", "-m", "workflow"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "it changes protected paths (.github/workflows/x.yml)"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+      assert {_output, status} = System.cmd("git", ["-C", clone, "rev-parse", "--verify", "--quiet", "refs/heads/#{@branch}"], env: @git_env)
+      assert status != 0
+      assert [%{payload: %{error: error}}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
+      assert error =~ "protected_paths_changed"
+    end
+
+    test "a push adding a secret is refused", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+      File.write!(Path.join(work, "config.txt"), "token = ghp_" <> String.duplicate("A", 36) <> "\n")
+      git!(work, ["add", "config.txt"])
+      git!(work, ["commit", "-q", "-m", "config"])
+
+      capture_log(fn ->
+        assert {output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+        assert output =~ "it adds a line that looks like a secret"
+      end)
+
+      refute_received {:github_push, _args, _cd}
+    end
+  end
+
+  describe "what a run can fetch" do
+    test "its own branch and the base branch, never another ticket's", %{root: root, url: url, token: token, clone: clone} do
+      main = rev!(clone, "refs/heads/main")
+      git!(clone, ["update-ref", "refs/heads/sy-2", main])
+      git!(clone, ["update-ref", "refs/heads/#{@branch}", main])
+
+      assert {output, 0} = git(root, token, ["ls-remote", url])
+      refs = for line <- String.split(output, "\n", trim: true), do: line |> String.split("\t") |> List.last()
+      assert "refs/heads/#{@branch}" in refs
+      assert "refs/heads/main" in refs
+      assert "refs/remotes/origin/main" in refs
+      refute Enum.any?(refs, &String.contains?(&1, "sy-2"))
     end
   end
 
@@ -293,7 +358,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
     git!(root, ["init", "-q", "--bare", "-b", "main", origin])
     git!(root, ["init", "-q", "-b", "main", seed])
     File.write!(Path.join(seed, "README.md"), "hello\n")
-    git!(seed, ["add", "README.md"])
+    File.write!(Path.join(seed, "WORKFLOW.md"), "Work the ticket.\n")
+    git!(seed, ["add", "README.md", "WORKFLOW.md"])
     git!(seed, ["commit", "-q", "-m", "seed"])
     git!(seed, ["push", "-q", origin, "main"])
     origin

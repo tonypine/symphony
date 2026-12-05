@@ -5653,6 +5653,11 @@ Scoped GitHub tool extension contract:
 - `github_push_branch`, if exposed, MUST refuse a push whose branch changes a
   write-protected workspace path itself, except files identical to the
   branch's `origin` copy.
+  It MUST also refuse a push that adds a line matching a secret pattern to
+  what the remote already has (the branch's `origin` copy, else the base
+  branch). A remote run's push through Symphony's git endpoint passes the same
+  guards before Symphony pushes it to GitHub; a refused one is undone in
+  Symphony's clone and refused to the run's git client with the reason.
 - For both, a write-protected path includes the files a symlink inside one
   points at (`.agents/skills/pull -> ../../priv/skills/pull` protects
   `priv/skills/pull`). Both MUST read the base and branch heads from the remote

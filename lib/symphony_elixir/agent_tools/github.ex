@@ -171,12 +171,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     else
       with {:ok, workspace} <- workspace(context),
            {:ok, branch} <- current_branch(context, opts),
-           :ok <- verify_current_origin(context, workspace, opts),
-           :ok <- verify_push_urls(context, workspace, opts),
-           :ok <- verify_push_protected_paths(context, workspace, branch, opts),
-           {:ok, push_check} <- push_check_settings(context, opts),
-           :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)),
-           {:ok, output} <- push_branch_to_origin(workspace, branch, opts),
+           {:ok, output} <- push_branch_to_origin(context, workspace, branch, opts),
            :ok <- record_handoff(context, opts, %{branch: branch}) do
         {:ok, %{"remote" => "origin", "branch" => branch, "output" => String.trim(output)}}
       end
@@ -185,12 +180,23 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   @doc """
   Pushes `branch` of the repository at `workspace` to its `origin` with Symphony's own git
-  credentials, through `Workspace.safe_git/2` (or the `:git_runner` option): the push of
-  `github_push_branch` and of a remote run's accepted push (`SymphonyElixir.RemoteRuns.GitEndpoint`).
+  credentials, once the push guards pass: `origin` and every push URL are the session's
+  (`context.command_security.origin_url`); the branch changes no protected path but those a
+  person's decision unlocked (`opts[:unlocked_paths]`) and adds no line matching a secret pattern
+  (`SecretScanner`), both since the remote's base branch and the branch's remote copy; and the
+  repo's push check passes (`PushCheck`). Git runs through `Workspace.safe_git/2` (or the
+  `:git_runner` option). The push of `github_push_branch` and of a remote run's accepted push
+  (`SymphonyElixir.RemoteRuns.GitEndpoint`).
   """
-  @spec push_branch_to_origin(Path.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
-  def push_branch_to_origin(workspace, branch, opts) when is_binary(workspace) and is_binary(branch) do
-    run_git(["push", "origin", branch], workspace, opts)
+  @spec push_branch_to_origin(context(), Path.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def push_branch_to_origin(context, workspace, branch, opts) when is_binary(workspace) and is_binary(branch) do
+    with :ok <- verify_current_origin(context, workspace, opts),
+         :ok <- verify_push_urls(context, workspace, opts),
+         :ok <- verify_push_contents(context, workspace, branch, opts),
+         {:ok, push_check} <- push_check_settings(context, opts),
+         :ok <- PushCheck.verify(workspace, branch, push_check, &run_git(&1, workspace, opts)) do
+      run_git(["push", "origin", branch], workspace, opts)
+    end
   end
 
   @doc """
@@ -492,11 +498,13 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   # A repository whose remote has no base branch can't tell the branch's own changes apart, so the
   # push goes ahead as it did before the check existed.
-  defp verify_push_protected_paths(context, workspace, branch, opts) do
+  defp verify_push_contents(context, workspace, branch, opts) do
     case remote_heads(context, workspace, branch, opts) do
       {:ok, heads} ->
-        with {:ok, _output} <- run_fetch_origin(workspace, opts) do
-          ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts))
+        with {:ok, _output} <- run_fetch_origin(workspace, opts),
+             :ok <-
+               ProtectedPaths.verify(heads.base_sha, "refs/heads/#{branch}", heads.branch_sha, &run_git(&1, workspace, opts), unlocked_paths(opts)) do
+          verify_push_secrets(context, workspace, branch, heads, opts)
         end
 
       {:error, {:base_branch_not_found, _base_ref}} ->
@@ -504,6 +512,17 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # The lines the push adds to what the remote already has (the branch's remote copy, else the base
+  # branch) hold no secret pattern.
+  defp verify_push_secrets(context, workspace, branch, heads, opts) do
+    from = heads.branch_sha || heads.base_sha
+
+    with {:ok, diff} <- run_git(["diff", "--no-color", "--no-ext-diff", "--unified=0", from, "refs/heads/#{branch}"], workspace, opts) do
+      added = for "+" <> line <- String.split(diff, "\n"), not String.starts_with?(line, "++"), do: line
+      SecretScanner.reject_if_secret_pattern(Enum.join(added, "\n"), context, "github_push_branch", "diff", opts)
     end
   end
 

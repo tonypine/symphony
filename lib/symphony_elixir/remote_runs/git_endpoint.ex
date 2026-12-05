@@ -21,11 +21,16 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   `receive.denyNonFastForwards` and `receive.denyDeletes` (and `receive.fsckObjects`), and a first
   push (an old id of zeros) fails there when the branch exists. Hooks are off.
 
-  Once git has moved the branch, Symphony pushes it to GitHub with its own credentials
-  (`SymphonyElixir.AgentTools.GitHub.push_branch_to_origin/3`) and records `git.pushed` on the
-  ticket. When that push fails, the branch is moved back in the clone, `git.push_failed` is
-  recorded, and the client is told its push was refused: nothing reports a push that did not reach
-  GitHub. Each outcome logs one `remote_runs.git_push` line.
+  Once git has moved the branch, Symphony pushes it to GitHub with its own credentials through the
+  guards of `github_push_branch` (`SymphonyElixir.AgentTools.GitHub.push_branch_to_origin/4`: origin
+  and push URLs, protected paths but those the ticket's decisions unlocked, secret patterns in the
+  added lines, the repo's push check) and records `git.pushed` on the ticket. When a guard refuses
+  or the push fails, the branch is moved back in the clone, `git.push_failed` is recorded, and the
+  client is told its push was refused and why: nothing reports a push that did not reach GitHub.
+  Each outcome logs one `remote_runs.git_push` line.
+
+  A run sees only its own branch and the base branch, in the clone and as `origin`'s
+  (`transfer.hideRefs`): never another ticket's branch.
 
   The run is read from its spec (`SymphonyElixir.RunStore.get_run_spec/1`, the map
   `SymphonyElixir.RemoteRuns.RunSpec.encode/1` returns), kept when the run was dispatched.
@@ -37,7 +42,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   alias Plug.Conn
   alias SymphonyElixir.AgentTools.GitHub
-  alias SymphonyElixir.{Config, RunStore, TicketEvents, Workspace}
+  alias SymphonyElixir.{Config, ManagedClone, PathUnlock, RunStore, TicketEvents, Workspace}
 
   @services ~w(git-upload-pack git-receive-pack)
   # The most a request body may hold: a fetch's wants and haves, and a push's commands and pack.
@@ -97,7 +102,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   defp run(conn, run_id) do
     with {:spec, %{ticket: %{repo_key: repo_key}} = spec} <- {:spec, RunStore.get_run_spec(run_id)},
          {:ok, %{path: clone, workspace: %{github: github}}} when is_binary(github) <- Config.repo(repo_key) do
-      {:ok, %{run_id: run_id, spec: spec, clone: clone}}
+      {:ok, %{run_id: run_id, spec: spec, clone: clone, github: github, base_branch: Config.base_branch(repo_key)}}
     else
       {:spec, _none} -> {:error, conn, 404, "No such run"}
       _other -> {:error, conn, 404, "The run's repository is not served"}
@@ -208,8 +213,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   # `git http-backend` with the request as CGI, reading the body from `stdin` (a file), in an
   # environment of its own: nothing of Symphony's is passed on.
-  defp run_backend(conn, %{clone: clone}, request, answer) do
-    environment = backend_environment(conn, clone, request)
+  defp run_backend(conn, run, request, answer) do
+    environment = backend_environment(conn, run, request)
 
     inherited =
       for {name, _value} <- System.get_env(), not List.keymember?(environment, name, 0), do: {to_charlist(name), false}
@@ -228,8 +233,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     end
   end
 
-  defp backend_environment(conn, clone, request) do
-    config = Enum.with_index(@backend_config)
+  defp backend_environment(conn, %{clone: clone} = run, request) do
+    config = Enum.with_index(@backend_config ++ visible_refs(run))
 
     [
       {"PATH", System.get_env("PATH", "/usr/bin:/bin")},
@@ -245,9 +250,15 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
       {"CONTENT_LENGTH", Integer.to_string(request.size)},
       {"HTTP_CONTENT_ENCODING", content_encoding(conn, request.service)},
       {"HTTP_GIT_PROTOCOL", conn |> get_req_header("git-protocol") |> Enum.find("", &Regex.match?(@protocol, &1))},
-      {"GIT_CONFIG_COUNT", Integer.to_string(length(@backend_config))}
+      {"GIT_CONFIG_COUNT", Integer.to_string(length(config))}
     ] ++
       Enum.flat_map(config, fn {{key, value}, index} -> [{"GIT_CONFIG_KEY_#{index}", key}, {"GIT_CONFIG_VALUE_#{index}", value}] end)
+  end
+
+  # A run sees its own branch and the base branch, here and on GitHub, and no other ticket's.
+  defp visible_refs(%{spec: %{repo: %{branch: branch}}, base_branch: base}) do
+    shown = for name <- Enum.uniq([branch, base]), prefix <- ["refs/heads/", "refs/remotes/origin/"], do: {"transfer.hideRefs", "!" <> prefix <> name}
+    [{"transfer.hideRefs", "refs/"} | shown]
   end
 
   # A fetch's body may be gzipped; a push's is read as the bytes its commands were parsed from.
@@ -318,7 +329,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   defp push_to_github(conn, %{spec: %{repo: %{branch: branch}}} = run, {_old, new, ref} = update, {status, headers, response}, {updates, capabilities}) do
-    case GitHub.push_branch_to_origin(run.clone, branch, git_runner: Application.get_env(:symphony_elixir, :remote_runs_github_git_runner)) do
+    case GitHub.push_branch_to_origin(push_context(run), run.clone, branch, push_options(run)) do
       {:ok, _output} ->
         record(run, "git.pushed", %{run_id: run.run_id, branch: branch, head: new}, {:info, "pushed"})
         conn |> put_headers(headers) |> send_resp(status, response)
@@ -327,8 +338,28 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
         undone = undo_update(run.clone, update)
         error = reason |> inspect() |> String.slice(0, @error_max)
         record(run, "git.push_failed", %{run_id: run.run_id, branch: branch, head: new, error: error}, {:error, "failed undone=#{undone} reason=#{error}"})
-        refuse_push(conn, updates, capabilities, "Symphony could not push #{ref} to GitHub; it was not updated")
+        refuse_push(conn, updates, capabilities, "#{ref} was not updated: " <> describe_refusal(reason))
     end
+  end
+
+  defp describe_refusal({:protected_paths_changed, files}), do: "it changes protected paths (#{Enum.join(files, ", ")})"
+  defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
+  defp describe_refusal(_reason), do: "Symphony could not push it to GitHub"
+
+  # The session `github_push_branch` would have: the run's ticket, Symphony's clone as the workspace,
+  # and the clone's own `origin` as the only URL the push may go to.
+  defp push_context(%{spec: %{ticket: ticket}, clone: clone, github: github}) do
+    %{
+      issue_id: ticket.issue_id,
+      issue: %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier)},
+      workspace: clone,
+      command_security: %{workspace: clone, origin_url: ManagedClone.clone_url(github)}
+    }
+  end
+
+  defp push_options(%{spec: %{ticket: ticket}}) do
+    unlocked = %{id: ticket.issue_id, identifier: Map.get(ticket, :identifier)} |> PathUnlock.grants() |> PathUnlock.paths()
+    [unlocked_paths: unlocked, git_runner: Application.get_env(:symphony_elixir, :remote_runs_github_git_runner)]
   end
 
   defp current_id(clone, ref) do
