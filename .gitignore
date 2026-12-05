@@ -68,3 +68,7 @@ symphony_elixir-*.tar
 
 # Python bytecode from the shared test helpers (test/support/).
 __pycache__/
+
+# The host agent's builds (`make host-agent`) and the release's copy of them.
+/host_agent/dist/
+/priv/host_agent/

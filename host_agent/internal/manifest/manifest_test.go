@@ -1,0 +1,70 @@
+package manifest
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func contract(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "test", "support", "fixtures", "host_agent", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestTheContractManifestDecodes(t *testing.T) {
+	var m Manifest
+	if err := json.Unmarshal(contract(t, "manifest.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ID != "hmf_contract" || len(m.Projects) != 1 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	p := m.Projects[0]
+	if p.Name != "mayor-profile-staging" || !reflect.DeepEqual(p.Services, []string{"postgres", "redis"}) {
+		t.Fatalf("project = %+v", p)
+	}
+	if !strings.Contains(p.Files["compose.yml"], "postgres_password") {
+		t.Fatalf("compose.yml = %q", p.Files["compose.yml"])
+	}
+	want := []Secret{
+		{Name: "mayor-profile/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"},
+		{Name: "mayor-profile/staging/REDIS_PASSWORD", File: "secrets/redis_password"},
+	}
+	if !reflect.DeepEqual(p.Secrets, want) {
+		t.Fatalf("secrets = %+v", p.Secrets)
+	}
+}
+
+func TestAReportEncodesAsTheContractReport(t *testing.T) {
+	report := Report{
+		Status:         StatusLive,
+		HostManifestID: "hmf_contract",
+		Services: map[string]string{
+			"mayor-profile-staging/postgres": "healthy",
+			"mayor-profile-staging/redis":    "healthy",
+		},
+		Machine:      Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2},
+		AgentVersion: "0.1.0",
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(contract(t, "report.json"), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("report = %s", encoded)
+	}
+}

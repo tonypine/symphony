@@ -1,0 +1,188 @@
+// Package agent is the host agent's life: enrol once with the token cloud-init left, then every
+// interval fetch the manifest, converge the machine on it and report.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/state"
+)
+
+// Agent is one machine's agent.
+type Agent struct {
+	// ConfigDir holds what cloud-init wrote: `url` and, until enrolment, `enrolment-token`.
+	ConfigDir string
+	// StateDir holds the agent's identity and, under projects/, the Compose projects.
+	StateDir string
+	Interval time.Duration
+	Version  string
+	Hostname func() (string, error)
+	Docker   apply.Runner
+	Machine  interface{ Read() machine.Figures }
+	Log      *log.Logger
+
+	client       *channel.Client
+	applier      apply.Applier
+	lastManifest string
+}
+
+// Run enrols when the agent has no identity yet, then passes every Interval until ctx ends.
+func (a *Agent) Run(ctx context.Context) error {
+	if err := a.Start(ctx); err != nil {
+		return err
+	}
+	for {
+		a.Pass(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(a.Interval):
+		}
+	}
+}
+
+// Start makes the channel's client: with the stored identity, or by enrolling, retried every
+// Interval until Symphony answers; a refused token ends it.
+func (a *Agent) Start(ctx context.Context) error {
+	url, err := readText(filepath.Join(a.ConfigDir, "url"))
+	if err != nil {
+		return err
+	}
+	enrolled, ok, err := state.Load(a.StateDir)
+	if err != nil {
+		return err
+	}
+	for !ok {
+		enrolled, err = a.enrol(ctx, url)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, channel.ErrUnauthorized) || errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("enrolment: %w", err)
+		}
+		a.Log.Printf("enrolment: %v; again in %s", err, a.Interval)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(a.Interval):
+		}
+	}
+	a.client = channel.New(url, enrolled.Credential)
+	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
+	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
+	return nil
+}
+
+func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
+	tokenPath := filepath.Join(a.ConfigDir, "enrolment-token")
+	token, err := readText(tokenPath)
+	if err != nil {
+		return state.Enrolled{}, err
+	}
+	name, err := a.Hostname()
+	if err != nil {
+		return state.Enrolled{}, err
+	}
+	enrolment, err := channel.New(url, "").Enrol(ctx, token, name, a.Version)
+	if err != nil {
+		return state.Enrolled{}, err
+	}
+	enrolled := state.Enrolled{HostID: enrolment.HostID, Credential: enrolment.Credential}
+	if err := state.Save(a.StateDir, enrolled); err != nil {
+		return state.Enrolled{}, err
+	}
+	// The token is spent: nothing should read it again.
+	_ = os.Remove(tokenPath)
+	a.Log.Printf("enrolled as %s", name)
+	return enrolled, nil
+}
+
+// Pass fetches the manifest, converges on it and reports. A new manifest is reported applying
+// first, and its secrets are read again.
+func (a *Agent) Pass(ctx context.Context) {
+	m, err := a.client.Manifest(ctx)
+	if err != nil {
+		a.Log.Printf("manifest: %v", err)
+		return
+	}
+	changed := m.ID != a.lastManifest
+	if changed {
+		a.report(ctx, manifest.Report{Status: manifest.StatusApplying, HostManifestID: m.ID, Services: map[string]string{}})
+	}
+	report := manifest.Report{HostManifestID: m.ID}
+	if err := a.applier.Apply(ctx, m, changed); err != nil {
+		report.Status, report.Error = manifest.StatusFailed, err.Error()
+		report.Services = map[string]string{}
+		a.report(ctx, report)
+		return
+	}
+	a.lastManifest = m.ID
+	services := map[string][]string{}
+	for _, project := range m.Projects {
+		services[project.Name] = project.Services
+	}
+	report.Services, err = a.applier.Health(ctx, services)
+	if err != nil {
+		report.Status, report.Error = manifest.StatusFailed, err.Error()
+		report.Services = map[string]string{}
+	} else {
+		report.Status, report.Error = Status(report.Services)
+	}
+	a.report(ctx, report)
+}
+
+// Status is a pass's status from its services' states: failed, naming the services down, when
+// any is; applying while any is starting; else live.
+func Status(services map[string]string) (status, cause string) {
+	var down []string
+	starting := false
+	for service, health := range services {
+		switch health {
+		case apply.Stopped, apply.Unhealthy, apply.Missing:
+			down = append(down, service+" is "+health)
+		case apply.Starting:
+			starting = true
+		}
+	}
+	if len(down) > 0 {
+		sort.Strings(down)
+		return manifest.StatusFailed, strings.Join(down, ", ")
+	}
+	if starting {
+		return manifest.StatusApplying, ""
+	}
+	return manifest.StatusLive, ""
+}
+
+func (a *Agent) report(ctx context.Context, report manifest.Report) {
+	figures := a.Machine.Read()
+	report.Machine = manifest.Machine(figures)
+	report.AgentVersion = a.Version
+	if err := a.client.Report(ctx, report); err != nil {
+		a.Log.Printf("report: %v", err)
+	}
+}
+
+func readText(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return "", fmt.Errorf("%s is empty", path)
+	}
+	return text, nil
+}

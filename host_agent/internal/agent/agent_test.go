@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/state"
+)
+
+type figures struct{}
+
+func (figures) Read() machine.Figures { return machine.Figures{VCPU: 4, RAMGB: 8} }
+
+// symphony is a fake agent channel: it enrols once, serves the manifest it holds and keeps the
+// reports.
+type symphony struct {
+	mu       sync.Mutex
+	enrolled int
+	manifest string
+	reports  []manifest.Report
+	secrets  []string
+}
+
+func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.URL.Path == "/agent/enrol" {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["token"] != "sec_t.x" || s.enrolled > 0 {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"enrolment_token_used","message":"used"}}`))
+			return
+		}
+		s.enrolled++
+		_, _ = w.Write([]byte(`{"host_id":"hst_1","agent_credential":"agc_1.secret"}`))
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer agc_1.secret" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	switch r.URL.Path {
+	case "/agent/manifest":
+		_, _ = w.Write([]byte(s.manifest))
+	case "/agent/secrets":
+		s.secrets = append(s.secrets, r.URL.Query().Get("name"))
+		_, _ = w.Write([]byte(`{"value":"pw"}`))
+	case "/agent/report":
+		var report manifest.Report
+		_ = json.NewDecoder(r.Body).Decode(&report)
+		s.reports = append(s.reports, report)
+		_, _ = w.Write([]byte(`{}`))
+	}
+}
+
+type docker struct {
+	ps   string
+	fail bool
+}
+
+func (d *docker) run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	if args[3] == "ps" {
+		return []byte(d.ps), nil
+	}
+	if d.fail {
+		return []byte("pull access denied"), errors.New("exit status 1")
+	}
+	return nil, nil
+}
+
+const oneProject = `{"id":"hmf_1","projects":[{"name":"cycle-dev","services":["redis"],"files":{"compose.yml":"{}"},"secrets":[{"name":"cycle/dev/REDIS_PASSWORD","file":"secrets/redis_password"}]}]}`
+
+func setup(t *testing.T, fake *symphony, d *docker) (*Agent, *bytes.Buffer) {
+	t.Helper()
+	server := httptest.NewServer(fake)
+	t.Cleanup(server.Close)
+	config := t.TempDir()
+	_ = os.WriteFile(filepath.Join(config, "url"), []byte(server.URL+"/agent\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(config, "enrolment-token"), []byte("sec_t.x\n"), 0o600)
+	var logs bytes.Buffer
+	return &Agent{
+		ConfigDir: config, StateDir: t.TempDir(), Interval: 10 * time.Millisecond, Version: "0.1.0",
+		Hostname: func() (string, error) { return "vm", nil }, Docker: d.run, Machine: figures{}, Log: log.New(&logs, "", 0),
+	}, &logs
+}
+
+func TestTheAgentEnrolsOnceThenConvergesAndReports(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	d := &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`}
+	a, _ := setup(t, fake, d)
+
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(a.ConfigDir, "enrolment-token")); !os.IsNotExist(err) {
+		t.Fatal("the spent token is still there")
+	}
+	if enrolled, ok, _ := state.Load(a.StateDir); !ok || enrolled.HostID != "hst_1" {
+		t.Fatalf("enrolled = %+v", enrolled)
+	}
+
+	a.Pass(context.Background())
+	a.Pass(context.Background())
+
+	if len(fake.reports) != 3 {
+		t.Fatalf("reports = %+v", fake.reports)
+	}
+	applying, live := fake.reports[0], fake.reports[1]
+	if applying.Status != "applying" || applying.HostManifestID != "hmf_1" {
+		t.Fatalf("first = %+v", applying)
+	}
+	if live.Status != "live" || live.Services["cycle-dev/redis"] != "healthy" || live.Machine.VCPU != 4 || live.AgentVersion != "0.1.0" {
+		t.Fatalf("second = %+v", live)
+	}
+	// The second pass of the same manifest says nothing new and reads no secret again.
+	if fake.reports[2].Status != "live" || len(fake.secrets) != 1 {
+		t.Fatalf("third = %+v, secrets %v", fake.reports[2], fake.secrets)
+	}
+
+	// A restart keeps the identity: no second enrolment.
+	again, _ := setup(t, fake, d)
+	again.StateDir = a.StateDir
+	_ = os.Remove(filepath.Join(again.ConfigDir, "enrolment-token"))
+	if err := again.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.enrolled != 1 {
+		t.Fatalf("enrolled %d times", fake.enrolled)
+	}
+}
+
+func TestAFailedApplyIsReportedWithItsCause(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	a, _ := setup(t, fake, &docker{fail: true})
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	last := fake.reports[len(fake.reports)-1]
+	if last.Status != "failed" || !strings.Contains(last.Error, "pull access denied") {
+		t.Fatalf("report = %+v", last)
+	}
+}
+
+func TestStatusFollowsTheServices(t *testing.T) {
+	cases := []struct {
+		services map[string]string
+		status   string
+		cause    string
+	}{
+		{map[string]string{"p/a": apply.Healthy, "p/b": apply.Running}, "live", ""},
+		{map[string]string{"p/a": apply.Healthy, "p/b": apply.Starting}, "applying", ""},
+		{map[string]string{"p/b": apply.Stopped, "p/a": apply.Unhealthy, "p/c": apply.Starting}, "failed", "p/a is unhealthy, p/b is stopped"},
+		{map[string]string{}, "live", ""},
+	}
+	for _, c := range cases {
+		if status, cause := Status(c.services); status != c.status || cause != c.cause {
+			t.Errorf("%v: %s %q", c.services, status, cause)
+		}
+	}
+}
+
+func TestARefusedTokenEndsStartAndAnUnreachableChannelIsRetried(t *testing.T) {
+	fake := &symphony{manifest: oneProject, enrolled: 1}
+	a, _ := setup(t, fake, &docker{})
+	if err := a.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "enrolment_token_used") {
+		t.Fatalf("err = %v", err)
+	}
+
+	b, logs := setup(t, &symphony{}, &docker{})
+	_ = os.WriteFile(filepath.Join(b.ConfigDir, "url"), []byte("http://127.0.0.1:1/agent"), 0o644)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := b.Start(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(logs.String(), "enrolment:") {
+		t.Fatalf("logs = %q", logs.String())
+	}
+
+	c, _ := setup(t, &symphony{}, &docker{})
+	_ = os.Remove(filepath.Join(c.ConfigDir, "enrolment-token"))
+	if err := c.Start(context.Background()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no token: err = %v", err)
+	}
+	_ = os.Remove(filepath.Join(c.ConfigDir, "url"))
+	if err := c.Start(context.Background()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no url: err = %v", err)
+	}
+}
+
+func TestRunPassesUntilItsContextEnds(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	defer cancel()
+	if err := a.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.reports) < 3 {
+		t.Fatalf("reports = %d", len(fake.reports))
+	}
+}
+
+func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
+	fake := &symphony{manifest: "{not json"}
+	a, logs := setup(t, fake, &docker{})
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	if len(fake.reports) != 0 || !strings.Contains(logs.String(), "manifest:") {
+		t.Fatalf("reports %v logs %q", fake.reports, logs.String())
+	}
+}

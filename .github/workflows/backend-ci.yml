@@ -118,6 +118,30 @@ jobs:
       - name: Audit dependencies
         run: time mix hex.audit
 
+  # The host agent (host_agent/, Go): formatted, vetted, its tests (the shared contract fixtures
+  # among them) and its cross-compile for both architectures cloud-init downloads.
+  host-agent:
+    name: host agent
+    needs: changes
+    if: ${{ needs.changes.outputs.code == 'true' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: true
+
+      - name: Test the host agent
+        run: time make host-agent-test
+
+      - name: Build the host agent
+        run: time make host-agent
+
   lint:
     name: lint
     needs: changes
@@ -444,6 +468,7 @@ jobs:
       - changes
       - format
       - audit
+      - host-agent
       - lint
       - build
       - coverage-report
@@ -462,6 +487,7 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           FORMAT_RESULT: ${{ needs.format.result }}
           AUDIT_RESULT: ${{ needs.audit.result }}
+          HOST_AGENT_RESULT: ${{ needs.host-agent.result }}
           LINT_RESULT: ${{ needs.lint.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           COVERAGE_RESULT: ${{ needs.coverage-report.result }}
@@ -474,6 +500,7 @@ jobs:
 
           echo "format: $FORMAT_RESULT"
           echo "audit: $AUDIT_RESULT"
+          echo "host agent: $HOST_AGENT_RESULT"
           echo "lint: $LINT_RESULT"
           echo "build: $BUILD_RESULT"
           echo "coverage report: $COVERAGE_RESULT"
@@ -481,7 +508,7 @@ jobs:
 
           # A job that never finished (cancelled, or abandoned while queued) in a run that is
           # not cancelled: cancel the run so the check reads cancelled, not failed.
-          for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
+          for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$HOST_AGENT_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
             if [ "$result" = "cancelled" ] || [ "$result" = "abandoned" ]; then
               gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
               sleep 60
@@ -490,7 +517,7 @@ jobs:
           done
 
           failed=0
-          for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
+          for result in "$FORMAT_RESULT" "$AUDIT_RESULT" "$HOST_AGENT_RESULT" "$LINT_RESULT" "$BUILD_RESULT" "$COVERAGE_RESULT" "$DIALYZER_RESULT"; do
             if [ "$result" != "success" ]; then
               failed=1
             fi

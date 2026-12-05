@@ -1,0 +1,55 @@
+// Package manifest holds what Symphony sends a host (GET /agent/manifest) and what the host sends
+// back (POST /agent/report). The shapes are shared with the server through the contract fixtures in
+// test/support/fixtures/host_agent/: the server's tests render the manifest fixture and accept the
+// report fixture, and this package's tests decode and emit them.
+package manifest
+
+// Manifest is everything one host runs: one Compose project per environment saved on it.
+type Manifest struct {
+	ID       string    `json:"id"`
+	Projects []Project `json:"projects"`
+}
+
+// Project is one environment as a Compose project: its files, written into the project's folder,
+// and the secrets it reads, each fetched by name and written to its file.
+type Project struct {
+	Name     string            `json:"name"`
+	Services []string          `json:"services"`
+	Files    map[string]string `json:"files"`
+	Secrets  []Secret          `json:"secrets"`
+}
+
+// Secret names a secret of the vault and the file, relative to the project's folder, it is
+// written to.
+type Secret struct {
+	Name string `json:"name"`
+	File string `json:"file"`
+}
+
+// The statuses a report carries.
+const (
+	StatusLive     = "live"
+	StatusApplying = "applying"
+	StatusFailed   = "failed"
+)
+
+// Report is what the agent says after each pass: the manifest it applied, how each service is
+// (keyed "project/service"), what the machine is and how loaded it is, and why a pass failed.
+type Report struct {
+	Status         string            `json:"status"`
+	HostManifestID string            `json:"host_manifest_id,omitempty"`
+	Services       map[string]string `json:"services"`
+	Machine        Machine           `json:"machine"`
+	AgentVersion   string            `json:"agent_version"`
+	Error          string            `json:"error,omitempty"`
+}
+
+// Machine is what the host is and how much of it is in use.
+type Machine struct {
+	VCPU       int     `json:"vcpu"`
+	RAMGB      float64 `json:"ram_gb"`
+	DiskGB     float64 `json:"disk_gb"`
+	CPUPercent float64 `json:"cpu_percent"`
+	RAMUsedMB  float64 `json:"ram_used_mb"`
+	DiskUsedGB float64 `json:"disk_used_gb"`
+}

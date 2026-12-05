@@ -1,0 +1,178 @@
+// Package apply converges the machine on a manifest: each project's files and secrets in its own
+// folder under Root, `docker compose up` for each, and `docker compose down` for a project the
+// manifest no longer has. A down never takes `-v`: an environment's data volumes outlive it.
+package apply
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+)
+
+// Runner runs `docker` with args in dir and answers its combined output.
+type Runner func(ctx context.Context, dir string, args ...string) ([]byte, error)
+
+// Docker is the Runner of the machine's docker CLI.
+func Docker(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	command := exec.CommandContext(ctx, "docker", args...)
+	command.Dir = dir
+	return command.CombinedOutput()
+}
+
+// SecretSource answers a secret's value by its name.
+type SecretSource func(ctx context.Context, name string) (string, error)
+
+// Applier converges Root's projects on a manifest.
+type Applier struct {
+	Root   string
+	Run    Runner
+	Secret SecretSource
+}
+
+// Apply writes every project and brings it up, then takes down the projects the manifest dropped.
+// fetchSecrets says to read every secret again; otherwise only a secret whose file is missing is
+// read. It stops at the first project that fails, naming it.
+func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bool) error {
+	if err := privateDir(a.Root); err != nil {
+		return err
+	}
+	wanted := map[string]bool{}
+	for _, project := range m.Projects {
+		if err := checkName(project.Name); err != nil {
+			return err
+		}
+		wanted[project.Name] = true
+		if err := a.write(ctx, project, fetchSecrets); err != nil {
+			return fmt.Errorf("%s: %w", project.Name, err)
+		}
+		if err := a.compose(ctx, project.Name, "up", "-d", "--remove-orphans"); err != nil {
+			return fmt.Errorf("%s: %w", project.Name, err)
+		}
+	}
+	present, err := a.Projects()
+	if err != nil {
+		return err
+	}
+	for _, name := range present {
+		if wanted[name] {
+			continue
+		}
+		if err := a.compose(ctx, name, "down", "--remove-orphans"); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if err := os.RemoveAll(filepath.Join(a.Root, name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Projects are the projects on the machine: a folder each under Root.
+func (a Applier) Projects() ([]string, error) {
+	entries, err := os.ReadDir(a.Root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// write puts the project's files in its folder, and its secrets in their files. The secrets'
+// folder is the root's alone (0700); a secret file is readable by all (0644) because Compose
+// bind-mounts it as it is, and a service that reads it after dropping root (postgres) must open it.
+func (a Applier) write(ctx context.Context, project manifest.Project, fetchSecrets bool) error {
+	dir := filepath.Join(a.Root, project.Name)
+	if err := privateDir(dir); err != nil {
+		return err
+	}
+	for name, content := range project.Files {
+		path, err := inside(dir, name)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(path, content, 0o600); err != nil {
+			return err
+		}
+	}
+	for _, secret := range project.Secrets {
+		path, err := inside(dir, secret.File)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(path); err == nil && !fetchSecrets {
+			continue
+		}
+		value, err := a.Secret(ctx, secret.Name)
+		if err != nil {
+			return fmt.Errorf("secret %s: %w", secret.Name, err)
+		}
+		if err := privateDir(filepath.Dir(path)); err != nil {
+			return err
+		}
+		if err := writeFile(path, value, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a Applier) compose(ctx context.Context, project string, args ...string) error {
+	full := append([]string{"compose", "-p", project}, args...)
+	output, err := a.Run(ctx, filepath.Join(a.Root, project), full...)
+	if err != nil {
+		return fmt.Errorf("docker compose %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+// privateDir makes dir, or keeps it, readable by its owner only.
+func privateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o700)
+}
+
+// writeFile replaces path's content through a temporary file, so a reader never sees half of it.
+func writeFile(path, content string, mode os.FileMode) error {
+	temporary := path + ".tmp"
+	if err := os.WriteFile(temporary, []byte(content), mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(temporary, mode); err != nil {
+		return err
+	}
+	return os.Rename(temporary, path)
+}
+
+// inside is name joined under dir, refused when it would leave dir.
+func inside(dir, name string) (string, error) {
+	path := filepath.Join(dir, name)
+	if name == "" || filepath.IsAbs(name) || !strings.HasPrefix(path, dir+string(filepath.Separator)) {
+		return "", fmt.Errorf("file %q is outside the project", name)
+	}
+	return path, nil
+}
+
+// checkName refuses a project name that is not one folder.
+func checkName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("project name %q is not a folder name", name)
+	}
+	return nil
+}
