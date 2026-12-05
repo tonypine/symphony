@@ -335,6 +335,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert accounts == %{
                "Magalu · main" => {"Magalu Cloud", "ok"},
                "Locaweb · tonypine" => {"Locaweb Cloud", "refused"},
+               "Tailnet · tonypine" => {"Tailscale", "ok"},
                "Owned" => {"Owned", nil}
              }
 

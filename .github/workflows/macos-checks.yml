@@ -123,7 +123,7 @@ jobs:
       - name: Select the pinned Xcode
         run: echo "DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)" >> "$GITHUB_ENV"
 
-      # Homebrew's tools the job uses and mise's Erlang and Elixir, which the runner's service does not have on
+      # Homebrew's tools the job uses and mise's Erlang, Elixir and Go, which the runner's service does not have on
       # its PATH, and the sources' content-made times, so a build after another branch's stays
       # incremental.
       - name: Prepare the runner
@@ -136,6 +136,7 @@ jobs:
           mise trust -q && mise install -q
           echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which go)")" >> "$GITHUB_PATH"
           bash scripts/ci/build-store.sh stamp
           sw_vers
           xcodebuild -version
@@ -344,7 +345,7 @@ jobs:
       - name: Select the pinned Xcode
         run: echo "DEVELOPER_DIR=$(sh scripts/ci/xcode-developer-dir.sh)" >> "$GITHUB_ENV"
 
-      # Homebrew's tools and mise's Erlang and Elixir, as the app job prepares them, and the
+      # Homebrew's tools and mise's Erlang, Elixir and Go, as the app job prepares them, and the
       # sources' content-made times.
       - name: Prepare the runner
         run: |
@@ -355,6 +356,7 @@ jobs:
           mise trust -q && mise install -q
           echo "$(dirname "$(mise which erl)")" >> "$GITHUB_PATH"
           echo "$(dirname "$(mise which elixir)")" >> "$GITHUB_PATH"
+          echo "$(dirname "$(mise which go)")" >> "$GITHUB_PATH"
           bash scripts/ci/build-store.sh stamp
           sw_vers
           xcodebuild -version
