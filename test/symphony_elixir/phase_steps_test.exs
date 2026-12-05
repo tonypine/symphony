@@ -388,26 +388,33 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{payload: %{command: "symphony:static_checks"}}] = events("step.started")
     end
 
-    test "fails back to the code with the findings as its output; a tool the host lacks or a timeout is a finding", ctx do
+    test "fails back to the code with the findings as its output, a check that did not run listed beside them", ctx do
       context =
         static_context(ctx, fn
           "mix format" <> _files -> {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/a.ex\n", 1}}
           "cd tools && gofmt" <> _files -> {:ok, {"sh: gofmt: command not found\n", 127}}
-          "cd tools && go vet" <> _rest -> {:timeout, "vetting"}
           _command -> {:ok, {"", 0}}
         end)
 
       assert {:turn, %Step{id: "code"}, %{output: output}} = run_static(context)
 
-      assert output =~ "format: ran mix format, gofmt, 2 findings\n"
+      assert output =~ "format: ran mix format, 1 finding, 1 not run\n"
       assert output =~ "  mix format: lib/a.ex: not formatted\n"
-      assert output =~ "  gofmt: not installed on this host (exit status 127)\n"
-      assert output =~ ~r/  go vet: stopped: no result within \d+ s\n/
+      assert output =~ "  gofmt: not run: not installed on this host (exit status 127)\n"
       assert output =~ "types: ran compile, no findings\n"
-      assert output =~ "3 findings.\n\n(exit status 1)"
+      assert output =~ "1 finding. 1 check did not run.\n\n(exit status 1)"
 
-      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: reason}}] = events("step.completed")
-      assert reason == "`symphony:static_checks` exited 1: 3 findings."
+      assert [%{payload: %{outcome: "failed", returns_to: "code"}}] = events("step.completed")
+    end
+
+    test "with no finding, a check that did not run ends the step with no result, not a failure of the code", ctx do
+      context = static_context(ctx, fn command -> if command =~ "go vet", do: {:timeout, "vetting"}, else: {:ok, {"", 0}} end)
+      steps = steps(@static)
+
+      assert {:again, output} = PhaseSteps.run_machine_step(step(steps, "checks"), context)
+      assert output =~ ~r/  go vet: not run: stopped: no result within \d+ s\n/
+      assert output =~ "No findings. 1 check did not run.\n"
+      refute output =~ "(exit status"
     end
 
     test "is skipped when the manifest has no fast check for the changed files, the run has no manifest, or the workspace is on a worker host", ctx do

@@ -8,6 +8,8 @@ defmodule SymphonyElixir.ProjectFiles do
 
   alias SymphonyElixir.RepoManifest.Command
 
+  @not_found ~r/command not found|Command "[^"]+" not found|could not determine executable to run/
+
   @doc """
   The directory a manifest entry runs in, relative to the workspace (`.` at the root), or why it
   has none: a `dir` with a placeholder this caller cannot fill (`{module_dir}`).
@@ -38,6 +40,17 @@ defmodule SymphonyElixir.ProjectFiles do
   @spec under_dir([String.t()], String.t()) :: [String.t()]
   def under_dir(files, "."), do: files
   def under_dir(files, dir), do: for(file <- files, String.starts_with?(file, dir <> "/"), do: Path.relative_to(file, dir))
+
+  @doc "Whether `template` uses the placeholder `name` (`{name}`, `{name:…}` or `{name/…}`)."
+  @spec uses?(String.t(), atom()) :: boolean()
+  def uses?(template, name), do: String.contains?(template, ["{#{name}}", "{#{name}:", "{#{name}/"])
+
+  @doc """
+  Whether a command that ended with `status` and printed `output` found no such program on the host:
+  the shell's exit status 127, or a package manager that finds no such command.
+  """
+  @spec tool_missing?(String.t(), integer()) :: boolean()
+  def tool_missing?(output, status), do: status == 127 or Regex.match?(@not_found, output)
 
   @doc "The shell line of the command `argv`: each argument quoted when the shell would read it otherwise."
   @spec command_line([String.t()]) :: String.t()

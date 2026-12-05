@@ -39,7 +39,7 @@ defmodule SymphonyElixir.StaticChecksTest do
 
   test "a box the manifest leaves empty, or with no entry for these files or this host, is empty, never passed", ctx do
     opts = [workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end)]
-    assert StaticChecks.run(toolchain([]), :types, ["lib/app.ex"], opts) == %{box: :types, ran: [], findings: [], empty?: true, formatted: []}
+    assert StaticChecks.run(toolchain([]), :types, ["lib/app.ex"], opts) == %{box: :types, ran: [], findings: [], unrun: [], empty?: true, formatted: []}
 
     lint = [%{"name" => "shellcheck", "check" => "shellcheck {files}", "files" => ["**/*.sh"], "cost" => "fast", "tool" => "other", "source" => "s"}]
     assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], opts)
@@ -53,6 +53,13 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert StaticChecks.entries(toolchain(types: slow), :types, ["lib/app.ex"], cost: "slow") == slow
     assert StaticChecks.entries(toolchain(types: slow), :types, ["lib/app.ex"]) == slow
     assert ran() |> length() == 1
+
+    # A command given the changed files never runs with none: in its scope but outside its dir.
+    elsewhere = [%{"name" => "credo", "check" => "mix credo {files}", "dir" => "apps/core", "files" => ["**/*.ex"], "cost" => "fast", "tool" => "credo", "source" => "s"}]
+    assert %{empty?: true} = StaticChecks.run(toolchain(lint: elsewhere), :lint, ["lib/app.ex"], opts)
+    assert %{empty?: false} = StaticChecks.run(toolchain(lint: elsewhere), :lint, ["apps/core/lib/a.ex"], opts)
+    unreadable_dir = [%{"check" => "mix credo {files}", "dir" => "{module_dir}", "cost" => "fast", "tool" => "credo", "source" => "s"}]
+    assert StaticChecks.entries(toolchain(lint: unreadable_dir), :lint, ["lib/app.ex"]) == unreadable_dir
   end
 
   test "an entry runs its check in its dir on its files, the tool's report flags added, its findings named from the workspace", ctx do
@@ -77,6 +84,7 @@ defmodule SymphonyElixir.StaticChecksTest do
              box: :lint,
              ran: ["biome lint"],
              findings: [%{check: "biome lint", file: "apps/web/src/a.ts", line: 12, message: "lint/suspicious/noExplicitAny: Unexpected any."}],
+             unrun: [],
              empty?: false,
              formatted: []
            }
@@ -85,7 +93,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert [{"yarn biome lint src/a.ts src/b.test.ts --reporter=json", ^web, %{"CI" => "1", "NODE_ENV" => "test"}}] = ran()
   end
 
-  test "{sources} leaves out the test files of the manifest's test runners, and `when` runs an entry for a file outside its scope", ctx do
+  test "{sources} leaves out the test files of the manifest's test runners; `when` runs an entry for a file outside its scope unless it takes the files", ctx do
     lint = [%{"name" => "typecheck", "check" => "tsc {sources}", "files" => ["apps/**"], "when" => ["README.md"], "cost" => "fast", "tool" => "tsc", "source" => "s"}]
     tests = [%{"test_files" => ["**/*.test.ts"], "run" => "vitest run {files}", "tool" => "vitest", "source" => "s"}]
     runner = recording(fn _command -> {:ok, {"", 0}} end)
@@ -95,32 +103,65 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     assert [{"tsc apps/web/src/a.ts --pretty false", _dir, _env}] = ran()
 
-    assert %{ran: ["typecheck"]} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["README.md"], workspace: ctx.workspace, command_runner: runner)
-    assert [{"tsc --pretty false", _dir, _env}] = ran()
+    # With no source among the changed files, or only a `when` match, `tsc {sources}` would check
+    # everything: it does not run.
+    assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["README.md"], workspace: ctx.workspace, command_runner: runner)
+    assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["apps/web/src/b.test.ts"], workspace: ctx.workspace, command_runner: runner)
+
+    whole = [%{(lint |> hd()) | "check" => "tsc --noEmit"}]
+    assert %{ran: ["typecheck"]} = StaticChecks.run(toolchain(lint: whole, tests: tests), :lint, ["README.md"], workspace: ctx.workspace, command_runner: runner)
+    assert [{"tsc --noEmit --pretty false", _dir, _env}] = ran()
   end
 
-  test "a failure nothing parses keeps its last lines; a missing tool, a timeout, a command that cannot start or expand are findings", ctx do
+  test "a failure nothing parses keeps its last lines; a check that checked nothing is unrun, never a finding", ctx do
     entry = %{"check" => "./lint.sh", "cost" => "fast", "tool" => "mystery", "source" => "s"}
     run = fn answer, entry -> StaticChecks.run(toolchain(lint: [entry]), :lint, ["lib/app.ex"], workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end, timeout_ms: 5_000) end
 
-    assert %{ran: ["./lint.sh"], findings: [%{check: "./lint.sh", file: nil, line: nil, message: "something broke"}]} = run.({:ok, {"\e[31msomething broke\e[0m\n\n", 1}}, entry)
-    assert %{findings: [%{message: "not installed on this host (exit status 127)"}]} = run.({:ok, {"sh: ./lint.sh: not found\n", 127}}, entry)
-    assert %{findings: [%{message: "not installed on this host (exit status 1)"}]} = run.({:ok, {"error Command \"biome\" not found.\n", 1}}, entry)
-    assert %{findings: [%{message: "stopped: no result within 5 s"}]} = run.({:timeout, "half"}, entry)
-    assert %{findings: [%{message: "could not run: :enoent"}]} = run.({:error, :enoent}, entry)
-    assert %{findings: []} = run.({:ok, {"all good", 0}}, entry)
+    unrun = fn answer, entry ->
+      assert %{ran: [], findings: [], unrun: [%{reason: reason}]} = run.(answer, entry)
+      reason
+    end
+
+    assert %{ran: ["./lint.sh"], findings: [finding], unrun: []} = run.({:ok, {"\e[31msomething broke\e[0m\n\n", 1}}, entry)
+    assert finding == %{check: "./lint.sh", file: nil, line: nil, message: "something broke"}
+    assert %{ran: [], findings: [], unrun: [%{check: "./lint.sh", reason: reason}]} = run.({:ok, {"sh: ./lint.sh: not found\n", 127}}, entry)
+    assert reason == "not installed on this host (exit status 127)"
+    assert unrun.({:ok, {"error Command \"biome\" not found.\n", 1}}, entry) == "not installed on this host (exit status 1)"
+    assert unrun.({:timeout, "half"}, entry) == "stopped: no result within 5 s"
+    assert unrun.({:error, :enoent}, entry) == "could not run: :enoent"
+    assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"all good", 0}}, entry)
 
     modules = %{entry | "check" => "./gradlew {module}:lint"}
-    assert %{findings: [%{message: "could not expand the command: {module} has no value here"}]} = run.({:ok, {"", 0}}, modules)
+    assert unrun.({:ok, {"", 0}}, modules) == "could not expand the command: {module} has no value here"
 
     braces = Map.put(entry, "dir", "{module_dir}")
-    assert %{findings: [%{message: "could not expand the command: {module_dir} has no value here"}]} = run.({:ok, {"", 0}}, braces)
+    assert unrun.({:ok, {"", 0}}, braces) == "could not expand the command: {module_dir} has no value here"
 
     compile = %{entry | "check" => "mix compile", "tool" => "mix-compile"}
     assert %{findings: [%{file: nil, line: nil, message: "** (Mix) Could not start the compiler"}]} = run.({:ok, {"Compiling 2 files (.ex)\n** (Mix) Could not start the compiler\n", 1}}, compile)
 
     odd = %{entry | "check" => "./lint.sh {files:}"}
-    assert %{findings: [%{message: "could not expand the command: {files:} is not a placeholder Symphony knows"}]} = run.({:ok, {"", 0}}, odd)
+    assert unrun.({:ok, {"", 0}}, odd) == "could not expand the command: {files:} is not a placeholder Symphony knows"
+  end
+
+  test "an entry the deadline passed before it started is not reached, not timed out", ctx do
+    lint = [
+      %{"name" => "slow", "check" => "./slow.sh", "cost" => "fast", "tool" => "other", "source" => "s"},
+      %{"name" => "next", "check" => "./next.sh", "cost" => "fast", "tool" => "other", "source" => "s"}
+    ]
+
+    runner =
+      recording(fn "./slow.sh" ->
+        Process.sleep(30)
+        {:timeout, ""}
+      end)
+
+    deadline = System.monotonic_time(:millisecond) + 20
+
+    assert %{ran: [], findings: [], unrun: [%{check: "slow", reason: "stopped: no result within " <> _}, %{check: "next", reason: "not reached: the time for the checks ran out before it started"}]} =
+             StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner, deadline: deadline)
+
+    assert [{"./slow.sh", _dir, _env}] = ran()
   end
 
   test "with fix?, an entry's fix runs (its check otherwise), and the outcome names the files it rewrote", ctx do
@@ -152,8 +193,35 @@ defmodule SymphonyElixir.StaticChecksTest do
     fix_only = [%{"fix" => "gofmt -w {files}", "cost" => "fast", "tool" => "other", "source" => "s"}]
     quiet = recording(fn _command -> {:ok, {"", 128}} end)
     assert %{ran: ["gofmt -w {files}"], formatted: []} = StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: quiet, fix?: true)
-    assert %{ran: ["gofmt -w {files}"], formatted: []} = StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: quiet)
-    assert ["git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain", "gofmt -w lib/app.ex"] = Enum.map(ran(), &elem(&1, 0))
+    assert %{ran: ["gofmt -w {files}"], findings: [], formatted: []} = StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: quiet)
+    assert ["git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain", "git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain"] = Enum.map(ran(), &elem(&1, 0))
+  end
+
+  test "without fix?, each file a fix-only entry rewrites is a finding, and nothing is formatted", ctx do
+    fix_only = [%{"name" => "gofmt", "fix" => "gofmt -w {files}", "cost" => "fast", "tool" => "other", "source" => "s"}]
+
+    runner =
+      recording(fn
+        "gofmt" <> _files ->
+          File.write!(Path.join(ctx.workspace, "lib/app.ex"), "after")
+          File.write!(Path.join(ctx.workspace, "rewrote"), "")
+          {:ok, {"", 0}}
+
+        "git status --porcelain" ->
+          if File.exists?(Path.join(ctx.workspace, "rewrote")), do: {:ok, {" M lib/app.ex\n M lib/other.ex\n", 0}}, else: {:ok, {"", 0}}
+      end)
+
+    assert StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner) == %{
+             box: :format,
+             ran: ["gofmt"],
+             findings: [
+               %{check: "gofmt", file: "lib/app.ex", line: nil, message: "rewritten by `gofmt`: run it and commit the result"},
+               %{check: "gofmt", file: "lib/other.ex", line: nil, message: "rewritten by `gofmt`: run it and commit the result"}
+             ],
+             unrun: [],
+             empty?: false,
+             formatted: []
+           }
   end
 
   test "a generated entry runs when its inputs change and fails on each path it rewrites", ctx do
@@ -173,6 +241,7 @@ defmodule SymphonyElixir.StaticChecksTest do
              box: :generated,
              ran: ["mix gen.schema"],
              findings: [%{check: "mix gen.schema", file: "priv/schema.json", line: nil, message: "rewritten by `mix gen.schema`: regenerate it and commit the result"}],
+             unrun: [],
              empty?: false,
              formatted: []
            }
@@ -194,7 +263,7 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     unexpandable = [%{"run" => "make gen {module}", "paths" => ["gen/**"], "source" => "s"}]
 
-    assert %{findings: [%{message: "could not expand the command: {module} has no value here"}]} =
+    assert %{ran: [], unrun: [%{check: "make gen {module}", reason: "could not expand the command: {module} has no value here"}]} =
              StaticChecks.run(toolchain(generated: unexpandable), :generated, ["README.md"], workspace: ctx.workspace, command_runner: failing)
   end
 
@@ -210,7 +279,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert [%{file: "apps/web/src/a.ts", line: 2}, %{file: "/elsewhere/x.ts", line: 1}] = lint_outcome.findings
 
     types = StaticChecks.run(toolchain([]), :types, ["apps/web/src/a.ts"], workspace: ctx.workspace, command_runner: runner)
-    format = %{box: :format, ran: ["prettier"], findings: [], empty?: false, formatted: []}
+    format = %{box: :format, ran: ["prettier"], findings: [], unrun: [], empty?: false, formatted: []}
 
     assert StaticChecks.findings_count([format, lint_outcome, types]) == 2
 
@@ -228,6 +297,10 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert StaticChecks.report([one]) =~ "  x: a.ex: not formatted\n  x: boom\n2 findings.\n"
     assert StaticChecks.report([%{one | findings: [hd(one.findings)]}]) =~ "lint: ran eslint, 1 finding\n  x: a.ex: not formatted\n1 finding.\n"
     assert StaticChecks.report([format]) =~ "No findings.\n"
+
+    missing = %{format | ran: [], unrun: [%{check: "prettier", reason: "not installed on this host (exit status 127)"}]}
+    assert StaticChecks.report([missing]) == "format: no findings, 1 not run\n  prettier: not run: not installed on this host (exit status 127)\nNo findings. 1 check did not run.\n"
+    assert StaticChecks.report([missing, %{missing | box: :lint}]) =~ "No findings. 2 checks did not run.\n"
     assert StaticChecks.timeout_ms() == 300_000
   end
 end

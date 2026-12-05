@@ -545,6 +545,7 @@ defmodule SymphonyElixir.PhaseSteps do
       {:ask, text, request} -> {{:ask, request}, [output, text], details}
       {:ok, {text, status}} -> {:failed, [output, kept(text), failed_tests(text), "\n(exit status #{status})\n"], details}
       {:timeout, text} -> {:no_result, [output, text, "\n(stopped: no result before the step's timeout)\n"], %{}}
+      {:no_result, text} -> {:no_result, [output, text], %{}}
       {:error, reason} -> {:failed, [output, "(could not run: #{inspect(reason)})\n"], %{}}
     end
   end
@@ -582,21 +583,23 @@ defmodule SymphonyElixir.PhaseSteps do
 
   # The manifest's fast format, lint and types checks of the changed files, each run from its
   # entry's directory through the step's runner, which runs in the workspace, within the step's
-  # timeout for all of them.
+  # timeout for all of them. A finding fails the step; a check that did not run (the host lacks
+  # its tool, the time ran out) with no finding ends it with no result: the code is not at fault.
   defp run_static_checks(context, env, timeout_ms) do
     %RepoManifest{toolchains: [toolchain | _rest]} = context.manifest
     workspace = Path.expand(context.workspace)
     run = runner(context)
     command_runner = fn command, dir, entry_env, ms -> run.(in_dir(Path.relative_to(dir, workspace), command), Map.merge(env, entry_env), ms) end
-    deadline_ms = System.monotonic_time(:millisecond) + timeout_ms
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    opts = [workspace: workspace, cost: "fast", command_runner: command_runner, deadline: deadline]
+    outcomes = Enum.map(@static_check_boxes, &StaticChecks.run(toolchain, &1, context.changes.existing, opts))
+    report = StaticChecks.report(outcomes)
 
-    outcomes =
-      Enum.map(@static_check_boxes, fn box ->
-        remaining_ms = max(deadline_ms - System.monotonic_time(:millisecond), 1)
-        StaticChecks.run(toolchain, box, context.changes.existing, workspace: workspace, cost: "fast", command_runner: command_runner, timeout_ms: remaining_ms)
-      end)
-
-    {:ok, {StaticChecks.report(outcomes), if(StaticChecks.findings_count(outcomes) > 0, do: 1, else: 0)}}
+    cond do
+      StaticChecks.findings_count(outcomes) > 0 -> {:ok, {report, 1}}
+      Enum.any?(outcomes, &(&1.unrun != [])) -> {:no_result, report}
+      true -> {:ok, {report, 0}}
+    end
   end
 
   defp in_dir(".", command), do: command

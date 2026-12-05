@@ -4303,8 +4303,10 @@ itself: the fast (`cost: fast`) `format`, `lint` and `types` checks the reposito
 with the findings as its output (per box, the checks that ran and their `check: file:line: message`
 lines), and is skipped ("the repository's manifest has no fast format, lint or types check for the
 changed files") when the manifest has none for them, the run has no manifest, or the workspace is on
-an SSH worker, whose files Symphony cannot read. A tool the host does not have, or one the timeout
-stops, is a finding: the manifest says the command runs here. It is not `symphony:checks`, which guards the plan's checks. A
+an SSH worker, whose files Symphony cannot read. A check that checked nothing (the host lacks its
+tool, it timed out or could not start, or the time ran out before it started) is listed as not run,
+never as a finding: with no finding, the step ends with no result instead of failing back to the
+code. An entry with only a `fix` runs it here too, and each file it rewrote is a finding. It is not `symphony:checks`, which guards the plan's checks. A
 `symphony.yml` that lists its own steps is not changed: to use it, set the step's command:
 
 ```yaml
@@ -4802,9 +4804,11 @@ its own, named in the `tests.ran` `failed_files`) may run again, at most 3 more 
 
 The repository's manifest (`.symphony/manifest.yml`) names the test runners: a file must match the
 `test_files` of one of its `tests` entries, else it is refused, and a file whose only runner runs on
-another host is refused as `no_test_runner`. The files run as the manifest's `changed` tier: each
-runner that has some of them runs its `run` once, from its `dir`, after its `before` steps, all
-within 10 minutes. Symphony keeps only the readers of each framework's results, picked by the
+another host (or none of whose runners has it under its `dir`) is refused as `no_test_runner`. The
+files run as the manifest's `changed` tier: each runner that has some of them under its `dir` runs
+its `run` once, from its `dir`, after its `before` steps, all within 10 minutes. A runner with none
+of them never runs, even when its `when` matched: a whole suite runs only in the `wider` tier. A
+runner the host lacks (exit status 127) or that ran out of time is an error, never a failed test. Symphony keeps only the readers of each framework's results, picked by the
 entry's `tool`, and adds the arguments its reader needs (a report file) after the command:
 
 | `tool` | Reads | Added to the command |
@@ -4829,7 +4833,7 @@ The repository's manifest (`.symphony/manifest.yml`) names the checks: the tool 
 (`cost: fast`) entries of its `format`, `lint` and `types` boxes whose `files` (or `when`) match a
 changed file, in fix mode (an entry's `fix`, else its `check`), each from its `dir`, all within 5
 minutes. `{files}` is bound to the changed files in the entry's scope, `{sources}` to those that are
-no runner's test files. Symphony keeps only the readers of each tool's output, picked by the
+no runner's test files; an entry whose command takes them never runs with none under its `dir`. Symphony keeps only the readers of each tool's output, picked by the
 entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `prettier`, `tsc`, else
 plain `file:line: message` lines), and adds the arguments its reader needs (`--reporter=json`,
 `-f json`, `--format oneline`, `--pretty false`) after the command.
@@ -4838,8 +4842,10 @@ It returns `formatted`, the files a fix rewrote (the changed files whose content
 and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
 `checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
 findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
-when nothing reads), or `empty` when the manifest has nothing in that box for the files, which is
-never a pass. A tool the host does not have, a timeout or a command that cannot start is a finding.
+when nothing reads), `not_run` when its checks checked nothing, or `empty` when the manifest has
+nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
+its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
+finding.
 At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
 run with no manifest is refused (`no_manifest`).
 

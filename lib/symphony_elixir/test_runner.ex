@@ -6,10 +6,11 @@ defmodule SymphonyElixir.TestRunner do
   commands; Symphony keeps only the readers.
 
   `run/4` plans the tier's commands, then runs them one after the other, all within
-  `timeout_ms/0`, and merges what they say:
+  `timeout_ms/0` (unless `:timeout_ms` says otherwise), and merges what they say:
 
   - `:changed`: each runner on a host its `hosts` allow (default every host) with the changed files
-    that are its `test_files`, or with none when only its `when` matched a changed file;
+    that are its `test_files` and under its `dir`; a runner with none of them does not run, even
+    when its `when` matched: a whole suite runs only in `:wider`;
   - `:last_failures`: the same with the test files the last run failed (`:last_failures`);
   - `:related`: each runner's `related` command on the changed files that are no runner's test
     files, not ignored and under its `dir`;
@@ -19,7 +20,10 @@ defmodule SymphonyElixir.TestRunner do
   workspace) with the toolchain's and its own `env`, after its `before` steps. Its placeholders
   are bound (`SymphonyElixir.RepoManifest.Command`): `{files}` its test files, `{sources}` the
   source files, both relative to its `dir`, and `{test_names}` the names its reader gives those test
-  files, when it gives any. The reader's report arguments are added after it.
+  files, when it gives any. The reader's report arguments are added after it. A command that did
+  not run is an error, never a failed test: the host lacks its tool (exit status 127, or a package
+  manager that finds no such command), it timed out or could not start, or the time was up before
+  it started (it is not reached).
   """
 
   alias SymphonyElixir.ProjectFiles
@@ -85,7 +89,7 @@ defmodule SymphonyElixir.TestRunner do
   @doc """
   Runs `tier` for `files` (relative to the workspace), see the moduledoc. `opts`: `:workspace`
   (required), `:host` (default the toolchain's), `:last_failures` (the test files the last run
-  failed, for `:last_failures`), `:command_runner` (`t:command_runner/0`, default the workspace's
+  failed, for `:last_failures`), `:timeout_ms` (for all the commands, default `timeout_ms/0`), `:command_runner` (`t:command_runner/0`, default the workspace's
   step command runner) and `:report_dir`, where report files are written and removed (default the
   system's temporary directory).
   """
@@ -99,23 +103,15 @@ defmodule SymphonyElixir.TestRunner do
 
       commands ->
         workspace = Path.expand(Keyword.fetch!(opts, :workspace))
-        deadline = System.monotonic_time(:millisecond) + @timeout_ms
+        deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout_ms, @timeout_ms)
         {:ok, commands |> Enum.map(&run_command(&1, toolchain, workspace, deadline, opts)) |> merge()}
     end
   end
 
   # Each command of a tier: its runner's entry, its name, its template, its reader, and the test
   # files and source files it is given.
-  defp plan(:changed, _toolchain, runners, files, _opts) do
-    for runner <- runners, tests = Enum.filter(files, &matches?(&1, runner["test_files"])), tests != [] or matches_when?(runner, files) do
-      command(runner, runner["run"], tests, [])
-    end
-  end
-
-  defp plan(:last_failures, _toolchain, runners, _files, opts) do
-    failed = Keyword.get(opts, :last_failures, [])
-    for runner <- runners, tests = Enum.filter(failed, &matches?(&1, runner["test_files"])), tests != [], do: command(runner, runner["run"], tests, [])
-  end
+  defp plan(:changed, _toolchain, runners, files, _opts), do: given_tests(runners, files)
+  defp plan(:last_failures, _toolchain, runners, _files, opts), do: given_tests(runners, Keyword.get(opts, :last_failures, []))
 
   defp plan(:related, toolchain, runners, files, _opts) do
     sources = Enum.reject(files, &(test_file?(toolchain, &1, :any) or matches?(&1, toolchain.ignore)))
@@ -129,6 +125,22 @@ defmodule SymphonyElixir.TestRunner do
 
   defp plan(:wider, toolchain, _runners, files, _opts) do
     for wider <- toolchain.wider, matches_when?(wider, files), do: command(wider, wider["run"], [], [])
+  end
+
+  # Each runner with some of `files` among its test files and under its dir; a dir it can't read
+  # keeps the runner, whose run says why.
+  defp given_tests(runners, files) do
+    for runner <- runners,
+        tests = Enum.filter(files, &matches?(&1, runner["test_files"])),
+        tests != [] and under_its_dir?(runner, tests),
+        do: command(runner, runner["run"], tests, [])
+  end
+
+  defp under_its_dir?(runner, tests) do
+    case ProjectFiles.command_dir(runner) do
+      {:ok, dir} -> ProjectFiles.under_dir(tests, dir) != []
+      {:error, _why} -> true
+    end
   end
 
   defp matches_when?(entry, files), do: Enum.any?(files, &matches?(&1, entry["when"]))
@@ -149,13 +161,16 @@ defmodule SymphonyElixir.TestRunner do
            setup = %{workspace: workspace, project_dir: project_dir, report_path: report_path},
            tests = ProjectFiles.under_dir(command.tests, dir),
            {:ok, argv} <- ProjectFiles.expand(command.template, bindings(command, tests, dir, project_dir)),
-           :ok <- run_before(command.entry, project_dir, env, runner, deadline) do
+           :ok <- reached(deadline),
+           :ok <- run_before(command.entry, project_dir, env, runner, deadline),
+           :ok <- reached(deadline) do
         started_at = System.os_time(:second)
         started_ms = System.monotonic_time(:millisecond)
         command_line = ProjectFiles.command_line(argv ++ report_arguments(command.adapter, setup))
-        result = runner.(command_line, project_dir, env, max(deadline - started_ms, 1))
+        result = runner.(command_line, project_dir, env, deadline - started_ms)
         elapsed_ms = System.monotonic_time(:millisecond) - started_ms
-        command_outcome(result, command, Map.merge(setup, %{runner: command.name, files: tests, started_at: started_at}), elapsed_ms)
+        finished = Map.merge(setup, %{runner: command.name, files: tests, started_at: started_at})
+        command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
       else
         {:error, reason} -> unrun(command, reason, "")
         {:failed_before, reason, output} -> unrun(command, reason, output)
@@ -163,6 +178,12 @@ defmodule SymphonyElixir.TestRunner do
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
     outcome
+  end
+
+  defp reached(deadline) do
+    if System.monotonic_time(:millisecond) < deadline,
+      do: :ok,
+      else: {:error, "not reached: the time for the tests ran out before it started"}
   end
 
   defp bindings(command, tests, dir, project_dir) do
@@ -191,7 +212,18 @@ defmodule SymphonyElixir.TestRunner do
     end)
   end
 
-  defp command_outcome({:ok, {output, status}}, command, finished, elapsed_ms) do
+  defp command_outcome({:ok, {output, status}}, command, finished, elapsed_ms, _timeout_ms) do
+    if ProjectFiles.tool_missing?(output, status),
+      do: unrun(command, "not installed on this host (exit status #{status})", output),
+      else: read_outcome(output, status, command, finished, elapsed_ms)
+  end
+
+  defp command_outcome({:timeout, output}, command, _finished, _elapsed_ms, timeout_ms),
+    do: unrun(command, "stopped after #{ceil(timeout_ms / 1000)} s with no result", output)
+
+  defp command_outcome({:error, reason}, command, _finished, _elapsed_ms, _timeout_ms), do: unrun(command, "could not run: #{inspect(reason)}", "")
+
+  defp read_outcome(output, status, command, finished, elapsed_ms) do
     case command.adapter.read_results(Map.merge(finished, %{output: output, exit_status: status})) do
       {:ok, {counts, failures, duration_ms}} ->
         error = if status != 0 and counts.failed == 0, do: [runner_error(command, "the command ended with exit status #{status} and no failing test", output)], else: []
@@ -201,10 +233,6 @@ defmodule SymphonyElixir.TestRunner do
         unrun(command, "the tests did not run (exit status #{status})", output)
     end
   end
-
-  defp command_outcome({:timeout, output}, command, _finished, _elapsed_ms), do: unrun(command, "stopped after #{div(@timeout_ms, 1000)} s with no result", output)
-
-  defp command_outcome({:error, reason}, command, _finished, _elapsed_ms), do: unrun(command, "could not run: #{inspect(reason)}", "")
 
   defp unrun(command, reason, output), do: %{results: nil, ran: [], errors: [runner_error(command, reason, output)]}
 

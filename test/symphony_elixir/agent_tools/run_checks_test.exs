@@ -121,7 +121,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert %{id: ^event_id, run_id: "run-1", actor: %{kind: :agent}, payload: %{findings: 1, formatted: 1}} = event
   end
 
-  test "it returns at most 30 findings over all the checks; a tool the host lacks or a timeout is a finding", ctx do
+  test "it returns at most 30 findings over all the checks; a check the host lacks or that timed out did not run", ctx do
     issues = Enum.map_join(1..33, "\n", &"[R] ↗ lib/new.ex:#{&1}:1 Issue #{&1}.")
     Process.put(:credo, {:ok, {issues, 8}})
     File.write!(Path.join(ctx.workspace, "lib/app.ex"), "defmodule App do\nend\n")
@@ -132,10 +132,11 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert [%{payload: %{findings: 33, formatted: 0}}] = RunStore.list_ticket_events(@issue_id, types: ["checks.ran"])
 
     Process.put(:credo, {:ok, {"sh: mix: command not found\n", 127}})
-    assert {true, %{"checks" => [_format, %{"findings" => ["credo: not installed on this host (exit status 127)"]}, _types]}} = call(session(ctx))
+    assert {true, %{"checks" => [_format, credo, _types]}} = call(session(ctx))
+    assert credo == %{"box" => "lint", "ran" => [], "result" => "not_run", "not_run" => ["credo: not installed on this host (exit status 127)"]}
 
     Process.put(:credo, {:timeout, ""})
-    assert {true, %{"checks" => [_format, %{"findings" => ["credo: stopped: no result within 300 s"]}, _types], "calls_left" => 0}} = call(session(ctx))
+    assert {true, %{"checks" => [_format, %{"result" => "not_run", "not_run" => ["credo: stopped: no result within " <> _seconds]}, _types], "calls_left" => 0}} = call(session(ctx))
   end
 
   test "it runs at most 3 times per round of the code step: the round starts at the code step, else at the run", ctx do
@@ -155,7 +156,11 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert {true, %{"calls_left" => 2}} = call(session(ctx))
   end
 
-  test "a finding with no line names its file alone", ctx do
+  test "a finding with no line names its file alone; one with no file is its message", ctx do
+    Process.put(:credo, {:ok, {"** (Mix) The task \"credo\" could not be found\n", 1}})
+    assert {true, %{"checks" => [_format, %{"findings" => ["credo: ** (Mix) The task \"credo\" could not be found"]}, _types]}} = call(session(ctx))
+    Process.delete(:credo)
+
     Process.put(:format, {:ok, {"** (Mix) mix format failed due to --check-formatted.\nThe following files are not formatted:\n\nlib/new.ex\n", 1}})
 
     assert {true, %{"checks" => [%{"box" => "format", "result" => "findings", "findings" => ["mix format: lib/new.ex: not formatted"]}, _lint, _types]}} = call(session(ctx))

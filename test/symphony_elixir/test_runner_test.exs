@@ -85,10 +85,19 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:empty, :changed} = TestRunner.run(toolchain([]), :changed, ["README.md"], opts)
   end
 
-  test "`when` runs a runner for a changed file that is not one of its tests", ctx do
+  test "a runner with none of the given tests under its dir never runs: only `:wider` runs a whole suite", ctx do
     runner = recording(fn _command -> {:ok, {"", 0}} end)
-    TestRunner.run(toolchain([]), :changed, ["macos/Sources/Core/Shift.swift"], workspace: ctx.workspace, command_runner: runner, host: :macos)
-    assert [{"make fixtures", _dir, _env}, {"swift test --parallel --xunit-output " <> _report, _dir2, _env2}] = ran()
+    opts = [workspace: ctx.workspace, command_runner: runner, host: :macos]
+
+    # Its `when` matched, but `swift test` with no test names would run every test.
+    assert TestRunner.run(toolchain([]), :changed, ["macos/Sources/Core/Shift.swift"], opts) == {:empty, :changed}
+
+    # One of its test files, but outside its dir.
+    outside = Map.merge(@exunit, %{"name" => "core tests", "dir" => "apps/core", "test_files" => ["test/**/*_test.exs", "apps/core/test/**/*_test.exs"]})
+    assert TestRunner.run(toolchain(tests: [outside]), :changed, ["test/app_test.exs"], opts) == {:empty, :changed}
+    assert TestRunner.run(toolchain(tests: [outside]), :last_failures, [], [last_failures: ["test/app_test.exs"]] ++ opts) == {:empty, :last_failures}
+    assert {:ok, _outcome} = TestRunner.run(toolchain(tests: [outside]), :changed, ["apps/core/test/app_test.exs"], opts)
+    assert [{"mix test test/app_test.exs", _dir, _env}] = ran()
   end
 
   test "a runner whose tool Symphony has no reader for passes or fails by its exit status", ctx do
@@ -147,6 +156,9 @@ defmodule SymphonyElixir.TestRunnerTest do
     modules = %{@exunit | "run" => "mix test {module}"}
     assert {:ok, %{errors: [%{runner: "exunit", reason: "could not expand the command: {module} has no value here"}]}} = run.({:ok, {"", 0}}, [modules])
 
+    unreadable_dir = Map.put(@exunit, "dir", "{module_dir}")
+    assert {:ok, %{errors: [%{reason: "could not expand the command: {module_dir} has no value here"}]}} = run.({:ok, {"", 0}}, [unreadable_dir])
+
     names = %{@exunit | "run" => "mix test {test_names}"}
     assert {:ok, %{errors: [%{reason: "could not expand the command: {test_names} has no value here"}]}} = run.({:ok, {"", 0}}, [names])
 
@@ -154,6 +166,39 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, %{counts: nil, errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"]}]}} = run.({:ok, {"no database\n", 1}}, [before])
     assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"]}]}} = run.({:timeout, "waiting\n"}, [before])
     assert {:ok, %{errors: [%{reason: "`mix ecto.reset` could not run: :enoent", lines: []}]}} = run.({:error, :enoent}, [before])
+
+    # A tool the host lacks ran no test: an error, never a failed test.
+    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "not installed on this host (exit status 127)"}]}} = run.({:ok, {"sh: mix: command not found\n", 127}}, [@exunit])
+    script = %{@exunit | "tool" => "shell"}
+    assert {:ok, %{counts: nil, errors: [%{reason: "not installed on this host (exit status 1)"}]}} = run.({:ok, {"error Command \"vitest\" not found.\n", 1}}, [script])
+  end
+
+  test "a command the time ran out before is not reached, and a timeout names the time it had", ctx do
+    slow_before = Map.put(@exunit, "before", [%{"run" => "make slow", "source" => "s"}])
+    script = %{"name" => "script test", "test_files" => ["test/*.exs"], "run" => "sh {files}", "tool" => "shell", "source" => "s"}
+
+    runner =
+      recording(fn
+        "make slow" ->
+          Process.sleep(30)
+          {:ok, {"", 0}}
+      end)
+
+    opts = [workspace: ctx.workspace, command_runner: runner, timeout_ms: 20]
+
+    assert {:ok, %{counts: nil, errors: errors}} = TestRunner.run(toolchain(tests: [slow_before, script]), :changed, ["test/app_test.exs"], opts)
+
+    assert Enum.map(errors, &{&1.runner, &1.reason}) == [
+             {"exunit", "not reached: the time for the tests ran out before it started"},
+             {"script test", "not reached: the time for the tests ran out before it started"}
+           ]
+
+    assert [{"make slow", _dir, _env}] = ran()
+
+    timing_out = fn _command, _dir, _env, _timeout_ms -> {:timeout, ""} end
+
+    assert {:ok, %{errors: [%{reason: "stopped after 2 s with no result"}]}} =
+             TestRunner.run(toolchain(tests: [@exunit]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: timing_out, timeout_ms: 1_500)
   end
 
   test "a file path that needs quoting is quoted for the shell", ctx do

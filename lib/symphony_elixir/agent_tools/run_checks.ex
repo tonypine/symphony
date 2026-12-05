@@ -4,7 +4,10 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   the repository's manifest (the session's `manifest`, `SymphonyElixir.RepoManifest`) on the files
   the run changed, in the run's workspace, each with its fix when it has one, and returns the files
   it formatted and the findings, never the raw output (`SymphonyElixir.StaticChecks` runs them and
-  its output adapters read them). A session with no manifest is refused.
+  its output adapters read them). A session with no manifest is refused. Each box's `result` is
+  `ok`, `findings`, `empty` (nothing in the manifest for the files, never a pass) or `not_run`
+  (its checks checked nothing: the host lacks the tool, the time ran out), with `not_run` listing
+  why for each check that did not run.
 
   It takes no argument. The files are the ones the step list gives its own steps
   (`SymphonyElixir.PhaseSteps.changes/1`): what the workspace changed against the merge-base with
@@ -137,9 +140,18 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
 
   defp box_json(outcome, left) do
     shown = outcome.findings |> Enum.take(left) |> Enum.map(&finding_text/1)
-    json = %{"box" => Atom.to_string(outcome.box), "ran" => outcome.ran, "result" => if(outcome.findings == [], do: "ok", else: "findings")}
-    {put_when(json, outcome.findings != [], "findings", shown), left - length(shown)}
+
+    json =
+      %{"box" => Atom.to_string(outcome.box), "ran" => outcome.ran, "result" => result(outcome)}
+      |> put_when(outcome.findings != [], "findings", shown)
+      |> put_when(outcome.unrun != [], "not_run", Enum.map(outcome.unrun, &"#{&1.check}: #{&1.reason}"))
+
+    {json, left - length(shown)}
   end
+
+  defp result(%{findings: [_ | _]}), do: "findings"
+  defp result(%{unrun: [_ | _]}), do: "not_run"
+  defp result(_outcome), do: "ok"
 
   defp finding_text(%{check: check, file: nil, message: message}), do: "#{check}: #{message}"
   defp finding_text(%{check: check, file: file, line: nil, message: message}), do: "#{check}: #{file}: #{message}"

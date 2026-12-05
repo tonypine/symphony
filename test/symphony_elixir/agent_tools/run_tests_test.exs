@@ -11,7 +11,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   @issue_id "issue-run-tests"
 
   @exunit %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
-  @app_exunit %{"name" => "app tests", "test_files" => ["app/test/**/*_test.exs"], "run" => "mix test {files}", "dir" => "app", "tool" => "exunit", "source" => "s"}
+  @app_exunit %{"name" => "app tests", "test_files" => ["app/test/**/*_test.exs"], "run" => "mix test {files}", "dir" => "app", "when" => ["test/**"], "tool" => "exunit", "source" => "s"}
   @swift %{"name" => "swift tests", "test_files" => ["macos/Tests/**/*.swift"], "run" => "swift test", "hosts" => ["macos"], "tool" => "swift", "source" => "s"}
   @manifest %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, tests: [@exunit, @app_exunit, @swift]}]}
 
@@ -72,6 +72,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   test "it runs the files, returns the failures only and records tests.ran with the files", ctx do
     assert {true, result} = call(%{"files" => ["test/a_test.exs", "test/a_test.exs"]}, session(ctx))
     assert_received {:ran, "mix test test/a_test.exs"}
+    # The app's runner matched by `when` only, with none of its tests: it would run its whole suite, so it does not run.
+    refute_received {:ran, _command}
 
     assert %{"passed" => 1, "failed" => 1, "skipped" => 1, "excluded" => 0, "duration_ms" => 200, "ran" => ["test/a_test.exs"], "recorded" => event_id} = result
     assert result["failures"] == [%{"test" => "test adds (AppTest)", "location" => "test/a_test.exs:4", "lines" => ["Assertion with == failed", "left:  1", "right: 2"]}]
