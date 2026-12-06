@@ -259,7 +259,18 @@ ticket's repository; a data-losing step is refused unless the call says `confirm
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
 host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`
 and `answer`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself; reachable only over the tailnet
-(D19).
+(D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
+`capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
+`slots_used`: tickets with a sandbox on the host).
+
+**Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
+across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and
+starts the runner with only the run token and the secrets the spec and the manifest name in its
+environment; `run.stop` stops the runner and keeps the sandbox; `run.remove` deletes it; an `answer` goes
+to the runner's control socket once per question. On Linux a sandbox is a Docker container
+`symphony-sbx-<ticket>` with the spec's limits, its own volume for `/work` and its own internal network,
+whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
+Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`).
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated
 once; the invariants (a record never holds a secret; a host knows no repository; a revision is immutable;

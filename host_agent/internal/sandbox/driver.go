@@ -1,0 +1,195 @@
+// Package sandbox is what a host's runs run in: one sandbox per ticket, which lives across the
+// ticket's runs (the ticket's workspace), and one runner per run inside it. A driver makes and
+// drives the sandboxes of one host kind: Docker containers on Linux (sandbox/docker), a user
+// account and Seatbelt on macOS.
+package sandbox
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/egress"
+)
+
+// Driver makes and drives the sandboxes of one host kind.
+type Driver interface {
+	// Create makes the ticket's sandbox from spec, or finds it: a sandbox that exists is kept,
+	// started again when it was stopped, and its egress set to spec's allowlist.
+	Create(ctx context.Context, spec Spec) (Sandbox, error)
+	// StartRunner writes the run's spec into the sandbox and starts the runner on it, with
+	// start.Env as the only variables the runner gets from the host.
+	StartRunner(ctx context.Context, sandbox Sandbox, start RunStart) error
+	// Deliver writes message to the runner's control socket.
+	Deliver(ctx context.Context, sandbox Sandbox, message ControlMessage) error
+	// Stop stops the runner's run and keeps the sandbox; one with no runner is stopped already.
+	Stop(ctx context.Context, sandbox Sandbox) error
+	// Remove cancels the runner and deletes the sandbox and its workspace; one that is gone is removed.
+	Remove(ctx context.Context, sandbox Sandbox) error
+	// Health is the state of the sandbox and its runner.
+	Health(ctx context.Context, sandbox Sandbox) (State, error)
+}
+
+// Sandbox is one ticket's sandbox, keyed by the ticket ("<repo_key>-<issue_id>"), not by a run.
+type Sandbox struct {
+	Ticket string
+}
+
+// RunStart is what a run's runner starts with: the run spec as Symphony sent it, and its
+// environment (the run token and the credentials the spec names).
+type RunStart struct {
+	Spec []byte
+	Env  map[string]string
+}
+
+// The control messages of the runner's control socket (SymphonyElixir.Runner.ControlSocket).
+const (
+	ControlAnswer = "answer"
+	ControlStop   = "stop"
+	ControlCancel = "cancel"
+)
+
+// ControlMessage is one line of the runner's control socket.
+type ControlMessage struct {
+	Type       string          `json:"type"`
+	QuestionID string          `json:"question_id,omitempty"`
+	Answer     json.RawMessage `json:"answer,omitempty"`
+}
+
+// State is how a sandbox is.
+type State string
+
+// The states of a sandbox.
+const (
+	// StateMissing: there is no sandbox.
+	StateMissing State = "missing"
+	// StateStopped: the sandbox exists and is not running.
+	StateStopped State = "stopped"
+	// StateIdle: the sandbox runs, no runner listens in it.
+	StateIdle State = "idle"
+	// StateRunning: a runner listens on the sandbox's control socket.
+	StateRunning State = "running"
+)
+
+// Spec is what a driver reads of a run spec (SymphonyElixir.RemoteRuns.RunSpec).
+type Spec struct {
+	RunID       string   `json:"run_id"`
+	Ticket      Ticket   `json:"ticket"`
+	Image       string   `json:"image"`
+	Limits      Limits   `json:"limits"`
+	Egress      []string `json:"egress"`
+	Credentials []string `json:"credentials"`
+	APIURL      string   `json:"api_url"`
+	// Caches are the hashes of the repository's lockfiles at the run's commit: each is a cache
+	// folder on the host, shared by the sandboxes of the same lockfile.
+	Caches   []string `json:"caches"`
+	Manifest struct {
+		Toolchain Toolchain `json:"toolchain"`
+	} `json:"manifest"`
+}
+
+// Ticket is the ticket a run works on.
+type Ticket struct {
+	RepoKey string `json:"repo_key"`
+	IssueID string `json:"issue_id"`
+}
+
+// Limits are a sandbox's share of the host.
+type Limits struct {
+	CPUs     float64 `json:"cpus"`
+	MemoryMB int     `json:"memory_mb"`
+}
+
+// Toolchain is what the repository manifest's toolchain says a sandbox needs.
+type Toolchain struct {
+	Runtimes map[string]string `json:"runtimes"`
+	Secrets  []string          `json:"secrets"`
+	Network  []string          `json:"network"`
+}
+
+// ParseSpec reads data as a run spec and refuses one a sandbox cannot be made from: without a run,
+// a ticket, an image or limits, or with a name that is not safe as a file or container name.
+func ParseSpec(data []byte) (Spec, error) {
+	var spec Spec
+	if err := json.Unmarshal(data, &spec); err != nil {
+		return Spec{}, fmt.Errorf("the run spec is not JSON: %w", err)
+	}
+	if err := CheckName(spec.RunID); err != nil {
+		return Spec{}, fmt.Errorf("the run spec's run_id: %w", err)
+	}
+	if err := CheckName(spec.TicketKey()); err != nil {
+		return Spec{}, fmt.Errorf("the run spec's ticket: %w", err)
+	}
+	if spec.Image == "" || strings.HasPrefix(spec.Image, "-") {
+		return Spec{}, errors.New("the run spec names no image")
+	}
+	if spec.Limits.CPUs <= 0 || spec.Limits.MemoryMB <= 0 {
+		return Spec{}, errors.New("the run spec has no limits")
+	}
+	for _, hash := range spec.Caches {
+		if err := CheckName(hash); err != nil {
+			return Spec{}, fmt.Errorf("the run spec's cache: %w", err)
+		}
+	}
+	for _, name := range spec.SecretNames() {
+		if !IsVariableName(name) {
+			return Spec{}, fmt.Errorf("the run spec's secret %q is not a variable name", name)
+		}
+	}
+	return spec, nil
+}
+
+// TicketKey is the ticket's key, which names its sandbox: "<repo_key>-<issue_id>".
+func (s Spec) TicketKey() string {
+	if s.Ticket.RepoKey == "" || s.Ticket.IssueID == "" {
+		return ""
+	}
+	return s.Ticket.RepoKey + "-" + s.Ticket.IssueID
+}
+
+// SecretNames are the credentials the spec names and the repository's secrets, sorted, each once:
+// the variables the runner gets beside the run token.
+func (s Spec) SecretNames() []string {
+	seen := map[string]bool{}
+	var names []string
+	for _, name := range append(append([]string(nil), s.Credentials...), s.Manifest.Toolchain.Secrets...) {
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Allowlist is what the run's sandbox may reach (egress.Allowlist): the base, Symphony at the
+// spec's api_url, the registries of the manifest's runtimes, then the spec's egress and the
+// manifest's network.
+func (s Spec) Allowlist() []string {
+	runtimes := make([]string, 0, len(s.Manifest.Toolchain.Runtimes))
+	for runtime := range s.Manifest.Toolchain.Runtimes {
+		runtimes = append(runtimes, runtime)
+	}
+	sort.Strings(runtimes)
+	extra := append(append([]string(nil), s.Egress...), s.Manifest.Toolchain.Network...)
+	return egress.Allowlist(s.APIURL, runtimes, extra)
+}
+
+var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// CheckName refuses a name that is not safe as a file name and a Docker object's name.
+func CheckName(name string) error {
+	if !safeName.MatchString(name) || len(name) > 128 {
+		return fmt.Errorf("%q is not a safe name", name)
+	}
+	return nil
+}
+
+var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// IsVariableName says whether name is an environment variable's name.
+func IsVariableName(name string) bool { return variableName.MatchString(name) }

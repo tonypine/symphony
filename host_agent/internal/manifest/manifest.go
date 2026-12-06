@@ -34,12 +34,14 @@ const (
 )
 
 // Report is what the agent says after each pass: the manifest it applied, how each service is
-// (keyed "project/service"), what the machine is and how loaded it is, and why a pass failed.
+// (keyed "project/service"), what the machine is and how loaded it is, its slots for runs, and why
+// a pass failed.
 type Report struct {
 	Status         string            `json:"status"`
 	HostManifestID string            `json:"host_manifest_id,omitempty"`
 	Services       map[string]string `json:"services"`
 	Machine        Machine           `json:"machine"`
+	Capacity       *Capacity         `json:"capacity,omitempty"`
 	AgentVersion   string            `json:"agent_version"`
 	Error          string            `json:"error,omitempty"`
 }
@@ -52,4 +54,10 @@ type Machine struct {
 	CPUPercent float64 `json:"cpu_percent"`
 	RAMUsedMB  float64 `json:"ram_used_mb"`
 	DiskUsedGB float64 `json:"disk_used_gb"`
+}
+
+// Capacity is how many tickets' sandboxes the host takes, and how many it holds.
+type Capacity struct {
+	SlotsTotal int `json:"slots_total"`
+	SlotsUsed  int `json:"slots_used"`
 }

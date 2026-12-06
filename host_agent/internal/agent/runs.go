@@ -1,0 +1,275 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// The command types of the host's command stream.
+const (
+	commandRunStart  = "run.start"
+	commandRunStop   = "run.stop"
+	commandRunRemove = "run.remove"
+	commandAnswer    = "answer"
+)
+
+// runTokenVariable is the variable the runner reads its run token from.
+const runTokenVariable = "SYMPHONY_RUN_TOKEN"
+
+// RunSecretSource answers the value of the secret name for run runID.
+type RunSecretSource func(ctx context.Context, runID, name string) (string, error)
+
+// Runs carries out the commands of the host's command stream on the host's sandboxes: run.start
+// makes the ticket's sandbox and starts the run's runner in it, run.stop stops the runner and
+// keeps the sandbox, run.remove deletes the sandbox, and an answer goes to the runner's control
+// socket once.
+//
+// What it knows of its runs is in Dir, so it outlives the agent: runs/<run id> holds the run's
+// ticket, tickets/<ticket> the ticket's latest run, specs/<ticket> that run's spec (which holds no
+// secret). A ticket in tickets/ holds a slot.
+type Runs struct {
+	// Sandboxes is the driver of the host's kind; nil refuses every command.
+	Sandboxes sandbox.Driver
+	Secret    RunSecretSource
+	Dir       string
+	Log       *log.Logger
+
+	mu sync.Mutex
+	// answered are the questions whose answer reached their runner.
+	answered map[string]bool
+}
+
+// startCommand is what run.start carries beside its type: the run spec as Symphony built it and
+// the run's token.
+type startCommand struct {
+	Spec     json.RawMessage `json:"spec"`
+	RunToken string          `json:"run_token"`
+}
+
+// answerCommand is what an answer carries.
+type answerCommand struct {
+	QuestionID string          `json:"question_id"`
+	Answer     json.RawMessage `json:"answer"`
+}
+
+// Handle carries out command; a nil error accepts it.
+func (r *Runs) Handle(ctx context.Context, command commands.Command) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Sandboxes == nil {
+		return errors.New("this host has no sandbox driver")
+	}
+	switch command.Type {
+	case commandRunStart:
+		return r.start(ctx, command)
+	case commandRunStop:
+		return r.onTicket(ctx, command, r.Sandboxes.Stop)
+	case commandRunRemove:
+		return r.onTicket(ctx, command, r.remove)
+	case commandAnswer:
+		return r.answer(ctx, command)
+	default:
+		return fmt.Errorf("unknown command type %q", command.Type)
+	}
+}
+
+func (r *Runs) start(ctx context.Context, command commands.Command) error {
+	var fields startCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil {
+		return fmt.Errorf("unreadable run.start: %w", err)
+	}
+	if len(fields.Spec) == 0 || fields.RunToken == "" {
+		return errors.New("run.start carries no spec or no run token")
+	}
+	spec, err := sandbox.ParseSpec(fields.Spec)
+	if err != nil {
+		return err
+	}
+	if spec.RunID != command.RunID {
+		return fmt.Errorf("run.start for run %s carries the spec of run %s", command.RunID, spec.RunID)
+	}
+	env := map[string]string{runTokenVariable: fields.RunToken}
+	for _, name := range spec.SecretNames() {
+		value, err := r.Secret(ctx, spec.RunID, name)
+		if err != nil {
+			return fmt.Errorf("secret %s: %w", name, err)
+		}
+		env[name] = value
+	}
+	box, err := r.Sandboxes.Create(ctx, spec)
+	if err != nil {
+		return fmt.Errorf("sandbox %s: %w", spec.TicketKey(), err)
+	}
+	if err := r.record(spec.RunID, box.Ticket, fields.Spec); err != nil {
+		return err
+	}
+	if err := r.Sandboxes.StartRunner(ctx, box, sandbox.RunStart{Spec: fields.Spec, Env: env}); err != nil {
+		return fmt.Errorf("runner of %s: %w", spec.RunID, err)
+	}
+	r.Log.Printf("run %s started in sandbox %s", spec.RunID, box.Ticket)
+	return nil
+}
+
+// onTicket does action on the sandbox of command's run; a run the agent does not know has no
+// sandbox to act on, and is done.
+func (r *Runs) onTicket(ctx context.Context, command commands.Command, action func(context.Context, sandbox.Sandbox) error) error {
+	ticket, ok := r.ticketOf(command.RunID)
+	if !ok {
+		r.Log.Printf("%s for run %s: no sandbox on this host", command.Type, command.RunID)
+		return nil
+	}
+	if err := action(ctx, sandbox.Sandbox{Ticket: ticket}); err != nil {
+		return fmt.Errorf("%s of sandbox %s: %w", command.Type, ticket, err)
+	}
+	r.Log.Printf("%s for run %s done in sandbox %s", command.Type, command.RunID, ticket)
+	return nil
+}
+
+func (r *Runs) remove(ctx context.Context, box sandbox.Sandbox) error {
+	if err := r.Sandboxes.Remove(ctx, box); err != nil {
+		return err
+	}
+	return r.forget(box.Ticket)
+}
+
+// answer delivers an answer to its run's runner once. An answer no runner will take (a run the
+// agent does not know, one its ticket moved on from, a sandbox with no runner) is dropped and
+// accepted, so Symphony does not send it again.
+func (r *Runs) answer(ctx context.Context, command commands.Command) error {
+	var fields answerCommand
+	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.QuestionID == "" {
+		return errors.New("an answer without a question_id")
+	}
+	if r.answered[fields.QuestionID] {
+		return nil
+	}
+	ticket, ok := r.ticketOf(command.RunID)
+	if !ok || r.latestRun(ticket) != command.RunID {
+		return r.drop(fields.QuestionID, command.RunID, "no runner of the run on this host")
+	}
+	box := sandbox.Sandbox{Ticket: ticket}
+	state, err := r.Sandboxes.Health(ctx, box)
+	if err != nil {
+		return err
+	}
+	if state != sandbox.StateRunning {
+		return r.drop(fields.QuestionID, command.RunID, "the sandbox is "+string(state))
+	}
+	message := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: fields.QuestionID, Answer: fields.Answer}
+	if err := r.Sandboxes.Deliver(ctx, box, message); err != nil {
+		return fmt.Errorf("answer %s: %w", fields.QuestionID, err)
+	}
+	r.markAnswered(fields.QuestionID)
+	r.Log.Printf("answer %s delivered to run %s", fields.QuestionID, command.RunID)
+	return nil
+}
+
+func (r *Runs) drop(questionID, runID, why string) error {
+	r.Log.Printf("answer %s for run %s dropped: %s", questionID, runID, why)
+	r.markAnswered(questionID)
+	return nil
+}
+
+func (r *Runs) markAnswered(questionID string) {
+	if r.answered == nil {
+		r.answered = map[string]bool{}
+	}
+	r.answered[questionID] = true
+}
+
+// SlotsUsed is the number of tickets with a sandbox on this host. It reads Dir without waiting for
+// a command being carried out (a sandbox's image may take minutes to pull).
+func (r *Runs) SlotsUsed() int {
+	entries, err := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	if err != nil {
+		return 0
+	}
+	return len(entries)
+}
+
+// Restore sets up again the sandboxes of the tickets the agent holds, from their latest specs, as
+// the agent starts: their egress lives in the agent's process, and a host's restart stops them.
+func (r *Runs) Restore(ctx context.Context) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Sandboxes == nil {
+		return
+	}
+	tickets, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, ticket := range tickets {
+		data, err := os.ReadFile(filepath.Join(r.Dir, "specs", ticket.Name()))
+		if err == nil {
+			var spec sandbox.Spec
+			if spec, err = sandbox.ParseSpec(data); err == nil {
+				_, err = r.Sandboxes.Create(ctx, spec)
+			}
+		}
+		if err != nil {
+			r.Log.Printf("sandbox %s not restored: %v", ticket.Name(), err)
+		}
+	}
+}
+
+func (r *Runs) record(runID, ticket string, spec []byte) error {
+	for _, dir := range []string{"runs", "tickets", "specs"} {
+		if err := os.MkdirAll(filepath.Join(r.Dir, dir), 0o700); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, "runs", runID), []byte(ticket), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(r.Dir, "specs", ticket), spec, 0o600); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(r.Dir, "tickets", ticket), []byte(runID), 0o600)
+}
+
+// forget deletes what the agent knew of the ticket and its runs.
+func (r *Runs) forget(ticket string) error {
+	runs, _ := os.ReadDir(filepath.Join(r.Dir, "runs"))
+	for _, run := range runs {
+		if known, _ := r.ticketOf(run.Name()); known == ticket {
+			if err := os.Remove(filepath.Join(r.Dir, "runs", run.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	for _, dir := range []string{"specs", "tickets"} {
+		if err := os.Remove(filepath.Join(r.Dir, dir, ticket)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runs) ticketOf(runID string) (string, bool) {
+	if sandbox.CheckName(runID) != nil {
+		return "", false
+	}
+	return readName(filepath.Join(r.Dir, "runs", runID))
+}
+
+func (r *Runs) latestRun(ticket string) string {
+	runID, _ := readName(filepath.Join(r.Dir, "tickets", ticket))
+	return runID
+}
+
+func readName(path string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	name := strings.TrimSpace(string(data))
+	return name, sandbox.CheckName(name) == nil
+}

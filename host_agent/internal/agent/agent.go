@@ -1,6 +1,7 @@
 // Package agent is the host agent's life: enrol once with the token cloud-init left, then every
-// interval fetch the manifest, converge the machine on it and report; beside that loop, hold the
-// host's command stream open and hand each command to the driver of the host's runs.
+// interval fetch the manifest, converge the machine on it and report, with the host's capacity for
+// runs; beside that loop, hold the host's command stream open and carry out each command on the
+// host's sandboxes (Runs).
 package agent
 
 import (
@@ -16,10 +17,12 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/state"
 )
 
@@ -34,30 +37,18 @@ type Agent struct {
 	Hostname func() (string, error)
 	Docker   apply.Runner
 	Machine  interface{ Read() machine.Figures }
-	// Driver carries out the commands Symphony sends the runs placed on this host; nil refuses
-	// them all (NoDriver).
-	Driver Driver
-	Log    *log.Logger
+	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
+	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
+	Sandboxes sandbox.Driver
+	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
+	MaxSlots int
+	Log      *log.Logger
 
 	client        *channel.Client
 	commandStream *commands.Stream
+	runs          *Runs
 	applier       apply.Applier
 	lastManifest  string
-}
-
-// Driver carries out the commands of the host's command stream. A nil error accepts the command,
-// which is then acked; an error refuses it, and it is logged and not acked.
-type Driver interface {
-	Handle(command commands.Command) error
-}
-
-// NoDriver refuses every command: the agent runs no runs yet. Symphony keeps what it refuses, so an
-// agent with a driver gets it at its start.
-type NoDriver struct{}
-
-// Handle refuses command.
-func (NoDriver) Handle(command commands.Command) error {
-	return fmt.Errorf("this agent has no driver for %s commands yet", command.Type)
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -66,15 +57,12 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.Start(ctx); err != nil {
 		return err
 	}
-	driver := a.Driver
-	if driver == nil {
-		driver = NoDriver{}
-	}
+	a.runs.Restore(ctx)
 	var stream sync.WaitGroup
 	stream.Add(1)
 	go func() {
 		defer stream.Done()
-		_ = a.commandStream.Run(ctx, driver.Handle)
+		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.runs.Handle(ctx, command) })
 	}()
 	defer stream.Wait()
 	for {
@@ -115,6 +103,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 	a.client = channel.New(url, enrolled.Credential)
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
+	a.runs = &Runs{Sandboxes: a.Sandboxes, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log}
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil
@@ -204,6 +193,10 @@ func Status(services map[string]string) (status, cause string) {
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
+	report.Capacity = &manifest.Capacity{
+		SlotsTotal: capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB),
+		SlotsUsed:  a.runs.SlotsUsed(),
+	}
 	report.AgentVersion = a.Version
 	if err := a.client.Report(ctx, report); err != nil {
 		a.Log.Printf("report: %v", err)

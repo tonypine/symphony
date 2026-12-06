@@ -1,0 +1,414 @@
+package docker
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// fakeDocker is a `docker` on PATH that keeps every command line in $FAKE_DOCKER_STATE/argv and
+// holds containers and networks as JSON files there. `exec -d` keeps the values of the variables
+// it is told to pass (-e NAME) in exec-env; the spec written through `exec -i` goes to spec.
+const fakeDocker = `#!/bin/sh
+state="$FAKE_DOCKER_STATE"
+printf '%s\n' "$*" >> "$state/argv"
+for argument; do last="$argument"; done
+case "$1 $2" in
+"container inspect")
+  [ -f "$state/container-$last" ] || { echo "Error: No such container: $last" >&2; exit 1; }
+  status=$(cat "$state/container-$last")
+  printf '[{"State":{"Status":"%s"},"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$last"
+  exit 0 ;;
+"network inspect")
+  [ -f "$state/network-$last" ] || { echo "Error: network $last not found" >&2; exit 1; }
+  echo '[{"IPAM":{"Config":[{"Subnet":"172.30.0.0/16","Gateway":"127.0.0.1"}]}}]'
+  exit 0 ;;
+"network create") touch "$state/network-$last"; exit 0 ;;
+"network rm") rm -f "$state/network-$last"; exit 0 ;;
+"volume create"|"volume rm") exit 0 ;;
+esac
+case "$1" in
+create)
+  name=""; previous=""
+  for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
+  echo created > "$state/container-$name"; exit 0 ;;
+start) echo running > "$state/container-$last"; exit 0 ;;
+rm) rm -f "$state/container-$last"; exit 0 ;;
+exec)
+  case "$*" in
+  *" -i "*) cat > "$state/spec"; echo /tmp/tmp.spec; exit 0 ;;
+  *" -d "*)
+    previous=""
+    for argument; do
+      [ "$previous" = "-e" ] && echo "$argument=$(printenv "$argument")" >> "$state/exec-env"
+      previous="$argument"
+    done
+    exit 0 ;;
+  esac ;;
+esac
+echo "fake docker: unexpected $*" >&2
+exit 1
+`
+
+type fixture struct {
+	driver  *Driver
+	proxy   *egress.Proxy
+	state   string
+	control string
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	state := t.TempDir()
+	t.Setenv("FAKE_DOCKER_STATE", state)
+	// A Unix socket's path is short: macOS's temporary folders are too deep for one.
+	control, err := os.MkdirTemp("/tmp", "sbx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(control) })
+	proxy := egress.New(log.New(io.Discard, "", 0))
+	t.Cleanup(func() { proxy.Close() })
+	driver := New(proxy)
+	driver.ControlRoot = control
+	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
+	driver.ProxyPort = 0
+	return fixture{driver: driver, proxy: proxy, state: state, control: control}
+}
+
+func (f fixture) commandLines(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.state, "argv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// linesStarting are the command lines that start with prefix.
+func (f fixture) linesStarting(t *testing.T, prefix string) []string {
+	t.Helper()
+	var lines []string
+	for _, line := range f.commandLines(t) {
+		if strings.HasPrefix(line, prefix) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+const specJSON = `{
+  "protocol": 1,
+  "run_id": "run-1",
+  "ticket": {"repo_key": "formbricks", "issue_id": "SY-1", "identifier": "SY-1"},
+  "image": "ghcr.io/tonypine/symphony-run:abc",
+  "limits": {"cpus": 2, "memory_mb": 4096},
+  "egress": ["cdn.example.com"],
+  "credentials": ["CLAUDE_CODE_OAUTH_TOKEN"],
+  "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1",
+  "caches": ["abc123"],
+  "manifest": {"version": 5, "toolchain": {"runtimes": {"node": "24"}, "secrets": ["DATABASE_URL"], "network": ["registry.example.com"]}}
+}`
+
+func parsedSpec(t *testing.T) sandbox.Spec {
+	t.Helper()
+	spec, err := sandbox.ParseSpec([]byte(specJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spec
+}
+
+func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+
+	first, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second || first.Ticket != "formbricks-SY-1" {
+		t.Fatalf("sandboxes %+v %+v", first, second)
+	}
+
+	creates := f.linesStarting(t, "create ")
+	if len(creates) != 1 {
+		t.Fatalf("create ran %d times: %v", len(creates), f.commandLines(t))
+	}
+	create := creates[0]
+	for _, want := range []string{
+		"--name symphony-sbx-formbricks-SY-1 ",
+		"--cpus 2 ",
+		"--memory 4096m ",
+		"--network symphony-sbx-formbricks-SY-1-net ",
+		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ",
+		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",
+		"--mount type=bind,src=" + filepath.Join(f.driver.CacheRoot, "abc123") + ",dst=/cache/abc123 ",
+		"-e HTTPS_PROXY=http://127.0.0.1:",
+		"ghcr.io/tonypine/symphony-run:abc infinity",
+	} {
+		if !strings.Contains(create+" ", want) {
+			t.Errorf("create lacks %q: %s", want, create)
+		}
+	}
+	if strings.Contains(create, "CLAUDE") || strings.Contains(create, "SYMPHONY_RUN_TOKEN") || strings.Contains(create, "DATABASE_URL") {
+		t.Fatalf("a credential is in the container's config: %s", create)
+	}
+	networks := f.linesStarting(t, "network create ")
+	if len(networks) != 1 || !strings.Contains(networks[0], "--internal") {
+		t.Fatalf("network create %v", networks)
+	}
+	if starts := f.linesStarting(t, "start "); len(starts) != 1 {
+		t.Fatalf("start %v", starts)
+	}
+
+	// The proxy lets the container reach its allowlist and nothing else.
+	for target, want := range map[string]bool{
+		"api.anthropic.com:443":        true,
+		"symphony.tail.ts.net:443":     true,
+		"registry.npmjs.org:443":       true,
+		"registry.example.com:443":     true,
+		"cdn.example.com:443":          true,
+		"example.com:443":              false,
+		"repo.hex.pm:443":              false,
+		"api.anthropic.com:443 ignore": false,
+	} {
+		if got := f.proxy.Allows("172.30.0.2", target); got != want {
+			t.Errorf("%s: %v", target, got)
+		}
+	}
+	if f.proxy.Allows("172.30.0.3", "api.anthropic.com:443") {
+		t.Error("another source is allowed")
+	}
+}
+
+func TestCreateStartsAStoppedSandboxAgain(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
+		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+}
+
+func TestStartRunnerWritesTheSpecAndPassesCredentialsOnlyThroughTheExecEnvironment(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := sandbox.RunStart{
+		Spec: []byte(specJSON),
+		Env:  map[string]string{"SYMPHONY_RUN_TOKEN": "rt-value", "CLAUDE_CODE_OAUTH_TOKEN": "sk-value", "DATABASE_URL": "pg-value"},
+	}
+	if err := f.driver.StartRunner(ctx, box, start); err != nil {
+		t.Fatal(err)
+	}
+
+	written, _ := os.ReadFile(filepath.Join(f.state, "spec"))
+	if string(written) != specJSON {
+		t.Fatalf("spec written %q", written)
+	}
+	writes := f.linesStarting(t, "exec -i ")
+	if len(writes) != 1 || !strings.Contains(writes[0], "umask 077") {
+		t.Fatalf("spec write %v", writes)
+	}
+
+	runs := f.linesStarting(t, "exec -d ")
+	if len(runs) != 1 {
+		t.Fatalf("exec -d %v", runs)
+	}
+	want := "exec -d -e CLAUDE_CODE_OAUTH_TOKEN -e DATABASE_URL -e SYMPHONY_RUN_TOKEN symphony-sbx-formbricks-SY-1 symphony_runner start --spec /tmp/tmp.spec --control /run/symphony/control.sock"
+	if runs[0] != want {
+		t.Fatalf("exec -d\n got %s\nwant %s", runs[0], want)
+	}
+	for _, line := range f.commandLines(t) {
+		if strings.Contains(line, "-value") {
+			t.Fatalf("a credential's value is on a command line: %s", line)
+		}
+	}
+	env, _ := os.ReadFile(filepath.Join(f.state, "exec-env"))
+	if string(env) != "CLAUDE_CODE_OAUTH_TOKEN=sk-value\nDATABASE_URL=pg-value\nSYMPHONY_RUN_TOKEN=rt-value\n" {
+		t.Fatalf("exec env %q", env)
+	}
+}
+
+func TestStartRunnerRefusesAVariableNameThatIsNotOne(t *testing.T) {
+	f := setup(t)
+	box, _ := f.driver.Create(context.Background(), parsedSpec(t))
+	err := f.driver.StartRunner(context.Background(), box, sandbox.RunStart{Spec: []byte(specJSON), Env: map[string]string{"A B": "x"}})
+	if err == nil || len(f.linesStarting(t, "exec -d ")) != 0 {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// listen is the runner's control socket in the ticket's folder: it answers the lines it reads.
+func listen(t *testing.T, f fixture, ticket string) <-chan string {
+	t.Helper()
+	dir := filepath.Join(f.control, ticket)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(dir, "control.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	lines := make(chan string, 8)
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			scanner := bufio.NewScanner(connection)
+			for scanner.Scan() {
+				lines <- scanner.Text()
+			}
+			connection.Close()
+		}
+	}()
+	return lines
+}
+
+func receive(t *testing.T, lines <-chan string) string {
+	t.Helper()
+	select {
+	case line := <-lines:
+		return line
+	case <-time.After(2 * time.Second):
+		t.Fatal("nothing reached the control socket")
+		return ""
+	}
+}
+
+func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
+	f := setup(t)
+	lines := listen(t, f, "formbricks-SY-1")
+	box := sandbox.Sandbox{Ticket: "formbricks-SY-1"}
+	answer := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: "q-1", Answer: json.RawMessage(`{"text":"yes","option":null,"label":"Yes"}`)}
+	if err := f.driver.Deliver(context.Background(), box, answer); err != nil {
+		t.Fatal(err)
+	}
+	if line := receive(t, lines); line != `{"type":"answer","question_id":"q-1","answer":{"text":"yes","option":null,"label":"Yes"}}` {
+		t.Fatalf("line %s", line)
+	}
+
+	if err := f.driver.Stop(context.Background(), box); err != nil {
+		t.Fatal(err)
+	}
+	if line := receive(t, lines); line != `{"type":"stop"}` {
+		t.Fatalf("stop line %s", line)
+	}
+	if _, err := os.ReadFile(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatal("stop ran docker: it keeps the sandbox")
+	}
+}
+
+func TestDeliverWithoutARunnerFailsAndStopIsDone(t *testing.T) {
+	f := setup(t)
+	box := sandbox.Sandbox{Ticket: "formbricks-SY-1"}
+	if err := f.driver.Deliver(context.Background(), box, sandbox.ControlMessage{Type: sandbox.ControlStop}); err == nil {
+		t.Fatal("delivered to no runner")
+	}
+	if err := f.driver.Stop(context.Background(), box); err != nil {
+		t.Fatalf("stop with no runner: %v", err)
+	}
+}
+
+func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := listen(t, f, box.Ticket)
+	if err := f.driver.Remove(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if line := receive(t, lines); line != `{"type":"cancel"}` {
+		t.Fatalf("line %s", line)
+	}
+	for _, want := range []string{
+		"rm -f symphony-sbx-formbricks-SY-1",
+		"network rm symphony-sbx-formbricks-SY-1-net",
+		"volume rm symphony-sbx-formbricks-SY-1-work",
+	} {
+		if len(f.linesStarting(t, want)) != 1 {
+			t.Errorf("no %q in %v", want, f.commandLines(t))
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.control, box.Ticket)); !os.IsNotExist(err) {
+		t.Fatal("the control folder is still there")
+	}
+	if f.proxy.Allows("172.30.0.2", "api.anthropic.com:443") {
+		t.Fatal("the removed sandbox still reaches out")
+	}
+	// Removing what is gone is done.
+	if err := f.driver.Remove(ctx, box); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := f.driver.Health(ctx, box); err != nil || state != sandbox.StateMissing {
+		t.Fatalf("health %s %v", state, err)
+	}
+}
+
+func TestHealthIsTheContainerAndTheRunner(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box := sandbox.Sandbox{Ticket: "formbricks-SY-1"}
+	if state, err := f.driver.Health(ctx, box); err != nil || state != sandbox.StateMissing {
+		t.Fatalf("missing: %s %v", state, err)
+	}
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateIdle {
+		t.Fatalf("idle: %s", state)
+	}
+	listen(t, f, box.Ticket)
+	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateRunning {
+		t.Fatalf("running: %s", state)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	if state, _ := f.driver.Health(ctx, box); state != sandbox.StateStopped {
+		t.Fatalf("stopped: %s", state)
+	}
+}
+
+func TestASandboxNameMustBeSafe(t *testing.T) {
+	f := setup(t)
+	for _, ticket := range []string{"", "../etc", "a/b", "-x", "a b"} {
+		if _, err := f.driver.Health(context.Background(), sandbox.Sandbox{Ticket: ticket}); err == nil {
+			t.Errorf("%q accepted", ticket)
+		}
+	}
+}

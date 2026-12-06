@@ -1,0 +1,220 @@
+package egress
+
+import (
+	"bufio"
+	"context"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// upstream is a fake internet: every dial reaches one echo server, and the dialed addresses are kept.
+type upstream struct {
+	mu     sync.Mutex
+	dialed []string
+	echo   net.Listener
+}
+
+func newUpstream(t *testing.T) *upstream {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer connection.Close()
+				_, _ = io.Copy(connection, connection)
+			}()
+		}
+	}()
+	return &upstream{echo: listener}
+}
+
+func (u *upstream) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	u.mu.Lock()
+	u.dialed = append(u.dialed, address)
+	u.mu.Unlock()
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, network, u.echo.Addr().String())
+}
+
+func (u *upstream) addresses() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]string(nil), u.dialed...)
+}
+
+func serve(t *testing.T, proxy *Proxy) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = proxy.Serve(listener) }()
+	t.Cleanup(func() { listener.Close() })
+	return listener.Addr().String()
+}
+
+// connect sends CONNECT target through the proxy and answers the status and, when it is open,
+// the connection.
+func connect(t *testing.T, address, target string) (int, net.Conn) {
+	t.Helper()
+	connection, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(connection, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\n\r\n")
+	reader := bufio.NewReader(connection)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		connection.Close()
+		return response.StatusCode, nil
+	}
+	return response.StatusCode, connection
+}
+
+func newProxy(t *testing.T, u *upstream) (*Proxy, *strings.Builder) {
+	t.Helper()
+	var logs strings.Builder
+	proxy := New(log.New(&logs, "", 0))
+	proxy.Dial = u.dial
+	return proxy, &logs
+}
+
+func TestTheProxyAllowsOnlyTheSourcesAllowlist(t *testing.T) {
+	u := newUpstream(t)
+	proxy, logs := newProxy(t, u)
+	proxy.Allow("127.0.0.1", []string{"api.anthropic.com", "symphony.tail.ts.net:8443"})
+	address := serve(t, proxy)
+
+	if status, _ := connect(t, address, "example.com:443"); status != http.StatusForbidden {
+		t.Fatalf("example.com: %d", status)
+	}
+	// A host on the list, on another port than the one it is allowed on.
+	if status, _ := connect(t, address, "api.anthropic.com:22"); status != http.StatusForbidden {
+		t.Fatalf("api.anthropic.com:22: %d", status)
+	}
+	if status, _ := connect(t, address, "symphony.tail.ts.net:443"); status != http.StatusForbidden {
+		t.Fatalf("symphony on 443: %d", status)
+	}
+
+	status, tunnel := connect(t, address, "API.Anthropic.com:443")
+	if status != http.StatusOK {
+		t.Fatalf("api.anthropic.com: %d", status)
+	}
+	_, _ = io.WriteString(tunnel, "hello\n")
+	line, err := bufio.NewReader(tunnel).ReadString('\n')
+	tunnel.Close()
+	if err != nil || line != "hello\n" {
+		t.Fatalf("tunnel: %q %v", line, err)
+	}
+	if status, tunnel := connect(t, address, "symphony.tail.ts.net:8443"); status != http.StatusOK {
+		t.Fatalf("symphony: %d", status)
+	} else {
+		tunnel.Close()
+	}
+
+	if got := u.addresses(); !reflect.DeepEqual(got, []string{"api.anthropic.com:443", "symphony.tail.ts.net:8443"}) {
+		t.Fatalf("dialed %v", got)
+	}
+	if !strings.Contains(logs.String(), "egress: refused 127.0.0.1 → example.com:443") {
+		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+func TestASourceWithNoAllowlistReachesNothingAndForgetEndsOne(t *testing.T) {
+	u := newUpstream(t)
+	proxy, _ := newProxy(t, u)
+	address := serve(t, proxy)
+
+	if status, _ := connect(t, address, "api.anthropic.com:443"); status != http.StatusForbidden {
+		t.Fatalf("unknown source: %d", status)
+	}
+	proxy.Allow("127.0.0.1", []string{"api.anthropic.com"})
+	proxy.Forget("127.0.0.1")
+	if status, _ := connect(t, address, "api.anthropic.com:443"); status != http.StatusForbidden {
+		t.Fatalf("forgotten source: %d", status)
+	}
+	if len(u.addresses()) != 0 {
+		t.Fatalf("dialed %v", u.addresses())
+	}
+}
+
+func TestTheProxyRefusesAnythingButConnect(t *testing.T) {
+	u := newUpstream(t)
+	proxy, _ := newProxy(t, u)
+	proxy.Allow("127.0.0.1", []string{"api.anthropic.com"})
+	address := serve(t, proxy)
+
+	response, err := http.Get("http://" + address + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: %d", response.StatusCode)
+	}
+}
+
+func TestAWildcardAllowsTheDomainsUnderIt(t *testing.T) {
+	proxy := New(log.New(io.Discard, "", 0))
+	proxy.Allow("10.0.0.2", []string{"*.githubusercontent.com"})
+	cases := map[string]bool{
+		"objects.githubusercontent.com:443": true,
+		"githubusercontent.com:443":         false,
+		"evilgithubusercontent.com:443":     false,
+		"objects.githubusercontent.com:80":  false,
+	}
+	for target, want := range cases {
+		if got := proxy.Allows("10.0.0.2", target); got != want {
+			t.Errorf("%s: %v", target, got)
+		}
+	}
+}
+
+func TestListenIsOncePerAddress(t *testing.T) {
+	proxy := New(log.New(io.Discard, "", 0))
+	defer proxy.Close()
+	first, err := proxy.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := proxy.Listen("127.0.0.1:0")
+	if err != nil || second != first {
+		t.Fatalf("second listen %s %v", second, err)
+	}
+	if len(proxy.listeners) != 1 {
+		t.Fatalf("listeners %d", len(proxy.listeners))
+	}
+}
+
+func TestTheBaseAllowlistAndTheRuntimesRegistries(t *testing.T) {
+	hosts := Allowlist("https://symphony.tail.ts.net/api/v1/runs/run-1", []string{"node", "elixir"}, []string{"cdn.example.com"})
+	want := []string{
+		"api.anthropic.com", "statsig.anthropic.com", "github.com", "objects.githubusercontent.com",
+		"symphony.tail.ts.net:443",
+		"registry.npmjs.org", "hex.pm", "repo.hex.pm",
+		"cdn.example.com",
+	}
+	if !reflect.DeepEqual(hosts, want) {
+		t.Fatalf("allowlist %v", hosts)
+	}
+	if hosts := Allowlist("http://symphony:4000/api", []string{"go"}, nil); !reflect.DeepEqual(hosts[4:], []string{"symphony:4000", "proxy.golang.org"}) {
+		t.Fatalf("allowlist %v", hosts)
+	}
+}

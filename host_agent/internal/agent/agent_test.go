@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
-	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/state"
@@ -71,7 +70,11 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/agent/manifest":
 		_, _ = w.Write([]byte(s.manifest))
 	case "/agent/secrets":
-		s.secrets = append(s.secrets, r.URL.Query().Get("name"))
+		name := r.URL.Query().Get("name")
+		if run := r.URL.Query().Get("run_id"); run != "" {
+			name = run + " " + name
+		}
+		s.secrets = append(s.secrets, name)
 		_, _ = w.Write([]byte(`{"value":"pw"}`))
 	case "/agent/commands/41/ack", "/agent/commands/42/ack":
 		s.acks = append(s.acks, r.URL.Path)
@@ -246,33 +249,15 @@ func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
 	}
 }
 
-// driver keeps the commands it is handed.
-type driver struct {
-	mu      sync.Mutex
-	handled []commands.Command
-}
+var twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\",\"run_token\":\"rt\",\"spec\":" + runSpec + "}\n\n" +
+	"id: 42\ndata: {\"id\":42,\"type\":\"answer\",\"run_id\":\"run-1\",\"question_id\":\"q-1\",\"answer\":{\"text\":\"yes\"}}\n\n"
 
-func (d *driver) Handle(command commands.Command) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.handled = append(d.handled, command)
-	return nil
-}
-
-func (d *driver) count() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.handled)
-}
-
-const twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\"}\n\n" +
-	"id: 42\ndata: {\"id\":42,\"type\":\"answer\",\"run_id\":\"run-1\",\"question_id\":\"q-1\"}\n\n"
-
-func TestRunHandsTheCommandStreamToTheDriverBesideTheManifestLoop(t *testing.T) {
+func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCapacity(t *testing.T) {
 	fake := &symphony{manifest: oneProject, commands: twoCommands}
-	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
-	d := &driver{}
-	a.Driver = d
+	a, logs := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
+	d := &sandboxes{}
+	a.Sandboxes = d
+	a.MaxSlots = 4
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -280,13 +265,21 @@ func TestRunHandsTheCommandStreamToTheDriverBesideTheManifestLoop(t *testing.T) 
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		fake.mu.Lock()
-		acked, reported := len(fake.acks), len(fake.reports)
+		acked := len(fake.acks)
+		var last manifest.Report
+		if len(fake.reports) > 0 {
+			last = fake.reports[len(fake.reports)-1]
+		}
 		fake.mu.Unlock()
-		if acked == 2 && reported > 0 && d.count() == 2 {
+		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 {
+			// 4 CPUs and 8 GB: two slots, one held by the ticket.
+			if last.Capacity.SlotsTotal != 2 {
+				t.Fatalf("capacity %+v", last.Capacity)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("acks %d, reports %d, handled %d", acked, reported, d.count())
+			t.Fatalf("acks %d, last report %+v, logs %q", acked, last, logs.String())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -294,12 +287,30 @@ func TestRunHandsTheCommandStreamToTheDriverBesideTheManifestLoop(t *testing.T) 
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if d.handled[0].Type != "run.start" || d.handled[1].Type != "answer" {
-		t.Fatalf("handled %+v", d.handled)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	want := []string{"create formbricks-SY-1", "start formbricks-SY-1", "health formbricks-SY-1", "deliver formbricks-SY-1"}
+	if strings.Join(d.calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("calls %v", d.calls)
+	}
+	if d.started[0].Env["CLAUDE_CODE_OAUTH_TOKEN"] != "pw" || d.started[0].Env["SYMPHONY_RUN_TOKEN"] != "rt" {
+		t.Fatalf("env names %d", len(d.started[0].Env))
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	// The run's secrets are asked for the run; the manifest loop's beside them are the environments'.
+	var runSecrets []string
+	for _, name := range fake.secrets {
+		if strings.HasPrefix(name, "run-1 ") {
+			runSecrets = append(runSecrets, name)
+		}
+	}
+	if strings.Join(runSecrets, ",") != "run-1 CLAUDE_CODE_OAUTH_TOKEN,run-1 DATABASE_URL" {
+		t.Fatalf("secrets %v", fake.secrets)
 	}
 }
 
-func TestWithoutADriverEveryCommandIsRefusedAndNotAcked(t *testing.T) {
+func TestWithoutSandboxesEveryCommandIsRefusedAndNotAcked(t *testing.T) {
 	fake := &symphony{manifest: oneProject, commands: twoCommands}
 	a, logs := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -309,7 +320,7 @@ func TestWithoutADriverEveryCommandIsRefusedAndNotAcked(t *testing.T) {
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.acks) != 0 || !strings.Contains(logs.String(), "command 41 (run.start, run run-1) refused: this agent has no driver for run.start commands yet") {
+	if len(fake.acks) != 0 || !strings.Contains(logs.String(), "command 41 (run.start, run run-1) refused: this host has no sandbox driver") {
 		t.Fatalf("acks %v logs %q", fake.acks, logs.String())
 	}
 }

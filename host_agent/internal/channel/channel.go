@@ -67,6 +67,17 @@ func (c *Client) Secret(ctx context.Context, name string) (string, error) {
 	return answer.Value, err
 }
 
+// RunSecret is the value of the secret `name` for run runID: a credential its spec names or one
+// of its repository's secrets.
+func (c *Client) RunSecret(ctx context.Context, runID, name string) (string, error) {
+	var answer struct {
+		Value string `json:"value"`
+	}
+	query := url.Values{"name": {name}, "run_id": {runID}}
+	err := c.do(ctx, http.MethodGet, "/secrets?"+query.Encode(), nil, true, &answer)
+	return answer.Value, err
+}
+
 // Report sends one pass's report.
 func (c *Client) Report(ctx context.Context, report manifest.Report) error {
 	return c.do(ctx, http.MethodPost, "/report", report, true, nil)

@@ -1,0 +1,346 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// sandboxes is a fake sandbox driver: it keeps what it is asked and answers the state it holds.
+type sandboxes struct {
+	mu        sync.Mutex
+	calls     []string
+	created   []sandbox.Spec
+	started   []sandbox.RunStart
+	delivered []sandbox.ControlMessage
+	state     sandbox.State
+	failWith  error
+}
+
+func (s *sandboxes) record(call string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, call)
+	return s.failWith
+}
+
+func (s *sandboxes) Create(_ context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
+	s.mu.Lock()
+	s.created = append(s.created, spec)
+	s.mu.Unlock()
+	return sandbox.Sandbox{Ticket: spec.TicketKey()}, s.record("create " + spec.TicketKey())
+}
+
+func (s *sandboxes) StartRunner(_ context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
+	s.mu.Lock()
+	s.started = append(s.started, start)
+	s.mu.Unlock()
+	return s.record("start " + box.Ticket)
+}
+
+func (s *sandboxes) Deliver(_ context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
+	if err := s.record("deliver " + box.Ticket); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.delivered = append(s.delivered, message)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *sandboxes) Stop(_ context.Context, box sandbox.Sandbox) error {
+	return s.record("stop " + box.Ticket)
+}
+
+func (s *sandboxes) Remove(_ context.Context, box sandbox.Sandbox) error {
+	return s.record("remove " + box.Ticket)
+}
+
+func (s *sandboxes) Health(_ context.Context, box sandbox.Sandbox) (sandbox.State, error) {
+	_ = s.record("health " + box.Ticket)
+	if s.state == "" {
+		return sandbox.StateRunning, nil
+	}
+	return s.state, nil
+}
+
+// secrets is a fake /agent/secrets: every name has the value "<name>-value" but MISSING.
+type secrets struct{ asked []string }
+
+func (s *secrets) fetch(_ context.Context, runID, name string) (string, error) {
+	s.asked = append(s.asked, runID+" "+name)
+	if name == "MISSING" {
+		return "", errors.New("GET /secrets: 404 not_found")
+	}
+	return name + "-value", nil
+}
+
+const runSpec = `{"run_id":"run-1","ticket":{"repo_key":"formbricks","issue_id":"SY-1"},"image":"run:abc","limits":{"cpus":2,"memory_mb":4096},"credentials":["CLAUDE_CODE_OAUTH_TOKEN"],"api_url":"https://symphony.tail.ts.net/api/v1/runs/run-1","manifest":{"toolchain":{"secrets":["DATABASE_URL"]}}}`
+
+func command(t *testing.T, fields map[string]any) commands.Command {
+	t.Helper()
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c commands.Command
+	_ = json.Unmarshal(data, &c)
+	c.Data = data
+	return c
+}
+
+func start(t *testing.T, runID, spec string) commands.Command {
+	return command(t, map[string]any{"id": 1, "type": "run.start", "run_id": runID, "spec": json.RawMessage(spec), "run_token": "rt-value"})
+}
+
+func answer(t *testing.T, runID, questionID string) commands.Command {
+	return command(t, map[string]any{"id": 2, "type": "answer", "run_id": runID, "question_id": questionID, "answer": map[string]any{"text": "yes", "option": nil, "label": "Yes"}})
+}
+
+func newRuns(t *testing.T, dir string) (*Runs, *sandboxes, *secrets, *bytes.Buffer) {
+	t.Helper()
+	driver, source := &sandboxes{}, &secrets{}
+	var logs bytes.Buffer
+	return &Runs{Sandboxes: driver, Secret: source.fetch, Dir: dir, Log: log.New(&logs, "", 0)}, driver, source, &logs
+}
+
+func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(t *testing.T) {
+	runs, driver, source, logs := newRuns(t, t.TempDir())
+	ctx := context.Background()
+
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(driver.calls, []string{"create formbricks-SY-1", "start formbricks-SY-1"}) {
+		t.Fatalf("calls %v", driver.calls)
+	}
+	if !reflect.DeepEqual(source.asked, []string{"run-1 CLAUDE_CODE_OAUTH_TOKEN", "run-1 DATABASE_URL"}) {
+		t.Fatalf("secrets asked %v", source.asked)
+	}
+	started := driver.started[0]
+	if string(started.Spec) != runSpec {
+		t.Fatalf("spec %s", started.Spec)
+	}
+	want := map[string]string{
+		"SYMPHONY_RUN_TOKEN":      "rt-value",
+		"CLAUDE_CODE_OAUTH_TOKEN": "CLAUDE_CODE_OAUTH_TOKEN-value",
+		"DATABASE_URL":            "DATABASE_URL-value",
+	}
+	if !reflect.DeepEqual(started.Env, want) {
+		t.Fatalf("env %v", started.Env)
+	}
+	if runs.SlotsUsed() != 1 {
+		t.Fatalf("slots used %d", runs.SlotsUsed())
+	}
+	if strings.Contains(logs.String(), "-value") {
+		t.Fatalf("a credential is in the logs: %q", logs.String())
+	}
+
+	// The ticket's next run uses the same sandbox and slot.
+	next := strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)
+	if err := runs.Handle(ctx, start(t, "run-2", next)); err != nil {
+		t.Fatal(err)
+	}
+	if runs.SlotsUsed() != 1 {
+		t.Fatalf("slots used %d", runs.SlotsUsed())
+	}
+}
+
+func TestARunStartThatCannotRunIsRefused(t *testing.T) {
+	cases := map[string]commands.Command{
+		"no spec":        command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "run_token": "rt"}),
+		"no run token":   command(t, map[string]any{"id": 1, "type": "run.start", "run_id": "run-1", "spec": json.RawMessage(runSpec)}),
+		"another run":    start(t, "run-9", runSpec),
+		"unsafe spec":    start(t, "run-1", strings.Replace(runSpec, `"formbricks"`, `"../x"`, 1)),
+		"missing secret": start(t, "run-1", strings.Replace(runSpec, `"DATABASE_URL"`, `"MISSING"`, 1)),
+	}
+	for name, c := range cases {
+		runs, driver, _, _ := newRuns(t, t.TempDir())
+		if err := runs.Handle(context.Background(), c); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if len(driver.started) != 0 || runs.SlotsUsed() != 0 {
+			t.Errorf("%s: started %v", name, driver.calls)
+		}
+	}
+
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	driver.failWith = errors.New("docker: no space left")
+	if err := runs.Handle(context.Background(), start(t, "run-1", runSpec)); err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestStopKeepsTheSandboxAndRemoveDeletesIt(t *testing.T) {
+	dir := t.TempDir()
+	runs, driver, _, _ := newRuns(t, dir)
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	// The agent restarted: what it knew of its runs is on disk.
+	runs, driver, _, _ = newRuns(t, dir)
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.stop", "run_id": "run-1"})); err != nil {
+		t.Fatal(err)
+	}
+	if runs.SlotsUsed() != 1 {
+		t.Fatalf("a stopped run's ticket keeps its slot: %d", runs.SlotsUsed())
+	}
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 4, "type": "run.remove", "run_id": "run-1"})); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(driver.calls, []string{"stop formbricks-SY-1", "remove formbricks-SY-1"}) {
+		t.Fatalf("calls %v", driver.calls)
+	}
+	if runs.SlotsUsed() != 0 {
+		t.Fatalf("slots used %d", runs.SlotsUsed())
+	}
+
+	// A run it does not know has nothing to stop or remove.
+	driver.calls = nil
+	for _, kind := range []string{"run.stop", "run.remove"} {
+		if err := runs.Handle(ctx, command(t, map[string]any{"id": 5, "type": kind, "run_id": "run-1"})); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	if len(driver.calls) != 0 {
+		t.Fatalf("calls %v", driver.calls)
+	}
+}
+
+func TestAFailedStopOrRemoveIsRefused(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.failWith = errors.New("docker: daemon gone")
+	for _, kind := range []string{"run.stop", "run.remove"} {
+		if err := runs.Handle(ctx, command(t, map[string]any{"id": 5, "type": kind, "run_id": "run-1"})); err == nil {
+			t.Errorf("%s accepted", kind)
+		}
+	}
+	if runs.SlotsUsed() != 1 {
+		t.Fatalf("slots used %d", runs.SlotsUsed())
+	}
+}
+
+func TestAnAnswerReachesTheRunnerOnce(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil {
+		t.Fatal(err)
+	}
+	// Symphony sends it again under a new command id: it is not delivered twice.
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.delivered) != 1 {
+		t.Fatalf("delivered %v", driver.delivered)
+	}
+	got, _ := json.Marshal(driver.delivered[0])
+	if string(got) != `{"type":"answer","question_id":"q-1","answer":{"label":"Yes","option":null,"text":"yes"}}` {
+		t.Fatalf("message %s", got)
+	}
+}
+
+func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
+	ctx := context.Background()
+
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	if err := runs.Handle(ctx, answer(t, "run-unknown", "q-1")); err != nil {
+		t.Fatalf("unknown run: %v", err)
+	}
+	if len(driver.calls) != 0 || !strings.Contains(logs.String(), "answer q-1 for run run-unknown dropped") {
+		t.Fatalf("calls %v logs %q", driver.calls, logs.String())
+	}
+
+	for _, state := range []sandbox.State{sandbox.StateMissing, sandbox.StateIdle, sandbox.StateStopped} {
+		runs, driver, _, _ = newRuns(t, t.TempDir())
+		_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+		driver.state = state
+		if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil {
+			t.Fatalf("%s: %v", state, err)
+		}
+		if len(driver.delivered) != 0 {
+			t.Fatalf("%s: delivered", state)
+		}
+	}
+
+	// An answer to a run the ticket has moved on from is dropped.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	_ = runs.Handle(ctx, start(t, "run-2", strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)))
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 0 {
+		t.Fatalf("old run: %v %v", err, driver.delivered)
+	}
+
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.failWith = errors.New("connection refused")
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err == nil {
+		t.Fatal("a failed delivery was accepted")
+	}
+	driver.failWith = nil
+	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 1 {
+		t.Fatalf("retry: %v %v", err, driver.delivered)
+	}
+
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 2, "type": "answer", "run_id": "run-1"})); err == nil {
+		t.Fatal("an answer without a question was accepted")
+	}
+}
+
+func TestACommandOfAnotherTypeOrWithoutADriverIsRefused(t *testing.T) {
+	runs, _, _, _ := newRuns(t, t.TempDir())
+	if err := runs.Handle(context.Background(), command(t, map[string]any{"id": 1, "type": "run.dance", "run_id": "run-1"})); err == nil {
+		t.Fatal("accepted")
+	}
+	if err := runs.Handle(context.Background(), command(t, map[string]any{"id": 1, "type": "run.stop", "run_id": "run../x"})); err != nil {
+		t.Fatalf("an unknown run's stop: %v", err)
+	}
+	runs.Sandboxes = nil
+	err := runs.Handle(context.Background(), start(t, "run-1", runSpec))
+	if err == nil || !strings.Contains(err.Error(), "this host has no sandbox driver") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestRestoreFindsTheSandboxesOfTheTicketsTheAgentHolds(t *testing.T) {
+	dir := t.TempDir()
+	runs, _, _, _ := newRuns(t, dir)
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+
+	// The agent restarted: the sandbox's egress and its container are set up again from the spec.
+	runs, driver, _, logs := newRuns(t, dir)
+	runs.Restore(ctx)
+	if !reflect.DeepEqual(driver.calls, []string{"create formbricks-SY-1"}) || driver.created[0].RunID != "run-1" {
+		t.Fatalf("calls %v", driver.calls)
+	}
+
+	driver.calls = nil
+	driver.failWith = errors.New("docker: daemon gone")
+	runs.Restore(ctx)
+	if !strings.Contains(logs.String(), "sandbox formbricks-SY-1 not restored: docker: daemon gone") {
+		t.Fatalf("logs %q", logs.String())
+	}
+
+	driver.failWith = nil
+	_ = runs.Handle(ctx, command(t, map[string]any{"id": 4, "type": "run.remove", "run_id": "run-1"}))
+	driver.calls = nil
+	runs.Restore(ctx)
+	if len(driver.calls) != 0 {
+		t.Fatalf("restored a removed sandbox: %v", driver.calls)
+	}
+	runs.Sandboxes = nil
+	runs.Restore(ctx)
+}
