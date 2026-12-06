@@ -11,6 +11,7 @@ defmodule SymphonyElixir.GitDiffDriverGuardTest do
     {"lib/symphony_elixir/workspace.ex", "safe_git"} => "`Workspace.safe_git/3` adds `subcommand_args/1` itself",
     {"lib/symphony_elixir/workspace.ex", "read_git"} => "reads the config for `config_args/3`, and runs the command with `subcommand_args/1` in `safe_git_stdout/1`",
     {"lib/symphony_elixir/dependency_audit.ex", "command_runner."} => "the runner defaults to `Workspace.safe_git/3`",
+    {"lib/symphony_elixir/remote_runs/pull_request_gate.ex", "Workspace.safe_git"} => "`Workspace.safe_git/3` adds `subcommand_args/1` itself",
     {"lib/mix/tasks/workspace.before_remove.ex", "run_command"} => "it only runs `git remote get-url`, which prints no diff"
   }
 
