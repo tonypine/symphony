@@ -1,0 +1,145 @@
+defmodule SymphonyElixir.RemoteRuns.TicketContext do
+  @moduledoc """
+  What a remote run's step walker reads of its ticket's past, carried in the run spec
+  (`SymphonyElixir.RemoteRuns.RunSpec`, `context`) because the runner has none of Symphony's
+  stores. `SymphonyElixir.PhaseSteps.RemoteSink` answers the walker's reads from it and from what
+  the run itself recorded since.
+
+  `gather/3` reads it at dispatch, through the same reads the walker makes on the Mac
+  (`SymphonyElixir.PhaseSteps.LocalSink`):
+
+    * `events`: the ticket's events the walker reads (`step.started`, `step.completed`, the phase
+      marks `phase.entered` and `ticket.moved`, the findings and any event that supersedes one),
+      to skip a step that passed, run the failed tests first, go on where a run stopped and read
+      QA's findings;
+    * `unproved_checks`: the checks of the plan no test or attachment proves yet;
+    * `interrupted_run`: the ticket's last run, when a restart interrupted it in the phase the
+      ticket is in now (`run_id`, `session_id`, `state`), else nil;
+    * `artifacts`: the output the interrupted run's last step kept, by artifact id, which a
+      restart carries to the step it goes on at;
+    * `refused_checks_answer`: what a refusal of this run's open checks answers
+      (`SymphonyElixir.ChecksHold.refusal_answer/3`), `:retry` or `:ask`.
+
+  `encode/1` makes it JSON (artifacts as base64) and `decode/1` reads it back as the walker reads
+  its stores: events as `SymphonyElixir.TicketEvents.Event`, maps with atom keys.
+  """
+
+  alias SymphonyElixir.ChecksHold
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.TicketEvents.Event
+
+  @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed)
+  @marks ~w(step.started step.completed phase.entered ticket.moved)
+  @check_states %{"open" => :open, "proved" => :proved, "waived" => :waived}
+
+  @type t :: %{
+          events: [Event.t()],
+          unproved_checks: [map()],
+          interrupted_run: %{run_id: String.t(), session_id: String.t() | nil, state: String.t()} | nil,
+          artifacts: %{String.t() => binary()},
+          refused_checks_answer: :retry | :ask
+        }
+
+  @doc "The context of a ticket with no past."
+  @spec empty() :: t()
+  def empty, do: %{events: [], unproved_checks: [], interrupted_run: nil, artifacts: %{}, refused_checks_answer: :retry}
+
+  @doc """
+  Reads the context of a run of `kind` on `ticket` (`repo_key`, `issue_id`) from Symphony's stores.
+  Options: `run_id` (the run's) and `phase` (the ticket's phase now, which an interrupted run must
+  have been in).
+  """
+  @spec gather(map(), atom(), keyword()) :: t()
+  def gather(%{repo_key: repo_key, issue_id: issue_id}, kind, options) do
+    run_id = Keyword.fetch!(options, :run_id)
+    reads = %{repo_key: repo_key, issue_id: issue_id, run_id: run_id, phase: Keyword.get(options, :phase)}
+    all = LocalSink.step_events(reads)
+    newest = newest_mark(all)
+    interrupted = interrupted_run(newest, reads)
+
+    %{
+      events: Enum.filter(all, &walker_event?/1),
+      unproved_checks: LocalSink.unproved_checks(reads),
+      interrupted_run: interrupted,
+      artifacts: kept_output(interrupted, newest, reads),
+      refused_checks_answer: ChecksHold.refusal_answer(all, run_id, Atom.to_string(kind))
+    }
+  end
+
+  @doc "The context as plain JSON data."
+  @spec encode(t()) :: map()
+  def encode(context) do
+    context
+    |> Map.update!(:events, fn events -> Enum.map(events, &Event.to_record/1) end)
+    |> Map.update!(:artifacts, fn artifacts -> Map.new(artifacts, fn {id, bytes} -> {id, Base.encode64(bytes)} end) end)
+    |> Jason.encode!()
+    |> Jason.decode!()
+  end
+
+  @doc "Reads back what `encode/1` made, as the runner receives it; nil is the empty context."
+  @spec decode(map() | nil) :: t()
+  def decode(nil), do: empty()
+
+  def decode(%{} = encoded) do
+    %{
+      events: encoded |> Map.get("events", []) |> Enum.map(&decode_event/1),
+      unproved_checks: encoded |> Map.get("unproved_checks", []) |> Enum.map(&decode_check/1),
+      interrupted_run: encoded |> Map.get("interrupted_run") |> with_atom_keys(),
+      artifacts: encoded |> Map.get("artifacts", %{}) |> Map.new(fn {id, encoded_bytes} -> {id, Base.decode64!(encoded_bytes)} end),
+      refused_checks_answer: if(Map.get(encoded, "refused_checks_answer") == "ask", do: :ask, else: :retry)
+    }
+  end
+
+  @doc """
+  `value` with the keys of its maps, at any depth, as the atoms the code already knows; a key that
+  names no known atom stays a string, so JSON never makes atoms.
+  """
+  @spec with_atom_keys(term()) :: term()
+  def with_atom_keys(%{} = map), do: Map.new(map, fn {key, value} -> {atom_key(key), with_atom_keys(value)} end)
+  def with_atom_keys(list) when is_list(list), do: Enum.map(list, &with_atom_keys/1)
+  def with_atom_keys(value), do: value
+
+  defp atom_key(key) when is_binary(key) do
+    String.to_existing_atom(key)
+  rescue
+    ArgumentError -> key
+  end
+
+  defp walker_event?(%Event{type: type, supersedes: supersedes}), do: type in @walker_event_types or not is_nil(supersedes)
+
+  defp newest_mark(events) do
+    case Enum.filter(events, &(&1.type in @marks)) do
+      [] -> nil
+      marks -> Enum.max_by(marks, &{DateTime.to_unix(&1.at, :microsecond), &1.seq})
+    end
+  end
+
+  defp interrupted_run(%Event{run_id: run_id}, reads) when is_binary(run_id) do
+    case LocalSink.find_interrupted_run(reads, run_id) do
+      %{} = run -> %{run_id: run_id, session_id: Map.get(run, :session_id), state: run.state}
+      nil -> nil
+    end
+  end
+
+  defp interrupted_run(_newest, _reads), do: nil
+
+  defp kept_output(%{}, %Event{type: "step.completed", artifacts: [id | _rest]}, reads) do
+    case LocalSink.read_artifact(reads, id) do
+      {:ok, bytes} -> %{id => bytes}
+      {:error, _gone} -> %{}
+    end
+  end
+
+  defp kept_output(_interrupted, _newest, _reads), do: %{}
+
+  defp decode_event(encoded) do
+    record = with_atom_keys(encoded)
+    at = with({:ok, at, _offset} <- DateTime.from_iso8601(record.at || ""), do: at)
+    Event.normalize(%{record | at: at})
+  end
+
+  defp decode_check(encoded) do
+    check = with_atom_keys(encoded)
+    Map.update(check, :state, :open, &Map.get(@check_states, &1, :open))
+  end
+end

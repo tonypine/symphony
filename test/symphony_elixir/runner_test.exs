@@ -1,0 +1,180 @@
+defmodule SymphonyElixir.RunnerTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureIO
+  import ExUnit.CaptureLog
+
+  alias SymphonyElixir.Runner
+  alias SymphonyElixir.Runner.{Answers, ReportBuffer}
+
+  @fake_run_token "run-token-test-not-a-real-token"
+  @fake_claude_token "sk-ant-oat-test-not-a-real-token"
+
+  setup do
+    unique = System.unique_integer([:positive])
+    root = Path.join(System.tmp_dir!(), "runner-#{unique}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+
+    socket = "/tmp/symphony-runner-#{unique}.sock"
+    on_exit(fn -> File.rm(socket) end)
+
+    spec = Path.join(root, "spec.json")
+    write_spec(spec)
+
+    env = %{"SYMPHONY_RUN_TOKEN" => @fake_run_token, "CLAUDE_CODE_OAUTH_TOKEN" => @fake_claude_token}
+    %{root: root, socket: socket, spec: spec, env: env}
+  end
+
+  defp write_spec(path, fields \\ %{}) do
+    spec = Map.merge(%{"protocol" => 1, "run_id" => "run-1", "api_url" => "https://symphony.test/api/v1/runs/run-1", "credentials" => ["CLAUDE_CODE_OAUTH_TOKEN"]}, fields)
+    File.write!(path, Jason.encode!(spec))
+  end
+
+  defp options(context, plug \\ fn conn -> Req.Test.json(conn, %{"applied_through" => 0}) end) do
+    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug]]
+  end
+
+  defp argv(context), do: ["start", "--spec", context.spec, "--control", context.socket]
+
+  defp start_run(context, plug \\ nil) do
+    options = if plug, do: options(context, plug), else: options(context)
+    task = Task.async(fn -> Runner.run(argv(context), options) end)
+    wait_for(fn -> File.exists?(context.socket) end)
+    task
+  end
+
+  defp send_line(path, line) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false])
+    :ok = :gen_tcp.send(socket, line <> "\n")
+  end
+
+  test "a runner reads its spec, deletes it, and ends when the host agent stops it", context do
+    task = start_run(context)
+
+    refute File.exists?(context.spec)
+    assert File.dir?(Path.join(context.root, "run-1"))
+
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+    refute File.exists?(context.socket)
+    refute Process.whereis(ReportBuffer)
+  end
+
+  test "a cancel ends the run as cancelled", context do
+    task = start_run(context)
+    send_line(context.socket, ~s({"type":"cancel"}))
+    assert Task.await(task) == {:ended, :cancelled}
+  end
+
+  test "an answer on the socket reaches the run's question", context do
+    task = start_run(context)
+    send_line(context.socket, ~s({"type":"answer","question_id":"q-1","answer":"Go on"}))
+
+    assert Answers.await("q-1", timeout: 1_000) == {:ok, "Go on"}
+    send_line(context.socket, ~s({"type":"stop"}))
+    Task.await(task)
+  end
+
+  test "reports Symphony refuses end the run with why, and the token is never logged", context do
+    test = self()
+
+    refusing = fn conn ->
+      send(test, {:authorization, Plug.Conn.get_req_header(conn, "authorization")})
+      conn |> Plug.Conn.put_status(404) |> Req.Test.json(%{"error" => %{"code" => "not_found"}})
+    end
+
+    log =
+      capture_log(fn ->
+        task = start_run(context, refusing)
+        ReportBuffer.append("agent.event", %{run_id: "run-1", kind: "message"}, nil)
+        assert Task.await(task) == {:ended, {:reports_refused, :unknown_run}}
+      end)
+
+    assert_received {:authorization, ["Bearer " <> @fake_run_token]}
+    refute log =~ @fake_run_token
+    refute log =~ @fake_claude_token
+  end
+
+  test "a runner whose processes fail beyond restarts ends as crashed, and main says so", context do
+    test = self()
+    halt = fn status -> send(test, {:halt, status}) end
+
+    stderr =
+      capture_io(:stderr, fn ->
+        task = Task.async(fn -> Runner.main(argv(context), halt, options(context)) end)
+        wait_for(fn -> File.exists?(context.socket) end)
+        Process.exit(Process.whereis(SymphonyElixir.Runner.Application), :kill)
+        Task.await(task)
+      end)
+
+    assert stderr =~ "the runner's processes failed (:killed)"
+    assert_received {:halt, 1}
+  end
+
+  test "a missing argument is a usage error" do
+    assert {:usage, message} = Runner.run(["start", "--spec", "/nowhere"], [])
+    assert message =~ "symphony_runner start --spec <path> --control <unix socket path>"
+    assert {:usage, _message} = Runner.run([], [])
+  end
+
+  test "a spec that cannot be read or lacks the run is refused, and the file is deleted all the same", context do
+    assert {:error, "could not read the spec" <> _rest} = Runner.run(["start", "--spec", Path.join(context.root, "none.json"), "--control", context.socket], options(context))
+
+    File.write!(context.spec, "not json")
+    assert {:error, "the spec is not JSON"} = Runner.run(argv(context), options(context))
+    refute File.exists?(context.spec)
+
+    write_spec(context.spec, %{"api_url" => nil})
+    assert {:error, "the spec names no run_id or api_url"} = Runner.run(argv(context), options(context))
+  end
+
+  test "missing credentials are refused by name, never by value", context do
+    assert {:error, "SYMPHONY_RUN_TOKEN is not set"} = Runner.run(argv(context), [env: fn _name -> nil end] ++ options(context))
+
+    write_spec(context.spec)
+    env = fn name -> if name == "SYMPHONY_RUN_TOKEN", do: @fake_run_token end
+    assert {:error, "credentials named in the spec are not set: CLAUDE_CODE_OAUTH_TOKEN"} = Runner.run(argv(context), [env: env] ++ options(context))
+  end
+
+  test "main ends the BEAM with the run's status and says why on stderr", context do
+    test = self()
+    halt = fn status -> send(test, {:halt, status}) end
+
+    assert capture_io(:stderr, fn -> Runner.main([], halt) end) =~ "usage"
+    assert_received {:halt, 2}
+
+    assert capture_io(:stderr, fn -> Runner.main(["start", "--spec", "/nowhere", "--control", context.socket], halt) end) =~ "symphony_runner: could not read the spec"
+    assert_received {:halt, 1}
+
+    task = Task.async(fn -> Runner.main(argv(context), halt, options(context)) end)
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    Task.await(task)
+    assert_received {:halt, 0}
+
+    write_spec(context.spec)
+    refusing = fn conn -> conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => %{"code" => "invalid_reports"}}) end
+
+    stderr =
+      capture_io(:stderr, fn ->
+        capture_log(fn ->
+          task = Task.async(fn -> Runner.main(argv(context), halt, options(context, refusing)) end)
+          wait_for(fn -> Process.whereis(ReportBuffer) && File.exists?(context.socket) end)
+          ReportBuffer.append("agent.event", %{run_id: "run-1", kind: "message"}, nil)
+          Task.await(task)
+        end)
+      end)
+
+    assert stderr =~ "Symphony refused the run's reports"
+    assert_received {:halt, 1}
+  end
+
+  defp wait_for(check, tries \\ 300) do
+    cond do
+      check.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(10) && wait_for(check, tries - 1)
+    end
+  end
+end

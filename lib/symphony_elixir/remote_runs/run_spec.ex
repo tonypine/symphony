@@ -7,12 +7,16 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
   run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`). It names the
   host the run is placed on (`host_id`), whose command stream carries what Symphony sends the run,
-  such as the answer to its question (`SymphonyElixir.RemoteRuns.RunQuestions`).
+  such as the answer to its question (`SymphonyElixir.RemoteRuns.RunQuestions`). It carries the
+  Run API address the runner reports to (`api_url`) and what the walker reads of the ticket's past
+  (`context`, `SymphonyElixir.RemoteRuns.TicketContext`), since the runner has none of Symphony's
+  stores.
 
   The runner's reports (`SymphonyElixir.RemoteRuns.Report`) carry `protocol`; the engine accepts
   this one and the one before it (`accepted_protocols/0`).
   """
 
+  alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.{RepoManifest, RunKind, RunStore, StepList}
   alias SymphonyElixir.StepList.Step
 
@@ -34,7 +38,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             runner_tree: nil,
             credentials: [],
             session: %{resume_id: nil},
-            host_id: nil
+            host_id: nil,
+            api_url: nil,
+            context: TicketContext.empty()
 
   @type t :: %__MODULE__{
           protocol: pos_integer(),
@@ -52,7 +58,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           runner_tree: String.t(),
           credentials: [String.t()],
           session: %{resume_id: String.t() | nil},
-          host_id: String.t() | nil
+          host_id: String.t() | nil,
+          api_url: String.t() | nil,
+          context: TicketContext.t()
         }
 
   @doc "The protocol version this engine speaks and puts in a spec."
@@ -67,7 +75,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `limits`
   (`cpus`, `memory_mb`), `image` and `runner_tree` are required; `prompt`, `plan`, `egress`,
-  `credentials` (names), `resume_id` and `host_id` are optional.
+  `credentials` (names), `resume_id`, `host_id` and `api_url` (the run's Run API address,
+  `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
+  (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   """
   @spec build(map(), RunKind.t(), RepoManifest.t(), keyword()) :: t()
   def build(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, kind, %RepoManifest{} = manifest, opts) do
@@ -86,7 +96,9 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       runner_tree: Keyword.fetch!(opts, :runner_tree),
       credentials: Keyword.get(opts, :credentials, []),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
-      host_id: Keyword.get(opts, :host_id)
+      host_id: Keyword.get(opts, :host_id),
+      api_url: Keyword.get(opts, :api_url),
+      context: TicketContext.gather(%{repo_key: repo_key, issue_id: issue_id}, kind, run_id: Keyword.fetch!(opts, :run_id), phase: Keyword.get(opts, :phase))
     }
   end
 
@@ -109,7 +121,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @doc "The spec as a JSON-safe map: what the runner receives."
   @spec encode(t()) :: map()
   def encode(%__MODULE__{} = spec) do
-    spec |> Map.from_struct() |> Map.update!(:kind, &Atom.to_string/1)
+    spec |> Map.from_struct() |> Map.update!(:kind, &Atom.to_string/1) |> Map.update!(:context, &TicketContext.encode/1)
   end
 
   defp encode_step(%Step{} = step) do

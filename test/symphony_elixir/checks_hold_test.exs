@@ -59,6 +59,18 @@ defmodule SymphonyElixir.ChecksHoldTest do
     assert refused(ctx.issue_id, "run-5", "sha-3") == :retry
   end
 
+  test "a refusal's answer is known before it is recorded, for a run whose start is or is not recorded yet", ctx do
+    run!(ctx.issue_id, "run-1")
+    assert ChecksHold.refusal_answer(TicketEvents.query(ctx.issue_id, limit: :all), "run-2", "rework") == :retry
+    assert refused(ctx.issue_id, "run-1") == :retry
+
+    assert ChecksHold.refusal_answer(TicketEvents.query(ctx.issue_id, limit: :all), "run-2", "implementation") == :ask
+    assert ChecksHold.refusal_answer(TicketEvents.query(ctx.issue_id, limit: :all), "run-2", "qa") == :retry
+    run!(ctx.issue_id, "run-2")
+    assert ChecksHold.refusal_answer(TicketEvents.query(ctx.issue_id, limit: :all), "run-2", "implementation") == :ask
+    assert notes(ctx.issue_id) |> length() == 1
+  end
+
   test "the question names the checks, and waiving them is its option's move", ctx do
     question = ChecksHold.question("HOLD-1", TicketChecks.open(ctx.issue_id), "Code Review")
 

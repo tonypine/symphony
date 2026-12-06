@@ -237,6 +237,25 @@ defmodule SymphonyElixir.MixProject do
           symphony_elixir: :permanent
         ],
         steps: [:assemble, &prune_release/1]
+      ],
+      # The runner of a remote run (`SymphonyElixir.Runner`), started in its sandbox by
+      # `bin/symphony_runner` (`rel/runner/overlays`). Symphony's application is only loaded, so its
+      # tree (orchestrator, Linear, web endpoint, run store) never starts; the runner starts its
+      # own (`SymphonyElixir.Runner.Application`). It reads no runtime config: everything comes in
+      # its spec and environment.
+      runner: [
+        version: release_version(),
+        include_erts: true,
+        include_executables_for: [:unix],
+        applications: [
+          symphony_elixir: :load,
+          logger: :permanent,
+          jason: :permanent,
+          req: :permanent
+        ],
+        rel_templates_path: "rel/runner",
+        runtime_config_path: false,
+        steps: [:assemble, &prune_release/1]
       ]
     ]
   end

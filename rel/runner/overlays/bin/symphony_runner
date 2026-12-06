@@ -1,0 +1,41 @@
+#!/bin/sh
+# Starts the runner release: `symphony_runner start --spec <path> --control <unix socket path>`.
+#
+# It boots the bundled ERTS on the release's boot script, which only loads Symphony's code (its
+# own application tree never starts), and calls SymphonyElixir.Runner.main/3 with "$@" (everything
+# after `-extra`) and erlang:halt/1, which ends the BEAM with the run's exit status.
+set -e
+
+script="$0"
+while [ -L "$script" ]; do
+  target="$(readlink "$script")"
+  case "$target" in
+    /*) script="$target" ;;
+    *) script="$(dirname "$script")/$target" ;;
+  esac
+done
+root="$(cd "$(dirname "$script")/.." && pwd -P)"
+
+if [ ! -f "$root/releases/start_erl.data" ]; then
+  echo "symphony_runner: no release found at $root" >&2
+  exit 1
+fi
+
+# A crash dump would land in the run's working directory: none is written.
+ERL_CRASH_DUMP_BYTES="${ERL_CRASH_DUMP_BYTES:-0}"
+export ERL_CRASH_DUMP_BYTES
+
+# Mix writes start_erl.data without a trailing newline.
+erts_vsn="$(cut -d' ' -f1 "$root/releases/start_erl.data")"
+rel_vsn="$(cut -d' ' -f2 "$root/releases/start_erl.data" | tr -d '\n')"
+rel_dir="$root/releases/$rel_vsn"
+
+exec "$root/erts-$erts_vsn/bin/erl" \
+  -boot "$rel_dir/start" \
+  -boot_var RELEASE_LIB "$root/lib" \
+  -config "$rel_dir/sys" \
+  -args_file "$rel_dir/vm.args" \
+  -mode embedded \
+  -noshell \
+  -eval "'Elixir.SymphonyElixir.Runner':main([unicode:characters_to_binary(A) || A <- init:get_plain_arguments()], fun erlang:halt/1)" \
+  -extra "$@"

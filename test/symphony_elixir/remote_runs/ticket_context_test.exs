@@ -1,0 +1,103 @@
+defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{Paths, TicketEvents, TicketPlan}
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.TicketEvents.Event
+
+  @repo_key "symphony"
+
+  setup do
+    :ok = RunStore.clear()
+    File.rm_rf!(Paths.artifacts_dir())
+    on_exit(fn -> File.rm_rf(Paths.artifacts_dir()) end)
+
+    issue_id = "context-#{System.unique_integer([:positive])}"
+    :ok = RunStore.put_ticket_state(%{repo_key: @repo_key, issue_id: issue_id, issue_identifier: "SY-9", phase: "In Progress"})
+    %{issue_id: issue_id, ticket: %{repo_key: @repo_key, issue_id: issue_id, identifier: "SY-9"}}
+  end
+
+  defp record!(issue_id, type, payload, options) do
+    {:ok, event} = TicketEvents.record(@repo_key, issue_id, type, payload, options)
+    event
+  end
+
+  # The run `run-gone`, as Symphony's start ends a run still running when it stopped.
+  defp interrupted_run!(issue_id, attrs) do
+    run = %{run_id: "run-gone", repo_key: @repo_key, issue_id: issue_id, issue_identifier: "SY-9", state: "In Progress", status: "running"}
+    :ok = RunStore.put_run(Map.merge(run, attrs))
+    {:ok, _count} = RunStore.interrupt_running_runs(@repo_key, RunStore.restart_error())
+  end
+
+  defp round_trip(context), do: context |> TicketContext.encode() |> Jason.encode!() |> Jason.decode!() |> TicketContext.decode()
+
+  test "a ticket with no history carries nothing", %{ticket: ticket} do
+    context = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress")
+
+    assert context == TicketContext.empty()
+    assert round_trip(context) == TicketContext.empty()
+    assert TicketContext.decode(nil) == TicketContext.empty()
+  end
+
+  test "the step events, phase marks and findings the walker reads ride through JSON as events", %{issue_id: issue_id, ticket: ticket} do
+    record!(issue_id, "step.started", %{step_id: "tests", title: "Tests", mode: "machine", command: "mix test"}, run_id: "run-old")
+    record!(issue_id, "note", %{text: "not for the walker"}, run_id: "run-old")
+    finding = record!(issue_id, "finding.recorded", %{class: "layout", severity: "major", description: "Clipped."}, run_id: "run-qa", actor: {:agent, "run-qa", "qa"})
+
+    context = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "In Progress"))
+
+    assert [%Event{type: "step.started", actor: %{kind: :machine}} = started, %Event{type: "finding.recorded"} = found] = context.events
+    assert %{step_id: "tests", command: "mix test"} = started.payload
+
+    assert %DateTime{} = started.at
+    assert started.run_id == "run-old"
+    assert found.id == finding.id and found.actor == %{kind: :agent, run_id: "run-qa", run_kind: "qa"}
+    assert TicketEvents.findings(context.events) |> Enum.map(& &1.state) == [:open]
+  end
+
+  test "the run a restart interrupted, and the output its failed step kept, ride along", %{issue_id: issue_id, ticket: ticket} do
+    interrupted_run!(issue_id, %{session_id: "sess-gone"})
+
+    sink = %{repo_key: @repo_key, issue_id: issue_id, run_id: "run-gone"}
+    [artifact_id] = LocalSink.keep_artifact(sink, "1 test failed\n", %{kind: "step_output", label: "Tests output", extension: ".log"})
+    payload = %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", returns_to: "code"}
+    record!(issue_id, "step.completed", payload, run_id: "run-gone", artifacts: [artifact_id])
+
+    context = round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress"))
+
+    assert context.interrupted_run == %{run_id: "run-gone", session_id: "sess-gone", state: "In Progress"}
+    assert context.artifacts == %{artifact_id => "1 test failed\n"}
+
+    other_phase = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "Rework")
+    assert other_phase.interrupted_run == nil and other_phase.artifacts == %{}
+  end
+
+  test "an interrupted run whose last step kept nothing carries no artifact, and one whose artifact is gone neither", %{issue_id: issue_id, ticket: ticket} do
+    interrupted_run!(issue_id, %{})
+    record!(issue_id, "step.started", %{step_id: "tests", title: "Tests", mode: "machine", command: "mix test"}, run_id: "run-gone")
+
+    assert %{interrupted_run: %{run_id: "run-gone", session_id: nil}, artifacts: %{}} = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress")
+
+    record!(issue_id, "step.completed", %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", returns_to: "code"}, run_id: "run-gone", artifacts: ["gone-artifact"])
+    assert %{artifacts: %{}} = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress")
+  end
+
+  test "the open checks and the answer a refusal of this run would get ride along", %{issue_id: issue_id, ticket: ticket} do
+    plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+    {:ok, _plan} = TicketPlan.write(@repo_key, issue_id, Map.put(plan, :checks, [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}]))
+
+    assert %{unproved_checks: [%{id: "c1", proof: "test", state: :open}], refused_checks_answer: :retry} =
+             round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-2", phase: "In Progress"))
+
+    record!(issue_id, "run.started", %{run_id: "run-1", run_kind: "implementation"}, run_id: "run-1")
+    SymphonyElixir.ChecksHold.refused(@repo_key, issue_id, SymphonyElixir.TicketChecks.open(issue_id), %{run_id: "run-1"})
+
+    assert %{refused_checks_answer: :ask} = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-2", phase: "In Progress"))
+  end
+
+  test "keys a JSON map names become atoms the code knows, and other keys stay strings" do
+    assert TicketContext.with_atom_keys(%{"step_id" => "x", "never-an-atom-#{System.unique_integer()}" => [%{"title" => 1}]}) |> Map.has_key?(:step_id)
+    assert [%{title: 1}] = TicketContext.with_atom_keys([%{"title" => 1}])
+  end
+end
