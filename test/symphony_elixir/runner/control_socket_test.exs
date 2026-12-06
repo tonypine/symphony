@@ -102,7 +102,50 @@ defmodule SymphonyElixir.Runner.ControlSocketTest do
     assert %File.Stat{type: :other, mode: mode} = File.stat!(path)
     assert Bitwise.band(mode, 0o777) == 0o600
 
+    assert path |> Path.dirname() |> File.ls!() |> Enum.filter(&String.starts_with?(&1, "." <> Path.basename(path))) == []
+
     stop_supervised!(ControlSocket)
     refute File.exists?(path)
+  end
+
+  test "an acceptor that fails stops the socket, and the restarted one serves again", %{path: path, options: options} do
+    pid = start_supervised!({ControlSocket, options})
+    reference = Process.monitor(pid)
+
+    log =
+      capture_log(fn ->
+        Process.exit(:sys.get_state(pid).acceptor, :kill)
+        assert_receive {:DOWN, ^reference, :process, ^pid, {:acceptor_failed, :killed}}
+      end)
+
+    assert log =~ "stopped accepting connections"
+    wait_for(fn -> ((restarted = Process.whereis(options[:name])) && restarted != pid) and File.exists?(path) end)
+
+    :ok = :gen_tcp.send(connect(path), ~s({"type":"stop"}\n))
+    assert_receive :stop
+  end
+
+  test "a connection that cannot be handed to its reader is closed and logged", %{path: path, options: options} do
+    start_supervised!({ControlSocket, options})
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, port} = :inet.port(listen)
+    {:ok, client} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false])
+    {:ok, accepted} = :gen_tcp.accept(listen)
+    reader = spawn(fn -> :ok end)
+    Process.sleep(10)
+
+    assert capture_log(fn -> assert ControlSocket.hand_over(accepted, reader) == :ok end) =~ "could not hand over"
+    assert :gen_tcp.recv(client, 0, 1_000) == {:error, :closed}
+
+    :ok = :gen_tcp.send(connect(path), ~s({"type":"cancel"}\n))
+    assert_receive :cancel
+  end
+
+  defp wait_for(check, tries \\ 300) do
+    cond do
+      check.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(10) && wait_for(check, tries - 1)
+    end
   end
 end

@@ -18,7 +18,8 @@ defmodule SymphonyElixir.Runner do
   cancels it on the control socket, Symphony refuses its reports, or the runner's own processes
   fail beyond their supervisor's restarts. The exit status is 0 for a
   run stopped or cancelled, 1 for a run that failed or could not start, and 2 for a wrong command
-  line.
+  line. A tree that cannot start (a control socket that cannot be bound, a buffer directory that
+  cannot be written) is a run that could not start.
   """
 
   alias SymphonyElixir.Runner.ReportBuffer
@@ -58,7 +59,7 @@ defmodule SymphonyElixir.Runner do
       reference = make_ref()
       trapping? = Process.flag(:trap_exit, true)
 
-      {:ok, supervisor} =
+      started =
         SymphonyElixir.Runner.Application.start(:normal,
           directory: Path.join(Keyword.get(options, :directory) || ReportBuffer.default_directory(), spec["run_id"]),
           control_path: control_path,
@@ -68,19 +69,26 @@ defmodule SymphonyElixir.Runner do
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
-      outcome =
-        receive do
-          {^reference, outcome} ->
-            Supervisor.stop(supervisor)
-            outcome
-
-          {:EXIT, ^supervisor, reason} ->
-            {:crashed, reason}
+      result =
+        case started do
+          {:ok, supervisor} -> {:ended, await_end(supervisor, reference)}
+          {:error, reason} -> {:error, "the runner could not start: #{inspect(reason)}"}
         end
 
-      receive do: ({:EXIT, ^supervisor, _reason} -> :ok), after: (0 -> :ok)
+      receive do: ({:EXIT, _supervisor, _reason} -> :ok), after: (0 -> :ok)
       Process.flag(:trap_exit, trapping?)
-      {:ended, outcome}
+      result
+    end
+  end
+
+  defp await_end(supervisor, reference) do
+    receive do
+      {^reference, outcome} ->
+        Supervisor.stop(supervisor)
+        outcome
+
+      {:EXIT, ^supervisor, reason} ->
+        {:crashed, reason}
     end
   end
 

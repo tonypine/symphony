@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunToken}
   alias SymphonyElixirWeb.ControlApiController
-  alias SymphonyElixirWeb.Plugs.RunCredential
+  alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
   @endpoint SymphonyElixirWeb.Endpoint
   @issue_id "issue-1"
@@ -111,6 +111,17 @@ defmodule SymphonyElixirWeb.RunApiTest do
     File.rm!(artifacts_dir)
     assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 3}
     assert applied() == 3
+  end
+
+  test "a report carrying an artifact past Plug.Parsers' 8 MB is taken; the raised limit is the reports route's only", %{token: token} do
+    big = Base.encode64(String.duplicate("x", 7_000_000))
+    body = %{"protocol" => 1, "reports" => [Map.put(report(1), "artifact", big)]}
+
+    assert post_reports(body, token) |> json_response(200) == %{"applied_through" => 1}
+    assert RawBodyReader.reports_max_bytes() == div(26_214_400 * 4, 3) + 4 + 2_000_000
+
+    conn = build_conn() |> put_req_header("content-type", "application/json") |> put_req_header("authorization", "Bearer " <> token)
+    assert_raise Plug.Parsers.RequestTooLargeError, fn -> post(conn, "/api/v1/runs/run-1/questions", Jason.encode!(body)) end
   end
 
   test "the plug takes no options" do

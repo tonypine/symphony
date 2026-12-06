@@ -18,31 +18,45 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     * `artifacts`: the output the interrupted run's last step kept, by artifact id, which a
       restart carries to the step it goes on at;
     * `refused_checks_answer`: what a refusal of this run's open checks answers
-      (`SymphonyElixir.ChecksHold.refusal_answer/3`), `:retry` or `:ask`.
+      (`SymphonyElixir.ChecksHold.refusal_answer/3`), `:retry` or `:ask`;
+    * `artifact_max_bytes`: the largest artifact Symphony keeps (`ledger.artifact_max_bytes`), so
+      the runner sets aside, as the Mac does, an output Symphony would refuse.
 
   `encode/1` makes it JSON (artifacts as base64) and `decode/1` reads it back as the walker reads
   its stores: events as `SymphonyElixir.TicketEvents.Event`, maps with atom keys.
   """
 
-  alias SymphonyElixir.ChecksHold
+  alias SymphonyElixir.{ChecksHold, Config}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.TicketEvents.Event
 
   @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed)
   @marks ~w(step.started step.completed phase.entered ticket.moved)
   @check_states %{"open" => :open, "proved" => :proved, "waived" => :waived}
+  # `ledger.artifact_max_bytes`'s default, for a context that does not say.
+  @default_artifact_max_bytes 26_214_400
 
   @type t :: %{
           events: [Event.t()],
           unproved_checks: [map()],
           interrupted_run: %{run_id: String.t(), session_id: String.t() | nil, state: String.t()} | nil,
           artifacts: %{String.t() => binary()},
-          refused_checks_answer: :retry | :ask
+          refused_checks_answer: :retry | :ask,
+          artifact_max_bytes: pos_integer()
         }
 
   @doc "The context of a ticket with no past."
   @spec empty() :: t()
-  def empty, do: %{events: [], unproved_checks: [], interrupted_run: nil, artifacts: %{}, refused_checks_answer: :retry}
+  def empty do
+    %{
+      events: [],
+      unproved_checks: [],
+      interrupted_run: nil,
+      artifacts: %{},
+      refused_checks_answer: :retry,
+      artifact_max_bytes: @default_artifact_max_bytes
+    }
+  end
 
   @doc """
   Reads the context of a run of `kind` on `ticket` (`repo_key`, `issue_id`) from Symphony's stores.
@@ -62,7 +76,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       unproved_checks: LocalSink.unproved_checks(reads),
       interrupted_run: interrupted,
       artifacts: kept_output(interrupted, newest, reads),
-      refused_checks_answer: ChecksHold.refusal_answer(all, run_id, Atom.to_string(kind))
+      refused_checks_answer: ChecksHold.refusal_answer(all, run_id, Atom.to_string(kind)),
+      artifact_max_bytes: Config.artifact_max_bytes()
     }
   end
 
@@ -86,7 +101,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       unproved_checks: encoded |> Map.get("unproved_checks", []) |> Enum.map(&decode_check/1),
       interrupted_run: encoded |> Map.get("interrupted_run") |> with_atom_keys(),
       artifacts: encoded |> Map.get("artifacts", %{}) |> Map.new(fn {id, encoded_bytes} -> {id, Base.decode64!(encoded_bytes)} end),
-      refused_checks_answer: if(Map.get(encoded, "refused_checks_answer") == "ask", do: :ask, else: :retry)
+      refused_checks_answer: if(Map.get(encoded, "refused_checks_answer") == "ask", do: :ask, else: :retry),
+      artifact_max_bytes: Map.get(encoded, "artifact_max_bytes") || @default_artifact_max_bytes
     }
   end
 

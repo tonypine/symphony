@@ -187,7 +187,13 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     assert length(ReportBuffer.unacked(context.buffer)) == 2
   end
 
-  @refusals [{404, :unknown_run}, {426, :protocol_refused}, {401, :unauthorized}, {418, {:refused, 418}}]
+  @refusals [
+    {413, {:too_large, [1]}},
+    {404, :unknown_run},
+    {426, :protocol_refused},
+    {401, :unauthorized},
+    {418, {:refused, 418}}
+  ]
 
   for {status, reason} <- @refusals do
     test "#{status} stops flushing with #{inspect(reason)}", context do

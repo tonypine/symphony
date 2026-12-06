@@ -52,6 +52,21 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert_raise ArgumentError, ~r/never kept/, fn -> RemoteSink.record_event(context, "step.completed", step_payload(), artifacts: ["runner-gone"]) end
   end
 
+  test "an artifact Symphony would refuse, too large or of the wrong format, is set aside with a warning", %{context: context, buffer: buffer} do
+    context = put_in(context.ticket_context.artifact_max_bytes, 10)
+
+    log =
+      capture_log(fn ->
+        assert RemoteSink.keep_artifact(context, String.duplicate("x", 11), @meta) == []
+        assert RemoteSink.keep_artifact(context, "plain\n", %{kind: "transcript", label: "Code transcript", extension: ".ndjson"}) == []
+      end)
+
+    assert log =~ "could not keep Tests output: :too_large"
+    assert log =~ "could not keep Code transcript: :unsupported_mime"
+    assert [_id] = RemoteSink.keep_artifact(context, "ten bytes!", @meta)
+    assert ReportBuffer.unacked(buffer) == []
+  end
+
   test "keeping an artifact that cannot be written keeps none and says why", %{context: context, directory: directory} do
     File.write!(Path.join(directory, "artifacts"), "a file in the way")
     log = capture_log(fn -> assert RemoteSink.keep_artifact(context, "x", @meta) == [] end)

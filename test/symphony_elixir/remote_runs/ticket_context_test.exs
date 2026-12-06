@@ -40,6 +40,11 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert TicketContext.decode(nil) == TicketContext.empty()
   end
 
+  test "the largest artifact Symphony keeps rides along, so the runner sets aside what it would refuse" do
+    assert TicketContext.empty().artifact_max_bytes == 26_214_400
+    assert round_trip(%{TicketContext.empty() | artifact_max_bytes: 1_000}).artifact_max_bytes == 1_000
+  end
+
   test "the step events, phase marks and findings the walker reads ride through JSON as events", %{issue_id: issue_id, ticket: ticket} do
     record!(issue_id, "step.started", %{step_id: "tests", title: "Tests", mode: "machine", command: "mix test"}, run_id: "run-old")
     record!(issue_id, "note", %{text: "not for the walker"}, run_id: "run-old")

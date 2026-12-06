@@ -14,7 +14,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       acknowledged, and the flush is tried again after a backoff (doubling from `backoff_ms`'s
       first value up to its second). This is delivery retry: a flush asked for while one waits
       goes with it. A `200` that applied nothing new waits the same way.
-    * `422` (a report Symphony refuses: a defect of the runner), `404` (no such run), `426` (a
+    * `413` (a body past the Run API's limit, which fits the largest artifact Symphony keeps, so
+      a defect of the runner: the batch's seqs are named), `422` (a report Symphony refuses: a
+      defect of the runner), `404` (no such run), `426` (a
       protocol Symphony no longer speaks), `401`/`403` and any other `4xx`: flushing stops for good
       and `on_stop` is called once with why (`t:stop_reason/0`), so the runner ends the run with a
       visible failure.
@@ -38,7 +40,12 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   @typedoc "Why the client stopped sending for good."
   @type stop_reason ::
-          {:invalid_reports, map()} | :unknown_run | :protocol_refused | :unauthorized | {:refused, pos_integer()}
+          {:invalid_reports, map()}
+          | {:too_large, [pos_integer()]}
+          | :unknown_run
+          | :protocol_refused
+          | :unauthorized
+          | {:refused, pos_integer()}
 
   @typedoc """
   Options of `start_link/1`: the run's `api_url` (`…/api/v1/runs/<run_id>`), `run_token` (a function
@@ -116,6 +123,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       {:ok, %{status: 503, body: body}} ->
         acknowledge(error_of(body), state)
         retry_later(state, "Symphony could not store the reports (503)")
+
+      {:ok, %{status: 413}} ->
+        stop(state, {:too_large, Enum.map(batch, & &1["seq"])})
 
       {:ok, %{status: status}} when status >= 500 ->
         retry_later(state, "the Run API answered #{status}")

@@ -2,15 +2,21 @@ defmodule SymphonyElixirWeb.Plugs.RawBodyReader do
   @moduledoc """
   `Plug.Parsers` body reader that keeps a copy of the raw body for the GitHub and Linear webhook
   routes, whose `X-Hub-Signature-256` and `Linear-Signature` are HMACs of the exact bytes sent.
+
+  It also lets the Run API's reports (`POST /api/v1/runs/:run_id/reports`) be as large as a report
+  carrying the largest artifact Symphony keeps (`ledger.artifact_max_bytes`) as base64, with room
+  for its envelope; every other route keeps `Plug.Parsers`' limit.
   """
 
   alias Plug.Conn
+  alias SymphonyElixir.Config
 
   @webhook_paths ["/api/v1/github/webhook", "/api/v1/linear/webhook"]
+  @envelope_bytes 2_000_000
 
   @spec read_body(Conn.t(), keyword()) :: {:ok | :more, binary(), Conn.t()} | {:error, term()}
   def read_body(%Conn{} = conn, opts) do
-    with {status, body, conn} <- Conn.read_body(conn, opts) do
+    with {status, body, conn} <- Conn.read_body(conn, read_options(conn, opts)) do
       {status, body, cache(conn, body)}
     end
   end
@@ -19,6 +25,13 @@ defmodule SymphonyElixirWeb.Plugs.RawBodyReader do
   @spec raw_body(Conn.t()) :: binary() | nil
   def raw_body(%Conn{private: %{raw_body: chunks}}), do: IO.iodata_to_binary(chunks)
   def raw_body(%Conn{}), do: nil
+
+  @doc "The largest body the Run API takes for one batch of reports."
+  @spec reports_max_bytes() :: pos_integer()
+  def reports_max_bytes, do: div(Config.artifact_max_bytes() * 4, 3) + 4 + @envelope_bytes
+
+  defp read_options(%Conn{method: "POST", path_info: ["api", "v1", "runs", _run_id, "reports"]}, opts), do: Keyword.put(opts, :length, reports_max_bytes())
+  defp read_options(_conn, opts), do: opts
 
   defp cache(%Conn{request_path: path} = conn, body) when path in @webhook_paths do
     Conn.put_private(conn, :raw_body, [Map.get(conn.private, :raw_body, []), body])

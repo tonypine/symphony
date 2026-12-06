@@ -9,7 +9,10 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
     * `record_event/4`: one report; the output it kept rides on it (one artifact per report).
     * `keep_artifact/3`: the bytes are kept on the sandbox's disk, beside the buffer, under an id
-      of the runner's, until the event that carries them is recorded.
+      of the runner's, until the event that carries them is recorded. Bytes Symphony would refuse
+      (over the context's `artifact_max_bytes`, or not of a type their kind accepts) are set aside
+      with a warning, as `SymphonyElixir.PhaseSteps.LocalSink` does, and the step goes on without
+      them.
     * `attach_artifacts/3`: each transcript is reported as an `agent.event` of kind
       `step.transcript` naming the event and step it belongs to.
     * `refuse_checks/2`: the refusal is reported as an `agent.event` of kind `checks.refused`
@@ -28,6 +31,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   require Logger
 
+  alias SymphonyElixir.Artifacts
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
   alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TicketEvents.Event
@@ -46,7 +50,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     id = "runner-" <> Event.ulid(DateTime.utc_now())
     kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
 
-    with :ok <- File.mkdir_p(artifacts_directory(context)),
+    with :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
+         :ok <- File.mkdir_p(artifacts_directory(context)),
          :ok <- File.write(artifact_path(context, id), kept) do
       [id]
     else

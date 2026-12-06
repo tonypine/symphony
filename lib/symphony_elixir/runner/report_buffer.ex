@@ -4,19 +4,22 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   has applied it (`POST /api/v1/runs/:run_id/reports`, `SymphonyElixir.RemoteRuns.Report`).
 
   Every `append/4` numbers a report with the next `seq` (from 1) and writes it, synced to disk,
-  to two files in the buffer's directory (`<home>/.symphony-runner` by default):
+  to two files in the buffer's directory (`<home>/.symphony-runner` by default), the journal first:
 
-    * `reports.log`, the reports Symphony has not acknowledged yet. `ack/2` drops those at or below
-      the `applied_through` Symphony answered; `SymphonyElixir.Runner.RunApiClient` sends what is
-      left (`unacked/1`).
     * `journal.log`, every report of the run, never truncated: what the run itself recorded, which
       `SymphonyElixir.PhaseSteps.RemoteSink` reads back (`journal/1`), and where numbering goes on
       after a restart.
+    * `reports.log`, the reports Symphony has not acknowledged yet. `ack/2` drops those at or below
+      the `applied_through` Symphony answered, which the rewritten file's first line records;
+      `SymphonyElixir.Runner.RunApiClient` sends what is left (`unacked/1`).
 
   A line is one JSON object: the report's envelope (`seq`, `type`, `payload`, `artifact` as base64,
   `artifact_meta`, `head_sha`), the time it was recorded (`at`) and the id the artifact was kept
-  under (`artifact_id`). A restarted buffer reads both files back (a line torn by a crash is
-  skipped) and, when reports are still unacknowledged, calls `on_append` so they are sent again.
+  under (`artifact_id`). A restarted buffer reads both files back, drops a line a crash tore from
+  its file, takes as unacknowledged every journal report past the recorded `applied_through` (so a
+  crash between the two writes loses nothing), and, when some are left, calls `on_append` so they
+  are sent again. Every rewrite goes through a synced file renamed in place, and the directory is
+  synced after the rename.
   """
 
   use GenServer
@@ -76,18 +79,23 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
     File.mkdir_p!(directory)
     File.chmod(directory, 0o700)
 
-    unacked = read_entries(Path.join(directory, @reports_file))
-    journal = read_entries(Path.join(directory, @journal_file))
-    last_seq = (unacked ++ journal) |> Enum.map(& &1["seq"]) |> Enum.max(fn -> 0 end)
+    reports_path = Path.join(directory, @reports_file)
+    journal_path = Path.join(directory, @journal_file)
+    {reports, applied_through} = read!(reports_path)
+    {journal, _none} = read!(journal_path)
+
+    journal = complete_journal(journal, reports, journal_path)
+    unacked = Enum.filter(journal, &(&1["seq"] > applied_through))
+    if unacked != reports, do: replace!(reports_path, applied_through, unacked)
 
     state = %{
       directory: directory,
       on_append: Keyword.get(options, :on_append),
       unacked: unacked,
       journal: journal,
-      last_seq: last_seq,
-      reports: open!(Path.join(directory, @reports_file)),
-      journal_file: open!(Path.join(directory, @journal_file))
+      last_seq: journal |> Enum.map(& &1["seq"]) |> Enum.max(fn -> 0 end),
+      reports: open!(reports_path),
+      journal_file: open!(journal_path)
     }
 
     {:ok, state, {:continue, :replay}}
@@ -103,8 +111,8 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
     line = Jason.encode!(entry(seq, type, payload, artifact, head_sha))
     entry = Jason.decode!(line)
 
-    write!(state.reports, line)
     write!(state.journal_file, line)
+    write!(state.reports, line)
 
     state = %{state | last_seq: seq, unacked: state.unacked ++ [entry], journal: state.journal ++ [entry]}
     {:reply, seq, notify(state)}
@@ -113,7 +121,7 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   def handle_call({:ack, applied_through}, _from, state) do
     case Enum.split_with(state.unacked, &(&1["seq"] <= applied_through)) do
       {[], _kept} -> {:reply, :ok, state}
-      {_applied, kept} -> {:reply, :ok, %{state | unacked: kept, reports: rewrite!(state, kept)}}
+      {_applied, kept} -> {:reply, :ok, %{state | unacked: kept, reports: rewrite!(state, applied_through, kept)}}
     end
   end
 
@@ -151,34 +159,82 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
     :ok = :file.sync(file)
   end
 
-  # The kept reports go to a new file, synced, which then takes the old one's place.
-  defp rewrite!(state, kept) do
-    path = Path.join(state.directory, @reports_file)
-    temporary = path <> ".new"
+  # The kept reports go to a new file, after the line saying what Symphony applied, which then
+  # takes the old one's place.
+  defp rewrite!(state, applied_through, kept) do
     :ok = :file.close(state.reports)
-    File.write!(temporary, Enum.map(kept, &[Jason.encode!(&1), ?\n]))
-    {:ok, file} = :file.open(temporary, [:read, :binary, :raw])
-    :ok = :file.sync(file)
-    :ok = :file.close(file)
-    File.rename!(temporary, path)
+    path = Path.join(state.directory, @reports_file)
+    replace!(path, applied_through, kept)
     open!(path)
   end
 
-  defp read_entries(path) do
-    case File.read(path) do
-      {:ok, contents} -> contents |> String.split("\n", trim: true) |> Enum.flat_map(&read_line(&1, path))
-      {:error, :enoent} -> []
+  # Writes `path` anew, synced, through a file renamed over it, and syncs the directory so the
+  # rename itself survives a crash.
+  defp replace!(path, applied_through, entries) do
+    temporary = path <> ".new"
+    mark = if applied_through > 0, do: [[Jason.encode!(%{applied_through: applied_through}), ?\n]], else: []
+    File.write!(temporary, [mark | Enum.map(entries, &[Jason.encode!(&1), ?\n])])
+    sync!(temporary, [:read, :binary, :raw])
+    File.rename!(temporary, path)
+    sync!(Path.dirname(path), [:read, :raw, :directory])
+  end
+
+  defp sync!(path, modes) do
+    {:ok, file} = :file.open(path, modes)
+    :ok = :file.sync(file)
+    :ok = :file.close(file)
+  end
+
+  # Each report is written to the journal before `reports.log`, so a crash between the two leaves
+  # the journal ahead; one written by an older order (`reports.log` first) is put back in it.
+  defp complete_journal(journal, reports, path) do
+    known = MapSet.new(journal, & &1["seq"])
+
+    case Enum.reject(reports, &MapSet.member?(known, &1["seq"])) do
+      [] ->
+        journal
+
+      missing ->
+        journal = Enum.sort_by(journal ++ missing, & &1["seq"])
+        replace!(path, 0, journal)
+        journal
     end
   end
 
-  defp read_line(line, path) do
-    case Jason.decode(line) do
-      {:ok, %{"seq" => seq} = entry} when is_integer(seq) ->
-        [entry]
+  # The reports of a file and the `applied_through` its first line records (0 when none). A line a
+  # crash tore, the last one most likely, is dropped from the file too, so the next report starts
+  # a line of its own.
+  defp read!(path) do
+    case File.read(path) do
+      {:ok, contents} ->
+        {entries, applied_through, intact?} = parse(contents, path)
+        if not intact?, do: replace!(path, applied_through, entries)
+        {entries, applied_through}
 
-      _torn ->
-        Logger.warning("Runner report buffer skipped a line it could not read in #{Path.basename(path)}")
-        []
+      {:error, :enoent} ->
+        {[], 0}
     end
+  end
+
+  defp parse(contents, path) do
+    lines = String.split(contents, "\n", trim: true)
+    ends_whole? = contents == "" or String.ends_with?(contents, "\n")
+
+    {entries, applied_through, intact?} =
+      Enum.reduce(lines, {[], 0, ends_whole?}, fn line, {entries, applied_through, intact?} ->
+        case Jason.decode(line) do
+          {:ok, %{"seq" => seq} = entry} when is_integer(seq) ->
+            {[entry | entries], applied_through, intact?}
+
+          {:ok, %{"applied_through" => applied}} when is_integer(applied) ->
+            {entries, applied, intact?}
+
+          _torn ->
+            Logger.warning("Runner report buffer dropped a line it could not read in #{Path.basename(path)}")
+            {entries, applied_through, false}
+        end
+      end)
+
+    {Enum.reverse(entries), applied_through, intact?}
   end
 end

@@ -5,7 +5,7 @@ defmodule SymphonyElixir.RunnerTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, ReportBuffer}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient}
 
   @fake_run_token "run-token-test-not-a-real-token"
   @fake_claude_token "sk-ant-oat-test-not-a-real-token"
@@ -110,6 +110,10 @@ defmodule SymphonyElixir.RunnerTest do
 
     assert stderr =~ "the runner's processes failed (:killed)"
     assert_received {:halt, 1}
+
+    # The killed supervisor's children end on their own; the next test starts the same names.
+    children = [Answers, ReportBuffer, RunApiClient, ControlSocket]
+    wait_for(fn -> Enum.all?(children, &is_nil(Process.whereis(&1))) end)
   end
 
   test "a missing argument is a usage error" do
@@ -135,6 +139,16 @@ defmodule SymphonyElixir.RunnerTest do
     write_spec(context.spec)
     env = fn name -> if name == "SYMPHONY_RUN_TOKEN", do: @fake_run_token end
     assert {:error, "credentials named in the spec are not set: CLAUDE_CODE_OAUTH_TOKEN"} = Runner.run(argv(context), [env: env] ++ options(context))
+  end
+
+  test "a runner whose tree cannot start is refused with why", context do
+    argv = ["start", "--spec", context.spec, "--control", Path.join([context.root, "missing", "control.sock"])]
+
+    capture_log(fn ->
+      assert {:error, "the runner could not start: " <> _reason} = Runner.run(argv, options(context))
+    end)
+
+    refute Process.whereis(SymphonyElixir.Runner.Application)
   end
 
   test "main ends the BEAM with the run's status and says why on stderr", context do

@@ -97,17 +97,59 @@ defmodule SymphonyElixir.Runner.ReportBufferTest do
     assert_receive :replayed
   end
 
-  test "a torn last line from a crash mid-write is skipped and logged", %{directory: directory, server: server} do
+  test "a torn last line from a crash mid-write is dropped from its file, so the next report keeps its own line", %{directory: directory, server: server} do
     start_buffer(directory, server)
     ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: server)
     stop_supervised!(server)
 
     File.write!(Path.join(directory, "reports.log"), ~s({"seq": 2, "typ), [:append])
+    File.write!(Path.join(directory, "journal.log"), ~s({"seq": 2, "typ), [:append])
 
     log = capture_log(fn -> start_buffer(directory, server) end)
-
-    assert log =~ "skipped a line it could not read"
+    assert log =~ "dropped a line it could not read"
     assert seqs(ReportBuffer.unacked(server)) == [1]
+
+    assert ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: server) == 2
+    stop_supervised!(server)
+    start_buffer(directory, server)
+
+    assert seqs(ReportBuffer.unacked(server)) == [1, 2]
+    assert seqs(ReportBuffer.journal(server)) == [1, 2]
+    assert ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: server) == 3
+  end
+
+  test "a crash after the journal was written but before reports.log still sends the report", %{directory: directory, server: server} do
+    start_buffer(directory, server)
+    for _n <- 1..2, do: ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: server)
+    ReportBuffer.ack(1, server)
+    stop_supervised!(server)
+
+    reports = Path.join(directory, "reports.log")
+    [mark, _second] = reports |> File.read!() |> String.split("\n", trim: true)
+    File.write!(reports, mark <> "\n")
+
+    start_buffer(directory, server)
+    assert seqs(ReportBuffer.unacked(server)) == [2]
+    assert reports |> File.read!() |> String.split("\n", trim: true) |> length() == 2
+  end
+
+  test "a report reports.log holds and the journal misses goes back in the journal, and its seq is never reused", %{directory: directory, server: server} do
+    start_buffer(directory, server)
+    for _n <- 1..3, do: ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: server)
+    stop_supervised!(server)
+
+    journal = Path.join(directory, "journal.log")
+    [first, second, _third] = journal |> File.read!() |> String.split("\n", trim: true)
+    File.write!(journal, first <> "\n" <> second <> "\n")
+
+    start_buffer(directory, server)
+    assert seqs(ReportBuffer.journal(server)) == [1, 2, 3]
+    ReportBuffer.ack(3, server)
+    stop_supervised!(server)
+
+    start_buffer(directory, server)
+    assert ReportBuffer.unacked(server) == []
+    assert ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: server) == 4
   end
 
   test "the directory is where the buffer keeps its files", %{directory: directory, server: server} do
