@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.RemoteRuns.ReportTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Artifacts, Paths, TicketEvents}
+  alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan}
   alias SymphonyElixir.RemoteRuns.Report
 
   @repo_key "symphony"
@@ -99,6 +99,78 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert {:ok, %{label: "agent.event", kind: "step_output"}} = Artifacts.get(artifact_id)
   end
 
+  test "a note is recorded on the run's ticket" do
+    assert Report.apply(@run_id, [report(1, "note", %{"text" => "WindowTests could not open a window"})]) == {:ok, 1}
+    assert [%{payload: %{text: "WindowTests could not open a window"}, run_id: @run_id}] = events(["note"])
+  end
+
+  describe "a refusal of the plan's checks" do
+    setup do
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+      checks = [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}]
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(plan, :checks, checks))
+      :ok
+    end
+
+    test "is recorded as the checks hold's note on the ticket, once per head" do
+      refusal = report(1, "checks.refused", %{"check_ids" => ["c1"], "head" => @sha})
+      assert Report.apply(@run_id, [refusal]) == {:ok, 1}
+
+      assert [%{run_id: @run_id, payload: %{text: text}}] = events(["note"])
+      assert text =~ "[c1] It works."
+    end
+
+    test "naming no check the plan still holds open records nothing" do
+      assert Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["gone"]})]) == {:ok, 1}
+      assert events(["note"]) == []
+    end
+
+    test "with no check ids, or a head that is not a sha, is refused" do
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => []})])
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "checks.refused", %{"check_ids" => ["c1"], "head" => "main"})])
+    end
+  end
+
+  describe "a step's transcript" do
+    defp transcript(seq, event_id, extra \\ %{}) do
+      artifact = %{"artifact" => Base.encode64(~s({"line":1}\n)), "artifact_meta" => %{"kind" => "transcript", "label" => "Code transcript", "extension" => ".ndjson"}}
+      report(seq, "step.transcript", %{"event_id" => event_id, "step_id" => "code"}, Map.merge(artifact, extra))
+    end
+
+    test "is put on the agent's completion of the step it names" do
+      payload = %{step_id: "code", title: "Code", mode: "delegated", outcome: "passed"}
+      {:ok, completion} = TicketEvents.record(@repo_key, @issue_id, "step.completed", payload, run_id: @run_id, actor: %{kind: :agent, run_id: @run_id, run_kind: "implementation"})
+
+      assert Report.apply(@run_id, [transcript(1, completion.id)]) == {:ok, 1}
+
+      assert [%{artifacts: [artifact_id]}] = events(["step.completed"])
+      assert {:ok, %{kind: "transcript", label: "Code transcript"}} = Artifacts.get(artifact_id)
+    end
+
+    test "for an event the ticket does not hold is dropped with a warning" do
+      log = ExUnit.CaptureLog.capture_log(fn -> assert Report.apply(@run_id, [transcript(1, "event-gone")]) == {:ok, 1} end)
+      assert log =~ "which the ticket does not hold"
+    end
+
+    test "whose event the ticket's history cannot be read for answers unavailable, and is not applied" do
+      attributes = [:key, :repo_key, :issue_id, :run_id, :type, :seq, :record]
+      table_options = [type: :bag, index: [:repo_key, :run_id, :type]]
+
+      ticket_table_unreadable(:symphony_run_store_ticket_events, attributes, table_options, fn ->
+        log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:applied, Report.apply(@run_id, [transcript(1, "event-1")])}) end)
+        assert_received {:applied, {:error, {:unavailable, 0}}}
+        assert log =~ "could not be stored"
+      end)
+
+      refute match?(%{applied_through: 1}, RunStore.get_run_reports(@run_id))
+    end
+
+    test "with no transcript, or no event it belongs to, is refused" do
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [transcript(1, "event-1", %{"artifact" => nil, "artifact_meta" => nil})])
+      assert {:error, {:invalid, [%{seq: 1}]}} = Report.apply(@run_id, [report(1, "step.transcript", %{"step_id" => "code"})])
+    end
+  end
+
   describe "a batch is checked whole before any of it is applied" do
     defp refused(reports) do
       assert {:error, {:invalid, problems}} = Report.apply(@run_id, reports)
@@ -113,7 +185,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         assert reason =~ "is not one a runner may report"
       end
 
-      assert Report.reportable_types() == ~w(step.started step.completed run.prepared agent.event run.finished)
+      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do
@@ -161,7 +233,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     end
 
     test "a batch with one invalid report applies none of it, and names each problem" do
-      problems = refused([report(1), report(2, "run.finished", %{"outcome" => "x"}), report(3, "note", %{"text" => "t"})])
+      problems = refused([report(1), report(2, "run.finished", %{"outcome" => "x"}), report(3, "verdict.recorded", %{"text" => "t"})])
       assert Enum.map(problems, & &1.seq) == [2, 3]
     end
   end

@@ -8,6 +8,7 @@ defmodule SymphonyElixirWeb.RunApiController do
       POST /api/v1/runs/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
                                          -> {"question_id", "answer"}
       POST /api/v1/runs/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
+      GET  /api/v1/runs/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer"}
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this
@@ -27,12 +28,19 @@ defmodule SymphonyElixirWeb.RunApiController do
   a refusal of the tool's own included (`isError`); `404` (`not_forwarded`) for a tool the runner
   answers itself or no tool at all, `404` (`not_found`) for a run with no spec and `422`
   (`invalid_arguments`) for a body that is not a JSON object.
+
+  The open checks are read now from the ticket's ledger, as the plan's checks step reads them on the
+  Mac (`SymphonyElixir.PhaseSteps.LocalSink`), with what a refusal of them would answer
+  (`SymphonyElixir.ChecksHold.refusal_answer/3`, `retry` or `ask`): the spec's copy is as old as
+  the dispatch. `404` for a run Symphony has no spec of.
   """
 
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec}
+  alias SymphonyElixir.{ChecksHold, RunStore}
+  alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
 
   @spec reports(Conn.t(), map()) :: Conn.t()
   def reports(conn, %{"protocol" => protocol, "reports" => reports}) when is_integer(protocol) and is_list(reports) do
@@ -74,6 +82,22 @@ defmodule SymphonyElixirWeb.RunApiController do
       {:error, :not_forwarded} -> refuse(conn, 404, "not_forwarded", "#{name} is not a tool Symphony answers for a run")
       {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
       {:error, :invalid_arguments} -> refuse(conn, 422, "invalid_arguments", "The body must be the tool's arguments as a JSON object")
+    end
+  end
+
+  @spec unproved_checks(Conn.t(), map()) :: Conn.t()
+  def unproved_checks(conn, _params) do
+    run_id = conn.assigns.run_id
+
+    case RunSpec.stored(run_id) do
+      {:ok, %{ticket: ticket} = spec} ->
+        events = with {:error, _reason} <- RunStore.list_ticket_events(ticket.issue_id, []), do: []
+        checks = LocalSink.unproved_checks(%{issue_id: ticket.issue_id})
+        answer = ChecksHold.refusal_answer(events, run_id, to_string(spec.kind))
+        json(conn, %{unproved_checks: TicketContext.encode_checks(checks), refused_checks_answer: answer})
+
+      {:error, :unknown_run} ->
+        refuse(conn, 404, "not_found", "No such run")
     end
   end
 

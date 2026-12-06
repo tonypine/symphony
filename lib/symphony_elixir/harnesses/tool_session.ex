@@ -29,6 +29,10 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       on_tool_call: Keyword.get(opts, :on_tool_call)
     }
 
+    # A remote run's runner answers its workspace's tools and forwards the rest to Symphony
+    # (`SymphonyElixir.Runner.Mcp`).
+    context = if forward = Keyword.get(opts, :forward_tool), do: Map.put(context, :forward_tool, forward), else: context
+
     mcp_opts =
       [
         run_id: Keyword.get(opts, :run_id),
@@ -58,7 +62,8 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       :run_id,
       :run_kind,
       :run_profile,
-      :agent_tmp_dir
+      :agent_tmp_dir,
+      :manifest
     ])
   end
 

@@ -58,7 +58,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.QaAgent.Selection
-  alias SymphonyElixir.{QaBuild, TicketEvents, Workspace}
+  alias SymphonyElixir.{QaBuild, Workspace}
   alias SymphonyElixir.QaDriver.{Checks, DevServerLease, Remote, SafeHost}
 
   @manifest_path "macos/Tests/window-tests.json"
@@ -342,10 +342,8 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
     end
   end
 
-  defp note(context, text) do
-    _ = TicketEvents.record(context.repo_key, context.issue_id, "note", %{text: text, status: true}, run_id: Map.get(context, :run_id))
-    :ok
-  end
+  # Through the walker's sink, so a remote run's wait reaches the ticket with its reports.
+  defp note(context, text), do: context.sink.record_event(context, "note", %{text: text, status: true}, [])
 
   # Runs the job's `tests` on its commit `sha` in a run directory of their own on the QA VM, one
   # after the other, with the app built for it (`app`), until `deadline`.

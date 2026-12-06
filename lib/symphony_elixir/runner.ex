@@ -14,21 +14,25 @@ defmodule SymphonyElixir.Runner do
   environment too; a missing one is refused by its name, and no value is ever printed.
 
   The runner then starts its tree (`SymphonyElixir.Runner.Application`), with its report buffer
-  in `<home>/.symphony-runner/<run_id>`, and runs until the run ends: the host agent stops or
-  cancels it on the control socket, Symphony refuses its reports, or the runner's own processes
-  fail beyond their supervisor's restarts. The exit status is 0 for a
-  run stopped or cancelled, 1 for a run that failed or could not start, and 2 for a wrong command
-  line. A tree that cannot start (a control socket that cannot be bound, a buffer directory that
+  in `<home>/.symphony-runner/<run_id>`, and walks the run (`SymphonyElixir.Runner.Walk`: prepare
+  the workspace, then the step list) until the run ends: the walk ends (`{:walked, result}`, once
+  Symphony has its reports, `run.finished` among them, or a minute passed), the host agent stops
+  it (the walk stops at its step and keeps the workspace) or cancels it on the control socket,
+  Symphony refuses its reports, or the runner's own processes fail beyond their supervisor's
+  restarts. The exit status is 0 for a run handed off, stopped or cancelled, 1 for a run that
+  failed or could not start, and 2 for a wrong command line. A tree that cannot start (a control socket that cannot be bound, a buffer directory that
   cannot be written) is a run that could not start.
   """
 
-  alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path>"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
+  @stop_wait_ms 30_000
+  @delivery_wait_ms 60_000
 
   @typedoc "How a run ends."
-  @type outcome :: :stopped | :cancelled | {:reports_refused, term()} | {:crashed, term()}
+  @type outcome :: {:walked, Walk.result()} | :stopped | :cancelled | {:reports_refused, term()} | {:crashed, term()}
 
   @typedoc "What `run/2` answers: how the run ended, or why it could not start."
   @type result :: {:ended, outcome()} | {:usage, String.t()} | {:error, String.t()}
@@ -46,7 +50,11 @@ defmodule SymphonyElixir.Runner do
   @doc """
   Reads the spec `argv` names, starts the runner's tree and waits until the run ends. Options, for
   tests: `directory` (where run buffers go, `ReportBuffer.default_directory/0` by default), `env`
-  (reads an environment variable) and `req_options` for the Run API client.
+  (reads an environment variable), `req_options` for the Run API client, `walk` (walks the spec
+  in the calling process, `Walk.run/2` by default), `stop_wait_ms`, how long a stopped walk may
+  take to end before it is killed (30 seconds by default), and `delivery_wait_ms`, how long an
+  ended walk's last reports may take to reach Symphony before the run ends without them (a minute
+  by default).
   """
   @spec run([String.t()], keyword()) :: result()
   def run(argv, options) do
@@ -69,26 +77,90 @@ defmodule SymphonyElixir.Runner do
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
+      walk = Keyword.get(options, :walk, fn spec -> Walk.run(spec, run_token: run_token) end)
+
       result =
         case started do
-          {:ok, supervisor} -> {:ended, await_end(supervisor, reference)}
-          {:error, reason} -> {:error, "the runner could not start: #{inspect(reason)}"}
+          {:ok, supervisor} ->
+            {:ended, walk_to_the_end(supervisor, {owner, reference}, fn -> walk.(spec) end, options)}
+
+          {:error, reason} ->
+            {:error, "the runner could not start: #{inspect(reason)}"}
         end
 
-      receive do: ({:EXIT, _supervisor, _reason} -> :ok), after: (0 -> :ok)
+      flush_exits()
       Process.flag(:trap_exit, trapping?)
       result
     end
   end
 
-  defp await_end(supervisor, reference) do
-    receive do
-      {^reference, outcome} ->
-        Supervisor.stop(supervisor)
-        outcome
+  # The walk runs in a process of its own, so a stop or a cancel can end it while it works.
+  defp walk_to_the_end(supervisor, {owner, reference}, walk, options) do
+    walker = spawn_link(fn -> send(owner, {reference, {:walked, walk.()}}) end)
+    waits = %{stop_ms: Keyword.get(options, :stop_wait_ms, @stop_wait_ms), delivery_ms: Keyword.get(options, :delivery_wait_ms, @delivery_wait_ms)}
+    await_end(supervisor, reference, walker, waits)
+  end
 
-      {:EXIT, ^supervisor, reason} ->
-        {:crashed, reason}
+  defp await_end(supervisor, reference, walker, waits) do
+    outcome =
+      receive do
+        {^reference, {:walked, _result} = walked} ->
+          await_delivered(waits.delivery_ms)
+          walked
+
+        {^reference, :stopped} ->
+          await_stopped_walk(reference, walker, waits.stop_ms)
+
+        {^reference, outcome} ->
+          kill(walker)
+          outcome
+
+        {:EXIT, ^walker, reason} ->
+          {:crashed, reason}
+
+        {:EXIT, ^supervisor, reason} ->
+          kill(walker)
+          {:crashed, reason}
+      end
+
+    if Process.alive?(supervisor), do: Supervisor.stop(supervisor)
+    outcome
+  end
+
+  # A stopped walk ends at its step and keeps the workspace; one that does not stop in time is killed.
+  defp await_stopped_walk(reference, walker, stop_wait_ms) do
+    Walk.stop(walker)
+
+    receive do
+      {^reference, {:walked, _result}} -> :stopped
+    after
+      stop_wait_ms ->
+        kill(walker)
+        :stopped
+    end
+  end
+
+  # The walker's exit is awaited, so it never reaches this process once it stops trapping exits.
+  defp kill(walker) do
+    Process.exit(walker, :kill)
+
+    receive do
+      {:EXIT, ^walker, _reason} -> :ok
+    end
+  end
+
+  # The walk's last reports, `run.finished` among them, reach Symphony before the runner exits.
+  defp await_delivered(delivery_wait_ms) do
+    RunApiClient.await_delivered(RunApiClient, delivery_wait_ms)
+  catch
+    :exit, _timeout -> :ok
+  end
+
+  defp flush_exits do
+    receive do
+      {:EXIT, _pid, _reason} -> flush_exits()
+    after
+      0 -> :ok
     end
   end
 
@@ -144,7 +216,12 @@ defmodule SymphonyElixir.Runner do
     1
   end
 
-  defp exit_status({:ended, _stopped_or_cancelled}), do: 0
+  defp exit_status({:ended, {:walked, {:failed, step_id, _reason}}}) do
+    IO.puts(:stderr, "symphony_runner: the run failed at its #{step_id} step")
+    1
+  end
+
+  defp exit_status({:ended, _handed_off_stopped_or_cancelled}), do: 0
 
   defp exit_status({:usage, message}) do
     IO.puts(:stderr, message)

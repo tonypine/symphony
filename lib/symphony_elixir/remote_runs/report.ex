@@ -7,10 +7,20 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   A report is `%{"seq", "type", "payload", "artifact", "artifact_meta", "head_sha"}`: the runner
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
-  must be one the walker records through its sink (`step.started`, `step.completed`) or one of the
-  runner's own (`run.prepared`, `agent.event`, `run.finished`); the payload must pass the ticket
-  event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of the
-  events that name one set to the run's own, never the body's; an `artifact` must be base64 of a size
+  must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
+  of the runner's own (`run.prepared`, `agent.event`, `run.finished`); the payload must pass the
+  ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
+  the events that name one set to the run's own, never the body's. Two reports are not ticket
+  events but what the walker's sink does on the Mac, applied the same way here:
+
+    * `checks.refused` (`check_ids`, the open checks of the plan the run met, and the `head` it met
+      them on): the refusal `SymphonyElixir.ChecksHold.refused/4` records, on the checks of those
+      ids that are still open;
+    * `step.transcript` (`event_id`, the `step.completed` the agent recorded, and its `step_id`),
+      with the transcript as its artifact: the artifact is kept and put on that event
+      (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
+
+  An `artifact` must be base64 of a size
   and type the store keeps, described by an `artifact_meta` with a store `kind`, a short `label` and
   a plain `extension` (`.log`); `head_sha` is a 40-digit hex string or nothing. A batch with any
   invalid report is refused with each report's `seq` and reasons, and nothing of it is applied.
@@ -29,13 +39,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, RunStore, TicketEvents}
+  alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, and the runner's own events. Nothing else a
   # machine may write to a ticket (a verdict, a proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed run.prepared agent.event run.finished)
+  @reportable_types ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript)
+  # The reportable types that are not ticket events but what the walker's sink does on the Mac.
+  @sink_actions ~w(checks.refused step.transcript)
   # The reportable types whose payload names the run: set from the path, never from the body.
   @run_types ~w(run.prepared agent.event run.finished)
   @extension ~r/\A\.[a-z0-9]{1,10}\z/
@@ -129,6 +141,35 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     with {:error, reason} <- RunStore.put_run_reports(run_id, advanced), do: unavailable(run_id, applied, reason)
   end
 
+  defp keep(run_id, progress, %{type: "checks.refused", payload: payload}) do
+    open = TicketJourney.unproved(progress.issue_id)
+
+    # What follows a refusal (`:retry` or `:ask`) the runner reads from `GET unproved_checks`.
+    case Enum.filter(open, &(&1.id in payload.check_ids)) do
+      [] -> :ok
+      checks -> _answer = ChecksHold.refused(progress.repo_key, progress.issue_id, checks, %{run_id: run_id, head: payload.head})
+    end
+
+    :ok
+  end
+
+  defp keep(run_id, %{applied_through: applied} = progress, %{type: "step.transcript", payload: payload} = report) do
+    context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
+
+    with {:ok, artifacts} <- keep_artifact(context, report),
+         {:ok, event} <- agent_completion(progress.issue_id, run_id, payload.event_id),
+         :ok <- TicketEvents.attach_artifacts(event, artifacts) do
+      :ok
+    else
+      :gone ->
+        Logger.warning("Remote run #{run_id} sent a transcript for event #{payload.event_id}, which the ticket does not hold; it is dropped")
+        :ok
+
+      {:error, reason} ->
+        unavailable(run_id, applied, reason)
+    end
+  end
+
   defp keep(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
@@ -140,6 +181,16 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       {:error, reason} -> unavailable(run_id, applied, reason)
     end
   end
+
+  defp agent_completion(issue_id, run_id, event_id) do
+    case TicketEvents.query(issue_id, types: ["step.completed"], run_id: run_id, limit: 200) do
+      {:error, reason} -> {:error, reason}
+      events -> events |> Enum.find(&(&1.id == event_id)) |> found_event()
+    end
+  end
+
+  defp found_event(nil), do: :gone
+  defp found_event(event), do: {:ok, event}
 
   defp keep_artifact(_context, %{artifact: nil}), do: {:ok, []}
   defp keep_artifact(context, %{artifact: bytes, artifact_meta: meta}), do: LocalSink.ingest_artifact(context, bytes, meta)
@@ -153,6 +204,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   defp check(run_id, %{"seq" => seq, "type" => type} = report) when is_integer(seq) do
     with {:ok, payload} <- check_payload(run_id, type, report["payload"]),
          {:ok, artifact, meta} <- check_artifact(report),
+         :ok <- carries_transcript(type, artifact),
          {:ok, head_sha} <- check_head_sha(report["head_sha"]) do
       {:ok, %{seq: seq, type: type, payload: payload, artifact: artifact, artifact_meta: meta, head_sha: head_sha}}
     else
@@ -162,7 +214,23 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   defp check(_run_id, _report), do: {:error, %{seq: 0, reasons: ["a report needs an integer seq and a type"]}}
 
+  defp carries_transcript("step.transcript", nil), do: {:error, ["a step.transcript report carries its transcript as its artifact"]}
+  defp carries_transcript(_type, _artifact), do: :ok
+
   defp check_payload(_run_id, type, _payload) when type not in @reportable_types, do: {:error, ["type #{inspect(type)} is not one a runner may report"]}
+
+  defp check_payload(_run_id, "checks.refused", %{"check_ids" => [_ | _] = ids} = payload) do
+    head = Map.get(payload, "head")
+
+    if Enum.all?(ids, &is_binary/1) and (is_nil(head) or (is_binary(head) and Regex.match?(@head_sha, head))),
+      do: {:ok, %{check_ids: ids, head: head}},
+      else: {:error, ["payload needs check_ids as strings and head as 40 hex digits or nothing"]}
+  end
+
+  defp check_payload(_run_id, "step.transcript", %{"event_id" => event_id, "step_id" => step_id}) when is_binary(event_id) and is_binary(step_id),
+    do: {:ok, %{event_id: event_id, step_id: step_id}}
+
+  defp check_payload(_run_id, type, _payload) when type in @sink_actions, do: {:error, ["payload is invalid for #{type}"]}
 
   defp check_payload(run_id, type, %{} = payload) do
     payload = if type in @run_types, do: Map.put(payload, "run_id", run_id), else: payload

@@ -20,13 +20,17 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     * `refused_checks_answer`: what a refusal of this run's open checks answers
       (`SymphonyElixir.ChecksHold.refusal_answer/3`), `:retry` or `:ask`;
     * `artifact_max_bytes`: the largest artifact Symphony keeps (`ledger.artifact_max_bytes`), so
-      the runner sets aside, as the Mac does, an output Symphony would refuse.
+      the runner sets aside, as the Mac does, an output Symphony would refuse;
+    * `answered_questions`: the ticket's answered Questions, as the findings step reads them
+      (`asked_at` and the options' labels), so it does not ask again what was answered;
+    * `handoff_state`: the state a handoff moves the ticket to, which the plan's checks step names
+      when it asks to waive checks (`SymphonyElixir.ChecksHold.question/3`).
 
   `encode/1` makes it JSON (artifacts as base64) and `decode/1` reads it back as the walker reads
   its stores: events as `SymphonyElixir.TicketEvents.Event`, maps with atom keys.
   """
 
-  alias SymphonyElixir.{ChecksHold, Config}
+  alias SymphonyElixir.{ChecksHold, Config, Questions, TransitionGuard}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.TicketEvents.Event
 
@@ -42,7 +46,9 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
           interrupted_run: %{run_id: String.t(), session_id: String.t() | nil, state: String.t()} | nil,
           artifacts: %{String.t() => binary()},
           refused_checks_answer: :retry | :ask,
-          artifact_max_bytes: pos_integer()
+          artifact_max_bytes: pos_integer(),
+          answered_questions: [%{asked_at: DateTime.t(), options: [%{label: String.t()}]}],
+          handoff_state: String.t() | nil
         }
 
   @doc "The context of a ticket with no past."
@@ -54,7 +60,9 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       interrupted_run: nil,
       artifacts: %{},
       refused_checks_answer: :retry,
-      artifact_max_bytes: @default_artifact_max_bytes
+      artifact_max_bytes: @default_artifact_max_bytes,
+      answered_questions: [],
+      handoff_state: nil
     }
   end
 
@@ -77,7 +85,9 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       interrupted_run: interrupted,
       artifacts: kept_output(interrupted, newest, reads),
       refused_checks_answer: ChecksHold.refusal_answer(all, run_id, Atom.to_string(kind)),
-      artifact_max_bytes: Config.artifact_max_bytes()
+      artifact_max_bytes: Config.artifact_max_bytes(),
+      answered_questions: {:ticket, repo_key, issue_id} |> Questions.answered() |> Enum.map(&answered_question/1),
+      handoff_state: handoff_state(repo_key)
     }
   end
 
@@ -87,6 +97,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     context
     |> Map.update!(:events, fn events -> Enum.map(events, &Event.to_record/1) end)
     |> Map.update!(:artifacts, fn artifacts -> Map.new(artifacts, fn {id, bytes} -> {id, Base.encode64(bytes)} end) end)
+    |> Map.update!(:unproved_checks, &encode_checks/1)
     |> Jason.encode!()
     |> Jason.decode!()
   end
@@ -98,13 +109,23 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   def decode(%{} = encoded) do
     %{
       events: encoded |> Map.get("events", []) |> Enum.map(&decode_event/1),
-      unproved_checks: encoded |> Map.get("unproved_checks", []) |> Enum.map(&decode_check/1),
+      unproved_checks: encoded |> Map.get("unproved_checks", []) |> decode_checks(),
       interrupted_run: encoded |> Map.get("interrupted_run") |> with_atom_keys(),
       artifacts: encoded |> Map.get("artifacts", %{}) |> Map.new(fn {id, encoded_bytes} -> {id, Base.decode64!(encoded_bytes)} end),
       refused_checks_answer: if(Map.get(encoded, "refused_checks_answer") == "ask", do: :ask, else: :retry),
-      artifact_max_bytes: Map.get(encoded, "artifact_max_bytes") || @default_artifact_max_bytes
+      artifact_max_bytes: Map.get(encoded, "artifact_max_bytes") || @default_artifact_max_bytes,
+      answered_questions: encoded |> Map.get("answered_questions", []) |> Enum.map(&decode_answered_question/1),
+      handoff_state: Map.get(encoded, "handoff_state")
     }
   end
+
+  @doc "Open checks of the plan (`unproved_checks`) as plain JSON data, as `decode_checks/1` reads them back."
+  @spec encode_checks([map()]) :: [map()]
+  def encode_checks(checks) when is_list(checks), do: checks |> Jason.encode!() |> Jason.decode!()
+
+  @doc "Reads back what `encode_checks/1` made."
+  @spec decode_checks([map()]) :: [map()]
+  def decode_checks(encoded) when is_list(encoded), do: Enum.map(encoded, &decode_check/1)
 
   @doc """
   `value` with the keys of its maps, at any depth, as the atoms the code already knows; a key that
@@ -152,6 +173,21 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     record = with_atom_keys(encoded)
     at = with({:ok, at, _offset} <- DateTime.from_iso8601(record.at || ""), do: at)
     Event.normalize(%{record | at: at})
+  end
+
+  # A repository Symphony cannot read the settings of names no state.
+  defp handoff_state(repo_key) do
+    case Config.settings_for_repo(repo_key) do
+      {:ok, settings} -> TransitionGuard.target(:handoff, %{settings: settings})
+      _unreadable -> nil
+    end
+  end
+
+  defp answered_question(question), do: %{asked_at: question.asked_at, options: Enum.map(question.options, &%{label: &1.label})}
+
+  defp decode_answered_question(encoded) do
+    {:ok, asked_at, _offset} = DateTime.from_iso8601(encoded["asked_at"])
+    %{asked_at: asked_at, options: Enum.map(encoded["options"] || [], &%{label: &1["label"]})}
   end
 
   defp decode_check(encoded) do

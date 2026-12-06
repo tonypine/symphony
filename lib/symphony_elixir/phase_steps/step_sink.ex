@@ -51,4 +51,18 @@ defmodule SymphonyElixir.PhaseSteps.StepSink do
 
   @doc "The bytes of a kept artifact, or an error when it is gone."
   @callback read_artifact(context :: map(), artifact_id :: String.t()) :: {:ok, binary()} | {:error, term()}
+
+  @doc """
+  Asks the person `request` (a decision request, `SymphonyElixir.DecisionRequest.check/1`) at the
+  machine step `step_id`, on the run's ticket, through the one decision path: the Question's id, or
+  why it could not be asked.
+  """
+  @callback ask_question(context :: map(), request :: map(), step_id :: String.t()) ::
+              {:ok, String.t()} | {:error, term()}
+
+  @doc "The ticket's answered Questions (`asked_at` and the options' `label`s), which the findings step reads."
+  @callback answered_questions(context :: map()) :: [map()]
+
+  @doc "The state a handoff moves the ticket to, which the plan's checks step names when it asks to waive checks."
+  @callback handoff_state(context :: map()) :: String.t()
 end

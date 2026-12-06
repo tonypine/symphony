@@ -51,4 +51,32 @@ defmodule SymphonyElixir.StepList.Step do
           session: String.t() | nil,
           repeat: String.t() | nil
         }
+
+  @boxes Map.new(~w(fast types generated tests wider)a, &{Atom.to_string(&1), &1})
+  @tiers Map.new(~w(last_failures changed related wider)a, &{Atom.to_string(&1), &1})
+  @fields Map.new(~w(id title mode prompt answer timeout_ms on_fail no_result_limit model effort session repeat)a, &{Atom.to_string(&1), &1})
+
+  @doc """
+  The step `encoded` names, as a run spec carries it (`SymphonyElixir.RemoteRuns.RunSpec`): string
+  keys, the box and tier as strings. A box or tier the list does not know is refused.
+  """
+  @spec decode(map()) :: {:ok, t()} | {:error, {:invalid_step, term()}}
+  def decode(%{"id" => id, "title" => title, "mode" => mode} = encoded) when is_binary(id) and is_binary(title) and is_binary(mode) do
+    with {:ok, box} <- known_atom(encoded["box"], @boxes),
+         {:ok, tier} <- known_atom(encoded["tier"], @tiers) do
+      fields = for {key, value} <- encoded, field = @fields[key], field != nil, do: {field, value}
+      {:ok, struct(__MODULE__, fields ++ [box: box, tier: tier])}
+    end
+  end
+
+  def decode(encoded), do: {:error, {:invalid_step, encoded}}
+
+  defp known_atom(nil, _known), do: {:ok, nil}
+
+  defp known_atom(value, known) do
+    case Map.fetch(known, value) do
+      {:ok, atom} -> {:ok, atom}
+      :error -> {:error, {:invalid_step, value}}
+    end
+  end
 end

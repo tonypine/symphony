@@ -13,6 +13,11 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
       the `applied_through` Symphony answered, which the rewritten file's first line records;
       `SymphonyElixir.Runner.RunApiClient` sends what is left (`unacked/1`).
 
+  Beside them, `remembered.log` holds the ticket events Symphony recorded for the run on its
+  agent's behalf, through a forwarded tool (`remember/2`): the agent's own end of a step, which the
+  walker reads back (`remembered/1`) as it reads the ledger on the Mac. They are never sent: Symphony
+  already holds them.
+
   A line is one JSON object: the report's envelope (`seq`, `type`, `payload`, `artifact` as base64,
   `artifact_meta`, `head_sha`), the time it was recorded (`at`) and the id the artifact was kept
   under (`artifact_id`). A restarted buffer reads both files back, drops a line a crash tore from
@@ -28,6 +33,7 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
 
   @reports_file "reports.log"
   @journal_file "journal.log"
+  @remembered_file "remembered.log"
 
   @typedoc "An artifact a report carries: the id it was kept under, its bytes and what it is."
   @type artifact :: %{id: String.t(), bytes: binary(), kind: String.t(), label: String.t(), extension: String.t()}
@@ -69,6 +75,14 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   @spec journal(GenServer.server()) :: [entry()]
   def journal(server \\ __MODULE__), do: GenServer.call(server, :journal)
 
+  @doc "Keeps `record`, a ticket event Symphony recorded for the run (`SymphonyElixir.TicketEvents.Event.to_record/1` as JSON), synced to disk."
+  @spec remember(map(), GenServer.server()) :: :ok
+  def remember(record, server \\ __MODULE__) when is_map(record), do: GenServer.call(server, {:remember, record})
+
+  @doc "The events `remember/2` kept, oldest first."
+  @spec remembered(GenServer.server()) :: [map()]
+  def remembered(server \\ __MODULE__), do: GenServer.call(server, :remembered)
+
   @doc "The directory the buffer keeps its files in."
   @spec directory(GenServer.server()) :: Path.t()
   def directory(server \\ __MODULE__), do: GenServer.call(server, :directory)
@@ -83,6 +97,8 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
     journal_path = Path.join(directory, @journal_file)
     {reports, applied_through} = read!(reports_path)
     {journal, _none} = read!(journal_path)
+    remembered_path = Path.join(directory, @remembered_file)
+    remembered = read_remembered(remembered_path)
 
     journal = complete_journal(journal, reports, journal_path)
     unacked = Enum.filter(journal, &(&1["seq"] > applied_through))
@@ -95,7 +111,9 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
       journal: journal,
       last_seq: journal |> Enum.map(& &1["seq"]) |> Enum.max(fn -> 0 end),
       reports: open!(reports_path),
-      journal_file: open!(journal_path)
+      journal_file: open!(journal_path),
+      remembered: remembered,
+      remembered_file: open!(remembered_path)
     }
 
     {:ok, state, {:continue, :replay}}
@@ -125,6 +143,13 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
     end
   end
 
+  def handle_call({:remember, record}, _from, state) do
+    line = Jason.encode!(record)
+    write!(state.remembered_file, line)
+    {:reply, :ok, %{state | remembered: state.remembered ++ [Jason.decode!(line)]}}
+  end
+
+  def handle_call(:remembered, _from, state), do: {:reply, state.remembered, state}
   def handle_call(:unacked, _from, state), do: {:reply, state.unacked, state}
   def handle_call(:journal, _from, state), do: {:reply, state.journal, state}
   def handle_call(:directory, _from, state), do: {:reply, state.directory, state}
@@ -213,6 +238,20 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
 
       {:error, :enoent} ->
         {[], 0}
+    end
+  end
+
+  # A line a crash tore is dropped; the event stays in Symphony's ledger either way.
+  defp read_remembered(path) do
+    case File.read(path) do
+      {:ok, contents} ->
+        lines = String.split(contents, "\n", trim: true)
+        records = for line <- lines, {:ok, %{} = record} <- [Jason.decode(line)], do: record
+        if length(records) != length(lines) or not (contents == "" or String.ends_with?(contents, "\n")), do: File.write!(path, Enum.map(records, &[Jason.encode!(&1), ?\n]))
+        records
+
+      {:error, :enoent} ->
+        []
     end
   end
 

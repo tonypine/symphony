@@ -2,10 +2,10 @@ defmodule SymphonyElixirWeb.RunApiTest do
   # The Run API (SymphonyElixirWeb.RunApiController): a runner posts its reports with its run token.
   use SymphonyElixir.TestSupport
 
-  import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunToken}
   alias SymphonyElixirWeb.ControlApiController
@@ -307,6 +307,20 @@ defmodule SymphonyElixirWeb.RunApiTest do
         |> post("/api/v1/runs/run-9/tools/ticket_repo", "{}")
 
       assert %{"error" => %{"code" => "not_found"}} = json_response(conn, 404)
+    end
+
+    test "the plan's open checks are read now, with what a refusal of them answers; a run with no spec is 404", %{token: token, repo_key: repo_key} do
+      plan = %{shape: "single", layers: ["engine"], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+      checks = [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test"}]
+      {:ok, _plan} = TicketPlan.write(repo_key, @issue_id, Map.put(plan, :checks, checks))
+
+      read = fn run_id, run_token -> build_conn() |> put_req_header("authorization", "Bearer " <> run_token) |> get("/api/v1/runs/#{run_id}/unproved_checks") end
+
+      assert %{"unproved_checks" => [%{"id" => "c1", "statement" => "It works.", "state" => "open"}], "refused_checks_answer" => "retry"} =
+               read.("run-1", token) |> json_response(200)
+
+      {unrecorded, _digest} = RunToken.mint("run-9")
+      assert %{"error" => %{"code" => "not_found"}} = read.("run-9", unrecorded) |> json_response(404)
     end
   end
 end

@@ -60,7 +60,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
     with :ok <- check_provider(run_profile, worker_host),
          {:ok, run_profile} <- check_model_capabilities(run_profile, settings),
-         {:ok, expanded_workspace} <- validate_workspace_cwd(workspace, worker_host, settings),
+         {:ok, expanded_workspace} <- validate_workspace_cwd(workspace, worker_host, settings, Keyword.get(opts, :sandbox)),
          {:ok, mcp_session, remote_socket_path, remote_shim_path} <-
            start_mcp_session(expanded_workspace, worker_host, opts),
          {:ok, session} <-
@@ -70,7 +70,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
              settings,
              mcp_session,
              {remote_socket_path, remote_shim_path},
-             Keyword.take(opts, [:read_only, :unlocked_paths])
+             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox])
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
@@ -220,13 +220,13 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     edit_rules ++ AgentSandboxConfig.claude_read_deny_rules(allow_read_paths)
   end
 
-  defp build_mcp_config(mcp_session, socket_path, shim_path, settings) do
+  defp build_mcp_config(mcp_session, {socket_path, shim_path}, settings, sandbox) do
     declared_servers =
       settings
       |> AgentMcp.declared_servers("claude")
       |> Map.new(fn {name, server} -> {name, AgentMcp.claude_server_config(server)} end)
 
-    with {:ok, inherited_servers} <- McpConfig.inherited_servers(settings, host_claude_json_path()) do
+    with {:ok, inherited_servers} <- McpConfig.inherited_servers(settings, host_claude_json_path(), sandbox) do
       {:ok,
        %{
          "mcpServers" =>
@@ -623,6 +623,11 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     end
   end
 
+  # A remote run's sandbox is the host's (`sandbox: :host_provided`): its clone is wherever the
+  # runner put it, outside any workspace root of Symphony's.
+  defp validate_workspace_cwd(workspace, nil, _settings, :host_provided) when is_binary(workspace), do: {:ok, Path.expand(workspace)}
+  defp validate_workspace_cwd(workspace, worker_host, settings, _sandbox), do: validate_workspace_cwd(workspace, worker_host, settings)
+
   defp validate_workspace_cwd(workspace, nil, settings) when is_binary(workspace) do
     expanded_workspace = Path.expand(workspace)
     expanded_root = Path.expand(settings.workspace.root)
@@ -742,16 +747,21 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
 
     settings_dir = claude_settings_dir(worker_host, mcp_session)
 
+    sandbox = Keyword.get(session_opts, :sandbox)
+
     settings_json =
       network_access
       |> build_claude_settings(allow_read_paths, allow_write_paths, deny_write_paths, session_opts)
       |> Map.put("hooks", AppLaunchHook.settings(settings_dir))
+      |> without_host_sandbox(sandbox)
 
     settings_path = Path.join(settings_dir, "settings.json")
     mcp_config_path = Path.join(settings_dir, "mcp_config.json")
     plugin_dir = Path.join(settings_dir, "plugin")
 
-    with {:ok, mcp_config_json} <- build_mcp_config(mcp_session, effective_socket_path, effective_shim_path, settings),
+    mcp_paths = {effective_socket_path, effective_shim_path}
+
+    with {:ok, mcp_config_json} <- build_mcp_config(mcp_session, mcp_paths, settings, sandbox),
          json_runtime_files = [
            {settings_path, settings_json},
            {mcp_config_path, mcp_config_json}
@@ -765,6 +775,11 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       {:ok, %{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir}}
     end
   end
+
+  # The Mac's sandbox settings are Claude's own (Seatbelt); a sandbox the host provides already
+  # bounds the session, and Claude's would fail to start in it.
+  defp without_host_sandbox(settings_json, :host_provided), do: Map.delete(settings_json, "sandbox")
+  defp without_host_sandbox(settings_json, _sandbox), do: settings_json
 
   defp host_claude_json_path do
     home = System.get_env("HOME") || System.user_home!()

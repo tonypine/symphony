@@ -103,6 +103,12 @@ defmodule SymphonyElixir.RepoManifest do
     end
   end
 
+  @doc "The manifest a decoded document holds (a run spec's `manifest`), validated as `parse/1` validates YAML."
+  @spec from_document(map()) :: {:ok, t} | {:error, {:invalid, [String.t()]}}
+  def from_document(document) when is_map(document) do
+    with :ok <- validate(document), do: {:ok, build(document)}
+  end
+
   @doc "The host class a run for this manifest needs: macos when any toolchain, or any check in one, targets macos."
   @spec host_kind(t) :: :linux | :macos
   def host_kind(%__MODULE__{toolchains: toolchains}) do

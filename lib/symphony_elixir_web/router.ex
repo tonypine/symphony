@@ -77,6 +77,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/reports", RunApiController, :reports, log: false)
     post("/questions", RunApiController, :questions, log: false)
     post("/tools/:name", RunApiController, :tools, log: false)
+    get("/unproved_checks", RunApiController, :unproved_checks, log: false)
     get("/git/*path", RunGitController, :serve, log: false)
     post("/git/*path", RunGitController, :serve, log: false)
   end

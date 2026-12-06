@@ -5,7 +5,7 @@ defmodule SymphonyElixir.RunnerTest do
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Walk}
 
   @fake_run_token "run-token-test-not-a-real-token"
   @fake_claude_token "sk-ant-oat-test-not-a-real-token"
@@ -32,7 +32,14 @@ defmodule SymphonyElixir.RunnerTest do
   end
 
   defp options(context, plug \\ fn conn -> Req.Test.json(conn, %{"applied_through" => 0}) end) do
-    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug]]
+    [directory: context.root, env: &Map.get(context.env, &1), req_options: [plug: plug], walk: &walk_until_stopped/1]
+  end
+
+  # A walk at its code step until the host agent stops it.
+  defp walk_until_stopped(_spec) do
+    receive do
+      {Walk, :stop} -> {:stopped, "code"}
+    end
   end
 
   defp argv(context), do: ["start", "--spec", context.spec, "--control", context.socket]
@@ -59,6 +66,59 @@ defmodule SymphonyElixir.RunnerTest do
     assert Task.await(task) == {:ended, :stopped}
     refute File.exists?(context.socket)
     refute Process.whereis(ReportBuffer)
+  end
+
+  test "a walk that ends ends the run, once its reports reached Symphony", context do
+    test = self()
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, Enum.map(reports, & &1["type"])})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    walk = fn spec ->
+      ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "passed"}, nil)
+      {:done, :handed_off}
+    end
+
+    task = Task.async(fn -> Runner.run(argv(context), Keyword.put(options(context, acknowledging), :walk, walk)) end)
+    assert Task.await(task) == {:ended, {:walked, {:done, :handed_off}}}
+    assert_received {:reports, ["run.finished"]}
+  end
+
+  test "a walk whose last reports Symphony does not take in time ends the run all the same", context do
+    unavailable = fn conn -> conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{"error" => %{"code" => "unavailable"}}) end
+
+    walk = fn spec ->
+      ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "passed"}, nil)
+      {:done, :handed_off}
+    end
+
+    runner_options = Keyword.merge(options(context, unavailable), walk: walk, delivery_wait_ms: 50)
+    capture_log(fn -> assert Runner.run(argv(context), runner_options) == {:ended, {:walked, {:done, :handed_off}}} end)
+  end
+
+  test "a walk that failed exits 1 and names its step; a walk that crashed ends the run as crashed", context do
+    test = self()
+    halt = fn status -> send(test, {:halt, status}) end
+    failed = Keyword.put(options(context), :walk, fn _spec -> {:failed, "types", "red"} end)
+
+    assert capture_io(:stderr, fn -> Runner.main(argv(context), halt, failed) end) =~ "the run failed at its types step"
+    assert_received {:halt, 1}
+
+    write_spec(context.spec)
+    crashing = Keyword.put(options(context), :walk, fn _spec -> exit(:boom) end)
+    assert Runner.run(argv(context), crashing) == {:ended, {:crashed, :boom}}
+  end
+
+  test "a stop the walk does not answer in time ends the run all the same", context do
+    deaf = options(context) |> Keyword.put(:walk, fn _spec -> Process.sleep(:infinity) end) |> Keyword.put(:stop_wait_ms, 50)
+    task = Task.async(fn -> Runner.run(argv(context), deaf) end)
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
   end
 
   test "a cancel ends the run as cancelled", context do

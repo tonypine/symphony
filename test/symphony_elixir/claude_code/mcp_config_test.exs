@@ -29,6 +29,9 @@ defmodule SymphonyElixir.ClaudeCode.McpConfigTest do
               "filesystem" => %{"command" => "node", "args" => ["/srv/filesystem.js"]},
               "github" => %{"type" => "http", "url" => "https://mcp.example/github"}
             }} = McpConfig.inherited_servers(settings, claude_json_path)
+
+    # In a sandbox the host provides, none of the Mac's servers reach the session.
+    assert McpConfig.inherited_servers(settings, claude_json_path, :host_provided) == {:ok, %{}}
   end
 
   test "missing host Claude config returns no inherited servers" do

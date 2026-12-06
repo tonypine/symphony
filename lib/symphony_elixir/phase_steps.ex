@@ -89,12 +89,12 @@ defmodule SymphonyElixir.PhaseSteps do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, ChecksHold, Config, PromptSafety, Questions, TicketJourney}
+  alias SymphonyElixir.{Artifacts, ChecksHold, PromptSafety, Questions, TicketJourney}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
   alias SymphonyElixir.PhaseSteps.{FailedCheck, Findings, StepAnswer, Transcript, WindowTests}
-  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, TransitionGuard, Workspace}
+  alias SymphonyElixir.{ProjectFiles, RepoManifest, StaticChecks, StepList, TestRunner, Workspace}
   alias SymphonyElixir.StepList.Step, as: ListStep
 
   @output_max_bytes 512 * 1024
@@ -108,7 +108,6 @@ defmodule SymphonyElixir.PhaseSteps do
   @failed_files_max 100
   @ended "end"
   @ended_title "the end of the run"
-  @asker_name "Symphony"
   @go_on "Go on past it"
   @run_again "Run it again"
   @answer_max_bytes 64 * 1024
@@ -705,15 +704,13 @@ defmodule SymphonyElixir.PhaseSteps do
   defp refused_checks(checks, context, output) do
     case sink(context).refuse_checks(context, checks) do
       :retry -> {:ok, {output, 1}}
-      :ask -> {:ask, output, ChecksHold.question(ticket_name(context), checks, handoff_state(context.repo_key))}
+      :ask -> {:ask, output, ChecksHold.question(ticket_name(context), checks, sink(context).handoff_state(context))}
     end
   end
 
-  defp handoff_state(repo_key), do: TransitionGuard.target(:handoff, %{settings: Config.settings_for_repo!(repo_key)})
-
   defp read_findings(context) do
     with {:ok, events} <- sink(context).read_ticket_events(context) do
-      answered = Questions.answered({:ticket, context.repo_key, context.issue_id})
+      answered = sink(context).answered_questions(context)
 
       case Findings.read(events, answered) do
         %{output: output, repeats: []} -> {:ok, {output, 0}}
@@ -799,14 +796,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # store refuses fails the step to its `on_fail` instead, so the run never runs it a third time on
   # its own.
   defp pause(request, step, context, {output, details}, timed, artifacts) do
-    ticket = {:ticket, context.repo_key, context.issue_id}
-
-    case Questions.ask(ticket, request,
-           asked_by: %{kind: :symphony, name: @asker_name, run_id: Map.get(context, :run_id)},
-           step: step.id,
-           asked_in: Map.get(context, :phase)
-         ) do
-      {:ok, %{id: question_id}} ->
+    case sink(context).ask_question(context, request, step.id) do
+      {:ok, question_id} ->
         record(context, "step.completed", timed |> Map.merge(%{outcome: "paused", question_id: question_id}) |> Map.merge(details), artifacts)
         {:paused, question_id}
 

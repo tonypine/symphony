@@ -13,18 +13,26 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
       (over the context's `artifact_max_bytes`, or not of a type their kind accepts) are set aside
       with a warning, as `SymphonyElixir.PhaseSteps.LocalSink` does, and the step goes on without
       them.
-    * `attach_artifacts/3`: each transcript is reported as an `agent.event` of kind
-      `step.transcript` naming the event and step it belongs to.
-    * `refuse_checks/2`: the refusal is reported as an `agent.event` of kind `checks.refused`
-      with the checks' ids.
+    * `attach_artifacts/3`: each transcript is reported as a `step.transcript` naming the event
+      and step it belongs to, which Symphony puts on that event.
+    * `refuse_checks/2`: the refusal is reported as `checks.refused` with the checks' ids and the
+      head the run met them on, which Symphony records as the Mac's refusal does
+      (`SymphonyElixir.ChecksHold.refused/4`).
+    * `ask_question/3`: the question is posted to the Run API (`POST <api_url>/questions`) through
+      the run's client; an answer Symphony already holds is handed to the run's answers
+      (`SymphonyElixir.Runner.Answers`) at once.
 
   Reads come from the ticket's past the run spec carried at dispatch (`ticket_context`,
-  `SymphonyElixir.RemoteRuns.TicketContext`) and from what this run recorded since (the buffer's
-  journal), as events numbered after the past ones. `refuse_checks/2` answers what dispatch
-  foresaw a refusal of this run would (`TicketContext`'s `refused_checks_answer`).
+  `SymphonyElixir.RemoteRuns.TicketContext`), from what this run recorded since (the buffer's
+  journal), as events numbered after the past ones, and from the events Symphony recorded for the
+  run's agent through its forwarded tools (the buffer's `remembered/1`, with Symphony's ids). The
+  plan's open checks and what a refusal of them answers are read from the Run API
+  (`GET <api_url>/unproved_checks`), and from what dispatch foresaw (`TicketContext`'s
+  `unproved_checks` and `refused_checks_answer`) when it cannot be reached.
 
   The walker's context carries `ticket_context`, `run_id` and, optionally, `report_buffer` (the
-  buffer's process, `ReportBuffer` by default).
+  buffer's process, `ReportBuffer` by default), `run_api` (the client's, `RunApiClient` by
+  default) and `answers` (`Answers` by default).
   """
 
   @behaviour SymphonyElixir.PhaseSteps.StepSink
@@ -33,11 +41,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   alias SymphonyElixir.Artifacts
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
-  alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient}
   alias SymphonyElixir.TicketEvents.Event
-  alias SymphonyElixir.TicketJourney
-
-  @text_max 2_000
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -65,22 +70,44 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   def step_events(context) do
     past = context.ticket_context.events
     last_seq = past |> Enum.map(&(&1.seq || 0)) |> Enum.max(fn -> 0 end)
-    past ++ Enum.map(ReportBuffer.journal(buffer(context)), &journal_event(&1, last_seq, context))
+    own = Enum.map(ReportBuffer.journal(buffer(context)), &journal_event(&1, last_seq, context))
+    agents = Enum.map(ReportBuffer.remembered(buffer(context)), &remembered_event/1)
+    Enum.sort_by(past ++ own ++ agents, &DateTime.to_unix(&1.at, :microsecond))
   end
 
   @impl true
   def read_ticket_events(context), do: {:ok, step_events(context)}
 
   @impl true
-  def unproved_checks(context), do: context.ticket_context.unproved_checks
+  def unproved_checks(context), do: context |> read_checks() |> elem(0)
 
   @impl true
   def refuse_checks(context, checks) do
-    text = checks |> TicketJourney.unproved_message() |> String.slice(0, @text_max)
-    payload = %{run_id: context.run_id, kind: "checks.refused", text: text, data: %{check_ids: Enum.map(checks, & &1.id)}}
-    :ok = append(context, "agent.event", payload, nil, nil)
-    context.ticket_context.refused_checks_answer
+    payload = %{check_ids: Enum.map(checks, & &1.id), head: head(context)}
+    :ok = append(context, "checks.refused", payload, nil, nil)
+    context |> read_checks() |> elem(1)
   end
+
+  @impl true
+  def ask_question(context, request, step_id) do
+    case RunApiClient.ask_question(Map.put(request, :step_id, step_id), Map.get(context, :run_api, RunApiClient)) do
+      {:ok, %{"question_id" => question_id} = asked} ->
+        if answer = asked["answer"], do: Answers.deliver(question_id, answer, Map.get(context, :answers, Answers))
+        {:ok, question_id}
+
+      {:ok, body} ->
+        {:error, {:unexpected_answer, body}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @impl true
+  def answered_questions(context), do: context.ticket_context.answered_questions
+
+  @impl true
+  def handoff_state(context), do: context.ticket_context.handoff_state
 
   @impl true
   def find_agent_completion(context, step_id, since) do
@@ -95,9 +122,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   @impl true
   def attach_artifacts(context, %Event{} = event, artifact_ids) do
-    step_id = Map.get(event.payload, :step_id)
-    payload = %{run_id: context.run_id, kind: "step.transcript", text: "Transcript of step #{step_id}", data: %{event_id: event.id, step_id: step_id}}
-    Enum.each(artifact_ids, &append(context, "agent.event", payload, report_artifact([&1], context), nil))
+    payload = %{event_id: event.id, step_id: Map.get(event.payload, :step_id)}
+    Enum.each(artifact_ids, &append(context, "step.transcript", payload, report_artifact([&1], context), nil))
   end
 
   @impl true
@@ -124,6 +150,25 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     _seq = ReportBuffer.append(type, payload, artifact, server: buffer(context), head_sha: head_sha)
     :ok
   end
+
+  # The checks and the answer a refusal gets, read now from Symphony, else as dispatch foresaw them.
+  defp read_checks(context) do
+    case RunApiClient.unproved_checks(Map.get(context, :run_api, RunApiClient)) do
+      {:ok, %{"unproved_checks" => checks, "refused_checks_answer" => answer}} when is_list(checks) ->
+        {TicketContext.decode_checks(checks), if(answer == "ask", do: :ask, else: :retry)}
+
+      other ->
+        Logger.warning("Runner read the plan's open checks from its spec: the Run API could not answer (#{inspect(other)})")
+        {context.ticket_context.unproved_checks, context.ticket_context.refused_checks_answer}
+    end
+  catch
+    :exit, reason ->
+      Logger.warning("Runner read the plan's open checks from its spec: its Run API client is not running (#{inspect(reason)})")
+      {context.ticket_context.unproved_checks, context.ticket_context.refused_checks_answer}
+  end
+
+  defp head(%{changes: %{head: head}}) when is_binary(head), do: head
+  defp head(_context), do: nil
 
   defp report_artifact([], _context), do: nil
 
@@ -159,6 +204,17 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
       artifacts: List.wrap(entry["artifact_id"])
     }
   end
+
+  # An event Symphony recorded for the run's agent, as its forwarded tool answered it.
+  defp remembered_event(record) do
+    record = TicketContext.with_atom_keys(record)
+    {:ok, at, _offset} = DateTime.from_iso8601(record.at)
+    artifacts = record |> Map.get(:artifacts, []) |> Enum.map(&artifact_id/1)
+    Event.normalize(%{record | at: at, artifacts: artifacts})
+  end
+
+  defp artifact_id(%{id: id}), do: id
+  defp artifact_id(id), do: id
 
   defp artifacts_directory(context), do: Path.join(ReportBuffer.directory(buffer(context)), "artifacts")
   defp artifact_path(context, id), do: Path.join(artifacts_directory(context), id <> ".json")

@@ -9,8 +9,9 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
 
   require Logger
 
-  alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{Artifacts, ChecksHold, Config, Questions, RunStore}
   alias SymphonyElixir.PhaseSteps.StepSink
+  alias SymphonyElixir.{TicketEvents, TicketJourney, TransitionGuard}
 
   @impl true
   def record_event(context, type, payload, opts) do
@@ -98,4 +99,20 @@ defmodule SymphonyElixir.PhaseSteps.LocalSink do
   def read_artifact(_context, artifact_id) do
     with {:ok, path} <- Artifacts.path(artifact_id), do: File.read(path)
   end
+
+  @impl true
+  def ask_question(context, request, step_id) do
+    asked_by = %{kind: :symphony, name: "Symphony", run_id: Map.get(context, :run_id)}
+
+    case Questions.ask({:ticket, context.repo_key, context.issue_id}, request, asked_by: asked_by, step: step_id, asked_in: Map.get(context, :phase)) do
+      {:ok, %{id: question_id}} -> {:ok, question_id}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @impl true
+  def answered_questions(context), do: Questions.answered({:ticket, context.repo_key, context.issue_id})
+
+  @impl true
+  def handoff_state(context), do: TransitionGuard.target(:handoff, %{settings: Config.settings_for_repo!(context.repo_key)})
 end

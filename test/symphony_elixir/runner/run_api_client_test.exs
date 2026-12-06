@@ -205,6 +205,37 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     end
   end
 
+  test "waiting for delivery answers once Symphony acknowledged every report, or why the client stopped", context do
+    context = answer_with(context, [:refused, {200, %{"applied_through" => 1}}])
+    start_buffer(context)
+    append(context)
+    # The retry after the refused connection waits long enough for the wait to start before it.
+    start_client(context, backoff_ms: {200, 200})
+
+    assert RunApiClient.await_delivered(context.client, 5_000) == :ok
+    assert ReportBuffer.unacked(context.buffer) == []
+
+    names = %{client: :"#{context.client}_stopping", buffer: :"#{context.buffer}_stopping", directory: context.directory <> "-stopping"}
+    stopping = answer_with(Map.merge(context, names), [{404, %{"error" => %{}}}])
+    start_buffer(stopping)
+    append(stopping)
+
+    capture_log(fn ->
+      start_client(stopping)
+      assert_receive {:stopped, :unknown_run}
+    end)
+
+    assert RunApiClient.await_delivered(stopping.client, 5_000) == {:error, :unknown_run}
+  end
+
+  test "a request Symphony cannot be reached for answers the transport's error", context do
+    context = answer_with(context, [:refused])
+    start_buffer(context)
+    start_client(context)
+
+    assert {:error, %Req.TransportError{reason: :econnrefused}} = RunApiClient.call_tool("linear_add_comment", %{"body" => "hi"}, context.client)
+  end
+
   test "a client with nothing to send sends nothing", context do
     context = answer_with(context, [{200, %{"applied_through" => 0}}])
     start_buffer(context)

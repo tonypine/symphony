@@ -5,7 +5,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
-  alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient}
   alias SymphonyElixir.TicketEvents.Event
 
   @sha String.duplicate("b", 40)
@@ -23,6 +23,20 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
   defp step_payload(extra \\ %{}), do: Map.merge(%{step_id: "tests", title: "Tests", mode: "machine"}, extra)
 
+  # A Run API client whose server answers each request with `answer.(conn)`.
+  defp start_client(buffer, answer) do
+    name = :"remote_sink_client_#{System.unique_integer([:positive])}"
+
+    plug = fn conn ->
+      {status, reply} = answer.(conn)
+      conn |> Plug.Conn.put_status(status) |> Req.Test.json(reply)
+    end
+
+    api = [api_url: "https://symphony.test/api/v1/runs/run-1", run_token: fn -> "token" end, req_options: [plug: plug]]
+    start_supervised!({RunApiClient, [name: name, buffer: buffer, on_stop: fn _reason -> :ok end] ++ api}, id: name)
+    name
+  end
+
   defp past_event(attrs) do
     struct!(%Event{id: "past-#{System.unique_integer([:positive])}", at: ~U[2026-12-01 10:00:00Z], actor: %{kind: :machine}}, attrs)
   end
@@ -39,7 +53,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
   end
 
   test "a type the Run API does not take fails loudly instead of being buffered", %{context: context, buffer: buffer} do
-    assert_raise ArgumentError, ~r/"note" is not a type a runner may report/, fn -> RemoteSink.record_event(context, "note", %{text: "x"}, []) end
+    assert_raise ArgumentError, ~r/"verdict.recorded" is not a type a runner may report/, fn -> RemoteSink.record_event(context, "verdict.recorded", %{text: "x"}, []) end
     assert ReportBuffer.unacked(buffer) == []
   end
 
@@ -108,19 +122,83 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert RemoteSink.find_interrupted_run(context, "run-other") == nil
   end
 
-  test "open checks come from the spec, and a refusal is reported and answered as dispatch foresaw", %{context: context, buffer: buffer} do
+  test "open checks come from the spec when the Run API cannot answer, and a refusal is reported and answered as dispatch foresaw", %{context: context, buffer: buffer} do
     checks = [%{id: "c1", kind: "outcome", statement: "It works.", proof: "test", state: :open}]
     ticket_context = %{context.ticket_context | unproved_checks: checks, refused_checks_answer: :ask}
-    context = %{context | ticket_context: ticket_context}
+    context = Map.merge(context, %{ticket_context: ticket_context, run_api: :"remote_sink_no_client_#{System.unique_integer([:positive])}", changes: %{head: @sha}})
 
-    assert RemoteSink.unproved_checks(context) == checks
-    assert RemoteSink.refuse_checks(context, checks) == :ask
+    capture_log(fn ->
+      assert RemoteSink.unproved_checks(context) == checks
+      assert RemoteSink.refuse_checks(context, checks) == :ask
+    end)
 
-    assert [%{"type" => "agent.event", "payload" => %{"run_id" => "run-1", "kind" => "checks.refused", "text" => text, "data" => %{"check_ids" => ["c1"]}}}] =
-             ReportBuffer.unacked(buffer)
+    assert [%{"type" => "checks.refused", "payload" => %{"check_ids" => ["c1"], "head" => @sha}}] = ReportBuffer.unacked(buffer)
 
-    assert text =~ "[c1] It works."
-    assert RemoteSink.refuse_checks(%{context | ticket_context: TicketContext.empty()}, checks) == :retry
+    capture_log(fn -> assert RemoteSink.refuse_checks(%{context | ticket_context: TicketContext.empty()}, checks) == :retry end)
+  end
+
+  test "open checks and a refusal's answer are read from Symphony when the Run API answers", %{context: context, buffer: buffer} do
+    checks = [%{"id" => "c2", "kind" => "outcome", "statement" => "It ships.", "proof" => "test", "state" => "open"}]
+    answers = %{"unproved_checks" => checks, "refused_checks_answer" => "ask"}
+    client = start_client(buffer, fn _conn -> {200, answers} end)
+    context = Map.put(context, :run_api, client)
+
+    assert [%{id: "c2", statement: "It ships."}] = RemoteSink.unproved_checks(context)
+    assert RemoteSink.refuse_checks(context, []) == :ask
+
+    odd = start_client(buffer, fn _conn -> {500, %{}} end)
+    log = capture_log(fn -> assert RemoteSink.unproved_checks(%{context | run_api: odd}) == [] end)
+    assert log =~ "could not answer"
+  end
+
+  test "a question is asked at its step through the Run API; an answer already given is delivered at once", %{context: context, buffer: buffer} do
+    test = self()
+
+    client =
+      start_client(buffer, fn conn ->
+        {:ok, raw, _conn} = Plug.Conn.read_body(conn)
+        send(test, {:asked, Jason.decode!(raw)})
+        {200, %{"question_id" => "q-1", "answer" => %{"text" => "Use A"}}}
+      end)
+
+    answers = :"remote_sink_answers_#{System.unique_integer([:positive])}"
+    start_supervised!({Answers, name: answers}, id: answers)
+    context = Map.merge(context, %{run_api: client, answers: answers})
+
+    assert RemoteSink.ask_question(context, %{title: "Pick"}, "code") == {:ok, "q-1"}
+    assert_received {:asked, %{"title" => "Pick", "step_id" => "code"}}
+    assert {:ok, %{"text" => "Use A"}} = Answers.await("q-1", server: answers)
+
+    odd = start_client(buffer, fn _conn -> {200, %{"asked" => true}} end)
+    assert RemoteSink.ask_question(%{context | run_api: odd}, %{}, "code") == {:error, {:unexpected_answer, %{"asked" => true}}}
+
+    refusing = start_client(buffer, fn _conn -> {422, %{"error" => "no"}} end)
+    assert RemoteSink.ask_question(%{context | run_api: refusing}, %{}, "code") == {:error, {:status, 422, %{"error" => "no"}}}
+  end
+
+  test "the answered questions and the handoff state are the spec's", %{context: context} do
+    answered = [%{asked_at: ~U[2026-12-01 10:00:00Z], options: [%{label: "A"}]}]
+    context = %{context | ticket_context: %{context.ticket_context | answered_questions: answered, handoff_state: "Code Review"}}
+
+    assert RemoteSink.answered_questions(context) == answered
+    assert RemoteSink.handoff_state(context) == "Code Review"
+  end
+
+  test "an event the agent recorded through its forwarded tool is among the run's, with its artifacts' ids", %{context: context, buffer: buffer} do
+    record = %{
+      "id" => "agent-1",
+      "seq" => 7,
+      "at" => "2026-12-01T11:00:00Z",
+      "type" => "step.completed",
+      "actor" => %{"kind" => "agent", "run_id" => "run-1", "run_kind" => "implementation"},
+      "run_id" => "run-1",
+      "payload" => %{"step_id" => "code", "title" => "Code", "mode" => "delegated", "outcome" => "passed"},
+      "artifacts" => [%{"id" => "artifact-1"}, "artifact-2"]
+    }
+
+    :ok = ReportBuffer.remember(record, buffer)
+
+    assert %Event{id: "agent-1", artifacts: ["artifact-1", "artifact-2"]} = RemoteSink.find_agent_completion(context, "code", ~U[2026-12-01 10:00:00Z])
   end
 
   test "the agent's completion of a step in this run since a time is found, the last one", %{context: context} do
@@ -145,8 +223,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
 
     assert RemoteSink.attach_artifacts(context, event, [id]) == :ok
 
-    assert [%{"type" => "agent.event", "artifact_id" => ^id, "payload" => payload}] = ReportBuffer.unacked(buffer)
-    assert payload == %{"run_id" => "run-1", "kind" => "step.transcript", "text" => "Transcript of step code", "data" => %{"event_id" => event.id, "step_id" => "code"}}
+    assert [%{"type" => "step.transcript", "artifact_id" => ^id, "payload" => payload}] = ReportBuffer.unacked(buffer)
+    assert payload == %{"event_id" => event.id, "step_id" => "code"}
   end
 
   test "every report it buffers is one the Run API validates", %{context: context, buffer: buffer} do

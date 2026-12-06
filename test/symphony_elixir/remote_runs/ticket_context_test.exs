@@ -61,6 +61,26 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert TicketEvents.findings(context.events) |> Enum.map(& &1.state) == [:open]
   end
 
+  test "the ticket's answered questions ride along with their options' labels", %{issue_id: issue_id, ticket: ticket} do
+    subject = {:ticket, @repo_key, issue_id}
+
+    request = %{
+      title: "Pick a layout",
+      question: "One column or two?",
+      why: "Both fit.",
+      if_unanswered: "The ticket waits.",
+      recommendation_reason: "One column matches the app.",
+      options: [%{label: "One column", effect: "One column.", recommended: true}, %{label: "Two columns", effect: "Two columns."}]
+    }
+
+    {:ok, question} = SymphonyElixir.Questions.ask(subject, request, asked_by: %{kind: :run, name: "The run"}, request: true)
+    {:ok, _answered} = SymphonyElixir.Questions.answer(subject, question.id, "1")
+
+    context = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-new", phase: "In Progress"))
+
+    assert [%{asked_at: %DateTime{}, options: [%{label: "One column"}, %{label: "Two columns"}]}] = context.answered_questions
+  end
+
   test "the run a restart interrupted, and the output its failed step kept, ride along", %{issue_id: issue_id, ticket: ticket} do
     interrupted_run!(issue_id, %{session_id: "sess-gone"})
 

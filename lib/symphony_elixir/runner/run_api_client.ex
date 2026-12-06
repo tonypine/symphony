@@ -21,6 +21,16 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       and `on_stop` is called once with why (`t:stop_reason/0`), so the runner ends the run with a
       visible failure.
 
+  `await_delivered/2` blocks until every report appended so far is acknowledged, or the client
+  stopped for good: the run pushes only once Symphony holds the checks that passed at its head,
+  which its git endpoint reads to prove the push (`SymphonyElixir.RemoteRuns.GitEndpoint`).
+
+  The run's other calls to the Run API are made in the caller's process, with the client's address
+  and token: `call_tool/3` (`POST <api_url>/tools/:name`, a tool Symphony answers for the run,
+  `SymphonyElixir.RemoteRuns.ForwardedTools`), `ask_question/2` (`POST <api_url>/questions`) and
+  `unproved_checks/1` (`GET <api_url>/unproved_checks`). Each answers `{:ok, body}` for a `200`, and
+  `{:error, {:status, status, body}}` or `{:error, exception}` otherwise.
+
   The run token is held as a function returning it, so the client's state never shows it, and is
   never logged.
   """
@@ -71,6 +81,37 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec flush(GenServer.server()) :: :ok
   def flush(server \\ __MODULE__), do: GenServer.cast(server, :flush)
 
+  @doc "Waits until Symphony acknowledged every report appended so far: `:ok`, or why the client stopped sending."
+  @spec await_delivered(GenServer.server(), timeout()) :: :ok | {:error, stop_reason()}
+  def await_delivered(server \\ __MODULE__, timeout \\ :infinity), do: GenServer.call(server, :await_delivered, timeout)
+
+  @doc "Runs the forwarded tool `name` with `arguments` for the run: the MCP result (`content`, `isError`)."
+  @spec call_tool(String.t(), map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
+  def call_tool(name, arguments, server) when is_binary(name) and is_map(arguments) do
+    request(server, :post, "/tools/" <> URI.encode(name, &URI.char_unreserved?/1), json: arguments)
+  end
+
+  @doc "Asks the question `body` (`SymphonyElixir.RemoteRuns.RunQuestions`): its `question_id`, with the `answer` once given."
+  @spec ask_question(map(), GenServer.server()) :: {:ok, map()} | {:error, term()}
+  def ask_question(body, server \\ __MODULE__) when is_map(body), do: request(server, :post, "/questions", json: body)
+
+  @doc "The plan's open checks now, with what a refusal of them answers (`unproved_checks`, `refused_checks_answer`)."
+  @spec unproved_checks(GenServer.server()) :: {:ok, map()} | {:error, term()}
+  def unproved_checks(server \\ __MODULE__), do: request(server, :get, "/unproved_checks", [])
+
+  defp request(server, method, path, options) do
+    connection = GenServer.call(server, :connection)
+
+    target = [method: method, url: connection.api_url <> path, auth: {:bearer, connection.run_token.()}]
+    request = target ++ [retry: false, receive_timeout: :infinity] ++ options ++ connection.req_options
+
+    case Req.request(request) do
+      {:ok, %{status: 200, body: body}} -> {:ok, body}
+      {:ok, %{status: status, body: body}} -> {:error, {:status, status, body}}
+      {:error, exception} -> {:error, exception}
+    end
+  end
+
   @impl true
   def init(options) do
     {first, most} = Keyword.get(options, :backoff_ms, @default_backoff_ms)
@@ -83,7 +124,8 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       req_options: Keyword.get(options, :req_options, []),
       backoff: %{first: first, most: most, next: first},
       retry: nil,
-      stopped: nil
+      stopped: nil,
+      waiting: []
     }
 
     {:ok, state, {:continue, :flush}}
@@ -91,6 +133,18 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   @impl true
   def handle_continue(:flush, state), do: {:noreply, deliver(state)}
+
+  @impl true
+  def handle_call(:connection, _from, state), do: {:reply, Map.take(state, [:api_url, :run_token, :req_options]), state}
+
+  def handle_call(:await_delivered, _from, %{stopped: reason} = state) when not is_nil(reason), do: {:reply, {:error, reason}, state}
+
+  def handle_call(:await_delivered, from, state) do
+    case ReportBuffer.unacked(state.buffer) do
+      [] -> {:reply, :ok, state}
+      _unacked -> {:noreply, %{state | waiting: [from | state.waiting]}}
+    end
+  end
 
   @impl true
   def handle_cast(:flush, %{retry: nil} = state), do: {:noreply, deliver(state)}
@@ -103,7 +157,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   defp deliver(state) do
     case ReportBuffer.unacked(state.buffer) do
-      [] -> reset_backoff(state)
+      [] -> state |> reset_backoff() |> reply_waiting(:ok)
       reports -> reports |> batch() |> send_batch(state)
     end
   end
@@ -176,6 +230,11 @@ defmodule SymphonyElixir.Runner.RunApiClient do
     %{state | retry: timer, backoff: %{backoff | next: min(backoff.next * 2, backoff.most)}}
   end
 
+  defp reply_waiting(state, reply) do
+    Enum.each(state.waiting, &GenServer.reply(&1, reply))
+    %{state | waiting: []}
+  end
+
   defp reset_backoff(%{backoff: backoff} = state), do: %{state | backoff: %{backoff | next: backoff.first}}
 
   defp error_of(%{"error" => error}) when is_map(error), do: error
@@ -190,6 +249,6 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   defp stop(state, reason) do
     Logger.error("Runner stopped sending its reports: Symphony refused them (#{inspect(reason)})")
     state.on_stop.(reason)
-    %{state | stopped: reason}
+    reply_waiting(%{state | stopped: reason}, {:error, reason})
   end
 end

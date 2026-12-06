@@ -1206,8 +1206,23 @@ defmodule SymphonyElixir.McpServer do
     )
   end
 
+  # A remote run's session (`forward_tool` in its context) lists the tools its runner answers and
+  # the ones it forwards, and no other.
+  defp tool_specs_for_context(%{forward_tool: _forward} = context) do
+    remote = @local_tool_names ++ forwarded_tool_names()
+    context |> Map.delete(:forward_tool) |> tool_specs_for_context() |> Enum.filter(&(&1["name"] in remote))
+  end
+
   defp tool_specs_for_context(%{tool_scope: scope}), do: DynamicTool.tool_specs(scope)
   defp tool_specs_for_context(_context), do: tool_specs()
+
+  defp execute_tool(tool, arguments, %{forward_tool: forward} = context) do
+    cond do
+      tool in @local_tool_names -> execute_tool(tool, arguments, Map.delete(context, :forward_tool))
+      tool in forwarded_tool_names() -> forward.(tool, arguments)
+      true -> %{"success" => false, "output" => Jason.encode!(%{"error" => %{"code" => "tool_not_found", "message" => "#{tool} is not a tool of this run."}})}
+    end
+  end
 
   defp execute_tool(tool, arguments, context) do
     case DependencyGate.enforce_pr_create(tool, Map.get(context, :dependency_gate), "MCP") do

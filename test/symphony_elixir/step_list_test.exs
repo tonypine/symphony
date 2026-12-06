@@ -161,6 +161,14 @@ defmodule SymphonyElixir.StepListTest do
     assert StepList.empty_reason(prepare, bare) == "the repository's manifest has no install or prepare command"
   end
 
+  test "a step decodes from a run spec's JSON, and a box, tier or shape it does not know is refused" do
+    encoded = %{"id" => "tests_related", "title" => "Related tests", "mode" => "machine", "box" => "tests", "tier" => "related", "no_result_limit" => 2, "unknown" => 1}
+
+    assert {:ok, %Step{id: "tests_related", box: :tests, tier: :related, no_result_limit: 2}} = Step.decode(encoded)
+    assert Step.decode(%{encoded | "box" => "nowhere"}) == {:error, {:invalid_step, "nowhere"}}
+    assert Step.decode(%{"id" => "x"}) == {:error, {:invalid_step, %{"id" => "x"}}}
+  end
+
   test "only the coding kinds have the central list" do
     assert StepList.kinds() == [:implementation, :rework, :ci_fix]
     assert StepList.coding_kind?(:rework)
