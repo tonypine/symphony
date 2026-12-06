@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Runner.McpTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Harnesses.ToolSession
-  alias SymphonyElixir.McpServer
+  alias SymphonyElixir.{McpServer, RepoManifest}
   alias SymphonyElixir.Runner.{Mcp, ReportBuffer, RunApiClient}
 
   @spec_map %{"run_id" => "run-1", "ticket" => %{"issue_id" => "issue-1"}, "manifest" => %{"version" => 5}}
@@ -72,9 +72,14 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
   end
 
-  test "session options name the manifest, the host's sandbox and the run" do
+  test "session options name the manifest the workspace tools read, the host's sandbox and the run" do
+    document = %{"version" => 5, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => %{"host" => "linux"}}
+
+    assert %RepoManifest{toolchains: [_toolchain]} = Mcp.session_options(%{@spec_map | "manifest" => document}, "code")[:manifest]
+    assert Mcp.session_options(Map.delete(@spec_map, "manifest"), "code")[:manifest] == nil
+
     options = Mcp.session_options(@spec_map, "code")
-    assert options[:manifest] == %{"version" => 5}
+    assert options[:manifest] == nil
     assert options[:sandbox] == :host_provided
     assert options[:run_id] == "run-1"
     assert options[:issue_id] == "issue-1"

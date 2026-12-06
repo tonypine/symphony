@@ -22,6 +22,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       as it reads the ledger on the Mac.
   """
 
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
   @question_tool "linear_request_human_action"
@@ -49,12 +50,23 @@ defmodule SymphonyElixir.Runner.Mcp do
 
     [
       forward_tool: &forward_tool(&1, &2, forwarding),
-      manifest: spec["manifest"],
+      manifest: manifest(spec["manifest"]),
       sandbox: :host_provided,
       run_id: spec["run_id"],
       issue_id: get_in(spec, ["ticket", "issue_id"])
     ]
   end
+
+  # The manifest the spec carries as a document, read as the workspace tools read it; nil when it is
+  # none, so they refuse as for a repository with no manifest.
+  defp manifest(document) when is_map(document) do
+    case RepoManifest.from_document(document) do
+      {:ok, manifest} -> manifest
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp manifest(_none), do: nil
 
   @doc "Runs the forwarded tool `name` with `arguments` through the Run API (see the moduledoc)."
   @spec forward_tool(String.t(), map(), forwarding()) :: tool_result()
