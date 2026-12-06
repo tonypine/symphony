@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/state"
@@ -26,16 +27,28 @@ type figures struct{}
 func (figures) Read() machine.Figures { return machine.Figures{VCPU: 4, RAMGB: 8} }
 
 // symphony is a fake agent channel: it enrols once, serves the manifest it holds and keeps the
-// reports.
+// reports; its command stream sends the commands it holds and keeps the acks.
 type symphony struct {
 	mu       sync.Mutex
 	enrolled int
 	manifest string
 	reports  []manifest.Report
 	secrets  []string
+	commands string
+	acks     []string
 }
 
 func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/agent/commands" {
+		// Held open until the agent goes, without the lock, so the acks can come.
+		w.Header().Set("Content-Type", "text/event-stream")
+		s.mu.Lock()
+		_, _ = w.Write([]byte(s.commands))
+		s.mu.Unlock()
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if r.URL.Path == "/agent/enrol" {
@@ -60,6 +73,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/agent/secrets":
 		s.secrets = append(s.secrets, r.URL.Query().Get("name"))
 		_, _ = w.Write([]byte(`{"value":"pw"}`))
+	case "/agent/commands/41/ack", "/agent/commands/42/ack":
+		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":
 		var report manifest.Report
 		_ = json.NewDecoder(r.Body).Decode(&report)
@@ -228,5 +243,73 @@ func TestAManifestTheChannelRefusesIsLoggedAndNothingRuns(t *testing.T) {
 	a.Pass(context.Background())
 	if len(fake.reports) != 0 || !strings.Contains(logs.String(), "manifest:") {
 		t.Fatalf("reports %v logs %q", fake.reports, logs.String())
+	}
+}
+
+// driver keeps the commands it is handed.
+type driver struct {
+	mu      sync.Mutex
+	handled []commands.Command
+}
+
+func (d *driver) Handle(command commands.Command) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.handled = append(d.handled, command)
+	return nil
+}
+
+func (d *driver) count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.handled)
+}
+
+const twoCommands = "id: 41\ndata: {\"id\":41,\"type\":\"run.start\",\"run_id\":\"run-1\"}\n\n" +
+	"id: 42\ndata: {\"id\":42,\"type\":\"answer\",\"run_id\":\"run-1\",\"question_id\":\"q-1\"}\n\n"
+
+func TestRunHandsTheCommandStreamToTheDriverBesideTheManifestLoop(t *testing.T) {
+	fake := &symphony{manifest: oneProject, commands: twoCommands}
+	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
+	d := &driver{}
+	a.Driver = d
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		fake.mu.Lock()
+		acked, reported := len(fake.acks), len(fake.reports)
+		fake.mu.Unlock()
+		if acked == 2 && reported > 0 && d.count() == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("acks %d, reports %d, handled %d", acked, reported, d.count())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if d.handled[0].Type != "run.start" || d.handled[1].Type != "answer" {
+		t.Fatalf("handled %+v", d.handled)
+	}
+}
+
+func TestWithoutADriverEveryCommandIsRefusedAndNotAcked(t *testing.T) {
+	fake := &symphony{manifest: oneProject, commands: twoCommands}
+	a, logs := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := a.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.acks) != 0 || !strings.Contains(logs.String(), "command 41 (run.start, run run-1) refused: this agent has no driver for run.start commands yet") {
+		t.Fatalf("acks %v logs %q", fake.acks, logs.String())
 	}
 }

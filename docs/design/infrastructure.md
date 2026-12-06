@@ -256,8 +256,9 @@ each one function above. The Mac pages read the first and act through the second
 ticket's repository; a data-losing step is refused unless the call says `confirm_data_loss: true`.
 
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
-`POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, authenticated
-by the agent credential, and `GET /agent/binary/:arch`, the agent itself; reachable only over the tailnet
+`POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
+host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`
+and `answer`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself; reachable only over the tailnet
 (D19).
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated

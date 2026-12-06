@@ -680,6 +680,37 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
+  @doc "Every remote run's spec (`put_run_spec/2`)."
+  @spec list_run_specs() :: [map()] | {:error, term()}
+  def list_run_specs do
+    with :ok <- ensure_started() do
+      transaction(fn -> :mnesia.select(@totals_table, [{{@totals_table, {:run_spec, :_}, :"$1"}, [], [:"$1"]}]) end)
+    end
+  end
+
+  @doc """
+  Records that the host agent of remote run `run_id` acked the answer to its question
+  `question_id` (`SymphonyElixir.RemoteRuns.Control.acknowledge/2`), so a connect does not send it
+  again.
+  """
+  @spec put_answer_delivered(String.t(), String.t()) :: :ok | {:error, term()}
+  def put_answer_delivered(run_id, question_id) when is_binary(run_id) and is_binary(question_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        delivered = Enum.uniq([question_id | read_answers_delivered(run_id)])
+        :mnesia.write({@totals_table, answers_delivered_key(run_id), delivered})
+      end)
+    end
+  end
+
+  @doc "The questions of remote run `run_id` whose answers its host agent acked (`put_answer_delivered/2`)."
+  @spec get_answers_delivered(String.t()) :: [String.t()] | {:error, term()}
+  def get_answers_delivered(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_answers_delivered(run_id) end)
+    end
+  end
+
   @doc "The record of run `run_id` in any repository, nil when there is none."
   @spec find_run(String.t()) :: map() | nil | {:error, term()}
   def find_run(run_id) when is_binary(run_id) do
@@ -3823,6 +3854,7 @@ defmodule SymphonyElixir.RunStore do
   defp run_token_key(run_id), do: {:run_token, run_id}
   defp run_reports_key(run_id), do: {:run_reports, run_id}
   defp run_spec_key(run_id), do: {:run_spec, run_id}
+  defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
 
   defp read_run_token_digest(run_id) do
     case :mnesia.read(@totals_table, run_token_key(run_id)) do
@@ -3835,6 +3867,13 @@ defmodule SymphonyElixir.RunStore do
     case :mnesia.read(@totals_table, run_spec_key(run_id)) do
       [{@totals_table, _key, %{} = spec}] -> spec
       _none -> nil
+    end
+  end
+
+  defp read_answers_delivered(run_id) do
+    case :mnesia.read(@totals_table, answers_delivered_key(run_id)) do
+      [{@totals_table, _key, delivered}] when is_list(delivered) -> delivered
+      _none -> []
     end
   end
 

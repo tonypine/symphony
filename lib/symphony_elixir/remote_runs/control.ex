@@ -1,26 +1,73 @@
 defmodule SymphonyElixir.RemoteRuns.Control do
   @moduledoc """
-  What Symphony sends down a host's command stream to the runs placed on it. Each command is
-  published on the host's Phoenix.PubSub topic, `host_commands:<host_id>` (`topic/1`), which the
-  host's command stream subscribes to and delivers to the host agent.
+  What Symphony sends down a host's command stream (`SymphonyElixir.Infrastructure.CommandStream`)
+  to the runs placed on it, and what the host's agent acks.
 
-  An answer to a run's question is `{:answer, run_id, question_id, answer}`, with `answer` the
-  Director's text, the option it picked (by number, nil for words of their own) and that option's
-  label (`SymphonyElixir.RemoteRuns.RunQuestions.send_answer/1` publishes it).
+  An answer to a run's question is an `answer` command naming the run (`run_id`), the question
+  (`question_id`) and the `answer`: the Director's text, the option it picked (by number, nil for
+  words of their own) and that option's label (`SymphonyElixir.RemoteRuns.RunQuestions.send_answer/1`
+  sends it). The command stream keeps commands in memory, so an answer is also sent from what is
+  stored: when a host's stream connects (`connect/2`), every answer to a question one of its runs
+  asked that its agent never acked goes down it, whether it was given while no stream was
+  connected, while the run's spec named no host, or before Symphony restarted. Once the agent acks
+  it (`acknowledge/2`), it is recorded as delivered and not sent again.
   """
 
-  @pubsub SymphonyElixir.PubSub
+  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.{Questions, RunStore}
 
   @typedoc "An answer as a run receives it."
   @type answer :: %{text: String.t(), option: pos_integer() | nil, label: String.t() | nil}
 
-  @doc "The PubSub topic of `host_id`'s command stream."
-  @spec topic(String.t()) :: String.t()
-  def topic(host_id) when is_binary(host_id), do: "host_commands:" <> host_id
+  @doc "Sends the answer to run `run_id`'s question `question_id` down `host_id`'s command stream."
+  @spec send_answer(String.t(), String.t(), String.t(), answer()) :: {:ok, pos_integer()} | {:error, :invalid_command}
+  def send_answer(host_id, run_id, question_id, answer) when is_binary(host_id) and is_binary(question_id) and is_map(answer) do
+    CommandStream.send(host_id, %{type: "answer", run_id: run_id, question_id: question_id, answer: answer})
+  end
 
-  @doc "Publishes the answer to run `run_id`'s question `question_id` on `host_id`'s command stream."
-  @spec publish_answer(String.t(), String.t(), String.t(), answer()) :: :ok | {:error, term()}
-  def publish_answer(host_id, run_id, question_id, answer) when is_binary(run_id) and is_binary(question_id) and is_map(answer) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(host_id), {:answer, run_id, question_id, answer})
+  @doc "The answer to `question` as a run receives it."
+  @spec answer_of(map()) :: answer()
+  def answer_of(%{answer: answer} = question), do: %{text: answer.text, option: Map.get(answer, :option), label: Questions.option_label(question)}
+
+  @doc """
+  Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not
+  yet acked after `last_event_id`. The answers its runs' questions got that its agent never acked
+  are then sent down it.
+  """
+  @spec connect(String.t(), integer() | nil) :: {:ok, [CommandStream.command()]}
+  def connect(host_id, last_event_id) when is_binary(host_id) do
+    {:ok, commands} = CommandStream.connect(host_id, last_event_id)
+    send_undelivered_answers(host_id)
+    {:ok, commands}
+  end
+
+  @doc "Takes `host_id`'s agent's ack of command `command_id`; an acked answer is recorded as delivered."
+  @spec acknowledge(String.t(), integer()) :: {:ok, CommandStream.command()} | {:error, :not_found}
+  def acknowledge(host_id, command_id) when is_binary(host_id) and is_integer(command_id) do
+    with {:ok, command} <- CommandStream.ack(host_id, command_id) do
+      :ok = record_delivered(command)
+      {:ok, command}
+    end
+  end
+
+  defp record_delivered(%{type: "answer", run_id: run_id, question_id: question_id}), do: RunStore.put_answer_delivered(run_id, question_id)
+  defp record_delivered(_command), do: :ok
+
+  defp send_undelivered_answers(host_id) do
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- RunStore.list_run_specs(),
+        delivered = RunStore.get_answers_delivered(run_id),
+        question <- answered(ticket, run_id),
+        question.id not in delivered do
+      {:ok, _id} = send_answer(host_id, run_id, question.id, answer_of(question))
+    end
+
+    :ok
+  end
+
+  # The questions run `run_id` asked at a step that the Director answered.
+  defp answered(%{repo_key: repo_key, issue_id: issue_id}, run_id) do
+    {:ticket, repo_key, issue_id}
+    |> Questions.answered()
+    |> Enum.filter(&(is_binary(&1.step) and match?(%{run_id: ^run_id}, &1.asked_by)))
   end
 end

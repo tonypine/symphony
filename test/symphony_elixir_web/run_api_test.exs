@@ -6,6 +6,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunToken}
   alias SymphonyElixirWeb.ControlApiController
@@ -140,6 +141,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
   describe "questions and forwarded tools" do
     setup do
       repo_key = Config.repo_key!()
+      # The command stream outlives a test: each test's host is its own.
+      host_id = "hst_#{System.unique_integer([:positive])}"
       :ok = put_ticket_record(@issue_id, repo_key)
       :ok = RunStore.update_ticket_state(@issue_id, %{issue_identifier: "SY-1", phase: "In Progress"})
       issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix the parser", state: "In Progress", labels: []}
@@ -153,10 +156,10 @@ defmodule SymphonyElixirWeb.RunApiTest do
           ticket: %{repo_key: repo_key, issue_id: @issue_id, identifier: "SY-1"},
           repo: %{git_url: "unused", base_commit: "unused", branch: "auto/SY-1"},
           steps: [],
-          host_id: "host-1"
+          host_id: host_id
         })
 
-      %{repo_key: repo_key}
+      %{repo_key: repo_key, host_id: host_id}
     end
 
     defp post_json(path, body, token) do
@@ -202,8 +205,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
       {conn.status, Jason.decode!(conn.resp_body)}
     end
 
-    test "a question lands in the Inbox, and the Director's answer goes down the host's command stream", %{token: token, repo_key: repo_key} do
-      Phoenix.PubSub.subscribe(SymphonyElixir.PubSub, Control.topic("host-1"))
+    test "a question lands in the Inbox, and the Director's answer goes down the host's command stream", %{token: token, repo_key: repo_key, host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
 
       assert %{"question_id" => question_id, "answer" => nil} = post_json("/questions", question_body(), token) |> json_response(200)
       # A resent question is the same one.
@@ -213,7 +216,50 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id and &1.review.question_id == question_id))
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
-      assert_receive {:answer, "run-1", ^question_id, %{text: "Replace it now", option: 2, label: "Replace it now"}}
+      assert_receive {CommandStream, :command, %{type: "answer", run_id: "run-1", question_id: ^question_id, answer: answer}}
+      assert answer == %{text: "Replace it now", option: 2, label: "Replace it now"}
+    end
+
+    test "an answer the host's agent did not ack is sent again when its stream connects after a restart, and once acked never again",
+         %{token: token, host_id: host_id} do
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
+
+      # The buffer is in memory: a restart loses it, and the stored answer is sent again on connect.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{id: id, type: "answer", run_id: "run-1", question_id: ^question_id} = command}
+      assert command.answer.option == 2
+
+      # Connecting again while it is still unacked keeps it once.
+      assert {:ok, [%{id: ^id}]} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      assert {:error, :not_found} = Control.acknowledge(host_id, id)
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "an answer given while the run's spec named no host is sent once its host's stream connects", %{token: token, host_id: host_id} do
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.put_run_spec("run-1", Map.delete(spec, :host_id))
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      capture_log(fn -> assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week") end)
+
+      # Another host's stream gets nothing.
+      assert {:ok, []} = Control.connect("hst_other_#{System.unique_integer([:positive])}", nil)
+      refute_receive {CommandStream, :command, _command}
+
+      :ok = RunStore.put_run_spec("run-1", spec)
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{option: 1, label: "Run both for a week"}}}
+    end
+
+    defp restart_command_stream do
+      :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, CommandStream)
+      {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, CommandStream)
     end
 
     test "a runner that asks again a question the Director answered gets the answer, and no new question", %{token: token, repo_key: repo_key} do
@@ -240,8 +286,8 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"answer" => %{"option" => 1}} = post_json("/questions", question_body(), token) |> json_response(200)
     end
 
-    test "an answer to a question no remote run asked sends nothing", %{repo_key: repo_key} do
-      Phoenix.PubSub.subscribe(SymphonyElixir.PubSub, Control.topic("host-1"))
+    test "an answer to a question no remote run asked sends nothing", %{repo_key: repo_key, host_id: host_id} do
+      {:ok, []} = Control.connect(host_id, nil)
       fields = Map.drop(question_body(), ["step_id", "options"])
       request = Map.new(fields, fn {key, value} -> {String.to_existing_atom(key), value} end)
       options = [%{label: "Run both for a week", effect: "Both run.", recommended: true}, %{label: "Replace it now", effect: "It goes."}]
@@ -249,7 +295,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
       asked_by = %{kind: :symphony, name: "Step runner", run_id: "run-local"}
       {:ok, local} = Questions.ask({:ticket, repo_key, @issue_id}, Map.put(request, :options, options), step: "code", asked_by: asked_by)
       {:ok, _answered} = Questions.answer({:ticket, repo_key, @issue_id}, local.id, "1")
-      refute_receive {:answer, _run_id, _question_id, _answer}, 100
+      refute_receive {CommandStream, :command, _command}
     end
 
     test "a question that misses the writing standard or is malformed is 422; a run with no spec is 404", %{token: token} do

@@ -1,0 +1,184 @@
+// Package commands is the agent's side of the host's command stream on Symphony's agent channel:
+// GET /agent/commands, a server-sent events stream of what Symphony sends the runs placed on this
+// host (run.start, run.stop, run.remove, answer), and POST /agent/commands/<id>/ack once a command
+// was accepted.
+//
+// The stream is held open and reconnected with backoff when it drops, resuming with
+// Last-Event-ID after the last command handled. A command handled but whose ack failed is acked
+// again on the next connection without being handled twice. A command the handler refuses is
+// logged and not acked: Symphony keeps it, and sends it again to a stream that connects without
+// Last-Event-ID (the agent's next start).
+package commands
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Command is one command Symphony sent: its id, type and run, and the whole command as it came
+// (Data), from which a driver reads the fields its type carries (a run's spec, a question's answer).
+type Command struct {
+	ID    int64           `json:"id"`
+	Type  string          `json:"type"`
+	RunID string          `json:"run_id"`
+	Data  json.RawMessage `json:"-"`
+}
+
+// Stream is one host's command stream on the channel rooted at BaseURL (".../agent").
+type Stream struct {
+	BaseURL    string
+	Credential string
+	// HTTP holds the stream open: it has no timeout. Acks have their own (ackTimeout).
+	HTTP *http.Client
+	// MinBackoff is the wait before reconnecting, doubled after each failed connection up to MaxBackoff.
+	MinBackoff time.Duration
+	MaxBackoff time.Duration
+	Log        *log.Logger
+
+	// lastEventID is the last command handled, or refused; acceptedID one handled whose ack failed.
+	lastEventID int64
+	acceptedID  int64
+}
+
+const ackTimeout = 30 * time.Second
+
+// New is the command stream of the channel at baseURL, reconnecting after 1 s, then up to 30 s.
+func New(baseURL, credential string, logger *log.Logger) *Stream {
+	return &Stream{
+		BaseURL:    strings.TrimRight(baseURL, "/"),
+		Credential: credential,
+		HTTP:       &http.Client{},
+		MinBackoff: time.Second,
+		MaxBackoff: 30 * time.Second,
+		Log:        logger,
+	}
+}
+
+var errStreamEnded = errors.New("the stream ended")
+
+// Run hands each command to handler, in order and once, and acks the ones it accepts (a nil
+// error), until ctx ends.
+func (s *Stream) Run(ctx context.Context, handler func(Command) error) error {
+	backoff := s.MinBackoff
+	for {
+		connected, err := s.session(ctx, handler)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if connected {
+			backoff = s.MinBackoff
+		}
+		s.Log.Printf("command stream: %v; again in %s", err, backoff)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(backoff):
+		}
+		if !connected {
+			backoff = min(backoff*2, s.MaxBackoff)
+		}
+	}
+}
+
+// session holds one connection until it drops: whether Symphony answered it, and why it ended.
+func (s *Stream) session(ctx context.Context, handler func(Command) error) (bool, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.BaseURL+"/commands", nil)
+	if err != nil {
+		return false, err
+	}
+	request.Header.Set("Accept", "text/event-stream")
+	request.Header.Set("Authorization", "Bearer "+s.Credential)
+	if s.lastEventID > 0 {
+		request.Header.Set("Last-Event-ID", strconv.FormatInt(s.lastEventID, 10))
+	}
+	response, err := s.HTTP.Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("GET /commands: %d", response.StatusCode)
+	}
+	reader := bufio.NewReader(response.Body)
+	var data []string
+	for {
+		line, err := reader.ReadString('\n')
+		if errors.Is(err, io.EOF) {
+			return true, errStreamEnded
+		}
+		if err != nil {
+			return true, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if len(data) > 0 {
+				if err := s.dispatch(ctx, strings.Join(data, "\n"), handler); err != nil {
+					return true, err
+				}
+			}
+			data = nil
+			continue
+		}
+		// A comment (": ping") keeps the connection open; only data carries a command, whose own
+		// id is the event's.
+		if field, value, _ := strings.Cut(line, ":"); field == "data" {
+			data = append(data, strings.TrimPrefix(value, " "))
+		}
+	}
+}
+
+func (s *Stream) dispatch(ctx context.Context, data string, handler func(Command) error) error {
+	var command Command
+	if err := json.Unmarshal([]byte(data), &command); err != nil {
+		s.Log.Printf("command stream: unreadable command: %v", err)
+		return nil
+	}
+	command.Data = json.RawMessage(data)
+	if command.ID <= s.lastEventID {
+		return nil
+	}
+	if command.ID != s.acceptedID {
+		if err := handler(command); err != nil {
+			s.Log.Printf("command %d (%s, run %s) refused: %v", command.ID, command.Type, command.RunID, err)
+			s.lastEventID = command.ID
+			return nil
+		}
+		s.acceptedID = command.ID
+	}
+	if err := s.ack(ctx, command.ID); err != nil {
+		return fmt.Errorf("ack %d: %w", command.ID, err)
+	}
+	s.lastEventID = command.ID
+	return nil
+}
+
+// ack tells Symphony the command was accepted. One Symphony no longer holds (404) was acked before.
+func (s *Stream) ack(ctx context.Context, id int64) error {
+	ctx, cancel := context.WithTimeout(ctx, ackTimeout)
+	defer cancel()
+	path := "/commands/" + strconv.FormatInt(id, 10) + "/ack"
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+s.Credential)
+	response, err := s.HTTP.Do(request)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<16))
+	response.Body.Close()
+	if response.StatusCode/100 != 2 && response.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("POST %s: %d", path, response.StatusCode)
+	}
+	return nil
+}

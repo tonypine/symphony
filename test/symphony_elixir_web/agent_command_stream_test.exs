@@ -1,0 +1,181 @@
+defmodule SymphonyElixirWeb.AgentCommandStreamTest do
+  # A host's command stream over the agent channel (SymphonyElixirWeb.AgentCommandStreamController):
+  # the agent holds `GET /agent/commands` open and acks each command with `POST /agent/commands/:id/ack`,
+  # as the Go agent (`host_agent/internal/commands`) does.
+  use SymphonyElixir.TestSupport
+
+  import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias SymphonyElixir.ControlToken
+  alias SymphonyElixir.Infrastructure.CommandStream
+
+  @endpoint SymphonyElixirWeb.Endpoint
+  # A short shutdown timeout: the streams a test leaves open would hold the server's stop.
+  @server [plug: @endpoint, scheme: :http, ip: :loopback, port: 0, thousand_island_options: [shutdown_timeout: 10]]
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    previous_keep_alive = Application.get_env(:symphony_elixir, :agent_command_stream_keep_alive_ms)
+
+    on_exit(fn ->
+      case previous_keep_alive do
+        nil -> Application.delete_env(:symphony_elixir, :agent_command_stream_keep_alive_ms)
+        value -> Application.put_env(:symphony_elixir, :agent_command_stream_keep_alive_ms, value)
+      end
+    end)
+
+    endpoint_config =
+      :symphony_elixir
+      |> Application.get_env(SymphonyElixirWeb.Endpoint, [])
+      |> Keyword.merge(server: false, secret_key_base: String.duplicate("s", 64))
+
+    Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, endpoint_config)
+    start_supervised!({SymphonyElixirWeb.Endpoint, []})
+    server = start_supervised!({Bandit, @server})
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+
+    %{"token" => token} = mint() |> json_response(200)
+
+    %{"host_id" => host_id, "agent_credential" => credential} =
+      build_conn() |> put_req_header("content-type", "application/json") |> post("/agent/enrol", Jason.encode!(%{token: token, name: "linux-vm"})) |> json_response(200)
+
+    %{port: port, host_id: host_id, credential: credential}
+  end
+
+  defp mint do
+    token =
+      case :persistent_term.get(SymphonyElixirWeb.Plugs.BearerToken, :unresolved) do
+        :unresolved -> ControlToken.current()
+        token -> token
+      end
+
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> token)
+    |> put_req_header("content-type", "application/json")
+    |> post("/api/v1/control/infrastructure/hosts/enrolment_tokens", Jason.encode!(%{owner_id: "pac_owned"}))
+  end
+
+  defp ack(id, credential) do
+    build_conn() |> put_req_header("authorization", "Bearer " <> credential) |> post("/agent/commands/#{id}/ack", %{})
+  end
+
+  test "a command sent while the agent is disconnected comes on connect, and once acked never again", %{port: port, host_id: host_id, credential: credential} do
+    {:ok, id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1", spec: %{"protocol" => 1}})
+
+    client = open!(port, credential)
+    buffer = recv_until!(client, "\n\n", 1_000)
+    assert buffer =~ "id: #{id}\ndata: "
+    assert [%{"id" => ^id, "type" => "run.start", "run_id" => "run-1", "spec" => %{"protocol" => 1}}] = commands(buffer)
+
+    assert %{"id" => ^id} = ack(id, credential) |> json_response(200)
+    assert %{"error" => %{"code" => "not_found"}} = ack(id, credential) |> json_response(404)
+    :gen_tcp.close(elem(client, 0))
+
+    # Sent while connected, it comes at once; the acked one does not come again.
+    client = open!(port, credential)
+    {:ok, stop} = CommandStream.send(host_id, %{type: "run.stop", run_id: "run-1"})
+    buffer = recv_until!(client, "id: #{stop}\n", 1_000)
+    assert [%{"id" => ^stop, "type" => "run.stop"}] = commands(buffer)
+  end
+
+  test "Last-Event-ID resumes after the last command the agent saw", %{port: port, host_id: host_id, credential: credential} do
+    {:ok, first} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1"})
+    {:ok, second} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-2"})
+
+    client = open!(port, credential, [{"last-event-id", Integer.to_string(first)}])
+    buffer = recv_until!(client, "\n\n", 1_000)
+    assert [%{"id" => ^second}] = commands(buffer)
+    :gen_tcp.close(elem(client, 0))
+
+    # A Last-Event-ID that is not a command's id resumes from the first.
+    client = open!(port, credential, [{"last-event-id", "yesterday"}])
+    buffer = recv_until!(client, "id: #{second}\n", 1_000)
+    assert [%{"id" => ^first}, %{"id" => ^second}] = commands(buffer)
+  end
+
+  test "an idle stream sends a keep-alive comment", %{port: port, credential: credential} do
+    Application.put_env(:symphony_elixir, :agent_command_stream_keep_alive_ms, 20)
+    client = open!(port, credential)
+    assert recv_until!(client, ": ping\n\n", 1_000) =~ ": ping"
+  end
+
+  test "a stream whose agent went away leaves no connection behind", %{port: port, host_id: host_id, credential: credential} do
+    client = open!(port, credential)
+    wait_until(fn -> CommandStream.connected?(host_id) end)
+    :gen_tcp.close(elem(client, 0))
+
+    # A write fails once the closed socket is noticed, and ends the response.
+    wait_until(fn ->
+      {:ok, _id} = CommandStream.send(host_id, %{type: "run.stop", run_id: "run-#{System.unique_integer([:positive])}"})
+      not CommandStream.connected?(host_id)
+    end)
+  end
+
+  test "a second stream of the same host replaces the first", %{port: port, host_id: host_id, credential: credential} do
+    first = open!(port, credential)
+    wait_until(fn -> CommandStream.connected?(host_id) end)
+    _second = open!(port, credential)
+
+    # The first response ends with the last chunk.
+    assert recv_until!(first, "0\r\n\r\n", 1_000)
+  end
+
+  test "the stream and the ack need the agent's credential; an id that is not a command's is 422", %{port: port, credential: credential} do
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    :ok = :gen_tcp.send(socket, "GET /agent/commands HTTP/1.1\r\nhost: 127.0.0.1\r\n\r\n")
+    assert recv_until!(socket, "\r\n\r\n", 1_000) =~ "HTTP/1.1 401"
+
+    assert %{"error" => %{"code" => "unauthorized"}} = ack(1, "agc_x.y") |> json_response(401)
+    assert %{"error" => %{"code" => "invalid_command_id"}} = ack("one", credential) |> json_response(422)
+  end
+
+  defp open!(port, credential, headers \\ []) do
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    extra = Enum.map_join(headers, fn {key, value} -> "#{key}: #{value}\r\n" end)
+
+    :ok =
+      :gen_tcp.send(
+        socket,
+        "GET /agent/commands HTTP/1.1\r\nhost: 127.0.0.1\r\naccept: text/event-stream\r\nauthorization: Bearer #{credential}\r\n#{extra}\r\n"
+      )
+
+    [headers, body] = socket |> recv_until!("\r\n\r\n", 5_000) |> String.split("\r\n\r\n", parts: 2)
+    assert headers =~ "HTTP/1.1 200"
+    assert headers =~ ~r/content-type: text\/event-stream(\r|$)/i
+    assert headers =~ ~r/cache-control: no-cache/i
+    {socket, body}
+  end
+
+  # A stream `open!/3` opened reads on from what came after its headers.
+  defp recv_until!({socket, body}, pattern, timeout), do: recv_until!(socket, pattern, body, System.monotonic_time(:millisecond) + timeout)
+  defp recv_until!(socket, pattern, timeout), do: recv_until!(socket, pattern, "", System.monotonic_time(:millisecond) + timeout)
+
+  defp recv_until!(socket, pattern, buffer, deadline) do
+    if String.contains?(buffer, pattern) do
+      buffer
+    else
+      remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+
+      case :gen_tcp.recv(socket, 0, remaining) do
+        {:ok, data} -> recv_until!(socket, pattern, buffer <> data, deadline)
+        {:error, reason} -> flunk("no #{inspect(pattern)} on the stream (#{inspect(reason)}), got: #{inspect(buffer)}")
+      end
+    end
+  end
+
+  defp commands(buffer) do
+    ~r/^data: (.*)$/m
+    |> Regex.scan(buffer, capture: :all_but_first)
+    |> Enum.map(fn [json] -> Jason.decode!(json) end)
+  end
+
+  defp wait_until(fun, attempts \\ 100) do
+    cond do
+      fun.() -> :ok
+      attempts == 0 -> flunk("condition never held")
+      true -> Process.sleep(10) && wait_until(fun, attempts - 1)
+    end
+  end
+end

@@ -1,5 +1,6 @@
 // Package agent is the host agent's life: enrol once with the token cloud-init left, then every
-// interval fetch the manifest, converge the machine on it and report.
+// interval fetch the manifest, converge the machine on it and report; beside that loop, hold the
+// host's command stream open and hand each command to the driver of the host's runs.
 package agent
 
 import (
@@ -11,10 +12,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/state"
@@ -31,18 +34,49 @@ type Agent struct {
 	Hostname func() (string, error)
 	Docker   apply.Runner
 	Machine  interface{ Read() machine.Figures }
-	Log      *log.Logger
+	// Driver carries out the commands Symphony sends the runs placed on this host; nil refuses
+	// them all (NoDriver).
+	Driver Driver
+	Log    *log.Logger
 
-	client       *channel.Client
-	applier      apply.Applier
-	lastManifest string
+	client        *channel.Client
+	commandStream *commands.Stream
+	applier       apply.Applier
+	lastManifest  string
 }
 
-// Run enrols when the agent has no identity yet, then passes every Interval until ctx ends.
+// Driver carries out the commands of the host's command stream. A nil error accepts the command,
+// which is then acked; an error refuses it, and it is logged and not acked.
+type Driver interface {
+	Handle(command commands.Command) error
+}
+
+// NoDriver refuses every command: the agent runs no runs yet. Symphony keeps what it refuses, so an
+// agent with a driver gets it at its start.
+type NoDriver struct{}
+
+// Handle refuses command.
+func (NoDriver) Handle(command commands.Command) error {
+	return fmt.Errorf("this agent has no driver for %s commands yet", command.Type)
+}
+
+// Run enrols when the agent has no identity yet, then holds the command stream open and passes
+// every Interval until ctx ends.
 func (a *Agent) Run(ctx context.Context) error {
 	if err := a.Start(ctx); err != nil {
 		return err
 	}
+	driver := a.Driver
+	if driver == nil {
+		driver = NoDriver{}
+	}
+	var stream sync.WaitGroup
+	stream.Add(1)
+	go func() {
+		defer stream.Done()
+		_ = a.commandStream.Run(ctx, driver.Handle)
+	}()
+	defer stream.Wait()
 	for {
 		a.Pass(ctx)
 		select {
@@ -80,6 +114,7 @@ func (a *Agent) Start(ctx context.Context) error {
 		}
 	}
 	a.client = channel.New(url, enrolled.Credential)
+	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil

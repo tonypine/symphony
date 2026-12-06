@@ -52,7 +52,8 @@ defmodule SymphonyElixirWeb.Router do
     post("/api/v1/linear/webhook", LinearWebhookController, :create, log: false)
   end
 
-  # The agent channel (`SymphonyElixirWeb.AgentChannelController`): enrolment trades a token and the
+  # The agent channel (`SymphonyElixirWeb.AgentChannelController`, and the host's command stream,
+  # `SymphonyElixirWeb.AgentCommandStreamController`): enrolment trades a token and the
   # binary holds no secret; the rest needs the agent's credential. `log: false` throughout: tokens,
   # secrets and reports are in the parameters.
   scope "/agent", SymphonyElixirWeb do
@@ -66,6 +67,8 @@ defmodule SymphonyElixirWeb.Router do
     get("/manifest", AgentChannelController, :manifest, log: false)
     get("/secrets", AgentChannelController, :secret, log: false)
     post("/report", AgentChannelController, :report, log: false)
+    get("/commands", AgentCommandStreamController, :index, log: false)
+    post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
   end
 
   # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of

@@ -87,6 +87,8 @@ defmodule SymphonyElixir.Application do
           # Reads the secret store's key once, at boot, and holds it in memory
           # (`SymphonyElixir.Infrastructure`).
           SymphonyElixir.Infrastructure.Secrets.Store,
+          # What Symphony sends each host's agent, kept until the agent acks it.
+          SymphonyElixir.Infrastructure.CommandStream,
           SymphonyElixir.DirectorMoves,
           SymphonyElixir.Linear.Usage,
           SymphonyElixir.Linear.Webhook.Deliveries,

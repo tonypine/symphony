@@ -56,45 +56,43 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   @doc """
   Sends the answer of `question` down the command stream of the host of the remote run that asked
-  it at a step. A question no remote run asked sends nothing (`:not_remote`). An answer that cannot
-  be sent (the run's spec names no host, or the publish failed) is logged; the runner gets it when it
-  asks the question again (`ask/2`).
+  it at a step, which keeps it until the host's agent acks it. A question no remote run asked sends
+  nothing (`:not_remote`). An answer that cannot be sent (the run's spec names no host) is logged;
+  it goes down the stream of the run's host when that stream connects
+  (`SymphonyElixir.RemoteRuns.Control.connect/2`), and the runner gets it when it asks the question
+  again (`ask/2`).
   """
-  @spec send_answer(map()) :: :ok | :not_remote | {:error, term()}
+  @spec send_answer(map()) :: :ok | :not_remote | {:error, :no_host}
   def send_answer(%{id: id, step: step, asked_by: %{run_id: run_id}, answer: %{text: _text}} = question)
       when is_binary(step) and is_binary(run_id) do
     case RunStore.get_run_spec(run_id) do
-      %{ticket: ticket} = spec -> publish(spec, ticket, run_id, id, question)
+      %{ticket: ticket} = spec -> send_to_host(spec, ticket, run_id, id, question)
       _local -> :not_remote
     end
   end
 
   def send_answer(_question), do: :not_remote
 
-  defp publish(spec, ticket, run_id, id, question) do
-    result =
-      case Map.get(spec, :host_id) do
-        host_id when is_binary(host_id) -> Control.publish_answer(host_id, run_id, id, sent_answer(question))
-        _none -> {:error, :no_host}
-      end
+  defp send_to_host(spec, ticket, run_id, id, question) do
+    case Map.get(spec, :host_id) do
+      host_id when is_binary(host_id) ->
+        {:ok, _command_id} = Control.send_answer(host_id, run_id, id, Control.answer_of(question))
+        :ok
 
-    with {:error, reason} <- result do
-      Logger.warning(
-        "remote_runs.answer_unsent issue_id=#{Map.get(ticket, :issue_id)} issue_identifier=#{Map.get(ticket, :identifier)} " <>
-          "run_id=#{run_id} question_id=#{id} reason=#{inspect(reason)}"
-      )
+      _none ->
+        Logger.warning(
+          "remote_runs.answer_unsent issue_id=#{Map.get(ticket, :issue_id)} issue_identifier=#{Map.get(ticket, :identifier)} " <>
+            "run_id=#{run_id} question_id=#{id} reason=:no_host"
+        )
 
-      result
+        {:error, :no_host}
     end
   end
-
-  defp sent_answer(%{answer: answer} = question),
-    do: %{text: answer.text, option: Map.get(answer, :option), label: Questions.option_label(question)}
 
   defp answered_or_asked(ticket, run_id, step_id, request) do
     case answered(ticket, run_id, step_id, request) do
       nil -> with {:ok, %{id: id}} <- ask_on(ticket, run_id, step_id, request), do: {:ok, %{id: id, answer: nil}}
-      question -> {:ok, %{id: question.id, answer: sent_answer(question)}}
+      question -> {:ok, %{id: question.id, answer: Control.answer_of(question)}}
     end
   end
 
