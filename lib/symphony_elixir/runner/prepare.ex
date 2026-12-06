@@ -7,7 +7,9 @@ defmodule SymphonyElixir.Runner.Prepare do
        the clone (a run of the ticket that was stopped);
     2. `checkout`: the spec's branch, the sandbox's own when it has one (a stopped run's work is
        kept), else origin's, else a new one at `repo.base_commit`;
-    3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`;
+    3. `runtimes`: `mise install` of the manifest toolchain's `runtimes`, with the agent's
+       environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
+       tokens;
     4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
@@ -28,19 +30,19 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   @doc """
   Prepares the workspace for `spec` (the run spec as the runner reads it, string keys). Options:
-  `workspace` (the clone's path, `default_workspace/0` by default), `run_token`
-  (`SymphonyElixir.Runner.Git.run_token_from_environment/0` by default), `report_buffer` and `command_runner`
-  (runs a toolchain command: command, workspace, timeout; for tests).
+  `workspace` (the clone's path, `default_workspace/0` by default), `run_token` (reads the token,
+  `SymphonyElixir.Runner.Git.run_token_from_environment/0` by default), `report_buffer` and
+  `command_runner` (runs a command of the run: command, workspace, timeout; for tests).
   """
   @spec run(map(), keyword()) :: :ok | failure()
   def run(spec, options) do
     workspace = Keyword.get(options, :workspace) || default_workspace()
-    git = git_runner(Keyword.get_lazy(options, :run_token, &Git.run_token_from_environment/0))
+    git = git_runner(Keyword.get(options, :run_token, &Git.run_token_from_environment/0))
     toolchain = toolchain(spec["manifest"])
 
     with :ok <- clone_or_fetch(git, spec["repo"], workspace),
          :ok <- check_out(git, spec["repo"], workspace),
-         :ok <- install_runtimes(toolchain, workspace),
+         :ok <- install_runtimes(toolchain, workspace, options),
          :ok <- run_commands("install", toolchain, workspace, options),
          :ok <- run_commands("prepare", toolchain, workspace, options) do
       _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: Keyword.get(options, :report_buffer, ReportBuffer))
@@ -74,14 +76,20 @@ defmodule SymphonyElixir.Runner.Prepare do
     end
   end
 
-  defp install_runtimes(%Toolchain{runtimes: runtimes}, workspace) when map_size(runtimes) > 0 do
-    case System.cmd("mise", ["install" | tools(runtimes)], cd: workspace, stderr_to_stdout: true) do
-      {_output, 0} -> :ok
-      {output, _status} -> {:error, "runtimes", output}
+  # `mise install` runs in the clone, which holds the repository's own mise config: it runs as
+  # every command of the run does, with the agent's environment (`SymphonyElixir.AgentEnv`), so
+  # neither the run token nor the model credential reaches what the repository makes it run.
+  defp install_runtimes(%Toolchain{runtimes: runtimes}, workspace, options) when map_size(runtimes) > 0 do
+    runner = Keyword.get(options, :command_runner, &run_command/3)
+    command = Enum.join(["mise", "install" | tools(runtimes)], " ")
+
+    case runner.(command, workspace, @command_timeout_ms) do
+      {:ok, {_output, 0}} -> :ok
+      failed -> {:error, "runtimes", failure_output(failed)}
     end
   end
 
-  defp install_runtimes(_toolchain, _workspace), do: :ok
+  defp install_runtimes(_toolchain, _workspace, _options), do: :ok
 
   defp run_commands(box, toolchain, workspace, options) do
     runner = Keyword.get(options, :command_runner, &run_command/3)
@@ -91,12 +99,14 @@ defmodule SymphonyElixir.Runner.Prepare do
     |> Enum.reduce_while(:ok, fn command, :ok ->
       case runner.(in_runtimes(command, toolchain), workspace, @command_timeout_ms) do
         {:ok, {_output, 0}} -> {:cont, :ok}
-        {:ok, {output, _status}} -> {:halt, {:error, box, output}}
-        {:timeout, output} -> {:halt, {:error, box, output}}
-        {:error, reason} -> {:halt, {:error, box, inspect(reason)}}
+        failed -> {:halt, {:error, box, failure_output(failed)}}
       end
     end)
   end
+
+  defp failure_output({:ok, {output, _status}}), do: output
+  defp failure_output({:timeout, output}), do: output
+  defp failure_output({:error, reason}), do: inspect(reason)
 
   defp run_command(command, workspace, timeout_ms), do: Workspace.run_step_command(command, workspace, nil, %{}, timeout_ms)
 

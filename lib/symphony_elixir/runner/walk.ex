@@ -51,7 +51,8 @@ defmodule SymphonyElixir.Runner.Walk do
   ended. Options: `workspace` (`Prepare.default_workspace/0` by default), `prepare` (sets up the
   workspace: spec, options; `Prepare.run/2` by default), `harness` (a module with
   `start_session/2`, `run_turn/4` and `stop_session/1`, `SymphonyElixir.ClaudeCode.AppServer` by
-  default), `session_options` (more options for its sessions), `run_token`, and the runner's
+  default), `session_options` (more options for its sessions), `run_token` (reads the token,
+  `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), and the runner's
   processes: `report_buffer`, `run_api` and `answers`.
   """
   @spec run(map(), keyword()) :: result()
@@ -156,7 +157,7 @@ defmodule SymphonyElixir.Runner.Walk do
       answers: Keyword.get(options, :answers, Answers),
       harness: Keyword.get(options, :harness, AppServer),
       session_options: Keyword.get(options, :session_options, []),
-      run_token: Keyword.get_lazy(options, :run_token, &Git.run_token_from_environment/0),
+      run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       prompt: spec["prompt"] || "",
       session_id: get_in(spec, ["session", "resume_id"]),
       spec: spec
@@ -281,13 +282,20 @@ defmodule SymphonyElixir.Runner.Walk do
   # One harness session for the turn, resuming the run's last one; its id is reported as it starts.
   defp run_turn(step, carry, notes, context) do
     harness = context.harness
-    session_options = Mcp.session_options(context.spec, step.id, run_api: context.run_api, report_buffer: context.report_buffer) ++ context.session_options
+    session_options = Keyword.merge(Mcp.session_options(context.spec, step.id, run_api: context.run_api, report_buffer: context.report_buffer), context.session_options)
     prompt = context.prompt <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
     owner = self()
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       on_message = &on_message(&1, owner, context)
-      turn_options = [on_message: on_message, resume_session_id: context.session_id, run_id: context.run_id]
+      # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
+      turn_options = [
+        on_message: on_message,
+        resume_session_id: context.session_id,
+        run_id: context.run_id,
+        settings: session_options[:settings]
+      ]
+
       issue = %{id: context.issue_id, identifier: context.identifier}
 
       try do

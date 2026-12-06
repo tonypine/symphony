@@ -144,6 +144,33 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:empty, :last_failures} = TestRunner.run(toolchain([]), :last_failures, ["test/a_test.exs"], opts)
   end
 
+  test "a runner whose coverage check fails with every test passing says the coverage check failed", ctx do
+    covered = Map.put(@exunit, "coverage", true)
+    runner = fn _command, _dir, _env, _timeout_ms -> {:ok, {"Coverage below 100%\n2 tests, 0 failures\n", 1}} end
+
+    assert {:ok, %{counts: %{passed: 2}, errors: [error]}} = TestRunner.run(toolchain(tests: [covered]), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: runner)
+    assert error.reason == "every test passed, and the runner's coverage check of what changed failed (exit status 1)"
+  end
+
+  test "the secrets the toolchain and the runner name are read into its environment; one with no value leaves it unrun", ctx do
+    with_secret = Map.put(@exunit, "secrets", ["API_KEY"])
+    runner = recording(fn _command -> {:ok, {"2 tests, 0 failures\n", 0}} end)
+    secrets = %{"API_KEY" => "api-value", "DB_URL" => "db-value"}
+    opts = [workspace: ctx.workspace, command_runner: runner, secrets: &Map.get(secrets, &1)]
+
+    assert {:ok, %{counts: %{passed: 2}, errors: []}} = TestRunner.run(toolchain(tests: [with_secret], secrets: ["DB_URL"]), :changed, ["test/app_test.exs"], opts)
+    assert [{"mix test test/app_test.exs" <> _flags, _dir, env}] = ran()
+    assert %{"API_KEY" => "api-value", "DB_URL" => "db-value"} = env
+
+    missing = Map.put(@exunit, "secrets", ["MISSING"])
+    assert {:ok, %{counts: nil, errors: [error]}} = TestRunner.run(toolchain(tests: [missing]), :changed, ["test/app_test.exs"], opts)
+    assert error.reason == "the secret MISSING the manifest names has no value in this run"
+    assert ran() == []
+
+    # With no reader, as on the Mac, no secret is bound and the runner runs.
+    assert {:ok, %{errors: []}} = TestRunner.run(toolchain(tests: [missing]), :changed, ["test/app_test.exs"], Keyword.delete(opts, :secrets))
+  end
+
   test "a command that fails with no failing test, times out, cannot start or cannot expand says so", ctx do
     run = fn answer, tests -> TestRunner.run(toolchain(tests: tests), :changed, ["test/app_test.exs"], workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end) end
     passing = "Coverage below 100%\n2 tests, 0 failures\n"
@@ -160,10 +187,14 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
 
     modules = %{@exunit | "run" => "mix test {module}"}
-    assert {:ok, %{errors: [%{runner: "exunit", reason: "could not expand the command: {module} has no value here"}]}} = run.({:ok, {"", 0}}, [modules])
+
+    assert {:ok, %{errors: [%{runner: "exunit", reason: "could not expand the command: {module} comes from the repository's facts pack, which Symphony does not build yet"}]}} =
+             run.({:ok, {"", 0}}, [modules])
 
     unreadable_dir = Map.put(@exunit, "dir", "{module_dir}")
-    assert {:ok, %{errors: [%{reason: "could not expand the command: {module_dir} has no value here"}]}} = run.({:ok, {"", 0}}, [unreadable_dir])
+
+    assert {:ok, %{errors: [%{reason: "could not expand the command: {module_dir} comes from the repository's facts pack, which Symphony does not build yet"}]}} =
+             run.({:ok, {"", 0}}, [unreadable_dir])
 
     names = %{@exunit | "run" => "mix test {test_names}"}
     assert {:ok, %{errors: [%{reason: "could not expand the command: {test_names} has no value here"}]}} = run.({:ok, {"", 0}}, [names])

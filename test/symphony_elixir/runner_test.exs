@@ -113,6 +113,25 @@ defmodule SymphonyElixir.RunnerTest do
     assert Runner.run(argv(context), crashing) == {:ended, {:crashed, :boom}}
   end
 
+  test "a walk that crashes with what it was given prints its reason without the run token", context do
+    test = self()
+    halt = fn status -> send(test, {:halt, status}) end
+
+    # The crash carries the options the walk got, as a stack's arguments would.
+    manifest = %{"version" => 5, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => %{"host" => "linux"}}
+    write_spec(context.spec, %{"steps" => [], "manifest" => manifest})
+    crashing_prepare = fn spec, walk_options -> :erlang.error(:function_clause, [spec, walk_options]) end
+    walk_options = [prepare: crashing_prepare, workspace: Path.join(context.root, "workspace"), report_buffer: ReportBuffer, run_api: RunApiClient]
+    runner_options = options(context) |> Keyword.delete(:walk) |> Keyword.merge(walk_options: walk_options, delivery_wait_ms: 50)
+
+    printed = capture_io(:stderr, fn -> capture_log(fn -> Runner.main(argv(context), halt, runner_options) end) end)
+
+    assert printed =~ "the runner's processes failed"
+    assert printed =~ "#Function<"
+    refute printed =~ @fake_run_token
+    assert_received {:halt, 1}
+  end
+
   test "a stop the walk does not answer in time ends the run all the same", context do
     deaf = options(context) |> Keyword.put(:walk, fn _spec -> Process.sleep(:infinity) end) |> Keyword.put(:stop_wait_ms, 50)
     task = Task.async(fn -> Runner.run(argv(context), deaf) end)

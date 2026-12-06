@@ -26,6 +26,10 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   `SymphonyElixir.RemoteRuns.TicketContext`), from what this run recorded since (the buffer's
   journal), as events numbered after the past ones, and from the events Symphony recorded for the
   run's agent through its forwarded tools (the buffer's `remembered/1`, with Symphony's ids). The
+  past comes first, in its own order; then what this run recorded and what it was answered, in the
+  order the runner took them, on the runner's clock alone: a remembered event's time is when the
+  runner received it, never Symphony's `at`, so a sandbox whose clock drifts from Symphony's
+  still finds the agent's end of a step it is waiting on. The
   plan's open checks and what a refusal of them answers are read from the Run API
   (`GET <api_url>/unproved_checks`), and from what dispatch foresaw (`TicketContext`'s
   `unproved_checks` and `refused_checks_answer`) when it cannot be reached.
@@ -72,7 +76,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     last_seq = past |> Enum.map(&(&1.seq || 0)) |> Enum.max(fn -> 0 end)
     own = Enum.map(ReportBuffer.journal(buffer(context)), &journal_event(&1, last_seq, context))
     agents = Enum.map(ReportBuffer.remembered(buffer(context)), &remembered_event/1)
-    Enum.sort_by(past ++ own ++ agents, &DateTime.to_unix(&1.at, :microsecond))
+    past ++ Enum.sort_by(own ++ agents, &DateTime.to_unix(&1.at, :microsecond))
   end
 
   @impl true
@@ -205,12 +209,13 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     }
   end
 
-  # An event Symphony recorded for the run's agent, as its forwarded tool answered it.
+  # An event Symphony recorded for the run's agent, as its forwarded tool answered it, at the time
+  # the runner received it.
   defp remembered_event(record) do
-    record = TicketContext.with_atom_keys(record)
-    {:ok, at, _offset} = DateTime.from_iso8601(record.at)
+    {received_at, record} = record |> TicketContext.with_atom_keys() |> Map.pop(:received_at)
+    {:ok, at, _offset} = DateTime.from_iso8601(received_at || record.at)
     artifacts = record |> Map.get(:artifacts, []) |> Enum.map(&artifact_id/1)
-    Event.normalize(%{record | at: at, artifacts: artifacts})
+    Event.normalize(Map.merge(record, %{at: at, artifacts: artifacts}))
   end
 
   defp artifact_id(%{id: id}), do: id

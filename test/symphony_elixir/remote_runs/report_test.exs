@@ -171,6 +171,57 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     end
   end
 
+  describe "what the agent's tools record in the sandbox" do
+    defp put_spec(kind) do
+      :ok =
+        RunStore.put_run_spec(@run_id, %{
+          run_id: @run_id,
+          kind: kind,
+          ticket: %{repo_key: @repo_key, issue_id: @issue_id, identifier: "SY-9"},
+          repo: %{git_url: "unused", base_commit: "unused", branch: "auto/SY-9", base_branch: "main"},
+          steps: []
+        })
+    end
+
+    test "checks.ran and tests.ran are recorded as the run's agent, of the kind Symphony dispatched it as" do
+      put_spec("rework")
+
+      reports = [
+        report(1, "checks.ran", %{"findings" => 2, "formatted" => 1}, %{"head_sha" => @sha}),
+        report(2, "tests.ran", %{"passed" => 12, "failed" => 0})
+      ]
+
+      assert Report.apply(@run_id, reports) == {:ok, 2}
+
+      assert [checks_ran, tests_ran] = events(["checks.ran", "tests.ran"])
+      assert %{type: "checks.ran", head_sha: @sha, payload: %{findings: 2}, actor: actor} = checks_ran
+      assert %{type: "tests.ran", payload: %{passed: 12}, actor: ^actor} = tests_ran
+
+      assert actor == %{kind: :agent, run_id: @run_id, run_kind: "rework"}
+    end
+
+    test "a run with no spec cannot report what its agent ran" do
+      assert [%{seq: 1, reasons: ["checks.ran is the agent's, and the run has no spec that names its kind"]}] =
+               refused([report(1, "checks.ran", %{"findings" => 0, "formatted" => 0})])
+
+      assert [%{seq: 0}, %{seq: 2}] = refused([%{"seq" => 1}, report(2, "tests.ran", %{"passed" => 1, "failed" => 0})])
+    end
+
+    test "a payload the catalog refuses for the agent is refused, with the field" do
+      put_spec(:implementation)
+      assert [%{seq: 1, reasons: ["payload is invalid: failed"]}] = refused([report(1, "tests.ran", %{"passed" => 1})])
+    end
+
+    test "a spec whose kind is not an agent's run kind refuses the agent's report" do
+      put_spec(nil)
+      assert [%{seq: 1, reasons: [_no_kind]}] = refused([report(1, "tests.ran", %{"passed" => 1, "failed" => 0})])
+
+      put_spec("review")
+      assert [%{seq: 1, reasons: [reason]}] = refused([report(1, "tests.ran", %{"passed" => 1, "failed" => 0})])
+      assert reason =~ "review"
+    end
+  end
+
   describe "a batch is checked whole before any of it is applied" do
     defp refused(reports) do
       assert {:error, {:invalid, problems}} = Report.apply(@run_id, reports)
@@ -185,7 +236,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
         assert reason =~ "is not one a runner may report"
       end
 
-      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript)
+      assert Report.reportable_types() == ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript checks.ran tests.ran)
     end
 
     test "the run id of a runner's event is the path's, whatever the body says" do

@@ -1,5 +1,6 @@
 defmodule SymphonyElixir.Runner.PrepareTest do
-  use ExUnit.Case, async: true
+  # One test puts the run's tokens in this process's environment, which every test shares.
+  use ExUnit.Case, async: false
 
   alias SymphonyElixir.Runner.{Prepare, ReportBuffer}
 
@@ -34,7 +35,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   test "the first call clones and checks out a new branch at the base commit; the second fetches into the same clone",
        %{spec: spec, workspace: workspace, seed: seed, origin: origin, base_commit: base_commit, server: server} do
     ran = start_recording()
-    options = [workspace: workspace, run_token: @run_token, report_buffer: server]
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
     options = options ++ [command_runner: recording_runner(ran)]
 
     assert Prepare.run(spec, options) == :ok
@@ -57,7 +58,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   end
 
   test "the run token is never written to the clone's config", %{spec: spec, workspace: workspace, server: server} do
-    assert Prepare.run(spec, workspace: workspace, run_token: @run_token, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
     refute File.read!(Path.join(workspace, ".git/config")) =~ @run_token
   end
 
@@ -68,14 +69,14 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     git!(seed, ["push", "-q", origin, "tp-1-change"])
     pushed = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
 
-    assert Prepare.run(spec, workspace: workspace, run_token: @run_token, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: recording_runner(start_recording())) == :ok
     assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == pushed
   end
 
   test "a clone that fails answers the clone step and hides the run token", %{spec: spec, root: root, server: server} do
     spec = put_in(spec, ["repo", "git_url"], Path.join(root, "missing-#{@run_token}.git"))
 
-    assert {:error, "clone", output} = Prepare.run(spec, workspace: Path.join(root, "workspace"), run_token: @run_token, report_buffer: server)
+    assert {:error, "clone", output} = Prepare.run(spec, workspace: Path.join(root, "workspace"), run_token: fn -> @run_token end, report_buffer: server)
     refute output =~ @run_token
     assert ReportBuffer.journal(server) == []
   end
@@ -88,7 +89,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
       command, workspace, timeout -> recording_runner(ran).(command, workspace, timeout)
     end
 
-    assert Prepare.run(spec, workspace: workspace, run_token: @run_token, report_buffer: server, command_runner: failing) == {:error, "install", "boom"}
+    assert Prepare.run(spec, workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: failing) == {:error, "install", "boom"}
     assert Agent.get(ran, & &1) == []
   end
 
@@ -105,15 +106,32 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     spec = Map.put(spec, "manifest", manifest(install: ["mix deps.get"], prepare: [], runtimes: %{"elixir" => "1.19", "erlang" => "28"}))
 
     assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran)) == :ok
-    assert Agent.get(ran, & &1) == ["mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"]
+    assert Agent.get(ran, & &1) == ["mise install elixir@1.19 erlang@28", "mise exec elixir@1.19 erlang@28 -- sh -c 'mix deps.get'"]
   end
 
   test "a runtime mise cannot install fails the runtimes step before any command runs", %{spec: spec, workspace: workspace, server: server} do
-    ran = start_recording()
-    spec = Map.put(spec, "manifest", manifest(install: ["true"], prepare: [], runtimes: %{"symphony-no-such-tool" => "0"}))
+    spec = Map.put(spec, "manifest", manifest(install: ["touch installed.txt"], prepare: [], runtimes: %{"symphony-no-such-tool" => "0"}))
 
-    assert {:error, "runtimes", _output} = Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: recording_runner(ran))
-    assert Agent.get(ran, & &1) == []
+    assert {:error, "runtimes", _output} = Prepare.run(spec, workspace: workspace, report_buffer: server)
+    refute File.exists?(Path.join(workspace, "installed.txt"))
+
+    cannot_start = fn _command, _workspace, _timeout -> {:error, :enoent} end
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server, command_runner: cannot_start) == {:error, "runtimes", ":enoent"}
+  end
+
+  test "the commands of the run, mise's install among them, see neither the run token nor the model credential",
+       %{spec: spec, workspace: workspace, server: server} do
+    fake_claude_token = "sk-ant-oat-test-not-a-real-token"
+    previous = Map.new(~w(SYMPHONY_RUN_TOKEN CLAUDE_CODE_OAUTH_TOKEN), &{&1, System.get_env(&1)})
+    on_exit(fn -> Enum.each(previous, fn {name, value} -> if value, do: System.put_env(name, value), else: System.delete_env(name) end) end)
+    System.put_env(%{"SYMPHONY_RUN_TOKEN" => @run_token, "CLAUDE_CODE_OAUTH_TOKEN" => fake_claude_token})
+
+    spec = Map.put(spec, "manifest", manifest(install: ["env > install-env.txt"], prepare: []))
+
+    assert Prepare.run(spec, workspace: workspace, report_buffer: server) == :ok
+    seen = File.read!(Path.join(workspace, "install-env.txt"))
+    refute seen =~ @run_token
+    refute seen =~ fake_claude_token
   end
 
   test "with no command runner given, a toolchain command runs in the workspace", %{spec: spec, workspace: workspace, server: server} do

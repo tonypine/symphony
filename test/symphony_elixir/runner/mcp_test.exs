@@ -86,6 +86,38 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert is_function(options[:forward_tool], 2)
   end
 
+  test "session options carry what the workspace tools read in the runner: the ticket's repository, the base branch, the buffer and the secrets" do
+    spec = Map.merge(@spec_map, %{"kind" => "rework", "ticket" => %{"issue_id" => "issue-1", "repo_key" => "symphony"}, "repo" => %{"base_branch" => "dev"}})
+    options = Mcp.session_options(spec, "code", report_buffer: :a_buffer)
+
+    assert options[:run_kind] == "rework"
+    assert options[:repo_key] == "symphony"
+    assert options[:base_branch] == "dev"
+    assert options[:report_buffer] == :a_buffer
+    assert is_function(options[:secrets], 1)
+    assert Mcp.session_options(@spec_map, "code")[:base_branch] == "main"
+  end
+
+  test "a secret the manifest names is read from the runner's environment, never the run token or a credential the spec names" do
+    unique = System.unique_integer([:positive])
+    repository_secret = "RUNNER_MCP_SECRET_#{unique}"
+    credential = "RUNNER_MCP_CREDENTIAL_#{unique}"
+    System.put_env(repository_secret, "repository-value")
+    System.put_env(credential, "credential-value")
+
+    on_exit(fn ->
+      System.delete_env(repository_secret)
+      System.delete_env(credential)
+    end)
+
+    read = Mcp.secret_reader(Map.put(@spec_map, "credentials", [credential]))
+
+    assert read.(repository_secret) == "repository-value"
+    assert read.(credential) == nil
+    assert read.("SYMPHONY_RUN_TOKEN") == nil
+    assert read.("RUNNER_MCP_UNSET_#{unique}") == nil
+  end
+
   test "a forwarded tool's MCP result comes back as the tool's output", context do
     forwarding = start_client(context, tool_result("done"))
 
@@ -99,7 +131,8 @@ defmodule SymphonyElixir.Runner.McpTest do
     forwarding = start_client(context, tool_result(output))
 
     assert %{"success" => true} = Mcp.forward_tool("ticket_record", %{"type" => "step.completed"}, forwarding)
-    assert ReportBuffer.remembered(context.buffer) == [event]
+    assert [remembered] = ReportBuffer.remembered(context.buffer)
+    assert Map.delete(remembered, "received_at") == event
   end
 
   test "a ledger tool that refused or answered no event remembers nothing", context do

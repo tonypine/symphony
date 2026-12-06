@@ -113,6 +113,19 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert [{"tsc --noEmit --pretty false", _dir, _env}] = ran()
   end
 
+  test "the secrets the toolchain and the entry name are read into its environment; one with no value leaves it unrun", ctx do
+    lint = [%{"name" => "lint", "check" => "./lint.sh {files}", "secrets" => ["API_KEY"], "cost" => "fast", "tool" => "other", "source" => "s"}]
+    secrets = %{"API_KEY" => "api-value", "DB_URL" => "db-value"}
+    opts = [workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end), secrets: &Map.get(secrets, &1)]
+
+    assert %{ran: ["lint"], unrun: []} = StaticChecks.run(toolchain(lint: lint, secrets: ["DB_URL"]), :lint, ["lib/app.ex"], opts)
+    assert [{"./lint.sh lib/app.ex", _dir, %{"API_KEY" => "api-value", "DB_URL" => "db-value"}}] = ran()
+
+    assert %{ran: [], unrun: [%{reason: reason}]} = StaticChecks.run(toolchain(lint: lint, secrets: ["MISSING"]), :lint, ["lib/app.ex"], opts)
+    assert reason == "the secret MISSING the manifest names has no value in this run"
+    assert ran() == []
+  end
+
   test "a failure nothing parses keeps its last lines; a check that checked nothing is unrun, never a finding", ctx do
     entry = %{"check" => "./lint.sh", "cost" => "fast", "tool" => "mystery", "source" => "s"}
     run = fn answer, entry -> StaticChecks.run(toolchain(lint: [entry]), :lint, ["lib/app.ex"], workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end, timeout_ms: 5_000) end
@@ -132,10 +145,10 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"all good", 0}}, entry)
 
     modules = %{entry | "check" => "./gradlew {module}:lint"}
-    assert unrun.({:ok, {"", 0}}, modules) == "could not expand the command: {module} has no value here"
+    assert unrun.({:ok, {"", 0}}, modules) == "could not expand the command: {module} comes from the repository's facts pack, which Symphony does not build yet"
 
     braces = Map.put(entry, "dir", "{module_dir}")
-    assert unrun.({:ok, {"", 0}}, braces) == "could not expand the command: {module_dir} has no value here"
+    assert unrun.({:ok, {"", 0}}, braces) == "could not expand the command: {module_dir} comes from the repository's facts pack, which Symphony does not build yet"
 
     # What the adapter reads wins over a "command not found" in the tool's own output.
     plain = %{entry | "tool" => "other"}
@@ -269,7 +282,7 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     unexpandable = [%{"run" => "make gen {module}", "paths" => ["gen/**"], "source" => "s"}]
 
-    assert %{ran: [], unrun: [%{check: "make gen {module}", reason: "could not expand the command: {module} has no value here"}]} =
+    assert %{ran: [], unrun: [%{check: "make gen {module}", reason: "could not expand the command: {module} comes from the repository's facts pack, which Symphony does not build yet"}]} =
              StaticChecks.run(toolchain(generated: unexpandable), :generated, ["README.md"], workspace: ctx.workspace, command_runner: failing)
   end
 

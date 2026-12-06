@@ -1564,7 +1564,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       workspace: Keyword.get(opts, :workspace),
       manifest: Keyword.get(opts, :manifest),
       comment_registry: Keyword.get(opts, :comment_registry),
-      command_security: Keyword.get(opts, :command_security) || %{}
+      command_security: Keyword.get(opts, :command_security) || %{},
+      report_buffer: Keyword.get(opts, :report_buffer),
+      repo_key: Keyword.get(opts, :repo_key),
+      base_branch: Keyword.get(opts, :base_branch),
+      secrets: Keyword.get(opts, :secrets)
     }
   end
 

@@ -10,7 +10,11 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
   of the runner's own (`run.prepared`, `agent.event`, `run.finished`); the payload must pass the
   ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
-  the events that name one set to the run's own, never the body's. Two reports are not ticket
+  the events that name one set to the run's own, never the body's. Two more are the agent's: what
+  its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
+  in the sandbox; they pass the catalog and are recorded as the run's agent, of the kind of the spec
+  Symphony kept for the run (`SymphonyElixir.RemoteRuns.RunSpec.stored/1`), so a run with no spec
+  cannot report them. Two reports are not ticket
   events but what the walker's sink does on the Mac, applied the same way here:
 
     * `checks.refused` (`check_ids`, the open checks of the plan the run met, and the `head` it met
@@ -41,11 +45,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
+  alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.TicketEvents.Types
 
-  # What the step walker records through its sink, and the runner's own events. Nothing else a
-  # machine may write to a ticket (a verdict, a proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript)
+  # What the step walker records through its sink, the runner's own events and what the agent's
+  # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
+  # proved check, a cleared hold) is a runner's to write.
+  @reportable_types ~w(step.started step.completed note run.prepared agent.event run.finished checks.refused step.transcript checks.ran tests.ran)
+  # The reportable types the run's agent records, through the tools the runner runs for it.
+  @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
   @sink_actions ~w(checks.refused step.transcript)
   # The reportable types whose payload names the run: set from the path, never from the body.
@@ -69,7 +77,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   """
   @spec validate(String.t(), [map()]) :: {:ok, [map()]} | {:error, [problem()]}
   def validate(run_id, reports) when is_binary(run_id) and is_list(reports) do
-    checked = Enum.map(reports, &check(run_id, &1))
+    run_kind = if Enum.any?(reports, &agent_report?/1), do: run_kind(run_id)
+    checked = Enum.map(reports, &check(run_id, run_kind, &1))
 
     case Enum.flat_map(checked, fn
            {:error, problem} -> [problem]
@@ -174,7 +183,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
     with {:ok, artifacts} <- keep_artifact(context, report),
-         opts = [run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
+         opts = [actor: report.actor, run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
          {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts) do
       :ok
     else
@@ -200,26 +209,47 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     {:error, {:unavailable, applied}}
   end
 
+  defp agent_report?(%{"type" => type}), do: type in @agent_types
+  defp agent_report?(_report), do: false
+
+  # The kind of the run as Symphony dispatched it, which the run's agent records as.
+  defp run_kind(run_id) do
+    case RunSpec.stored(run_id) do
+      {:ok, spec} -> spec |> Map.get(:kind) |> run_kind_name()
+      {:error, :unknown_run} -> nil
+    end
+  end
+
+  defp run_kind_name(kind) when is_atom(kind) and not is_nil(kind), do: Atom.to_string(kind)
+  defp run_kind_name(kind) when is_binary(kind), do: kind
+  defp run_kind_name(_kind), do: nil
+
   # A report is checked into what `keep/3` records, or into its problems.
-  defp check(run_id, %{"seq" => seq, "type" => type} = report) when is_integer(seq) do
-    with {:ok, payload} <- check_payload(run_id, type, report["payload"]),
+  defp check(run_id, run_kind, %{"seq" => seq, "type" => type} = report) when is_integer(seq) do
+    with {:ok, actor} <- check_actor(run_id, run_kind, type),
+         {:ok, payload} <- check_payload(run_id, type, report["payload"], actor),
          {:ok, artifact, meta} <- check_artifact(report),
          :ok <- carries_transcript(type, artifact),
          {:ok, head_sha} <- check_head_sha(report["head_sha"]) do
-      {:ok, %{seq: seq, type: type, payload: payload, artifact: artifact, artifact_meta: meta, head_sha: head_sha}}
+      checked = %{seq: seq, type: type, actor: actor, payload: payload, head_sha: head_sha}
+      {:ok, Map.merge(checked, %{artifact: artifact, artifact_meta: meta})}
     else
       {:error, reasons} -> {:error, %{seq: seq, reasons: reasons}}
     end
   end
 
-  defp check(_run_id, _report), do: {:error, %{seq: 0, reasons: ["a report needs an integer seq and a type"]}}
+  defp check(_run_id, _run_kind, _report), do: {:error, %{seq: 0, reasons: ["a report needs an integer seq and a type"]}}
+
+  defp check_actor(_run_id, nil, type) when type in @agent_types, do: {:error, ["#{type} is the agent's, and the run has no spec that names its kind"]}
+  defp check_actor(run_id, run_kind, type) when type in @agent_types, do: {:ok, {:agent, run_id, run_kind}}
+  defp check_actor(_run_id, _run_kind, _type), do: {:ok, :machine}
 
   defp carries_transcript("step.transcript", nil), do: {:error, ["a step.transcript report carries its transcript as its artifact"]}
   defp carries_transcript(_type, _artifact), do: :ok
 
-  defp check_payload(_run_id, type, _payload) when type not in @reportable_types, do: {:error, ["type #{inspect(type)} is not one a runner may report"]}
+  defp check_payload(_run_id, type, _payload, _actor) when type not in @reportable_types, do: {:error, ["type #{inspect(type)} is not one a runner may report"]}
 
-  defp check_payload(_run_id, "checks.refused", %{"check_ids" => [_ | _] = ids} = payload) do
+  defp check_payload(_run_id, "checks.refused", %{"check_ids" => [_ | _] = ids} = payload, _actor) do
     head = Map.get(payload, "head")
 
     if Enum.all?(ids, &is_binary/1) and (is_nil(head) or (is_binary(head) and Regex.match?(@head_sha, head))),
@@ -227,21 +257,25 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       else: {:error, ["payload needs check_ids as strings and head as 40 hex digits or nothing"]}
   end
 
-  defp check_payload(_run_id, "step.transcript", %{"event_id" => event_id, "step_id" => step_id}) when is_binary(event_id) and is_binary(step_id),
+  defp check_payload(_run_id, "step.transcript", %{"event_id" => event_id, "step_id" => step_id}, _actor) when is_binary(event_id) and is_binary(step_id),
     do: {:ok, %{event_id: event_id, step_id: step_id}}
 
-  defp check_payload(_run_id, type, _payload) when type in @sink_actions, do: {:error, ["payload is invalid for #{type}"]}
+  defp check_payload(_run_id, type, _payload, _actor) when type in @sink_actions, do: {:error, ["payload is invalid for #{type}"]}
 
-  defp check_payload(run_id, type, %{} = payload) do
+  defp check_payload(run_id, type, %{} = payload, actor) do
     payload = if type in @run_types, do: Map.put(payload, "run_id", run_id), else: payload
 
-    case Types.validate(type, payload, :machine, nil) do
+    case validate_as(actor, type, payload) do
       {:ok, normalized} -> {:ok, normalized}
       {:error, {:invalid_payload, fields}} -> {:error, ["payload is invalid: " <> Enum.map_join(fields, ", ", &to_string/1)]}
+      {:error, {:not_allowed, why}} -> {:error, [why]}
     end
   end
 
-  defp check_payload(_run_id, _type, _payload), do: {:error, ["payload must be an object"]}
+  defp check_payload(_run_id, _type, _payload, _actor), do: {:error, ["payload must be an object"]}
+
+  defp validate_as(:machine, type, payload), do: Types.validate(type, payload, :machine, nil)
+  defp validate_as({:agent, _run_id, run_kind}, type, payload), do: Types.validate(type, payload, :agent, run_kind)
 
   defp check_artifact(%{"artifact" => nil} = report), do: no_artifact(report)
   defp check_artifact(%{"artifact" => encoded} = report) when is_binary(encoded), do: decode_artifact(encoded, report)

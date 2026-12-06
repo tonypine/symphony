@@ -95,8 +95,10 @@ defmodule SymphonyElixir.TestRunner do
   Runs `tier` for `files` (relative to the workspace), see the moduledoc. `opts`: `:workspace`
   (required), `:host` (default the toolchain's), `:last_failures` (the test files the last run
   failed, for `:last_failures`), `:timeout_ms` (for all the commands, default `timeout_ms/0`), `:command_runner` (`t:command_runner/0`, default the workspace's
-  step command runner) and `:report_dir`, where report files are written and removed (default the
-  system's temporary directory).
+  step command runner), `:report_dir`, where report files are written and removed (default the
+  system's temporary directory), and `:secrets`, which reads the value of a secret the toolchain or
+  a runner names, bound into its command's environment (a name with no value leaves the runner
+  unrun; none by default, `SymphonyElixir.ProjectFiles.secrets_env/2`).
   """
   @spec run(Toolchain.t(), tier(), [String.t()], keyword()) :: {:ok, outcome()} | {:empty, tier()}
   def run(%Toolchain{} = toolchain, tier, files, opts) when tier in @tiers do
@@ -185,10 +187,11 @@ defmodule SymphonyElixir.TestRunner do
   defp run_command(command, toolchain, workspace, deadline, opts) do
     report_path = Path.join(Keyword.get(opts, :report_dir) || System.tmp_dir!(), "symphony-run-tests-#{System.unique_integer([:positive])}.xml")
     runner = Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4))
-    env = Map.merge(toolchain.env, Map.get(command.entry, "env", %{}))
 
     outcome =
-      with {:ok, dir} <- ProjectFiles.command_dir(command.entry),
+      with {:ok, secrets} <- ProjectFiles.secrets_env(toolchain.secrets ++ Map.get(command.entry, "secrets", []), Keyword.get(opts, :secrets)),
+           env = toolchain.env |> Map.merge(Map.get(command.entry, "env", %{})) |> Map.merge(secrets),
+           {:ok, dir} <- ProjectFiles.command_dir(command.entry),
            project_dir = workspace |> Path.join(dir) |> Path.expand(),
            setup = %{workspace: workspace, project_dir: project_dir, report_path: report_path},
            tests = ProjectFiles.under_dir(command.tests, dir),
@@ -272,7 +275,7 @@ defmodule SymphonyElixir.TestRunner do
       {:ok, {counts, failures, duration_ms}} ->
         error =
           if status != 0 and counts.failed == 0,
-            do: [runner_error(command, "the command ended with exit status #{status} and no failing test", output, :failed)],
+            do: [runner_error(command, no_failing_test_reason(command, status), output, :failed)],
             else: []
 
         %{results: {counts, failures, duration_ms || elapsed_ms}, ran: command.tests ++ command.sources, errors: error}
@@ -281,6 +284,13 @@ defmodule SymphonyElixir.TestRunner do
         unrun(command, "the tests did not run (exit status #{status})", output, :failed)
     end
   end
+
+  # A runner whose `coverage` is on also fails on a coverage gap of what changed: with every test
+  # passed, that is what its exit status says.
+  defp no_failing_test_reason(%{entry: %{"coverage" => true}}, status),
+    do: "every test passed, and the runner's coverage check of what changed failed (exit status #{status})"
+
+  defp no_failing_test_reason(_command, status), do: "the command ended with exit status #{status} and no failing test"
 
   defp unrun(command, reason, output, ended \\ :no_result), do: %{results: nil, ran: [], errors: [runner_error(command, reason, output, ended)]}
 

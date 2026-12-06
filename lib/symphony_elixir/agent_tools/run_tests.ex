@@ -18,13 +18,13 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   with no failure of its own counts as passed), on the ticket.
 
   A runner's command that reached no results (a build error, a timeout) is reported with its last
-  lines and recorded nowhere, so its files may run again once fixed.
+  lines and recorded nowhere, so its files may run again once fixed. In a remote run's runner the
+  record is the run's reports (`SymphonyElixir.AgentTools.CodeStep`) and a runner's `secrets` are
+  read from the runner's environment (`SymphonyElixir.Runner.Mcp.secret_reader/1`).
   """
 
-  require Logger
-
-  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
-  alias SymphonyElixir.{RepoManifest, TestRunner, TicketEvents, WorkspaceHead}
+  alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.{RepoManifest, TestRunner}
 
   @max_files 50
   @failure_limit 20
@@ -69,14 +69,19 @@ defmodule SymphonyElixir.AgentTools.RunTests do
          {:ok, toolchain} <- toolchain(context),
          :ok <- in_workspace(files, workspace),
          :ok <- test_files(toolchain, files),
-         :ok <- not_run_this_round(ticket.issue_id, Map.get(context, :run_id), files),
+         :ok <- not_run_this_round(context, ticket, files),
          {:ok, outcome} <- run_changed(toolchain, files, workspace, context, opts) do
       {:ok, response(outcome, record(outcome, ticket, context, workspace))}
     end
   end
 
   defp run_changed(toolchain, files, workspace, context, opts) do
-    runner_opts = [workspace: workspace, command_runner: Keyword.get(opts, :test_command_runner), report_dir: Map.get(context, :agent_tmp_dir)]
+    runner_opts = [
+      workspace: workspace,
+      command_runner: Keyword.get(opts, :test_command_runner),
+      report_dir: Map.get(context, :agent_tmp_dir),
+      secrets: Map.get(context, :secrets)
+    ]
 
     case TestRunner.run(toolchain, :changed, files, Enum.reject(runner_opts, &is_nil(elem(&1, 1)))) do
       {:ok, outcome} -> {:ok, outcome}
@@ -102,7 +107,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   end
 
   defp ticket(context) do
-    case TicketRepo.ticket(context) do
+    case CodeStep.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
       {:error, reason} -> refusal("no_repo", "The run's ticket names no configured repository (#{inspect(reason)}).")
     end
@@ -131,8 +136,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  defp not_run_this_round(issue_id, run_id, files) do
-    runs = CodeStep.recorded_this_round(issue_id, run_id, "tests.ran")
+  defp not_run_this_round(context, ticket, files) do
+    runs = CodeStep.round_events(context, ticket, "tests.ran")
     verdicts = Enum.map(files, &{&1, rerun_verdict(&1, runs)})
     passed = for {file, :passed} <- verdicts, do: file
     spent = for {file, :spent} <- verdicts, do: file
@@ -183,16 +188,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       failed_files: TestRunner.failed_files(outcome)
     }
 
-    actor = {:agent, Map.get(context, :run_id), Map.get(context, :run_kind)}
-
-    case TicketEvents.record(ticket.repo_key, ticket.issue_id, "tests.ran", payload, actor: actor, head_sha: WorkspaceHead.read(workspace, nil)) do
-      {:ok, event} ->
-        event.id
-
-      {:error, reason} ->
-        Logger.warning("run_tests could not record tests.ran issue_id=#{ticket.issue_id}: #{inspect(reason)}")
-        nil
-    end
+    CodeStep.record(context, ticket, "tests.ran", payload, workspace)
   end
 
   defp response(outcome, event_id) do

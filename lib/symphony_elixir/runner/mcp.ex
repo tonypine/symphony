@@ -22,10 +22,12 @@ defmodule SymphonyElixir.Runner.Mcp do
       as it reads the ledger on the Mac.
   """
 
+  alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
   @question_tool "linear_request_human_action"
+  @run_token_variable "SYMPHONY_RUN_TOKEN"
   @ledger_tool "ticket_record"
 
   @typedoc "The result `SymphonyElixir.McpServer` takes from a tool: its text `output` and whether it `success`ed."
@@ -36,9 +38,14 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   @doc """
   The options a harness session (`SymphonyElixir.ClaudeCode.AppServer.start_session/2`) of the agent
-  working on `step_id` takes in the runner: its tools forwarded (`forward_tool`), the `manifest` the
-  workspace tools read, the sandbox the host provides (no Mac sandbox), and the run's id. Options:
-  `run_api` and `report_buffer`.
+  working on `step_id` takes in the runner: its tools forwarded (`forward_tool`), the sandbox the
+  host provides (no Mac sandbox), the run's id, and what the workspace tools
+  (`SymphonyElixir.AgentTools.CodeStep`) read: the `manifest`, the ticket's `repo_key`, the
+  `base_branch`, the `report_buffer` they record to and `secrets`, which reads a secret the manifest
+  names from the runner's environment (`secret_reader/1`). The harness launches with the runner's
+  own `settings` (`harness_settings/0`), never Symphony's config, which the sandbox does not have,
+  and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
+  environment as it starts. Options: `run_api` and `report_buffer`.
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
   def session_options(spec, step_id, options \\ []) do
@@ -53,8 +60,37 @@ defmodule SymphonyElixir.Runner.Mcp do
       manifest: manifest(spec["manifest"]),
       sandbox: :host_provided,
       run_id: spec["run_id"],
-      issue_id: get_in(spec, ["ticket", "issue_id"])
+      run_kind: spec["kind"],
+      issue_id: get_in(spec, ["ticket", "issue_id"]),
+      repo_key: get_in(spec, ["ticket", "repo_key"]),
+      base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
+      report_buffer: forwarding.report_buffer,
+      secrets: secret_reader(spec),
+      settings: harness_settings(),
+      credential_variables: List.wrap(spec["credentials"])
     ]
+  end
+
+  @doc """
+  The settings a harness session launches with in the runner: Claude Code (`claude` on the
+  sandbox's PATH) with the defaults for everything else. The sandbox the host provides is the
+  agent's sandbox, so no workspace root or Mac sandbox setting applies.
+  """
+  @spec harness_settings() :: Schema.t()
+  def harness_settings do
+    {:ok, settings} = Schema.parse(%{"execution" => %{"harnesses" => %{"claude" => %{"command" => "claude"}}}})
+    settings
+  end
+
+  @doc """
+  Reads a secret a repository's manifest names from the runner's environment, where the host agent
+  put the values. The run token and the credentials the spec names (the model's) are never a
+  repository's secret: their names read nothing, so a manifest that names them gets no value.
+  """
+  @spec secret_reader(map()) :: (String.t() -> String.t() | nil)
+  def secret_reader(spec) do
+    withheld = [@run_token_variable | List.wrap(spec["credentials"])]
+    fn name -> if name in withheld, do: nil, else: System.get_env(name) end
   end
 
   # The manifest the spec carries as a document, read as the workspace tools read it; nil when it is

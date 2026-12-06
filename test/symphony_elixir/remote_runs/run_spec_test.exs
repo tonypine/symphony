@@ -25,6 +25,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
       git_url: "https://symphony.test/git/symphony.git",
       base_commit: String.duplicate("a", 40),
       branch: "auto/SY-9",
+      base_branch: "dev",
       prompt: "Fix the parser.",
       plan: %{"version" => 1, "checks" => []},
       limits: %{cpus: 4, memory_mb: 8192},
@@ -47,6 +48,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert decoded["credentials"] == ["claude_token"]
     assert decoded["ticket"] == %{"repo_key" => "symphony", "issue_id" => "issue-1", "identifier" => "SY-9"}
     assert decoded["repo"]["branch"] == "auto/SY-9"
+    assert decoded["repo"]["base_branch"] == "dev"
     assert decoded["kind"] == "implementation"
     assert decoded["limits"] == %{"cpus" => 4, "memory_mb" => 8192}
     assert decoded["session"] == %{"resume_id" => nil}

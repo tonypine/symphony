@@ -51,7 +51,8 @@ defmodule SymphonyElixir.Runner do
   Reads the spec `argv` names, starts the runner's tree and waits until the run ends. Options, for
   tests: `directory` (where run buffers go, `ReportBuffer.default_directory/0` by default), `env`
   (reads an environment variable), `req_options` for the Run API client, `walk` (walks the spec
-  in the calling process, `Walk.run/2` by default), `stop_wait_ms`, how long a stopped walk may
+  in the calling process, `Walk.run/2` by default), `walk_options` (more options for `Walk.run/2`),
+  `stop_wait_ms`, how long a stopped walk may
   take to end before it is killed (30 seconds by default), and `delivery_wait_ms`, how long an
   ended walk's last reports may take to reach Symphony before the run ends without them (a minute
   by default).
@@ -63,6 +64,7 @@ defmodule SymphonyElixir.Runner do
     with {:ok, spec_path, control_path} <- parse(argv),
          {:ok, spec} <- read_spec(spec_path),
          {:ok, run_token} <- credentials(spec, env) do
+      read_run_token = fn -> run_token end
       owner = self()
       reference = make_ref()
       trapping? = Process.flag(:trap_exit, true)
@@ -72,12 +74,13 @@ defmodule SymphonyElixir.Runner do
           directory: Path.join(Keyword.get(options, :directory) || ReportBuffer.default_directory(), spec["run_id"]),
           control_path: control_path,
           api_url: spec["api_url"],
-          run_token: fn -> run_token end,
+          run_token: read_run_token,
           req_options: Keyword.get(options, :req_options, []),
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
-      walk = Keyword.get(options, :walk, fn spec -> Walk.run(spec, run_token: run_token) end)
+      walk_options = [run_token: read_run_token] ++ Keyword.get(options, :walk_options, [])
+      walk = Keyword.get(options, :walk, fn spec -> Walk.run(spec, walk_options) end)
 
       result =
         case started do

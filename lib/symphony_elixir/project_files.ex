@@ -8,6 +8,10 @@ defmodule SymphonyElixir.ProjectFiles do
 
   alias SymphonyElixir.RepoManifest.Command
 
+  # The placeholders only the repository's facts pack can fill: the module that holds the changed
+  # files, its directory, and the modules that depend on it.
+  @facts_pack_placeholders [:module, :module_dir, :dependents]
+
   @not_found ~r/command not found|Command "[^"]+" not found|could not determine executable to run/
 
   @doc """
@@ -31,9 +35,31 @@ defmodule SymphonyElixir.ProjectFiles do
   def expand(template, bindings) do
     case Command.expand(template, bindings) do
       {:ok, argv} -> {:ok, argv}
+      {:error, {:unbound, name}} when name in @facts_pack_placeholders -> {:error, "could not expand the command: {#{name}} comes from the repository's facts pack, which Symphony does not build yet"}
       {:error, {:unbound, name}} -> {:error, "could not expand the command: {#{name}} has no value here"}
       {:error, {:unsupported_placeholder, text}} -> {:error, "could not expand the command: #{text} is not a placeholder Symphony knows"}
     end
+  end
+
+  @doc """
+  The environment the secrets `names` a manifest entry and its toolchain name give its command,
+  each read with `read_secret` (in a remote run, from the runner's environment, where the host
+  agent put the values), or why it can't run: the first name with no value. With no reader (`nil`)
+  no secret is bound, and the command runs with the environment it had.
+  """
+  @spec secrets_env([String.t()], (String.t() -> String.t() | nil) | nil) ::
+          {:ok, %{String.t() => String.t()}} | {:error, String.t()}
+  def secrets_env(_names, nil), do: {:ok, %{}}
+
+  def secrets_env(names, read_secret) when is_function(read_secret, 1) do
+    names
+    |> Enum.uniq()
+    |> Enum.reduce_while({:ok, %{}}, fn name, {:ok, env} ->
+      case read_secret.(name) do
+        value when is_binary(value) and value != "" -> {:cont, {:ok, Map.put(env, name, value)}}
+        _none -> {:halt, {:error, "the secret #{name} the manifest names has no value in this run"}}
+      end
+    end)
   end
 
   @doc "The `files` (relative to the workspace) under the directory `dir`, relative to it."

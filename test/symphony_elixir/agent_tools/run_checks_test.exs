@@ -5,6 +5,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
@@ -192,7 +193,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
   test "a result the record refuses is still returned, with nothing recorded", ctx do
     log = capture_log(fn -> assert {true, %{"formatted" => ["lib/app.ex"], "recorded" => nil}} = call(session(ctx, run_kind: "nonsense")) end)
-    assert log =~ "run_checks could not record checks.ran"
+    assert log =~ "checks.ran could not be recorded"
   end
 
   test "it refuses a session it cannot run in, naming why", ctx do
@@ -210,5 +211,53 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     capture_log(fn -> assert refused.(session(ctx, issue: %Issue{id: "no-record"})) == "no_repo" end)
 
     assert {false, %{"error" => %{"code" => "tool_scope_rejected"}}} = call(session(ctx, tool_scope: :read_only))
+  end
+
+  describe "in a remote run's runner" do
+    setup ctx do
+      buffer = :"run_checks_buffer_#{System.unique_integer([:positive])}"
+      start_supervised!({ReportBuffer, directory: Path.join(ctx.workspace, ".buffer"), name: buffer}, id: buffer)
+      test_pid = self()
+
+      runner = fn command, dir, env, timeout_ms ->
+        if command =~ "merge-base", do: send(test_pid, {:base_branch, env["SYMPHONY_BASE_BRANCH"]})
+        ctx.runner.(command, dir, env, timeout_ms)
+      end
+
+      # The runner's ticket has no record in Symphony's stores: it is the spec's.
+      remote = [
+        issue: %Issue{id: "issue-remote", identifier: "SY-9"},
+        report_buffer: buffer,
+        repo_key: "remote-repo",
+        base_branch: "dev",
+        checks_command_runner: runner
+      ]
+
+      %{buffer: buffer, remote: remote}
+    end
+
+    test "it records checks.ran as a report of the run, compared with the spec's base branch", ctx do
+      assert {true, %{"recorded" => "runner:run-1:1", "calls_left" => 2}} = call(session(ctx, ctx.remote))
+      assert_received {:base_branch, "dev"}
+
+      assert [%{"seq" => 1, "type" => "checks.ran", "payload" => %{"findings" => 0, "formatted" => 1}}] = ReportBuffer.journal(ctx.buffer)
+      assert RunStore.list_ticket_events("issue-remote", types: ["checks.ran"]) == []
+    end
+
+    test "its round is counted from the run's own reports, from its latest code step", ctx do
+      for left <- [2, 1, 0], do: assert({true, %{"calls_left" => ^left}} = call(session(ctx, ctx.remote)))
+      assert {false, %{"error" => %{"reason" => "limit_reached"}}} = call(session(ctx, ctx.remote))
+
+      ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
+      assert {true, %{"calls_left" => 2}} = call(session(ctx, ctx.remote))
+    end
+
+    test "a run with no base branch compares with main, and one with no repository is refused", ctx do
+      assert {true, _result} = call(session(ctx, Keyword.delete(ctx.remote, :base_branch)))
+      assert_received {:base_branch, "main"}
+
+      capture_log(fn -> assert {false, %{"error" => %{"reason" => "no_repo"}}} = call(session(ctx, Keyword.delete(ctx.remote, :repo_key))) end)
+      capture_log(fn -> assert {false, %{"error" => _no_ticket}} = call(session(ctx, Keyword.put(ctx.remote, :issue, nil))) end)
+    end
   end
 end

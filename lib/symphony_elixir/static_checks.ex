@@ -143,7 +143,9 @@ defmodule SymphonyElixir.StaticChecks do
 
   @doc """
   Runs the entries of `box` that apply to `files` (see the moduledoc). `opts`: `:workspace`
-  (required), `:host` and `:cost` (as `entries/4`), `:fix?` (default false), `:command_runner`
+  (required), `:host` and `:cost` (as `entries/4`), `:fix?` (default false), `:secrets` (reads the
+  value of a secret the toolchain or the entry names, bound into its command's environment; a name
+  with no value leaves the entry unrun; none by default, `SymphonyElixir.ProjectFiles.secrets_env/2`), `:command_runner`
   (`t:SymphonyElixir.TestRunner.command_runner/0`, default the workspace's step command runner)
   and `:timeout_ms`.
   """
@@ -163,7 +165,8 @@ defmodule SymphonyElixir.StaticChecks do
       workspace: Path.expand(Keyword.fetch!(opts, :workspace)),
       fix?: Keyword.get(opts, :fix?, false),
       deadline: Keyword.get(opts, :deadline) || System.monotonic_time(:millisecond) + timeout_ms,
-      runner: Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4))
+      runner: Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4)),
+      read_secret: Keyword.get(opts, :secrets)
     }
   end
 
@@ -255,19 +258,23 @@ defmodule SymphonyElixir.StaticChecks do
   # How a command ended: `{:ran, findings}`, or `{:unrun, reason}` when it checked nothing (the
   # time was up before it started, it timed out, could not start, or the host lacks the tool).
   defp command_result(argv, dir, entry, adapter, setup) do
-    env = Map.merge(setup.toolchain.env, Map.get(entry, "env", %{}))
     remaining_ms = setup.deadline - System.monotonic_time(:millisecond)
-    absolute_dir = setup.workspace |> Path.join(dir) |> Path.expand()
 
-    if remaining_ms <= 0 do
-      {:unrun, "not reached: the time for the checks ran out before it started"}
-    else
-      case setup.runner.(ProjectFiles.command_line(argv), absolute_dir, env, remaining_ms) do
-        {:ok, {_output, 0}} -> {:ran, []}
-        {:ok, {output, status}} -> ended(String.replace(output, @ansi, ""), status, adapter, {dir, absolute_dir})
-        {:timeout, _output} -> {:unrun, "stopped: no result within #{ceil(remaining_ms / 1000)} s"}
-        {:error, reason} -> {:unrun, "could not run: #{inspect(reason)}"}
-      end
+    case ProjectFiles.secrets_env(setup.toolchain.secrets ++ Map.get(entry, "secrets", []), setup.read_secret) do
+      {:error, why} -> {:unrun, why}
+      {:ok, _secrets} when remaining_ms <= 0 -> {:unrun, "not reached: the time for the checks ran out before it started"}
+      {:ok, secrets} -> run_command(argv, {dir, setup.workspace |> Path.join(dir) |> Path.expand()}, Map.merge(entry_env(entry, setup), secrets), adapter, {setup, remaining_ms})
+    end
+  end
+
+  defp entry_env(entry, setup), do: Map.merge(setup.toolchain.env, Map.get(entry, "env", %{}))
+
+  defp run_command(argv, {_dir, absolute_dir} = dirs, env, adapter, {setup, remaining_ms}) do
+    case setup.runner.(ProjectFiles.command_line(argv), absolute_dir, env, remaining_ms) do
+      {:ok, {_output, 0}} -> {:ran, []}
+      {:ok, {output, status}} -> ended(String.replace(output, @ansi, ""), status, adapter, dirs)
+      {:timeout, _output} -> {:unrun, "stopped: no result within #{ceil(remaining_ms / 1000)} s"}
+      {:error, reason} -> {:unrun, "could not run: #{inspect(reason)}"}
     end
   end
 

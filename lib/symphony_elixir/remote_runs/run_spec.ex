@@ -46,7 +46,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           protocol: pos_integer(),
           run_id: String.t(),
           ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()},
-          repo: %{git_url: String.t(), base_commit: String.t(), branch: String.t()},
+          repo: %{git_url: String.t(), base_commit: String.t(), branch: String.t(), base_branch: String.t()},
           kind: RunKind.t(),
           prompt: String.t() | nil,
           plan: map() | nil,
@@ -73,7 +73,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
 
   @doc """
   The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
-  in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `limits`
+  in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
+  (the repository's base, which the run's branch is compared with and merges into), `limits`
   (`cpus`, `memory_mb`), `image` and `runner_tree` are required; `prompt`, `plan`, `egress`,
   `credentials` (names), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
@@ -84,7 +85,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
     %__MODULE__{
       run_id: Keyword.fetch!(opts, :run_id),
       ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
-      repo: %{git_url: Keyword.fetch!(opts, :git_url), base_commit: Keyword.fetch!(opts, :base_commit), branch: Keyword.fetch!(opts, :branch)},
+      repo: %{git_url: Keyword.fetch!(opts, :git_url), base_commit: Keyword.fetch!(opts, :base_commit), branch: Keyword.fetch!(opts, :branch), base_branch: Keyword.fetch!(opts, :base_branch)},
       kind: kind,
       prompt: Keyword.get(opts, :prompt),
       plan: Keyword.get(opts, :plan),

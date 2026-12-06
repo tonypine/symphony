@@ -16,7 +16,9 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   Beside them, `remembered.log` holds the ticket events Symphony recorded for the run on its
   agent's behalf, through a forwarded tool (`remember/2`): the agent's own end of a step, which the
   walker reads back (`remembered/1`) as it reads the ledger on the Mac. They are never sent: Symphony
-  already holds them.
+  already holds them. Each is kept with the time the runner took it (`received_at`), on the runner's
+  clock as its own reports are: Symphony's `at` comes from another machine's clock, which the walker
+  never compares with its own.
 
   A line is one JSON object: the report's envelope (`seq`, `type`, `payload`, `artifact` as base64,
   `artifact_meta`, `head_sha`), the time it was recorded (`at`) and the id the artifact was kept
@@ -75,7 +77,10 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   @spec journal(GenServer.server()) :: [entry()]
   def journal(server \\ __MODULE__), do: GenServer.call(server, :journal)
 
-  @doc "Keeps `record`, a ticket event Symphony recorded for the run (`SymphonyElixir.TicketEvents.Event.to_record/1` as JSON), synced to disk."
+  @doc """
+  Keeps `record`, a ticket event Symphony recorded for the run (`SymphonyElixir.TicketEvents.Event.to_record/1`
+  as JSON), with the runner's time now as its `received_at`, synced to disk.
+  """
   @spec remember(map(), GenServer.server()) :: :ok
   def remember(record, server \\ __MODULE__) when is_map(record), do: GenServer.call(server, {:remember, record})
 
@@ -144,7 +149,7 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   end
 
   def handle_call({:remember, record}, _from, state) do
-    line = Jason.encode!(record)
+    line = record |> Map.put("received_at", DateTime.to_iso8601(DateTime.utc_now())) |> Jason.encode!()
     write!(state.remembered_file, line)
     {:reply, :ok, %{state | remembered: state.remembered ++ [Jason.decode!(line)]}}
   end

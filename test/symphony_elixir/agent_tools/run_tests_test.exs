@@ -5,6 +5,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.ReportBuffer
   alias SymphonyElixir.TicketEvents
 
   @repo_key "default"
@@ -162,7 +163,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     write!(ctx.workspace, long)
 
     log = capture_log(fn -> assert {true, %{"failed" => 1, "recorded" => nil}} = call(%{"files" => [long]}, session(ctx)) end)
-    assert log =~ "run_tests could not record tests.ran"
+    assert log =~ "tests.ran could not be recorded"
   end
 
   test "it refuses what it cannot run, naming why", ctx do
@@ -191,5 +192,45 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     end)
 
     assert {false, %{"error" => %{"code" => "tool_scope_rejected"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, tool_scope: :read_only))
+  end
+
+  describe "in a remote run's runner" do
+    setup ctx do
+      buffer = :"run_tests_buffer_#{System.unique_integer([:positive])}"
+      start_supervised!({ReportBuffer, directory: Path.join(ctx.workspace, ".buffer"), name: buffer}, id: buffer)
+      test_pid = self()
+
+      runner = fn command, _dir, env, _timeout_ms ->
+        send(test_pid, {:ran, command, env})
+        {:ok, {"3 tests, 0 failures\n", 0}}
+      end
+
+      # The runner's ticket has no record in Symphony's stores: it is the spec's.
+      remote = [issue: %Issue{id: "issue-remote", identifier: "SY-9"}, report_buffer: buffer, repo_key: "remote-repo", test_command_runner: runner]
+      %{buffer: buffer, remote: remote}
+    end
+
+    test "it records tests.ran as a report of the run, and counts its round from the run's own reports", ctx do
+      assert {true, %{"recorded" => "runner:run-1:1"}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+      assert [%{"type" => "tests.ran", "payload" => %{"passed" => 3, "files" => ["test/a_test.exs"]}}] = ReportBuffer.journal(ctx.buffer)
+      assert RunStore.list_ticket_events("issue-remote", types: ["tests.ran"]) == []
+
+      assert {false, %{"error" => %{"reason" => "already_ran"}}} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+
+      ReportBuffer.append("step.started", %{step_id: "code", title: "Code", mode: "delegated"}, nil, server: ctx.buffer)
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote))
+    end
+
+    test "the secrets its runner names are read with the session's reader", ctx do
+      with_secret = Map.put(@exunit, "secrets", ["API_KEY"])
+      manifest = %RepoManifest{version: 5, toolchains: [%Toolchain{host: :linux, tests: [with_secret]}]}
+      secrets = fn name -> if name == "API_KEY", do: "api-value" end
+
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"]}, session(ctx, ctx.remote ++ [manifest: manifest, secrets: secrets]))
+      assert_received {:ran, "mix test test/a_test.exs" <> _flags, %{"API_KEY" => "api-value"}}
+
+      assert {true, %{"errors" => [%{"reason" => "the secret API_KEY the manifest names has no value in this run"}]}} =
+               call(%{"files" => ["test/b_test.exs"]}, session(ctx, ctx.remote ++ [manifest: manifest, secrets: fn _name -> nil end]))
+    end
   end
 end

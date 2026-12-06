@@ -47,6 +47,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
           mcp_remote_shim_path: Path.t() | nil,
           run_profile: SymphonyElixir.Config.Runs.Run.t() | nil,
           extra_env: %{optional(String.t()) => String.t()},
+          credential_variables: [String.t()],
           builtin_tools: boolean()
         }
 
@@ -76,8 +77,17 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
       # A `builtin_tools: false` session is a turn that answers from its prompt (a Conductor turn at a
       # junction): Claude starts with Symphony's own tools only, without its built-in tools or any
-      # skill, so no turn pays for their listings.
-      {:ok, Map.merge(session, %{run_profile: run_profile, extra_env: Keyword.get(opts, :extra_env, %{}), builtin_tools: Keyword.get(opts, :builtin_tools, true)})}
+      # skill, so no turn pays for their listings. `:credential_variables` names the variables of
+      # this host's environment the CLI gets past the stripped environment: a remote run's runner
+      # names the model's credential its spec names, read when the CLI starts, so its value is
+      # never held in the session.
+      {:ok,
+       Map.merge(session, %{
+         run_profile: run_profile,
+         extra_env: Keyword.get(opts, :extra_env, %{}),
+         credential_variables: Keyword.get(opts, :credential_variables, []),
+         builtin_tools: Keyword.get(opts, :builtin_tools, true)
+       })}
     end
   end
 
@@ -924,7 +934,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       base_args = command_args ++ claude_settings_args(session) ++ ["--exclude-dynamic-system-prompt-sections"] ++ Enum.flat_map(system_paths, &["--append-system-prompt-file", &1])
       args = base_args ++ claude_stream_json_args(base_args) ++ run_profile_args(session) ++ resume_args(session)
 
-      env = cli_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env)
+      env = cli_env() |> Map.merge(Map.get(session, :extra_env, %{})) |> Map.merge(provider_env) |> Map.merge(credentials_env(session))
 
       case open_local_prompt_port(executable, args, prompt_path, workspace, env) do
         {:ok, port, priority} ->
@@ -983,6 +993,11 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   # forks off.
   defp cli_env, do: %{@background_wait_ceiling_env => background_wait_ceiling_ms(), @fork_env => @fork_off}
   defp cli_env_assignments, do: "#{@background_wait_ceiling_env}=#{background_wait_ceiling_ms()} #{@fork_env}=#{@fork_off}"
+
+  # The session's credential variables with a value in this host's environment, read now.
+  defp credentials_env(session) do
+    for name <- Map.get(session, :credential_variables, []), value = System.get_env(name), value not in [nil, ""], into: %{}, do: {name, value}
+  end
 
   defp open_local_prompt_port(executable, args, prompt_path, workspace, env) do
     case System.find_executable("sh") do

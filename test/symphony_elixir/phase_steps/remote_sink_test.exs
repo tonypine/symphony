@@ -201,6 +201,32 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert %Event{id: "agent-1", artifacts: ["artifact-1", "artifact-2"]} = RemoteSink.find_agent_completion(context, "code", ~U[2026-12-01 10:00:00Z])
   end
 
+  test "the agent's completion is found and ordered on the runner's clock, whatever Symphony's says", %{context: context, buffer: buffer} do
+    # Symphony's clock runs an hour behind the sandbox's: its `at` is before the turn began.
+    behind = DateTime.utc_now() |> DateTime.add(-3600, :second) |> DateTime.to_iso8601()
+    turn_began = DateTime.utc_now()
+    past = past_event(%{seq: 1, type: "note", run_id: "run-0", at: DateTime.add(turn_began, 7200, :second), payload: %{text: "earlier run"}})
+    context = put_in(context.ticket_context.events, [past])
+
+    :ok = RemoteSink.record_event(context, "step.started", step_payload(%{step_id: "code"}), [])
+
+    record = %{
+      "id" => "agent-2",
+      "seq" => 8,
+      "at" => behind,
+      "type" => "step.completed",
+      "actor" => %{"kind" => "agent", "run_id" => "run-1", "run_kind" => "implementation"},
+      "run_id" => "run-1",
+      "payload" => %{"step_id" => "code", "title" => "Code", "mode" => "delegated", "outcome" => "passed"}
+    }
+
+    :ok = ReportBuffer.remember(record, buffer)
+
+    assert %Event{id: "agent-2"} = RemoteSink.find_agent_completion(context, "code", turn_began)
+    assert [%Event{id: id}, %Event{type: "step.started"}, %Event{id: "agent-2"}] = RemoteSink.step_events(context)
+    assert id == past.id
+  end
+
   test "the agent's completion of a step in this run since a time is found, the last one", %{context: context} do
     since = ~U[2026-12-01 10:00:00Z]
     agent = %{kind: :agent, run_id: "run-1", run_kind: "implementation"}

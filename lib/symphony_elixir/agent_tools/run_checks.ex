@@ -18,13 +18,13 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   (`SymphonyElixir.AgentTools.CodeStep`). The record is the only source: each call that ran
   something records a `checks.ran` on the ticket, with how many findings it returned and how many
   files it formatted, and the next call counts the ones of its round. A call whose boxes are all
-  empty for the changed files records nothing.
+  empty for the changed files records nothing. In a remote run's runner the record is the run's
+  reports, the base branch is the spec's (`SymphonyElixir.AgentTools.CodeStep`), and a check's
+  `secrets` are read from the runner's environment (`SymphonyElixir.Runner.Mcp.secret_reader/1`).
   """
 
-  require Logger
-
-  alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo}
-  alias SymphonyElixir.{Config, PhaseSteps, RepoManifest, StaticChecks, TicketEvents, WorkspaceHead}
+  alias SymphonyElixir.AgentTools.CodeStep
+  alias SymphonyElixir.{PhaseSteps, RepoManifest, StaticChecks}
 
   @calls_per_round 3
   @finding_limit 30
@@ -55,10 +55,11 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
     with {:ok, workspace} <- local_workspace(context),
          {:ok, ticket} <- ticket(context),
          {:ok, toolchain} <- toolchain(context),
-         {:ok, calls} <- calls_this_round(ticket.issue_id, Map.get(context, :run_id)) do
+         {:ok, calls} <- calls_this_round(context, ticket) do
       runner = Keyword.get(opts, :checks_command_runner)
-      files = changed_files(ticket, workspace, runner)
-      outcomes = Enum.map(@boxes, &StaticChecks.run(toolchain, &1, files, workspace: workspace, cost: "fast", fix?: true, command_runner: runner))
+      files = changed_files(context, ticket, workspace, runner)
+      check_options = [workspace: workspace, cost: "fast", fix?: true, command_runner: runner, secrets: Map.get(context, :secrets)]
+      outcomes = Enum.map(@boxes, &StaticChecks.run(toolchain, &1, files, check_options))
 
       if Enum.all?(outcomes, & &1.empty?) do
         {:ok, %{"formatted" => [], "checks" => [], "message" => "The manifest has no fast format, lint or types check for the files this run changed: nothing ran."}}
@@ -78,7 +79,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   end
 
   defp ticket(context) do
-    case TicketRepo.ticket(context) do
+    case CodeStep.ticket(context) do
       {:ok, ticket} -> {:ok, ticket}
       {:error, reason} -> refusal("no_repo", "The run's ticket names no configured repository (#{inspect(reason)}).")
     end
@@ -91,8 +92,8 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
     end
   end
 
-  defp calls_this_round(issue_id, run_id) do
-    case length(CodeStep.recorded_this_round(issue_id, run_id, "checks.ran")) do
+  defp calls_this_round(context, ticket) do
+    case length(CodeStep.round_events(context, ticket, "checks.ran")) do
       calls when calls >= @calls_per_round ->
         refusal("limit_reached", "run_checks already ran #{@calls_per_round} times in this round of the code step. Commit your work and end the step: the step list checks again after the step ends.")
 
@@ -102,8 +103,8 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   end
 
   # The files the step list's own steps get, deleted ones left out.
-  defp changed_files(ticket, workspace, runner) do
-    base_branch = Config.base_branch(ticket.repo_key)
+  defp changed_files(session_context, ticket, workspace, runner) do
+    base_branch = CodeStep.base_branch(session_context, ticket)
     context = %{repo_key: ticket.repo_key, issue_id: ticket.issue_id, workspace: workspace, base_branch: base_branch}
     context = if runner, do: Map.put(context, :command_runner, &runner.(&1, workspace, &2, &3)), else: context
     PhaseSteps.changes(context).existing
@@ -111,16 +112,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
 
   defp record(outcomes, ticket, context, workspace) do
     payload = %{findings: StaticChecks.findings_count(outcomes), formatted: outcomes |> formatted() |> length()}
-    actor = {:agent, Map.get(context, :run_id), Map.get(context, :run_kind)}
-
-    case TicketEvents.record(ticket.repo_key, ticket.issue_id, "checks.ran", payload, actor: actor, head_sha: WorkspaceHead.read(workspace, nil)) do
-      {:ok, event} ->
-        event.id
-
-      {:error, reason} ->
-        Logger.warning("run_checks could not record checks.ran issue_id=#{ticket.issue_id}: #{inspect(reason)}")
-        nil
-    end
+    CodeStep.record(context, ticket, "checks.ran", payload, workspace)
   end
 
   defp formatted(outcomes), do: outcomes |> Enum.flat_map(& &1.formatted) |> Enum.uniq()
