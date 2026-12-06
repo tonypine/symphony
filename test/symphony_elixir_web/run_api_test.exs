@@ -194,15 +194,39 @@ defmodule SymphonyElixirWeb.RunApiTest do
     test "a question lands in the Inbox, and the Director's answer goes down the host's command stream", %{token: token, repo_key: repo_key} do
       Phoenix.PubSub.subscribe(SymphonyElixir.PubSub, Control.topic("host-1"))
 
-      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert %{"question_id" => question_id, "answer" => nil} = post_json("/questions", question_body(), token) |> json_response(200)
       # A resent question is the same one.
-      assert %{"question_id" => ^question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert %{"question_id" => ^question_id, "answer" => nil} = post_json("/questions", question_body(), token) |> json_response(200)
 
       assert [%{id: ^question_id, step: "code", asked_by: %{kind: :run, run_id: "run-1"}}] = Questions.open({:ticket, repo_key, @issue_id})
       assert Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id and &1.review.question_id == question_id))
 
       assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
       assert_receive {:answer, "run-1", ^question_id, %{text: "Replace it now", option: 2, label: "Replace it now"}}
+    end
+
+    test "a runner that asks again a question the Director answered gets the answer, and no new question", %{token: token, repo_key: repo_key} do
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Replace it now")
+
+      answer = %{"text" => "Replace it now", "option" => 2, "label" => "Replace it now"}
+      assert %{"question_id" => ^question_id, "answer" => ^answer} = post_json("/questions", question_body(), token) |> json_response(200)
+      assert Questions.open({:ticket, repo_key, @issue_id}) == []
+      refute Enum.any?(Inbox.rows(), &(&1.issue_id == @issue_id))
+
+      # The same question at another step is a new one.
+      assert %{"question_id" => other_id, "answer" => nil} = post_json("/questions", question_body(%{"step_id" => "review"}), token) |> json_response(200)
+      assert other_id != question_id
+    end
+
+    test "an answer to a remote run's question that cannot be sent is logged, and the runner gets it by asking again", %{token: token} do
+      :ok = RunStore.put_run_spec("run-1", Map.delete(RunStore.get_run_spec("run-1"), :host_id))
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(), token) |> json_response(200)
+
+      log = capture_log(fn -> assert {200, %{"move" => "decide"}} = decide("SY-1", question_id, "Run both for a week") end)
+      assert log =~ "remote_runs.answer_unsent issue_id=#{@issue_id} issue_identifier=SY-1 run_id=run-1 question_id=#{question_id} reason=:no_host"
+
+      assert %{"answer" => %{"option" => 1}} = post_json("/questions", question_body(), token) |> json_response(200)
     end
 
     test "an answer to a question no remote run asked sends nothing", %{repo_key: repo_key} do

@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.RunApiController do
       POST /api/v1/runs/:run_id/reports  {protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}
                                          -> {"applied_through"}
       POST /api/v1/runs/:run_id/questions {step_id, title, question, why, if_unanswered, recommendation_reason, options}
-                                         -> {"question_id"}
+                                         -> {"question_id", "answer"}
       POST /api/v1/runs/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
@@ -18,7 +18,9 @@ defmodule SymphonyElixirWeb.RunApiController do
   when storage failed (what was applied stays; `error.applied_through` is where to resend from). The router keeps
   Phoenix from logging the parameters (`log: false`): reports carry output.
 
-  A question goes through the one decision path (`SymphonyElixir.RemoteRuns.RunQuestions`): `422`
+  A question goes through the one decision path (`SymphonyElixir.RemoteRuns.RunQuestions`):
+  `answer` is null while it is open, and the Director's answer (`text`, `option`, `label`) once the
+  run asks again a question it answered; `422`
   (`invalid_question`) for a body of the wrong shape or one the writing standard refuses, with the
   standard's message, `404` for a run Symphony has no spec of and `503` when it could not be stored.
   A forwarded tool (`SymphonyElixir.RemoteRuns.ForwardedTools`) answers `200` with its MCP result,
@@ -55,7 +57,7 @@ defmodule SymphonyElixirWeb.RunApiController do
   @spec questions(Conn.t(), map()) :: Conn.t()
   def questions(conn, _params) do
     case RunQuestions.ask(conn.assigns.run_id, conn.body_params) do
-      {:ok, question_id} -> json(conn, %{question_id: question_id})
+      {:ok, %{id: question_id, answer: answer}} -> json(conn, %{question_id: question_id, answer: answer})
       {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
       {:error, {:invalid, message}} -> refuse(conn, 422, "invalid_question", message)
       {:error, _reason} -> refuse(conn, 503, "unavailable", "The question could not be stored; ask again")

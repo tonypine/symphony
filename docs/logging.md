@@ -71,6 +71,14 @@ When logging Codex execution lifecycle events, include:
   `recorded=` (whether its ticket event was stored) and `outcome=` (`pushed`, or `failed` at error
   level with `undone=` and `reason=` when the push to GitHub failed). A `git http-backend` that ends
   before its answer logs `git http-backend ended before its answer exit_status=`.
+- `RemoteRuns.ForwardedTools` (a remote run's forwarded tool): a tool that crashes or runs out of
+  time logs `remote_runs.forwarded_tool_failed` at error level with issue context, `run_id=`, `tool=`
+  and `reason=` (the exit, or `timeout`); the runner gets a fixed text. `RemoteRuns.PullRequestGate`
+  logs `remote_runs.pull_request_refused` with issue context, `branch=` and `reason=` when it cannot
+  read or check out the run's branch in Symphony's clone.
+- `RemoteRuns.RunQuestions`: an answer to a remote run's question that could not go down its host's
+  command stream logs `remote_runs.answer_unsent` at warning level with issue context, `run_id=`,
+  `question_id=` and `reason=` (`:no_host`, or the publish error).
 
 ## Audit Events
 

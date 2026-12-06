@@ -816,9 +816,17 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  # The head the handoff is bound to. A workspace the tool cannot read gives no head, and the
-  # signal then counts for whatever head the runner asks about.
+  # The head the handoff is bound to: the one the session names (a remote run's, read from the
+  # branch it pushed to Symphony), else its workspace's. A workspace the tool cannot read gives no
+  # head, and the signal then counts for whatever head the runner asks about.
   defp workspace_head(context, opts) do
+    case Map.get(command_security(context), :head) do
+      head when is_binary(head) and head != "" -> head
+      _none -> checked_out_head(context, opts)
+    end
+  end
+
+  defp checked_out_head(context, opts) do
     with {:ok, workspace} <- workspace(context),
          {:ok, output} <- run_git(["rev-parse", "HEAD"], workspace, opts) do
       case String.trim(output) do

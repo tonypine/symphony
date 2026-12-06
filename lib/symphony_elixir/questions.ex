@@ -638,6 +638,13 @@ defmodule SymphonyElixir.Questions do
     ticket |> open() |> Enum.find(&({&1.title, &1.question} == key))
   end
 
+  @doc "The answered questions on `ticket` with `request`'s title and question, oldest first."
+  @spec answered_asking(ticket(), map()) :: [question()]
+  def answered_asking(ticket, request) when is_map(request) do
+    key = {line(Map.get(request, :title)), line(Map.get(request, :question))}
+    ticket |> answered() |> Enum.filter(&({&1.title, &1.question} == key))
+  end
+
   @doc "Whether `ticket` has an open question with `request`'s title and question, as `ask/3` would return."
   @spec same_open?(ticket(), map()) :: boolean()
   def same_open?(ticket, request) when is_map(request), do: open_asking(ticket, request) != nil

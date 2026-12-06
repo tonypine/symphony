@@ -5,7 +5,7 @@ defmodule SymphonyElixir.McpServer do
 
   require Logger
 
-  alias SymphonyElixir.AgentTools.{CodeLookup, QaPictures}
+  alias SymphonyElixir.AgentTools.QaPictures
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
@@ -25,14 +25,16 @@ defmodule SymphonyElixir.McpServer do
   # A remote run's tools (`SymphonyElixir.RemoteRuns`). The runner in the sandbox answers the tools
   # that only touch its workspace; it forwards to Symphony's Run API the ones that need Symphony's
   # state or credentials (`SymphonyElixir.RemoteRuns.ForwardedTools`), of these families: the
-  # Linear and GitHub tools, the ticket's ledger and repository, the infrastructure tools and the
-  # Conductor's look at the code.
+  # Linear and GitHub tools, the ticket's ledger and repository and the infrastructure tools. The
+  # Conductor's look at the code (`code_search`, `code_read`) is not among them: it reads a scope a
+  # coding run's session does not have.
   @local_tool_names ["run_checks", "run_tests" | QaPictures.tools()]
-  @forwarded_families ~w(linear_ github_ ticket_ infrastructure_ code_)
+  @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
   # Of those families, the tools that read or write the run's workspace, which Symphony does not
   # hold: a run fetches and pushes through Symphony's git endpoint
-  # (`SymphonyElixir.RemoteRuns.GitEndpoint`), and opening its pull request waits on the dependency
-  # audit of a workspace.
+  # (`SymphonyElixir.RemoteRuns.GitEndpoint`), and attaching a file reads one from the workspace. Its
+  # pull request is opened from the branch it pushed there, past the dependency audit
+  # (`SymphonyElixir.RemoteRuns.PullRequestGate`).
   @workspace_tool_names ~w(github_push_branch github_fetch_origin github_sync_base linear_attach_file)
 
   @type session :: %{
@@ -91,7 +93,7 @@ defmodule SymphonyElixir.McpServer do
   @doc "The tools a remote run's runner forwards to Symphony's Run API: they need Symphony's state or credentials."
   @spec forwarded_tool_names() :: [String.t()]
   def forwarded_tool_names do
-    (DynamicTool.tool_specs() ++ CodeLookup.tool_specs())
+    DynamicTool.tool_specs()
     |> Enum.map(& &1["name"])
     |> Enum.filter(&String.starts_with?(&1, @forwarded_families))
     |> Kernel.--(@workspace_tool_names)
@@ -1208,22 +1210,9 @@ defmodule SymphonyElixir.McpServer do
   defp tool_specs_for_context(_context), do: tool_specs()
 
   defp execute_tool(tool, arguments, context) do
-    case DependencyGate.evaluate_pr_create_tool(tool, Map.get(context, :dependency_gate)) do
-      :allow ->
-        DynamicTool.execute(tool, arguments, tool_opts(context))
-
-      {:hold, items, failure} ->
-        DependencyGate.react_to_hold(Map.fetch!(context, :dependency_gate), items)
-        failure
-
-      {:refused, _reason, failure} ->
-        failure
-
-      {:audit_error, reason, failure} ->
-        Logger.error("Dependency audit failed during MCP github_create_pull_request: #{inspect(reason)}")
-
-        DependencyGate.react_to_audit_error(Map.fetch!(context, :dependency_gate), reason)
-        failure
+    case DependencyGate.enforce_pr_create(tool, Map.get(context, :dependency_gate), "MCP") do
+      :allow -> DynamicTool.execute(tool, arguments, tool_opts(context))
+      {:blocked, failure} -> failure
     end
   end
 
