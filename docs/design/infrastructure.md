@@ -270,7 +270,11 @@ environment; `run.stop` stops the runner and keeps the sandbox; `run.remove` del
 to the runner's control socket once per question. On Linux a sandbox is a Docker container
 `symphony-sbx-<ticket>` with the spec's limits, its own volume for `/work` and its own internal network,
 whose only way out is the agent's egress proxy (CONNECT to the run's allowlist only: Anthropic, the
-Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`).
+Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and the manifest's `network`). An
+iptables fence (INPUT, commented with the sandbox's name) lets the network reach the host only at the
+proxy; a host without iptables makes no sandbox. A ticket runs one runner at a time: a `run.start` sent
+again is done once started, a new run waits while another runner of its ticket is up, and a `run.stop` or
+`run.remove` for a run its ticket moved on from leaves the sandbox alone.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated
 once; the invariants (a record never holds a secret; a host knows no repository; a revision is immutable;

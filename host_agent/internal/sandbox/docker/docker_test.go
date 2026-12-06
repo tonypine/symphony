@@ -61,6 +61,23 @@ echo "fake docker: unexpected $*" >&2
 exit 1
 `
 
+// fakeIptables keeps every command line in $FAKE_DOCKER_STATE/iptables and INPUT's rules in
+// rules, as iptables -S prints them: -I INPUT 1 puts a rule first, -C checks one, -D deletes one.
+const fakeIptables = `#!/bin/sh
+state="$FAKE_DOCKER_STATE"
+printf '%s\n' "$*" >> "$state/iptables"
+[ "$1" = "-w" ] && shift
+touch "$state/rules"
+case "$1" in
+-C) shift 2; grep -qxF -- "-A INPUT $*" "$state/rules"; exit $? ;;
+-I) shift 3; { echo "-A INPUT $*"; cat "$state/rules"; } > "$state/rules.new"; mv "$state/rules.new" "$state/rules"; exit 0 ;;
+-D) shift 2; grep -vxF -- "-A INPUT $*" "$state/rules" > "$state/rules.new"; mv "$state/rules.new" "$state/rules"; exit 0 ;;
+-S) echo "-P INPUT ACCEPT"; cat "$state/rules"; exit 0 ;;
+esac
+echo "fake iptables: unexpected $*" >&2
+exit 2
+`
+
 type fixture struct {
 	driver  *Driver
 	proxy   *egress.Proxy
@@ -72,6 +89,9 @@ func setup(t *testing.T) fixture {
 	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(fakeDocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-iptables"), []byte(fakeIptables), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -89,6 +109,8 @@ func setup(t *testing.T) fixture {
 	driver.ControlRoot = control
 	driver.CacheRoot = filepath.Join(t.TempDir(), "cache")
 	driver.ProxyPort = 0
+	// Never the host's own firewall in a test.
+	driver.Firewall = filepath.Join(bin, "fake-iptables")
 	return fixture{driver: driver, proxy: proxy, state: state, control: control}
 }
 
@@ -410,5 +432,78 @@ func TestASandboxNameMustBeSafe(t *testing.T) {
 		if _, err := f.driver.Health(context.Background(), sandbox.Sandbox{Ticket: ticket}); err == nil {
 			t.Errorf("%q accepted", ticket)
 		}
+	}
+}
+
+func (f fixture) rules(t *testing.T) []string {
+	t.Helper()
+	data, _ := os.ReadFile(filepath.Join(f.state, "rules"))
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
+}
+
+func TestTheSandboxNetworkReachesTheHostOnlyAtTheProxy(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	rules := f.rules(t)
+	if len(rules) != 2 {
+		t.Fatalf("rules %v", rules)
+	}
+	accept, drop := rules[0], rules[1]
+	port := strings.TrimPrefix(f.linesStarting(t, "create ")[0][strings.Index(f.linesStarting(t, "create ")[0], "HTTPS_PROXY=http://127.0.0.1:"):], "HTTPS_PROXY=http://127.0.0.1:")
+	port = strings.Fields(port)[0]
+	if accept != "-A INPUT -s 172.30.0.0/16 -d 127.0.0.1 -p tcp --dport "+port+" -m comment --comment symphony-sbx-formbricks-SY-1 -j ACCEPT" {
+		t.Fatalf("accept %s", accept)
+	}
+	if drop != "-A INPUT -s 172.30.0.0/16 -m comment --comment symphony-sbx-formbricks-SY-1 -j DROP" {
+		t.Fatalf("drop %s", drop)
+	}
+	// The fence is up before the container is made.
+	data, _ := os.ReadFile(filepath.Join(f.state, "iptables"))
+	if !strings.Contains(string(data), "-w -I INPUT 1 ") {
+		t.Fatalf("iptables %s", data)
+	}
+
+	if err := f.driver.Remove(ctx, sandbox.Sandbox{Ticket: "formbricks-SY-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if rules := f.rules(t); len(rules) != 0 {
+		t.Fatalf("rules left %v", rules)
+	}
+}
+
+func TestRemoveTakesOnlyItsOwnTicketsRules(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	_ = os.WriteFile(filepath.Join(f.state, "rules"), []byte("-A INPUT -s 172.31.0.0/16 -m comment --comment symphony-sbx-formbricks-SY-10 -j DROP\n"), 0o644)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.Remove(ctx, sandbox.Sandbox{Ticket: "formbricks-SY-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if rules := f.rules(t); len(rules) != 1 || !strings.Contains(rules[0], "symphony-sbx-formbricks-SY-10 ") {
+		t.Fatalf("rules %v", rules)
+	}
+}
+
+func TestWithoutAFirewallNoSandboxIsMade(t *testing.T) {
+	f := setup(t)
+	f.driver.Firewall = "symphony-no-such-firewall"
+	_, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "no firewall (symphony-no-such-firewall) to fence the sandbox's network in") {
+		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatalf("docker ran: %v", f.commandLines(t))
 	}
 }

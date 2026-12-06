@@ -1,7 +1,9 @@
 // Package docker is the Linux host's sandbox driver: a ticket's sandbox is a container,
 // symphony-sbx-<ticket>, from the run image, with the run's CPU and memory limits, its own volume
 // for /work (the ticket's workspace) and its own internal network, whose only way out is the
-// host agent's egress proxy on the network's gateway (HTTPS_PROXY). The repository's caches are
+// host agent's egress proxy on the network's gateway (HTTPS_PROXY). An internal network still
+// reaches the host's own addresses, so a firewall fence (iptables, INPUT) lets the network reach
+// the host only at the proxy; a host without iptables makes no sandbox. The repository's caches are
 // host folders, one per lockfile hash, mounted at /cache/<hash>; the runner's control socket is in
 // a host folder per ticket, mounted at /run/symphony.
 //
@@ -40,6 +42,8 @@ type Driver struct {
 	ProxyPort int
 	// Runner is the runner's command in the run image.
 	Runner string
+	// Firewall is the host's iptables, which fences each sandbox network in.
+	Firewall string
 }
 
 // The sandbox's side of its mounts.
@@ -59,6 +63,7 @@ func New(proxy *egress.Proxy) *Driver {
 		CacheRoot:   "/var/cache/symphony",
 		ProxyPort:   3128,
 		Runner:      "symphony_runner",
+		Firewall:    "iptables",
 	}
 }
 
@@ -76,6 +81,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return sandbox.Sandbox{}, err
 	}
 	box := sandbox.Sandbox{Ticket: ticket}
+	if _, err := exec.LookPath(d.Firewall); err != nil {
+		return box, fmt.Errorf("no firewall (%s) to fence the sandbox's network in: %w", d.Firewall, err)
+	}
 	container, err := d.inspect(ctx, ticket)
 	if err != nil {
 		return box, err
@@ -108,25 +116,95 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	return box, nil
 }
 
-// listen makes the ticket's network when asked to, and has the proxy listen on its gateway.
+// listen makes the ticket's network when asked to, has the proxy listen on its gateway, and fences
+// the network in: it reaches the host only at the proxy.
 func (d *Driver) listen(ctx context.Context, ticket string, makeNetwork bool) (string, error) {
 	network := networkName(ticket)
-	gateway, err := d.gateway(ctx, network)
+	addresses, err := d.addresses(ctx, network)
 	if err != nil {
 		return "", err
 	}
-	if gateway == "" && makeNetwork {
+	if addresses == nil && makeNetwork {
 		if _, err := run(ctx, nil, nil, "network", "create", "--internal", "--label", "symphony.ticket="+ticket, network); err != nil {
 			return "", err
 		}
-		if gateway, err = d.gateway(ctx, network); err != nil {
+		if addresses, err = d.addresses(ctx, network); err != nil {
 			return "", err
 		}
 	}
-	if gateway == "" {
-		return "", fmt.Errorf("network %s has no gateway", network)
+	if addresses == nil {
+		return "", fmt.Errorf("network %s is gone", network)
 	}
-	return d.Proxy.Listen(net.JoinHostPort(gateway, strconv.Itoa(d.ProxyPort)))
+	proxyAddress, err := d.Proxy.Listen(net.JoinHostPort(addresses.gateway, strconv.Itoa(d.ProxyPort)))
+	if err != nil {
+		return "", err
+	}
+	_, port, _ := net.SplitHostPort(proxyAddress)
+	if err := d.fence(ctx, ticket, *addresses, port); err != nil {
+		return "", fmt.Errorf("fencing %s in: %w", network, err)
+	}
+	return proxyAddress, nil
+}
+
+// fenceRules are the INPUT rules of the ticket's network: to the proxy, accepted; anything else
+// to the host, dropped. Each carries the sandbox's name as its comment.
+func fenceRules(ticket string, addresses networkAddresses, port string) [][]string {
+	comment := []string{"-m", "comment", "--comment", containerName(ticket)}
+	accept := append([]string{"-s", addresses.subnet, "-d", addresses.gateway, "-p", "tcp", "--dport", port}, comment...)
+	drop := append([]string{"-s", addresses.subnet}, comment...)
+	return [][]string{append(accept, "-j", "ACCEPT"), append(drop, "-j", "DROP")}
+}
+
+// fence puts the ticket's rules first in INPUT, accept above drop; rules already there are kept.
+func (d *Driver) fence(ctx context.Context, ticket string, addresses networkAddresses, port string) error {
+	rules := fenceRules(ticket, addresses, port)
+	present := true
+	for _, rule := range rules {
+		if _, err := runProgram(ctx, d.Firewall, nil, nil, append([]string{"-w", "-C", "INPUT"}, rule...)...); err != nil {
+			present = false
+		}
+	}
+	if present {
+		return nil
+	}
+	if err := d.unfence(ctx, ticket); err != nil {
+		return err
+	}
+	// Each goes first: the drop, then the accept above it.
+	for i := len(rules) - 1; i >= 0; i-- {
+		if _, err := runProgram(ctx, d.Firewall, nil, nil, append([]string{"-w", "-I", "INPUT", "1"}, rules[i]...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unfence deletes every INPUT rule whose comment is the ticket's sandbox.
+func (d *Driver) unfence(ctx context.Context, ticket string) error {
+	listing, err := runProgram(ctx, d.Firewall, nil, nil, "-w", "-S", "INPUT")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(listing), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "-A" || !commentIs(fields, containerName(ticket)) {
+			continue
+		}
+		fields[0] = "-D"
+		if _, err := runProgram(ctx, d.Firewall, nil, nil, append([]string{"-w"}, fields...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func commentIs(fields []string, comment string) bool {
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] == "--comment" && strings.Trim(fields[i+1], `"`) == comment {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress string) error {
@@ -303,6 +381,11 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 			return err
 		}
 	}
+	if _, err := exec.LookPath(d.Firewall); err == nil {
+		if err := d.unfence(ctx, ticket); err != nil {
+			return err
+		}
+	}
 	return os.RemoveAll(filepath.Join(d.ControlRoot, ticket))
 }
 
@@ -361,42 +444,52 @@ func (d *Driver) inspect(ctx context.Context, ticket string) (*containerState, e
 	return &containers[0], nil
 }
 
-// gateway is the network's gateway address, "" when there is no such network.
-func (d *Driver) gateway(ctx context.Context, network string) (string, error) {
+// networkAddresses are a sandbox network's IPv4 gateway and subnet.
+type networkAddresses struct {
+	gateway string
+	subnet  string
+}
+
+// addresses are the network's addresses, nil when there is no such network.
+func (d *Driver) addresses(ctx context.Context, network string) (*networkAddresses, error) {
 	output, err := run(ctx, nil, nil, "network", "inspect", network)
 	if isMissing(err) {
-		return "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	var networks []struct {
 		IPAM struct {
 			Config []struct {
+				Subnet  string `json:"Subnet"`
 				Gateway string `json:"Gateway"`
 			} `json:"Config"`
 		} `json:"IPAM"`
 	}
 	if err := json.Unmarshal(output, &networks); err != nil || len(networks) != 1 {
-		return "", fmt.Errorf("docker network inspect %s: unreadable", network)
+		return nil, fmt.Errorf("docker network inspect %s: unreadable", network)
 	}
 	for _, config := range networks[0].IPAM.Config {
-		if ip := net.ParseIP(config.Gateway); ip != nil && ip.To4() != nil {
-			return config.Gateway, nil
+		ip := net.ParseIP(config.Gateway)
+		_, subnet, err := net.ParseCIDR(config.Subnet)
+		if ip != nil && ip.To4() != nil && err == nil {
+			return &networkAddresses{gateway: config.Gateway, subnet: subnet.String()}, nil
 		}
 	}
-	return "", fmt.Errorf("network %s has no IPv4 gateway", network)
+	return nil, fmt.Errorf("network %s has no IPv4 gateway and subnet", network)
 }
 
-// commandError is a docker command that failed, with what it said on stderr.
+// commandError is a command that failed, with what it said on stderr.
 type commandError struct {
+	program string
 	command string
 	err     error
 	stderr  string
 }
 
 func (e *commandError) Error() string {
-	return fmt.Sprintf("docker %s: %v: %s", e.command, e.err, e.stderr)
+	return fmt.Sprintf("%s %s: %v: %s", e.program, e.command, e.err, e.stderr)
 }
 
 func (e *commandError) Unwrap() error { return e.err }
@@ -413,7 +506,12 @@ func isMissing(err error) bool {
 // run runs docker with args, env (nil: the agent's) and stdin, and answers its standard output.
 // The error names the subcommand only: a command line is not logged.
 func run(ctx context.Context, env []string, stdin []byte, args ...string) ([]byte, error) {
-	command := exec.CommandContext(ctx, "docker", args...)
+	return runProgram(ctx, "docker", env, stdin, args...)
+}
+
+// runProgram runs program as run runs docker.
+func runProgram(ctx context.Context, program string, env []string, stdin []byte, args ...string) ([]byte, error) {
+	command := exec.CommandContext(ctx, program, args...)
 	command.Env = env
 	if stdin != nil {
 		command.Stdin = bytes.NewReader(stdin)
@@ -425,7 +523,7 @@ func run(ctx context.Context, env []string, stdin []byte, args ...string) ([]byt
 		if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 			name += " " + args[1]
 		}
-		return stdout.Bytes(), &commandError{command: name, err: err, stderr: strings.TrimSpace(stderr.String())}
+		return stdout.Bytes(), &commandError{program: filepath.Base(program), command: name, err: err, stderr: strings.TrimSpace(stderr.String())}
 	}
 	return stdout.Bytes(), nil
 }

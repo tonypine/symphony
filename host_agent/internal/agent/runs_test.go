@@ -24,6 +24,8 @@ type sandboxes struct {
 	delivered []sandbox.ControlMessage
 	state     sandbox.State
 	failWith  error
+	// startFails fails StartRunner only.
+	startFails error
 }
 
 func (s *sandboxes) record(call string) error {
@@ -44,7 +46,10 @@ func (s *sandboxes) StartRunner(_ context.Context, box sandbox.Sandbox, start sa
 	s.mu.Lock()
 	s.started = append(s.started, start)
 	s.mu.Unlock()
-	return s.record("start " + box.Ticket)
+	if err := s.record("start " + box.Ticket); err != nil {
+		return err
+	}
+	return s.startFails
 }
 
 func (s *sandboxes) Deliver(_ context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
@@ -145,7 +150,8 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 		t.Fatalf("a credential is in the logs: %q", logs.String())
 	}
 
-	// The ticket's next run uses the same sandbox and slot.
+	// The ticket's next run, once the first's runner is gone, uses the same sandbox and slot.
+	driver.state = sandbox.StateIdle
 	next := strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)
 	if err := runs.Handle(ctx, start(t, "run-2", next)); err != nil {
 		t.Fatal(err)
@@ -278,7 +284,9 @@ func TestAnAnswerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
 	// An answer to a run the ticket has moved on from is dropped.
 	runs, driver, _, _ = newRuns(t, t.TempDir())
 	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.state = sandbox.StateIdle
 	_ = runs.Handle(ctx, start(t, "run-2", strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)))
+	driver.state = sandbox.StateRunning
 	if err := runs.Handle(ctx, answer(t, "run-1", "q-1")); err != nil || len(driver.delivered) != 0 {
 		t.Fatalf("old run: %v %v", err, driver.delivered)
 	}
@@ -343,4 +351,103 @@ func TestRestoreFindsTheSandboxesOfTheTicketsTheAgentHolds(t *testing.T) {
 	}
 	runs.Sandboxes = nil
 	runs.Restore(ctx)
+}
+
+var secondRunSpec = strings.Replace(runSpec, `"run_id":"run-1"`, `"run_id":"run-2"`, 1)
+
+func (s *sandboxes) count(prefix string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, call := range s.calls {
+		if strings.HasPrefix(call, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestARunStartSentAgainStartsNoSecondRunner(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	// The ack was lost and Symphony sends it again: the runner is up, the command is done.
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	// The runner has ended since: the run is not started a second time either.
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if driver.count("start ") != 1 || driver.count("create ") != 1 {
+		t.Fatalf("calls %v", driver.calls)
+	}
+
+	// A start whose runner did not start is tried again.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	driver.startFails = errors.New("docker: exec failed")
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err == nil {
+		t.Fatal("a failed start was accepted")
+	}
+	driver.startFails = nil
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil || driver.count("start ") != 2 {
+		t.Fatalf("retry: %v %v", err, driver.calls)
+	}
+}
+
+func TestANewRunWaitsWhileAnotherRunnerOfItsTicketIsUp(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	err := runs.Handle(ctx, start(t, "run-2", secondRunSpec))
+	if err == nil || !strings.Contains(err.Error(), "run run-1 is still running in sandbox formbricks-SY-1") {
+		t.Fatalf("err %v", err)
+	}
+	if driver.count("start ") != 1 {
+		t.Fatalf("calls %v", driver.calls)
+	}
+	// Refused, it is sent again at the agent's next start; by then the runner has ended.
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, start(t, "run-2", secondRunSpec)); err != nil || driver.count("start ") != 2 {
+		t.Fatalf("run-2: %v %v", err, driver.calls)
+	}
+}
+
+func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing.T) {
+	runs, driver, _, logs := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.state = sandbox.StateIdle
+	_ = runs.Handle(ctx, start(t, "run-2", secondRunSpec))
+	driver.state = sandbox.StateRunning
+
+	// run-1's start sent again late is done: it started once.
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil || driver.count("start ") != 2 {
+		t.Fatalf("late start: %v %v", err, driver.calls)
+	}
+	for _, kind := range []string{"run.stop", "run.remove"} {
+		if err := runs.Handle(ctx, command(t, map[string]any{"id": 5, "type": kind, "run_id": "run-1"})); err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	if driver.count("stop ") != 0 || driver.count("remove ") != 0 || runs.SlotsUsed() != 1 {
+		t.Fatalf("calls %v slots %d", driver.calls, runs.SlotsUsed())
+	}
+	if !strings.Contains(logs.String(), "run.stop for run run-1: the ticket's run is now run-2") {
+		t.Fatalf("logs %q", logs.String())
+	}
+	// The old run is forgotten by its remove; the ticket's run is not.
+	if _, ok := runs.ticketOf("run-1"); ok {
+		t.Fatal("run-1 is still known")
+	}
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 6, "type": "run.stop", "run_id": "run-2"})); err != nil || driver.count("stop ") != 1 {
+		t.Fatalf("stop run-2: %v %v", err, driver.calls)
+	}
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 7, "type": "run.remove", "run_id": "run-2"})); err != nil || driver.count("remove ") != 1 || runs.SlotsUsed() != 0 {
+		t.Fatalf("remove run-2: %v %v", err, driver.calls)
+	}
 }
