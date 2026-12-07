@@ -23,6 +23,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   afresh.
   """
 
+  require Logger
+
   alias SymphonyElixir.{Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
   alias SymphonyElixir.RemoteRuns.{Lockfiles, Placement, RunnerRelease, RunSpec, RunToken, TicketContext}
@@ -103,10 +105,21 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  @doc "Stops every run of ticket `issue_id` that is on a host now (`stop/1`); none is `:ok` too."
-  @spec stop_ticket(String.t()) :: :ok
-  def stop_ticket(issue_id) when is_binary(issue_id) do
-    for %{run_id: run_id, ticket: %{issue_id: ^issue_id}} <- RunStore.list_run_specs(), do: stop(run_id)
+  @doc """
+  Stops every run of the ticket (`issue_id`, `identifier`) that is on a host now (`stop/1`); none is
+  `:ok` too. It runs in the middle of every stop the orchestrator makes, so a run store it cannot
+  read is logged and is `:ok` as well: the rest of the stop goes on.
+  """
+  @spec stop_ticket(%{issue_id: String.t(), identifier: String.t() | nil}) :: :ok
+  def stop_ticket(%{issue_id: issue_id, identifier: identifier}) when is_binary(issue_id) do
+    case RunStore.list_run_specs() do
+      {:error, reason} ->
+        Logger.warning("Remote run stop failed issue_id=#{issue_id} issue_identifier=#{identifier} reason=#{inspect(reason)}")
+
+      specs ->
+        for %{run_id: run_id, ticket: %{issue_id: ^issue_id}} <- specs, do: stop(run_id)
+    end
+
     :ok
   end
 

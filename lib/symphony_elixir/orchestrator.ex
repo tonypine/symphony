@@ -3006,7 +3006,7 @@ defmodule SymphonyElixir.Orchestrator do
         end
 
         # A run on a host stops there too; its sandbox stays unless the workspace is removed below.
-        :ok = Dispatcher.stop_ticket(issue_id)
+        :ok = Dispatcher.stop_ticket(%{issue_id: issue_id, identifier: identifier})
 
         cleanup_agent_session_for_terminated_issue(running_entry, opts)
 

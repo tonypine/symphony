@@ -212,13 +212,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "a ticket's stop sends run.stop to its runs on hosts only, and none is :ok", %{host_id: host_id} do
       :ok = RunStore.put_run_spec("run-other", %{run_id: "run-other", host_id: host_id, ticket: %{repo_key: "web", issue_id: "issue-2"}})
 
-      assert Dispatcher.stop_ticket(@issue_id) == :ok
+      assert Dispatcher.stop_ticket(%{issue_id: @issue_id, identifier: "SY-1"}) == :ok
       assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
       refute_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-other"}}
       assert is_binary(RunStore.get_run_token_digest("run-1"))
 
-      assert Dispatcher.stop_ticket("issue-none") == :ok
+      assert Dispatcher.stop_ticket(%{issue_id: "issue-none", identifier: "SY-9"}) == :ok
       refute_receive {CommandStream, :command, _command}
+    end
+
+    test "a ticket's stop that cannot read the runs on hosts logs it and is :ok, sending nothing" do
+      stop = fn -> Dispatcher.stop_ticket(%{issue_id: @issue_id, identifier: "SY-1"}) end
+      log = capture_log(fn -> assert run_specs_unreadable(stop) == :ok end)
+
+      assert log =~ "Remote run stop failed issue_id=#{@issue_id} issue_identifier=SY-1 reason="
+      refute_receive {CommandStream, :command, %{type: "run.stop"}}
     end
 
     test "removing a ticket's sandbox stops and removes its last run on its host, records it and frees the slot", %{host_id: host_id} do

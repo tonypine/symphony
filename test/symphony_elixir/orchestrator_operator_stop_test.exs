@@ -76,6 +76,20 @@ defmodule SymphonyElixir.OrchestratorOperatorStopTest do
     refute_receive {CommandStream, :command, %{type: "run.remove"}}
   end
 
+  test "a run store that cannot read the runs on hosts is logged, and the stop still completes" do
+    issue = issue("stopped", "MT-STOP", "Todo")
+    tracked([issue])
+
+    log =
+      capture_log(fn ->
+        state = run_specs_unreadable(fn -> stop(running(orchestrator_state(), issue), issue) end)
+        assert state.running == %{}
+      end)
+
+    assert log =~ "Remote run stop failed issue_id=stopped issue_identifier=MT-STOP"
+    assert stopped?("stopped")
+  end
+
   test "a poll that finds the ticket still active keeps it skipped, and lifting the stop (Unblock) dispatches it" do
     issue = issue("stopped", "MT-STOP", "Todo")
     tracked([issue])
