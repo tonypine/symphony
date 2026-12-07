@@ -87,14 +87,26 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @doc """
   What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_manifest`,
   `{:no_host, host_kind}` or `:no_free_slot`; nil when it can go, and when the repository cannot be
-  read, which its dispatch then reports.
+  read, which its dispatch then reports. Option `base_commit`: the base commit the caller read for
+  this pass (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil
+  is a base it could not read. Without it the base commit is read here.
   """
-  @spec hold(ticket()) :: hold() | nil
-  def hold(ticket) do
-    case place(ticket) do
+  @spec hold(ticket(), keyword()) :: hold() | nil
+  def hold(ticket, opts \\ []) do
+    case place(ticket, opts) do
       {:held, reason} -> reason
       _placed_or_unreadable -> nil
     end
+  end
+
+  @doc """
+  The commit a run of `repo_key` starts from: its base branch as Symphony's clone last fetched it,
+  else its local branch. The orchestrator reads it once per poll for every repository and hands it
+  to the dispatch gate (`hold/2`).
+  """
+  @spec base_commit(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def base_commit(repo_key) when is_binary(repo_key) do
+    with {:ok, clone} <- clone(repo_key), do: read_base_commit(clone, Config.base_branch(repo_key))
   end
 
   @doc "Stops run `run_id` on its host; its sandbox stays for the ticket's next run."
@@ -179,11 +191,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     :ok = RunStore.delete_run_reports(run_id)
   end
 
-  defp place(%{repo_key: repo_key} = ticket) do
+  defp place(%{repo_key: repo_key} = ticket, opts \\ []) do
     base_branch = Config.base_branch(repo_key)
 
     with {:ok, clone} <- clone(repo_key),
-         {:ok, base_commit} <- base_commit(clone, base_branch),
+         {:ok, base_commit} <- given_base_commit(opts, clone, base_branch),
          {:ok, manifest} <- manifest(clone, base_commit),
          {:ok, host_id} <- placement(ticket, RepoManifest.host_kind(manifest)) do
       {:ok, %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest, host_id: host_id}}
@@ -197,8 +209,16 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  defp given_base_commit(opts, clone, base_branch) do
+    case Keyword.fetch(opts, :base_commit) do
+      {:ok, base_commit} when is_binary(base_commit) -> {:ok, base_commit}
+      {:ok, nil} -> {:error, {:no_base_commit, base_branch}}
+      :error -> read_base_commit(clone, base_branch)
+    end
+  end
+
   # The base commit is the base branch as Symphony's clone last fetched it, else its local branch.
-  defp base_commit(clone, base_branch) do
+  defp read_base_commit(clone, base_branch) do
     Enum.find_value(["refs/remotes/origin/#{base_branch}", "refs/heads/#{base_branch}"], {:error, {:no_base_commit, base_branch}}, fn ref ->
       case System.cmd("git", ["-C", clone | GitConfigCommands.subcommand_args(["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"])], stderr_to_stdout: true) do
         {sha, 0} -> {:ok, String.trim(sha)}

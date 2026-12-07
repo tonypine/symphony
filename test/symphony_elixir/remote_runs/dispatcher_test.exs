@@ -4,11 +4,12 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   # command stream the host's agent would read.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, RepoManifest, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, RepoManifest}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunSpec, RunToken}
+  alias SymphonyElixir.{TicketEvents, WorkflowSource}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
@@ -155,6 +156,22 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(@ticket) == nil
       assert Dispatcher.hold(%{@ticket | repo_key: "nope"}) == nil
       assert Dispatcher.dispatch(%{@ticket | repo_key: "nope"}, :implementation, run_id: "run-1") == {:error, {:no_clone, "nope"}}
+    end
+
+    test "the gate reads the manifest at the base commit its caller read for the poll, and none read is no hold", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+      assert Dispatcher.base_commit("web") == {:ok, base_commit}
+      assert {:error, {:no_clone, "nope"}} = Dispatcher.base_commit("nope")
+
+      # A commit of an empty tree has no manifest: the gate reads the commit it is given, not the clone's base.
+      {bare, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
+      assert Dispatcher.hold(@ticket, base_commit: String.trim(bare)) == :no_manifest
+      assert Dispatcher.hold(@ticket, base_commit: base_commit) == nil
+      assert Dispatcher.hold(@ticket, base_commit: nil) == nil
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web", base_commit: String.trim(bare)) ==
+               {"its repository has no .symphony/manifest.yml", :no_manifest}
     end
 
     test "the base branch the clone fetched comes first, then its local branch, and none is an error", %{clone: clone, base_commit: base_commit} do
@@ -324,6 +341,20 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     @tag manifest: "symphony"
     test "a run waits for a host of its manifest's kind" do
       assert HostHold.reason(issue(), "web", @host_kinds) == {"no enrolled host takes macos runs", :no_macos_host}
+    end
+
+    test "the orchestrator's poll reads each repository's base commit once, and its gate reads the manifest there", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
+
+      repos = [%{name: "web"}, %{name: "nope"}]
+      {result, _state} = Orchestrator.run_repo_poll_task_for_test(%Orchestrator.State{}, repos, 0, fn -> [] end)
+      assert result.base_commits == %{"web" => base_commit, "nope" => nil}
+
+      {bare, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
+      issue = %Issue{issue() | repo_key: "web"}
+      refute Orchestrator.should_dispatch_issue_for_test(issue, %Orchestrator.State{base_commits: %{"web" => String.trim(bare)}})
+      assert Orchestrator.should_dispatch_issue_for_test(issue, %Orchestrator.State{base_commits: %{"web" => base_commit}})
     end
 
     test "a run waits for a host of its kind with a free slot, and goes when one has" do

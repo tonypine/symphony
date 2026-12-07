@@ -108,7 +108,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @doc """
   The module that sends runs to hosts and answers whether one can go now:
   `SymphonyElixir.RemoteRuns.Dispatcher`, unless the application's `:host_dispatcher` names a
-  stand-in with its `dispatch/3` and `hold/1`.
+  stand-in with its `dispatch/3` and `hold/2`.
   """
   @spec dispatcher() :: module()
   def dispatcher, do: Application.get_env(:symphony_elixir, :host_dispatcher, Dispatcher)

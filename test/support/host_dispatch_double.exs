@@ -3,7 +3,7 @@ defmodule SymphonyElixir.HostDispatchDouble do
   A stand-in for `SymphonyElixir.RemoteRuns.Dispatcher` in tests of coding runs, which go to a host's
   sandbox (`SymphonyElixir.RemoteRuns.HostRun`): no host, no manifest and no command stream are
   needed. `install/0`, in a test's setup, makes it the application's `:host_dispatcher`
-  (`SymphonyElixir.RemoteRuns.HostRun.dispatcher/0`): every coding run can go (`hold/1` is nil), each
+  (`SymphonyElixir.RemoteRuns.HostRun.dispatcher/0`): every coding run can go (`hold/2` is nil), each
   dispatch is sent to the test process as `{:host_dispatched, run_id, ticket, kind, opts}`, placed
   on `"host-1"` (its spec is kept, as the Dispatcher keeps it) and answered `{:ok, run_id}`;
   `place_on/1` and `answer/1` change that. The run's end comes from
@@ -34,8 +34,8 @@ defmodule SymphonyElixir.HostDispatchDouble do
   @doc "Answers the next dispatches with `answer` (`{:held, reason}`, `{:error, reason}`) in place of placing them."
   def answer(answer), do: update(:answer, answer)
 
-  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.hold/1`: every run can go."
-  def hold(_ticket), do: nil
+  @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.hold/2`: every run can go."
+  def hold(_ticket, _opts), do: nil
 
   @doc "As `SymphonyElixir.RemoteRuns.Dispatcher.dispatch/3`."
   def dispatch(ticket, kind, opts) do

@@ -17,8 +17,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   @doc """
   Why `issue` of `repo_key` cannot go to a host now, as the reason line and the gate; nil when it
   can, or when its next run does not go to one. Options: `host_kinds` (default
-  `RunKind.host_kinds/0`), and `settings` (default the workflow's) and `terminal_states` (default
-  theirs), which classify the next run (`RunKind.classify/2`).
+  `RunKind.host_kinds/0`), `settings` (default the workflow's) and `terminal_states` (default
+  theirs), which classify the next run (`RunKind.classify/2`), and `base_commit`, the repository's
+  base commit the orchestrator read for this poll (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`).
   """
   @spec reason(Issue.t(), String.t() | nil, keyword()) :: {String.t(), gate()} | nil
   def reason(%Issue{} = issue, repo_key, opts \\ []) do
@@ -28,7 +29,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
          true <- is_binary(repo_key),
          settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0),
          true <- RunKind.classify(issue, terminal_states: Keyword.get(opts, :terminal_states, settings.tracker.terminal_states), settings: settings) in host_kinds,
-         hold when not is_nil(hold) <- HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}) do
+         hold when not is_nil(hold) <- HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}, Keyword.take(opts, [:base_commit])) do
       line(hold)
     else
       _goes -> nil
