@@ -589,22 +589,23 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	}
 	status, result := post(`{"argv":["xcodebuild","test"],"cwd":"` + home + `/repo","timeout":60}`)
 	want := "desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + f.driver.Tools.SandboxExec + " -f " +
-		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb") + " /usr/bin/xcodebuild test\n"
+		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb") + " /usr/bin/xcodebuild" +
+		" -derivedDataPath " + filepath.Join(resolve(home), ".symphony-desktop", "DerivedData") +
+		" -clonedSourcePackagesDirPath " + filepath.Join(resolve(home), ".symphony-desktop", "SourcePackages") +
+		" -packageCachePath " + filepath.Join(resolve(home), ".symphony-desktop", "PackageCache") + " test\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
 	}
-	// The console user's developer tools are read and its derived data written; nothing else of
-	// its home, no other loopback port than the sandbox's proxy, and the simulators' and test
+	// Nothing of the console user's home is read or written (derived data and packages are the
+	// sandbox's own), no other loopback port than the sandbox's proxy, and the simulators' and test
 	// manager's services besides the runner's.
 	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb"))
-	library := filepath.Join(f.driver.HomeRoot, "admin", "Library")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
 		"(deny default)",
-		`(subpath "` + filepath.Join(library, "Developer") + `")`,
-		`(allow file-write* (subpath "` + resolve(home) + `") (subpath "` + resolve("/var/folders") + `") (subpath "` + filepath.Join(library, "Developer", "Xcode", "DerivedData") + `") (subpath "` + filepath.Join(library, "Caches", "org.swift.swiftpm") + `"))`,
+		`(allow file-write* (subpath "` + resolve(home) + `") (subpath "` + resolve("/var/folders") + `"))`,
 		`(global-name "com.apple.CoreSimulator.CoreSimulatorService")`,
 		`(global-name "com.apple.PowerManagement.control")`,
 		"(allow pseudo-tty)",
@@ -613,32 +614,67 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 			t.Fatalf("no %s in\n%s", want, profile)
 		}
 	}
-	for _, refused := range []string{filepath.Join(library, "Preferences"), filepath.Join(library, "Caches") + `"`, filepath.Join(library, "Caches", "com."), `"/Library"`, `"/Applications"`, "localhost:*"} {
+	for _, refused := range []string{filepath.Join(f.driver.HomeRoot, "admin") + "/", filepath.Join(f.driver.HomeRoot, "admin") + `"`, `"/Library"`, `"/Applications"`, "localhost:*"} {
 		if strings.Contains(string(profile), refused) {
 			t.Fatalf("%s in\n%s", refused, profile)
 		}
 	}
 	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
-	if !strings.Contains(string(env), "HOME="+filepath.Join(f.driver.HomeRoot, "admin")+"\n") || !strings.Contains(string(env), "USER=admin\n") {
+	if !strings.Contains(string(env), "\nHOME="+filepath.Join(f.driver.HomeRoot, "admin")+"\n") || !strings.Contains(string(env), "USER=admin\n") ||
+		!strings.Contains(string(env), "CFFIXED_USER_HOME="+filepath.Join(resolve(home), ".symphony-desktop", "home")+"\n") {
 		t.Fatalf("env %s", env)
 	}
 	// The tools a window test runs, by name or path; no shell, interpreter or other tool.
-	for _, argv := range []string{`["/usr/bin/xcodebuild","-scheme","App","test"]`, `["xcrun","simctl","list"]`, `["swift","test"]`} {
-		if status, result := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`); status != http.StatusOK {
+	state := filepath.Join(resolve(home), ".symphony-desktop")
+	for argv, ran := range map[string]string{
+		`["/usr/bin/xcodebuild","-scheme","App","test"]`: "/usr/bin/xcodebuild -derivedDataPath " + state + "/DerivedData -clonedSourcePackagesDirPath " +
+			state + "/SourcePackages -packageCachePath " + state + "/PackageCache -scheme App test",
+		`["xcrun","simctl","list"]`:             "/usr/bin/xcrun simctl list",
+		`["xcrun","simctl","boot","iPhone 17"]`: "/usr/bin/xcrun simctl boot iPhone 17",
+		`["xcrun","simctl","shutdown","all"]`:   "/usr/bin/xcrun simctl shutdown all",
+		`["xcrun","simctl","erase","all"]`:      "/usr/bin/xcrun simctl erase all",
+		`["xcrun","xctrace","list","devices"]`:  "/usr/bin/xcrun xctrace list devices",
+		`["swift","test","--filter","Window"]`: "/usr/bin/swift test --cache-path " + state + "/swiftpm-cache --config-path " + state +
+			"/swiftpm-config --security-path " + state + "/swiftpm-security --filter Window",
+	} {
+		status, result := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`)
+		if status != http.StatusOK || !strings.HasSuffix(result.Output, ".sb "+ran+"\n") {
+			t.Fatalf("%s: %d %+v\nwant %s", argv, status, result, ran)
+		}
+	}
+	// No shell, interpreter or other tool; no simctl or xctrace subcommand that starts a program
+	// (launchd_sim or Instruments would start it as the console user, outside the profile); no line
+	// that sets the sandbox's own folders itself.
+	for _, argv := range []string{
+		`["sh","-c","id"]`, `["/bin/sh"]`, `["python3","-I","t.py"]`, `["xcrun","clang"]`, `["xcrun"]`, `["xcrun","simctl"]`, `["swift","build"]`, `["/tmp/xcodebuild"]`, `["ls"]`,
+		`["xcrun","simctl","spawn","booted","/Users/x/a.out"]`, `["xcrun","simctl","launch","booted","com.x.app"]`, `["xcrun","simctl","install","booted","x.app"]`,
+		`["xcrun","simctl","openurl","booted","x://"]`, `["xcrun","simctl","privacy","booted","grant","all","com.x"]`, `["xcrun","xctrace","record","--launch","--","/bin/sh"]`,
+		`["xcodebuild","-derivedDataPath","/Users/admin/Library/Developer/Xcode/DerivedData","test"]`, `["xcodebuild","-packageCachePath=/tmp/p","test"]`,
+		`["swift","test","--cache-path","/tmp/c"]`, `["swift","test","--security-path=/tmp/s"]`,
+	} {
+		if status, result := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`); status != http.StatusUnprocessableEntity {
 			t.Fatalf("%s: %d %+v", argv, status, result)
 		}
 	}
-	for _, argv := range []string{`["sh","-c","id"]`, `["/bin/sh"]`, `["python3","-I","t.py"]`, `["xcrun","clang"]`, `["xcrun"]`, `["swift","build"]`, `["/tmp/xcodebuild"]`, `["ls"]`} {
-		if status, _ := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`); status != http.StatusUnprocessableEntity {
-			t.Fatalf("%s: %d", argv, status)
-		}
-	}
+
 	// A folder outside the home, by its path or by a link in the home, is refused.
 	_ = os.Symlink(filepath.Join(f.driver.HomeRoot, "admin"), filepath.Join(home, "out"))
 	for _, cwd := range []string{"/Users/admin", home + "/../admin", f.driver.HomeRoot, home + "/out", home + "/none"} {
 		if status, _ := post(`{"argv":["xcodebuild"],"cwd":"` + cwd + `","timeout":60}`); status != http.StatusUnprocessableEntity {
 			t.Fatalf("cwd %s: %d", cwd, status)
 		}
+	}
+}
+
+// A refusal says why: the command and what a job may run, or the folder the line set itself.
+func TestADesktopJobsRefusalSaysWhy(t *testing.T) {
+	if _, err := desktopCommand([]string{"xcrun", "simctl", "spawn", "booted", "x"}, "/Users/h"); err == nil ||
+		!strings.Contains(err.Error(), `"xcrun simctl spawn booted x" is not a command a desktop job runs (xcodebuild; xcrun simctl list, boot, shutdown, erase; xcrun xctrace list, version; swift test)`) {
+		t.Fatal(err)
+	}
+	if _, err := desktopCommand([]string{"xcodebuild", "-clonedSourcePackagesDirPath=/tmp/s"}, "/Users/h"); err == nil ||
+		err.Error() != "the desktop job sets -clonedSourcePackagesDirPath itself: the host sets it to a folder of the sandbox's own" {
+		t.Fatal(err)
 	}
 }
 

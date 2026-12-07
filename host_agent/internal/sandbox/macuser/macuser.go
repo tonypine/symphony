@@ -452,42 +452,86 @@ func (d *Driver) Close() {
 	}
 }
 
-// desktopCommands are the commands a desktop job may be, by name and absolute path: the tools
-// window tests run, each with the subcommands it may run (none listed: any). No shell and no
-// interpreter: a job never runs a line of its own.
-var desktopCommands = map[string]struct {
-	path        string
-	subcommands []string
-}{
-	"xcodebuild": {path: "/usr/bin/xcodebuild"},
-	"xcrun":      {path: "/usr/bin/xcrun", subcommands: []string{"simctl", "xctrace"}},
-	"swift":      {path: "/usr/bin/swift", subcommands: []string{"test"}},
+// A desktop job may be only one of these commands, by name or absolute path. No shell and no
+// interpreter: a job never runs a line of its own. xcrun runs only simctl and xctrace, each with
+// the subcommands below alone: none of them starts a program of the job's choosing, which
+// launchd_sim (simctl spawn, launch, install, openurl) or Instruments (xctrace record --launch)
+// would start as the console user outside the job's profile.
+const (
+	xcodebuildPath = "/usr/bin/xcodebuild"
+	xcrunPath      = "/usr/bin/xcrun"
+	swiftPath      = "/usr/bin/swift"
+)
+
+var (
+	// list and the device's life: boot (its own system, no app), shutdown and erase.
+	simctlSubcommands = []string{"list", "boot", "shutdown", "erase"}
+	// What is installed, and the version.
+	xctraceSubcommands = []string{"list", "version"}
+)
+
+// desktopState is the folder of the sandbox's home where its desktop jobs keep what xcodebuild
+// and SwiftPM keep in the console user's Library otherwise (derived data, package checkouts and
+// caches, SwiftPM's configuration and security): one ticket's jobs never read or seed another's.
+const desktopState = ".symphony-desktop"
+
+// desktopLibraryHome is the home, under desktopState, that Foundation takes for the job's
+// (CFFIXED_USER_HOME): xcodebuild keeps SwiftPM's manifest cache, package collections and its HTTP
+// cache in that home's Library, and no flag moves them. The simulators' device set is the
+// simulator service's, so it stays the console user's.
+const desktopLibraryHome = "home"
+
+// desktopCommand is argv as the job runs it: its command's absolute path, and for xcodebuild and
+// swift test the sandbox's own folders under home, or why it is not a desktop job's. A line that
+// sets one of those folders itself is refused, never quietly overridden.
+func desktopCommand(argv []string, home string) ([]string, error) {
+	state := func(folder string) string { return filepath.Join(home, desktopState, folder) }
+	switch {
+	case is(argv[0], xcodebuildPath):
+		return own(append([]string{xcodebuildPath}, argv[1:]...), 1, []string{
+			"-derivedDataPath", state("DerivedData"),
+			"-clonedSourcePackagesDirPath", state("SourcePackages"),
+			"-packageCachePath", state("PackageCache"),
+		})
+	case is(argv[0], xcrunPath) && len(argv) >= 3 && (argv[1] == "simctl" && slices.Contains(simctlSubcommands, argv[2]) ||
+		argv[1] == "xctrace" && slices.Contains(xctraceSubcommands, argv[2])):
+		return append([]string{xcrunPath}, argv[1:]...), nil
+	case is(argv[0], swiftPath) && len(argv) >= 2 && argv[1] == "test":
+		return own(append([]string{swiftPath}, argv[1:]...), 2, []string{
+			"--cache-path", state("swiftpm-cache"),
+			"--config-path", state("swiftpm-config"),
+			"--security-path", state("swiftpm-security"),
+		})
+	}
+	return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild; xcrun simctl %s; xcrun xctrace %s; swift test)",
+		strings.Join(argv, " "), strings.Join(simctlSubcommands, ", "), strings.Join(xctraceSubcommands, ", "))
 }
 
-// desktopCommand is argv with its command's absolute path, or why it is not a desktop job's.
-func desktopCommand(argv []string) ([]string, error) {
-	for _, command := range desktopCommands {
-		if argv[0] != command.path && argv[0] != filepath.Base(command.path) {
-			continue
+func is(name, path string) bool { return name == path || name == filepath.Base(path) }
+
+// own is argv with flags (name, value pairs) put in after its first at words, refused when argv
+// sets one of them itself (as one word or as name=value).
+func own(argv []string, at int, flags []string) ([]string, error) {
+	for i := 0; i < len(flags); i += 2 {
+		for _, word := range argv {
+			if word == flags[i] || strings.HasPrefix(word, flags[i]+"=") {
+				return nil, fmt.Errorf("the desktop job sets %s itself: the host sets it to a folder of the sandbox's own", flags[i])
+			}
 		}
-		if command.subcommands != nil && (len(argv) < 2 || !slices.Contains(command.subcommands, argv[1])) {
-			break
-		}
-		return append([]string{command.path}, argv[1:]...), nil
 	}
-	return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild, xcrun simctl or xctrace, swift test)", strings.Join(argv, " "))
+	return append(append(slices.Clone(argv[:at]), flags...), argv[at:]...), nil
 }
 
 // prepareDesktopJob makes a runner's request a job of the console user, in a folder of the
-// sandbox's home, under the sandbox's profile opened to the console user's developer tools and
-// derived data, and the Mach services a test run on the desktop reaches.
+// sandbox's home, under the sandbox's profile with the Mach services a test run on the desktop
+// reaches besides, and nothing of the console user's home.
 func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	return func(request desktop.Request) (desktop.Job, error) {
-		command, err := desktopCommand(request.Argv)
+		home := resolve(d.home(ticket))
+		command, err := desktopCommand(request.Argv, home)
 		if err != nil {
 			return desktop.Job{}, err
 		}
-		home := resolve(d.home(ticket))
 		// The folder's links followed first: one inside the home may point anywhere.
 		cwd, err := filepath.EvalSymlinks(request.Cwd)
 		if err != nil || !filepath.IsAbs(request.Cwd) || (cwd != home && !strings.HasPrefix(cwd, home+"/")) {
@@ -504,11 +548,12 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		}
 		port := d.proxyPort(ticket)
 		consoleHome := filepath.Join(d.HomeRoot, console.name)
-		library := func(folder string) string { return resolve(filepath.Join(consoleHome, "Library", folder)) }
+		// Nothing of the console user's home: the job's derived data and packages are the sandbox's
+		// own (desktopCommand), so no ticket reads another's outputs or seeds its build.
 		profile, err := Render(Profile{
 			Home:      home,
-			Reads:     append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders"), library("Developer"), library("Caches/org.swift.swiftpm")),
-			Writes:    []string{resolve("/var/folders"), library("Developer/Xcode/DerivedData"), library("Caches/org.swift.swiftpm")},
+			Reads:     append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders")),
+			Writes:    []string{resolve("/var/folders")},
 			Services:  append(slices.Clone(runnerServices), desktopServices...),
 			ProxyPort: port,
 		})
@@ -521,7 +566,10 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		}
 		argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		argv = append(argv, console.uid, console.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
-		env := append([]string{"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8"}, proxyEnv(port)...)
+		env := append([]string{
+			"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
+			"CFFIXED_USER_HOME=" + filepath.Join(home, desktopState, desktopLibraryHome),
+		}, proxyEnv(port)...)
 		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration()}, nil
 	}
 }

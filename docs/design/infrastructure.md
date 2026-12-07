@@ -300,11 +300,19 @@ group and its home. A command that needs the desktop is a **desktop job**: the r
 `{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket
 (`SymphonyElixir.Runner.DesktopJobs`: the runner does this for the Window tests step, by its kind, when
 the socket exists; nothing in the manifest marks it). The agent runs only the tools a window test needs,
-by absolute path (`xcodebuild`, `xcrun simctl` or `xctrace`, `swift test`; no shell or interpreter:
-anything else is refused, 422, and the step stops on its question), as the console user, in a folder of
-the sandbox's home (links followed first), under the same deny-default profile opened to that user's
-`Library/Developer` (written: DerivedData only) and SwiftPM cache, the simulators, the test manager,
-the power assertion and pseudo terminals xcodebuild needs, and its own sandbox's proxy port only. Jobs
+by absolute path (`xcodebuild`; `xcrun simctl` `list`, `boot`, `shutdown` or `erase`; `xcrun xctrace`
+`list` or `version`; `swift test`; no shell, no interpreter and no subcommand that launches a program,
+such as `simctl spawn`, `launch`, `install` or `openurl` or `xctrace record --launch`: anything else is
+refused, 422, and the step stops on its question), as the console user, in a folder of the sandbox's
+home (links followed first). The agent adds the build's folders itself, all in the sandbox's home
+(`.symphony-desktop/`): xcodebuild's `-derivedDataPath`, `-clonedSourcePackagesDirPath` and
+`-packageCachePath`, swift test's `--cache-path`, `--config-path` and `--security-path`, and
+`CFFIXED_USER_HOME` (`.symphony-desktop/home`), the home Foundation gives the job, where xcodebuild
+keeps SwiftPM's manifest cache, which no flag moves; a job that sets one of the flags is refused. The job runs under the same deny-default profile, which opens nothing of
+the console user's home: the sandbox's home, `/var/folders`, the simulators, the test manager, the
+power assertion and pseudo terminals xcodebuild needs, and its own sandbox's proxy port only. What the
+test manager and the simulators start (a UI test runner, the app under test, a simulator's processes)
+runs as the console user outside the profile. Jobs
 run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphony-desktop.lock` (the
 agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
 a QA pass on that host holds it for its whole pass and a Window tests step in the QA VM while it runs
