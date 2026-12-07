@@ -128,6 +128,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host reported", detail: "live"}},
     {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "application_secret", name: "mayor-profile/DATABASE_URL"}, [],
      %{title: "Application secret stored", detail: "mayor-profile/DATABASE_URL"}},
+    {"infrastructure.host_vm_added", %{host_id: "hst_2", machine_id: "hst_1", name: "symphony-host"}, [], %{title: "Host VM added", detail: "symphony-host"}},
+    {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", by: "symphony", reason: "The host has not reported for 3 minutes while its machine does."}, [],
+     %{title: "Host restart asked by Symphony", detail: "The host has not reported for 3 minutes while its machine does."}},
+    {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}, [],
+     %{title: "Host recreate failed", detail: "the cloud image: offline"}},
+    {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
     {"rule.action", %{rule: "PR watcher R22", action: "rerun", text: "A check failed on PR #741: Symphony reran it once"}, [],
      %{title: "Reran the failed checks", detail: "A check failed on PR #741: Symphony reran it once"}},
     {"ticket.filed", %{identifier: "TP-1500", kind: "split_off", title: "Split the parser"}, [], %{title: "Split off TP-1500", detail: "Split the parser"}},
@@ -377,6 +383,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "move", to: "Rework", from: "QA"}) == %{title: "The Director moved the ticket to Rework", detail: "from QA"}
       assert render("person.action", %{action: "move", move: "backlog"}).title == "The Director moved the ticket to backlog"
       assert render("person.action", %{action: "move"}).title == "The Director moved the ticket"
+      assert render("person.action", %{action: "restart_host", host_id: "hst_2"}) == %{title: "The Director asked to restart the host", detail: nil}
+      assert render("person.action", %{action: "recreate_host", host_id: "hst_2"}).title == "The Director asked to recreate the host"
+
+      assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
+               %{title: "Host restart failed", detail: "Start-VM failed"}
+
       # A force recorded before forcing was removed (TP-1611) still reads as it did.
       assert render("person.action", %{action: "force"}).title == "The Director forced a dispatch"
       assert render("person.action", %{action: "unblock"}).title == "The Director unblocked the ticket"
@@ -675,6 +687,10 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
       {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},
       {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "opentofu_state", owner_id: "hst_1"}},
+      {"infrastructure.host_vm_added", %{host_id: "hst_2", machine_id: "hst_1", name: "symphony-host"}},
+      {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
+      {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
+      {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
       {"note.read", %{note_id: "evt_1", run_id: "run_4"}},
       {"run.dispatched", %{run_id: "run_4", host_id: "hst_1", kind: "implementation"}},
       {"run.removed", %{run_id: "run_4", host_id: "hst_1"}},

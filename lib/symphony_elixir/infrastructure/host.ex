@@ -4,7 +4,10 @@ defmodule SymphonyElixir.Infrastructure.Host do
   who created it (`created_by`: `symphony` or `person`), its `region`, `size_id`, `ingress_mode` and
   `public_ip`, the provider's resource ids, the secret of its OpenTofu state, when it enrolled, the
   agent's credential (`agent_credential_id`, and its SHA-256 as `agent_credential_hash`: never the
-  credential) and version, and its last report. A host knows no repository: the repositories on a
+  credential) and version, and its last report. Its `kind` is `host` (runs and environments go to
+  it) or `machine` (a physical machine whose agent owns a host VM: the host whose `machine_id` names
+  it), and `recovery` is the step Symphony took for a silent host VM, until it reports again
+  (`SymphonyElixir.Infrastructure.HostVm`). A host knows no repository: the repositories on a
   host are a query over environments (`SymphonyElixir.Infrastructure.repositories_on_host/1`).
   """
 
@@ -19,7 +22,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version last_reported_at last_report)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version last_reported_at last_report kind machine_id recovery)a
 
   @impl true
   def append_only?, do: false

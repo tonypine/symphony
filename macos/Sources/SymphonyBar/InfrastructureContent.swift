@@ -33,7 +33,9 @@ struct InfrastructureContent: View {
                         draft: draft, edit: { settings.editAdd($0) }, submit: { Task { await settings.submitAdd() } }, cancel: close
                     )
                 case let .enrol(sheet)?:
-                    InfrastructureEnrolmentSheetView(sheet: sheet, now: settings.now, copy: settings.copyUserData, close: close)
+                    InfrastructureEnrolmentSheetView(
+                        sheet: sheet, now: settings.now, copy: settings.copyUserData, copyCommand: settings.copyWindowsCommand, close: close
+                    )
                 case nil:
                     EmptyView()
                 }
@@ -53,7 +55,9 @@ struct InfrastructureContent: View {
             add: { [weak settings] in settings?.openAdd($0) },
             check: { [weak settings] id, kind in Task { await settings?.check(id, kind: kind) } },
             remove: { [weak settings] id, kind in Task { await settings?.remove(id, kind: kind) } },
-            addMachine: { [weak settings] in Task { await settings?.addMachine() } }
+            addMachine: { [weak settings] in Task { await settings?.addMachine() } },
+            restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
+            recreateHost: { [weak settings] id in Task { await settings?.recreateHost(id) } }
         )
     }
 

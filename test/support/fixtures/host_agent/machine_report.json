@@ -1,0 +1,25 @@
+{
+  "status": "live",
+  "services": {},
+  "machine": {
+    "vcpu": 12,
+    "ram_gb": 32,
+    "disk_gb": 931,
+    "cpu_percent": 8,
+    "ram_used_mb": 20480,
+    "disk_used_gb": 210
+  },
+  "agent_version": "0.3.0",
+  "agent_started_at": "2026-12-07T09:00:00Z",
+  "host_vm": {
+    "state": "Running",
+    "heartbeat": "OkApplicationsUnknown",
+    "guest_reachable": true,
+    "address": "192.168.231.10",
+    "last_command": {
+      "type": "vm.restart",
+      "ok": false,
+      "error": "Start-VM: The virtual machine could not be started."
+    }
+  }
+}

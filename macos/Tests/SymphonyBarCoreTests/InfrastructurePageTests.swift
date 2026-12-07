@@ -30,7 +30,7 @@ final class InfrastructurePageTests: XCTestCase {
     func testHostsListsEveryHostAccountWithItsCheckAndDomainsEveryDomainAccountWithItsZones() throws {
         let page = try page()
         XCTAssertEqual(page.hostCards.map(\.title), ["Magalu · main", "Locaweb · tonypine", "Owned"])
-        XCTAssertEqual(page.hostCards.map(\.fact), ["2 hosts", nil, "1 machine"])
+        XCTAssertEqual(page.hostCards.map(\.fact), ["2 hosts", nil, "2 machines"])
         XCTAssertEqual(page.hostCards.map(\.statusLine), ["Checked 4 min ago", "Refused · 3 min ago", "Enrolled"])
         XCTAssertEqual(page.hostCards.map(\.status), [.done, .problem, .done])
         XCTAssertEqual(page.hostCards.map(\.kind), [.host, .host, .host])
@@ -90,12 +90,55 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(owned.provider, "Owned")
         XCTAssertEqual(owned.access, [])
         XCTAssertNil(owned.lastCheck)
-        XCTAssertEqual(owned.state.word, "1 machine")
+        XCTAssertEqual(owned.state.word, "2 machines")
         XCTAssertEqual(owned.state.cause, "every one with a heartbeat")
-        XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm"])
-        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB"])
-        XCTAssertEqual(owned.hosts.map(\.trail), ["enrolled 4 h 34 min ago · 48 s ago"])
+        XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm", "tony-pc", "symphony-host"])
+        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB", "12 vCPU · 32 GB · 931 GB", "6 vCPU · 16 GB · 100 GB"])
+        XCTAssertEqual(owned.hosts.first?.trail, "enrolled 4 h 34 min ago · 48 s ago")
         XCTAssertEqual(try page().ownedAccountID, "pac_owned")
+    }
+
+    func testAMachineShowsItsHostVMUnderItWithTheEnginesStatus() throws {
+        let owned = try XCTUnwrap(page().detail("pac_owned"))
+        let machine = try XCTUnwrap(owned.hosts.first { $0.name == "tony-pc" })
+        let vm = try XCTUnwrap(owned.hosts.first { $0.name == "symphony-host" })
+        XCTAssertFalse(machine.hostVM)
+        XCTAssertEqual(machine.trail, "enrolled 12 h 13 min ago · VM running · 10 s ago")
+        XCTAssertEqual(machine.dot, .done)
+        XCTAssertTrue(vm.hostVM)
+        XCTAssertEqual(vm.status, "Restarting host")
+        XCTAssertEqual(vm.dot, .working)
+        XCTAssertEqual(vm.trail, "enrolled 11 h 55 min ago · Restarting host · 5 min ago")
+
+        let offline = InfrastructurePage.HostRow(
+            id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
+        )
+        XCTAssertEqual(offline.dot, .problem)
+        XCTAssertEqual(InfrastructurePage.HostRow(id: "h", name: "n", spec: nil, repositories: nil, trail: "", reporting: false).dot, .idle)
+
+        // A host VM whose machine isn't in the read stays in its place.
+        let orphan = InfrastructureHost(id: "v", name: "vm", accountID: "a", machineID: "gone")
+        let host = InfrastructureHost(id: "h", name: "h", accountID: "a")
+        XCTAssertEqual(InfrastructurePage.machinesFirst([orphan, host]).map(\.id), ["v", "h"])
+    }
+
+    func testRestartAndRecreateOnAHostVMGoThroughTheControlRoutesAndReadAgain() async throws {
+        let settings = settings()
+        await settings.read()
+        await settings.restartHost("hst_01M8X7C")
+        await settings.recreateHost("hst_01M8X7C")
+        XCTAssertEqual(
+            requests.filter { $0.hasPrefix("POST") },
+            [
+                "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/restart",
+                "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/recreate",
+            ]
+        )
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 2 * 3)
+        XCTAssertNil(settings.notice(for: "pac_owned"))
+        XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").body.count, 0)
+        XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h").failurePrefix, "Couldn't recreate the host")
+        XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").failurePrefix, "Couldn't restart the host")
     }
 
     func testADomainAccountShowsItsFieldsItsCheckAndItsZones() throws {
@@ -295,11 +338,16 @@ final class InfrastructurePageTests: XCTestCase {
 
         settings.copyUserData()
         XCTAssertEqual(copied, [enrolment.userData])
+        XCTAssertTrue(enrolment.windowsCommand.hasSuffix("-Token '\(enrolment.token)'"))
+        settings.copyWindowsCommand()
+        XCTAssertEqual(copied, [enrolment.userData, enrolment.windowsCommand])
+        copied.removeLast()
         XCTAssertEqual(requests.filter { $0.hasPrefix("POST") }, ["POST /api/v1/control/infrastructure/hosts/enrolment_tokens"])
 
         await settings.closeSheet()
         XCTAssertNil(settings.sheet)
         settings.copyUserData()
+        settings.copyWindowsCommand()
         XCTAssertEqual(copied.count, 1)
     }
 

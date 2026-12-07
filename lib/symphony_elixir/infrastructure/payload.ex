@@ -14,7 +14,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @domain_provider ~w(id name driver credential_fields created_at updated_at)a
   @domain_provider_account ~w(id domain_provider_id name credential_secret_id credential_check credential_check_reason credential_checked_at zones created_at updated_at)a
   @host ~w(id name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id
-           enrolled_at agent_credential_id agent_version last_reported_at last_report created_at updated_at)a
+           enrolled_at agent_credential_id agent_version last_reported_at last_report kind machine_id recovery created_at updated_at)a
   @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status steps cause created_at updated_at)a
   @revision ~w(id environment_id number saved_by services domain rollout created_at)a
 
@@ -42,9 +42,14 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @spec host(map()) :: json()
   def host(host), do: pick(host, @host)
 
-  @doc "A host, with the repositories that have an environment on it (the read API's hosts)."
-  @spec host(map(), [String.t()]) :: json()
-  def host(host, repositories), do: host |> pick(@host) |> Map.put("repositories", repositories)
+  @doc """
+  A host, with the repositories that have an environment on it and its status beside its heartbeat
+  (`SymphonyElixir.Infrastructure.host_status/1`: "Machine offline", "Restarting host", "Recreating
+  host" or nil): the read API's hosts. A host's `kind` is `host` (nil on a row from before machines)
+  or `machine`; a host VM's `machine_id` names its machine.
+  """
+  @spec host(map(), [String.t()], String.t() | nil) :: json()
+  def host(host, repositories, status), do: host |> pick(@host) |> Map.merge(%{"repositories" => repositories, "status" => status})
 
   @doc "An environment with its current revision (`SymphonyElixir.Infrastructure.environments/1`)."
   @spec environment(%{environment: map(), revision: map() | nil}) :: json()

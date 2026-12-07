@@ -15,17 +15,23 @@ public struct InfrastructurePageActions {
     public var check: (String, InfrastructureKind) -> Void
     public var remove: (String, InfrastructureKind) -> Void
     public var addMachine: () -> Void
+    /// Restart and Recreate on a machine's host VM, by the host's id.
+    public var restartHost: (String) -> Void
+    public var recreateHost: (String) -> Void
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
-        addMachine: @escaping () -> Void
+        addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
+        recreateHost: @escaping (String) -> Void = { _ in }
     ) {
         self.select = select
         self.add = add
         self.check = check
         self.remove = remove
         self.addMachine = addMachine
+        self.restartHost = restartHost
+        self.recreateHost = recreateHost
     }
 
     /// Actions that do nothing, for a still picture.
@@ -177,7 +183,7 @@ struct InfrastructureDetailView: View {
                 machines
             } else if !detail.hosts.isEmpty {
                 SettingsGroup(InfrastructurePage.hostsTitle) {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0) }
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, actions: actions) }
                 }
             }
             if !detail.zones.isEmpty {
@@ -247,7 +253,7 @@ struct InfrastructureDetailView: View {
             }
             if !detail.hosts.isEmpty {
                 SettingsGroup {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0) }
+                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, actions: actions) }
                 }
             }
         }
@@ -255,14 +261,22 @@ struct InfrastructureDetailView: View {
 }
 
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
-/// on it, then its price or when it enrolled, and its heartbeat or that it has none.
+/// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine's
+/// host VM is drawn under its machine, indented, with Restart and Recreate… (confirmed: its sandboxes are lost).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
+    var actions: InfrastructurePageActions = .none
+    @State private var confirmingRecreate = false
 
     var body: some View {
         SettingsLine {
             HStack(spacing: DesignTokens.Space.s3) {
-                StatusDot(host.reporting ? .done : .idle, live: host.reporting)
+                if host.hostVM {
+                    Image(systemName: "arrow.turn.down.right")
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .accessibilityHidden(true)
+                }
+                StatusDot(host.dot, live: host.reporting)
                 Text(host.name)
                     .textStyle(.rowTitle)
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
@@ -286,9 +300,25 @@ struct InfrastructureHostLine: View {
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .lineLimit(1)
                     .fixedSize()
+                if host.hostVM {
+                    Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("Restart \(host.name)")
+                        .qaPart("restart")
+                    Button(InfrastructurePage.recreateHostTitle) { confirmingRecreate = true }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("Recreate \(host.name)")
+                        .qaPart("recreate")
+                        .confirmationDialog(InfrastructurePage.recreateConfirmation, isPresented: $confirmingRecreate) {
+                            Button("Recreate", role: .destructive) { actions.recreateHost(host.id) }
+                                .directorButton(.destructiveFilled)
+                        }
+                }
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: host.hostVM ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
 }
@@ -402,14 +432,19 @@ public struct InfrastructureEnrolmentSheetView: View {
     let sheet: InfrastructureEnrolmentSheet
     let now: Date
     let copy: () -> Void
+    let copyCommand: () -> Void
     let close: () -> Void
 
     public static let width: CGFloat = 560
 
-    public init(sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, close: @escaping () -> Void) {
+    public init(
+        sheet: InfrastructureEnrolmentSheet, now: Date, copy: @escaping () -> Void, copyCommand: @escaping () -> Void = {},
+        close: @escaping () -> Void
+    ) {
         self.sheet = sheet
         self.now = now
         self.copy = copy
+        self.copyCommand = copyCommand
         self.close = close
     }
 
@@ -456,6 +491,30 @@ public struct InfrastructureEnrolmentSheetView: View {
                             in: RoundedRectangle(cornerRadius: DesignTokens.SettingsRow.radius, style: .continuous)
                         )
                         .qaName("infrastructure-user-data")
+                }
+                if !enrolment.windowsCommand.isEmpty {
+                    VStack(alignment: .leading, spacing: ZoneTitle.gap) {
+                        HStack {
+                            ZoneTitle(InfrastructureEnrolmentSheet.windowsTitle)
+                            Spacer(minLength: 0)
+                            Button(InfrastructureEnrolmentSheet.copyCommandTitle, action: copyCommand)
+                                .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "doc.on.doc")
+                                .fixedSize()
+                                .qaName("infrastructure-copy-windows-command")
+                        }
+                        Text(enrolment.windowsCommand)
+                            .textStyle(.mono)
+                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(DesignTokens.Space.s3)
+                            .background(
+                                DesignTokens.Surface.content.color,
+                                in: RoundedRectangle(cornerRadius: DesignTokens.SettingsRow.radius, style: .continuous)
+                            )
+                            .qaName("infrastructure-windows-command")
+                    }
                 }
                 SettingsGroup {
                     SettingsLine {

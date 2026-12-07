@@ -222,11 +222,20 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var diskUsedGB: Double?
     /// Each service's health in the last report (`healthy`, `running`, `unhealthy`), by service.
     public var services: [String: String]
+    /// `machine` for a Windows PC whose agent owns a host VM; `host` for a host (a host VM among them).
+    public var kind: String
+    /// The machine a host VM runs on; nil for any other host.
+    public var machineID: String?
+    /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline"; nil when none.
+    public var status: String?
+    /// A machine's host VM as Hyper-V showed it in the machine's last report ("Running", "Off", "Missing").
+    public var hostVMState: String?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
         lastReportedAt: Date? = nil, machine: Machine? = nil, repositories: [String] = [], agentVersion: String? = nil,
-        ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:]
+        ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
+        machineID: String? = nil, status: String? = nil, hostVMState: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -241,7 +250,14 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.ramUsedMB = ramUsedMB
         self.diskUsedGB = diskUsedGB
         self.services = services
+        self.kind = kind
+        self.machineID = machineID
+        self.status = status
+        self.hostVMState = hostVMState
     }
+
+    /// A Windows PC whose agent owns a host VM.
+    public var isMachine: Bool { kind == "machine" }
 
     /// Memory and disk in use, in percent of the machine, when its report says both.
     public var memoryPercent: Int? {
@@ -277,7 +293,8 @@ public struct InfrastructureHosts: Equatable {
                     report.vcpu.map { InfrastructureHost.Machine(vcpu: $0, ramGB: report.ramGb ?? 0, diskGB: report.diskGb ?? 0) }
                 },
                 repositories: host.repositories ?? [], agentVersion: host.agentVersion, ramUsedMB: host.lastReport?.ramUsedMb,
-                diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:]
+                diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
+                machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state
             )
         })
     }
@@ -290,6 +307,11 @@ public struct InfrastructureHosts: Equatable {
             let ramUsedMb: Double?
             let diskUsedGb: Double?
             let services: [String: String]?
+            let hostVm: HostVM?
+        }
+
+        struct HostVM: Decodable {
+            let state: String?
         }
 
         struct Host: Decodable {
@@ -303,6 +325,9 @@ public struct InfrastructureHosts: Equatable {
             let lastReport: Report?
             let repositories: [String]?
             let agentVersion: String?
+            let kind: String?
+            let machineId: String?
+            let status: String?
         }
 
         let hosts: [Host]?
@@ -330,6 +355,10 @@ public enum InfrastructureControl: Equatable {
     case mintEnrolmentToken(ownerID: String)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(InfrastructureEnvironmentSave)
+    /// Has the machine restart its host VM, a Director move the host's ledger records.
+    case restartHost(hostID: String)
+    /// Has the machine recreate its host VM from its image; the sandboxes on it are lost.
+    case recreateHost(hostID: String)
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -340,6 +369,8 @@ public enum InfrastructureControl: Equatable {
         case let .remove(_, id): Self.prefix + "provider_accounts/\(id)/remove"
         case .mintEnrolmentToken: Self.prefix + "hosts/enrolment_tokens"
         case .saveEnvironment: Self.prefix + "environments"
+        case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
+        case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
         }
     }
 
@@ -357,6 +388,8 @@ public enum InfrastructureControl: Equatable {
             return ["owner_id": ownerID]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
+        case .restartHost, .recreateHost:
+            return [:]
         }
     }
 
@@ -368,20 +401,25 @@ public enum InfrastructureControl: Equatable {
         case .remove: "Couldn't remove the account"
         case .mintEnrolmentToken: "Couldn't make an enrolment token"
         case .saveEnvironment: "Couldn't save the environment"
+        case .restartHost: "Couldn't restart the host"
+        case .recreateHost: "Couldn't recreate the host"
         }
     }
 }
 
-/// A minted enrolment token and the cloud-init user-data that carries it.
+/// A minted enrolment token, the cloud-init user-data that carries it, and the PowerShell command that installs the
+/// agent on a Windows PC with it (empty from a Symphony older than machines).
 public struct InfrastructureEnrolment: Equatable {
     public var token: String
     public var expiresAt: Date?
     public var userData: String
+    public var windowsCommand: String
 
-    public init(token: String, expiresAt: Date?, userData: String) {
+    public init(token: String, expiresAt: Date?, userData: String, windowsCommand: String = "") {
         self.token = token
         self.expiresAt = expiresAt
         self.userData = userData
+        self.windowsCommand = windowsCommand
     }
 
     static func decode(_ data: Data) -> InfrastructureEnrolment? {
@@ -389,10 +427,12 @@ public struct InfrastructureEnrolment: Equatable {
             let token: String
             let expiresAt: String?
             let userData: String?
+            let windowsCommand: String?
         }
         guard let payload = try? InboxPayload.decoder.decode(Payload.self, from: data) else { return nil }
         return InfrastructureEnrolment(
-            token: payload.token, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), userData: payload.userData ?? ""
+            token: payload.token, expiresAt: payload.expiresAt.flatMap(SymphonyState.parseDate), userData: payload.userData ?? "",
+            windowsCommand: payload.windowsCommand ?? ""
         )
     }
 }

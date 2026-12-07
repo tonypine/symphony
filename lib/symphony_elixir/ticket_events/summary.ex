@@ -435,6 +435,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_enrolled", payload, _event), do: {"Host enrolled", [text(payload, :name)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
+  defp summary("infrastructure.host_vm_added", payload, _event), do: {"Host VM added", [text(payload, :name)]}
+  defp summary("infrastructure.host_vm_recovery", payload, _event), do: {host_vm_step_title(text(payload, :step), text(payload, :by)), [text(payload, :reason)]}
+  defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
+  defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
 
   defp summary("infrastructure.secret_put", payload, _event), do: {Map.get(@secret_kinds, text(payload, :kind), "Secret stored"), [text(payload, :name)]}
@@ -678,6 +682,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("force", _to), do: "The Director forced a dispatch"
   defp person_action("unblock", _to), do: "The Director unblocked the ticket"
   defp person_action("restart", _to), do: "The Director restarted the ticket"
+  defp person_action("restart_host", _to), do: "The Director asked to restart the host"
+  defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")
   defp person_action("remove_dependency", on), do: "The Director removed the ticket's dependency on " <> (on || "a ticket")
@@ -874,4 +880,12 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp map_or_empty(map) when is_map(map), do: map
   defp map_or_empty(_value), do: %{}
+
+  defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"
+  defp host_vm_step_title("recreate", _by), do: "Host recreate asked by Symphony"
+  defp host_vm_step_title(_step, "director"), do: "Host restart asked by you"
+  defp host_vm_step_title(_step, _by), do: "Host restart asked by Symphony"
+
+  defp host_vm_failure_title("recreate"), do: "Host recreate failed"
+  defp host_vm_failure_title(_step), do: "Host restart failed"
 end

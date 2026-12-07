@@ -25,6 +25,10 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @silent_after_seconds 180
 
   @type host_kind :: :linux | :macos
+
+  @doc "How long a host may go without reporting before it is silent, in seconds."
+  @spec silent_after_seconds() :: pos_integer()
+  def silent_after_seconds, do: @silent_after_seconds
   @type refusal :: :no_host | :no_free_slot
 
   @doc """

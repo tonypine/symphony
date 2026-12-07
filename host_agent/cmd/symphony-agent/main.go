@@ -2,6 +2,11 @@
 // as a systemd service with the channel's address and an enrolment token in /etc/symphony-agent/;
 // on a macOS host it is a launchd daemon, and runs no environments.
 //
+// On a Windows machine it is the symphony-agent service the installer makes (Symphony serves it at
+// /agent/install/windows), with the address and token in C:\ProgramData\Symphony\agent: it enrols
+// as a machine and owns the machine's host VM in Hyper-V (agent.RunMachine), and serves its status
+// page on 127.0.0.1 only. `symphony-agent tray` is the machine's tray icon, started at every login.
+//
 // `symphony-agent as-user <uid> <gid> -- <program> [arguments...]` is its own helper on macOS: it
 // starts a sandbox's runner and the desktop jobs as their user (macuser.ExecAsUser).
 package main
@@ -9,22 +14,22 @@ package main
 import (
 	"context"
 	"flag"
+	"io"
 	"log"
 	"os"
-	"os/signal"
+	"path/filepath"
 	"runtime"
-	"syscall"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/agent"
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
-	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
-	"github.com/tonypine/symphony/host_agent/internal/sandbox"
-	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
-	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
+	"github.com/tonypine/symphony/host_agent/internal/service"
+	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/tray"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
@@ -32,14 +37,24 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "as-user" {
-		err := macuser.ExecAsUser(os.Args[2:])
+		err := execAsUser(os.Args[2:])
 		os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(126)
 	}
-	configDir := flag.String("config-dir", "/etc/symphony-agent", "where cloud-init wrote url and enrolment-token")
-	stateDir := flag.String("state-dir", "/var/lib/symphony-agent", "where the agent keeps its identity and projects")
+	if len(os.Args) > 1 && os.Args[1] == "tray" {
+		if err := tray.Run(windowsLogPath()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	windows := runtime.GOOS == "windows"
+	configDir := flag.String("config-dir", choose(windows, windowsData("agent"), "/etc/symphony-agent"), "where cloud-init (or the Windows installer) wrote url and enrolment-token")
+	stateDir := flag.String("state-dir", choose(windows, windowsData(`agent\state`), "/var/lib/symphony-agent"), "where the agent keeps its identity and projects")
 	interval := flag.Duration("interval", 30*time.Second, "time between passes")
 	maxSlots := flag.Int("max-slots", 4, "the most tickets' sandboxes the host takes at once")
+	asMachine := flag.Bool("machine", windows, "run as a machine that owns a Hyper-V host VM (Windows)")
+	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start)")
+	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -48,49 +63,94 @@ func main() {
 		return
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	logger := log.New(os.Stderr, "", 0)
-	proxy := egress.New(logger)
-	defer proxy.Close()
-	a := &agent.Agent{
-		ConfigDir:       *configDir,
-		StateDir:        *stateDir,
-		Interval:        *interval,
-		Version:         version,
-		Hostname:        os.Hostname,
-		Docker:          apply.Docker,
-		Machine:         machine.New(),
-		Sandboxes:       sandboxes(proxy, logger),
-		MaxSlots:        *maxSlots,
-		HostKind:        capacity.HostKind(runtime.GOOS),
-		EnvironmentsOff: runtime.GOOS == "darwin",
-		Log:             logger,
-	}
-	if err := a.Run(ctx); err != nil {
-		logger.Fatal(err)
+	err := service.Run(func(ctx context.Context) error {
+		if *asMachine {
+			return runMachine(ctx, *configDir, *stateDir, *vmDir, *logPath, *interval)
+		}
+		logger := log.New(os.Stderr, "", 0)
+		proxy := egress.New(logger)
+		defer proxy.Close()
+		a := &agent.Agent{
+			ConfigDir:       *configDir,
+			StateDir:        *stateDir,
+			Interval:        *interval,
+			Version:         version,
+			Hostname:        os.Hostname,
+			Docker:          apply.Docker,
+			Machine:         machine.New(),
+			Sandboxes:       sandboxes(proxy, logger),
+			MaxSlots:        *maxSlots,
+			HostKind:        capacity.HostKind(runtime.GOOS),
+			EnvironmentsOff: runtime.GOOS == "darwin",
+			Log:             logger,
+		}
+		return a.Run(ctx)
+	})
+	if err != nil {
+		log.Fatal(err)
 	}
 }
 
-// sandboxes is the sandbox driver of the host's kind: Docker on Linux, a user per sandbox on macOS,
-// none elsewhere.
-func sandboxes(proxy *egress.Proxy, logger *log.Logger) sandbox.Driver {
-	switch runtime.GOOS {
-	case "linux":
-		return docker.New(proxy)
-	case "darwin":
-		executable, err := os.Executable()
+// runMachine is a machine's agent: it owns the host VM in Hyper-V, logs to logPath and to its status
+// board, and serves the status page on the loopback only.
+func runMachine(ctx context.Context, configDir, stateDir, vmDir, logPath string, interval time.Duration) error {
+	board := status.NewBoard(version)
+	var output io.Writer = os.Stderr
+	if logPath != "" {
+		file, err := openLog(logPath)
 		if err != nil {
-			logger.Printf("no sandboxes: the agent's own path: %v", err)
-			return nil
+			return err
 		}
-		jobs := &desktop.Jobs{Lock: &desktop.Lock{Path: desktop.DefaultLockPath, Holder: "symphony-agent"}}
-		// /var/run is emptied at boot: the lock file is made at start, so a QA pass, not root, finds it.
-		if err := jobs.Lock.Ensure(); err != nil {
-			logger.Printf("the desktop lock file: %v", err)
-		}
-		return macuser.New(proxy, jobs, executable, logger)
+		defer file.Close()
+		output = file
 	}
-	return nil
+	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
+	go func() {
+		if err := board.Serve(ctx, status.Address); err != nil {
+			logger.Printf("status page: %v", err)
+		}
+	}()
+	a := &agent.Agent{
+		ConfigDir: configDir,
+		StateDir:  stateDir,
+		Interval:  interval,
+		Version:   version,
+		Hostname:  os.Hostname,
+		Machine:   machine.New(),
+		Kind:      "machine",
+		VM:        hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"}),
+		Board:     board,
+		Log:       logger,
+	}
+	return a.Run(ctx)
+}
+
+// openLog appends to the log at path, starting it afresh (the old one kept beside it as .1) past
+// 10 MB.
+func openLog(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(path); err == nil && info.Size() > 10<<20 {
+		_ = os.Rename(path, path+".1")
+	}
+	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+}
+
+// windowsData is a folder under C:\ProgramData\Symphony.
+func windowsData(name string) string {
+	root := os.Getenv("ProgramData")
+	if root == "" {
+		root = `C:\ProgramData`
+	}
+	return root + `\Symphony\` + name
+}
+
+func windowsLogPath() string { return windowsData(`logs\agent.log`) }
+
+func choose(condition bool, yes, no string) string {
+	if condition {
+		return yes
+	}
+	return no
 }

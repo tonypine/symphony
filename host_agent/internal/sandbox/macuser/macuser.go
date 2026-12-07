@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package macuser is the macOS host's sandbox driver. macOS has no containers: a ticket's sandbox is
 // a user account, symphony-run-<ticket>, hidden, not an admin, with no password (it never logs in),
 // whose home folder (0700) is the ticket's workspace. Each run's runner starts as that user in its

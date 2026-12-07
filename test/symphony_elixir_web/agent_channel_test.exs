@@ -189,6 +189,55 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     assert AgentCredential.init([]) == []
   end
 
+  describe "a machine" do
+    setup do
+      %{"token" => token, "windows_command" => command} = mint(%{owner_id: "pac_owned"}) |> json_response(200)
+      assert command =~ "/agent/install/windows"
+      assert command =~ "-Token '#{token}'"
+      enrolment = %{token: token, name: "tony-pc", agent_version: "0.3.0", kind: "machine"}
+      %{"host_id" => machine_id, "agent_credential" => credential} = post_json("/agent/enrol", enrolment) |> json_response(200)
+      %{machine_id: machine_id, credential: credential}
+    end
+
+    test "asks for its host VM's cloud-init, and reads the VM back with each report", %{machine_id: machine_id, credential: credential} do
+      report = %{status: "live", services: %{}, machine: %{vcpu: 12}, host_vm: %{state: "Off"}}
+      assert %{"host_id" => ^machine_id, "host_vm" => nil} = post_json("/agent/report", report, credential) |> json_response(200)
+
+      assert %{"host_id" => host_id, "user_data" => "#cloud-config\n" <> _rest} =
+               post_json("/agent/host_vm/enrolment", %{agent_url: "http://192.168.1.20:4000/agent"}, credential) |> json_response(200)
+
+      assert %{"host_vm" => %{"host_id" => ^host_id, "name" => "symphony-host", "status" => nil}} = post_json("/agent/report", report, credential) |> json_response(200)
+
+      hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
+      assert %{"kind" => "machine", "status" => nil} = Enum.find(hosts["hosts"], &(&1["id"] == machine_id))
+      assert %{"machine_id" => ^machine_id, "kind" => "host", "recovery" => nil} = Enum.find(hosts["hosts"], &(&1["id"] == host_id))
+    end
+
+    test "the contract machine report is accepted, its host VM kept and its failed restart recorded", %{machine_id: machine_id, credential: credential} do
+      {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine_id)
+      {:ok, _} = Infrastructure.recover_host_vm(host_vm.id, :restart, "director")
+      assert %{"host_id" => ^machine_id} = post_json("/agent/report", contract("machine_report.json"), credential) |> json_response(200)
+      hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
+
+      assert %{"last_report" => %{"host_vm" => %{"state" => "Running", "guest_reachable" => true, "address" => "192.168.231.10"} = kept}} =
+               Enum.find(hosts["hosts"], &(&1["id"] == machine_id))
+
+      refute Map.has_key?(kept, "last_command")
+      assert %{"status" => "Restart failed"} = Enum.find(hosts["hosts"], &(&1["id"] == host_vm.id))
+    end
+
+    test "only a machine has a host VM", %{} do
+      %{"agent_credential" => credential} = enrolled!()
+      assert %{"error" => %{"code" => "not_a_machine"}} = post_json("/agent/host_vm/enrolment", %{}, credential) |> json_response(422)
+    end
+  end
+
+  test "the Windows installer is served to anyone, as PowerShell" do
+    conn = build_conn() |> get("/agent/install/windows")
+    assert response(conn, 200) =~ "[Parameter(Mandatory = $true)][string]$Token"
+    assert ["text/plain" <> _rest] = Plug.Conn.get_resp_header(conn, "content-type")
+  end
+
   describe "the binary" do
     @describetag :tmp_dir
 

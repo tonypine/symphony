@@ -69,3 +69,31 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		t.Fatalf("report = %s", encoded)
 	}
 }
+
+func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
+	report := Report{
+		Status:         StatusLive,
+		Services:       map[string]string{},
+		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: 8, RAMUsedMB: 20480, DiskUsedGB: 210},
+		AgentVersion:   "0.3.0",
+		AgentStartedAt: "2026-12-07T09:00:00Z",
+		HostVM: &HostVM{
+			State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
+			LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
+		},
+	}
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(contract(t, "machine_report.json"), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("report = %s", encoded)
+	}
+}

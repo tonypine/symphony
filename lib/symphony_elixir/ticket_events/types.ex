@@ -240,7 +240,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   module (`SymphonyElixir.Infrastructure`), an account added or removed, an account's credential
   checked by its driver (the result, `ok` or `refused`, the reason of a refusal and, for a domain
   account, the zones it sees), an enrolment token minted,
-  a host enrolled, an environment saved as a new revision, a secret put. Their payloads carry ids
+  a host enrolled, a machine's host VM added, a step of its recovery (restart or recreate, by
+  Symphony or the Director, with the runs a recreate loses) and its end, an environment saved as a
+  new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 
   `conductor.update` and `conductor.instructions` are machine-only: what the Conductor's turn at a
@@ -330,7 +332,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -762,7 +764,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
           kind: {:enum, ~w(done released)},
           label: :string,
           run_stopped: :boolean,
-          reason: :string
+          reason: :string,
+          host_id: :string
         ] ++
           @signal,
       idempotency: :writer
@@ -1175,6 +1178,34 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [host_report_id: :string, host_id: :string, status: {:enum, ~w(live applying failed)}],
       optional: [host_manifest_id: :string, environment_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_recovery" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, by: {:enum, ~w(symphony director)}, reason: :string],
+      optional: [lost_run_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_step_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_recovered" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, step: {:enum, ~w(restart recreate)}],
+      optional: @signal,
       idempotency: :writer
     },
     "infrastructure.secret_put" => %{
