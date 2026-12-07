@@ -194,6 +194,20 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   end
 
   describe "the control API" do
+    test "the Director restarts or recreates a host VM through its machine; a host with none is refused" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"])
+
+      assert %{"host" => %{"recovery" => %{"step" => "restart", "by" => "director"}}} = ok!("/hosts/#{host.id}/restart", %{})
+      assert %{"host" => %{"recovery" => %{"step" => "recreate"}}} = ok!("/hosts/#{host.id}/recreate", %{})
+      assert %{"error" => %{"code" => "no_machine"}} = "/hosts/#{machine["id"]}/restart" |> control(%{}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_host"}} = "/hosts/hst_none/recreate" |> control(%{}) |> json_response(422)
+
+      # The machine never reported: nothing can act yet, and the host says so.
+      assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+    end
+
     test "refuses every write without the control token" do
       routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments"]
 

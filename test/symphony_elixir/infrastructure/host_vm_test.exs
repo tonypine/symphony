@@ -1,0 +1,245 @@
+defmodule SymphonyElixir.Infrastructure.HostVmTest do
+  # A machine's agent owns its host VM; Symphony decides its recovery from what both report
+  # (SymphonyElixir.Infrastructure.HostVm), and the machine's agent carries it out.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    :ok
+  end
+
+  @now ~U[2026-12-07 12:00:00Z]
+
+  defp ago(seconds), do: @now |> DateTime.add(-seconds) |> DateTime.to_iso8601()
+
+  defp machine!(name \\ "tony-pc") do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: machine}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.3.0", kind: "machine"})
+    machine
+  end
+
+  defp host_vm!(machine) do
+    {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id)
+    host
+  end
+
+  defp set!(host, changes) do
+    {:ok, host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host.id, changes, DateTime.utc_now()), do: {:ok, host, []} end)
+    host
+  end
+
+  defp get(host), do: Store.read(fn -> Store.get(Host, host.id) end)
+
+  defp machine_report(host_vm \\ %{}) do
+    %{
+      "status" => "live",
+      "services" => %{},
+      "machine" => %{"vcpu" => 12},
+      "agent_version" => "0.3.0",
+      "host_vm" => Map.merge(%{"state" => "Running", "heartbeat" => "OkApplicationsUnknown", "guest_reachable" => false, "address" => "192.168.231.10"}, host_vm)
+    }
+  end
+
+  defp event_types, do: Enum.map(Infrastructure.events(), & &1.type)
+
+  describe "a machine and its host VM" do
+    test "a machine enrols as one; its host VM is its child, enrolled by cloud-init with a token of its own" do
+      machine = machine!()
+      assert machine.kind == "machine"
+
+      assert {:ok, %{host: host, user_data: user_data}} = Infrastructure.enrol_host_vm(machine.id, agent_url: "http://192.168.1.20:4000/agent")
+      assert %{name: "symphony-host", machine_id: machine_id, kind: "host", provider_account_id: "pac_owned", created_by: "symphony"} = host
+      assert machine_id == machine.id
+      assert String.starts_with?(user_data, "#cloud-config\n")
+      assert user_data =~ ~s(content: "http://192.168.1.20:4000/agent")
+      [_, token] = Regex.run(~r{/etc/symphony-agent/enrolment-token\n    permissions: "0600"\n    content: "([^"]+)"}, user_data)
+
+      assert {:ok, %{host: enrolled}} = Infrastructure.enrol_host(token, %{name: "symphony-host", agent_version: "0.3.0"})
+      assert enrolled.id == host.id
+
+      # A recreate asks again: the same child, a new token.
+      assert {:ok, %{host: again, user_data: other}} = Infrastructure.enrol_host_vm(machine.id)
+      assert again.id == host.id
+      refute other == user_data
+      assert Enum.count(Infrastructure.list_hosts()) == 2
+      assert HostVm.host_vm(machine.id).id == host.id
+      assert "infrastructure.host_vm_added" in event_types()
+    end
+
+    test "only a machine has a host VM" do
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "lab", kind: "nonsense"})
+      assert host.kind == "host"
+      assert {:error, :not_a_machine} = Infrastructure.enrol_host_vm(host.id)
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.enrol_host_vm("hst_none")
+      assert HostVm.host_vm("hst_none") == nil
+    end
+  end
+
+  describe "recovery decisions" do
+    defp pair(machine_seconds, host_seconds, recovery \\ nil) do
+      machine = %{kind: "machine", last_reported_at: machine_seconds && ago(machine_seconds), created_at: ago(3_600)}
+      reported_at = host_seconds && ago(host_seconds)
+      host = %{kind: "host", machine_id: "hst_m", last_reported_at: reported_at, recovery: recovery, created_at: ago(3_600)}
+      {machine, host}
+    end
+
+    test "a silent host whose machine reports is restarted, once per silence" do
+      {machine, host} = pair(10, 200)
+      assert HostVm.decide(machine, host, @now) == :restart
+
+      {machine, host} = pair(10, 400, %{"step" => "restart", "at" => ago(120)})
+      assert HostVm.decide(machine, host, @now) == :none
+    end
+
+    test "still silent after the boot window, it is recreated once, then Symphony waits" do
+      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(301)})
+      assert HostVm.decide(machine, host, @now) == :recreate
+
+      {machine, host} = pair(10, 9_000, %{"step" => "recreate", "at" => ago(3_000)})
+      assert HostVm.decide(machine, host, @now) == :none
+    end
+
+    test "a host that reports, or a silent machine, takes no action" do
+      {machine, host} = pair(10, 30)
+      assert HostVm.decide(machine, host, @now) == :none
+
+      {machine, host} = pair(200, 900)
+      assert HostVm.decide(machine, host, @now) == :none
+
+      {machine, host} = pair(nil, nil)
+      assert HostVm.decide(machine, host, @now) == :none
+    end
+
+    test "a host VM that never reported is given its first boot, from when it was made" do
+      {machine, host} = pair(10, nil)
+      assert HostVm.decide(machine, host, @now) == :restart
+      assert HostVm.decide(machine, %{host | created_at: ago(600)}, @now) == :none
+    end
+
+    test "the status a person reads" do
+      {machine, host} = pair(200, 900)
+      assert HostVm.status(host, machine, @now) == "Machine offline"
+      assert HostVm.status(machine, nil, @now) == "Machine offline"
+
+      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(10)})
+      assert HostVm.status(host, machine, @now) == "Restarting host"
+      assert HostVm.status(machine, nil, @now) == nil
+
+      {machine, host} = pair(10, 900, %{"step" => "recreate", "at" => ago(10)})
+      assert HostVm.status(host, machine, @now) == "Recreating host"
+
+      {machine, host} = pair(10, 10)
+      assert HostVm.status(host, machine, @now) == nil
+      assert HostVm.status(%{kind: "host", last_reported_at: ago(10)}, nil, @now) == nil
+    end
+  end
+
+  describe "recovery from reports" do
+    test "a machine's report while its host VM is silent restarts the VM: on the ledger, on the machine's stream" do
+      machine = machine!()
+      host = machine |> host_vm!() |> set!(%{last_reported_at: DateTime.utc_now() |> DateTime.add(-400) |> DateTime.to_iso8601()})
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+
+      assert {:ok, reported} = Infrastructure.report_host(machine.id, machine_report())
+      assert reported.last_report["host_vm"] == %{"state" => "Running", "heartbeat" => "OkApplicationsUnknown", "guest_reachable" => false, "address" => "192.168.231.10"}
+
+      host_id = host.id
+      assert_receive {CommandStream, :command, %{type: "vm.restart", host_id: ^host_id, reason: reason}}
+      assert reason =~ "has not reported"
+      assert %{"step" => "restart", "by" => "symphony"} = get(host).recovery
+      assert Infrastructure.host_status(get(host)) == "Restarting host"
+
+      # The next report is within the same silence: no second restart.
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      refute_receive {CommandStream, :command, %{type: "vm.restart"}}, 50
+
+      [event] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_recovery"))
+      assert %{host_id: ^host_id, step: "restart", by: "symphony"} = event.payload
+
+      # Past the boot window, still silent: recreated, with the runs it held recorded as lost.
+      :ok = RunStore.put_run_spec("run-lost", %{run_id: "run-lost", host_id: host.id})
+      set!(host, %{recovery: %{"step" => "restart", "at" => DateTime.utc_now() |> DateTime.add(-301) |> DateTime.to_iso8601(), "by" => "symphony"}})
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      assert_receive {CommandStream, :command, %{type: "vm.recreate", host_id: ^host_id}}
+      assert Infrastructure.host_status(get(host)) == "Recreating host"
+      recreate = Enum.find(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_recovery" and &1.payload.step == "recreate"))
+      assert recreate.payload.lost_run_ids == ["run-lost"]
+
+      # The recreated VM's agent reports: the recovery is over.
+      {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "agent_started_at" => DateTime.to_iso8601(DateTime.utc_now())})
+      assert get(host).recovery == nil
+      assert "infrastructure.host_recovered" in event_types()
+      assert Infrastructure.host_status(get(host)) == nil
+    end
+
+    test "a report from the agent that was running before the step does not end the recovery" do
+      machine = machine!()
+      host = machine |> host_vm!()
+      {:ok, _} = Infrastructure.recover_host_vm(host.id, :restart, "director")
+      assert %{"by" => "director"} = get(host).recovery
+
+      before = DateTime.utc_now() |> DateTime.add(-600) |> DateTime.to_iso8601()
+      {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "agent_started_at" => before})
+      assert get(host).recovery["step"] == "restart"
+
+      # A start time that is not a time is no proof the agent restarted.
+      {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "agent_started_at" => "soon"})
+      assert get(host).recovery["step"] == "restart"
+
+      # An agent that does not say when it started ends it on its first report.
+      {:ok, _} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}})
+      assert get(host).recovery == nil
+    end
+
+    test "a machine with no host VM yet, or one that reports, triggers nothing" do
+      machine = machine!()
+      assert {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      host = machine |> host_vm!() |> set!(%{last_reported_at: DateTime.to_iso8601(DateTime.utc_now())})
+      assert {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      assert get(host).recovery == nil
+    end
+
+    test "the Director restarts or recreates a host VM through the same path; a host with no machine is refused" do
+      machine = machine!()
+      host = host_vm!(machine)
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      host_id = host.id
+
+      assert {:ok, %{recovery: %{"step" => "recreate", "by" => "director"}}} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
+      assert_receive {CommandStream, :command, %{type: "vm.recreate", host_id: ^host_id, reason: "The Director asked to recreate the host."}}
+
+      assert {:error, :no_machine} = Infrastructure.recover_host_vm(machine.id, :restart, "director")
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.recover_host_vm("hst_none", :restart, "director")
+    end
+
+    test "a report's host_vm keeps only what it knows" do
+      machine = machine!()
+      {:ok, reported} = Infrastructure.report_host(machine.id, machine_report(%{"secret" => "x", "state" => 3}))
+      refute Map.has_key?(reported.last_report["host_vm"], "secret")
+      refute Map.has_key?(reported.last_report["host_vm"], "state")
+
+      {:ok, reported} = Infrastructure.report_host(machine.id, Map.put(machine_report(), "host_vm", "nonsense"))
+      refute Map.has_key?(reported.last_report, "host_vm")
+    end
+
+    test "a host VM's summary for its machine: its status, last report and runs" do
+      machine = machine!()
+      assert Infrastructure.host_vm_summary(machine.id) == nil
+      host = host_vm!(machine)
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      set!(host, %{last_reported_at: at, last_report: %{"capacity" => %{"host_kind" => "linux", "slots_total" => 4, "slots_used" => 2}}})
+
+      assert Infrastructure.host_vm_summary(machine.id) == %{host_id: host.id, name: "symphony-host", last_reported_at: at, status: nil, slots_used: 2}
+    end
+  end
+
+  test "the Entity keeps the new fields" do
+    assert [:kind, :machine_id, :recovery] -- Host.fields() == []
+    assert %{kind: nil} = Entity.new(Host, %{}, @now)
+  end
+end

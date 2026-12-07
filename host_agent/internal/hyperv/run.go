@@ -1,0 +1,77 @@
+package hyperv
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// PowerShell runs scripts with Windows PowerShell (Path, `powershell.exe` by default), the script
+// on its standard input, never on its command line.
+type PowerShell struct {
+	Path string
+}
+
+// Run runs script and answers its output; a script that fails answers its output's last lines.
+func (p PowerShell) Run(ctx context.Context, script string) (string, error) {
+	path := p.Path
+	if path == "" {
+		path = "powershell.exe"
+	}
+	command := exec.CommandContext(ctx, path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-")
+	command.Stdin = strings.NewReader(script + "\n")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return string(output), fmt.Errorf("%w: %s", err, tail(string(output), 2000))
+	}
+	return string(output), nil
+}
+
+func tail(text string, size int) string {
+	text = strings.TrimSpace(text)
+	if len(text) > size {
+		return text[len(text)-size:]
+	}
+	return text
+}
+
+// Download fetches image to path, through path.part, and keeps it only when its SHA-256 matches.
+func Download(ctx context.Context, image Image, path string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, image.URL, nil)
+	if err != nil {
+		return err
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: %d", image.URL, response.StatusCode)
+	}
+	part := path + ".part"
+	file, err := os.Create(part)
+	if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	_, err = io.Copy(io.MultiWriter(file, hash), response.Body)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(part)
+		return err
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); got != image.SHA256 {
+		os.Remove(part)
+		return fmt.Errorf("%s: SHA-256 %s, want %s", image.URL, got, image.SHA256)
+	}
+	return os.Rename(part, path)
+}

@@ -5,14 +5,16 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   them: a record shows a secret's id (`*_secret_id`), never its value.
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
-      GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories]}
+      GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
 
       POST /api/v1/control/infrastructure/provider_accounts            {kind, provider_id, name, default_region?, credentials, zones?, require_accepted_check?} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/check  {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
-      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data"}
-      POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?} -> {"host": host, "agent_credential"}
+      POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data", "windows_command"}
+      POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
+      POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
+      POST /api/v1/control/infrastructure/hosts/:id/recreate           {} -> {"host": host}: the Director recreates it
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
 
   `kind` is `host` (an account at a host provider: Magalu, Locaweb, Owned) or `domain` (an account at a
@@ -67,7 +69,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do
-    hosts = for host <- Infrastructure.list_hosts(), do: Payload.host(host, Infrastructure.repositories_on_host(host.id))
+    hosts = for host <- Infrastructure.list_hosts(), do: Payload.host(host, Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
     json(conn, %{hosts: hosts})
   end
 
@@ -116,8 +118,23 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec enrol_host(Conn.t(), map()) :: Conn.t()
   def enrol_host(conn, params) do
     with {:ok, token} <- field(params, "token"),
-         {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, Map.take(params, ~w(name ingress_mode agent_version))) do
+         {:ok, %{host: host, agent_credential: credential}} <- Infrastructure.enrol_host(token, Map.take(params, ~w(name ingress_mode agent_version kind))) do
       {:ok, %{host: Payload.host(host), agent_credential: credential}}
+    end
+    |> answer(conn)
+  end
+
+  # The Director's Restart and Recreate of a host VM: the same step Symphony takes for a silent one
+  # (`Infrastructure.recover_host_vm/3`), carried out by its machine's agent.
+  @spec restart_host(Conn.t(), map()) :: Conn.t()
+  def restart_host(conn, %{"id" => id}), do: recover_host(conn, id, :restart)
+
+  @spec recreate_host(Conn.t(), map()) :: Conn.t()
+  def recreate_host(conn, %{"id" => id}), do: recover_host(conn, id, :recreate)
+
+  defp recover_host(conn, id, step) do
+    with {:ok, host} <- Infrastructure.recover_host_vm(id, step, "director") do
+      {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)
   end

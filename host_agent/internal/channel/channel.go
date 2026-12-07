@@ -43,10 +43,14 @@ type Enrolment struct {
 	Credential string `json:"agent_credential"`
 }
 
-// Enrol trades the cloud-init token for the host and its credential, once.
-func (c *Client) Enrol(ctx context.Context, token, name, version string) (Enrolment, error) {
+// Enrol trades the cloud-init token for the host and its credential, once. kind is "machine" for
+// a machine's agent (a Windows PC that owns a host VM), empty for a host's.
+func (c *Client) Enrol(ctx context.Context, token, name, version, kind string) (Enrolment, error) {
 	var enrolment Enrolment
 	body := map[string]string{"token": token, "name": name, "agent_version": version}
+	if kind != "" {
+		body["kind"] = kind
+	}
 	err := c.do(ctx, http.MethodPost, "/enrol", body, false, &enrolment)
 	return enrolment, err
 }
@@ -78,9 +82,43 @@ func (c *Client) RunSecret(ctx context.Context, runID, name string) (string, err
 	return answer.Value, err
 }
 
+// ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its
+// host VM (nil before the VM's host is made).
+type ReportAnswer struct {
+	HostVM *HostVMSummary `json:"host_vm"`
+}
+
+// HostVMSummary is the machine's host VM as Symphony sees it: its host, its status beside its
+// heartbeat ("Restarting host", "Recreating host"; empty when none), when its agent last reported
+// and the run slots it holds.
+type HostVMSummary struct {
+	HostID         string `json:"host_id"`
+	Name           string `json:"name"`
+	Status         string `json:"status"`
+	LastReportedAt string `json:"last_reported_at"`
+	SlotsUsed      int    `json:"slots_used"`
+}
+
 // Report sends one pass's report.
-func (c *Client) Report(ctx context.Context, report manifest.Report) error {
-	return c.do(ctx, http.MethodPost, "/report", report, true, nil)
+func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnswer, error) {
+	var answer ReportAnswer
+	err := c.do(ctx, http.MethodPost, "/report", report, true, &answer)
+	return answer, err
+}
+
+// HostVMEnrolment is the cloud-init user data a machine's host VM boots with: it installs the host
+// agent with a fresh enrolment token for the VM's host.
+type HostVMEnrolment struct {
+	HostID   string `json:"host_id"`
+	UserData string `json:"user_data"`
+}
+
+// HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a new VM or a
+// recreated one.
+func (c *Client) HostVMEnrolment(ctx context.Context) (HostVMEnrolment, error) {
+	var enrolment HostVMEnrolment
+	err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", map[string]string{}, true, &enrolment)
+	return enrolment, err
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, authorized bool, answer any) error {

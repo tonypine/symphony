@@ -17,7 +17,13 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     path = Path.join(tmp_dir, "symphony-agent-linux-arm64")
     File.write!(path, "binary")
     assert AgentBinary.path("arm64") == {:ok, path}
-    assert AgentBinary.arches() == ["amd64", "arm64", "darwin-arm64"]
+    assert AgentBinary.arches() == ["amd64", "arm64", "darwin-arm64", "windows-amd64"]
+  end
+
+  test "a Windows machine's binary answers for windows-amd64", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "symphony-agent-windows-amd64.exe")
+    File.write!(path, "MZ")
+    assert AgentBinary.path("windows-amd64") == {:ok, path}
   end
 
   test "a macOS host's binary answers for darwin-arm64, apart from Linux's arm64", %{tmp_dir: tmp_dir} do

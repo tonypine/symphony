@@ -35,6 +35,11 @@ type symphony struct {
 	secrets  []string
 	commands string
 	acks     []string
+	// kind is what the agent enrolled as; hostVM is the report's answer for a machine, and
+	// vmEnrolments counts the host VM's enrolments.
+	kind         string
+	hostVM       string
+	vmEnrolments int
 }
 
 func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +64,7 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.enrolled++
+		s.kind = body["kind"]
 		_, _ = w.Write([]byte(`{"host_id":"hst_1","agent_credential":"agc_1.secret"}`))
 		return
 	}
@@ -76,12 +82,19 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.secrets = append(s.secrets, name)
 		_, _ = w.Write([]byte(`{"value":"pw"}`))
+	case "/agent/host_vm/enrolment":
+		s.vmEnrolments++
+		_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n"}`))
 	case "/agent/commands/41/ack", "/agent/commands/42/ack":
 		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":
 		var report manifest.Report
 		_ = json.NewDecoder(r.Body).Decode(&report)
 		s.reports = append(s.reports, report)
+		if s.hostVM != "" {
+			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{}`))
 	}
 }
@@ -142,7 +155,7 @@ func TestTheAgentEnrolsOnceThenConvergesAndReports(t *testing.T) {
 	if applying.Status != "applying" || applying.HostManifestID != "hmf_1" {
 		t.Fatalf("first = %+v", applying)
 	}
-	if live.Status != "live" || live.Services["cycle-dev/redis"] != "healthy" || live.Machine.VCPU != 4 || live.AgentVersion != "0.1.0" {
+	if live.Status != "live" || live.Services["cycle-dev/redis"] != "healthy" || live.Machine.VCPU != 4 || live.AgentVersion != "0.1.0" || live.AgentStartedAt == "" || live.HostVM != nil {
 		t.Fatalf("second = %+v", live)
 	}
 	// The second pass of the same manifest says nothing new and reads no secret again.

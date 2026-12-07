@@ -38,6 +38,8 @@ defmodule SymphonyElixir.Infrastructure do
     Host,
     HostManifest,
     HostReport,
+    HostVm,
+    MachineInstaller,
     Provider,
     ProviderAccount,
     Secret,
@@ -107,10 +109,17 @@ defmodule SymphonyElixir.Infrastructure do
   @type error :: {:error, term()}
 
   @typedoc """
-  A minted enrolment token: the token, answered once, its secret's id, its expiry and the cloud-init
-  user-data that carries it to the machine (`enrolment_user_data/2`).
+  A minted enrolment token: the token, answered once, its secret's id, its expiry, the cloud-init
+  user-data that carries it to a Linux machine (`enrolment_user_data/2`) and the PowerShell command
+  that installs the agent on a Windows machine with it (`SymphonyElixir.Infrastructure.MachineInstaller`).
   """
-  @type enrolment_token :: %{token: String.t(), secret_id: String.t(), expires_at: String.t(), user_data: String.t()}
+  @type enrolment_token :: %{
+          token: String.t(),
+          secret_id: String.t(),
+          expires_at: String.t(),
+          user_data: String.t(),
+          windows_command: String.t()
+        }
 
   @typedoc """
   What cloud-init carries besides the token: the agent channel's address and, when a network account
@@ -228,6 +237,33 @@ defmodule SymphonyElixir.Infrastructure do
     end)
   end
 
+  @doc """
+  The host VM of machine `machine_id` (`SymphonyElixir.Infrastructure.HostVm`), made the first time,
+  with the cloud-init user-data its disk boots with to enrol as it. `opts`: `agent_url`, as
+  `mint_enrolment_token/2` takes it.
+  """
+  @spec enrol_host_vm(String.t(), keyword()) :: {:ok, %{host: record(), user_data: String.t()}} | error()
+  def enrol_host_vm(machine_id, opts \\ []) when is_binary(machine_id), do: HostVm.enrol(machine_id, opts)
+
+  @doc """
+  Restarts or recreates host VM `host_id` (`step`, `:restart` or `:recreate`) through its machine,
+  as `by` (`symphony` or `director`) asks: recorded on the host and its ledger, then sent to the
+  machine's command stream.
+  """
+  @spec recover_host_vm(String.t(), HostVm.step(), String.t()) :: {:ok, record()} | error()
+  def recover_host_vm(host_id, step, by) when is_binary(host_id), do: HostVm.recover(host_id, step, by, now())
+
+  @doc """
+  The status a person reads for `host` beside its heartbeat: "Machine offline", "Restarting host",
+  "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  """
+  @spec host_status(record()) :: String.t() | nil
+  def host_status(host) when is_map(host), do: HostVm.status(host)
+
+  @doc "What machine `machine_id` reads of its host VM with each report: nil before it has one."
+  @spec host_vm_summary(String.t()) :: map() | nil
+  def host_vm_summary(machine_id) when is_binary(machine_id), do: HostVm.summary(machine_id)
+
   @doc "Creates a host at a provider through its driver: not yet."
   @spec create_host(String.t(), map()) :: error()
   def create_host(_account_id, _attrs), do: {:error, :not_yet}
@@ -252,7 +288,9 @@ defmodule SymphonyElixir.Infrastructure do
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
   `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}), the
   run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`), the
-  `error` when it failed and its `agent_version`.
+  `error` when it failed, its `agent_version` and when its agent started (`agent_started_at`). A
+  machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
+  `address`).
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
   services and the status, what Settings › Infrastructure shows, and the capacity a valid one
@@ -261,15 +299,18 @@ defmodule SymphonyElixir.Infrastructure do
   `infrastructure.host_reported` event, and settles the environments of its manifest: `live` sets
   each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
   with the error as its `cause`.
+
+  A host VM's report from an agent started after its recovery step ends the recovery; a machine's
+  report decides its host VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
   """
   @spec report_host(String.t(), map()) :: {:ok, record()} | error()
   def report_host(host_id, report) when is_binary(host_id) and is_map(report) do
     now = now()
 
-    with {:ok, report} <- read_report(report) do
-      fn -> record_report(host_id, report, now) end
-      |> Store.write()
-      |> drop_events()
+    with {:ok, report} <- read_report(report),
+         {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
+      if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, now)
+      {:ok, host}
     end
   end
 
@@ -300,7 +341,9 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
       user_data = enrolment_user_data(token, %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key})
-      {:ok, %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}}
+      windows_command = MachineInstaller.command(agent_url, token)
+      enrolment = %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}
+      {:ok, Map.put(enrolment, :windows_command, windows_command)}
     end
   end
 
@@ -757,7 +800,7 @@ defmodule SymphonyElixir.Infrastructure do
 
       {nil, %{} = account} ->
         with {:ok, name} <- name(attrs) do
-          fields = Map.merge(agent, %{name: name, provider_account_id: account.id, created_by: "person", ingress_mode: attr(attrs, :ingress_mode) || "tunnel"})
+          fields = Map.merge(agent, %{name: name, kind: host_kind(attrs), provider_account_id: account.id, created_by: "person", ingress_mode: attr(attrs, :ingress_mode) || "tunnel"})
           host = Entity.new(Host, fields, now)
           :ok = Store.insert(Host, host)
           {:ok, host}
@@ -767,6 +810,9 @@ defmodule SymphonyElixir.Infrastructure do
         {:error, {:unknown_owner, owner_id}}
     end
   end
+
+  # What an agent enrols as: a machine (a Windows PC that owns a host VM) when it says so, else a host.
+  defp host_kind(attrs), do: if(attr(attrs, :kind) == "machine", do: "machine", else: "host")
 
   # A key starting with "@" names no repository (`@symphony` is Symphony's own scope), so it opens no secret to a host.
   defp host_repositories(host_id) do
@@ -839,7 +885,9 @@ defmodule SymphonyElixir.Infrastructure do
          capacity: capacity(attr(report, :capacity)),
          host_manifest_id: text_or_nil(attr(report, :host_manifest_id)),
          error: text_or_nil(attr(report, :error)),
-         agent_version: text_or_nil(attr(report, :agent_version))
+         agent_version: text_or_nil(attr(report, :agent_version)),
+         agent_started_at: text_or_nil(attr(report, :agent_started_at)),
+         host_vm: HostVm.read_report(attr(report, :host_vm))
        }}
     else
       {:error, :invalid_report}
@@ -857,12 +905,14 @@ defmodule SymphonyElixir.Infrastructure do
           |> Map.put("services", report.services)
           |> Map.put("status", report.status)
           |> put_capacity(report.capacity)
+          |> put_present("host_vm", report.host_vm)
 
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)
-        heartbeat = %{last_reported_at: reported_at, last_report: last_report, agent_version: agent_version}
+        {recovered, recovery_events} = HostVm.end_recovery(host, report.agent_started_at, now)
+        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, agent_version: agent_version}, recovered)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
-        {:ok, host, report_events(host_id, report, now)}
+        {:ok, host, report_events(host_id, report, now) ++ recovery_events}
     end
   end
 

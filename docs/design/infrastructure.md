@@ -258,10 +258,21 @@ ticket's repository; a data-losing step is refused unless the call says `confirm
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
 host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`
-and `answer`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`); reachable only over the tailnet
+and `answer`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
 `capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
 `slots_used`: tickets with a sandbox on the host).
+
+**A machine and its host VM.** A Windows PC joins as a machine (`kind` `machine`) with a PowerShell
+one-liner (`GET /agent/install/windows`, run as administrator with the minted token): its agent is a Windows
+service that owns one Hyper-V host VM, built from the pinned Ubuntu cloud image with the cloud-init of
+`POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`, guest `.10`)
+and NAT, started with Windows. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
+runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
+a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
+recreated once (`vm.recreate`, its sandboxes recorded lost), then left until it reports. Each step is on the
+host's ledger, and the host reads `Restarting host`, `Recreating host` or `Machine offline`. A tray icon and a
+read-only status page on 127.0.0.1 show the machine's own view, Symphony unreachable included.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept
 across its runs, one runner per run. `run.start` (`spec`, `run_token`) makes the sandbox or finds it and

@@ -1,0 +1,281 @@
+// Package hyperv is a Windows machine's host VM, driven through Hyper-V's PowerShell cmdlets: the
+// machine's agent creates it from Ubuntu's cloud image with Symphony's cloud-init, gives it its own
+// internal switch with a fixed subnet and NAT (never the Default Switch, whose subnet changes at
+// every boot) and a static guest address, starts it with Windows, and restarts or recreates it when
+// Symphony says so.
+//
+// Every cmdlet goes through a Runner, so tests read the scripts a fake runner was given; nothing
+// here runs on a machine without Hyper-V.
+package hyperv
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The host VM's network: one fixed private /24 on the machine's own internal switch, NATed to the
+// machine's network. The machine holds the gateway; the guest always has the same address.
+const (
+	Subnet         = "192.168.231.0/24"
+	GatewayAddress = "192.168.231.1"
+	GuestAddress   = "192.168.231.10"
+	PrefixLength   = 24
+)
+
+// Image is a pinned cloud image: where it is and its SHA-256.
+type Image struct {
+	URL    string
+	SHA256 string
+}
+
+// Ubuntu is the pinned Ubuntu 24.04 cloud image the host VM is made from.
+var Ubuntu = Image{
+	URL:    "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img",
+	SHA256: "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
+}
+
+// Runner runs one PowerShell script and answers its output.
+type Runner interface {
+	Run(ctx context.Context, script string) (string, error)
+}
+
+// Fetcher downloads image to path, checked against its SHA-256.
+type Fetcher func(ctx context.Context, image Image, path string) error
+
+// State is what Hyper-V says of the VM: whether it exists, its state (Running, Off, ...), its
+// heartbeat integration service (OkApplicationsUnknown, LostCommunication, ...) and whether the
+// guest answers on its static address.
+type State struct {
+	Exists         bool   `json:"exists"`
+	State          string `json:"state"`
+	Heartbeat      string `json:"heartbeat"`
+	GuestReachable bool   `json:"guest_reachable"`
+}
+
+// VM is the machine's host VM.
+type VM struct {
+	Name   string
+	Switch string
+	NAT    string
+	// Dir holds the cloud image, the VM's disk and its cloud-init seed.
+	Dir            string
+	ProcessorCount int
+	MemoryGB       int
+	DiskGB         int
+	// QemuImg converts the cloud image (qcow2) into a VHDX Hyper-V reads.
+	QemuImg string
+	Image   Image
+	Run     Runner
+	Fetch   Fetcher
+	// Now names a seed's instance, so cloud-init runs again on a recreated disk.
+	Now func() time.Time
+}
+
+// New is the host VM `symphony-host` under dir: 6 CPUs, 16 GB, a 100 GB disk, on its own switch.
+func New(dir string, run Runner) *VM {
+	return &VM{
+		Name:           "symphony-host",
+		Switch:         "Symphony host",
+		NAT:            "symphony-host-nat",
+		Dir:            dir,
+		ProcessorCount: 6,
+		MemoryGB:       16,
+		DiskGB:         100,
+		QemuImg:        `C:\Program Files\qemu\qemu-img.exe`,
+		Image:          Ubuntu,
+		Run:            run,
+		Fetch:          Download,
+		Now:            time.Now,
+	}
+}
+
+// network is which of the VM's network pieces exist.
+type network struct {
+	Switch  bool `json:"switch"`
+	Address bool `json:"address"`
+	NAT     bool `json:"nat"`
+}
+
+// EnsureNetwork makes what is missing of the VM's switch, the machine's gateway address on it and
+// the NAT of its subnet, and leaves what exists.
+func (v *VM) EnsureNetwork(ctx context.Context) error {
+	output, err := v.Run.Run(ctx, fmt.Sprintf(`$switch = [bool](Get-VMSwitch -Name %s -ErrorAction SilentlyContinue)
+$address = [bool](Get-NetIPAddress -IPAddress %s -ErrorAction SilentlyContinue)
+$nat = [bool](Get-NetNat -Name %s -ErrorAction SilentlyContinue)
+@{switch = $switch; address = $address; nat = $nat} | ConvertTo-Json -Compress`,
+		quote(v.Switch), quote(GatewayAddress), quote(v.NAT)))
+	if err != nil {
+		return fmt.Errorf("the host VM's network: %w", err)
+	}
+	var found network
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
+		return fmt.Errorf("the host VM's network: %q: %w", output, err)
+	}
+	var lines []string
+	if !found.Switch {
+		lines = append(lines, fmt.Sprintf("New-VMSwitch -Name %s -SwitchType Internal | Out-Null", quote(v.Switch)))
+	}
+	if !found.Address {
+		lines = append(lines, fmt.Sprintf("New-NetIPAddress -IPAddress %s -PrefixLength %d -InterfaceAlias %s | Out-Null",
+			quote(GatewayAddress), PrefixLength, quote("vEthernet ("+v.Switch+")")))
+	}
+	if !found.NAT {
+		lines = append(lines, fmt.Sprintf("New-NetNat -Name %s -InternalIPInterfaceAddressPrefix %s | Out-Null", quote(v.NAT), quote(Subnet)))
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	if _, err := v.Run.Run(ctx, "$ErrorActionPreference = 'Stop'\n"+strings.Join(lines, "\n")); err != nil {
+		return fmt.Errorf("the host VM's network: %w", err)
+	}
+	return nil
+}
+
+// EnsureAutoStart has Hyper-V start the VM with Windows and shut it down with it.
+func (v *VM) EnsureAutoStart(ctx context.Context) error {
+	if _, err := v.Run.Run(ctx, fmt.Sprintf("Set-VM -Name %s -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown", quote(v.Name))); err != nil {
+		return fmt.Errorf("the host VM's auto start: %w", err)
+	}
+	return nil
+}
+
+// Inspect is the VM's state as Hyper-V sees it, and whether the guest answers a ping.
+func (v *VM) Inspect(ctx context.Context) (State, error) {
+	output, err := v.Run.Run(ctx, fmt.Sprintf(`$vm = Get-VM -Name %s -ErrorAction SilentlyContinue
+if (-not $vm) { '{"exists":false}'; return }
+$reachable = [bool](Test-Connection -ComputerName %s -Count 1 -Quiet -ErrorAction SilentlyContinue)
+@{exists = $true; state = "$($vm.State)"; heartbeat = "$($vm.Heartbeat)"; guest_reachable = $reachable} | ConvertTo-Json -Compress`,
+		quote(v.Name), quote(GuestAddress)))
+	if err != nil {
+		return State{}, fmt.Errorf("the host VM's state: %w", err)
+	}
+	var state State
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &state); err != nil {
+		return State{}, fmt.Errorf("the host VM's state: %q: %w", output, err)
+	}
+	return state, nil
+}
+
+// Create makes the VM: the cloud image (downloaded once, checked), converted into its disk, a
+// cloud-init seed disk with userData and its static address, the VM on its switch, started with
+// Windows, then started.
+func (v *VM) Create(ctx context.Context, userData string) error {
+	if err := os.MkdirAll(v.seedDir(), 0o700); err != nil {
+		return err
+	}
+	image := filepath.Join(v.Dir, "ubuntu-"+v.Image.SHA256[:12]+".img")
+	if _, err := os.Stat(image); err != nil {
+		if err := v.Fetch(ctx, v.Image, image); err != nil {
+			return fmt.Errorf("the cloud image: %w", err)
+		}
+	}
+	if err := v.writeSeed(userData); err != nil {
+		return fmt.Errorf("the cloud-init seed: %w", err)
+	}
+	disk := filepath.Join(v.Dir, v.Name+".vhdx")
+	seed := filepath.Join(v.Dir, "seed.vhdx")
+	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+Remove-Item -Force -ErrorAction SilentlyContinue %[1]s, %[2]s
+& %[3]s convert -O vhdx -o subformat=dynamic %[4]s %[1]s
+if ($LASTEXITCODE -ne 0) { throw "qemu-img could not convert the cloud image" }
+fsutil sparse setflag %[1]s 0 | Out-Null
+Resize-VHD -Path %[1]s -SizeBytes %[5]dGB
+
+New-VHD -Path %[2]s -SizeBytes 64MB -Dynamic | Out-Null
+$number = (Mount-VHD -Path %[2]s -Passthru | Get-Disk).Number
+Initialize-Disk -Number $number -PartitionStyle MBR
+$partition = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter
+Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false | Out-Null
+$drive = ($partition | Get-Partition).DriveLetter + ':\'
+Copy-Item -Path (Join-Path %[6]s '*') -Destination $drive
+Dismount-VHD -Path %[2]s
+
+New-VM -Name %[7]s -Generation 2 -MemoryStartupBytes %[8]dGB -VHDPath %[1]s -SwitchName %[9]s | Out-Null
+Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
+Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
+Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
+Start-VM -Name %[7]s`,
+		quote(disk), quote(seed), quote(v.QemuImg), quote(image), v.DiskGB, quote(v.seedDir()),
+		quote(v.Name), v.MemoryGB, quote(v.Switch), v.ProcessorCount)
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return fmt.Errorf("creating the host VM: %w", err)
+	}
+	return nil
+}
+
+// Restart turns the VM off and starts it again: a silent guest may not shut down by itself, and
+// the VM holds nothing a hard stop loses.
+func (v *VM) Restart(ctx context.Context) error {
+	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue
+Start-VM -Name %[1]s`, quote(v.Name))
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return fmt.Errorf("restarting the host VM: %w", err)
+	}
+	return nil
+}
+
+// Recreate removes the VM and its disks and creates it again with userData: the runs' work is
+// pushed or in sandboxes Symphony recorded as lost.
+func (v *VM) Recreate(ctx context.Context, userData string) error {
+	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+if (Get-VM -Name %[1]s -ErrorAction SilentlyContinue) {
+  Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue
+  Remove-VM -Name %[1]s -Force
+}
+Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
+		quote(v.Name), quote(filepath.Join(v.Dir, v.Name+".vhdx")), quote(filepath.Join(v.Dir, "seed.vhdx")))
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return fmt.Errorf("removing the host VM: %w", err)
+	}
+	if err := v.EnsureNetwork(ctx); err != nil {
+		return err
+	}
+	return v.Create(ctx, userData)
+}
+
+func (v *VM) seedDir() string { return filepath.Join(v.Dir, "seed") }
+
+// writeSeed writes cloud-init's NoCloud files: Symphony's user-data, a meta-data whose instance id
+// is new each time, and the static address on the VM's switch.
+func (v *VM) writeSeed(userData string) error {
+	metaData := "instance-id: " + v.Name + "-" + strconv.FormatInt(v.Now().Unix(), 10) + "\nlocal-hostname: " + v.Name + "\n"
+	files := map[string]string{
+		"user-data":      userData,
+		"meta-data":      metaData,
+		"network-config": NetworkConfig(),
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(v.seedDir(), name), []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// NetworkConfig is cloud-init's network config (version 2): the guest's static address on the VM's
+// switch, the machine as its gateway.
+func NetworkConfig() string {
+	return fmt.Sprintf(`version: 2
+ethernets:
+  primary:
+    match:
+      driver: hv_netvsc
+    set-name: eth0
+    addresses: [%s/%d]
+    routes:
+      - to: default
+        via: %s
+    nameservers:
+      addresses: [1.1.1.1, 8.8.8.8]
+`, GuestAddress, PrefixLength, GatewayAddress)
+}
+
+// quote is a PowerShell single-quoted string: a quote inside is doubled.
+func quote(text string) string { return "'" + strings.ReplaceAll(text, "'", "''") + "'" }

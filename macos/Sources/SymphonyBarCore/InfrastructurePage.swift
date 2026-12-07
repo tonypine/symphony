@@ -51,16 +51,35 @@ public struct InfrastructurePage: Equatable {
     }
 
     /// A host on one line: its heartbeat dot, its name, what the machine is, the repositories on it, and its price or
-    /// when it enrolled with its heartbeat.
+    /// when it enrolled with its heartbeat. A machine's host VM follows its machine, nested, with Restart and Recreate.
     public struct HostRow: Equatable, Identifiable {
         public let id: String
         public let name: String
         public let spec: String?
         public let repositories: String?
         public let trail: String
-        /// It reported: the dot is done and live; else idle.
+        /// It reported: the dot is live.
         public let reporting: Bool
+        /// The engine's status beside the heartbeat ("Restarting host", "Machine offline"), nil when none.
+        public var status: String? = nil
+        /// A machine's host VM: drawn under its machine, with Restart and Recreate.
+        public var hostVM: Bool = false
+
+        /// Working while the engine restarts or recreates it, a problem while its machine is offline, done while it
+        /// reports, else idle.
+        public var dot: DesignTokens.Status {
+            switch status {
+            case InfrastructurePage.machineOffline: .problem
+            case .some: .working
+            case nil: reporting ? .done : .idle
+            }
+        }
     }
+
+    public static let machineOffline = "Machine offline"
+    public static let restartHostTitle = "Restart"
+    public static let recreateHostTitle = "Recreate…"
+    public static let recreateConfirmation = "Recreate the host VM from its image? The sandboxes on it are lost."
 
     /// One row of Access: a credential field, the default region, or the last check.
     public struct AccessRow: Equatable, Identifiable {
@@ -160,7 +179,7 @@ public struct InfrastructurePage: Equatable {
         return Detail(
             id: account.id, kind: card.kind, name: account.name, provider: provider.name, owned: owned,
             state: owned ? ownedState(hosts) : checkState(account), access: access, lastCheck: owned ? nil : checkLine(account),
-            hosts: hosts.map { hostRow($0, owned: owned, provider: provider) }, zones: account.zones
+            hosts: Self.machinesFirst(hosts).map { hostRow($0, owned: owned, provider: provider) }, zones: account.zones
         )
     }
 
@@ -177,6 +196,8 @@ public struct InfrastructurePage: Equatable {
         }
         let hosts = hostsOf(account.id)
         if provider.isOwned {
+            // A machine's host VM is not a machine of its own.
+            let hosts = hosts.filter { $0.machineID == nil }
             return Card(
                 id: account.id, kind: kind, title: account.name, fact: Self.count(hosts.count, "machine"),
                 status: hosts.isEmpty ? .idle : .done, statusLine: hosts.isEmpty ? "No machine yet" : "Enrolled", live: !hosts.isEmpty
@@ -225,7 +246,7 @@ public struct InfrastructurePage: Equatable {
         guard !hosts.isEmpty else {
             return ProvidersPage.State(status: .idle, word: "No machine yet", cause: "", waits: nil, short: "No machine yet", live: false)
         }
-        let word = Self.count(hosts.count, "machine") ?? ""
+        let word = Self.count(hosts.filter { $0.machineID == nil }.count, "machine") ?? ""
         let cause = hosts.allSatisfy { $0.lastReportedAt != nil } ? "every one with a heartbeat" : ""
         return ProvidersPage.State(status: .done, word: word, cause: cause, waits: nil, short: word, live: true)
     }
@@ -235,11 +256,21 @@ public struct InfrastructurePage: Equatable {
         let first: String? = owned
             ? host.enrolledAt.map { "enrolled \(Self.ago($0, now: now))" }
             : host.sizeID.flatMap { provider.prices[$0] }.map(Self.price)
+        let vm = host.isMachine ? host.hostVMState.map { "VM \($0.lowercased())" } : nil
         return HostRow(
             id: host.id, name: host.name, spec: host.machine.map(Self.spec),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
-            trail: [first, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil
+            trail: [first, vm, host.status, heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
+            status: host.status, hostVM: host.machineID != nil
         )
+    }
+
+    /// The hosts in the read's order, each machine's host VMs right after it (a VM whose machine isn't listed stays in
+    /// its place).
+    static func machinesFirst(_ hosts: [InfrastructureHost]) -> [InfrastructureHost] {
+        let ids = Set(hosts.map(\.id))
+        let nested = { (host: InfrastructureHost) in host.machineID.map(ids.contains) ?? false }
+        return hosts.filter { !nested($0) }.flatMap { host in [host] + hosts.filter { $0.machineID == host.id } }
     }
 
     private func hostsOf(_ accountID: String) -> [InfrastructureHost] {
@@ -368,6 +399,8 @@ public enum InfrastructureEnrolmentSheet: Equatable {
     public static let title = "Add a machine"
     public static let tokenLabel = "Enrolment token"
     public static let userDataTitle = "Boot an Ubuntu cloud image with this user-data"
+    public static let windowsTitle = "Or, on a Windows PC, run this in PowerShell as administrator"
+    public static let copyCommandTitle = "Copy command"
     public static let waitingLine = "Waiting for the machine to enrol…"
     public static let copyTitle = "Copy user-data"
     public static let closeTitle = "Close"
@@ -539,6 +572,29 @@ public final class InfrastructureSettings: ObservableObject {
     public func copyUserData() {
         guard case let .enrol(.minted(enrolment)) = sheet else { return }
         copy(enrolment.userData)
+    }
+
+    /// Copy command: the sheet's Windows install command on the clipboard.
+    public func copyWindowsCommand() {
+        guard case let .enrol(.minted(enrolment)) = sheet, !enrolment.windowsCommand.isEmpty else { return }
+        copy(enrolment.windowsCommand)
+    }
+
+    // MARK: A machine's host VM
+
+    /// Restart on a host VM: the machine restarts it, and the host's ledger records the Director's move.
+    public func restartHost(_ hostID: String) async {
+        await act(.restartHost(hostID: hostID), on: accountOf(hostID))
+    }
+
+    /// Recreate… on a host VM, once confirmed: the machine recreates it from its image, its sandboxes lost.
+    public func recreateHost(_ hostID: String) async {
+        await act(.recreateHost(hostID: hostID), on: accountOf(hostID))
+    }
+
+    /// The account a host is under, where the page shows a refusal of its action.
+    private func accountOf(_ hostID: String) -> String {
+        page?.hosts.hosts.first { $0.id == hostID }?.accountID ?? hostID
     }
 
     /// Closes the sheet; the lists read again, so a machine that enrolled meanwhile shows.

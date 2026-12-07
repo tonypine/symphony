@@ -246,8 +246,9 @@ make host-agent
 ```
 
 With a Tailscale account added under Networks (an OAuth client allowed to create auth keys tagged
-`tag:symphony-host`), each machine's cloud-init joins the tailnet with a single-use key. See the
-[infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
+`tag:symphony-host`), each machine's cloud-init joins the tailnet with a single-use key. A Windows PC joins
+with the PowerShell command Add a machine… shows: its agent runs as a Windows service and keeps a Hyper-V
+host VM that takes the runs. See the [infrastructure module's README](lib/symphony_elixir/infrastructure/README.md).
 
 ## Configuration
 

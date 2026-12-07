@@ -1,0 +1,335 @@
+package hyperv
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeRunner records every script and answers the first answer whose key the script contains.
+type fakeRunner struct {
+	scripts []string
+	answers map[string]string
+	fail    string
+}
+
+func (f *fakeRunner) Run(_ context.Context, script string) (string, error) {
+	f.scripts = append(f.scripts, script)
+	if f.fail != "" && strings.Contains(script, f.fail) {
+		return "", errors.New("refused")
+	}
+	for key, answer := range f.answers {
+		if strings.Contains(script, key) {
+			return answer, nil
+		}
+	}
+	return "", nil
+}
+
+func (f *fakeRunner) all() string { return strings.Join(f.scripts, "\n---\n") }
+
+func testVM(t *testing.T, run Runner) (*VM, *int) {
+	t.Helper()
+	vm := New(t.TempDir(), run)
+	vm.Now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+	fetched := 0
+	vm.Fetch = func(_ context.Context, image Image, path string) error {
+		fetched++
+		return os.WriteFile(path, []byte("qcow2"), 0o600)
+	}
+	return vm, &fetched
+}
+
+func TestEnsureNetworkMakesWhatIsMissing(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":false,"address":false,"nat":false}`}}
+	vm, _ := testVM(t, run)
+	if err := vm.EnsureNetwork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.scripts) != 2 {
+		t.Fatalf("scripts = %d", len(run.scripts))
+	}
+	create := run.scripts[1]
+	for _, want := range []string{
+		"New-VMSwitch -Name 'Symphony host' -SwitchType Internal",
+		"New-NetIPAddress -IPAddress '192.168.231.1' -PrefixLength 24 -InterfaceAlias 'vEthernet (Symphony host)'",
+		"New-NetNat -Name 'symphony-host-nat' -InternalIPInterfaceAddressPrefix '192.168.231.0/24'",
+	} {
+		if !strings.Contains(create, want) {
+			t.Fatalf("missing %q in\n%s", want, create)
+		}
+	}
+	if strings.Contains(run.all(), "Default Switch") {
+		t.Fatal("the Default Switch is never used")
+	}
+}
+
+func TestEnsureNetworkIsIdempotent(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":true}`}}
+	vm, _ := testVM(t, run)
+	if err := vm.EnsureNetwork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.scripts) != 1 || strings.Contains(run.all(), "New-") {
+		t.Fatalf("an existing network is left as it is:\n%s", run.all())
+	}
+
+	run = &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":false}`}}
+	vm, _ = testVM(t, run)
+	if err := vm.EnsureNetwork(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(run.all(), "New-VMSwitch") || !strings.Contains(run.all(), "New-NetNat") {
+		t.Fatalf("only the NAT is made:\n%s", run.all())
+	}
+}
+
+func TestEnsureNetworkReportsWhatFails(t *testing.T) {
+	vm, _ := testVM(t, &fakeRunner{fail: "Get-VMSwitch"})
+	if err := vm.EnsureNetwork(context.Background()); err == nil {
+		t.Fatal("a failed query is an error")
+	}
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VMSwitch": "not json"}})
+	if err := vm.EnsureNetwork(context.Background()); err == nil {
+		t.Fatal("an unreadable answer is an error")
+	}
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{}`}, fail: "New-VMSwitch"})
+	if err := vm.EnsureNetwork(context.Background()); err == nil {
+		t.Fatal("a refused create is an error")
+	}
+}
+
+func TestEnsureAutoStart(t *testing.T) {
+	run := &fakeRunner{}
+	vm, _ := testVM(t, run)
+	if err := vm.EnsureAutoStart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if run.scripts[0] != "Set-VM -Name 'symphony-host' -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown" {
+		t.Fatalf("script = %s", run.scripts[0])
+	}
+	vm, _ = testVM(t, &fakeRunner{fail: "Set-VM"})
+	if err := vm.EnsureAutoStart(context.Background()); err == nil {
+		t.Fatal("a refused Set-VM is an error")
+	}
+}
+
+func TestInspect(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VM": `{"exists":true,"state":"Running","heartbeat":"OkApplicationsUnknown","guest_reachable":true}` + "\r\n"}}
+	vm, _ := testVM(t, run)
+	state, err := vm.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state != (State{Exists: true, State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true}) {
+		t.Fatalf("state = %+v", state)
+	}
+	if !strings.Contains(run.scripts[0], "Test-Connection -ComputerName '192.168.231.10'") {
+		t.Fatalf("script = %s", run.scripts[0])
+	}
+
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VM": `{"exists":false}`}})
+	if state, err := vm.Inspect(context.Background()); err != nil || state.Exists {
+		t.Fatalf("state = %+v, %v", state, err)
+	}
+	vm, _ = testVM(t, &fakeRunner{fail: "Get-VM"})
+	if _, err := vm.Inspect(context.Background()); err == nil {
+		t.Fatal("a refused Get-VM is an error")
+	}
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VM": "WARNING"}})
+	if _, err := vm.Inspect(context.Background()); err == nil {
+		t.Fatal("an unreadable answer is an error")
+	}
+}
+
+func TestCreate(t *testing.T) {
+	run := &fakeRunner{}
+	vm, fetched := testVM(t, run)
+	if err := vm.Create(context.Background(), "#cloud-config\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := vm.Create(context.Background(), "#cloud-config\n"); err != nil {
+		t.Fatal(err)
+	}
+	if *fetched != 1 {
+		t.Fatalf("the image is downloaded once, then kept: %d", *fetched)
+	}
+	script := run.scripts[0]
+	for _, want := range []string{
+		"& 'C:\\Program Files\\qemu\\qemu-img.exe' convert -O vhdx -o subformat=dynamic",
+		"fsutil sparse setflag",
+		"Resize-VHD -Path",
+		"-SizeBytes 100GB",
+		"-NewFileSystemLabel 'CIDATA'",
+		"New-VM -Name 'symphony-host' -Generation 2 -MemoryStartupBytes 16GB",
+		"-SwitchName 'Symphony host'",
+		"-ProcessorCount 6 -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start",
+		"-SecureBootTemplate MicrosoftUEFICertificateAuthority",
+		"Start-VM -Name 'symphony-host'",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("missing %q in\n%s", want, script)
+		}
+	}
+	seed := filepath.Join(vm.Dir, "seed")
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(seed, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	if read("user-data") != "#cloud-config\n" {
+		t.Fatal("the user-data is Symphony's")
+	}
+	if read("meta-data") != "instance-id: symphony-host-1800000000\nlocal-hostname: symphony-host\n" {
+		t.Fatalf("meta-data = %q", read("meta-data"))
+	}
+	if !strings.Contains(read("network-config"), "addresses: [192.168.231.10/24]") || !strings.Contains(read("network-config"), "via: 192.168.231.1") {
+		t.Fatalf("network-config = %s", read("network-config"))
+	}
+}
+
+func TestCreateReportsWhatFails(t *testing.T) {
+	vm, _ := testVM(t, &fakeRunner{fail: "New-VM"})
+	if err := vm.Create(context.Background(), "x"); err == nil {
+		t.Fatal("a refused New-VM is an error")
+	}
+	vm, _ = testVM(t, &fakeRunner{})
+	vm.Fetch = func(context.Context, Image, string) error { return errors.New("offline") }
+	if err := vm.Create(context.Background(), "x"); err == nil || !strings.Contains(err.Error(), "offline") {
+		t.Fatalf("err = %v", err)
+	}
+	vm, _ = testVM(t, &fakeRunner{})
+	vm.Dir = filepath.Join(vm.Dir, "file")
+	os.WriteFile(vm.Dir, nil, 0o600)
+	if err := vm.Create(context.Background(), "x"); err == nil {
+		t.Fatal("a folder that cannot be made is an error")
+	}
+}
+
+func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
+	run := &fakeRunner{}
+	vm, _ := testVM(t, run)
+	if err := vm.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(run.scripts[0], "Stop-VM -Name 'symphony-host' -TurnOff -Force") || !strings.Contains(run.scripts[0], "Start-VM -Name 'symphony-host'") {
+		t.Fatalf("script = %s", run.scripts[0])
+	}
+	vm, _ = testVM(t, &fakeRunner{fail: "Start-VM"})
+	if err := vm.Restart(context.Background()); err == nil {
+		t.Fatal("a refused start is an error")
+	}
+}
+
+func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"Get-VMSwitch": `{"switch":true,"address":true,"nat":true}`}}
+	vm, _ := testVM(t, run)
+	if err := vm.Recreate(context.Background(), "#cloud-config\n"); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.scripts) != 3 {
+		t.Fatalf("scripts:\n%s", run.all())
+	}
+	if !strings.Contains(run.scripts[0], "Remove-VM -Name 'symphony-host' -Force") || !strings.Contains(run.scripts[0], "symphony-host.vhdx") {
+		t.Fatalf("remove = %s", run.scripts[0])
+	}
+	if !strings.Contains(run.scripts[2], "New-VM") {
+		t.Fatalf("create = %s", run.scripts[2])
+	}
+
+	for _, fail := range []string{"Remove-VM", "Get-VMSwitch"} {
+		vm, _ = testVM(t, &fakeRunner{fail: fail})
+		if err := vm.Recreate(context.Background(), "x"); err == nil {
+			t.Fatalf("a refused %s is an error", fail)
+		}
+	}
+}
+
+func TestQuote(t *testing.T) {
+	if quote("it's") != "'it''s'" {
+		t.Fatal(quote("it's"))
+	}
+}
+
+func TestDownloadKeepsOnlyTheImageItExpects(t *testing.T) {
+	body := []byte("cloud image")
+	sum := sha256.Sum256(body)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/missing" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(body)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "image.img")
+
+	if err := Download(context.Background(), Image{URL: server.URL + "/image", SHA256: hex.EncodeToString(sum[:])}, path); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "cloud image" {
+		t.Fatal("the image is kept")
+	}
+
+	other := filepath.Join(dir, "other.img")
+	if err := Download(context.Background(), Image{URL: server.URL + "/image", SHA256: "00"}, other); err == nil {
+		t.Fatal("a wrong SHA-256 is refused")
+	}
+	if _, err := os.Stat(other); err == nil {
+		t.Fatal("a refused image is not kept")
+	}
+	if _, err := os.Stat(other + ".part"); err == nil {
+		t.Fatal("nor its part")
+	}
+	if err := Download(context.Background(), Image{URL: server.URL + "/missing"}, other); err == nil {
+		t.Fatal("a 404 is an error")
+	}
+	if err := Download(context.Background(), Image{URL: "http://127.0.0.1:1/x"}, other); err == nil {
+		t.Fatal("an unreachable server is an error")
+	}
+	if err := Download(context.Background(), Image{URL: "::"}, other); err == nil {
+		t.Fatal("a bad URL is an error")
+	}
+	if err := Download(context.Background(), Image{URL: server.URL + "/image", SHA256: "00"}, filepath.Join(dir, "none", "x.img")); err == nil {
+		t.Fatal("a folder that does not exist is an error")
+	}
+}
+
+func TestPowerShellRunsTheScriptFromItsStandardInput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake PowerShell is a shell script")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "powershell")
+	os.WriteFile(fake, []byte("#!/bin/sh\necho \"$@\"\ncat\n[ \"$FAIL\" = 1 ] && exit 3\nexit 0\n"), 0o755)
+
+	output, err := PowerShell{Path: fake}.Run(context.Background(), "Get-VM")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output != "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -\nGet-VM\n" {
+		t.Fatalf("output = %q", output)
+	}
+	t.Setenv("FAIL", "1")
+	if _, err := (PowerShell{Path: fake}).Run(context.Background(), "Get-VM"); err == nil || !strings.Contains(err.Error(), "Get-VM") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := (PowerShell{}).Run(context.Background(), "x"); err == nil && runtime.GOOS != "windows" {
+		t.Fatal("no powershell.exe here")
+	}
+	if tail(strings.Repeat("a", 3000), 10) != strings.Repeat("a", 10) {
+		t.Fatal("tail")
+	}
+}

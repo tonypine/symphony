@@ -64,6 +64,8 @@ still uses an account) is the message.
 | `POST …/provider_accounts/:id/remove` | `kind` | `remove_provider_account/1`, `remove_domain_provider_account/1` |
 | `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url`, else this Mac's tailnet name (`agent_url.ex`); with none, `422` `no_agent_url`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
+| `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
+| `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
 
 **Agent channel** (`lib/symphony_elixir_web/controllers/agent_channel_controller.ex`), the host agent's
@@ -77,13 +79,15 @@ accept the other, the agent's tests decode the one and emit the other.
 
 | Route | Body or answer | Context |
 | --- | --- | --- |
-| `POST /agent/enrol` | `token`, `name`, `agent_version` → `host_id`, `agent_credential` (once) | `enrol_host/2` |
+| `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows machine's agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
 | `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`, else `404` | `run_secret/3` |
-| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `error` | `report_host/2` |
-| `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, or macOS `darwin-arm64`, no credential (`agent_binary.ex`) | none |
-| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer`, `run_id`, its fields) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
+| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `error`, `agent_started_at`; a machine's also `host_vm` (`state`, `heartbeat`, `guest_reachable`, `address`) → `host_id`, `reported_at`, a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`) | `report_host/2`, `host_vm_summary/1` |
+| `POST /agent/host_vm/enrolment` | `agent_url` (optional), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with, a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
+| `GET /agent/install/windows` | the PowerShell installer of a Windows machine's agent, no credential: it holds no secret (`machine_installer.ex`) | none |
+| `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
+| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, and its fields) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
 | `POST /agent/commands/:id/ack` | → `id`, once the agent's driver accepted the command; `404` for one not waiting | `RemoteRuns.Control.acknowledge/2` |
 
 **Agent tools** (`lib/symphony_elixir/agent_tools/infrastructure.ex`), offered to coding runs by Symphony's MCP
@@ -121,7 +125,7 @@ save an environment.
 | Provider account | `provider_accounts` | `provider_account.ex` | `pac_` | our credentials at one provider (as `credential_secret_id`), and the last credential check: `credential_check` (`ok` or `refused`), `credential_check_reason` ("The API key was refused (401).") and `credential_checked_at` |
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
 | Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
-| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report |
+| Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report. `kind` `machine` is a Windows PC whose agent owns a host VM and takes no run; the host VM is a `host` row with that machine's `machine_id`, and its `recovery` (`step`, `at`, `by`, `reason`) while Symphony restarts or recreates it |
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
 | Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it: its Compose projects and their digest. A new row only when the digest changes |
@@ -147,6 +151,39 @@ Other pieces:
 - `compose.ex`: renders an environment's services into one Compose project (postgres and redis, each reading
   its password from a file).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
+- `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `machine_installer.ex`: the
+  Windows installer and the one-line command that runs it.
+
+## A machine and its host VM
+
+A Windows PC joins as a **machine**: a person runs the one-line PowerShell command Settings › Infrastructure
+shows (Add a machine…, `windows_command` of a minted token), as administrator. The installer
+(`GET /agent/install/windows`) enables Hyper-V, installs `qemu-img`, downloads the agent, writes the address and
+the token into `C:\ProgramData\Symphony\agent` (SYSTEM and administrators only), installs the agent as the
+`symphony-agent` service (automatic start, restarted on failure) and its tray icon at every login. It is
+tested for its text, never run here.
+
+The machine's agent enrols with `kind: machine` and owns the **host VM**: Ubuntu's pinned cloud image with the
+cloud-init of `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`,
+the machine `.1`, the guest `.10` static) and NAT, never the Default Switch, started with Windows. The switch,
+the NAT and the auto start are asserted again at every agent start. Inside the VM the host agent enrols the
+VM's own host row (`machine_id` set) and takes runs like any Linux host. The machine reports the VM's state
+(Hyper-V's state, its heartbeat, whether the guest answers); the machine takes no run (no `capacity`).
+
+**Symphony decides recovery**, on each machine report (`HostVm.after_machine_report/2`, one transaction with
+the step's event), never the agent:
+
+- the machine reports but its host VM has been silent past the staleness window (Placement's 180 s; 900 s for
+  a VM that never reported, its first boot) → `vm.restart` on the machine's command stream;
+- still silent 300 s after the restart → `vm.recreate` once, the run sandboxes the host held recorded as lost
+  (`lost_run_ids`);
+- then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
+  ends the episode (`infrastructure.host_recovered`).
+
+Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
+with the reason). The host's `status` in the hosts read is `Restarting host`, `Recreating host`, or
+`Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's row
+go through the same function.
 
 ## Invariants
 
@@ -260,6 +297,9 @@ the credential.
   of a service the environment dropped) is deleted once the project is up. A project the manifest dropped is taken down
   without `-v`: its volumes, an environment's data, stay. `make host-agent` cross-compiles it into
   `host_agent/dist/`; `make release` copies it into the release's `priv/host_agent/`, which the engine serves.
+- **A machine's agent:** the same binary, built for `windows/amd64`, as the `symphony-agent` Windows service
+  with its tray icon (`fyne.io/systray`) and a read-only status page on `127.0.0.1:47100` only, which answers
+  while Symphony doesn't. It drives Hyper-V through PowerShell (`host_agent/internal/hyperv`).
 - **The Mac app:** Settings › Infrastructure (`macos/Sources/SymphonyBarCore/InfrastructurePage.swift`) and the Repos page's Infrastructure section (`macos/Sources/SymphonyBarCore/RepoInfrastructure.swift`), reading
   through the read API and acting through the control API (see "Ways in").
 
@@ -269,4 +309,4 @@ the credential.
   3.2 the scenario as rows, 3.4 secrets, 3.5 the codebase).
 - Prototype: [`docs/design/prototypes/repos-infrastructure`](../../../docs/design/prototypes/repos-infrastructure/README.md).
 - The host agent's code: [`host_agent/`](../../../host_agent) (`cmd/symphony-agent`, and `internal/` by
-  concern: channel, manifest, apply, machine, state, agent).
+  concern: channel, manifest, apply, machine, state, agent; a machine's hyperv, status, tray, service).

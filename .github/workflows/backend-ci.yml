@@ -120,7 +120,7 @@ jobs:
 
   # The host agent (host_agent/, Go): formatted, vetted, its tests (the shared contract fixtures
   # among them) and its cross-compile for the Linux architectures cloud-init downloads and for macOS
-  # hosts (darwin/arm64).
+  # hosts (darwin/arm64) and Windows machines (windows/amd64).
   host-agent:
     name: host agent
     needs: changes

@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package desktop runs desktop jobs: commands that need the macOS host's one desktop (the console
 // user's login session: its screen, the simulators, window tests), asked for by a sandbox's runner.
 // They run one at a time under the host's desktop lock, which QA's runs on the same host take too.

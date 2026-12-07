@@ -6,7 +6,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   it (`POST /agent/commands/:id/ack`).
 
   A command is a map with a `type` (`run.start`, `run.stop`, `run.remove` or `answer`), the
-  `run_id` it is for, and the fields its type needs. `send/3` gives it an id, keeps it, and hands it
+  `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart` or `vm.recreate`
+  with the `host_id` of its host VM and the `reason` (`SymphonyElixir.Infrastructure.HostVm`). `send/3` gives it an id, keeps it, and hands it
   to the host's stream at once when one is connected. `connect/3` makes the calling process the
   host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
   agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
@@ -24,13 +25,15 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   import Kernel, except: [send: 2]
 
-  @types ~w(run.start run.stop run.remove answer)
+  @run_types ~w(run.start run.stop run.remove answer)
+  @host_vm_types ~w(vm.restart vm.recreate)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{
           required(:id) => pos_integer(),
           required(:type) => String.t(),
-          required(:run_id) => String.t(),
+          optional(:run_id) => String.t(),
+          optional(:host_id) => String.t(),
           optional(atom()) => term()
         }
 
@@ -64,7 +67,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   def ack(host_id, command_id, server \\ __MODULE__) when is_binary(host_id) and is_integer(command_id),
     do: GenServer.call(server, {:ack, host_id, command_id})
 
-  defp valid?(%{type: type, run_id: run_id}) when type in @types and is_binary(run_id), do: run_id != ""
+  defp valid?(%{type: type, run_id: run_id}) when type in @run_types and is_binary(run_id), do: run_id != ""
+  defp valid?(%{type: type, host_id: host_id}) when type in @host_vm_types and is_binary(host_id), do: host_id != ""
   defp valid?(_command), do: false
 
   @impl true

@@ -5,7 +5,7 @@ name: release
 # through the launcher at Contents/Resources/symphony, and publishes it as a
 # GitHub Release, on every push to main, on pushed v* tags, and on demand.
 # The release's priv/host_agent/ carries the host agent for Linux (amd64, arm64) and for macOS hosts
-# (darwin/arm64): `make release` builds them (`make host-agent`).
+# (darwin/arm64) and Windows machines (windows/amd64): `make release` builds them (`make host-agent`).
 #
 # Versioning (monotonic and machine-comparable):
 #   CFBundleVersion            = github.run_number            e.g. 42

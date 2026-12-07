@@ -43,7 +43,22 @@ type Report struct {
 	Machine        Machine           `json:"machine"`
 	Capacity       *Capacity         `json:"capacity,omitempty"`
 	AgentVersion   string            `json:"agent_version"`
-	Error          string            `json:"error,omitempty"`
+	// AgentStartedAt is when the agent started (RFC 3339): Symphony ends a host's recovery on a
+	// report from an agent started after the step.
+	AgentStartedAt string `json:"agent_started_at,omitempty"`
+	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
+	HostVM *HostVM `json:"host_vm,omitempty"`
+	Error  string  `json:"error,omitempty"`
+}
+
+// HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",
+// "Off", or "Missing" when there is none), its heartbeat, whether the guest answers at its fixed
+// address, and that address.
+type HostVM struct {
+	State          string `json:"state"`
+	Heartbeat      string `json:"heartbeat,omitempty"`
+	GuestReachable bool   `json:"guest_reachable"`
+	Address        string `json:"address,omitempty"`
 }
 
 // Machine is what the host is and how much of it is in use.

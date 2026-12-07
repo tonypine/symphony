@@ -24,6 +24,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/state"
+	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
 // Agent is one machine's agent.
@@ -48,17 +49,31 @@ type Agent struct {
 	// one that holds an environment is reported failed.
 	EnvironmentsOff bool
 	Log             *log.Logger
+	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
+	// (VM) and takes no run itself; empty for a host's.
+	Kind string
+	// VM is the host VM a machine's agent owns; set, the agent runs as a machine (RunMachine).
+	VM VM
+	// Board is what the machine's status page and tray show; only a machine's agent keeps one.
+	Board *status.Board
+	// StartedAt is when the agent started, sent with every report: Symphony ends a host's recovery
+	// on a report from an agent started after it.
+	StartedAt time.Time
 
 	client        *channel.Client
 	commandStream *commands.Stream
 	runs          *Runs
 	applier       apply.Applier
 	lastManifest  string
+	machine       machineState
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
 // every Interval until ctx ends.
 func (a *Agent) Run(ctx context.Context) error {
+	if a.VM != nil {
+		return a.RunMachine(ctx)
+	}
 	if err := a.Start(ctx); err != nil {
 		return err
 	}
@@ -106,6 +121,9 @@ func (a *Agent) Start(ctx context.Context) error {
 		case <-time.After(a.Interval):
 		}
 	}
+	if a.StartedAt.IsZero() {
+		a.StartedAt = time.Now()
+	}
 	a.client = channel.New(url, enrolled.Credential)
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
 	a.runs = &Runs{Sandboxes: a.Sandboxes, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log}
@@ -124,7 +142,7 @@ func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
 	if err != nil {
 		return state.Enrolled{}, err
 	}
-	enrolment, err := channel.New(url, "").Enrol(ctx, token, name, a.Version)
+	enrolment, err := channel.New(url, "").Enrol(ctx, token, name, a.Version, a.Kind)
 	if err != nil {
 		return state.Enrolled{}, err
 	}
@@ -224,7 +242,8 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
 	}
 	report.AgentVersion = a.Version
-	if err := a.client.Report(ctx, report); err != nil {
+	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
+	if _, err := a.client.Report(ctx, report); err != nil {
 		a.Log.Printf("report: %v", err)
 	}
 }

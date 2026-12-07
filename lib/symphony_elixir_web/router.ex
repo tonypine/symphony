@@ -59,6 +59,7 @@ defmodule SymphonyElixirWeb.Router do
   scope "/agent", SymphonyElixirWeb do
     post("/enrol", AgentChannelController, :enrol, log: false)
     get("/binary/:arch", AgentChannelController, :binary, log: false)
+    get("/install/windows", AgentChannelController, :windows_installer, log: false)
   end
 
   scope "/agent", SymphonyElixirWeb do
@@ -67,6 +68,7 @@ defmodule SymphonyElixirWeb.Router do
     get("/manifest", AgentChannelController, :manifest, log: false)
     get("/secrets", AgentChannelController, :secret, log: false)
     post("/report", AgentChannelController, :report, log: false)
+    post("/host_vm/enrolment", AgentChannelController, :host_vm_enrolment, log: false)
     get("/commands", AgentCommandStreamController, :index, log: false)
     post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
   end
@@ -130,6 +132,8 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/provider_accounts/:id/remove", InfrastructureController, :remove_account, log: false)
     post("/infrastructure/hosts/enrolment_tokens", InfrastructureController, :mint_enrolment_token, log: false)
     post("/infrastructure/hosts/enrol", InfrastructureController, :enrol_host, log: false)
+    post("/infrastructure/hosts/:id/restart", InfrastructureController, :restart_host, log: false)
+    post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
     post("/infrastructure/environments", InfrastructureController, :save_environment, log: false)
   end
 

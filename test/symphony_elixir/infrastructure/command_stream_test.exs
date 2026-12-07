@@ -12,6 +12,14 @@ defmodule SymphonyElixir.Infrastructure.CommandStreamTest do
 
   defp start(run_id), do: %{type: "run.start", run_id: run_id, spec: %{"run_id" => run_id}}
 
+  test "a machine's commands name its host VM, not a run", %{server: server} do
+    assert {:ok, id} = CommandStream.send("hst_m", %{type: "vm.restart", host_id: "hst_vm", reason: "silent"}, server)
+    assert {:ok, [%{id: ^id, type: "vm.restart", host_id: "hst_vm"}]} = CommandStream.connect("hst_m", nil, server)
+    assert {:error, :invalid_command} = CommandStream.send("hst_m", %{type: "vm.recreate", host_id: ""}, server)
+    assert {:error, :invalid_command} = CommandStream.send("hst_m", %{type: "vm.recreate", run_id: "run-1"}, server)
+    assert {:error, :invalid_command} = CommandStream.send("hst_m", %{type: "run.start", host_id: "hst_vm"}, server)
+  end
+
   test "a command sent while the agent is disconnected is delivered on connect, in order", %{server: server} do
     assert {:ok, first} = CommandStream.send("hst_1", start("run-1"), server)
     assert {:ok, second} = CommandStream.send("hst_1", %{type: "run.stop", run_id: "run-1"}, server)
