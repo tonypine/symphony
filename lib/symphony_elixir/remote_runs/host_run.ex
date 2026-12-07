@@ -22,7 +22,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   and the snapshot shows the question the run waits on (`waiting_step/3`).
   """
 
-  alias SymphonyElixir.{Config, FirstTurnPrompt, Questions, RunStore, TicketPlan}
+  alias SymphonyElixir.{Config, FirstTurnPrompt, Messages, Questions, RunStore, TicketPlan}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.Dispatcher
 
@@ -56,10 +56,14 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     # Registered before the dispatch, so an end that comes at once is never missed.
     {:ok, _owner} = Registry.register(@registry, run_id, nil)
 
-    dispatch_opts = [run_id: run_id, prompt: prompt(issue, opts), plan: TicketPlan.current(issue.id), phase: issue.state]
+    # The run's messages are read now and recorded as read only once a host has the run: a dispatch
+    # that fails leaves them for the next run.
+    messages = Messages.unread_for_run(issue.id, run_id)
+    dispatch_opts = [run_id: run_id, prompt: prompt(issue, Keyword.put(opts, :messages, messages)), plan: TicketPlan.current(issue.id), phase: issue.state]
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->
+        Messages.record_read(ticket.repo_key, issue.id, messages, run_id)
         tell_host(recipient, issue.id, run_id)
         await_end(run_id, recipient)
 

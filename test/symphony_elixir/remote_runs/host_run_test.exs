@@ -3,7 +3,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
   # to a host with the first-turn prompt and the ticket's plan, then waited on until Symphony read its end.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{HostDispatchDouble, Questions, TicketPlan}
+  alias SymphonyElixir.{HostDispatchDouble, Messages, Questions, TicketPlan}
   alias SymphonyElixir.RemoteRuns.HostRun
 
   @issue %Issue{id: "issue-host", identifier: "TP-900", title: "Add the export button", description: "Export the table as CSV", state: "In Progress", repo_key: "default"}
@@ -18,6 +18,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
   defp run_opts(run_id, extra \\ []) do
     [run_id: run_id, repo_key: "default", settings: Config.settings!(), run_profile: %{kind: :implementation}] ++ extra
   end
+
+  defp read_events, do: @issue.id |> RunStore.list_ticket_events(types: ["message.read"]) |> List.wrap()
 
   defp start_run(run_id, recipient \\ nil) do
     test = self()
@@ -122,6 +124,26 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
       HostDispatchDouble.answer({:error, {:no_clone, "default"}})
       assert HostRun.run(@issue, nil, run_opts("run-host-8")) == {:error, {:host_dispatch_failed, {:no_clone, "default"}}}
+    end
+
+    test "leaves the Director's messages unread when the dispatch fails, for the next run's prompt" do
+      {:ok, message} = Messages.send_message("default", @issue.id, "Keep the export button grey.")
+
+      HostDispatchDouble.answer({:held, :no_free_slot})
+      assert {:error, {:host_held, :no_free_slot}} = HostRun.run(@issue, nil, run_opts("run-host-9"))
+      assert_receive {:host_dispatched, "run-host-9", _ticket, _kind, held_opts}
+      assert held_opts[:prompt] =~ "Keep the export button grey."
+      assert read_events() == []
+
+      HostDispatchDouble.answer(:placed)
+      {task, %{opts: opts}} = start_run("run-host-10")
+
+      assert opts[:prompt] =~ "Keep the export button grey."
+      :ok = HostRun.notify_end("run-host-10", :decided)
+      assert Task.await(task) == :ok
+
+      assert [%{payload: %{message_id: message_id, run_id: "run-host-10"}}] = read_events()
+      assert message_id == message.id
     end
   end
 
