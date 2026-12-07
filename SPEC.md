@@ -107,6 +107,8 @@ Important boundary:
    - Cleans workspaces for terminal issues.
 
 6. `Agent Runner`
+   - Sends a coding run (implementation, rework, CI fix) to a host's sandbox and waits for its end
+     (Section 10.0); the steps below are a run on the Mac.
    - Creates workspace.
    - Builds prompt from issue + workflow template.
    - Launches the configured coding-agent adapter.
@@ -5161,6 +5163,30 @@ Protocol source of truth:
   controls protocol shape and transport behavior.
 - Symphony-specific requirements in this section still control orchestration behavior, workspace
   selection, prompt construction, continuation handling, and observability extraction.
+
+### 10.0 Where a Run Executes
+
+In the Elixir implementation, a coding run (`implementation`, `rework`, `ci_fix`) executes on a
+host's sandbox, never on the Mac; every other kind runs on the Mac under the contract below.
+
+- The orchestrator's agent task claims the ticket, builds the run's first-turn prompt (the prompt a
+  coding run on the Mac opened with, without the step-list line: the runner adds each step's
+  section) and sends a run spec to a host. The spec carries the ticket, the repository's manifest,
+  the central step list, the ticket's plan and the agent the run starts: the `harness`, `model` and
+  `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
+  naming another harness fails at its prepare step.
+- While a ticket's run has a live spec on a host, or its run's end waits on GitHub
+  (`run.awaiting`), the ticket is never dispatched again. The status reads "Working on a host" or
+  "Waiting on GitHub".
+- Symphony decides what comes next from the runner's `run.finished` report: it records
+  `run.decided` (the gate lifts and the queue is read at once), `run.awaiting` (recorded again
+  only when its reason or head changes) or a failure. A wait is decided again on each GitHub report
+  for its head or pull request, at startup, and once its hour has passed, counted from the first
+  `run.awaiting`; a run that still waits then is held in its phase with a question. A decision the
+  issue tracker refuses for its rate limit is recorded as a wait and made again when the limit
+  resets (a minute later when the tracker does not answer).
+- A passed run's uncommitted work is committed and pushed by the runner; a stopped run's is
+  committed in the sandbox once the agent's process group has exited.
 
 ### 10.1 Launch Contract
 
