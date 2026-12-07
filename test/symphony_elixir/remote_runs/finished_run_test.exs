@@ -91,7 +91,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
         refute_received {:memory_tracker_state_update, "issue-progress", _state}
         refute Handoff.emitted?("default", "issue-progress", "sha-new")
-        assert {"run.awaiting", %{reason: "Review comments on the pull request wait for the ticket's next run"}} = remote_decision()
+        assert {"run.awaiting", %{reason: "Review comments on the pull request wait for the ticket's next run", ends_on: "next_run"}} = remote_decision()
       end
     end
   end
@@ -375,7 +375,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         eventually(fn -> match?({"run.decided", %{result: "decided"}}, remote_decision()) end)
       end)
 
-      assert [%{payload: %{reason: "Linear's rate limit holds the decision until it resets"}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
+      assert [%{payload: %{reason: "Linear's rate limit holds the decision until it resets", ends_on: "linear"}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
       # The park the first decision made holds the ticket; the second reads its hold.
       assert [%{title: "TP-337 is paused in In Progress: its run changed nothing"}] = Questions.open({:ticket, "default", "issue-progress"})
     end
@@ -922,19 +922,20 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         assert finish_remote_run!("In Progress", start_head: "sha-same", handed_off: false) == :decided
         assert idle_parked?()
 
-        for {pr_head_result, reason} <- [
-              {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks}}, "CI failed on the run's head"},
-              {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks, state: "CLOSED"}}, "The ticket's pull request is closed"},
-              {{:ok, %{commit_sha: "sha-fixed", checks: []}}, "No CI check has reported on the run's head yet"},
-              {{:ok, %{commit_sha: "sha-dirty", checks: @green_checks}}, "GitHub has not attached the run's head to its pull request yet"},
-              {{:ok, %{commit_sha: "sha-dirty", checks: @pending_checks}}, "GitHub has not attached the run's head to its pull request yet"},
-              {{:error, :gh_unavailable}, "GitHub could not be read for the ticket's pull request"}
+        # A red head and a closed PR are ended by the ticket's next run; the others by GitHub's next report.
+        for {pr_head_result, reason, ends_on} <- [
+              {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks}}, "CI failed on the run's head", "next_run"},
+              {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks, state: "CLOSED"}}, "The ticket's pull request is closed", "next_run"},
+              {{:ok, %{commit_sha: "sha-fixed", checks: []}}, "No CI check has reported on the run's head yet", "github"},
+              {{:ok, %{commit_sha: "sha-dirty", checks: @green_checks}}, "GitHub has not attached the run's head to its pull request yet", "github"},
+              {{:ok, %{commit_sha: "sha-dirty", checks: @pending_checks}}, "GitHub has not attached the run's head to its pull request yet", "github"},
+              {{:error, :gh_unavailable}, "GitHub could not be read for the ticket's pull request", "github"}
             ] do
           lift_pause()
           Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_head_result)
 
           assert finish_remote_run!("In Progress", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) == :awaiting
-          assert {"run.awaiting", %{reason: ^reason}} = remote_decision()
+          assert {"run.awaiting", %{reason: ^reason, ends_on: ^ends_on}} = remote_decision()
           refute idle_parked?()
         end
       end)
@@ -976,7 +977,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> finish_remote_run!("Merging", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) end)
 
       refute_received {:memory_tracker_state_update, _issue_id, _state}
-      assert {"run.awaiting", %{reason: "CI passed on the run's head; the ticket waits where it is"}} = remote_decision()
+      assert {"run.awaiting", %{reason: "CI passed on the run's head; the ticket waits where it is", ends_on: "next_run"}} = remote_decision()
+      # The ticket's landing run is not held behind the wait.
+      assert SymphonyElixir.Dispatch.HostRunHold.reason("issue-progress") == nil
     end
   end
 

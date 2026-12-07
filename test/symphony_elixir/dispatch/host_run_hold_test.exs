@@ -42,6 +42,20 @@ defmodule SymphonyElixir.Dispatch.HostRunHoldTest do
     assert HostRunHold.reason(@issue_id) == {"its run's end waits on GitHub: it waits on its pull request", :host_run_awaiting}
   end
 
+  test "a wait an outside event ends holds the ticket; a wait only its next run ends does not" do
+    record(@issue_id, "run.dispatched", %{run_id: "run-1", host_id: "hst_1", kind: "implementation"})
+    record(@issue_id, "run.finished", %{run_id: "run-1", outcome: "passed"})
+
+    record(@issue_id, "run.awaiting", %{run_id: "run-1", handed_off: false, reason: "Linear did not answer", ends_on: "linear"})
+    assert {"its run's end waits on GitHub: Linear did not answer", :host_run_awaiting} = HostRunHold.reason(@issue_id)
+
+    record(@issue_id, "run.awaiting", %{run_id: "run-1", handed_off: false, reason: "No CI check has reported on the run's head yet", ends_on: "github"})
+    assert {_reason, :host_run_awaiting} = HostRunHold.reason(@issue_id)
+
+    record(@issue_id, "run.awaiting", %{run_id: "run-1", handed_off: false, reason: "CI failed on the run's head", ends_on: "next_run"})
+    assert HostRunHold.reason(@issue_id) == nil
+  end
+
   test "a store that can't be read holds nothing, and neither does a ticket with no id" do
     :ok = RunStore.put_run_spec("run-live", %{run_id: "run-live", host_id: "hst_1", ticket: %{repo_key: "default", issue_id: @issue_id}})
 

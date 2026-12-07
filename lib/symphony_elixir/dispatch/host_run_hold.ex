@@ -7,9 +7,11 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
       its dispatch until its `run.finished` is applied, a Symphony restart included, so a second run
       never goes into the sandbox the first still works in (`:host_run`).
     * The run's end waits on GitHub while its newest `run.awaiting` is open
-      (`SymphonyElixir.RemoteRuns.FinishedRun.awaiting_of/1`): Symphony decides that run again when
-      GitHub reports on it, or once its wait is over its bound, rather than starting another run of
-      the ticket (`:host_run_awaiting`).
+      (`SymphonyElixir.RemoteRuns.FinishedRun.awaiting_of/1`) and an outside event ends it (`ends_on`
+      GitHub's report or Linear's reset): Symphony decides that run again then, or once its wait is
+      over its bound, rather than starting another run of the ticket (`:host_run_awaiting`). A wait
+      only the ticket's next run ends (`next_run`: CI passed or failed on its head, its pull request
+      closed, review comments to answer) holds nothing: the ticket's phase dispatches that run.
 
   Every kind of run waits on the gate, so no run on this Mac judges a head a run on a host still
   writes. A store that cannot be read holds nothing: the dispatch reads it again next time.
@@ -50,6 +52,7 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
 
   defp awaiting(issue_id) do
     case FinishedRun.awaiting_of(issue_id) do
+      %{ends_on: "next_run"} -> nil
       %{} = finished -> %{reason: Map.get(finished, :reason) || "it waits on its pull request"}
       nil -> nil
     end

@@ -195,7 +195,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
         payload: run_finished.payload,
         since: waiting_since(events, run_id),
         reason: field(waiting.payload, :reason),
-        head: field(waiting.payload, :head)
+        head: field(waiting.payload, :head),
+        ends_on: field(waiting.payload, :ends_on)
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
     else
@@ -266,8 +267,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp record(:ok, finished, _opts), do: recorded(finished, "run.decided", %{result: "decided"}, :decided)
 
-  defp record({:continue, cause}, finished, opts), do: awaiting(finished, cause, nil, opts)
-  defp record({:error, {:ci_pending, %{sha: sha}}}, finished, opts), do: awaiting(finished, "CI runs on the run's head", sha, opts)
+  defp record({:continue, cause}, finished, opts), do: awaiting(finished, {"github", cause}, nil, opts)
+  defp record({:next_run, cause}, finished, opts), do: awaiting(finished, {"next_run", cause}, nil, opts)
+  defp record({:error, {:ci_pending, %{sha: sha}}}, finished, opts), do: awaiting(finished, {"github", "CI runs on the run's head"}, sha, opts)
 
   defp record({:error, reason}, finished, opts) do
     case linear_failure(reason) do
@@ -278,7 +280,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       failure ->
         wait_ms = linear_wait_ms(failure, opts)
         Logger.info("Deciding the end of run #{finished.run_id} of ticket #{finished.issue_id} again in #{wait_ms}ms: Linear did not take its decision reason=#{inspect(reason)}")
-        answer = awaiting(finished, linear_wait_reason(failure), nil, opts)
+        answer = awaiting(finished, {"linear", linear_wait_reason(failure)}, nil, opts)
         in_task(fn -> redecide_after(finished, wait_ms, opts) end, opts)
         answer
     end
@@ -344,8 +346,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   end
 
   # A wait is recorded when what it waits on changes, its reason or its head; the first starts its bound.
-  defp awaiting(finished, reason, head, opts) do
-    payload = %{handed_off: finished.handed_off, head: head || run_head(finished), reason: reason} |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  # `ends_on` says what ends it: GitHub's next report (`github`), Linear's reset (`linear`), or the
+  # ticket's next run (`next_run`), which the dispatch gate lets start (`Dispatch.HostRunHold`).
+  defp awaiting(finished, {ends_on, reason}, head, opts) do
+    payload = %{handed_off: finished.handed_off, head: head || run_head(finished), reason: reason, ends_on: ends_on} |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     if Map.get(finished, :reason) == reason and Map.get(finished, :head) == Map.get(payload, :head) do
       :ok = HostRun.notify_end(finished.run_id, host_run_end(:awaiting, payload))

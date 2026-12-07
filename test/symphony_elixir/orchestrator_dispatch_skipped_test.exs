@@ -331,6 +331,35 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       refute MapSet.member?(state.claimed, "on-host")
     end
 
+    test "a run's end that only the ticket's next run ends lets that run start: landing on a green head, CI Fix on a red one, a closed PR's run", ctx do
+      write_skipped_workflow!(ctx, tracker_active_states: @active_states ++ ["CI Fix"], max_concurrent_agents: 5)
+      SymphonyElixir.HostDispatchDouble.install()
+      on_exit(fn -> RunStore.clear() end)
+
+      tickets = [
+        {issue("green", "MT-GREEN", "Merging"), "CI passed on the run's head; the ticket waits where it is"},
+        {issue("red", "MT-RED", "CI Fix"), "CI failed on the run's head"},
+        {issue("closed", "MT-CLOSED", "In Progress"), "The ticket's pull request is closed"}
+      ]
+
+      for {ticket, reason} <- tickets do
+        record!(ticket)
+        run_id = "run-#{ticket.id}"
+
+        for {type, payload} <- [{"run.finished", %{outcome: "passed"}}, {"run.awaiting", %{reason: reason, head: "sha-1", handed_off: false, ends_on: "next_run"}}] do
+          {:ok, _event} = SymphonyElixir.TicketEvents.record("default", ticket.id, type, Map.put(payload, :run_id, run_id), run_id: run_id)
+        end
+      end
+
+      state = Orchestrator.dispatch_chosen_issues_for_test(Enum.map(tickets, &elem(&1, 0)), %{orchestrator_state() | max_concurrent_agents: 5})
+
+      assert %{run_profile: %{kind: :landing}} = state.running["green"]
+      assert %{run_profile: %{kind: :ci_fix}} = state.running["red"]
+      # The closed PR's run starts as it did before a host ran the ticket: the run meets the closed PR.
+      assert %{run_profile: %{kind: :implementation}} = state.running["closed"]
+      refute Enum.any?(Map.values(state.dispatch_skipped), &(&1[:gate] == :host_run_awaiting))
+    end
+
     test "MOT-70: an epic held for its sub-tickets waits on them, never for a slot" do
       subs = [%{id: "s1", identifier: "MT-71", state: "Done"}, %{id: "s2", identifier: "MT-72", state: "In Progress"}]
       parent = epic("epic", "MT-70", subs)
