@@ -13,13 +13,13 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   A decision is recorded on the ticket: `run.decided` (`decided`, or `failed` with why), or
   `run.awaiting` while it waits on GitHub: a pushed head GitHub has not attached to the PR yet
   (TP-1422), CI running on the head. A waiting run is decided again, from the same facts, when GitHub
-  reports on its head (`redecide_head/2`: a check run completed, a push to its PR) and at startup
+  reports on its head or its ticket's PR (`redecide_reported/2`: a check run completed, a push to the PR) and at startup
   (`redecide_awaiting/1`). A newer run of the ticket ends the wait.
   """
 
   require Logger
 
-  alias SymphonyElixir.{AgentRunner, RunStore, TicketEvents, TicketRecord}
+  alias SymphonyElixir.{AgentRunner, RunStore, TicketEvents, TicketPullRequest, TicketRecord}
 
   @handoff_step "handoff"
   @types ~w(run.dispatched run.finished run.awaiting run.decided)
@@ -58,19 +58,37 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @spec decide(finished(), keyword()) :: :decided | :awaiting | :failed | :skipped
   def decide(%{payload: payload} = finished, opts \\ []) do
     if field(payload, :outcome) == "passed" do
-      :global.trans({__MODULE__, finished.issue_id}, fn -> decide_passed(finished, opts) end)
+      # One decision per ticket at a time: the lock's resource is the ticket, its requester this process.
+      :global.trans({{__MODULE__, finished.issue_id}, self()}, fn -> decide_passed(finished, opts) end)
     else
       :skipped
     end
   end
 
+  @typedoc "What GitHub reported on: a head (`head`, nil when the delivery names none) and the pull requests it named (`pr_urls`)."
+  @type github_report :: %{head: String.t() | nil, pr_urls: [String.t()]}
+
   @doc """
-  Decides again every run waiting on GitHub for `head` (`run.awaiting`), as GitHub reported on that
-  head: one of its checks completed, or it was pushed to a PR.
+  Decides again every run waiting on GitHub (`run.awaiting`) that `report` is about, as GitHub
+  reported on it: one of its head's checks completed, its head was pushed to a PR, or anything
+  happened on its ticket's PR. A run whose head the clone could not give waits on its PR only.
   """
-  @spec redecide_head(String.t(), keyword()) :: :ok
-  def redecide_head(head, opts \\ []) when is_binary(head) do
-    Enum.each(awaiting(opts), fn finished -> if run_head(finished) == head, do: decide(finished, opts) end)
+  @spec redecide_reported(github_report(), keyword()) :: :ok
+  def redecide_reported(%{head: head, pr_urls: pr_urls} = _report, opts \\ []) do
+    Enum.each(awaiting(opts), fn finished ->
+      if reported_on?(finished, head, pr_urls), do: decide(finished, opts)
+    end)
+  end
+
+  defp reported_on?(finished, head, pr_urls) do
+    (is_binary(head) and run_head(finished) == head) or ticket_pr_url(finished) in pr_urls
+  end
+
+  defp ticket_pr_url(%{repo_key: repo_key, issue_id: issue_id}) do
+    case TicketPullRequest.get(repo_key, issue_id) do
+      %{pr_url: pr_url} when is_binary(pr_url) -> pr_url
+      _none -> nil
+    end
   end
 
   @doc "Decides again every run waiting on GitHub: what it waited on may have come while Symphony was down."
@@ -81,9 +99,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @spec start_redecide_awaiting() :: :ok
   def start_redecide_awaiting, do: in_task(fn -> redecide_awaiting() end)
 
-  @doc "Starts `redecide_head/2` for `head` in a task of `SymphonyElixir.TaskSupervisor`, so a webhook does not wait on it."
-  @spec start_redecide_head(String.t()) :: :ok
-  def start_redecide_head(head) when is_binary(head), do: in_task(fn -> redecide_head(head) end)
+  @doc "Starts `redecide_reported/2` for `report` in a task of `SymphonyElixir.TaskSupervisor`, so a webhook does not wait on it."
+  @spec start_redecide_reported(github_report()) :: :ok
+  def start_redecide_reported(report), do: in_task(fn -> redecide_reported(report) end)
 
   # SymphonyElixir.TaskSupervisor sets no limit on its children: a start only fails with it down.
   defp in_task(fun) do
@@ -148,7 +166,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   end
 
   defp record(:ok, finished), do: recorded(finished, "run.decided", %{result: "decided"}, :decided)
-  defp record(:continue, finished), do: awaiting(finished, "GitHub has not picked the run's head up, or CI runs on it")
+  defp record({:continue, cause}, finished), do: awaiting(finished, cause)
   defp record({:error, {:ci_pending, wait}}, finished), do: awaiting(finished, "CI runs on the run's head", Map.get(wait, :sha) || Map.get(wait, :commit_sha))
 
   defp record({:error, reason}, finished) do

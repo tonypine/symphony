@@ -76,6 +76,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
         refute_received {:memory_tracker_state_update, "issue-progress", _state}
         refute Handoff.emitted?("default", "issue-progress", "sha-new")
+        assert {"run.awaiting", %{reason: "Review comments on the pull request wait for the ticket's next run"}} = remote_decision()
       end
     end
   end
@@ -173,11 +174,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
       assert [%{run_id: run_id}] = FinishedRun.awaiting()
 
-      FinishedRun.redecide_head("sha-other", github: ProgressGitHub)
+      FinishedRun.redecide_reported(%{head: "sha-other", pr_urls: []}, github: ProgressGitHub)
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
 
       pr_head("sha-new")
-      FinishedRun.redecide_head("sha-new", github: ProgressGitHub)
+      FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub)
 
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert {"run.decided", %{result: "decided", run_id: ^run_id}} = remote_decision()
@@ -193,6 +194,46 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert FinishedRun.awaiting() == []
+    end
+
+    test "is decided by one decision at a time: two reports on its head move the ticket once" do
+      pr_head("sha-old")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
+      [finished] = FinishedRun.awaiting()
+      pr_head("sha-new")
+
+      results =
+        1..2
+        |> Enum.map(fn _report -> Task.async(fn -> FinishedRun.decide(finished, github: ProgressGitHub) end) end)
+        |> Task.await_many(10_000)
+
+      assert Enum.sort(results) == [:decided, :skipped]
+      assert "issue-progress" |> TicketEvents.query(types: ["run.decided"]) |> length() == 1
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "a decision on one ticket waits on no other ticket's" do
+      held = %{run_id: "run-held", repo_key: "default", issue_id: "issue-progress", handed_off: true, payload: %{outcome: "passed"}}
+      other = %{held | run_id: "run-other", issue_id: "issue-other"}
+      test = self()
+
+      holder =
+        spawn(fn ->
+          :global.trans({{FinishedRun, "issue-progress"}, self()}, fn ->
+            send(test, :holding)
+            receive do: (:release -> :ok)
+          end)
+        end)
+
+      assert_receive :holding
+      waiting = Task.async(fn -> FinishedRun.decide(held, github: ProgressGitHub) end)
+
+      capture_log(fn -> assert FinishedRun.decide(other, github: ProgressGitHub) == :failed end)
+      assert Task.yield(waiting, 200) == nil
+
+      send(holder, :release)
+      capture_log(fn -> assert Task.await(waiting, 10_000) in [:failed, :decided, :awaiting] end)
     end
 
     test "stops waiting once a newer run of the ticket is dispatched" do
@@ -282,7 +323,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       facts = [start_head: "sha-start", head: "sha-merged", took_base: true, unpushed_commits: 1, pushed_head: "sha-start"]
       capture_log(fn -> assert finish_remote_run!("CI Fix", [repos: designed_repos()] ++ facts) == :awaiting end)
 
-      assert {"run.awaiting", %{reason: "GitHub has not picked the run's head up, or CI runs on it"}} = remote_decision()
+      assert {"run.awaiting", %{reason: "The run's head has commits that are not on GitHub"}} = remote_decision()
     end
   end
 
@@ -303,7 +344,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       refute log =~ "Parking"
 
       Application.put_env(:symphony_elixir, :progress_pr_head_result, @picked_up)
-      log = capture_log(fn -> FinishedRun.redecide_head("sha-fixed", github: ProgressGitHub) end)
+      log = capture_log(fn -> FinishedRun.redecide_reported(%{head: "sha-fixed", pr_urls: []}, github: ProgressGitHub) end)
 
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
       assert log =~ "CI is running on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
@@ -365,7 +406,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert log =~ "Not parking issue_id=issue-progress issue_identifier=TP-337; waiting for CI on its pushed head sha-same"
 
       pr_head("sha-same", @green_checks)
-      capture_log(fn -> FinishedRun.redecide_head("sha-same", github: ProgressGitHub) end)
+      capture_log(fn -> FinishedRun.redecide_reported(%{head: "sha-same", pr_urls: []}, github: ProgressGitHub) end)
 
       assert_received {:memory_tracker_state_update, "issue-progress", "Merging"}
     end
@@ -579,7 +620,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       refute_received {:memory_tracker_state_update, "issue-progress", _state}
 
       pr_head("sha-fixed", @pending_checks)
-      capture_log(fn -> FinishedRun.redecide_head("sha-fixed", github: ProgressGitHub) end)
+      capture_log(fn -> FinishedRun.redecide_reported(%{head: "sha-fixed", pr_urls: []}, github: ProgressGitHub) end)
 
       assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
     end
@@ -607,23 +648,25 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       refute log =~ "CI is green"
     end
 
-    test "is parked when it pushed nothing, and waits on GitHub when its head is red, has no checks or is not the PR head" do
+    test "is parked when it pushed nothing, and waits on GitHub, saying why, when its head is red, has no checks or is not the PR head" do
       capture_log(fn ->
         pr_head("sha-same", @green_checks)
         assert finish_remote_run!("In Progress", start_head: "sha-same", handed_off: false) == :decided
         assert idle_parked?()
 
-        for pr_head_result <- [
-              {:ok, %{commit_sha: "sha-fixed", checks: @red_checks}},
-              {:ok, %{commit_sha: "sha-fixed", checks: []}},
-              {:ok, %{commit_sha: "sha-dirty", checks: @green_checks}},
-              {:ok, %{commit_sha: "sha-dirty", checks: @pending_checks}},
-              {:error, :gh_unavailable}
+        for {pr_head_result, reason} <- [
+              {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks}}, "CI failed on the run's head"},
+              {{:ok, %{commit_sha: "sha-fixed", checks: @red_checks, state: "CLOSED"}}, "The ticket's pull request is closed"},
+              {{:ok, %{commit_sha: "sha-fixed", checks: []}}, "No CI check has reported on the run's head yet"},
+              {{:ok, %{commit_sha: "sha-dirty", checks: @green_checks}}, "GitHub has not attached the run's head to its pull request yet"},
+              {{:ok, %{commit_sha: "sha-dirty", checks: @pending_checks}}, "GitHub has not attached the run's head to its pull request yet"},
+              {{:error, :gh_unavailable}, "GitHub could not be read for the ticket's pull request"}
             ] do
           lift_pause()
           Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_head_result)
 
           assert finish_remote_run!("In Progress", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) == :awaiting
+          assert {"run.awaiting", %{reason: ^reason}} = remote_decision()
           refute idle_parked?()
         end
       end)
@@ -631,12 +674,27 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
     end
 
-    test "with no head the clone could read moves nothing" do
+    test "with no head the clone could read moves nothing, and waits on its ticket's PR" do
       pr_head(nil, @green_checks)
 
       assert finish_remote_run!("In Progress", handed_off: false) == :awaiting
-
+      assert {"run.awaiting", %{reason: "The run's head could not be read from its clone"}} = remote_decision()
       refute_received {:memory_tracker_state_update, _issue_id, _state}
+
+      # No head to match: GitHub's next report on the ticket's PR decides it again; another PR's does not.
+      FinishedRun.redecide_reported(%{head: nil, pr_urls: ["https://github.com/example/repo/pull/1"]}, github: ProgressGitHub)
+      assert awaiting_count() == 1
+      FinishedRun.redecide_reported(%{head: nil, pr_urls: [@pr_url]}, github: ProgressGitHub)
+      assert awaiting_count() == 2
+    end
+
+    test "with no head and no PR, is decided again at startup only" do
+      assert finish_remote_run!("In Progress", handed_off: false, pr_url: nil) == :awaiting
+
+      FinishedRun.redecide_reported(%{head: nil, pr_urls: [@pr_url]}, github: ProgressGitHub)
+      assert awaiting_count() == 1
+      FinishedRun.redecide_awaiting(github: ProgressGitHub)
+      assert awaiting_count() == 2
     end
 
     test "landing on a green pushed head is left to the Merging flow" do
@@ -645,6 +703,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       capture_log(fn -> finish_remote_run!("Merging", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) end)
 
       refute_received {:memory_tracker_state_update, _issue_id, _state}
+      assert {"run.awaiting", %{reason: "CI passed on the run's head; the ticket waits where it is"}} = remote_decision()
     end
   end
 
@@ -758,6 +817,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       {:ok, _answered} = Questions.answer(ticket, question.id, "Back to Code Review unchanged", by: Pauses.director())
     end
   end
+
+  defp awaiting_count, do: "issue-progress" |> TicketEvents.query(types: ["run.awaiting"]) |> length()
 
   defp idle_parked? do
     case Pauses.get({:ticket, "default", "issue-progress"}) do

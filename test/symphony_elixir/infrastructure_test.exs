@@ -621,6 +621,10 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       assert {:error, :invalid_domain} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, domain: "mayor.com.br"})
       assert Infrastructure.list_environments("r") == []
+
+      # "@" is Symphony's own secrets' scope: no environment's repository is named in it.
+      assert {:error, {:reserved_repository_id, "@symphony"}} = Infrastructure.save_environment("@symphony", "staging", %{host_id: host.id})
+      assert Infrastructure.list_environments("@symphony") == []
     end
 
     test "plan, apply and deploy wait for the drivers and the agent" do
@@ -673,6 +677,18 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       assert Infrastructure.secret_names_for_host(host.id) == ["mayor-profile/DATABASE_URL", "mayor-profile/REDIS_URL"]
       assert Infrastructure.secret_names_for_host("hst_none") == []
+    end
+
+    test "an environment stored under Symphony's own scope opens none of Symphony's secrets to its host" do
+      host = owned_host!()
+      {:ok, _} = Infrastructure.put_secret("application_secret", "@symphony/AGENT_TOKEN", "symphony's own")
+      # Written past save_environment/3, which refuses the key: the host's reads must refuse it too.
+      environment = Entity.new(Environment, %{id: "env_symphony", repository_id: "@symphony", name: "staging", host_id: host.id}, DateTime.utc_now())
+      {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({Environment.table(), environment.id, environment}) end)
+
+      assert Infrastructure.secret_names_for_host(host.id) == []
+      assert Infrastructure.agent_secret(host.id, "@symphony/AGENT_TOKEN") == {:error, :not_found}
+      assert Infrastructure.repositories_on_host(host.id) == []
     end
 
     test "a write whose secret store is down writes nothing" do

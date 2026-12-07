@@ -1550,11 +1550,12 @@ defmodule SymphonyElixir.AgentRunner do
   The park commits nothing: the runner committed and pushed a failed run's work in the sandbox, and
   a passed run's commits no remote has stay there.
 
-  Answers `:ok` once decided, `:continue` when nothing is decided yet (a pushed head GitHub has not
-  attached, CI still running on it), `{:error, {:ci_pending, wait}}` for a wait on CI, or
-  `{:error, reason}`. Options are `run/3`'s, `repo_key` and `run_id` among them.
+  Answers `:ok` once decided, `{:continue, cause}` when nothing is decided yet, with what the run's
+  end waits on in plain words (`remote_wait_cause/3`), `{:error, {:ci_pending, wait}}` for a wait on
+  CI, or `{:error, reason}`. Options are `run/3`'s, `repo_key` and `run_id` among them.
   """
-  @spec decide_after_remote_run(Issue.t(), remote_run_end(), keyword()) :: :ok | :continue | {:error, term()}
+  @spec decide_after_remote_run(Issue.t(), remote_run_end(), keyword()) ::
+          :ok | {:continue, String.t()} | {:error, term()}
   def decide_after_remote_run(%Issue{} = issue, run_end, opts) do
     opts = remote_run_opts(issue, run_end, opts)
     run_context = remote_run_context(issue, run_end, opts)
@@ -1563,11 +1564,41 @@ defmodule SymphonyElixir.AgentRunner do
       :ok
     else
       case end_run_after_turn(issue, run_context) do
-        :continue -> end_remote_walk(issue, run_end, run_context)
+        :continue -> issue |> end_remote_walk(run_end, run_context) |> with_wait_cause(issue, run_end, run_context)
         decided -> decided
       end
     end
   end
+
+  defp with_wait_cause(:continue, %Issue{} = issue, run_end, run_context), do: {:continue, remote_wait_cause(issue, run_end, run_context)}
+  defp with_wait_cause(decided, _issue, _run_end, _run_context), do: decided
+
+  # What a remote run's undecided end waits on, read from its facts and its PR as the rules left
+  # them: the ticket's status says it, so it names only what is true.
+  defp remote_wait_cause(%Issue{} = issue, run_end, %{progress: %{head: head}, opts: opts} = run_context) do
+    pr_url = ticket_pr_url(issue, opts)
+
+    cond do
+      not is_binary(head) -> "The run's head could not be read from its clone"
+      Map.get(run_end, :unpushed_commits, 0) > 0 -> "The run's head has commits that are not on GitHub"
+      not is_binary(pr_url) -> "The ticket has no open pull request"
+      pending_reviewer_comments(issue, opts) != [] -> "Review comments on the pull request wait for the ticket's next run"
+      true -> pr_wait_cause(Keyword.get(opts, :github, PullRequest).fetch_ci_status(pr_url, cwd: run_context.workspace), head)
+    end
+  end
+
+  defp pr_wait_cause({:ok, %{commit_sha: head, checks: [_ | _]} = ci_status}, head) do
+    case CiPoller.ci_action(ci_status) do
+      :pending -> "CI runs on the run's head"
+      :success -> "CI passed on the run's head; the ticket waits where it is"
+      :closed -> "The ticket's pull request is closed"
+      {:failure, _checks} -> "CI failed on the run's head"
+    end
+  end
+
+  defp pr_wait_cause({:ok, %{commit_sha: head}}, head), do: "No CI check has reported on the run's head yet"
+  defp pr_wait_cause({:ok, %{commit_sha: pr_head}}, _head) when is_binary(pr_head), do: "GitHub has not attached the run's head to its pull request yet"
+  defp pr_wait_cause(_unread, _head), do: "GitHub could not be read for the ticket's pull request"
 
   # An idle run's answered Rework hands its head back with the answer as the reason (TP-1596), ahead
   # of the handoff step's own handoff, as an in-app run idles out before it reaches that step.

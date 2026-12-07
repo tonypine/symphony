@@ -427,7 +427,8 @@ defmodule SymphonyElixir.Infrastructure do
     now = now()
 
     fn ->
-      with :ok <- known(Host, attr(attrs, :host_id), :unknown_host),
+      with :ok <- repository_key(repository_id),
+           :ok <- known(Host, attr(attrs, :host_id), :unknown_host),
            :ok <- catalogue(attr(attrs, :services) || %{}),
            :ok <- domain_account(attr(attrs, :domain)) do
         save_revision(repository_id, name, attrs, now)
@@ -767,7 +768,15 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  defp host_repositories(host_id), do: Environment |> Store.where(:host_id, host_id) |> Enum.map(& &1.repository_id) |> Enum.uniq() |> Enum.sort()
+  # A key starting with "@" names no repository (`@symphony` is Symphony's own scope), so it opens no secret to a host.
+  defp host_repositories(host_id) do
+    Environment
+    |> Store.where(:host_id, host_id)
+    |> Enum.map(& &1.repository_id)
+    |> Enum.reject(&String.starts_with?(&1, "@"))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
 
   defp credential_host(credential_id), do: Enum.find(Store.all(Host), &(&1.agent_credential_id == credential_id))
 
@@ -1046,6 +1055,10 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   # Secrets
+
+  # No repository key starts with "@": that scope is Symphony's own secrets' (`@symphony/<NAME>`).
+  defp repository_key("@" <> _scope = repository_id), do: {:error, {:reserved_repository_id, repository_id}}
+  defp repository_key(_repository_id), do: :ok
 
   defp putable(kind, _owner_or_name) when kind not in @kinds, do: {:error, {:unknown_secret_kind, kind}}
   defp putable("enrolment_token", _owner_or_name), do: {:error, {:minted_only, "enrolment_token"}}
