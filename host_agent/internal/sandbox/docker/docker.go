@@ -81,6 +81,10 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return sandbox.Sandbox{}, err
 	}
 	box := sandbox.Sandbox{Ticket: ticket}
+	// A container is made from the run's image; a name starting with "-" would be read as a flag.
+	if spec.Image == "" || strings.HasPrefix(spec.Image, "-") {
+		return box, errors.New("the run spec names no image")
+	}
 	if _, err := exec.LookPath(d.Firewall); err != nil {
 		return box, fmt.Errorf("no firewall (%s) to fence the sandbox's network in: %w", d.Firewall, err)
 	}
@@ -228,7 +232,8 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		"--mount", "type=volume,src=" + volumeName(ticket) + ",dst=" + workDir,
 		"--mount", "type=bind,src=" + control + ",dst=" + controlDir,
 	}
-	for _, hash := range spec.Caches {
+	for _, lockfile := range spec.Caches {
+		hash := lockfile.SHA256
 		cache := filepath.Join(d.CacheRoot, hash)
 		if err := sharedDir(d.CacheRoot, cache); err != nil {
 			return err

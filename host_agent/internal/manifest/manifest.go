@@ -56,8 +56,10 @@ type Machine struct {
 	DiskUsedGB float64 `json:"disk_used_gb"`
 }
 
-// Capacity is how many tickets' sandboxes the host takes, and how many it holds.
+// Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
+// runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by.
 type Capacity struct {
-	SlotsTotal int `json:"slots_total"`
-	SlotsUsed  int `json:"slots_used"`
+	HostKind   string `json:"host_kind"`
+	SlotsTotal int    `json:"slots_total"`
+	SlotsUsed  int    `json:"slots_used"`
 }

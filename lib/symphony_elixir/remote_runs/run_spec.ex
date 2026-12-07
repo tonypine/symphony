@@ -3,7 +3,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   What Symphony hands a runner in a remote sandbox to run a ticket: the ticket and repository it
   works on, the run `kind` and its prompt and plan, the repository's manifest, the central step
   list for the kind (`SymphonyElixir.StepList`), the sandbox's limits and egress, the image and
-  runner tree it runs from, the NAMES of the credentials the runner asks Symphony for, and the
+  runner tree it runs from, the dependency caches its lockfiles key, the NAMES of the credentials the runner asks Symphony for, and the
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
   run token goes in the sandbox's environment (`SymphonyElixir.RemoteRuns.RunToken`). It names the
   host the run is placed on (`host_id`), whose command stream carries what Symphony sends the run,
@@ -37,6 +37,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             image: nil,
             runner_tree: nil,
             credentials: [],
+            caches: [],
             session: %{resume_id: nil},
             host_id: nil,
             api_url: nil,
@@ -54,9 +55,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           steps: [map()],
           limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
           egress: [String.t()],
-          image: String.t(),
-          runner_tree: String.t(),
+          image: String.t() | nil,
+          runner_tree: String.t() | nil,
           credentials: [String.t()],
+          caches: [%{path: String.t(), sha256: String.t()}],
           session: %{resume_id: String.t() | nil},
           host_id: String.t() | nil,
           api_url: String.t() | nil,
@@ -76,7 +78,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
   (the repository's base, which the run's branch is compared with and merges into), `limits`
   (`cpus`, `memory_mb`), `image` and `runner_tree` are required; `prompt`, `plan`, `egress`,
-  `credentials` (names), `resume_id`, `host_id` and `api_url` (the run's Run API address,
+  `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
+  `SymphonyElixir.RemoteRuns.Lockfiles`), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   """
@@ -96,6 +99,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       image: Keyword.fetch!(opts, :image),
       runner_tree: Keyword.fetch!(opts, :runner_tree),
       credentials: Keyword.get(opts, :credentials, []),
+      caches: Keyword.get(opts, :caches, []),
       session: %{resume_id: Keyword.get(opts, :resume_id)},
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),

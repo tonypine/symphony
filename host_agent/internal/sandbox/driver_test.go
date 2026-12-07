@@ -40,12 +40,10 @@ func TestASpecThatCannotMakeASandboxIsRefused(t *testing.T) {
 		"not json":      `{`,
 		"no run":        `{"ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
 		"unsafe ticket": `{"run_id": "r", "ticket": {"repo_key": "../r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
-		"no image":      `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "limits": {"cpus": 1, "memory_mb": 1}}`,
 		"no limits":     `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i"}`,
-		"unsafe cache":  `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "caches": ["../x"]}`,
+		"unsafe cache":  `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "caches": [{"path": "a.lock", "sha256": "../x"}]}`,
 		"unsafe secret": `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "credentials": ["A=B"]}`,
 		"unsafe run id": `{"run_id": "r/1", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
-		"image as flag": `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "--privileged", "limits": {"cpus": 1, "memory_mb": 1}}`,
 	} {
 		if _, err := ParseSpec([]byte(data)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -66,5 +64,16 @@ func TestCheckNameAndVariableName(t *testing.T) {
 	}
 	if !IsVariableName("CLAUDE_CODE_OAUTH_TOKEN") || IsVariableName("1A") || IsVariableName("A=B") || IsVariableName("") {
 		t.Error("variable names")
+	}
+}
+
+// A macOS sandbox is a user, made from no image: the spec without one is a sandbox's all the same.
+func TestASpecWithoutAnImageIsAccepted(t *testing.T) {
+	spec, err := ParseSpec([]byte(`{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "limits": {"cpus": 1, "memory_mb": 1}, "caches": [{"path": "mix.lock", "sha256": "ab12"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Image != "" || len(spec.Caches) != 1 || spec.Caches[0].Path != "mix.lock" || spec.Caches[0].SHA256 != "ab12" {
+		t.Fatalf("spec %+v", spec)
 	}
 }

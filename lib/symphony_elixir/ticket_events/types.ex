@@ -537,6 +537,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
     },
     # The remote runs' own events (`SymphonyElixir.RemoteRuns.Report`): a sandbox that is ready, what
     # its agent did, and how the runner ended. The runner's step events are the walker's.
+    # A run Symphony placed on a host and sent there (`SymphonyElixir.RemoteRuns.Dispatcher`): the
+    # host's id is where the ticket's next run goes first.
+    "run.dispatched" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, kind: :string],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     "run.prepared" => %{
       writers: [:machine],
       run_kinds: [],

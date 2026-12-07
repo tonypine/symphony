@@ -121,6 +121,29 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     assert %{refused_checks_answer: :ask} = round_trip(TicketContext.gather(ticket, :rework, run_id: "run-2", phase: "In Progress"))
   end
 
+  test "a context over the spec's cap drops the kept output first, then its oldest events" do
+    title = String.duplicate("t", 200)
+    events = for n <- 1..8, do: Event.normalize(%{id: "evt-#{n}", type: "step.started", payload: %{step_id: "step-#{n}", title: title}})
+    context = %{TicketContext.empty() | events: events, artifacts: %{"art-1" => String.duplicate("a", 4_000)}}
+
+    size = &(&1 |> TicketContext.encode() |> Jason.encode!() |> byte_size())
+    events_only = size.(%{context | artifacts: %{}})
+
+    assert TicketContext.cap(context, size.(context)) == context
+
+    without_output = TicketContext.cap(context, events_only)
+    assert without_output.artifacts == %{}
+    assert without_output.events == events
+
+    cut = TicketContext.cap(context, div(events_only, 2))
+    assert cut.artifacts == %{}
+    assert cut.events == Enum.take(events, -length(cut.events))
+    assert length(cut.events) < length(events)
+    assert size.(cut) <= div(events_only, 2)
+
+    assert TicketContext.cap(TicketContext.empty(), 1) == TicketContext.empty()
+  end
+
   test "keys a JSON map names become atoms the code knows, and other keys stay strings" do
     assert TicketContext.with_atom_keys(%{"step_id" => "x", "never-an-atom-#{System.unique_integer()}" => [%{"title" => 1}]}) |> Map.has_key?(:step_id)
     assert [%{title: 1}] = TicketContext.with_atom_keys([%{"title" => 1}])

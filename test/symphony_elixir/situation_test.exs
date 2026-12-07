@@ -701,6 +701,9 @@ defmodule SymphonyElixir.SituationTest do
       {:not_candidate, "\"Human Review\" is not an active state", "paused_by_rule", "Paused"},
       {:dropped, "not started: the issue read again before dispatch was no longer dispatchable, or no worker was free", "unknown", "Not started"},
       {:settle, "waiting for its relations: Linear created it a moment ago", "waiting_for_ci", "Waiting on Linear"},
+      {:no_manifest, "its repository has no .symphony/manifest.yml", "paused_by_rule", "No manifest"},
+      {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
+      {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
       {nil, "a reason from an older Symphony", "unknown", "Not started"}
     ]
 
@@ -733,6 +736,11 @@ defmodule SymphonyElixir.SituationTest do
         assert situation.since == @later, inspect(gate)
         assert situation.cause =~ String.slice(reason, 1..20), inspect(gate)
       end
+    end
+
+    test "a run whose hosts are all full waits for a slot: Host full" do
+      assert %{kind: "waiting_for_slot", word: "Host full", cause: "Every host that takes its runs is full.", since: @later} =
+               compute(record(), [], gate_skip(:no_free_slot, "every host that takes its runs is full"))
     end
 
     test "a claim on a retry that waits on Linear says so, and when it starts again" do

@@ -2,7 +2,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Artifacts, Paths, TicketEvents, TicketPlan}
-  alias SymphonyElixir.RemoteRuns.Report
+  alias SymphonyElixir.RemoteRuns.{Report, RunToken}
 
   @repo_key "symphony"
   @issue_id "issue-1"
@@ -78,6 +78,22 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
 
     assert Report.apply(@run_id, reports) == {:ok, 2}
     assert [%{type: "run.prepared"}, %{type: "run.finished", head_sha: @sha}] = events(["run.prepared", "run.finished"])
+  end
+
+  test "a batch that applied run.finished revokes the run's token and forgets its spec and progress" do
+    {token, _digest} = RunToken.mint(@run_id)
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec(@run_id, %{run_id: @run_id, host_id: "hst_1", ticket: ticket})
+
+    assert Report.apply(@run_id, [report(1), report(3, "run.finished", %{"run_id" => @run_id, "outcome" => "passed"})]) == {:ok, 1}
+    assert RunToken.verify(@run_id, token) == :ok
+    assert %{host_id: "hst_1"} = RunStore.get_run_spec(@run_id)
+
+    assert Report.apply(@run_id, [report(2), report(3, "run.finished", %{"run_id" => @run_id, "outcome" => "passed"})]) == {:ok, 3}
+    assert RunToken.verify(@run_id, token) == :error
+    assert RunStore.get_run_spec(@run_id) == nil
+    assert RunStore.get_run_reports(@run_id) == nil
+    assert [%{type: "run.finished"}] = events(["run.finished"])
   end
 
   test "an artifact is kept in the artifact store and put on the report's event" do

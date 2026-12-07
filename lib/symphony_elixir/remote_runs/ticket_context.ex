@@ -91,6 +91,24 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     }
   end
 
+  @doc """
+  `context` cut to at most `max_bytes` of JSON, as the run spec carries it: first without the
+  interrupted run's kept output (`artifacts`), so the step it goes on at runs again, then without
+  its oldest events, a quarter at a time, so the walker forgets the oldest of what passed and runs
+  it again. A context of no artifact and no event is answered whole.
+  """
+  @spec cap(t(), pos_integer()) :: t()
+  def cap(context, max_bytes) when is_integer(max_bytes) and max_bytes > 0 do
+    cond do
+      encoded_size(context) <= max_bytes -> context
+      context.artifacts != %{} -> cap(%{context | artifacts: %{}}, max_bytes)
+      context.events != [] -> cap(%{context | events: Enum.drop(context.events, max(1, div(length(context.events), 4)))}, max_bytes)
+      true -> context
+    end
+  end
+
+  defp encoded_size(context), do: context |> encode() |> Jason.encode!() |> byte_size()
+
   @doc "The context as plain JSON data."
   @spec encode(t()) :: map()
   def encode(context) do

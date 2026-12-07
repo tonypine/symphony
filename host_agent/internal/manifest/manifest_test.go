@@ -51,7 +51,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			"mayor-profile-staging/redis":    "healthy",
 		},
 		Machine:      Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2},
-		Capacity:     &Capacity{SlotsTotal: 2, SlotsUsed: 1},
+		Capacity:     &Capacity{HostKind: "linux", SlotsTotal: 2, SlotsUsed: 1},
 		AgentVersion: "0.1.0",
 	}
 	encoded, err := json.Marshal(report)

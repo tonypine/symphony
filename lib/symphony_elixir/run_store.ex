@@ -680,6 +680,17 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
+  @doc """
+  Forgets the spec of `run_id` (`put_run_spec/2`) once the run finished: its host frees the slot the
+  spec held and the Run API no longer serves the run.
+  """
+  @spec delete_run_spec(String.t()) :: :ok | {:error, term()}
+  def delete_run_spec(run_id) when is_binary(run_id), do: delete_totals_key(run_spec_key(run_id))
+
+  @doc "Forgets how far the reports of `run_id` were applied (`put_run_reports/2`) once the run finished."
+  @spec delete_run_reports(String.t()) :: :ok | {:error, term()}
+  def delete_run_reports(run_id) when is_binary(run_id), do: delete_totals_key(run_reports_key(run_id))
+
   @doc "Every remote run's spec (`put_run_spec/2`)."
   @spec list_run_specs() :: [map()] | {:error, term()}
   def list_run_specs do
@@ -3854,6 +3865,16 @@ defmodule SymphonyElixir.RunStore do
   defp run_token_key(run_id), do: {:run_token, run_id}
   defp run_reports_key(run_id), do: {:run_reports, run_id}
   defp run_spec_key(run_id), do: {:run_spec, run_id}
+
+  defp delete_totals_key(key) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.delete({@totals_table, key})
+        :ok
+      end)
+    end
+  end
+
   defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
 
   defp read_run_token_digest(run_id) do

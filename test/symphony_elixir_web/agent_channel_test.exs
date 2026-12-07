@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Environment, HostManifest, Store}
+  alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -127,8 +127,36 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
       assert [%{"last_report" => %{"services" => %{"mayor-profile-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
+      assert [%{"last_report" => %{"capacity" => %{"host_kind" => "linux", "slots_total" => _total, "slots_used" => _used}}}] = hosts["hosts"]
+
+      odd_capacity = Map.put(report, "capacity", %{"host_kind" => "windows", "slots_total" => 2, "slots_used" => 0})
+      assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_capacity, credential) |> json_response(200)
+      assert %{last_report: last_report} = Store.read(fn -> Store.get(Host, host_id) end)
+      refute Map.has_key?(last_report, "capacity")
 
       assert %{"error" => %{"code" => "invalid_report"}} = post_json("/agent/report", %{status: "dancing"}, credential) |> json_response(422)
+    end
+
+    test "a run's secrets: only the names its spec gives, for the host it is placed on", %{host_id: host_id, credential: credential} do
+      manifest = %{"version" => 5, "toolchain" => %{"secrets" => ["DATABASE_URL"], "tests" => [%{"run" => "x", "secrets" => ["API_KEY"]}]}}
+      ticket = %{repo_key: "web", issue_id: "issue-1"}
+      spec = %{run_id: "run-1", host_id: host_id, ticket: ticket, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], manifest: manifest}
+      :ok = RunStore.put_run_spec("run-1", spec)
+      :ok = RunStore.put_run_spec("run-2", %{spec | run_id: "run-2", host_id: "hst_other"})
+
+      for name <- ~w(CLAUDE_CODE_OAUTH_TOKEN DATABASE_URL API_KEY OTHER), do: {:ok, _id} = Infrastructure.put_secret("application_secret", "web/#{name}", "test-#{name}")
+
+      for name <- ~w(CLAUDE_CODE_OAUTH_TOKEN DATABASE_URL API_KEY) do
+        value = "test-#{name}"
+        assert %{"name" => ^name, "value" => ^value} = agent_get("/agent/secrets", credential, %{name: name, run_id: "run-1"}) |> json_response(200)
+      end
+
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "OTHER", run_id: "run-1"}) |> json_response(404)
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "API_KEY", run_id: "run-2"}) |> json_response(404)
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "API_KEY", run_id: "run-9"}) |> json_response(404)
+
+      :ok = RunStore.put_run_spec("run-3", %{spec | run_id: "run-3", credentials: ["UNSET"], manifest: %{"version" => 5}})
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "UNSET", run_id: "run-3"}) |> json_response(404)
     end
 
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do

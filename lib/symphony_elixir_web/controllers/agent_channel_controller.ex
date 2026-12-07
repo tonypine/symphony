@@ -45,6 +45,13 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   end
 
   @spec secret(Conn.t(), map()) :: Conn.t()
+  def secret(conn, %{"name" => name, "run_id" => run_id}) when is_binary(name) and is_binary(run_id) do
+    case Infrastructure.run_secret(conn.assigns.host.id, run_id, name) do
+      {:ok, value} -> json(conn, %{name: name, value: value})
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+    end
+  end
+
   def secret(conn, %{"name" => name}) when is_binary(name) do
     case Infrastructure.agent_secret(conn.assigns.host.id, name) do
       {:ok, value} -> json(conn, %{name: name, value: value})

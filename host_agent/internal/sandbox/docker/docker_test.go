@@ -144,7 +144,7 @@ const specJSON = `{
   "egress": ["cdn.example.com"],
   "credentials": ["CLAUDE_CODE_OAUTH_TOKEN"],
   "api_url": "https://symphony.tail.ts.net/api/v1/runs/run-1",
-  "caches": ["abc123"],
+  "caches": [{"path": "pnpm-lock.yaml", "sha256": "abc123"}],
   "manifest": {"version": 5, "toolchain": {"runtimes": {"node": "24"}, "secrets": ["DATABASE_URL"], "network": ["registry.example.com"]}}
 }`
 
@@ -502,6 +502,20 @@ func TestWithoutAFirewallNoSandboxIsMade(t *testing.T) {
 	_, err := f.driver.Create(context.Background(), parsedSpec(t))
 	if err == nil || !strings.Contains(err.Error(), "no firewall (symphony-no-such-firewall) to fence the sandbox's network in") {
 		t.Fatalf("err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatalf("docker ran: %v", f.commandLines(t))
+	}
+}
+
+func TestCreateRefusesASpecWithoutAnImageOrWithAFlagForOne(t *testing.T) {
+	f := setup(t)
+	for _, image := range []string{"", "--privileged"} {
+		spec := parsedSpec(t)
+		spec.Image = image
+		if _, err := f.driver.Create(context.Background(), spec); err == nil {
+			t.Errorf("image %q: accepted", image)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
 		t.Fatalf("docker ran: %v", f.commandLines(t))

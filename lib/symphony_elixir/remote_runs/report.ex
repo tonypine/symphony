@@ -37,6 +37,10 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   it twice. A storage failure stops the batch where it is: what was applied stays, the `seq` is not
   advanced past a report that was not applied, and the answer is `{:error, {:unavailable, applied_through}}`
   for the runner to resend.
+
+  A batch that applied the run's `run.finished` ends the run's stay on its host
+  (`SymphonyElixir.RemoteRuns.Dispatcher.finish/1`): its token is revoked, its spec and how far its
+  reports were applied are forgotten.
   """
 
   import Kernel, except: [apply: 2]
@@ -45,7 +49,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.RunSpec
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, RunSpec}
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
@@ -102,10 +106,18 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       with {:ok, checked} <- invalid(validate(run_id, reports)),
            {:ok, progress} <- progress(run_id) do
         pending = checked |> Enum.uniq_by(& &1.seq) |> Enum.sort_by(& &1.seq)
-        advance(run_id, progress, pending)
+        run_id |> advance(progress, pending) |> finished(run_id, pending)
       end
     end)
   end
+
+  # The run's stay on its host ends once its `run.finished` is applied.
+  defp finished({:ok, applied}, run_id, pending) do
+    if Enum.any?(pending, &(&1.type == "run.finished" and &1.seq <= applied)), do: Dispatcher.finish(run_id)
+    {:ok, applied}
+  end
+
+  defp finished(error, _run_id, _pending), do: error
 
   defp invalid({:ok, checked}), do: {:ok, checked}
   defp invalid({:error, problems}), do: {:error, {:invalid, problems}}

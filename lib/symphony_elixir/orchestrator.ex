@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.Conductor.Tree, as: ConductorTree
   alias SymphonyElixir.Config.{Cache, Schema}
-  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, Order, Queue, Settings, Settle, Slots}
+  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
@@ -4842,7 +4842,17 @@ defmodule SymphonyElixir.Orchestrator do
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
       reason = qa_build_hold_reason(repo_key, issue) -> open_gate(reason, :qa_build)
+      hold = host_hold(repo_key, issue, terminal_states) -> hold
       true -> nil
+    end
+  end
+
+  # A run that goes to a host's sandbox waits for a manifest, a host of its kind and a free slot
+  # there (`SymphonyElixir.Dispatch.HostHold`).
+  defp host_hold(repo_key, %Issue{} = issue, terminal_states) do
+    case HostHold.reason(issue, repo_key, terminal_states: terminal_states) do
+      {reason, gate} -> open_gate(reason, gate)
+      nil -> nil
     end
   end
 

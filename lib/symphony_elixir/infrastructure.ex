@@ -47,6 +47,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
+  alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.{RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -76,6 +77,8 @@ defmodule SymphonyElixir.Infrastructure do
   ]
   @report_statuses ~w(live applying failed)
   @machine_fields ~w(vcpu ram_gb disk_gb cpu_percent ram_used_mb disk_used_gb)
+  # The kinds of runs a host's agent takes (`capacity.host_kind`), as a repository manifest names them.
+  @host_kinds ~w(linux macos)
 
   # What the host and the domain accounts differ by: their entities, the field naming their provider
   # and the types of their events.
@@ -245,10 +248,12 @@ defmodule SymphonyElixir.Infrastructure do
   Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
   `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}), the
+  run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`), the
   `error` when it failed and its `agent_version`.
 
   Every report is a heartbeat: the host's `last_reported_at` and `last_report` (the machine, the
-  services and the status, what Settings › Infrastructure shows). A report that changes the status,
+  services and the status, what Settings › Infrastructure shows, and the capacity a valid one
+  reported, which places remote runs: `SymphonyElixir.RemoteRuns.Placement`). A report that changes the status,
   the services, the manifest or the error is also a `host_reports` row and an
   `infrastructure.host_reported` event, and settles the environments of its manifest: `live` sets
   each one's `applied_revision_id` to the revision the manifest carries, `failed` marks it failed
@@ -475,6 +480,35 @@ defmodule SymphonyElixir.Infrastructure do
       _none -> {:error, :not_found}
     end
   end
+
+  @doc """
+  The value a remote run asks its host's agent for (`GET /agent/secrets?name=&run_id=`): the run
+  `run_id` must be placed on `host_id` (its spec's `host_id`) and `name` one the spec names, as a
+  credential (`credentials`) or a secret its repository's manifest lists (`secrets`, the
+  toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
+  put; any other run, host or name is `:not_found`.
+  """
+  @spec run_secret(String.t(), String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
+  def run_secret(host_id, run_id, name) when is_binary(host_id) and is_binary(run_id) and is_binary(name) do
+    with {:ok, %{host_id: ^host_id, ticket: %{repo_key: repo_key}} = spec} <- RunSpec.stored(run_id),
+         true <- name in run_secret_names(spec),
+         %{id: secret_id} <- Store.read(fn -> application_secret("#{repo_key}/#{name}") end),
+         {:ok, value} <- Vault.fetch(secret_id) do
+      {:ok, value}
+    else
+      _none -> {:error, :not_found}
+    end
+  end
+
+  defp run_secret_names(spec), do: List.wrap(spec[:credentials]) ++ manifest_secrets(spec[:manifest])
+
+  # Every name a `secrets` list of the manifest holds, at any depth: the toolchain's and its checks'.
+  defp manifest_secrets(%{} = document), do: Enum.flat_map(document, fn {key, value} -> manifest_secrets(key, value) end)
+  defp manifest_secrets(list) when is_list(list), do: Enum.flat_map(list, &manifest_secrets/1)
+  defp manifest_secrets(_value), do: []
+
+  defp manifest_secrets("secrets", names) when is_list(names), do: Enum.filter(names, &is_binary/1)
+  defp manifest_secrets(_key, value), do: manifest_secrets(value)
 
   # Secrets
 
@@ -791,6 +825,7 @@ defmodule SymphonyElixir.Infrastructure do
          status: status,
          services: Map.new(services, fn {name, state} -> {to_string(name), state} end),
          machine: machine_figures(machine),
+         capacity: capacity(attr(report, :capacity)),
          host_manifest_id: text_or_nil(attr(report, :host_manifest_id)),
          error: text_or_nil(attr(report, :error)),
          agent_version: text_or_nil(attr(report, :agent_version))
@@ -806,7 +841,12 @@ defmodule SymphonyElixir.Infrastructure do
         {:error, {:unknown_host, host_id}}
 
       host ->
-        last_report = report.machine |> Map.put("services", report.services) |> Map.put("status", report.status)
+        last_report =
+          report.machine
+          |> Map.put("services", report.services)
+          |> Map.put("status", report.status)
+          |> put_capacity(report.capacity)
+
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)
         heartbeat = %{last_reported_at: reported_at, last_report: last_report, agent_version: agent_version}
@@ -864,6 +904,22 @@ defmodule SymphonyElixir.Infrastructure do
       {to_string(field), value}
     end
   end
+
+  # The slots a host's agent reported for runs of its kind; nil for none or one that doesn't read as
+  # slots of a kind, which places no run on the host.
+  defp capacity(%{} = capacity) do
+    kind = attr(capacity, :host_kind)
+    total = attr(capacity, :slots_total)
+    used = attr(capacity, :slots_used)
+
+    if kind in @host_kinds and is_integer(total) and total >= 0 and is_integer(used) and used >= 0,
+      do: %{"host_kind" => kind, "slots_total" => total, "slots_used" => used}
+  end
+
+  defp capacity(_capacity), do: nil
+
+  defp put_capacity(last_report, nil), do: last_report
+  defp put_capacity(last_report, capacity), do: Map.put(last_report, "capacity", capacity)
 
   defp text_or_nil(value), do: if(filled?(value), do: value)
 

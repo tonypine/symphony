@@ -92,6 +92,13 @@ defmodule SymphonyElixir.RunKind do
   def coding_kinds, do: @coding_kinds
 
   @doc """
+  The run kinds Symphony sends to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`) rather
+  than running them on the Mac. None yet: the coding kinds move there with their post-run steps.
+  """
+  @spec host_kinds() :: [t()]
+  def host_kinds, do: []
+
+  @doc """
   A one-line label for a run's profile, as the dashboards show it: `kind · model · effort`.
   A model or effort that resolved to nothing reads `default`. Accepts the in-memory profile
   (`kind`) or a run history record (`run_kind`); returns nil when neither is present.

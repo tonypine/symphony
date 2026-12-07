@@ -258,6 +258,7 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 	d := &sandboxes{}
 	a.Sandboxes = d
 	a.MaxSlots = 4
+	a.HostKind = "linux"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -273,7 +274,7 @@ func TestRunHandsTheCommandStreamToTheSandboxesBesideTheManifestLoopAndReportsCa
 		fake.mu.Unlock()
 		if acked == 2 && last.Capacity != nil && last.Capacity.SlotsUsed == 1 {
 			// 4 CPUs and 8 GB: two slots, one held by the ticket.
-			if last.Capacity.SlotsTotal != 2 {
+			if last.Capacity.SlotsTotal != 2 || last.Capacity.HostKind != "linux" {
 				t.Fatalf("capacity %+v", last.Capacity)
 			}
 			break
@@ -357,12 +358,13 @@ func TestAHostWithoutASandboxDriverReportsNoSlots(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
 	a, _ := setup(t, fake, &docker{})
 	a.MaxSlots = 4
+	a.HostKind = "macos"
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	a.Pass(context.Background())
 	last := fake.reports[len(fake.reports)-1]
-	if last.Capacity == nil || last.Capacity.SlotsTotal != 0 || last.Capacity.SlotsUsed != 0 {
+	if last.Capacity == nil || last.Capacity.SlotsTotal != 0 || last.Capacity.SlotsUsed != 0 || last.Capacity.HostKind != "macos" {
 		t.Fatalf("capacity %+v", last.Capacity)
 	}
 }

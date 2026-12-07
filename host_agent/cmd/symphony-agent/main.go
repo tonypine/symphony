@@ -18,6 +18,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/agent"
 	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
@@ -63,6 +64,7 @@ func main() {
 		Machine:         machine.New(),
 		Sandboxes:       sandboxes(proxy, logger),
 		MaxSlots:        *maxSlots,
+		HostKind:        capacity.HostKind(runtime.GOOS),
 		EnvironmentsOff: runtime.GOOS == "darwin",
 		Log:             logger,
 	}

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 )
@@ -84,12 +83,19 @@ type Spec struct {
 	Egress      []string `json:"egress"`
 	Credentials []string `json:"credentials"`
 	APIURL      string   `json:"api_url"`
-	// Caches are the hashes of the repository's lockfiles at the run's commit: each is a cache
-	// folder on the host, shared by the sandboxes of the same lockfile.
-	Caches   []string `json:"caches"`
+	// Caches are the repository's lockfiles at the run's commit, each with its SHA-256: each hash
+	// is a cache folder on the host, shared by the sandboxes of the same lockfile.
+	Caches   []Cache `json:"caches"`
 	Manifest struct {
 		Toolchain Toolchain `json:"toolchain"`
 	} `json:"manifest"`
+}
+
+// Cache is one lockfile of the run's repository: its path from the root and the SHA-256 of its
+// content at the run's commit.
+type Cache struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
 }
 
 // Ticket is the ticket a run works on.
@@ -112,7 +118,8 @@ type Toolchain struct {
 }
 
 // ParseSpec reads data as a run spec and refuses one a sandbox cannot be made from: without a run,
-// a ticket, an image or limits, or with a name that is not safe as a file or container name.
+// a ticket or limits, or with a name that is not safe as a file or container name. The image is
+// the driver's to require: a container needs one, a macOS user none.
 func ParseSpec(data []byte) (Spec, error) {
 	var spec Spec
 	if err := json.Unmarshal(data, &spec); err != nil {
@@ -124,14 +131,11 @@ func ParseSpec(data []byte) (Spec, error) {
 	if err := CheckName(spec.TicketKey()); err != nil {
 		return Spec{}, fmt.Errorf("the run spec's ticket: %w", err)
 	}
-	if spec.Image == "" || strings.HasPrefix(spec.Image, "-") {
-		return Spec{}, errors.New("the run spec names no image")
-	}
 	if spec.Limits.CPUs <= 0 || spec.Limits.MemoryMB <= 0 {
 		return Spec{}, errors.New("the run spec has no limits")
 	}
-	for _, hash := range spec.Caches {
-		if err := CheckName(hash); err != nil {
+	for _, cache := range spec.Caches {
+		if err := CheckName(cache.SHA256); err != nil {
 			return Spec{}, fmt.Errorf("the run spec's cache: %w", err)
 		}
 	}

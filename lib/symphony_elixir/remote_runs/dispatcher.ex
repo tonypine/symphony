@@ -1,0 +1,188 @@
+defmodule SymphonyElixir.RemoteRuns.Dispatcher do
+  @moduledoc """
+  Sends a ticket's run to a host's sandbox, and stops, cancels and cleans up after it.
+
+  `dispatch/3` reads the repository's manifest (`.symphony/manifest.yml`) at the base commit of
+  Symphony's clone (`origin/<base branch>`), picks the host of the manifest's kind
+  (`SymphonyElixir.RemoteRuns.Placement`), keeps the run's spec (`SymphonyElixir.RunStore.put_run_spec/2`)
+  before it mints the run's token (the Run API reads the spec to know the run), records
+  `run.dispatched` with the host, and sends `run.start` with the spec, the token and the dependency
+  caches down the host's command stream. A repository without a manifest, a kind no host takes and
+  a kind whose hosts are all full hold the ticket (`hold/2` reads which, as the dispatch gate does).
+
+  The spec carries the NAMES of the credentials the run asks for, never a value; the token goes to
+  the host in `run.start` and Symphony keeps only its digest. `finish/1`, once the run's
+  `run.finished` is applied, revokes the token and forgets the spec, which frees the host's slot,
+  and how far the run's reports were applied.
+  """
+
+  alias SymphonyElixir.{Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
+  alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
+  alias SymphonyElixir.RemoteRuns.{Lockfiles, Placement, RunnerRelease, RunSpec, RunToken, TicketContext}
+
+  # A sandbox's share of its host: a host agent's slot is sized for it.
+  @default_limits %{cpus: 2, memory_mb: 4096}
+  # The largest ticket context a spec carries (`TicketContext.cap/2`).
+  @context_max_bytes 4 * 1024 * 1024
+
+  @type ticket :: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}
+  @type hold :: :no_manifest | {:no_host, Placement.host_kind()} | :no_free_slot
+
+  @doc """
+  Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
+  (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
+  worktree's), `prompt`, `plan`, `phase`, `resume_id`, `credentials` (names),
+  `egress`, `limits` (default #{inspect(@default_limits)}), `image` (none for a macOS host) and
+  `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
+  `/agent`). `{:held, reason}` when the ticket cannot go now; `{:error, reason}` when the repository
+  or its manifest cannot be read or the command cannot be kept.
+  """
+  @spec dispatch(ticket(), RunKind.t(), keyword()) ::
+          {:ok, String.t()} | {:held, :no_manifest | :no_host | :no_free_slot} | {:error, term()}
+  def dispatch(%{repo_key: repo_key, issue_id: issue_id} = ticket, kind, opts) do
+    run_id = Keyword.fetch!(opts, :run_id)
+
+    with {:ok, place} <- place(ticket),
+         {:ok, symphony_url} <- symphony_url(opts) do
+      api_url = "#{symphony_url}/api/v1/runs/#{run_id}"
+      caches = Lockfiles.caches(place.clone, place.base_commit, place.manifest)
+      spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
+      encoded = RunSpec.encode(spec)
+
+      with :ok <- RunStore.put_run_spec(run_id, encoded),
+           {token, _digest} = RunToken.mint(run_id),
+           payload = %{run_id: run_id, host_id: place.host_id, kind: Atom.to_string(kind)},
+           {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.dispatched", payload, run_id: run_id),
+           {:ok, _command_id} <- CommandStream.send(place.host_id, %{type: "run.start", run_id: run_id, spec: encoded, run_token: token, caches: caches}) do
+        {:ok, run_id}
+      end
+    else
+      {:held, {:no_host, _host_kind}} -> {:held, :no_host}
+      other -> other
+    end
+  end
+
+  @doc """
+  What holds `ticket` back from a host now, as `dispatch/3` would find it: `:no_manifest`,
+  `{:no_host, host_kind}` or `:no_free_slot`; nil when it can go, and when the repository cannot be
+  read, which its dispatch then reports.
+  """
+  @spec hold(ticket()) :: hold() | nil
+  def hold(ticket) do
+    case place(ticket) do
+      {:held, reason} -> reason
+      _placed_or_unreadable -> nil
+    end
+  end
+
+  @doc "Stops run `run_id` on its host; its sandbox stays for the ticket's next run."
+  @spec stop(String.t()) :: :ok | {:error, :unknown_run}
+  def stop(run_id) when is_binary(run_id) do
+    with {:ok, host_id} <- host_of(run_id) do
+      {:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
+      :ok
+    end
+  end
+
+  @doc "Stops run `run_id`, removes its sandbox and revokes its token: the ticket was cancelled."
+  @spec cancel(String.t()) :: :ok | {:error, :unknown_run}
+  def cancel(run_id) when is_binary(run_id) do
+    with {:ok, host_id} <- host_of(run_id) do
+      {:ok, _stop} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
+      {:ok, _remove} = CommandStream.send(host_id, %{type: "run.remove", run_id: run_id})
+      RunToken.revoke(run_id)
+    end
+  end
+
+  @doc """
+  Cleans up after run `run_id` once its `run.finished` was applied: revokes its token, forgets its
+  spec (its host's slot is free) and how far its reports were applied.
+  """
+  @spec finish(String.t()) :: :ok
+  def finish(run_id) when is_binary(run_id) do
+    :ok = RunToken.revoke(run_id)
+    :ok = RunStore.delete_run_spec(run_id)
+    :ok = RunStore.delete_run_reports(run_id)
+  end
+
+  defp place(%{repo_key: repo_key} = ticket) do
+    base_branch = Config.base_branch(repo_key)
+
+    with {:ok, clone} <- clone(repo_key),
+         {:ok, base_commit} <- base_commit(clone, base_branch),
+         {:ok, manifest} <- manifest(clone, base_commit),
+         {:ok, host_id} <- placement(ticket, RepoManifest.host_kind(manifest)) do
+      {:ok, %{clone: clone, base_branch: base_branch, base_commit: base_commit, manifest: manifest, host_id: host_id}}
+    end
+  end
+
+  defp clone(repo_key) do
+    case Config.repo(repo_key) do
+      {:ok, %{path: clone}} when is_binary(clone) -> {:ok, clone}
+      _none -> {:error, {:no_clone, repo_key}}
+    end
+  end
+
+  # The base commit is the base branch as Symphony's clone last fetched it, else its local branch.
+  defp base_commit(clone, base_branch) do
+    Enum.find_value(["refs/remotes/origin/#{base_branch}", "refs/heads/#{base_branch}"], {:error, {:no_base_commit, base_branch}}, fn ref ->
+      case System.cmd("git", ["-C", clone | GitConfigCommands.subcommand_args(["rev-parse", "--verify", "--quiet", "#{ref}^{commit}"])], stderr_to_stdout: true) do
+        {sha, 0} -> {:ok, String.trim(sha)}
+        _missing -> nil
+      end
+    end)
+  end
+
+  defp manifest(clone, base_commit) do
+    case RepoManifest.read(clone, base_commit) do
+      {:error, :no_manifest} -> {:held, :no_manifest}
+      read -> read
+    end
+  end
+
+  defp placement(ticket, host_kind) do
+    case Placement.pick(ticket, host_kind) do
+      {:ok, host_id} -> {:ok, host_id}
+      {:error, :no_host} -> {:held, {:no_host, host_kind}}
+      {:error, :no_free_slot} -> {:held, :no_free_slot}
+    end
+  end
+
+  defp symphony_url(opts) do
+    case Keyword.get_lazy(opts, :symphony_url, fn -> AgentUrl.resolve() end) do
+      url when is_binary(url) and url != "" -> {:ok, url |> String.trim_trailing("/") |> String.replace_suffix("/agent", "")}
+      _none -> {:error, :no_agent_url}
+    end
+  end
+
+  defp spec(ticket, kind, place, caches, opts) do
+    ticket
+    |> RunSpec.build(kind, place.manifest,
+      run_id: opts[:run_id],
+      git_url: opts[:git_url],
+      api_url: opts[:api_url],
+      base_commit: place.base_commit,
+      branch: Keyword.get(opts, :branch, "auto/#{ticket.identifier}"),
+      base_branch: place.base_branch,
+      limits: Keyword.get(opts, :limits, @default_limits),
+      image: Keyword.get(opts, :image),
+      runner_tree: RunnerRelease.current_tree(),
+      prompt: opts[:prompt],
+      plan: opts[:plan],
+      phase: opts[:phase],
+      resume_id: opts[:resume_id],
+      egress: Keyword.get(opts, :egress, []),
+      credentials: Keyword.get(opts, :credentials, []),
+      caches: caches,
+      host_id: place.host_id
+    )
+    |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
+  end
+
+  defp host_of(run_id) do
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id} when is_binary(host_id) -> {:ok, host_id}
+      _none -> {:error, :unknown_run}
+    end
+  end
+end

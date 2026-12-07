@@ -10,6 +10,15 @@ const (
 	ramGBPerSlot = 4
 )
 
+// HostKind is the kind of runs a host of operating system goos (runtime.GOOS) takes, as a
+// repository manifest names it: "macos" for darwin, else the system's own name ("linux").
+func HostKind(goos string) string {
+	if goos == "darwin" {
+		return "macos"
+	}
+	return goos
+}
+
 // Slots is the host's slots: the configured maximum, but no more than one per two CPUs and one
 // per 4 GB of memory.
 func Slots(maximum, cpus int, ramGB float64) int {

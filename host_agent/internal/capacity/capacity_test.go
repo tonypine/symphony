@@ -23,3 +23,9 @@ func TestSlotsAreTheSmallestOfTheMaximumTheCPUsAndTheMemory(t *testing.T) {
 		}
 	}
 }
+
+func TestHostKindNamesDarwinMacos(t *testing.T) {
+	if HostKind("darwin") != "macos" || HostKind("linux") != "linux" {
+		t.Errorf("host kinds %q %q", HostKind("darwin"), HostKind("linux"))
+	}
+}

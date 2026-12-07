@@ -80,6 +80,7 @@ accept the other, the agent's tests decode the one and emit the other.
 | `POST /agent/enrol` | `token`, `name`, `agent_version` → `host_id`, `agent_credential` (once) | `enrol_host/2` |
 | `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
+| `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, else `404` | `run_secret/3` |
 | `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `error` | `report_host/2` |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, or macOS `darwin-arm64`, no credential (`agent_binary.ex`) | none |
 | `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer`, `run_id`, its fields) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
@@ -124,7 +125,7 @@ save an environment.
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
 | Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it: its Compose projects and their digest. A new row only when the digest changes |
-| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said when it said something new (another manifest, status, services or error); every report, new or not, is the host's heartbeat (`last_reported_at`, `last_report`) |
+| Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said when it said something new (another manifest, status, services or error); every report, new or not, is the host's heartbeat (`last_reported_at`, `last_report`, with the run slots its agent reported as `capacity`: `host_kind`, `slots_total`, `slots_used`) |
 | Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name); values live only in the encrypted store |
 
 Every table's Mnesia name is `:symphony_infrastructure_<table>`, listed in `@infrastructure_tables` in

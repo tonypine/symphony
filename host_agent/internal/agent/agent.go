@@ -42,6 +42,8 @@ type Agent struct {
 	Sandboxes sandbox.Driver
 	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
 	MaxSlots int
+	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
+	HostKind string
 	// EnvironmentsOff: the host runs no environments (macOS hosts): a manifest is not applied, and
 	// one that holds an environment is reported failed.
 	EnvironmentsOff bool
@@ -216,7 +218,7 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
 	// A host without a sandbox driver takes no run.
-	report.Capacity = &manifest.Capacity{}
+	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
 		report.Capacity.SlotsUsed = a.runs.SlotsUsed()

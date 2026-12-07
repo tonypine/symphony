@@ -50,7 +50,10 @@ defmodule SymphonyElixir.Situation do
   retry with `cause: :sign_in`, `SymphonyElixir.UsageLimit.sign_in_failed?/1`): "Waiting: the agent
   can't sign in to Anthropic", with the provider's message and since when, never "Retrying".
 
-  `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot.
+  `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot,
+  on Symphony or, for a run that goes to a host's sandbox, on every host of its kind ("Host full").
+  Such a run whose repository has no manifest reads `paused_by_rule` "No manifest", and one no
+  enrolled host takes `paused_by_rule` "No host for linux" (or "macos").
   A dispatch skip reads `paused_by_rule` only when the orchestrator names the rule behind it (its
   entry's `rule`); any other skip is told by the gate that closed (its entry's `gate`), never by the
   slot: a run already on it, a claim in flight ("Starting"), Linear's relations or a plan being
@@ -808,6 +811,19 @@ defmodule SymphonyElixir.Situation do
   defp skipped(gate, skip, _ctx) when gate in [:instructions_hold, :update_hold, :qa_build] do
     base("waiting_for_build", "Waiting for a build", skip_cause(skip), "It starts when the build is ready.", skip[:since])
   end
+
+  # A run that goes to a host's sandbox (`SymphonyElixir.Dispatch.HostHold`): a repository with no
+  # manifest, a kind no host takes, every host of the kind full.
+  defp skipped(:no_manifest, skip, _ctx) do
+    base("paused_by_rule", "No manifest", skip_cause(skip), "It starts once its repository has a .symphony/manifest.yml.", skip[:since])
+  end
+
+  defp skipped(gate, skip, _ctx) when gate in [:no_linux_host, :no_macos_host] do
+    host_kind = if gate == :no_linux_host, do: "linux", else: "macos"
+    base("paused_by_rule", "No host for #{host_kind}", skip_cause(skip), "It starts once a #{host_kind} host is enrolled.", skip[:since])
+  end
+
+  defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
 
   # The run was due and did not start, for a reason the pass could not tell apart.
   defp skipped(_gate, skip, _ctx) do
