@@ -85,6 +85,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.QaDriver.DevServerLease
+  alias SymphonyElixir.RemoteRuns.Dispatcher
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -3003,6 +3004,9 @@ defmodule SymphonyElixir.Orchestrator do
         if is_reference(ref) do
           Process.demonitor(ref, [:flush])
         end
+
+        # A run on a host stops there too; its sandbox stays unless the workspace is removed below.
+        :ok = Dispatcher.stop_ticket(issue_id)
 
         cleanup_agent_session_for_terminated_issue(running_entry, opts)
 

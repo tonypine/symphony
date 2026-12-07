@@ -48,7 +48,7 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
   alias SymphonyElixir.RemoteRuns.RunSpec
-  alias SymphonyElixir.{RunStore, TicketEvents}
+  alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
 
   @kinds ~w(provider_credential enrolment_token application_secret opentofu_state)
@@ -486,13 +486,15 @@ defmodule SymphonyElixir.Infrastructure do
   `run_id` must be placed on `host_id` (its spec's `host_id`) and `name` one the spec names, as a
   credential (`credentials`) or a secret its repository's manifest lists (`secrets`, the
   toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
-  put; any other run, host or name is `:not_found`.
+  put; a credential the repository has none of falls back to Symphony's own, `symphony/<name>`, so
+  a credential every run uses (the agent's token) is put once. Any other run, host or name is
+  `:not_found`.
   """
   @spec run_secret(String.t(), String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
   def run_secret(host_id, run_id, name) when is_binary(host_id) and is_binary(run_id) and is_binary(name) do
     with {:ok, %{host_id: ^host_id, ticket: %{repo_key: repo_key}} = spec} <- RunSpec.stored(run_id),
          true <- name in run_secret_names(spec),
-         %{id: secret_id} <- Store.read(fn -> application_secret("#{repo_key}/#{name}") end),
+         %{id: secret_id} <- Store.read(fn -> run_application_secret(repo_key, name, spec) end),
          {:ok, value} <- Vault.fetch(secret_id) do
       {:ok, value}
     else
@@ -500,15 +502,12 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  defp run_secret_names(spec), do: List.wrap(spec[:credentials]) ++ manifest_secrets(spec[:manifest])
+  defp run_application_secret(repo_key, name, spec) do
+    fallbacks = if name in List.wrap(spec[:credentials]), do: ["symphony/#{name}"], else: []
+    Enum.find_value(["#{repo_key}/#{name}" | fallbacks], &application_secret/1)
+  end
 
-  # Every name a `secrets` list of the manifest holds, at any depth: the toolchain's and its checks'.
-  defp manifest_secrets(%{} = document), do: Enum.flat_map(document, fn {key, value} -> manifest_secrets(key, value) end)
-  defp manifest_secrets(list) when is_list(list), do: Enum.flat_map(list, &manifest_secrets/1)
-  defp manifest_secrets(_value), do: []
-
-  defp manifest_secrets("secrets", names) when is_list(names), do: Enum.filter(names, &is_binary/1)
-  defp manifest_secrets(_key, value), do: manifest_secrets(value)
+  defp run_secret_names(spec), do: List.wrap(spec[:credentials]) ++ RepoManifest.secret_names(spec[:manifest])
 
   # Secrets
 

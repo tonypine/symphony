@@ -23,8 +23,9 @@ defmodule SymphonyElixir.Runner.Walk do
 
   The walk ends `{:done, :handed_off}` once the last step passed, `{:failed, step_id, reason}` when a
   step fails with nowhere to go, and reports `run.finished` either way. `stop/1` ends it
-  `{:stopped, step_id}` at the step under way, with no report and the workspace as it is: the next
-  run of the ticket goes on from there.
+  `{:stopped, step_id}` at the step under way, with the workspace as it is: the next run of the
+  ticket goes on from there. A stopped walk reports `run.finished` too, with outcome `stopped`, so
+  Symphony ends the run's stay on its host (its token, its spec and the slot it held).
   """
 
   require Logger
@@ -92,6 +93,7 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :stop} ->
         Task.shutdown(task, :brutal_kill)
         Logger.info("Runner walk of run #{context.run_id} stopped at step #{step_id}")
+        report_finished(context, "stopped", nil)
         {:stopped, step_id}
 
       {ref, result} when ref == task.ref ->
@@ -107,9 +109,14 @@ defmodule SymphonyElixir.Runner.Walk do
         {:failed, _step_id, reason} -> {"failed", reason}
       end
 
+    report_finished(context, outcome, error)
+    result
+  end
+
+  defp report_finished(context, outcome, error) do
     payload = %{run_id: context.run_id, outcome: outcome, head: head(context), error: error && String.slice(error, 0, @error_max)} |> Map.reject(fn {_key, value} -> is_nil(value) end)
     _seq = ReportBuffer.append("run.finished", payload, nil, server: context.report_buffer)
-    result
+    :ok
   end
 
   defp decode_steps(encoded) when is_list(encoded) do

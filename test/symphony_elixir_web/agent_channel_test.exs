@@ -159,6 +159,21 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "UNSET", run_id: "run-3"}) |> json_response(404)
     end
 
+    test "a run's credential the repository has none of is Symphony's own; a manifest secret never is", %{host_id: host_id, credential: credential} do
+      manifest = %{"version" => 5, "toolchain" => %{"secrets" => ["DATABASE_URL"]}}
+      ticket = %{repo_key: "web", issue_id: "issue-1"}
+      spec = %{run_id: "run-1", host_id: host_id, ticket: ticket, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], manifest: manifest}
+      :ok = RunStore.put_run_spec("run-1", spec)
+      for name <- ~w(CLAUDE_CODE_OAUTH_TOKEN DATABASE_URL), do: {:ok, _id} = Infrastructure.put_secret("application_secret", "symphony/#{name}", "test-shared-#{name}")
+
+      assert %{"value" => "test-shared-CLAUDE_CODE_OAUTH_TOKEN"} = agent_get("/agent/secrets", credential, %{name: "CLAUDE_CODE_OAUTH_TOKEN", run_id: "run-1"}) |> json_response(200)
+      assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/secrets", credential, %{name: "DATABASE_URL", run_id: "run-1"}) |> json_response(404)
+
+      # The repository's own comes first.
+      {:ok, _id} = Infrastructure.put_secret("application_secret", "web/CLAUDE_CODE_OAUTH_TOKEN", "test-web-token")
+      assert %{"value" => "test-web-token"} = agent_get("/agent/secrets", credential, %{name: "CLAUDE_CODE_OAUTH_TOKEN", run_id: "run-1"}) |> json_response(200)
+    end
+
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
       {:ok, _revision} = Infrastructure.save_environment("cycle", "dev", %{host_id: host_id, services: %{"redis" => %{}}})
       table = HostManifest.table()

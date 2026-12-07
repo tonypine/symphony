@@ -109,6 +109,18 @@ defmodule SymphonyElixir.RepoManifest do
     with :ok <- validate(document), do: {:ok, build(document)}
   end
 
+  @doc """
+  Every secret name a manifest document (a run spec's `manifest`) lists, in any `secrets` list at
+  any depth: its toolchains' and their checks'. Anything that is not a document lists none.
+  """
+  @spec secret_names(term()) :: [String.t()]
+  def secret_names(%{} = document), do: Enum.flat_map(document, fn {key, value} -> secret_names(key, value) end)
+  def secret_names(list) when is_list(list), do: Enum.flat_map(list, &secret_names/1)
+  def secret_names(_value), do: []
+
+  defp secret_names("secrets", names) when is_list(names), do: Enum.filter(names, &is_binary/1)
+  defp secret_names(_key, value), do: secret_names(value)
+
   @doc "The host class a run for this manifest needs: macos when any toolchain, or any check in one, targets macos."
   @spec host_kind(t) :: :linux | :macos
   def host_kind(%__MODULE__{toolchains: toolchains}) do

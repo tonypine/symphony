@@ -207,6 +207,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   end
 
   defp summary("run.dispatched", payload, _event), do: {"Run sent to a host", [words(text(payload, :kind))]}
+  defp summary("run.removed", _payload, _event), do: {"Sandbox removed from its host", []}
   defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}

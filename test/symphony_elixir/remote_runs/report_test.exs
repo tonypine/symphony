@@ -96,6 +96,18 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert [%{type: "run.finished"}] = events(["run.finished"])
   end
 
+  test "a stopped run's run.finished frees what it held on its host as a finished one does" do
+    {token, _digest} = RunToken.mint(@run_id)
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec(@run_id, %{run_id: @run_id, host_id: "hst_1", ticket: ticket})
+
+    assert Report.apply(@run_id, [report(1, "run.finished", %{"run_id" => @run_id, "outcome" => "stopped"}, %{"head_sha" => @sha})]) == {:ok, 1}
+
+    assert RunToken.verify(@run_id, token) == :error
+    assert RunStore.get_run_spec(@run_id) == nil
+    assert [%{payload: %{outcome: "stopped"}}] = events(["run.finished"])
+  end
+
   test "an artifact is kept in the artifact store and put on the report's event" do
     bytes = "test output\n"
     artifact_meta = %{"kind" => "step_output", "label" => "Tests", "extension" => ".txt"}

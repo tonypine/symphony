@@ -14,7 +14,13 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   The spec carries the NAMES of the credentials the run asks for, never a value; the token goes to
   the host in `run.start` and Symphony keeps only its digest. `finish/1`, once the run's
   `run.finished` is applied, revokes the token and forgets the spec, which frees the host's slot,
-  and how far the run's reports were applied.
+  and how far the run's reports were applied. A stopped run reports `run.finished` too (outcome
+  `stopped`), so a stop ends the run's stay as well; its sandbox stays for the ticket's next run.
+
+  A person's Stop of a ticket reaches its runs on hosts (`stop_ticket/1`); the ticket's end or its
+  Start over removes its sandbox from the host of its last placement (`remove_sandbox/1`), as the
+  ticket's cancel does (`cancel/1`), and records `run.removed`, after which the ticket is placed
+  afresh.
   """
 
   alias SymphonyElixir.{Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
@@ -97,15 +103,46 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  @doc "Stops every run of ticket `issue_id` that is on a host now (`stop/1`); none is `:ok` too."
+  @spec stop_ticket(String.t()) :: :ok
+  def stop_ticket(issue_id) when is_binary(issue_id) do
+    for %{run_id: run_id, ticket: %{issue_id: ^issue_id}} <- RunStore.list_run_specs(), do: stop(run_id)
+    :ok
+  end
+
   @doc """
   Stops run `run_id`, removes its sandbox and cleans up after it as `finish/1` does: the ticket was
   cancelled, and no `run.finished` can come once its token is revoked.
   """
-  @spec cancel(String.t()) :: :ok | {:error, :unknown_run}
+  @spec cancel(String.t()) :: :ok | {:error, term()}
   def cancel(run_id) when is_binary(run_id) do
-    with {:ok, host_id} <- host_of(run_id) do
-      {:ok, _stop} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id})
-      {:ok, _remove} = CommandStream.send(host_id, %{type: "run.remove", run_id: run_id})
+    case RunStore.get_run_spec(run_id) do
+      %{host_id: host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} when is_binary(host_id) ->
+        remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id})
+
+      _none ->
+        {:error, :unknown_run}
+    end
+  end
+
+  @doc """
+  Removes the sandbox of `ticket` from the host of its last placement
+  (`SymphonyElixir.RemoteRuns.Placement.sandbox/1`): the ticket ended or starts over. Sends
+  `run.stop` then `run.remove` for the ticket's last run, records `run.removed` and cleans up after
+  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`.
+  """
+  @spec remove_sandbox(%{repo_key: String.t(), issue_id: String.t()}) :: :ok | {:error, term()}
+  def remove_sandbox(%{repo_key: repo_key, issue_id: issue_id} = ticket) when is_binary(repo_key) and is_binary(issue_id) do
+    case Placement.sandbox(issue_id) do
+      nil -> :ok
+      sandbox -> remove(ticket, sandbox)
+    end
+  end
+
+  defp remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id}) do
+    with {:ok, _stop} <- CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}),
+         {:ok, _remove} <- CommandStream.send(host_id, %{type: "run.remove", run_id: run_id}),
+         {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id) do
       finish(run_id)
     end
   end
@@ -149,11 +186,28 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end)
   end
 
+  # A commit's manifest never changes, and the dispatch gate asks for it at every poll of every
+  # ticket: each clone keeps the read of its latest base commit, and reads again when the base moves.
+  # A git error is read again next time.
   defp manifest(clone, base_commit) do
+    key = {__MODULE__, :manifest, clone}
+
+    case :persistent_term.get(key, nil) do
+      {^base_commit, read} -> read
+      _other_commit -> clone |> read_manifest(base_commit) |> remember(key, base_commit)
+    end
+  end
+
+  defp read_manifest(clone, base_commit) do
     case RepoManifest.read(clone, base_commit) do
       {:error, :no_manifest} -> {:held, :no_manifest}
       read -> read
     end
+  end
+
+  defp remember(read, key, base_commit) do
+    if !match?({:error, {:git, _output}}, read), do: :persistent_term.put(key, {base_commit, read})
+    read
   end
 
   defp placement(ticket, host_kind) do

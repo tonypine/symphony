@@ -98,24 +98,27 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Mcp.session_options(@spec_map, "code")[:base_branch] == "main"
   end
 
-  test "a secret the manifest names is read from the runner's environment, never the run token or a credential the spec names" do
+  test "only a secret the manifest names is read from the runner's environment, never the run token or a credential the spec names" do
     unique = System.unique_integer([:positive])
     repository_secret = "RUNNER_MCP_SECRET_#{unique}"
+    check_secret = "RUNNER_MCP_CHECK_SECRET_#{unique}"
+    unlisted = "RUNNER_MCP_UNLISTED_#{unique}"
     credential = "RUNNER_MCP_CREDENTIAL_#{unique}"
-    System.put_env(repository_secret, "repository-value")
-    System.put_env(credential, "credential-value")
+    unset = "RUNNER_MCP_UNSET_#{unique}"
+    for name <- [repository_secret, check_secret, unlisted, credential], do: System.put_env(name, "value-of-#{name}")
+    on_exit(fn -> for name <- [repository_secret, check_secret, unlisted, credential], do: System.delete_env(name) end)
 
-    on_exit(fn ->
-      System.delete_env(repository_secret)
-      System.delete_env(credential)
-    end)
+    toolchain = %{"secrets" => [repository_secret, credential, "SYMPHONY_RUN_TOKEN", unset], "tests" => [%{"run" => "x", "secrets" => [check_secret]}]}
+    spec = %{@spec_map | "manifest" => %{"version" => 5, "toolchain" => toolchain}} |> Map.put("credentials", [credential])
+    read = Mcp.secret_reader(spec)
 
-    read = Mcp.secret_reader(Map.put(@spec_map, "credentials", [credential]))
-
-    assert read.(repository_secret) == "repository-value"
+    assert read.(repository_secret) == "value-of-#{repository_secret}"
+    assert read.(check_secret) == "value-of-#{check_secret}"
+    assert read.(unlisted) == nil
     assert read.(credential) == nil
     assert read.("SYMPHONY_RUN_TOKEN") == nil
-    assert read.("RUNNER_MCP_UNSET_#{unique}") == nil
+    assert read.(unset) == nil
+    assert Mcp.secret_reader(@spec_map).("PATH") == nil
   end
 
   test "a forwarded tool's MCP result comes back as the tool's output", context do

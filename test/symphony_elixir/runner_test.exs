@@ -132,12 +132,47 @@ defmodule SymphonyElixir.RunnerTest do
     assert_received {:halt, 1}
   end
 
-  test "a stop the walk does not answer in time ends the run all the same", context do
-    deaf = options(context) |> Keyword.put(:walk, fn _spec -> Process.sleep(:infinity) end) |> Keyword.put(:stop_wait_ms, 50)
+  test "a stop the walk does not answer in time ends the run all the same, reported stopped to Symphony", context do
+    test = self()
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, Enum.map(reports, &{&1["type"], &1["payload"]})})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    deaf = options(context, acknowledging) |> Keyword.put(:walk, fn _spec -> Process.sleep(:infinity) end) |> Keyword.put(:stop_wait_ms, 50)
     task = Task.async(fn -> Runner.run(argv(context), deaf) end)
     wait_for(fn -> File.exists?(context.socket) end)
     send_line(context.socket, ~s({"type":"stop"}))
     assert Task.await(task) == {:ended, :stopped}
+    assert_received {:reports, [{"run.finished", %{"run_id" => "run-1", "outcome" => "stopped"}}]}
+  end
+
+  test "a stopped walk's run.finished reaches Symphony before the runner exits", context do
+    test = self()
+
+    acknowledging = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, Enum.map(reports, & &1["type"])})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    walk = fn spec ->
+      receive do
+        {Walk, :stop} ->
+          ReportBuffer.append("run.finished", %{run_id: spec["run_id"], outcome: "stopped"}, nil)
+          {:stopped, "code"}
+      end
+    end
+
+    task = Task.async(fn -> Runner.run(argv(context), Keyword.put(options(context, acknowledging), :walk, walk)) end)
+    wait_for(fn -> File.exists?(context.socket) end)
+    send_line(context.socket, ~s({"type":"stop"}))
+    assert Task.await(task) == {:ended, :stopped}
+    assert_received {:reports, ["run.finished"]}
   end
 
   test "a cancel ends the run as cancelled", context do

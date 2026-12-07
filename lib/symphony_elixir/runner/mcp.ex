@@ -83,14 +83,15 @@ defmodule SymphonyElixir.Runner.Mcp do
   end
 
   @doc """
-  Reads a secret a repository's manifest names from the runner's environment, where the host agent
-  put the values. The run token and the credentials the spec names (the model's) are never a
-  repository's secret: their names read nothing, so a manifest that names them gets no value.
+  Reads a secret the spec's manifest names (`SymphonyElixir.RepoManifest.secret_names/1`) from the
+  runner's environment, where the host agent put the values; any other name reads nothing. The run
+  token and the credentials the spec names (the model's) are never a repository's secret: a
+  manifest that names them gets no value.
   """
   @spec secret_reader(map()) :: (String.t() -> String.t() | nil)
   def secret_reader(spec) do
-    withheld = [@run_token_variable | List.wrap(spec["credentials"])]
-    fn name -> if name in withheld, do: nil, else: System.get_env(name) end
+    allowed = RepoManifest.secret_names(spec["manifest"]) -- [@run_token_variable | List.wrap(spec["credentials"])]
+    fn name -> if name in allowed, do: System.get_env(name) end
   end
 
   # The manifest the spec carries as a document, read as the workspace tools read it; nil when it is

@@ -546,6 +546,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A ticket's sandbox removed from its host (`SymphonyElixir.RemoteRuns.Dispatcher`): the ticket
+    # ended or started over, so its next run is placed afresh rather than back on that host.
+    "run.removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     "run.prepared" => %{
       writers: [:machine],
       run_kinds: [],
@@ -563,7 +572,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "run.finished" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [run_id: :string, outcome: {:enum, ~w(passed failed cancelled)}],
+      required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled)}],
       optional: [head: :string, error: {:string, 2_000}] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },

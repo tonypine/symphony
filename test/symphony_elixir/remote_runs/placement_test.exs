@@ -52,6 +52,29 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:ok, host}
   end
 
+  test "a ticket whose sandbox was removed is placed afresh, not back on its last host" do
+    small = host!("small", "linux", 2, 1)
+    big = host!("big", "linux", 8, 0)
+    dispatched!(@ticket, "run-0", small)
+    {:ok, _event} = TicketEvents.record("web", "issue-1", "run.removed", %{run_id: "run-0", host_id: small}, run_id: "run-0")
+
+    assert Placement.sandbox("issue-1") == nil
+    assert Placement.pick(@ticket, :linux) == {:ok, big}
+
+    dispatched!(@ticket, "run-1", small)
+    assert Placement.sandbox("issue-1") == %{run_id: "run-1", host_id: small}
+    assert Placement.pick(@ticket, :linux) == {:ok, small}
+  end
+
+  test "a host silent for longer than three minutes takes no run, even the ticket's own" do
+    host = host!("one", "linux", 2, 0)
+    dispatched!(@ticket, "run-0", host)
+    now = DateTime.utc_now()
+
+    assert Placement.pick(@ticket, :linux, now: DateTime.add(now, 170, :second)) == {:ok, host}
+    assert Placement.pick(@ticket, :linux, now: DateTime.add(now, 190, :second)) == {:error, :no_host}
+  end
+
   test "no enrolled host of the kind is no host" do
     _linux = host!("linux", "linux", 2, 0)
 

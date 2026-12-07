@@ -5,13 +5,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.{Infrastructure, ManagedClone, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{Infrastructure, ManagedClone, RepoManifest, TicketEvents, WorkflowSource}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, Placement, RunnerRelease, RunSpec, RunToken}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
+  @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
   @manifests Path.expand("../../fixtures/manifests", __DIR__)
   @git_env [
     {"GIT_AUTHOR_NAME", "Symphony Test"},
@@ -92,6 +93,28 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == nil
       assert RunStore.get_run_token_digest("run-1") == nil
       assert TicketEvents.query(@issue_id, types: ["run.dispatched"]) == []
+    end
+
+    test "the gate reads a base commit's manifest once, and reads again when the base moves", %{clone: clone, base_commit: base_commit} do
+      _host_id = host!("linux", 2, 0)
+      key = {Dispatcher, :manifest, clone}
+      on_exit(fn -> :persistent_term.erase(key) end)
+
+      assert Dispatcher.hold(@ticket) == nil
+      assert {^base_commit, {:ok, %RepoManifest{}}} = :persistent_term.get(key)
+
+      # The same commit is answered from memory, not read again.
+      :persistent_term.put(key, {base_commit, {:held, :no_manifest}})
+      assert Dispatcher.hold(@ticket) == :no_manifest
+
+      # The base moves to a commit of an empty tree, which has no manifest.
+      {moved, 0} = System.cmd("git", ["-C", clone, "commit-tree", @empty_tree, "-p", base_commit, "-m", "no manifest"], env: @git_env)
+      moved = String.trim(moved)
+      git!(clone, ["update-ref", "refs/remotes/origin/main", moved])
+      :persistent_term.put(key, {base_commit, {:ok, :stale}})
+
+      assert Dispatcher.hold(@ticket) == :no_manifest
+      assert :persistent_term.get(key) == {moved, {:held, :no_manifest}}
     end
 
     @tag manifest: "symphony"
@@ -182,6 +205,45 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_reports("run-1") == nil
       assert Placement.pick(other, :linux) == {:ok, host_id}
       assert Infrastructure.run_secret(host_id, "run-1", "DATABASE_URL") == {:error, :not_found}
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+      assert Placement.sandbox(@issue_id) == nil
+    end
+
+    test "a ticket's stop sends run.stop to its runs on hosts only, and none is :ok", %{host_id: host_id} do
+      :ok = RunStore.put_run_spec("run-other", %{run_id: "run-other", host_id: host_id, ticket: %{repo_key: "web", issue_id: "issue-2"}})
+
+      assert Dispatcher.stop_ticket(@issue_id) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
+      refute_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-other"}}
+      assert is_binary(RunStore.get_run_token_digest("run-1"))
+
+      assert Dispatcher.stop_ticket("issue-none") == :ok
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "removing a ticket's sandbox stops and removes its last run on its host, records it and frees the slot", %{host_id: host_id} do
+      other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+      assert Placement.pick(other, :linux) == {:error, :no_free_slot}
+
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+
+      assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+      assert RunStore.get_run_spec("run-1") == nil
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert Placement.pick(other, :linux) == {:ok, host_id}
+
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+      refute_receive {CommandStream, :command, _command}
+    end
+
+    test "a sandbox whose run already finished is still removed from its host", %{host_id: host_id} do
+      :ok = Dispatcher.finish("run-1")
+
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+      assert [%{payload: %{host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
     end
 
     test "finish revokes the token and forgets the spec and how far the reports were applied" do

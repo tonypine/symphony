@@ -51,6 +51,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "run.started_by_person" => "run",
     "run.ended" => "run",
     "run.dispatched" => "run",
+    "run.removed" => "run",
     "run.prepared" => "run",
     "agent.event" => "run",
     "run.finished" => "run",

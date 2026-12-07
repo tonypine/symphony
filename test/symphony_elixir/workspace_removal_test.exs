@@ -3,6 +3,7 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
   # outside the list is refused with nothing removed and nothing recorded.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.{TicketEvents, WorkspaceRemoval}
 
   defmodule FakeWorkspace do
@@ -80,6 +81,43 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
 
     assert {:ok, [^workspace]} = WorkspaceRemoval.remove_path(workspace, "worker-01", :terminal, FakeWorkspace)
     assert_received {:remove_path, ^workspace, "worker-01"}
+  end
+
+  test "the ticket's end and Start over remove its sandbox from its host; the age collector's sweep does not" do
+    host_id = "hst_removal_#{System.unique_integer([:positive])}"
+    {:ok, _pending} = CommandStream.connect(host_id, nil)
+    issue = %{id: "issue-sandbox", identifier: "MT-SANDBOX", repo_key: "default", state: "Done"}
+    missing_server = Module.concat(__MODULE__, MissingServer)
+
+    dispatched!(issue, "run-1", host_id)
+    assert :ok = WorkspaceRemoval.remove_now(issue, :restart, FakeWorkspace)
+    assert_receive {CommandStream, :command, %{type: "run.stop", run_id: "run-1"}}
+    assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+
+    dispatched!(issue, "run-2", host_id)
+    assert :ok = WorkspaceRemoval.remove(issue, nil, :age_gc, missing_server)
+    refute_receive {CommandStream, :command, _command}
+
+    assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, missing_server)
+    assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-2"}}
+    assert [%{payload: %{run_id: "run-1"}}, %{payload: %{run_id: "run-2"}}] = TicketEvents.query("issue-sandbox", types: ["run.removed"])
+  end
+
+  test "a sandbox that could not be removed is logged, and the ticket's folder is removed all the same" do
+    issue = %{id: "issue-stuck", identifier: "MT-STUCK", repo_key: "default", state: "Done"}
+    dispatched!(issue, "run-1", "hst_stuck")
+    table = :symphony_run_store_ticket_events
+    on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+    {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+    log = capture_log(fn -> assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, Module.concat(__MODULE__, MissingServer)) end)
+
+    {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+    assert log =~ "Couldn't remove the sandbox of MT-STUCK from its host"
+  end
+
+  defp dispatched!(issue, run_id, host_id) do
+    {:ok, _event} = TicketEvents.record(issue.repo_key, issue.id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: "implementation"}, run_id: run_id)
   end
 
   # The run store a workspace's ticket is read from: the records the test put, and a read that fails

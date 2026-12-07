@@ -123,7 +123,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
   end
 
-  test "a stop mid-step ends the walk at that step and leaves the clone as it is", context do
+  test "a stop mid-step ends the walk at that step, leaves the clone as it is and reports the run stopped", context do
     test = self()
 
     script = fn "code", _prompt, session, _turn_options ->
@@ -143,7 +143,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert File.read!(Path.join(context.workspace, "half-done.txt")) == "work\n"
     assert context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
-    refute Enum.any?(ReportBuffer.journal(context.names.buffer), &(&1["type"] == "run.finished"))
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped", "head" => ^head}} = List.last(ReportBuffer.journal(context.names.buffer))
   end
 
   test "a machine step's question resumes it as the answer says: again, back to the code, or on past it", context do
