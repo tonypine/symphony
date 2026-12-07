@@ -49,7 +49,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, RunSpec}
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
@@ -111,9 +111,19 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end)
   end
 
-  # The run's stay on its host ends once its `run.finished` is applied.
+  # The run's stay on its host ends once its `run.finished` is applied, and Symphony decides what
+  # comes after it (`FinishedRun`) from what the run's spec said, read before the spec is forgotten.
   defp finished({:ok, applied}, run_id, pending) do
-    if Enum.any?(pending, &(&1.type == "run.finished" and &1.seq <= applied)), do: Dispatcher.finish(run_id)
+    case Enum.find(pending, &(&1.type == "run.finished" and &1.seq <= applied)) do
+      nil ->
+        :ok
+
+      %{payload: payload} ->
+        spec = with({:error, _reason} <- RunStore.get_run_spec(run_id), do: nil)
+        :ok = Dispatcher.finish(run_id)
+        FinishedRun.start(run_id, spec, payload)
+    end
+
     {:ok, applied}
   end
 

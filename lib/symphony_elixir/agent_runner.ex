@@ -1519,6 +1519,113 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp end_machine_walk(_run_context, _failed_step), do: :ok
 
+  @typedoc """
+  A remote run's end as Symphony decides from it: the clone's facts the runner reported
+  (`SymphonyElixir.Runner.WorkspaceFacts`: `start_head`, `head`, `pushed_head`, `clean`,
+  `unpushed_commits`, `took_base`) and `handed_off`, true when the run walked its list to a last
+  `handoff` step.
+  """
+  @type remote_run_end :: %{
+          optional(:start_head) => String.t(),
+          optional(:head) => String.t(),
+          optional(:pushed_head) => String.t(),
+          optional(:clean) => boolean(),
+          optional(:unpushed_commits) => non_neg_integer(),
+          optional(:took_base) => boolean(),
+          required(:handed_off) => boolean()
+        }
+
+  @doc """
+  The decisions an in-app run makes after its last turn and its handoff step, made once a remote run
+  of `issue` passed (`SymphonyElixir.RemoteRuns.FinishedRun`), from the run's end (`t:remote_run_end/0`)
+  instead of a workspace: the rules are this module's, so both paths decide alike until the in-app
+  path is removed.
+
+  The run made no progress when its head is the one it started from. Such a run, and a CI Fix run
+  that only took the base in, counts as one idle turn: it waits on CI the way an idle turn does, and
+  what the idle rules decide (a handoff, a wait, the park) is decided at once, as the run has no
+  turn left. A head GitHub has not attached to the PR yet is read once, never waited on in process.
+  The park commits nothing: the runner committed and pushed a failed run's work in the sandbox, and
+  a passed run's commits no remote has stay there.
+
+  Answers `:ok` once decided, `:continue` when nothing is decided yet (a pushed head GitHub has not
+  attached, CI still running on it), `{:error, {:ci_pending, wait}}` for a wait on CI, or
+  `{:error, reason}`. Options are `run/3`'s, `repo_key` and `run_id` among them.
+  """
+  @spec decide_after_remote_run(Issue.t(), remote_run_end(), keyword()) :: :ok | :continue | {:error, term()}
+  def decide_after_remote_run(%Issue{} = issue, run_end, opts) do
+    opts = remote_run_opts(issue, run_end, opts)
+    run_context = remote_run_context(issue, run_end, opts)
+
+    if waiting_on_hold?(issue, opts) do
+      :ok
+    else
+      case end_run_after_turn(issue, run_context) do
+        :continue -> end_remote_walk(issue, run_end, run_context)
+        decided -> decided
+      end
+    end
+  end
+
+  # An idle run's answered Rework hands its head back with the answer as the reason (TP-1596), ahead
+  # of the handoff step's own handoff, as an in-app run idles out before it reaches that step.
+  defp end_remote_walk(%Issue{} = issue, run_end, %{progress: progress} = run_context) do
+    idle? = progress.empty_turns > 0 and progress.head == progress.start_head
+
+    cond do
+      answer = if(idle?, do: rework_answer(issue, run_context)) ->
+        hand_off_answered_rework(issue, answer, run_context)
+
+      run_end.handed_off and machine_head_handed_off?(issue, run_context) ->
+        hand_off_handed_machine_head(issue, progress.head, run_context)
+
+      idle? ->
+        end_idle_run(issue, run_context)
+
+      true ->
+        forget_rework_base_outside_rework(issue, run_context.opts)
+        :continue
+    end
+  end
+
+  # The clone is in the sandbox, so every read of it answers from the run's end.
+  defp remote_run_opts(%Issue{} = issue, run_end, opts) do
+    head = Map.get(run_end, :head)
+    unpushed? = Map.get(run_end, :unpushed_commits, 0) > 0
+    head_sync = Keyword.merge(Keyword.get(opts, :head_sync, []), wait_ms: 0, branch_tip_reader: fn _workspace, _host, _branch -> Map.get(run_end, :pushed_head) end)
+
+    opts
+    |> Keyword.put_new_lazy(:settings, fn -> Config.settings_for_repo!(Keyword.get(opts, :repo_key)) end)
+    |> Keyword.merge(
+      workspace_head_reader: fn _workspace, _host -> head end,
+      workspace_tree_reader: fn _workspace, _host -> if Map.get(run_end, :clean, true), do: nil, else: :uncommitted end,
+      workspace_base_reader: fn _workspace, _host, _start_head, _base_ref -> Map.get(run_end, :took_base) == true end,
+      workspace_unpushed_head_reader: fn _workspace, _host -> if unpushed?, do: head end,
+      workspace_committer: fn _workspace, _host -> :nothing end,
+      workspace_pusher: fn _workspace, _host, _repo -> if unpushed?, do: {:error, :unpushed_in_sandbox}, else: :nothing end,
+      head_sync: head_sync
+    )
+    |> put_ci_failure(issue)
+    |> put_pr_conflict(issue)
+  end
+
+  defp remote_run_context(%Issue{} = issue, run_end, opts) do
+    head = Map.get(run_end, :head)
+    start_head = Map.get(run_end, :start_head, head)
+    idle? = is_binary(head) and (head == start_head or Map.get(run_end, :took_base) == true)
+    tree = if Map.get(run_end, :clean, true), do: nil, else: :uncommitted
+
+    progress = %{
+      rework_base: rework_base(issue, start_head, opts),
+      start_head: start_head,
+      head: head,
+      fingerprint: progress_fingerprint(head, tree, issue, opts),
+      empty_turns: if(idle?, do: 1, else: 0)
+    }
+
+    %{opts: opts, progress: progress, workspace: nil, worker_host: nil, codex_update_recipient: nil}
+  end
+
   defp hand_off_machine_head(%Issue{} = issue, %{opts: opts} = run_context) do
     head = read_workspace_head(run_context.workspace, run_context.worker_host, opts)
     tree = read_workspace_tree(run_context.workspace, run_context.worker_host, opts)

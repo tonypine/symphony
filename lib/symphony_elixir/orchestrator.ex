@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.QaDriver.DevServerLease
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -389,6 +389,9 @@ defmodule SymphonyElixir.Orchestrator do
     # Once per boot: an epic waiting for CI on its base branch whose CI finished while Symphony was
     # stopped is lifted, and so dispatched (`SymphonyElixir.EpicReview.MainCi.recheck/1`).
     MainCi.start_recheck()
+    # Once per boot: a remote run whose end waited on GitHub is decided again, as what it waited on
+    # may have come while Symphony was stopped (`SymphonyElixir.RemoteRuns.FinishedRun`).
+    FinishedRun.start_redecide_awaiting()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
     schedule_snapshot_publish(config.observability.snapshot_publish_ms)

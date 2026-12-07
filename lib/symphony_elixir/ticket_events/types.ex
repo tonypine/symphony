@@ -558,6 +558,24 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # What Symphony decided once a remote run passed (`SymphonyElixir.RemoteRuns.FinishedRun`):
+    # `run.awaiting` while the decision waits on GitHub (a pushed head the PR has not picked up, CI
+    # running on it), re-decided at GitHub's next event for it and at startup; `run.decided` once the
+    # rules decided (`decided`) or could not (`failed`, with why).
+    "run.awaiting" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, handed_off: :boolean],
+      optional: [head: :string, reason: {:string, 500}] ++ @signal,
+      idempotency: :writer
+    },
+    "run.decided" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, result: {:enum, ~w(decided failed)}],
+      optional: [error: {:string, 2_000}] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     # A ticket's sandbox removed from its host (`SymphonyElixir.RemoteRuns.Dispatcher`): the ticket
     # ended or started over, so its next run is placed afresh rather than back on that host.
     "run.removed" => %{
