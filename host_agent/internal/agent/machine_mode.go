@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -15,12 +16,14 @@ import (
 
 // VM is the host VM a machine's agent owns: hyperv.VM on a Windows machine.
 type VM interface {
+	LockDown(ctx context.Context) error
 	EnsureNetwork(ctx context.Context) error
 	EnsureAutoStart(ctx context.Context) error
 	Inspect(ctx context.Context) (hyperv.State, error)
 	Create(ctx context.Context, userData string) error
 	Restart(ctx context.Context) error
 	Recreate(ctx context.Context, userData string) error
+	RemoveSeed(ctx context.Context) error
 }
 
 // PrepareRetry is the wait before a VM that could not be prepared (its network, its creation) is
@@ -41,10 +44,18 @@ type machineState struct {
 	prepared    bool
 	nextPrepare time.Time
 	lastError   string
+	// lastCommand is how the last vm.restart or vm.recreate ended, until a report has carried it.
+	lastCommand *manifest.HostVMCommand
+	// seedPending: the VM may still hold its cloud-init seed, removed once its host has reported
+	// after it was made. seedBaseline is the host's last report Symphony answered first after
+	// that; nil until an answer is read.
+	seedPending  bool
+	seedBaseline *string
 }
 
-// RunMachine is a machine's agent: it enrols as a machine, prepares the host VM (its switch and NAT,
-// the VM itself when there is none, its auto start: all asserted again at every start), then
+// RunMachine is a machine's agent: it enrols as a machine, prepares the host VM (its folder's
+// access, its switch and NAT, the VM itself when there is none, its auto start: all asserted again
+// at every start), then
 // reports the VM's state every Interval and restarts or recreates it when Symphony says so
 // (vm.restart, vm.recreate on the command stream). It decides no recovery itself.
 func (a *Agent) RunMachine(ctx context.Context) error {
@@ -79,9 +90,9 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}
 }
 
-// PrepareVM asserts the VM's network, creates the VM when there is none (with a fresh enrolment of
-// its host from Symphony) and asserts its auto start. The caller holds machine.changing. A failure
-// is reported and tried again after PrepareRetry.
+// PrepareVM locks down the VM's folder, asserts the VM's network, creates the VM when there is none
+// (with a fresh enrolment of its host from Symphony) and asserts its auto start. The caller holds
+// machine.changing. A failure is reported and tried again after PrepareRetry.
 func (a *Agent) PrepareVM(ctx context.Context) {
 	err := a.prepareVM(ctx)
 	a.machine.mu.Lock()
@@ -95,9 +106,20 @@ func (a *Agent) PrepareVM(ctx context.Context) {
 		return
 	}
 	a.machine.lastError = ""
+	// A seed left by a VM made before this start is removed as one made now.
+	a.awaitSeedRemoval()
+}
+
+// awaitSeedRemoval has the seed removed once the host reports after now. The caller holds
+// machine.mu.
+func (a *Agent) awaitSeedRemoval() {
+	a.machine.seedPending, a.machine.seedBaseline = true, nil
 }
 
 func (a *Agent) prepareVM(ctx context.Context) error {
+	if err := a.VM.LockDown(ctx); err != nil {
+		return err
+	}
 	if err := a.VM.EnsureNetwork(ctx); err != nil {
 		return err
 	}
@@ -155,17 +177,67 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	}
 	a.machine.mu.Lock()
 	report.Error = a.machine.lastError
+	sent := a.machine.lastCommand
+	hostVM.LastCommand = sent
 	a.machine.mu.Unlock()
 	answer, err := a.client.Report(ctx, report)
 	if err != nil {
 		a.Log.Printf("report: %v", err)
 	}
 	a.Board.Reported(err, (*status.HostVM)(answer.HostVM))
+	if err != nil {
+		return
+	}
+	a.machine.mu.Lock()
+	if a.machine.lastCommand == sent {
+		a.machine.lastCommand = nil
+	}
+	a.machine.mu.Unlock()
+	a.removeSeedOnceEnrolled(ctx, answer.HostVM)
+}
+
+// removeSeedOnceEnrolled removes the VM's seed once Symphony's answer shows its host reported after
+// the VM was made: a last report other than the one the first answer after that showed.
+func (a *Agent) removeSeedOnceEnrolled(ctx context.Context, hostVM *channel.HostVMSummary) {
+	reported := ""
+	if hostVM != nil {
+		reported = hostVM.LastReportedAt
+	}
+	a.machine.mu.Lock()
+	pending, baseline := a.machine.seedPending, a.machine.seedBaseline
+	if pending && baseline == nil {
+		a.machine.seedBaseline = &reported
+	}
+	a.machine.mu.Unlock()
+	if !pending || baseline == nil || reported == "" || reported == *baseline {
+		return
+	}
+	// A change in progress (a recreate) makes a new seed: the next pass looks again.
+	if !a.machine.changing.TryLock() {
+		return
+	}
+	defer a.machine.changing.Unlock()
+	a.machine.mu.Lock()
+	still := a.machine.seedPending
+	a.machine.mu.Unlock()
+	if !still {
+		return
+	}
+	if err := a.VM.RemoveSeed(ctx); err != nil {
+		a.Log.Printf("host VM: %v", err)
+		a.Board.Record("Could not remove the host VM's seed: "+err.Error(), "")
+		return
+	}
+	a.machine.mu.Lock()
+	a.machine.seedPending = false
+	a.machine.mu.Unlock()
+	a.Board.Record("Removed the host VM's seed", "Its host has enrolled.")
 }
 
 // HandleVM takes one command of the machine's stream: vm.restart or vm.recreate, carried out beside
-// the passes, one change at a time, with Symphony's reason on the status page. Any other command is
-// refused: a machine takes no run.
+// the passes, one change at a time, with Symphony's reason on the status page. The command is acked
+// when taken; how it ended goes to Symphony with the next report. Any other command is refused: a
+// machine takes no run.
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	var body struct {
 		Reason string `json:"reason"`
@@ -202,6 +274,7 @@ func (a *Agent) changeVM(ctx context.Context, step, reason string) {
 		}
 	}
 	a.Board.Doing("")
+	a.recordOutcome(step, err)
 	if err != nil {
 		a.Log.Printf("%s: %v", step, err)
 		a.Board.Record(fmt.Sprintf("Could not carry out %s: %v", step, err), reason)
@@ -209,6 +282,28 @@ func (a *Agent) changeVM(ctx context.Context, step, reason string) {
 	}
 	a.Log.Printf("%s: %s", step, done)
 	a.Board.Record(done, reason)
+}
+
+// recordOutcome keeps how step ended for the next report. A recreate that failed may have removed
+// the VM: the VM is prepared again (created when missing) after PrepareRetry. One that worked made a
+// new seed.
+func (a *Agent) recordOutcome(step string, err error) {
+	outcome := &manifest.HostVMCommand{Type: step, OK: err == nil}
+	if err != nil {
+		outcome.Error = err.Error()
+	}
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.lastCommand = outcome
+	if step != "vm.recreate" {
+		return
+	}
+	if err != nil {
+		a.machine.prepared = false
+		a.machine.nextPrepare = time.Now().Add(PrepareRetry)
+		return
+	}
+	a.awaitSeedRemoval()
 }
 
 func (a *Agent) hostVMUserData(ctx context.Context) (string, error) {

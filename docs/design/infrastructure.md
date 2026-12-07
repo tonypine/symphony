@@ -271,7 +271,11 @@ and NAT, started with Windows. The VM's agent enrols the VM's own host row (`mac
 runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
 a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
 recreated once (`vm.recreate`, its sandboxes recorded lost), then left until it reports. Each step is on the
-host's ledger, and the host reads `Restarting host`, `Recreating host` or `Machine offline`. A tray icon and a
+host's ledger, a step the machine could not carry out comes back with its next report and is recorded there
+too, and the host reads `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed` or
+`Machine offline`. The Director's Restart and Recreate are Director moves (audit record and `person.action`).
+The VM's folder is locked down to SYSTEM and administrators, and its cloud-init seed (enrolment token,
+tailnet key) is deleted once the host has reported. A tray icon and a
 read-only status page on 127.0.0.1 show the machine's own view, Symphony unreachable included.
 
 **Sandboxes on a host** (`host_agent/internal/sandbox`): one per ticket (`<repo_key>-<issue_id>`), kept

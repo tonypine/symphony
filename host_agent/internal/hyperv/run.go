@@ -18,14 +18,25 @@ type PowerShell struct {
 	Path string
 }
 
+// wholeScript is the command that runs the script on standard input as one script block under
+// $ErrorActionPreference 'Stop': the first failure ends the script and exits 1. `-Command -` would
+// read standard input as a console does, line by line: a failed line would not stop the next, and a
+// `return` would end only its own line.
+const wholeScript = `$ErrorActionPreference = 'Stop'; try { & ([scriptblock]::Create([Console]::In.ReadToEnd())) } catch { [Console]::Error.WriteLine(($_ | Out-String)); exit 1 }`
+
+// arguments is PowerShell's command line for a script: no profile, no prompt, wholeScript.
+func arguments() []string {
+	return []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wholeScript}
+}
+
 // Run runs script and answers its output; a script that fails answers its output's last lines.
 func (p PowerShell) Run(ctx context.Context, script string) (string, error) {
 	path := p.Path
 	if path == "" {
 		path = "powershell.exe"
 	}
-	command := exec.CommandContext(ctx, path, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-")
-	command.Stdin = strings.NewReader(script + "\n")
+	command := exec.CommandContext(ctx, path, arguments()...)
+	command.Stdin = strings.NewReader(script)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return string(output), fmt.Errorf("%w: %s", err, tail(string(output), 2000))

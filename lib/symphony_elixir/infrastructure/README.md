@@ -165,12 +165,16 @@ tested for its text, never run here.
 
 The machine's agent enrols with `kind: machine` and owns the **host VM**: Ubuntu's pinned cloud image with the
 cloud-init of `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`,
-the machine `.1`, the guest `.10` static) and NAT, never the Default Switch, started with Windows. The switch,
-the NAT and the auto start are asserted again at every agent start. Inside the VM the host agent enrols the
+the machine `.1`, the guest `.10` static) and NAT, never the Default Switch, started with Windows. The VM's
+folder (`C:\ProgramData\Symphony\agent\vm` by default) is locked down to SYSTEM and administrators, the
+switch, the NAT and the auto start are asserted again at every agent start. The cloud-init seed carries the
+host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
+is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
+PowerShell script block that stops at its first failure. Inside the VM the host agent enrols the
 VM's own host row (`machine_id` set) and takes runs like any Linux host. The machine reports the VM's state
 (Hyper-V's state, its heartbeat, whether the guest answers); the machine takes no run (no `capacity`).
 
-**Symphony decides recovery**, on each machine report (`HostVm.after_machine_report/2`, one transaction with
+**Symphony decides recovery**, on each machine report (`HostVm.after_machine_report/3`, one transaction with
 the step's event), never the agent:
 
 - the machine reports but its host VM has been silent past the staleness window (Placement's 180 s; 900 s for
@@ -181,9 +185,14 @@ the step's event), never the agent:
   ends the episode (`infrastructure.host_recovered`).
 
 Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
-with the reason). The host's `status` in the hosts read is `Restarting host`, `Recreating host`, or
-`Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's row
-go through the same function.
+with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
+report (`host_vm.last_command`: `type`, `ok`, `error`); a step it could not carry out is recorded on the host
+(`recovery.failed`) and its ledger (`infrastructure.host_vm_step_failed`). A failed restart is still followed by
+the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. The
+host's `status` in the hosts read is `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed`,
+or `Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's
+row are Director moves (`DirectorMoves.recover_host/3`): the same step, with a `director_move` audit record and
+a `person.action` (`restart_host`, `recreate_host`) on the infrastructure stream in the step's transaction.
 
 ## Invariants
 

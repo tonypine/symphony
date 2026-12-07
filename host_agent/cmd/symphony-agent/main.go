@@ -53,7 +53,7 @@ func main() {
 	interval := flag.Duration("interval", 30*time.Second, "time between passes")
 	maxSlots := flag.Int("max-slots", 4, "the most tickets' sandboxes the host takes at once")
 	asMachine := flag.Bool("machine", windows, "run as a machine that owns a Hyper-V host VM (Windows)")
-	vmDir := flag.String("vm-dir", windowsData("vm"), "a machine's host VM: its image, disks and cloud-init seed")
+	vmDir := flag.String("vm-dir", windowsData(`agent\vm`), "a machine's host VM: its image, disks and cloud-init seed (locked down to SYSTEM and Administrators at every start)")
 	logPath := flag.String("log", choose(windows, windowsLogPath(), ""), "a machine's log file (empty: standard error)")
 	printVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()

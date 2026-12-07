@@ -77,7 +77,10 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: 8, RAMUsedMB: 20480, DiskUsedGB: 210},
 		AgentVersion:   "0.3.0",
 		AgentStartedAt: "2026-12-07T09:00:00Z",
-		HostVM:         &HostVM{State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10"},
+		HostVM: &HostVM{
+			State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
+			LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
+		},
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {

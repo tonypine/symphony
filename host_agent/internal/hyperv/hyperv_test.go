@@ -35,6 +35,28 @@ func (f *fakeRunner) Run(_ context.Context, script string) (string, error) {
 	return "", nil
 }
 
+// seedRunner is a runner that reads the seed's files when the creation script runs, as the script
+// copies them.
+type seedRunner struct {
+	fakeRunner
+	dir   string
+	files map[string]string
+}
+
+func (r *seedRunner) Run(ctx context.Context, script string) (string, error) {
+	if strings.Contains(script, "New-VM") {
+		r.files = map[string]string{}
+		for _, name := range []string{"user-data", "meta-data", "network-config"} {
+			data, err := os.ReadFile(filepath.Join(r.dir, "seed", name))
+			if err != nil {
+				return "", err
+			}
+			r.files[name] = string(data)
+		}
+	}
+	return r.fakeRunner.Run(ctx, script)
+}
+
 func (f *fakeRunner) all() string { return strings.Join(f.scripts, "\n---\n") }
 
 func testVM(t *testing.T, run Runner) (*VM, *int) {
@@ -137,8 +159,13 @@ func TestInspect(t *testing.T) {
 		t.Fatalf("script = %s", run.scripts[0])
 	}
 
-	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VM": `{"exists":false}`}})
-	if state, err := vm.Inspect(context.Background()); err != nil || state.Exists {
+	// A missing VM is one JSON document: the script branches, it never returns early (a `return`
+	// would end only its own line if the script were read line by line).
+	if strings.Contains(run.scripts[0], "return") || !strings.Contains(run.scripts[0], "} else {\n  '{\"exists\":false}'\n}") {
+		t.Fatalf("script = %s", run.scripts[0])
+	}
+	vm, _ = testVM(t, &fakeRunner{answers: map[string]string{"Get-VM": "{\"exists\":false}\r\n"}})
+	if state, err := vm.Inspect(context.Background()); err != nil || state != (State{}) {
 		t.Fatalf("state = %+v, %v", state, err)
 	}
 	vm, _ = testVM(t, &fakeRunner{fail: "Get-VM"})
@@ -152,8 +179,9 @@ func TestInspect(t *testing.T) {
 }
 
 func TestCreate(t *testing.T) {
-	run := &fakeRunner{}
+	run := &seedRunner{}
 	vm, fetched := testVM(t, run)
+	run.dir = vm.Dir
 	if err := vm.Create(context.Background(), "#cloud-config\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +195,7 @@ func TestCreate(t *testing.T) {
 	for _, want := range []string{
 		"& 'C:\\Program Files\\qemu\\qemu-img.exe' convert -O vhdx -o subformat=dynamic",
 		"fsutil sparse setflag",
+		"if ($LASTEXITCODE -ne 0) { throw \"fsutil could not make the disk sparse\" }",
 		"Resize-VHD -Path",
 		"-SizeBytes 100GB",
 		"-NewFileSystemLabel 'CIDATA'",
@@ -180,14 +209,7 @@ func TestCreate(t *testing.T) {
 			t.Fatalf("missing %q in\n%s", want, script)
 		}
 	}
-	seed := filepath.Join(vm.Dir, "seed")
-	read := func(name string) string {
-		data, err := os.ReadFile(filepath.Join(seed, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
-	}
+	read := func(name string) string { return run.files[name] }
 	if read("user-data") != "#cloud-config\n" {
 		t.Fatal("the user-data is Symphony's")
 	}
@@ -196,6 +218,81 @@ func TestCreate(t *testing.T) {
 	}
 	if !strings.Contains(read("network-config"), "addresses: [192.168.231.10/24]") || !strings.Contains(read("network-config"), "via: 192.168.231.1") {
 		t.Fatalf("network-config = %s", read("network-config"))
+	}
+	// The seed's files hold the host's enrolment token: gone once the seed disk is built.
+	if _, err := os.Stat(filepath.Join(vm.Dir, "seed")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the seed's files are kept: %v", err)
+	}
+}
+
+// A step is one script: a failure in it fails the step, and the step runs nothing after it.
+func TestAFailedScriptAbortsItsStep(t *testing.T) {
+	run := &fakeRunner{fail: "New-VM"}
+	vm, _ := testVM(t, run)
+	if err := vm.Create(context.Background(), "#cloud-config\n"); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(run.scripts) != 1 {
+		t.Fatalf("scripts:\n%s", run.all())
+	}
+	if _, err := os.Stat(filepath.Join(vm.Dir, "seed")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a failed creation keeps the seed's files: %v", err)
+	}
+
+	run = &fakeRunner{fail: "Remove-VM"}
+	vm, _ = testVM(t, run)
+	if err := vm.Recreate(context.Background(), "x"); err == nil || len(run.scripts) != 1 {
+		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
+	}
+}
+
+func TestLockDownLeavesTheFolderToSystemAndAdministrators(t *testing.T) {
+	run := &fakeRunner{}
+	vm, _ := testVM(t, run)
+	vm.Dir = filepath.Join(vm.Dir, "vm")
+	if err := vm.LockDown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(vm.Dir); err != nil || !info.IsDir() {
+		t.Fatalf("the folder is made: %v", err)
+	}
+	want := "icacls '" + vm.Dir + "' /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null\n" +
+		"if ($LASTEXITCODE -ne 0) { throw \"icacls could not lock down the host VM's folder\" }"
+	if run.scripts[0] != want {
+		t.Fatalf("script = %s", run.scripts[0])
+	}
+
+	vm, _ = testVM(t, &fakeRunner{fail: "icacls"})
+	if err := vm.LockDown(context.Background()); err == nil {
+		t.Fatal("a refused icacls is an error")
+	}
+	vm, _ = testVM(t, &fakeRunner{})
+	vm.Dir = filepath.Join(vm.Dir, "file")
+	os.WriteFile(vm.Dir, nil, 0o600)
+	if err := vm.LockDown(context.Background()); err == nil {
+		t.Fatal("a folder that cannot be made is an error")
+	}
+}
+
+func TestRemoveSeedDetachesAndDeletesTheSeedDisk(t *testing.T) {
+	run := &fakeRunner{}
+	vm, _ := testVM(t, run)
+	if err := vm.RemoveSeed(context.Background()); err != nil || len(run.scripts) != 0 {
+		t.Fatalf("no seed, nothing to do: %v %v", err, run.scripts)
+	}
+	seed := filepath.Join(vm.Dir, "seed.vhdx")
+	os.WriteFile(seed, nil, 0o600)
+	if err := vm.RemoveSeed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := "Get-VMHardDiskDrive -VMName 'symphony-host' | Where-Object { $_.Path -eq '" + seed + "' } | Remove-VMHardDiskDrive\n" +
+		"Remove-Item -Force '" + seed + "'"
+	if run.scripts[0] != want {
+		t.Fatalf("script = %s", run.scripts[0])
+	}
+	vm.Run = &fakeRunner{fail: "Remove-VMHardDiskDrive"}
+	if err := vm.RemoveSeed(context.Background()); err == nil {
+		t.Fatal("a refused removal is an error")
 	}
 }
 
@@ -319,8 +416,15 @@ func TestPowerShellRunsTheScriptFromItsStandardInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if output != "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command -\nGet-VM\n" {
+	// The script is one script block read whole from standard input, never `-Command -`, which
+	// would run it line by line.
+	if output != "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "+wholeScript+"\nGet-VM" {
 		t.Fatalf("output = %q", output)
+	}
+	for _, want := range []string{"$ErrorActionPreference = 'Stop'", "[scriptblock]::Create([Console]::In.ReadToEnd())", "exit 1"} {
+		if !strings.Contains(wholeScript, want) {
+			t.Fatalf("missing %q in %s", want, wholeScript)
+		}
 	}
 	t.Setenv("FAIL", "1")
 	if _, err := (PowerShell{Path: fake}).Run(context.Background(), "Get-VM"); err == nil || !strings.Contains(err.Error(), "Get-VM") {

@@ -53,12 +53,21 @@ type Report struct {
 
 // HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",
 // "Off", or "Missing" when there is none), its heartbeat, whether the guest answers at its fixed
-// address, and that address.
+// address, and that address; and how the last command Symphony sent for it ended, until a report
+// has carried it.
 type HostVM struct {
-	State          string `json:"state"`
-	Heartbeat      string `json:"heartbeat,omitempty"`
-	GuestReachable bool   `json:"guest_reachable"`
-	Address        string `json:"address,omitempty"`
+	State          string         `json:"state"`
+	Heartbeat      string         `json:"heartbeat,omitempty"`
+	GuestReachable bool           `json:"guest_reachable"`
+	Address        string         `json:"address,omitempty"`
+	LastCommand    *HostVMCommand `json:"last_command,omitempty"`
+}
+
+// HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
+type HostVMCommand struct {
+	Type  string `json:"type"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
 }
 
 // Machine is what the host is and how much of it is in use.

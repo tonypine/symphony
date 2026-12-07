@@ -204,6 +204,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"error" => %{"code" => "no_machine"}} = "/hosts/#{machine["id"]}/restart" |> control(%{}) |> json_response(422)
       assert %{"error" => %{"code" => "unknown_host"}} = "/hosts/hst_none/recreate" |> control(%{}) |> json_response(422)
 
+      # Each is a Director move, recorded as the moves on tickets are.
+      actions = for %{type: "person.action", payload: payload} <- Infrastructure.events(), do: payload.action
+      assert actions == ["restart_host", "recreate_host"]
+
       # The machine never reported: nothing can act yet, and the host says so.
       assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
     end

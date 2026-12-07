@@ -332,7 +332,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -764,7 +764,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
           kind: {:enum, ~w(done released)},
           label: :string,
           run_stopped: :boolean,
-          reason: :string
+          reason: :string,
+          host_id: :string
         ] ++
           @signal,
       idempotency: :writer
@@ -1191,6 +1192,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, by: {:enum, ~w(symphony director)}, reason: :string],
       optional: [lost_run_ids: {:list, :string}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_step_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      optional: @signal,
       idempotency: :writer
     },
     "infrastructure.host_recovered" => %{

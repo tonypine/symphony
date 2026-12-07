@@ -31,7 +31,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{DirectorMoves, Infrastructure}
   alias SymphonyElixir.Infrastructure.Payload
 
   @kinds %{
@@ -124,8 +124,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
-  # The Director's Restart and Recreate of a host VM: the same step Symphony takes for a silent one
-  # (`Infrastructure.recover_host_vm/3`), carried out by its machine's agent.
+  # The Director's Restart and Recreate of a host VM, a Director move
+  # (`SymphonyElixir.DirectorMoves.recover_host/3`): the same step Symphony takes for a silent one,
+  # carried out by its machine's agent.
   @spec restart_host(Conn.t(), map()) :: Conn.t()
   def restart_host(conn, %{"id" => id}), do: recover_host(conn, id, :restart)
 
@@ -133,7 +134,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def recreate_host(conn, %{"id" => id}), do: recover_host(conn, id, :recreate)
 
   defp recover_host(conn, id, step) do
-    with {:ok, host} <- Infrastructure.recover_host_vm(id, step, "director") do
+    with {:ok, host} <- DirectorMoves.recover_host(id, step) do
       {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)

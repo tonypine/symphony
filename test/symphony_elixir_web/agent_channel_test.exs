@@ -212,12 +212,17 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"machine_id" => ^machine_id, "kind" => "host", "recovery" => nil} = Enum.find(hosts["hosts"], &(&1["id"] == host_id))
     end
 
-    test "the contract machine report is accepted, its host VM kept", %{machine_id: machine_id, credential: credential} do
+    test "the contract machine report is accepted, its host VM kept and its failed restart recorded", %{machine_id: machine_id, credential: credential} do
+      {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine_id)
+      {:ok, _} = Infrastructure.recover_host_vm(host_vm.id, :restart, "director")
       assert %{"host_id" => ^machine_id} = post_json("/agent/report", contract("machine_report.json"), credential) |> json_response(200)
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
 
-      assert %{"last_report" => %{"host_vm" => %{"state" => "Running", "guest_reachable" => true, "address" => "192.168.231.10"}}} =
+      assert %{"last_report" => %{"host_vm" => %{"state" => "Running", "guest_reachable" => true, "address" => "192.168.231.10"} = kept}} =
                Enum.find(hosts["hosts"], &(&1["id"] == machine_id))
+
+      refute Map.has_key?(kept, "last_command")
+      assert %{"status" => "Restart failed"} = Enum.find(hosts["hosts"], &(&1["id"] == host_vm.id))
     end
 
     test "only a machine has a host VM", %{} do

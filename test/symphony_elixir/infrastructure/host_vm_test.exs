@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # (SymphonyElixir.Infrastructure.HostVm), and the machine's agent carries it out.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostVm, Store}
 
   setup do
@@ -133,6 +133,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {machine, host} = pair(10, 900, %{"step" => "recreate", "at" => ago(10)})
       assert HostVm.status(host, machine, @now) == "Recreating host"
 
+      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(10), "failed" => "Start-VM failed"})
+      assert HostVm.status(host, machine, @now) == "Restart failed"
+
+      {machine, host} = pair(10, 900, %{"step" => "recreate", "at" => ago(10), "failed" => "the cloud image: offline"})
+      assert HostVm.status(host, machine, @now) == "Recreate failed"
+      assert HostVm.decide(machine, host, @now) == :none
+
       {machine, host} = pair(10, 10)
       assert HostVm.status(host, machine, @now) == nil
       assert HostVm.status(%{kind: "host", last_reported_at: ago(10)}, nil, @now) == nil
@@ -215,6 +222,94 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       assert {:error, :no_machine} = Infrastructure.recover_host_vm(machine.id, :restart, "director")
       assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.recover_host_vm("hst_none", :restart, "director")
+    end
+
+    test "a step the machine could not carry out comes back with its next report: on the host, its ledger and its status, once" do
+      machine = machine!()
+      host = machine |> host_vm!() |> set!(%{last_reported_at: DateTime.utc_now() |> DateTime.add(-400) |> DateTime.to_iso8601()})
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      assert_receive {CommandStream, :command, %{type: "vm.restart"}}
+
+      # An outcome of another step, or one carried out, changes nothing.
+      for command <- [%{"type" => "vm.recreate", "ok" => false, "error" => "x"}, %{"type" => "vm.restart", "ok" => true}] do
+        {:ok, _} = Infrastructure.report_host(machine.id, machine_report(%{"last_command" => command}))
+        assert Infrastructure.host_status(get(host)) == "Restarting host"
+      end
+
+      failed = %{"last_command" => %{"type" => "vm.restart", "ok" => false, "error" => "Start-VM failed"}}
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report(failed))
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report(failed))
+      assert %{"step" => "restart", "failed" => "Start-VM failed"} = get(host).recovery
+      assert Infrastructure.host_status(get(host)) == "Restart failed"
+      host_id = host.id
+
+      assert [%{payload: %{host_id: ^host_id, step: "restart", error: "Start-VM failed"}, summary: %{title: "Host restart failed"}}] =
+               Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_step_failed"))
+
+      # A failed restart is still followed by the recreate.
+      set!(host, %{recovery: Map.put(get(host).recovery, "at", DateTime.utc_now() |> DateTime.add(-301) |> DateTime.to_iso8601())})
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      assert_receive {CommandStream, :command, %{type: "vm.recreate"}}
+      assert Infrastructure.host_status(get(host)) == "Recreating host"
+
+      # A failed recreate: its status says so, and Symphony waits.
+      no_reason = %{"last_command" => %{"type" => "vm.recreate", "ok" => false}}
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report(no_reason))
+      assert Infrastructure.host_status(get(host)) == "Recreate failed"
+      assert get(host).recovery["failed"] == "The machine gave no reason."
+      {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      refute_receive {CommandStream, :command, _command}, 50
+
+      # The Director can act: a new step clears the failure.
+      assert {:ok, %{recovery: recovery}} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
+      refute Map.has_key?(recovery, "failed")
+      assert Infrastructure.host_status(get(host)) == "Recreating host"
+    end
+
+    test "how the last command ended reads only when it says a command and its outcome" do
+      assert HostVm.read_command(%{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "offline"}}) ==
+               %{type: "vm.recreate", ok: false, error: "offline"}
+
+      assert HostVm.read_command(%{last_command: %{type: "vm.restart", ok: true, error: " "}}) == %{type: "vm.restart", ok: true, error: nil}
+      assert HostVm.read_command(%{"last_command" => %{"type" => "run.start", "ok" => false}}) == nil
+      assert HostVm.read_command(%{"last_command" => %{"type" => "vm.restart", "ok" => "no"}}) == nil
+      assert HostVm.read_command(%{"last_command" => "failed"}) == nil
+      assert HostVm.read_command(%{"state" => "Running"}) == nil
+      assert HostVm.read_command(nil) == nil
+    end
+
+    @tag :tmp_dir
+    test "the Director's Restart and Recreate are Director moves: an audit record and a person.action in the step's transaction", %{tmp_dir: tmp_dir} do
+      machine = machine!()
+      host = host_vm!(machine)
+      {:ok, []} = CommandStream.connect(machine.id, nil)
+      host_id = host.id
+
+      assert {:ok, %{recovery: %{"step" => "restart", "by" => "director"}}} = DirectorMoves.recover_host(host.id, :restart, audit_log: [dir: tmp_dir])
+      assert_receive {CommandStream, :command, %{type: "vm.restart", host_id: ^host_id}}
+      assert {:ok, _} = DirectorMoves.recover_host(host.id, :recreate, audit_log: [dir: tmp_dir])
+
+      actions = Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))
+      assert [%{payload: %{action: "restart_host", host_id: ^host_id}, summary: %{title: "The Director asked to restart the host"}}, %{payload: %{action: "recreate_host"}}] = actions
+      assert Enum.all?(actions, &(&1.actor.kind == :person))
+
+      {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert [%{"move" => "restart_host", "host_id" => ^host_id, "host" => "symphony-host"}, %{"move" => "recreate_host"}] = Enum.to_list(stream)
+
+      # A refused step records nothing.
+      assert {:error, :no_machine} = DirectorMoves.recover_host(machine.id, :restart, audit_log: [dir: tmp_dir])
+      assert length(Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))) == 2
+      {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert length(Enum.to_list(stream)) == 2
+
+      # An audit log that cannot be written leaves the move made, with a warning.
+      file = Path.join(tmp_dir, "file")
+      File.write!(file, "")
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert {:ok, _} = DirectorMoves.recover_host(host.id, :restart, audit_log: [dir: file])
+             end) =~ "Failed to record director_move audit event: host_id=#{host_id}"
     end
 
     test "a report's host_vm keeps only what it knows" do

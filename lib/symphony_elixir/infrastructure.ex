@@ -247,15 +247,16 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Restarts or recreates host VM `host_id` (`step`, `:restart` or `:recreate`) through its machine,
-  as `by` (`symphony` or `director`) asks: recorded on the host and its ledger, then sent to the
+  as `by` (`symphony` or `director`) asks: recorded on the host and its ledger with `events` (the
+  Director's `person.action`, `SymphonyElixir.DirectorMoves.recover_host/3`), then sent to the
   machine's command stream.
   """
-  @spec recover_host_vm(String.t(), HostVm.step(), String.t()) :: {:ok, record()} | error()
-  def recover_host_vm(host_id, step, by) when is_binary(host_id), do: HostVm.recover(host_id, step, by, now())
+  @spec recover_host_vm(String.t(), HostVm.step(), String.t(), [Event.t()]) :: {:ok, record()} | error()
+  def recover_host_vm(host_id, step, by, events \\ []) when is_binary(host_id), do: HostVm.recover(host_id, step, by, now(), events)
 
   @doc """
-  The status a person reads for `host` beside its heartbeat: "Machine offline", "Restarting host",
-  "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
+  "Recreate failed", "Restarting host", "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host)
@@ -301,7 +302,8 @@ defmodule SymphonyElixir.Infrastructure do
   with the error as its `cause`.
 
   A host VM's report from an agent started after its recovery step ends the recovery; a machine's
-  report decides its host VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
+  report records a step its agent could not carry out (`host_vm.last_command`) and decides its host
+  VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
   """
   @spec report_host(String.t(), map()) :: {:ok, record()} | error()
   def report_host(host_id, report) when is_binary(host_id) and is_map(report) do
@@ -309,7 +311,7 @@ defmodule SymphonyElixir.Infrastructure do
 
     with {:ok, report} <- read_report(report),
          {:ok, host} <- fn -> record_report(host_id, report, now) end |> Store.write() |> drop_events() do
-      if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, now)
+      if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
       {:ok, host}
     end
   end
@@ -887,7 +889,8 @@ defmodule SymphonyElixir.Infrastructure do
          error: text_or_nil(attr(report, :error)),
          agent_version: text_or_nil(attr(report, :agent_version)),
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
-         host_vm: HostVm.read_report(attr(report, :host_vm))
+         host_vm: HostVm.read_report(attr(report, :host_vm)),
+         host_vm_command: HostVm.read_command(attr(report, :host_vm))
        }}
     else
       {:error, :invalid_report}

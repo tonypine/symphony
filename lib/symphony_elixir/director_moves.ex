@@ -104,6 +104,13 @@ defmodule SymphonyElixir.DirectorMoves do
   answer in the Director's own words goes to the ticket's Conductor, which acts on it.
   `run_again/2` is the Unblock the Conductor's answer to those words makes.
 
+  `recover_host/3` is the Director's Restart or Recreate of a host VM (Settings › Infrastructure):
+  the step Symphony takes for a silent one (`SymphonyElixir.Infrastructure.HostVm.recover/5`), on the
+  host and its ledger, then sent to its machine. It is recorded as the moves on tickets are: a
+  `director_move` audit record (`move` `restart_host` or `recreate_host`, with the `host_id`) and a
+  `person.action` event, on the infrastructure's own stream since a host is no ticket, written in
+  the step's own transaction.
+
   Every move's target becomes the phase of the ticket's record
   (`SymphonyElixir.TicketSignals.record_phase/3`) before Linear's state move, so the record never
   lags the Director's move. A move that posts its comment with the move (`:restart`, `:backlog`)
@@ -135,6 +142,7 @@ defmodule SymphonyElixir.DirectorMoves do
     DispatchLoop,
     Handoff,
     IdlePark,
+    Infrastructure,
     MergeConfirmation,
     Messages,
     Orchestrator,
@@ -148,6 +156,7 @@ defmodule SymphonyElixir.DirectorMoves do
     RunStore,
     SignInHold,
     StateMachine,
+    TicketEvents,
     TicketMoves,
     TicketPullRequest,
     TicketRecord,
@@ -217,6 +226,31 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec start_link(keyword()) :: Agent.on_start()
   def start_link(opts \\ []) do
     Agent.start_link(fn -> %{} end, name: Keyword.get(opts, :name, __MODULE__))
+  end
+
+  @doc """
+  The Director's Restart (`:restart`) or Recreate (`:recreate`) of host VM `host_id` (see the
+  moduledoc). `opts`: `:audit_log`, the audit log's options.
+  """
+  @spec recover_host(String.t(), :restart | :recreate, keyword()) :: {:ok, map()} | {:error, term()}
+  def recover_host(host_id, step, opts \\ []) when is_binary(host_id) and step in [:restart, :recreate] do
+    move = "#{step}_host"
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: move, host_id: host_id}, actor: @director)
+
+    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [action]) do
+      record_host_audit(move, host, opts)
+      {:ok, host}
+    end
+  end
+
+  defp record_host_audit(move, host, opts) do
+    %{event_type: "director_move", move: move, host_id: host.id, machine_id: host.machine_id, host: host.name}
+    |> AuditLog.record(Keyword.get(opts, :audit_log, []))
+    |> case do
+      :ok -> :ok
+      {:error, reason} -> Logger.warning("Failed to record director_move audit event: host_id=#{host.id} reason=#{inspect(reason)}")
+    end
   end
 
   @doc "The moves `move/4` makes."

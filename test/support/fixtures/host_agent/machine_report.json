@@ -15,6 +15,11 @@
     "state": "Running",
     "heartbeat": "OkApplicationsUnknown",
     "guest_reachable": true,
-    "address": "192.168.231.10"
+    "address": "192.168.231.10",
+    "last_command": {
+      "type": "vm.restart",
+      "ok": false,
+      "error": "Start-VM: The virtual machine could not be started."
+    }
   }
 }

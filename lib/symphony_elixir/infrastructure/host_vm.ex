@@ -15,11 +15,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     and the runs whose sandboxes it held are recorded as lost on the step's event;
   - then Symphony waits: the VM's agent reporting again, started after the step, ends the recovery.
   - The machine silent: nothing can act, and the host reads "Machine offline".
+  - A step the machine's agent could not carry out comes back with its next report
+    (`host_vm.last_command`, `ok` false and the error): the step's failure is recorded on the host
+    (`recovery["failed"]`) and its ledger (`infrastructure.host_vm_step_failed`), and the host reads
+    "Restart failed" or "Recreate failed" until a step or a report of its agent ends it. A failed
+    restart is still followed by the recreate; after a failed recreate Symphony waits (the machine
+    prepares the VM again by itself), and the Director may act.
 
   A host VM that never reported is given its first boot (cloud-init installs Docker and the agent)
   from when its row was made. Each step is the host's `recovery` field and an
   `infrastructure.host_vm_recovery` event; its end an `infrastructure.host_recovered` event. The
-  Director's Restart and Recreate go through the same `recover/4`.
+  Director's Restart and Recreate go through the same `recover/5`, from the Director's moves
+  (`SymphonyElixir.DirectorMoves.recover_host/3`).
   """
 
   alias SymphonyElixir.Infrastructure
@@ -36,6 +43,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @host_vm_fields ~w(state heartbeat guest_reachable address)
 
   @type step :: :restart | :recreate
+  @typedoc "How the last command a machine's agent was sent ended (`read_command/1`)."
+  @type command :: %{type: String.t(), ok: boolean(), error: String.t() | nil}
   @type decision :: :none | step()
 
   @doc "The host VM of machine `machine_id`, or nil."
@@ -99,7 +108,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   @doc """
   The status a person reads for `host` (its `machine` for a host VM, nil otherwise): "Machine
-  offline" for a silent machine, and for a silent host VM of one; "Restarting host" or "Recreating
+  offline" for a silent machine, and for a silent host VM of one; "Restart failed" or "Recreate
+  failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
   host" while a recovery step waits; nil otherwise (its heartbeat says the rest).
   """
   @spec status(map(), map() | nil, DateTime.t()) :: String.t() | nil
@@ -108,6 +118,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   def status(host, %{} = machine, now) do
     cond do
       not reporting?(machine, now) and not reporting?(host, now) -> "Machine offline"
+      match?(%{"step" => "restart", "failed" => _error}, Map.get(host, :recovery)) -> "Restart failed"
+      match?(%{"step" => "recreate", "failed" => _error}, Map.get(host, :recovery)) -> "Recreate failed"
       match?(%{"step" => "restart"}, Map.get(host, :recovery)) -> "Restarting host"
       match?(%{"step" => "recreate"}, Map.get(host, :recovery)) -> "Recreating host"
       true -> nil
@@ -140,42 +152,61 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   @doc """
-  After machine `machine_id` reported at `now`: decides its host VM's recovery and, for a step,
-  records it and sends it to the machine. The decision and its record are one transaction, so two
-  reports at once make one step.
+  After machine `machine_id` reported at `now`, with how the last command it was sent ended
+  (`command`, nil for none): records a failed step on its host VM, then decides the VM's recovery
+  and, for a step, records it and sends it to the machine. The decision and its record are one
+  transaction, so two reports at once make one step.
   """
-  @spec after_machine_report(String.t(), DateTime.t()) :: :ok
-  def after_machine_report(machine_id, %DateTime{} = now) when is_binary(machine_id) do
-    case Store.write(fn -> decide_and_record(machine_id, now) end) do
+  @spec after_machine_report(String.t(), command() | nil, DateTime.t()) :: :ok
+  def after_machine_report(machine_id, command, %DateTime{} = now) when is_binary(machine_id) do
+    case Store.write(fn -> decide_and_record(machine_id, command, now) end) do
       {:ok, {host, step, reason}, _events} -> send_step(host, step, reason)
-      {:ok, :none, []} -> :ok
+      {:ok, :none, _events} -> :ok
     end
   end
 
-  defp decide_and_record(machine_id, now) do
+  defp decide_and_record(machine_id, command, now) do
     with %{} = machine <- Store.get(Host, machine_id),
-         %{} = host <- child(machine_id),
-         step when step != :none <- decide(machine, host, now) do
-      reason = reason(step, host, now)
-      record_step(host, step, "symphony", reason, now)
+         %{} = host <- child(machine_id) do
+      {host, failed} = record_failure(host, command, now)
+
+      case decide(machine, host, now) do
+        :none ->
+          {:ok, :none, failed}
+
+        step ->
+          {:ok, decided, events} = record_step(host, step, "symphony", reason(step, host, now), now)
+          {:ok, decided, failed ++ events}
+      end
     else
       _nothing -> {:ok, :none, []}
     end
   end
 
+  # A failed command of the step the host waits on, not yet recorded: on the host and its ledger.
+  defp record_failure(%{recovery: %{"step" => step} = recovery} = host, %{type: "vm." <> step, ok: false, error: error}, now)
+       when not is_map_key(recovery, "failed") do
+    {:ok, host} = Store.update(Host, host.id, %{recovery: Map.put(recovery, "failed", error)}, now)
+    payload = %{host_id: host.id, machine_id: host.machine_id, step: step, error: error}
+    {host, [event("infrastructure.host_vm_step_failed", payload, now)]}
+  end
+
+  defp record_failure(host, _command, _now), do: {host, []}
+
   @doc """
   Restarts or recreates host VM `host_id` (`step`) as `by` asks (`symphony` or `director`): the step
-  on the host and its ledger, then the command on its machine's stream.
+  on the host and its ledger, with `events` (the Director's `person.action`) in the same
+  transaction, then the command on its machine's stream.
   """
-  @spec recover(String.t(), step(), String.t(), DateTime.t()) :: {:ok, Entity.record()} | {:error, term()}
-  def recover(host_id, step, by, %DateTime{} = now) when step in [:restart, :recreate] and by in ["symphony", "director"] do
+  @spec recover(String.t(), step(), String.t(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
+  def recover(host_id, step, by, %DateTime{} = now, events) when step in [:restart, :recreate] and by in ["symphony", "director"] do
     reason = "The Director asked to #{step} the host."
 
     write =
       Store.write(fn ->
         case Store.get(Host, host_id) do
           nil -> {:error, {:unknown_host, host_id}}
-          %{machine_id: machine_id} = host when is_binary(machine_id) -> record_step(host, step, by, reason, now)
+          %{machine_id: id} = host when is_binary(id) -> record_step(host, step, by, reason, now, events)
           _host -> {:error, :no_machine}
         end
       end)
@@ -186,12 +217,12 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     end
   end
 
-  defp record_step(host, step, by, reason, now) do
+  defp record_step(host, step, by, reason, now, events \\ []) do
     recovery = %{"step" => Atom.to_string(step), "at" => DateTime.to_iso8601(now), "by" => by, "reason" => reason}
     {:ok, host} = Store.update(Host, host.id, %{recovery: recovery}, now)
     payload = %{host_id: host.id, machine_id: host.machine_id, step: recovery["step"], by: by, reason: reason}
     payload = if step == :recreate, do: Map.put(payload, :lost_run_ids, run_ids_on(host.id)), else: payload
-    {:ok, {host, step, reason}, [event("infrastructure.host_vm_recovery", payload, now)]}
+    {:ok, {host, step, reason}, [event("infrastructure.host_vm_recovery", payload, now) | events]}
   end
 
   defp send_step(host, step, reason) do
@@ -231,6 +262,37 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   def read_report(_host_vm), do: nil
+
+  @doc """
+  How the last command a machine's agent was sent ended, from its report's `host_vm`
+  (`last_command`): its type, whether it was carried out and the error that stopped it; nil for
+  none or one that does not read.
+  """
+  @spec read_command(term()) :: command() | nil
+  def read_command(%{} = host_vm) do
+    case Map.get(host_vm, "last_command", Map.get(host_vm, :last_command)) do
+      %{} = command -> command(field(command, :type), field(command, :ok), field(command, :error))
+      _none -> nil
+    end
+  end
+
+  def read_command(_host_vm), do: nil
+
+  defp command(type, ok, error) when type in ["vm.restart", "vm.recreate"] and is_boolean(ok) do
+    %{type: type, ok: ok, error: error_text(error, ok)}
+  end
+
+  defp command(_type, _ok, _error), do: nil
+
+  defp error_text(error, ok) do
+    cond do
+      is_binary(error) and String.trim(error) != "" -> error
+      ok -> nil
+      true -> "The machine gave no reason."
+    end
+  end
+
+  defp field(map, key), do: Map.get(map, Atom.to_string(key), Map.get(map, key))
 
   defp kept?("guest_reachable", value), do: is_boolean(value)
   defp kept?(_field, value), do: is_binary(value)
