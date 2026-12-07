@@ -6,7 +6,20 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   import SymphonyElixir.AgentRunnerProgressSupport
 
   alias SymphonyElixir.AgentRunnerProgressSupport.ProgressGitHub
-  alias SymphonyElixir.{Handoff, Pauses, Questions, RunStore, TicketEvents}
+
+  alias SymphonyElixir.{
+    Handoff,
+    IdlePark,
+    Pauses,
+    PrWatchSupport,
+    Questions,
+    RunStore,
+    TicketEvents,
+    TicketPullRequest,
+    TicketState
+  }
+
+  alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.RemoteRuns.{FinishedRun, Report}
 
   @pr_url "https://github.com/example/repo/pull/337"
@@ -816,6 +829,243 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       {:ok, question} = Questions.ask(ticket, @reading, request: true)
       {:ok, _answered} = Questions.answer(ticket, question.id, "Back to Code Review unchanged", by: Pauses.director())
     end
+  end
+
+  describe "a run's handoff to Code Review" do
+    test "asks the QA pre-build for the head the ticket enters Code Review with" do
+      # Stands in for the builder: the request is a cast to its name.
+      Process.register(self(), SymphonyElixir.QaBuild)
+      pr_head("sha-rework")
+
+      assert finish_remote_run!("Rework", start_head: "sha-old", head: "sha-rework", handoff: "sha-rework") == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      # With the ticket's issue: the builder builds only a head whose QA pass selects the app.
+      assert_received {:"$gen_cast", {:request, "default", "sha-rework", %{identifier: "TP-337", issue_id: "issue-progress", issue: %Issue{id: "issue-progress"}}}}
+    end
+
+    test "of a ticket a person moved to another phase while the run ran leaves it there" do
+      pr_head("sha-new")
+
+      capture_log(fn -> finish_remote_run!("Merging", start_head: "sha-old", head: "sha-new") end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      refute Handoff.emitted?("default", "issue-progress", "sha-new")
+      assert RunStore.get_rework_base("default", "issue-progress") == nil
+    end
+
+    test "of a pushed head with no signal does not advance on a pending rework signal" do
+      :ok = put_pending_conflict()
+      pr_head("sha-fixed", @green_checks)
+
+      facts = [start_head: "sha-dirty", head: "sha-fixed", handed_off: false, repos: designed_repos()]
+      capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :failed end)
+
+      assert {"run.decided", %{error: error}} = remote_decision()
+      assert error =~ "pushed_head_handoff_failed"
+      assert error =~ "handoff_signal_missing"
+      refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert Enum.any?(ticket_signals("issue-progress"), &(&1.name == "handoff_missing"))
+    end
+
+    test "of a groomed ticket with an open check a test proves is refused, and goes once the check is proved" do
+      checks = [
+        %{id: "c1", kind: "outcome", statement: "The handoff waits.", proof: "test"},
+        %{id: "c2", kind: "qa", statement: "The page shows it.", proof: "qa", action: "Open it", expect: "It shows"}
+      ]
+
+      write_plan!(checks)
+      pr_head("sha-rework")
+      facts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", repos: designed_repos()]
+
+      log = capture_log(fn -> assert finish_remote_run!("Rework", facts) == :failed end)
+
+      assert log =~ "its plan's checks c1 are open"
+      assert {"run.decided", %{error: error}} = remote_decision()
+      assert error =~ "checks_unproved"
+      refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert [%{payload: %{text: note}}] = TicketEvents.query("issue-progress", types: ["note"])
+      assert note =~ "- [c1] The handoff waits. (proof: test)"
+
+      proof = %{check_id: "c1", by: "test", test: "test/handoff_test.exs"}
+      {:ok, _proved} = SymphonyElixir.TicketChecks.prove("default", "issue-progress", proof, actor: {:agent, "run-1", "rework"})
+
+      assert finish_remote_run!("Rework", facts) == :decided
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "refused for open checks a second run in a row asks the person what to do" do
+      write_plan!([%{id: "c1", kind: "outcome", statement: "The handoff waits.", proof: "test"}])
+      pr_head("sha-rework")
+      ticket = {:ticket, "default", "issue-progress"}
+
+      for run_id <- ["run-a", "run-b"] do
+        {:ok, _started} = TicketEvents.record("default", "issue-progress", "run.started", %{run_id: run_id, run_kind: "rework"}, run_id: run_id)
+        facts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", repos: designed_repos(), run_id: run_id]
+
+        capture_log(fn -> assert finish_remote_run!("Rework", facts) == :failed end)
+
+        if run_id == "run-a", do: assert(Questions.open(ticket) == [])
+      end
+
+      assert [%{title: "TP-337: checks of its plan are still not proved", options: [_back, waive, _cancel]}] = Questions.open(ticket)
+      assert %{label: "Waive them and pass it on", move: %{to: "Code Review", waive: [%{check_id: "c1"}]}} = waive
+      refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "records this head's own signal when the signal on record is another head's" do
+      :ok = Handoff.emit("default", "issue-progress", %{head: "sha-other", branch: "auto/TP-337"})
+      pr_head("sha-rework")
+
+      assert finish_remote_run!("Rework", start_head: "sha-old", head: "sha-rework", repos: designed_repos()) == :decided
+
+      assert_handoff_recorded("sha-rework", "pushed_pr_head")
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "records a later head's own signal: an earlier run's move record does not stand in for it" do
+      pr_head("sha-rework")
+      assert finish_remote_run!("Rework", start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", repos: designed_repos()) == :decided
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+
+      pr_head("sha-new")
+      refute Handoff.emitted?("default", "issue-progress", "sha-new")
+
+      assert finish_remote_run!("Rework", start_head: "sha-rework", head: "sha-new", repos: designed_repos()) == :decided
+
+      assert_handoff_recorded("sha-new", "pushed_pr_head")
+    end
+  end
+
+  describe "a Rework whose handoff step pushed its unchanged head (TP-1186)" do
+    for pending <- [:review_comment, :ci_failure, :conflict] do
+      test "stays in Rework with a #{pending} pending" do
+        put_pending(unquote(pending))
+        pr_head("sha-rework")
+
+        capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-rework", handoff: "sha-rework") end)
+
+        refute_received {:memory_tracker_state_update, _issue_id, "Code Review"}
+      end
+    end
+
+    defp put_pending(:review_comment), do: put_pending_review()
+    defp put_pending(:ci_failure), do: :ok = put_pending_ci_failure(approved: false, commit_sha: "sha-rework")
+    defp put_pending(:conflict), do: :ok = put_pending_conflict(head_sha: "sha-rework")
+  end
+
+  describe "a parked run" do
+    test "is paused on a reason Unblock releases when its question can't be asked" do
+      # An identifier the question's plain-words check refuses.
+      issue = %Issue{id: "issue-progress", identifier: "`TP-337`", state: "In Progress", repo_key: "default"}
+
+      log = capture_log(fn -> finish_remote_run!("In Progress", start_head: "sha-same", pr_url: nil, issue: issue) end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", "Backlog"}
+
+      assert {:ok, %{reasons: [%{kind: :environment, waits_on: %{condition: "idle_park"}, releasable: true}]}} =
+               Pauses.get({:ticket, "default", "issue-progress"})
+
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+      assert log =~ "Failed to ask the hold's question"
+    end
+
+    test "waits on the head the watcher read, whose CI stands, as the park pushed nothing (TP-1175)" do
+      ticket = {:ticket, "default", "issue-progress"}
+      :ok = PrWatchSupport.put_watch!("default", "issue-progress", phase: :in_progress, head_sha: "sha-same", identifier: "TP-337")
+
+      capture_log(fn -> finish_remote_run!("In Progress", start_head: "sha-same", pr_url: nil) end)
+
+      record = TicketState.normalize(RunStore.get_ticket_state("issue-progress"))
+      assert %{waits_on: %{head: "sha-same", ci: "green"} = waits_on} = IdlePark.reason(record)
+      refute Map.has_key?(waits_on, :earlier_head)
+      assert IdlePark.settle(ticket, record, %{head_sha: "sha-same", facts: %{ci: :green}}) == :held
+    end
+
+    test "with commits its sandbox could not push leaves the PR as the watcher read it (TP-1175)" do
+      ticket = {:ticket, "default", "issue-progress"}
+      :ok = PrWatchSupport.put_watch!("default", "issue-progress", phase: :in_progress, head_sha: "sha-same", identifier: "TP-337")
+
+      capture_log(fn -> finish_remote_run!("In Progress", start_head: "sha-same", unpushed_commits: 1, pr_url: nil) end)
+
+      record = TicketState.normalize(RunStore.get_ticket_state("issue-progress"))
+      assert %{waits_on: %{head: "sha-same", ci: "green"} = waits_on} = IdlePark.reason(record)
+      refute Map.has_key?(waits_on, :earlier_head)
+      assert IdlePark.settle(ticket, record, %{head_sha: "sha-same", facts: %{ci: :red}}) == :lifted
+    end
+
+    test "on a closed or merged PR is parked as a ticket with no in-flight PR" do
+      for finished <- ["closed", "merged"] do
+        :ok = TicketPullRequest.record_created("default", "issue-progress", @pr_url, "auto/TP-337")
+        :ok = TicketPullRequest.mark_finished("default", @pr_url, finished)
+        lift_pause()
+
+        log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same", pr_url: nil) == :decided end)
+
+        refute_received {:pr_head_fetched, _pr_url}
+        refute_received {:memory_tracker_state_update, "issue-progress", "Backlog"}
+        assert log =~ "Symphony has no open PR recorded for it, so CI on its head was not checked"
+      end
+    end
+  end
+
+  describe "a Rework run that changed nothing on its pushed PR head" do
+    for {case_name, pr_head_result} <- [
+          {"green", {:ok, %{commit_sha: "sha-pushed", checks: [%{name: "macos-e2e", status: "COMPLETED", conclusion: "SUCCESS"}]}}},
+          {"with no checks", {:ok, %{commit_sha: "sha-pushed", checks: []}}},
+          {"unreadable", {:error, :gh_unavailable}}
+        ] do
+      test "is parked, never sent to Backlog, when CI on the PR head is #{case_name}" do
+        Application.put_env(:symphony_elixir, :progress_pr_head_result, unquote(Macro.escape(pr_head_result)))
+
+        capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-pushed", handed_off: false) end)
+
+        refute_received {:memory_tracker_state_update, "issue-progress", _state}
+        assert idle_parked?()
+      end
+    end
+  end
+
+  describe "a CI Fix run with checks running on the head it started on, its failure cleared (TP-1175)" do
+    test "still waits on CI once the watcher cleared the failure that dispatched it" do
+      pending = [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil, url: "https://ci/pending"}]
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-same", pending)
+
+      PrWatchSupport.put_watch!("default", "issue-progress",
+        phase: :ci_fix,
+        head_sha: "sha-same",
+        pr_url: @pr_url,
+        facts: %{ci: :pending},
+        decision: %{rule: "R24", kind: :wait, owner: :ci, reason: "Checks are running on the PR head"}
+      )
+
+      capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :awaiting end)
+
+      assert {"run.awaiting", %{reason: "CI runs on the run's head", head: "sha-same"}} = remote_decision()
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+      assert {:ok, nil} = Pauses.get({:ticket, "default", "issue-progress"})
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+  end
+
+  test "a run that pushed a head whose failed jobs the PR watcher reran hands off as CI running" do
+    passed = [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS", run_id: "987"}]
+    :ok = PrWatchSupport.put_watch!("default", "issue-progress", phase: :in_progress, head_sha: "sha-dirty", identifier: "TP-337")
+    PrWatchSupport.update_watch!("default", "issue-progress", &%{&1 | attempts: %{Attempts.new() | reruns: %{"sha-fixed" => ["dialyzer"]}}})
+    pr_head("sha-fixed", passed)
+    facts = [start_head: "sha-dirty", head: "sha-fixed", handoff: "sha-fixed", handed_off: false, auto_review: nil]
+
+    log = capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :decided end)
+
+    assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    assert log =~ "CI is running on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+  end
+
+  defp write_plan!(checks) do
+    plan = %{reason: "Grooming", by: "grooming", shape: "single", layers: ["engine"], summary: "s", text: "t", checks: checks}
+    plan = Map.put(plan, :size, %{tokens: 1, runs: 1})
+    {:ok, _plan} = SymphonyElixir.TicketPlan.write("default", "issue-progress", plan)
   end
 
   defp awaiting_count, do: "issue-progress" |> TicketEvents.query(types: ["run.awaiting"]) |> length()

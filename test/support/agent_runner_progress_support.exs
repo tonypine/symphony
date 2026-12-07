@@ -219,13 +219,14 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
 
   `opts`: `start_head` and `head` (the head the walk started from and ended on, `head` defaulting to
   `start_head`), `pushed_head` (default `head`), `clean`, `unpushed_commits`, `took_base`,
-  `handed_off` (the list ends on the `handoff` step, true by default), `outcome` (`passed`), and
+  `handed_off` (the list ends on the `handoff` step, true by default), `outcome` (`passed`), `run_id`
+  (a new one by default), and
   `run_issue!/2`'s `pr_url`, `handoff`, `issue`, `repos`, `auto_review` and `runner_opts`.
   """
   def finish_remote_run!(state, opts) do
     start_head = Keyword.get(opts, :start_head)
     head = Keyword.get(opts, :head, start_head)
-    run_id = "run-remote-#{System.unique_integer([:positive])}"
+    run_id = Keyword.get_lazy(opts, :run_id, fn -> "run-remote-#{System.unique_integer([:positive])}" end)
 
     if handoff = Keyword.get(opts, :handoff),
       do: :ok = SymphonyElixir.Handoff.emit("default", "issue-progress", %{head: handoff, branch: "auto/TP-337"})
@@ -240,7 +241,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     issue = Keyword.get(opts, :issue, %Issue{id: "issue-progress", identifier: "TP-337", title: "Leave Rework", description: "Fix the PR", state: state, repo_key: "default"})
     pr_url = Keyword.get(opts, :pr_url, @pr_url)
     if pr_url, do: :ok = TicketPullRequest.record_created("default", "issue-progress", pr_url, "auto/TP-337")
-    on_ticket_record(issue)
+    # Filed under its identifier, as a ticket a host runs is: its questions and notes name it.
+    SymphonyElixir.TestSupport.file_tickets!([issue])
     SymphonyElixir.TestSupport.put_ticket_phase("default", issue.id, state)
 
     workspace =
