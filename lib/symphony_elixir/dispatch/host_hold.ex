@@ -10,7 +10,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
 
   alias SymphonyElixir.{Config, RunKind}
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.HostRun
 
   @type gate :: :no_manifest | :no_linux_host | :no_macos_host | :no_free_slot
 
@@ -28,7 +28,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
          true <- is_binary(repo_key),
          settings = Keyword.get_lazy(opts, :settings, &Config.settings!/0),
          true <- RunKind.classify(issue, terminal_states: Keyword.get(opts, :terminal_states, settings.tracker.terminal_states), settings: settings) in host_kinds,
-         hold when not is_nil(hold) <- Dispatcher.hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}) do
+         hold when not is_nil(hold) <- HostRun.dispatcher().hold(%{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}) do
       line(hold)
     else
       _goes -> nil

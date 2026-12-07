@@ -15,10 +15,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   (TP-1422), CI running on the head. A waiting run is decided again, from the same facts, when GitHub
   reports on its head or its ticket's PR (`redecide_reported/2`: a check run completed, a push to the PR) and at startup
   (`redecide_awaiting/1`). A newer run of the ticket ends the wait.
+
+  Every end it reads, decided or not, is told to the orchestrator's task that waits on the run
+  (`SymphonyElixir.RemoteRuns.HostRun.notify_end/2`).
   """
 
   require Logger
 
+  alias SymphonyElixir.RemoteRuns.HostRun
   alias SymphonyElixir.{RunEnd, RunStore, TicketEvents, TicketPullRequest, TicketRecord}
 
   @handoff_step "handoff"
@@ -57,11 +61,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   """
   @spec decide(finished(), keyword()) :: :decided | :awaiting | :failed | :skipped
   def decide(%{payload: payload} = finished, opts \\ []) do
-    if field(payload, :outcome) == "passed" do
-      # One decision per ticket at a time: the lock's resource is the ticket, its requester this process.
-      :global.trans({{__MODULE__, finished.issue_id}, self()}, fn -> decide_passed(finished, opts) end)
-    else
-      :skipped
+    case field(payload, :outcome) do
+      "passed" ->
+        # One decision per ticket at a time: the lock's resource is the ticket, its requester this process.
+        :global.trans({{__MODULE__, finished.issue_id}, self()}, fn -> decide_passed(finished, opts) end)
+
+      outcome ->
+        :ok = HostRun.notify_end(finished.run_id, {:ended, outcome, field(payload, :error)})
+        :skipped
     end
   end
 
@@ -124,8 +131,12 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp decide_passed(finished, opts) do
     case still_open(finished) do
-      :open -> decide_on_record(finished, opts)
-      :closed -> :skipped
+      :open ->
+        decide_on_record(finished, opts)
+
+      :closed ->
+        :ok = HostRun.notify_end(finished.run_id, :skipped)
+        :skipped
     end
   end
 
@@ -184,8 +195,13 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       Logger.warning("The decision on run #{finished.run_id} was not recorded (#{type}) reason=#{inspect(reason)}")
     end
 
+    :ok = HostRun.notify_end(finished.run_id, host_run_end(answer, payload))
     answer
   end
+
+  defp host_run_end(:decided, _payload), do: :decided
+  defp host_run_end(:failed, payload), do: {:failed, payload.error}
+  defp host_run_end(:awaiting, payload), do: {:awaiting, Map.get(payload, :head), payload.reason}
 
   defp awaiting_run(issue_id) do
     with events when is_list(events) <- TicketEvents.query(issue_id, types: @types, limit: :all),

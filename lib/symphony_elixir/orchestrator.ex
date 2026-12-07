@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.QaDriver.DevServerLease
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -739,6 +739,19 @@ defmodule SymphonyElixir.Orchestrator do
 
       true ->
         handle_agent_down(ref, reason, running, state)
+    end
+  end
+
+  # A coding run went to a host's sandbox (`SymphonyElixir.RemoteRuns.HostRun`): its entry names the
+  # host, which the snapshot shows, and the watchdogs leave it to its runner's own timeouts.
+  defp handle_info_message({:host_run, issue_id, %{run_id: run_id, host_id: host_id}}, %{running: running} = state) when is_binary(issue_id) do
+    case Map.get(running, issue_id) do
+      %{run_id: ^run_id} = running_entry ->
+        notify_dashboard()
+        {:noreply, %{state | running: Map.put(running, issue_id, Map.put(running_entry, :host_run, %{host_id: host_id}))}}
+
+      _other_run ->
+        {:noreply, state}
     end
   end
 
@@ -3144,6 +3157,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A workspace hook (`after_create` can take minutes) runs under its own timeout, so
   # while one runs the clock starts at its deadline, and once it has ended, at its end.
+  defp first_turn_started_at(%{host_run: %{}}), do: nil
   defp first_turn_started_at(%{workspace_hook: %{deadline: %DateTime{} = deadline}}), do: deadline
   defp first_turn_started_at(%{step: %{mode: "machine", deadline: %DateTime{} = deadline}}), do: deadline
   defp first_turn_started_at(%{step: %{waiting: waiting}}) when not is_nil(waiting), do: nil
@@ -3204,6 +3218,8 @@ defmodule SymphonyElixir.Orchestrator do
   # As for the first-turn stall check, a running workspace hook's clock starts at its deadline.
   # So does the clock of a run waiting on one of Symphony's own tool calls: the agent shows no
   # activity until the call returns, at the latest when its timeout stops it.
+  # A run on a host is bounded on its host, which reports its end.
+  defp watchdog_clock_started_at(%{host_run: %{}}), do: nil
   defp watchdog_clock_started_at(%{workspace_hook: %{deadline: %DateTime{} = deadline}}), do: deadline
   # A machine step runs under its own timeout, and a run waiting for its next turn's slot waits on
   # the orchestrator, so neither is stuck.
@@ -8097,7 +8113,13 @@ defmodule SymphonyElixir.Orchestrator do
   # The step a walking run is on (`SymphonyElixir.PhaseSteps`): its id, title and mode, when a
   # machine step started, and what its next agent turn waits for (`answer` to the Question it names,
   # then `slot` and `pause`; `ended` once that Question was withdrawn), else nil.
-  defp snapshot_step(%{id: id} = step) do
+  # A run on a host has no step here: it shows the question it waits on, so the Inbox lists it.
+  defp snapshot_step(%{host_run: %{}, run_id: run_id, issue: issue} = metadata),
+    do: HostRun.waiting_step(Map.get(metadata, :repo_key), issue.id, run_id)
+
+  defp snapshot_step(metadata), do: snapshot_walk_step(Map.get(metadata, :step))
+
+  defp snapshot_walk_step(%{id: id} = step) do
     %{
       id: id,
       title: Map.get(step, :title),
@@ -8108,7 +8130,7 @@ defmodule SymphonyElixir.Orchestrator do
     }
   end
 
-  defp snapshot_step(_none), do: nil
+  defp snapshot_walk_step(_none), do: nil
 
   defp running_entry_session_id(%{session_id: session_id}) when is_binary(session_id),
     do: session_id
@@ -10191,7 +10213,7 @@ defmodule SymphonyElixir.Orchestrator do
           transcript_buffer_size: Map.get(metadata, :transcript_buffer_size, 0),
           linear_wait_until: active_linear_wait_until(metadata, now),
           pending_tool: pending_tool(metadata, now, pending_tool_report_after_ms),
-          step: snapshot_step(Map.get(metadata, :step)),
+          step: snapshot_step(metadata),
           runtime_seconds: running_seconds(metadata.started_at, now),
           connected: Connected.build(metadata.issue, Map.get(metadata, :linked))
         }

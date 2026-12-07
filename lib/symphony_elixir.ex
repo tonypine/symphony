@@ -78,6 +78,8 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.QaDriver.DevServerLease,
           # Before the task supervisor too: the Conductor turns its tasks run enter and leave it.
           SymphonyElixir.ConductorGate,
+          # Before the task supervisor too: the agent tasks waiting on a run on a host register in it.
+          SymphonyElixir.RemoteRuns.HostRun,
           {Task.Supervisor, name: SymphonyElixir.TaskSupervisor},
           # After the task supervisor, where it runs each read.
           SymphonyElixir.ProviderUsage,

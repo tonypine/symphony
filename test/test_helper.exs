@@ -10,6 +10,7 @@ Code.require_file("support/pr_watch_support.exs", __DIR__)
 Code.require_file("support/pr_watch_parity.exs", __DIR__)
 Code.require_file("support/qa_verification_support.exs", __DIR__)
 Code.require_file("support/agent_runner_progress_support.exs", __DIR__)
+Code.require_file("support/host_dispatch_double.exs", __DIR__)
 
 System.put_env(
   "SYMPHONY_SECRET_KEY_BASE",

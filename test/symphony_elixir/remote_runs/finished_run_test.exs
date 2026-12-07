@@ -20,7 +20,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   }
 
   alias SymphonyElixir.PrWatch.Attempts
-  alias SymphonyElixir.RemoteRuns.{FinishedRun, Report}
+  alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report}
 
   @pr_url "https://github.com/example/repo/pull/337"
   @pending_checks [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
@@ -256,6 +256,55 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", %{run_id: "run-newer", host_id: "hst_1", kind: "implementation"}, run_id: "run-newer")
 
       assert FinishedRun.awaiting() == []
+    end
+  end
+
+  describe "the orchestrator's task waiting on the run" do
+    # Waits on `run_id` as the run's task does (`SymphonyElixir.RemoteRuns.HostRun`).
+    defp wait_on(run_id) do
+      {:ok, _owner} = Registry.register(HostRun, run_id, nil)
+      run_id
+    end
+
+    test "is told the run's end as Symphony decided it" do
+      pr_head("sha-new")
+      run_id = wait_on("run-told-decided")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", run_id: run_id) == :decided
+      assert_received {HostRun, ^run_id, :decided}
+
+      next_run()
+      pr_head("sha-old")
+      run_id = wait_on("run-told-awaiting")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-awaited", run_id: run_id) == :awaiting
+      assert_received {HostRun, ^run_id, {:awaiting, "sha-awaited", reason}}
+      assert is_binary(reason)
+    end
+
+    test "is told a decision that failed" do
+      pr_head("sha-new")
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+      run_id = wait_on("run-told-failed")
+
+      capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", run_id: run_id) == :failed end)
+
+      assert_received {HostRun, ^run_id, {:failed, error}}
+      assert error =~ "machine_handoff_failed"
+    end
+
+    test "is told a run that did not pass, and a run decided before" do
+      run_id = wait_on("run-told-stopped")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", outcome: "stopped", run_id: run_id) == :skipped
+      assert_received {HostRun, ^run_id, {:ended, "stopped", nil}}
+
+      pr_head("sha-new")
+      run_id = wait_on("run-told-twice")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", run_id: run_id) == :decided
+      assert_received {HostRun, ^run_id, :decided}
+      run_finished = "issue-progress" |> TicketEvents.query(types: ["run.finished"]) |> List.last()
+      finished = %{run_id: run_id, repo_key: "default", issue_id: "issue-progress", handed_off: true, payload: run_finished.payload}
+
+      assert FinishedRun.decide(finished) == :skipped
+      assert_received {HostRun, ^run_id, :skipped}
     end
   end
 

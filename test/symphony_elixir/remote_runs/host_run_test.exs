@@ -1,0 +1,160 @@
+defmodule SymphonyElixir.RemoteRuns.HostRunTest do
+  # A coding run as the orchestrator's agent task holds it (SymphonyElixir.RemoteRuns.HostRun): sent
+  # to a host with the first-turn prompt and the ticket's plan, then waited on until Symphony read its end.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{HostDispatchDouble, Questions, TicketPlan}
+  alias SymphonyElixir.RemoteRuns.HostRun
+
+  @issue %Issue{id: "issue-host", identifier: "TP-900", title: "Add the export button", description: "Export the table as CSV", state: "In Progress", repo_key: "default"}
+
+  setup do
+    :ok = RunStore.clear()
+    HostDispatchDouble.install()
+    file_tickets!([@issue])
+    :ok
+  end
+
+  defp run_opts(run_id, extra \\ []) do
+    [run_id: run_id, repo_key: "default", settings: Config.settings!(), run_profile: %{kind: :implementation}] ++ extra
+  end
+
+  defp start_run(run_id, recipient \\ nil) do
+    test = self()
+
+    task =
+      Task.async(fn ->
+        result = HostRun.run(@issue, recipient, run_opts(run_id))
+        send(test, {:host_run_result, run_id, result})
+        result
+      end)
+
+    assert_receive {:host_dispatched, ^run_id, ticket, kind, opts}
+    {task, %{ticket: ticket, kind: kind, opts: opts}}
+  end
+
+  describe "a coding run sent to a host" do
+    test "carries the first-turn prompt a run on this Mac opens with, and the ticket's plan" do
+      plan = %{shape: "single", layers: ["engine"], summary: "Export", text: "Add a CSV export", checks: [], size: %{tokens: 1, runs: 1}}
+      {:ok, _event} = TicketPlan.write("default", @issue.id, Map.merge(plan, %{reason: "Grooming", by: "grooming"}))
+
+      {task, %{ticket: ticket, kind: :implementation, opts: opts}} = start_run("run-host-1")
+
+      assert ticket == %{repo_key: "default", issue_id: "issue-host", identifier: "TP-900"}
+      assert opts[:run_id] == "run-host-1"
+      assert opts[:phase] == "In Progress"
+      assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1"))
+      assert %{summary: "Export", text: "Add a CSV export"} = opts[:plan]
+      assert opts[:plan] == TicketPlan.current(@issue.id)
+
+      :ok = HostRun.notify_end("run-host-1", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "carries no plan for a ticket that was not groomed" do
+      {task, %{opts: opts}} = start_run("run-host-2")
+
+      assert opts[:plan] == nil
+
+      :ok = HostRun.notify_end("run-host-2", :skipped)
+      assert Task.await(task) == :ok
+    end
+
+    test "tells the orchestrator the host it went to" do
+      HostDispatchDouble.place_on("host-7")
+      {task, _dispatched} = start_run("run-host-3", self())
+
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-3", host_id: "host-7"}}
+
+      :ok = HostRun.notify_end("run-host-3", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "tells the orchestrator of a run whose spec can't be read, with no host" do
+      HostDispatchDouble.place_on(nil)
+      {task, _dispatched} = start_run("run-host-4", self())
+
+      assert_receive {:host_run, "issue-host", %{run_id: "run-host-4", host_id: nil}}
+
+      :ok = HostRun.notify_end("run-host-4", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "ends as Symphony read the run's end" do
+      ends = [
+        {{:awaiting, "sha-head", "CI runs on the run's head"}, {:error, {:ci_pending, %{sha: "sha-head", runs: []}}}},
+        {{:awaiting, nil, "The run's head could not be read from its clone"}, {:error, {:host_run_awaiting, "The run's head could not be read from its clone"}}},
+        {{:failed, "{:linear, :down}"}, {:error, {:host_run_undecided, "{:linear, :down}"}}},
+        {{:ended, "failed", "step tests failed"}, {:error, {:host_run_ended, "failed", "step tests failed"}}},
+        {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}}
+      ]
+
+      for {{run_end, result}, index} <- Enum.with_index(ends) do
+        run_id = "run-host-end-#{index}"
+        {task, _dispatched} = start_run(run_id)
+        :ok = HostRun.notify_end(run_id, run_end)
+        assert Task.await(task) == result
+      end
+    end
+
+    test "is not told the end of another run" do
+      {task, _dispatched} = start_run("run-host-5")
+
+      :ok = HostRun.notify_end("run-host-other", :decided)
+      refute_receive {:host_run_result, "run-host-5", _result}, 100
+
+      :ok = HostRun.notify_end("run-host-5", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "ends when the orchestrator it reports to goes down" do
+      orchestrator = spawn(fn -> receive do: (:stop -> :ok) end)
+      HostDispatchDouble.place_on("host-7")
+      {task, _dispatched} = start_run("run-host-6", orchestrator)
+
+      send(orchestrator, :stop)
+      assert {:error, {:orchestrator_down, _reason}} = Task.await(task)
+    end
+
+    test "a held or failed dispatch is the run's error" do
+      HostDispatchDouble.answer({:held, :no_free_slot})
+      assert HostRun.run(@issue, nil, run_opts("run-host-7")) == {:error, {:host_held, :no_free_slot}}
+
+      HostDispatchDouble.answer({:error, {:no_clone, "default"}})
+      assert HostRun.run(@issue, nil, run_opts("run-host-8")) == {:error, {:host_dispatch_failed, {:no_clone, "default"}}}
+    end
+  end
+
+  describe "the step a run on a host waits at" do
+    @request %{
+      title: "Pick the export format",
+      question: "Should the export write CSV or a spreadsheet file?",
+      why: "The ticket names both formats. Only you can say which one it wants.",
+      if_unanswered: "The ticket stays paused on its code step.",
+      recommendation_reason: "CSV opens everywhere.",
+      options: [%{label: "CSV", effect: "The run writes CSV.", recommended: true}, %{label: "Spreadsheet", effect: "The run writes a spreadsheet file."}]
+    }
+
+    defp ask!(run_id) do
+      {:ok, question} = Questions.ask({:ticket, "default", "issue-host"}, @request, asked_by: %{kind: :run, name: "The run", run_id: run_id}, step: "code")
+      question
+    end
+
+    test "is the step of the question it asked while the question is open" do
+      question = ask!("run-host-q")
+
+      assert HostRun.waiting_step("default", "issue-host", "run-host-q") ==
+               %{id: "code", title: "Pick the export format", mode: "delegated", started_at: nil, waiting: "answer", question_id: question.id}
+
+      {:ok, _answered} = Questions.answer({:ticket, "default", "issue-host"}, question.id, "CSV")
+      assert HostRun.waiting_step("default", "issue-host", "run-host-q") == nil
+    end
+
+    test "is none for a question another run asked, and for a run with no id" do
+      ask!("run-host-earlier")
+
+      assert HostRun.waiting_step("default", "issue-host", "run-host-q") == nil
+      assert HostRun.waiting_step("default", "issue-host", nil) == nil
+    end
+  end
+end

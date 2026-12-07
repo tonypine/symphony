@@ -1,0 +1,147 @@
+defmodule SymphonyElixir.RemoteRuns.HostRun do
+  @moduledoc """
+  A coding run (`SymphonyElixir.RunKind.host_kinds/0`) as the orchestrator's agent task holds it: the
+  task sends the run to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher.dispatch/3`), under
+  the run id the orchestrator recorded, and waits for the run's end, so the run keeps its place among
+  the running while it works on its host. A Stop of the ticket ends the task and stops the run on its
+  host (`Dispatcher.stop_ticket/1`).
+
+  The spec carries the run's first-turn prompt (`SymphonyElixir.FirstTurnPrompt`), the one a run on
+  this Mac would open with, and the ticket's plan as the Conductor last wrote it
+  (`SymphonyElixir.TicketPlan.current/1`).
+
+  The wait is on what Symphony decides once the run ends (`SymphonyElixir.RemoteRuns.FinishedRun`),
+  which tells the waiting task (`notify_end/2`), so nothing is polled:
+
+    * the run's end decided, or decided before → `:ok`;
+    * a run waiting on GitHub with its head → `{:error, {:ci_pending, ...}}`, which the orchestrator
+      retries after CI, bounded per commit (`SymphonyElixir.CiWait`);
+    * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`.
+
+  Once dispatched, the orchestrator is told the run's host (`{:host_run, issue_id, %{host_id: ...}}`),
+  and the snapshot shows the question the run waits on (`waiting_step/3`).
+  """
+
+  alias SymphonyElixir.{Config, FirstTurnPrompt, Questions, RunStore, TicketPlan}
+  alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.RemoteRuns.Dispatcher
+
+  @registry __MODULE__
+
+  @typedoc "What Symphony made of a remote run's end, as `notify_end/2` tells the waiting task."
+  @type run_end ::
+          :decided
+          | :skipped
+          | {:awaiting, head :: String.t() | nil, reason :: String.t()}
+          | {:failed, error :: String.t() | nil}
+          | {:ended, outcome :: String.t() | nil, error :: String.t() | nil}
+
+  @doc "The registry the waiting tasks register in, one per run id: a child of the application."
+  @spec child_spec(term()) :: Supervisor.child_spec()
+  def child_spec(_arg), do: Registry.child_spec(keys: :unique, name: @registry)
+
+  @doc """
+  Sends `issue`'s run to a host and waits for its end (see the moduledoc). `opts` are the agent
+  run's: `run_id`, `repo_key`, `settings` and `run_profile` are required, and every other option
+  goes to the prompt (`SymphonyElixir.FirstTurnPrompt.build/2`). The run goes through
+  `dispatcher/0`. `recipient` is the orchestrator, told of the run's
+  host; the wait ends with it.
+  """
+  @spec run(Issue.t(), pid() | nil, keyword()) :: :ok | {:error, term()}
+  def run(%Issue{} = issue, recipient, opts) do
+    run_id = Keyword.fetch!(opts, :run_id)
+    run_profile = Keyword.fetch!(opts, :run_profile)
+    ticket = %{repo_key: Keyword.fetch!(opts, :repo_key), issue_id: issue.id, identifier: issue.identifier}
+
+    # Registered before the dispatch, so an end that comes at once is never missed.
+    {:ok, _owner} = Registry.register(@registry, run_id, nil)
+
+    dispatch_opts = [run_id: run_id, prompt: prompt(issue, opts), plan: TicketPlan.current(issue.id), phase: issue.state]
+
+    case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
+      {:ok, ^run_id} ->
+        tell_host(recipient, issue.id, run_id)
+        await_end(run_id, recipient)
+
+      {:held, reason} ->
+        {:error, {:host_held, reason}}
+
+      {:error, reason} ->
+        {:error, {:host_dispatch_failed, reason}}
+    end
+  end
+
+  @doc """
+  Tells the task waiting on run `run_id`, if one does, what Symphony made of the run's end
+  (`t:run_end/0`).
+  """
+  @spec notify_end(String.t(), run_end()) :: :ok
+  def notify_end(run_id, run_end) when is_binary(run_id) do
+    for {waiter, _value} <- Registry.lookup(@registry, run_id), do: send(waiter, {__MODULE__, run_id, run_end})
+    :ok
+  end
+
+  @doc """
+  The step run `run_id` on a host waits at for the Director, as the snapshot shows a step
+  (`waiting` is `"answer"`), while a question it asked on the ticket (`repo_key`, `issue_id`) is open;
+  nil while none is.
+  """
+  @spec waiting_step(String.t() | nil, String.t(), String.t() | nil) :: map() | nil
+  def waiting_step(repo_key, issue_id, run_id) when is_binary(run_id) do
+    {:ticket, repo_key, issue_id}
+    |> Questions.open()
+    |> Enum.filter(&(Map.get(&1.asked_by, :run_id) == run_id))
+    |> List.last()
+    |> case do
+      nil -> nil
+      question -> %{id: question.step, title: question.title, mode: "delegated", started_at: nil, waiting: "answer", question_id: question.id}
+    end
+  end
+
+  def waiting_step(_repo_key, _issue_id, _run_id), do: nil
+
+  @doc """
+  The module that sends runs to hosts and answers whether one can go now:
+  `SymphonyElixir.RemoteRuns.Dispatcher`, unless the application's `:host_dispatcher` names a
+  stand-in with its `dispatch/3` and `hold/1`.
+  """
+  @spec dispatcher() :: module()
+  def dispatcher, do: Application.get_env(:symphony_elixir, :host_dispatcher, Dispatcher)
+
+  # The prompt is rendered with the run's own settings: its harness, its command and their defaults.
+  defp prompt(issue, opts) do
+    settings = run_settings(Keyword.fetch!(opts, :settings), Keyword.fetch!(opts, :run_profile))
+    FirstTurnPrompt.build(issue, Keyword.put(opts, :settings, settings))
+  end
+
+  defp run_settings(settings, %Config.Runs.Run{} = run), do: Config.for_run(settings, run)
+  defp run_settings(settings, _profile), do: settings
+
+  defp tell_host(recipient, issue_id, run_id) when is_pid(recipient) do
+    host_id =
+      case RunStore.get_run_spec(run_id) do
+        %{host_id: host_id} when is_binary(host_id) -> host_id
+        _unread -> nil
+      end
+
+    send(recipient, {:host_run, issue_id, %{run_id: run_id, host_id: host_id}})
+  end
+
+  defp tell_host(_recipient, _issue_id, _run_id), do: :ok
+
+  defp await_end(run_id, recipient) do
+    monitor = if is_pid(recipient), do: Process.monitor(recipient)
+
+    receive do
+      {__MODULE__, ^run_id, run_end} -> result(run_end)
+      {:DOWN, ^monitor, :process, _pid, reason} -> {:error, {:orchestrator_down, reason}}
+    end
+  end
+
+  defp result(:decided), do: :ok
+  defp result(:skipped), do: :ok
+  defp result({:awaiting, head, _reason}) when is_binary(head), do: {:error, {:ci_pending, %{sha: head, runs: []}}}
+  defp result({:awaiting, nil, reason}), do: {:error, {:host_run_awaiting, reason}}
+  defp result({:failed, error}), do: {:error, {:host_run_undecided, error}}
+  defp result({:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
+end
