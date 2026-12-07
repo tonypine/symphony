@@ -246,6 +246,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute_receive {CommandStream, :command, _command}
     end
 
+    test "a removal the ledger cannot record still cleans up the run: no token, no spec, no slot held", %{host_id: host_id} do
+      other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert {:error, _reason} = Dispatcher.cancel("run-1")
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert_receive {CommandStream, :command, %{type: "run.remove", run_id: "run-1"}}
+      assert RunStore.get_run_token_digest("run-1") == nil
+      assert RunStore.get_run_spec("run-1") == nil
+      assert Placement.pick(other, :linux) == {:ok, host_id}
+    end
+
     test "a sandbox whose run already finished is still removed from its host", %{host_id: host_id} do
       :ok = Dispatcher.finish("run-1")
 

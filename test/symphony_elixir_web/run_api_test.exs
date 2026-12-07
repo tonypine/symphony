@@ -242,6 +242,13 @@ defmodule SymphonyElixirWeb.RunApiTest do
       refute_receive {CommandStream, :command, _command}
     end
 
+    test "a connect whose runs on hosts cannot be read is still connected, sends nothing and says so", %{host_id: host_id} do
+      log = capture_log(fn -> assert {:ok, []} = run_specs_unreadable(fn -> Control.connect(host_id, nil) end) end)
+
+      assert log =~ "Answers to the runs on host #{host_id} were not sent on its connect"
+      refute_receive {CommandStream, :command, _command}
+    end
+
     test "an answer given while the run's spec named no host is sent once its host's stream connects", %{token: token, host_id: host_id} do
       spec = RunStore.get_run_spec("run-1")
       :ok = RunStore.put_run_spec("run-1", Map.delete(spec, :host_id))

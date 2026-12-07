@@ -654,6 +654,10 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, {:minted_only, "enrolment_token"}} = Infrastructure.put_secret("enrolment_token", "pac_owned", "v")
       assert {:error, {:invalid_secret_name, "DATABASE_URL"}} = Infrastructure.put_secret("application_secret", "DATABASE_URL", "v")
       assert {:error, {:invalid_secret_name, "/X"}} = Infrastructure.put_secret("application_secret", "/X", "v")
+      # "@" scopes no repository: only Symphony's own, `@symphony`, names anything.
+      assert {:error, {:invalid_secret_name, "@web/X"}} = Infrastructure.put_secret("application_secret", "@web/X", "v")
+      assert {:error, {:invalid_secret_name, "@symphony/"}} = Infrastructure.put_secret("application_secret", "@symphony/", "v")
+      assert {:ok, _id} = Infrastructure.put_secret("application_secret", "@symphony/X", "v")
       assert {:error, :missing_owner} = Infrastructure.put_secret("opentofu_state", " ", "v")
     end
 

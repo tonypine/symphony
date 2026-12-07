@@ -52,6 +52,15 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(%{@ticket | issue_id: "issue-2"}, :linux) == {:ok, host}
   end
 
+  test "a run store that cannot be read counts each host's reported slots only, and says so" do
+    _full = host!("full", "linux", 2, 2)
+    roomy = host!("roomy", "linux", 2, 1)
+
+    log = capture_log(fn -> assert run_specs_unreadable(fn -> Placement.pick(@ticket, :linux) end) == {:ok, roomy} end)
+
+    assert log =~ "Placement could not read the runs on hosts"
+  end
+
   test "a ticket whose sandbox was removed is placed afresh, not back on its last host" do
     small = host!("small", "linux", 2, 1)
     big = host!("big", "linux", 8, 0)

@@ -52,6 +52,9 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.TicketEvents.Event
 
   @kinds ~w(provider_credential enrolment_token application_secret opentofu_state)
+  # The scope of Symphony's own application secrets, which every repository's run credentials fall
+  # back to: no repository key starts with "@" (`SymphonyElixir.Config.SystemSchema`).
+  @symphony_scope "@symphony"
   # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
   @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
@@ -486,7 +489,7 @@ defmodule SymphonyElixir.Infrastructure do
   `run_id` must be placed on `host_id` (its spec's `host_id`) and `name` one the spec names, as a
   credential (`credentials`) or a secret its repository's manifest lists (`secrets`, the
   toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
-  put; a credential the repository has none of falls back to Symphony's own, `symphony/<name>`, so
+  put; a credential the repository has none of falls back to Symphony's own, `@symphony/<name>`, so
   a credential every run uses (the agent's token) is put once. Any other run, host or name is
   `:not_found`.
   """
@@ -503,7 +506,7 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp run_application_secret(repo_key, name, spec) do
-    fallbacks = if name in List.wrap(spec[:credentials]), do: ["symphony/#{name}"], else: []
+    fallbacks = if name in List.wrap(spec[:credentials]), do: ["#{@symphony_scope}/#{name}"], else: []
     Enum.find_value(["#{repo_key}/#{name}" | fallbacks], &application_secret/1)
   end
 
@@ -1047,8 +1050,12 @@ defmodule SymphonyElixir.Infrastructure do
   defp putable(kind, _owner_or_name) when kind not in @kinds, do: {:error, {:unknown_secret_kind, kind}}
   defp putable("enrolment_token", _owner_or_name), do: {:error, {:minted_only, "enrolment_token"}}
 
+  # `<repository>/<NAME>`, or Symphony's own `@symphony/<NAME>`: no repository key starts with "@",
+  # so no other scope starting with it names anything.
   defp putable("application_secret", name) do
     case String.split(name, "/", parts: 2) do
+      [@symphony_scope, secret] when secret != "" -> :ok
+      ["@" <> _scope, _secret] -> {:error, {:invalid_secret_name, name}}
       [repository, secret] when repository != "" and secret != "" -> :ok
       _other -> {:error, {:invalid_secret_name, name}}
     end

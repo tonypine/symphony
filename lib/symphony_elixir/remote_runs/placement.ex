@@ -17,6 +17,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   waiting on a question keeps its slot.
   """
 
+  require Logger
+
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
 
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
@@ -87,9 +89,18 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp free_slots(%{id: id, last_report: %{"capacity" => capacity}}, live),
     do: capacity["slots_total"] - max(capacity["slots_used"], Map.get(live, id, 0))
 
+  # A run store that can't be read counts no live run: each host's own report of its used slots
+  # still holds.
   defp live_runs_by_host do
-    for %{host_id: host_id} when is_binary(host_id) <- RunStore.list_run_specs(), reduce: %{} do
-      counts -> Map.update(counts, host_id, 1, &(&1 + 1))
+    case RunStore.list_run_specs() do
+      {:error, reason} ->
+        Logger.warning("Placement could not read the runs on hosts; counting each host's reported slots only reason=#{inspect(reason)}")
+        %{}
+
+      specs ->
+        for %{host_id: host_id} when is_binary(host_id) <- specs, reduce: %{} do
+          counts -> Map.update(counts, host_id, 1, &(&1 + 1))
+        end
     end
   end
 end

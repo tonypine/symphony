@@ -90,6 +90,16 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   defp remove_sandbox(%{id: issue_id, repo_key: repo_key}, reason) when reason in @sandbox_reasons and is_binary(issue_id) and is_binary(repo_key),
     do: Dispatcher.remove_sandbox(%{repo_key: repo_key, issue_id: issue_id})
 
+  # A ticket that names no id or repository can't be placed, so no sandbox is looked for; say so, as
+  # a sandbox left on a host would otherwise go unnoticed.
+  defp remove_sandbox(issue, reason) when reason in @sandbox_reasons do
+    Logger.warning(
+      "Sandbox removal skipped issue_id=#{inspect(Map.get(issue, :id))} issue_identifier=#{issue.identifier} repo_key=#{inspect(Map.get(issue, :repo_key))}: the ticket names no id or repository"
+    )
+
+    :ok
+  end
+
   defp remove_sandbox(_issue, _reason), do: :ok
 
   @doc """

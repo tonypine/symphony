@@ -148,6 +148,13 @@ defmodule SymphonyElixir.ManagedCloneTest do
       assert message =~ "workflow"
     end
 
+    test "refuses a repository key starting with \"@\", which names Symphony's own scopes" do
+      assert {:error, {:invalid_symphony_config, message}} =
+               SystemSchema.parse(%{"repositories" => [%{"key" => "@symphony", "workspace" => %{"source" => "acme/web"}}]})
+
+      assert message =~ "`repositories[0].key` \"@symphony\" starts with \"@\""
+    end
+
     test "names the repo by index when it has no key" do
       assert {:error, {:invalid_symphony_config, message}} =
                SystemSchema.parse(%{"repositories" => [%{"workspace" => %{"source" => "acme"}}]})

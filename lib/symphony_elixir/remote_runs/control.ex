@@ -13,6 +13,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   it (`acknowledge/2`), it is recorded as delivered and not sent again.
   """
 
+  require Logger
+
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.{Questions, RunStore}
 
@@ -54,7 +56,19 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   defp record_delivered(_command), do: :ok
 
   defp send_undelivered_answers(host_id) do
-    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- RunStore.list_run_specs(),
+    case RunStore.list_run_specs() do
+      {:error, reason} ->
+        Logger.warning("Answers to the runs on host #{host_id} were not sent on its connect: the runs on hosts could not be read reason=#{inspect(reason)}")
+
+      specs ->
+        send_undelivered_answers(host_id, specs)
+    end
+
+    :ok
+  end
+
+  defp send_undelivered_answers(host_id, specs) do
+    for %{host_id: ^host_id, run_id: run_id, ticket: ticket} <- specs,
         delivered = RunStore.get_answers_delivered(run_id),
         question <- answered(ticket, run_id),
         question.id not in delivered do

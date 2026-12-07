@@ -152,11 +152,18 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  # Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the
+  # ledger takes `run.removed`: a token left valid or a slot left held would outlive the sandbox.
   defp remove(%{repo_key: repo_key, issue_id: issue_id}, %{run_id: run_id, host_id: host_id}) do
     with {:ok, _stop} <- CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}),
-         {:ok, _remove} <- CommandStream.send(host_id, %{type: "run.remove", run_id: run_id}),
-         {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id) do
-      finish(run_id)
+         {:ok, _remove} <- CommandStream.send(host_id, %{type: "run.remove", run_id: run_id}) do
+      recorded = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+      :ok = finish(run_id)
+
+      case recorded do
+        {:ok, _event} -> :ok
+        {:error, _reason} = error -> error
+      end
     end
   end
 

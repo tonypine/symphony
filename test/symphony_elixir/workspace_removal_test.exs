@@ -116,6 +116,20 @@ defmodule SymphonyElixir.WorkspaceRemovalTest do
     assert log =~ "Couldn't remove the sandbox of MT-STUCK from its host"
   end
 
+  test "a ticket that names no repository or id is warned about, and its folder is removed all the same" do
+    no_repository = %{id: "issue-norepo", identifier: "MT-NOREPO", repo_key: nil, state: "Done"}
+    no_id = %{id: nil, identifier: "MT-NOID", repo_key: "default", state: "Done"}
+
+    for issue <- [no_repository, no_id] do
+      log = capture_log(fn -> assert :ok = WorkspaceRemoval.remove(issue, nil, :terminal, Module.concat(__MODULE__, MissingServer)) end)
+
+      assert log =~ "Sandbox removal skipped issue_id=#{inspect(issue.id)} issue_identifier=#{issue.identifier}"
+    end
+
+    log = capture_log(fn -> assert :ok = WorkspaceRemoval.remove(%{id: nil, identifier: "MT-AGE", repo_key: nil, state: "Done"}, nil, :age_gc, Module.concat(__MODULE__, MissingServer)) end)
+    refute log =~ "Sandbox removal skipped"
+  end
+
   defp dispatched!(issue, run_id, host_id) do
     {:ok, _event} = TicketEvents.record(issue.repo_key, issue.id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: "implementation"}, run_id: run_id)
   end

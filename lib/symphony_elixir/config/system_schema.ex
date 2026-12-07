@@ -930,6 +930,7 @@ defmodule SymphonyElixir.Config.SystemSchema do
     path = "repositories[#{index}]"
 
     with {:ok, repo} <- section_map(repo, path),
+         :ok <- refuse_reserved_repo_key(Map.get(repo, "key"), path),
          repo = drop_retired_key(repo, "state_machine", repo_path(Map.get(repo, "key"), index), @retired_state_machine),
          :ok <- reject_unknown_section_keys(repo, section_keys("repositories[]"), path),
          {:ok, route} <- section_map(Map.get(repo, "route", %{}), path <> ".route"),
@@ -974,6 +975,13 @@ defmodule SymphonyElixir.Config.SystemSchema do
       {:error, errors} -> {:error, {:invalid_symphony_config, Enum.join(errors, ", ")}}
     end
   end
+
+  # A key starting with "@" is a scope of Symphony's own (`@symphony`, whose application secrets every
+  # repository's run credentials fall back to), never a repository's.
+  defp refuse_reserved_repo_key("@" <> _rest = key, path),
+    do: {:error, {:invalid_symphony_config, "`#{path}.key` #{inspect(key)} starts with \"@\", which names Symphony's own scopes, not a repository"}}
+
+  defp refuse_reserved_repo_key(_key, _path), do: :ok
 
   defp repo_path(key, _index) when is_binary(key) and key != "", do: "repositories[#{key}]"
   defp repo_path(_key, index), do: "repositories[#{index}]"
