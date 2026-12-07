@@ -30,10 +30,12 @@ build:
 smoke: build
 	scripts/release/smoke_test.sh bin/symphony symphony.yml
 
-# The host agent (host_agent/), cross-compiled for the Linux machines cloud-init installs it on,
-# into host_agent/dist/symphony-agent-linux-<arch>: what GET /agent/binary/:arch serves from a
-# checkout, and what `make release` puts in the release's priv/host_agent/.
+# The host agent (host_agent/), cross-compiled for the Linux machines cloud-init installs it on and
+# for the macOS hosts (Apple silicon), into host_agent/dist/symphony-agent-<os>-<arch>: what
+# GET /agent/binary/:arch serves from a checkout, and what `make release` puts in the release's
+# priv/host_agent/.
 HOST_AGENT_ARCHES := amd64 arm64
+HOST_AGENT_DARWIN_ARCHES := arm64
 HOST_AGENT_VERSION ?= $(or $(SYMPHONY_BUILD_NUMBER),dev)
 
 host-agent:
@@ -41,6 +43,11 @@ host-agent:
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -trimpath \
 			-ldflags "-s -w -X main.version=$(HOST_AGENT_VERSION)" \
 			-o dist/symphony-agent-linux-$$arch ./cmd/symphony-agent || exit 1; \
+	done
+	cd host_agent && for arch in $(HOST_AGENT_DARWIN_ARCHES); do \
+		CGO_ENABLED=0 GOOS=darwin GOARCH=$$arch go build -trimpath \
+			-ldflags "-s -w -X main.version=$(HOST_AGENT_VERSION)" \
+			-o dist/symphony-agent-darwin-$$arch ./cmd/symphony-agent || exit 1; \
 	done
 
 host-agent-test:
@@ -53,7 +60,7 @@ RELEASE_DIR := _build/prod/rel/symphony
 
 release: host-agent
 	mkdir -p priv/host_agent
-	cp host_agent/dist/symphony-agent-linux-* priv/host_agent/
+	cp host_agent/dist/symphony-agent-linux-* host_agent/dist/symphony-agent-darwin-* priv/host_agent/
 	MIX_ENV=prod $(MIX) deps.get --only prod
 	MIX_ENV=prod $(MIX) release symphony --overwrite
 	@echo "Release: $(CURDIR)/$(RELEASE_DIR)"

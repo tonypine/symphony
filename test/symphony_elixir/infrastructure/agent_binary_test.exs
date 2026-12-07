@@ -17,12 +17,21 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     path = Path.join(tmp_dir, "symphony-agent-linux-arm64")
     File.write!(path, "binary")
     assert AgentBinary.path("arm64") == {:ok, path}
-    assert AgentBinary.arches() == ["amd64", "arm64"]
+    assert AgentBinary.arches() == ["amd64", "arm64", "darwin-arm64"]
+  end
+
+  test "a macOS host's binary answers for darwin-arm64, apart from Linux's arm64", %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "symphony-agent-darwin-arm64")
+    File.write!(path, "Mach-O")
+    assert AgentBinary.path("darwin-arm64") == {:ok, path}
+    assert AgentBinary.path("arm64") == {:error, :not_built}
   end
 
   test "an architecture not served, or not built anywhere, has none" do
     assert AgentBinary.path("riscv64") == {:error, :unknown_arch}
+    assert AgentBinary.path("darwin-amd64") == {:error, :unknown_arch}
     assert AgentBinary.path("amd64") == {:error, :not_built}
+    assert AgentBinary.path("darwin-arm64") == {:error, :not_built}
   end
 
   test "with no folder configured, the release's priv folder, then the checkout's build" do

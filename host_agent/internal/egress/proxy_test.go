@@ -218,3 +218,58 @@ func TestTheBaseAllowlistAndTheRuntimesRegistries(t *testing.T) {
 		t.Fatalf("allowlist %v", hosts)
 	}
 }
+
+// On macOS every sandbox connects from 127.0.0.1: each has a listener of its own, and the
+// listener, not the source, says what a connection may reach.
+func TestAListenerOfItsOwnAllowsItsAllowlistWhateverTheSource(t *testing.T) {
+	u := newUpstream(t)
+	proxy, logs := newProxy(t, u)
+	defer proxy.Close()
+	// A source-keyed allowlist for 127.0.0.1 must not leak into the listeners of their own.
+	proxy.Allow("127.0.0.1", []string{"example.com"})
+	first, err := proxy.ListenAllowing("127.0.0.1:0", []string{"api.anthropic.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := proxy.ListenAllowing("127.0.0.1:0", []string{"github.com"})
+	if err != nil || second == first {
+		t.Fatalf("second %s %v", second, err)
+	}
+	if status, tunnel := connect(t, first, "api.anthropic.com:443"); status != http.StatusOK {
+		t.Fatalf("first → anthropic: %d", status)
+	} else {
+		tunnel.Close()
+	}
+	for _, refused := range []struct{ address, target string }{
+		{first, "github.com:443"}, {first, "example.com:443"}, {second, "api.anthropic.com:443"},
+	} {
+		if status, _ := connect(t, refused.address, refused.target); status != http.StatusForbidden {
+			t.Fatalf("%s → %s: %d", refused.address, refused.target, status)
+		}
+	}
+	if !strings.Contains(logs.String(), "egress: refused listener "+first+" → github.com:443") {
+		t.Fatalf("logs %q", logs.String())
+	}
+
+	// Listening again on the address it answered keeps the listener and sets its allowlist anew.
+	again, err := proxy.ListenAllowing(first, []string{"github.com"})
+	if err != nil || again != first {
+		t.Fatalf("again %s %v", again, err)
+	}
+	if status, tunnel := connect(t, first, "github.com:443"); status != http.StatusOK {
+		t.Fatalf("first → github after the new allowlist: %d", status)
+	} else {
+		tunnel.Close()
+	}
+
+	// Closing the listener frees its port and its allowlist.
+	proxy.CloseListener(first)
+	if connection, err := net.Dial("tcp", first); err == nil {
+		connection.Close()
+		t.Fatal("the closed listener still accepts")
+	}
+	if proxy.ListenerAllows(first, "github.com:443") {
+		t.Fatal("the closed listener's allowlist is kept")
+	}
+	proxy.CloseListener(first) // closing twice is done
+}

@@ -68,7 +68,19 @@ func TestReadSamplesProcAndTheDisk(t *testing.T) {
 	}
 
 	none := (&Sampler{Proc: filepath.Join(proc, "none"), Disk: filepath.Join(proc, "none")}).Read()
-	if none.RAMGB != 0 || none.DiskGB != 0 || none.CPUPercent != 0 {
+	// Without /proc a Mac still has its memory, from the kernel.
+	if (none.RAMGB != 0) != (runtime.GOOS == "darwin") || none.DiskGB != 0 || none.CPUPercent != 0 {
 		t.Fatalf("none = %+v", none)
+	}
+}
+
+// A Mac has no /proc: its memory comes from the kernel (hw.memsize).
+func TestAMacReadsItsMemoryWithoutProc(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS only")
+	}
+	figures := (&Sampler{Proc: t.TempDir(), Disk: "/"}).Read()
+	if figures.RAMGB <= 0 || figures.VCPU <= 0 {
+		t.Fatalf("figures %+v", figures)
 	}
 }

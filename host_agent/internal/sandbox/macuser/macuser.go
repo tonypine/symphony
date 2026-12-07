@@ -1,0 +1,689 @@
+// Package macuser is the macOS host's sandbox driver. macOS has no containers: a ticket's sandbox is
+// a user account, symphony-run-<ticket>, hidden, not an admin, with no password (it never logs in),
+// whose home folder (0700) is the ticket's workspace. Each run's runner starts as that user in its
+// own launchd domain (`launchctl asuser`), under a Seatbelt profile (`sandbox-exec -f`) that lets it
+// read nothing outside its home and the system's tools, write nothing outside its home, reach the
+// network only through its own egress proxy listener on the loopback, and listen only on its
+// control socket. The CPU share is lowered with `taskpolicy -c utility` (a scheduling clamp, not a
+// count of cores); macOS has no memory limit for a process tree, so the memory limit is not applied.
+//
+// A command that needs the desktop (window tests, the simulators) is a desktop job: the runner asks
+// for it on the socket beside its control socket (POST /run/desktop), and the agent runs it as the
+// console user, under the same profile opened to that user's developer folders and the loopback,
+// one at a time under the host's desktop lock (package desktop).
+//
+// A credential reaches the runner only in its environment: the agent starts `launchctl asuser`
+// with exactly the run's variables, which pass from process to process (the agent's own `as-user`,
+// taskpolicy, sandbox-exec) to the runner. None is on a command line or on disk.
+package macuser
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
+	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// Tools are the system's tools the driver runs, by absolute path.
+type Tools struct {
+	Sysadminctl string
+	Dscl        string
+	ID          string
+	Chown       string
+	Chmod       string
+	Stat        string
+	Pkill       string
+	Launchctl   string
+	Taskpolicy  string
+	SandboxExec string
+}
+
+// SystemTools are macOS's own.
+func SystemTools() Tools {
+	return Tools{
+		Sysadminctl: "/usr/sbin/sysadminctl",
+		Dscl:        "/usr/bin/dscl",
+		ID:          "/usr/bin/id",
+		Chown:       "/usr/sbin/chown",
+		Chmod:       "/bin/chmod",
+		Stat:        "/usr/bin/stat",
+		Pkill:       "/usr/bin/pkill",
+		Launchctl:   "/bin/launchctl",
+		Taskpolicy:  "/usr/sbin/taskpolicy",
+		SandboxExec: "/usr/bin/sandbox-exec",
+	}
+}
+
+// Driver makes the sandboxes as user accounts.
+type Driver struct {
+	Proxy   *egress.Proxy
+	Desktop *desktop.Jobs
+	Tools   Tools
+	// AsUser is the agent's own `as-user` command (ExecAsUser): its executable, then "as-user".
+	AsUser []string
+	// HomeRoot holds the users' homes (/Users).
+	HomeRoot string
+	// ControlRoot holds a folder per ticket, the user's, with the runner's control socket and the
+	// desktop jobs' socket in it, and beside it the ticket's Seatbelt profiles, root's: sandbox-exec
+	// reads them as the user, and any user can reach this folder.
+	ControlRoot string
+	// StateRoot holds a folder per ticket, root's alone: the proxy's port and the runner's log.
+	StateRoot string
+	// RunnerRoot is the runner's release, bin/symphony_runner in it.
+	RunnerRoot string
+	// MiseShared is mise's shared installs, which the host's image fills.
+	MiseShared string
+	Log        *log.Logger
+
+	mu       sync.Mutex
+	desktops map[string]*http.Server
+}
+
+// New is the driver with the host's folders.
+func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger *log.Logger) *Driver {
+	return &Driver{
+		Proxy:       proxy,
+		Desktop:     jobs,
+		Tools:       SystemTools(),
+		AsUser:      []string{agentExecutable, "as-user"},
+		HomeRoot:    "/Users",
+		ControlRoot: "/var/run/symphony",
+		StateRoot:   "/var/db/symphony-agent/sandboxes",
+		RunnerRoot:  "/opt/symphony/runner",
+		MiseShared:  "/usr/local/share/mise",
+		Log:         logger,
+	}
+}
+
+var _ sandbox.Driver = (*Driver)(nil)
+
+// userPrefix starts every sandbox user's name; no other user is ever deleted.
+const userPrefix = "symphony-run-"
+
+// The files of a sandbox.
+const (
+	controlSocket = "control.sock"
+	desktopSocket = "desktop.sock"
+	proxyPortFile = "proxy-port"
+	runnerLog     = "runner.log"
+	// homeRights are what the console user (for desktop jobs) and the sandbox user have on the
+	// home and everything made in it later.
+	homeRights     = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit"
+	controlTimeout = 10 * time.Second
+	searchPath     = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+)
+
+func userName(ticket string) string             { return userPrefix + ticket }
+func (d *Driver) home(ticket string) string     { return filepath.Join(d.HomeRoot, userName(ticket)) }
+func (d *Driver) control(ticket string) string  { return filepath.Join(d.ControlRoot, ticket) }
+func (d *Driver) stateDir(ticket string) string { return filepath.Join(d.StateRoot, ticket) }
+
+// profile is the path of one of the ticket's profiles: the runner's (kind "") or a desktop job's
+// ("@desktop-<user>": "@" is in no ticket name, so one ticket's names never match another's).
+func (d *Driver) profile(ticket, kind string) string {
+	return filepath.Join(d.ControlRoot, ticket+kind+".sb")
+}
+
+// account is a user's ids.
+type account struct {
+	name string
+	uid  string
+	gid  string
+}
+
+func (a account) owner() string { return a.uid + ":" + a.gid }
+
+// Create makes the ticket's user, its home and its folders, or finds them, and (again after the
+// agent's restart) has the sandbox's proxy listener and desktop socket serve.
+func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox, error) {
+	ticket := spec.TicketKey()
+	if err := sandbox.CheckName(ticket); err != nil {
+		return sandbox.Sandbox{}, err
+	}
+	box := sandbox.Sandbox{Ticket: ticket}
+	user, found, err := d.lookup(ctx, userName(ticket))
+	if err != nil {
+		return box, err
+	}
+	if !found {
+		if user, err = d.addUser(ctx, ticket); err != nil {
+			return box, err
+		}
+	}
+	home := d.home(ticket)
+	made, err := d.ownedDir(ctx, home, user)
+	if err != nil {
+		return box, err
+	}
+	if made {
+		if err := d.shareHome(ctx, home, user); err != nil {
+			return box, err
+		}
+	}
+	if _, err := d.ownedDir(ctx, filepath.Join(home, ".tmp"), user); err != nil {
+		return box, err
+	}
+	if err := rootDir(d.ControlRoot, 0o755); err != nil {
+		return box, err
+	}
+	if _, err := d.ownedDir(ctx, d.control(ticket), user); err != nil {
+		return box, err
+	}
+	if err := rootDir(d.StateRoot, 0o700); err != nil {
+		return box, err
+	}
+	if err := rootDir(d.stateDir(ticket), 0o700); err != nil {
+		return box, err
+	}
+	port, err := d.listen(ticket, spec.Allowlist())
+	if err != nil {
+		return box, err
+	}
+	control := resolve(d.control(ticket))
+	profile, err := Render(Profile{
+		Home:          resolve(home),
+		Reads:         append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders"), control),
+		Writes:        []string{"/dev", resolve("/var/folders"), control},
+		ControlDir:    control,
+		DesktopSocket: filepath.Join(control, desktopSocket),
+		ProxyPort:     port,
+	})
+	if err != nil {
+		return box, err
+	}
+	if err := writeProfile(d.profile(ticket, ""), profile); err != nil {
+		return box, err
+	}
+	if err := d.serveDesktop(ctx, ticket, user); err != nil {
+		return box, fmt.Errorf("the desktop socket: %w", err)
+	}
+	return box, nil
+}
+
+// addUser makes the ticket's user: hidden, not an admin, no shell, no password.
+func (d *Driver) addUser(ctx context.Context, ticket string) (account, error) {
+	name := userName(ticket)
+	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", "Symphony run "+ticket,
+		"-shell", "/usr/bin/false", "-home", d.home(ticket)); err != nil {
+		return account{}, err
+	}
+	record := "/Users/" + name
+	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", record, "IsHidden", "1"); err != nil {
+		return account{}, err
+	}
+	// No way to authenticate as the user: it is only ever started into.
+	_, _ = d.run(ctx, d.Tools.Dscl, ".", "-delete", record, "AuthenticationAuthority")
+	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", record, "Password", "*"); err != nil {
+		return account{}, err
+	}
+	user, found, err := d.lookup(ctx, name)
+	if err == nil && !found {
+		err = fmt.Errorf("user %s is not there after sysadminctl made it", name)
+	}
+	return user, err
+}
+
+// lookup is the user's ids, found false when there is no such user.
+func (d *Driver) lookup(ctx context.Context, name string) (account, bool, error) {
+	uid, err := d.run(ctx, d.Tools.ID, "-u", name)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return account{}, false, nil
+	}
+	if err != nil {
+		return account{}, false, err
+	}
+	gid, err := d.run(ctx, d.Tools.ID, "-g", name)
+	if err != nil {
+		return account{}, false, err
+	}
+	return account{name: name, uid: strings.TrimSpace(string(uid)), gid: strings.TrimSpace(string(gid))}, true, nil
+}
+
+// ownedDir makes dir (0700) when it is not there, and gives it to user; one there must be a
+// folder, not a link. It never follows a link: a folder inside the user's home is the user's to swap.
+func (d *Driver) ownedDir(ctx context.Context, dir string, user account) (made bool, err error) {
+	info, err := os.Lstat(dir)
+	switch {
+	case os.IsNotExist(err):
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return false, err
+		}
+		made = true
+	case err != nil:
+		return false, err
+	case !info.IsDir():
+		return false, fmt.Errorf("%s is not a folder", dir)
+	}
+	_, err = d.run(ctx, d.Tools.Chown, "-h", user.owner(), dir)
+	return made, err
+}
+
+// shareHome lets the console user (who runs the desktop jobs) and the user work on whatever is
+// made in the home, either of them.
+func (d *Driver) shareHome(ctx context.Context, home string, user account) error {
+	names := []string{user.name}
+	if console, found, err := d.consoleUser(ctx); err != nil {
+		return err
+	} else if found {
+		names = append([]string{console.name}, names...)
+	} else {
+		d.Log.Printf("sandbox %s: no one at the desktop, so its desktop jobs cannot open the home", user.name)
+	}
+	for _, name := range names {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", "user:"+name+" allow "+homeRights, home); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// consoleUser is the user logged in at the desktop, found false when no one is.
+func (d *Driver) consoleUser(ctx context.Context) (account, bool, error) {
+	output, err := d.run(ctx, d.Tools.Stat, "-f", "%Su", "/dev/console")
+	if err != nil {
+		return account{}, false, err
+	}
+	name := strings.TrimSpace(string(output))
+	if name == "" || name == "root" || name == "loginwindow" || strings.HasPrefix(name, "_") {
+		return account{}, false, nil
+	}
+	return d.lookup(ctx, name)
+}
+
+// rootDir makes dir, root's, with mode.
+// writeProfile writes a profile, root's and readable by all, in place of whatever the path held: the
+// folder is root's, so no one else can have put a link there.
+func writeProfile(path, text string) error {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString(text); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func rootDir(dir string, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, mode); err != nil {
+		return err
+	}
+	return os.Chmod(dir, mode)
+}
+
+// listen has the sandbox's own proxy listener serve its allowlist, on the port it had before (its
+// runner's profile and environment name it), and answers the port.
+func (d *Driver) listen(ticket string, allowlist []string) (int, error) {
+	portPath := filepath.Join(d.stateDir(ticket), proxyPortFile)
+	address := "127.0.0.1:0"
+	if port, err := os.ReadFile(portPath); err == nil {
+		address = "127.0.0.1:" + strings.TrimSpace(string(port))
+	}
+	actual, err := d.Proxy.ListenAllowing(address, allowlist)
+	if err != nil {
+		return 0, fmt.Errorf("the sandbox's egress listener: %w", err)
+	}
+	_, portText, _ := net.SplitHostPort(actual)
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return 0, err
+	}
+	return port, os.WriteFile(portPath, []byte(portText+"\n"), 0o600)
+}
+
+// proxyPort is the sandbox's proxy port, 0 when it has none.
+func (d *Driver) proxyPort(ticket string) int {
+	text, err := os.ReadFile(filepath.Join(d.stateDir(ticket), proxyPortFile))
+	if err != nil {
+		return 0
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+	return port
+}
+
+func proxyEnv(port int) []string {
+	proxy := "http://127.0.0.1:" + strconv.Itoa(port)
+	return []string{"HTTPS_PROXY=" + proxy, "https_proxy=" + proxy, "HTTP_PROXY=" + proxy, "http_proxy=" + proxy}
+}
+
+// serveDesktop has the agent listen on the sandbox's desktop socket, once, and gives the socket to
+// the user: its folder is the user's alone, so no other sandbox reaches it.
+func (d *Driver) serveDesktop(ctx context.Context, ticket string, user account) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.desktops[ticket] != nil {
+		return nil
+	}
+	socket := filepath.Join(d.control(ticket), desktopSocket)
+	if err := os.Remove(socket); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	if _, err := d.run(ctx, d.Tools.Chown, "-h", user.owner(), socket); err != nil {
+		listener.Close()
+		return err
+	}
+	server := &http.Server{Handler: desktop.Handler(d.Desktop, d.prepareDesktopJob(ticket)), ReadHeaderTimeout: controlTimeout}
+	if d.desktops == nil {
+		d.desktops = map[string]*http.Server{}
+	}
+	d.desktops[ticket] = server
+	go func() { _ = server.Serve(listener) }()
+	return nil
+}
+
+func (d *Driver) stopDesktop(ticket string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if server := d.desktops[ticket]; server != nil {
+		server.Close()
+		delete(d.desktops, ticket)
+	}
+}
+
+// Close stops every desktop socket the driver serves.
+func (d *Driver) Close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for ticket, server := range d.desktops {
+		server.Close()
+		delete(d.desktops, ticket)
+	}
+}
+
+// prepareDesktopJob makes a runner's request a job of the console user, in a folder of the
+// sandbox's home, under the sandbox's profile opened to the console user's developer folders and
+// the loopback.
+func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
+	return func(request desktop.Request) (desktop.Job, error) {
+		home := d.home(ticket)
+		cwd := filepath.Clean(request.Cwd)
+		if !filepath.IsAbs(request.Cwd) || (cwd != home && !strings.HasPrefix(cwd, home+"/")) {
+			return desktop.Job{}, fmt.Errorf("the desktop job's folder %q is outside the sandbox's home", request.Cwd)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		console, found, err := d.consoleUser(ctx)
+		if err != nil {
+			return desktop.Job{}, err
+		}
+		if !found {
+			return desktop.Job{}, errors.New("no one is logged in at the desktop")
+		}
+		port := d.proxyPort(ticket)
+		consoleHome := filepath.Join(d.HomeRoot, console.name)
+		library := func(folder string) string { return resolve(filepath.Join(consoleHome, "Library", folder)) }
+		profile, err := Render(Profile{
+			Home:      resolve(home),
+			Reads:     append(systemReads(d.RunnerRoot, d.MiseShared), "/Library", "/Applications", resolve("/var/folders"), library("Developer"), library("Caches"), library("Preferences")),
+			Writes:    []string{"/dev", resolve("/var/folders"), library("Developer"), library("Caches")},
+			ProxyPort: port,
+			Loopback:  true,
+		})
+		if err != nil {
+			return desktop.Job{}, err
+		}
+		profilePath := d.profile(ticket, "@desktop-"+console.name)
+		if err := writeProfile(profilePath, profile); err != nil {
+			return desktop.Job{}, err
+		}
+		argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
+		argv = append(argv, console.uid, console.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
+		env := append([]string{"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8"}, proxyEnv(port)...)
+		return desktop.Job{Argv: append(argv, request.Argv...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration()}, nil
+	}
+}
+
+// StartRunner writes the spec into the home, the user's alone, and starts the runner on it as the
+// user under the profile, in the background, with start.Env and the sandbox's own variables only.
+func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start sandbox.RunStart) error {
+	ticket := box.Ticket
+	if err := sandbox.CheckName(ticket); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(start.Env))
+	for name := range start.Env {
+		if !sandbox.IsVariableName(name) {
+			return fmt.Errorf("%q is not a variable name", name)
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	user, found, err := d.lookup(ctx, userName(ticket))
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("sandbox %s has no user", ticket)
+	}
+	home := d.home(ticket)
+	specPath, err := d.writeSpec(ctx, home, user, start.Spec)
+	if err != nil {
+		return fmt.Errorf("writing the spec: %w", err)
+	}
+	output, err := os.OpenFile(filepath.Join(d.stateDir(ticket), runnerLog), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	argv := append([]string{"asuser", user.uid}, d.AsUser...)
+	argv = append(argv, user.uid, user.gid, "--",
+		d.Tools.Taskpolicy, "-c", "utility",
+		d.Tools.SandboxExec, "-f", d.profile(ticket, ""),
+		filepath.Join(d.RunnerRoot, "bin", "symphony_runner"), "start", "--spec", specPath,
+		"--control", filepath.Join(d.control(ticket), controlSocket))
+	env := append([]string{
+		"HOME=" + home, "USER=" + user.name, "LOGNAME=" + user.name, "SHELL=/bin/sh", "PATH=" + searchPath,
+		"TMPDIR=" + home + "/.tmp", "LANG=en_US.UTF-8",
+	}, proxyEnv(d.proxyPort(ticket))...)
+	for _, name := range names {
+		env = append(env, name+"="+start.Env[name])
+	}
+	// Not tied to ctx: the runner outlives the command that started it.
+	command := exec.Command(d.Tools.Launchctl, argv...)
+	command.Dir, command.Env = home, env
+	command.Stdout, command.Stderr = output, output
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := command.Start(); err != nil {
+		output.Close()
+		return fmt.Errorf("starting the runner: %w", err)
+	}
+	go func() {
+		err := command.Wait()
+		output.Close()
+		d.Log.Printf("sandbox %s: the runner ended (%v)", ticket, err)
+	}()
+	return nil
+}
+
+// writeSpec writes spec into a new file of the home, readable by the user alone; a name already
+// there (a link the user made) is refused, never followed.
+func (d *Driver) writeSpec(ctx context.Context, home string, user account, spec []byte) (string, error) {
+	random := make([]byte, 8)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	specPath := filepath.Join(home, ".symphony-spec-"+hex.EncodeToString(random)+".json")
+	file, err := os.OpenFile(specPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = file.Write(spec)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		_, err = d.run(ctx, d.Tools.Chown, "-h", user.owner(), specPath)
+	}
+	if err != nil {
+		os.Remove(specPath)
+		return "", err
+	}
+	return specPath, nil
+}
+
+// Deliver writes message as one line of JSON to the runner's control socket.
+func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandbox.ControlMessage) error {
+	if err := sandbox.CheckName(box.Ticket); err != nil {
+		return err
+	}
+	connection, err := d.dialControl(ctx, box.Ticket)
+	if err != nil {
+		return err
+	}
+	return write(connection, message)
+}
+
+func (d *Driver) dialControl(ctx context.Context, ticket string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, "unix", filepath.Join(d.control(ticket), controlSocket))
+}
+
+func write(connection net.Conn, message sandbox.ControlMessage) error {
+	defer connection.Close()
+	line, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	_ = connection.SetWriteDeadline(time.Now().Add(controlTimeout))
+	_, err = connection.Write(append(line, '\n'))
+	return err
+}
+
+// Stop tells the runner to stop; the user and its home stay. With no runner listening there is
+// nothing to stop.
+func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
+	if err := sandbox.CheckName(box.Ticket); err != nil {
+		return err
+	}
+	connection, err := d.dialControl(ctx, box.Ticket)
+	if err != nil {
+		return nil
+	}
+	return write(connection, sandbox.ControlMessage{Type: sandbox.ControlStop})
+}
+
+// Remove tells the runner to cancel, stops the user's processes, deletes the user, its home and
+// its folders, and closes its proxy listener and desktop socket.
+func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
+	ticket := box.Ticket
+	if err := sandbox.CheckName(ticket); err != nil {
+		return err
+	}
+	if connection, err := d.dialControl(ctx, ticket); err == nil {
+		_ = write(connection, sandbox.ControlMessage{Type: sandbox.ControlCancel})
+	}
+	d.stopDesktop(ticket)
+	if port := d.proxyPort(ticket); port > 0 {
+		d.Proxy.CloseListener("127.0.0.1:" + strconv.Itoa(port))
+	}
+	user, found, err := d.lookup(ctx, userName(ticket))
+	if err != nil {
+		return err
+	}
+	if found {
+		// pkill answers 1 when the user runs nothing.
+		if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
+			return err
+		}
+		if err := d.deleteUser(ctx, user.name); err != nil {
+			return err
+		}
+	}
+	profiles, _ := filepath.Glob(d.profile(ticket, "@*"))
+	for _, path := range append([]string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.profile(ticket, "")}, profiles...) {
+		if err := os.RemoveAll(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteUser deletes a sandbox's user, and refuses any other.
+func (d *Driver) deleteUser(ctx context.Context, name string) error {
+	ticket, isSandbox := strings.CutPrefix(name, userPrefix)
+	if !isSandbox || sandbox.CheckName(ticket) != nil {
+		return fmt.Errorf("%q is not a sandbox's user: it is never deleted", name)
+	}
+	_, err := d.run(ctx, d.Tools.Sysadminctl, "-deleteUser", name)
+	return err
+}
+
+// Health is missing without the user, running when a runner listens on its control socket, else
+// idle. A user does not stop: no sandbox here is ever stopped.
+func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State, error) {
+	if err := sandbox.CheckName(box.Ticket); err != nil {
+		return "", err
+	}
+	_, found, err := d.lookup(ctx, userName(box.Ticket))
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return sandbox.StateMissing, nil
+	}
+	connection, err := d.dialControl(ctx, box.Ticket)
+	if err != nil {
+		return sandbox.StateIdle, nil
+	}
+	connection.Close()
+	return sandbox.StateRunning, nil
+}
+
+// commandError is a tool that failed, with what it said on stderr.
+type commandError struct {
+	tool   string
+	err    error
+	stderr string
+}
+
+func (e *commandError) Error() string { return fmt.Sprintf("%s: %v: %s", e.tool, e.err, e.stderr) }
+func (e *commandError) Unwrap() error { return e.err }
+
+func exitCode(err error) int {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode()
+	}
+	return -1
+}
+
+// run runs tool with args and answers its standard output. The error names the tool only: a
+// command line is not logged.
+func (d *Driver) run(ctx context.Context, tool string, args ...string) ([]byte, error) {
+	command := exec.CommandContext(ctx, tool, args...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		return stdout.Bytes(), &commandError{tool: filepath.Base(tool), err: err, stderr: strings.TrimSpace(stderr.String())}
+	}
+	return stdout.Bytes(), nil
+}

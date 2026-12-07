@@ -324,3 +324,45 @@ func TestWithoutSandboxesEveryCommandIsRefusedAndNotAcked(t *testing.T) {
 		t.Fatalf("acks %v logs %q", fake.acks, logs.String())
 	}
 }
+
+// A macOS host runs no environments: it applies nothing, and says so when it is given one.
+func TestWithEnvironmentsOffNothingIsAppliedAndAnEnvironmentIsAFailure(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	d := &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`}
+	a, _ := setup(t, fake, d)
+	a.EnvironmentsOff = true
+	a.Sandboxes = &sandboxes{}
+	a.MaxSlots = 4
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	fake.manifest = `{"id":"hmf_2","projects":[]}`
+	a.Pass(context.Background())
+
+	if len(fake.reports) != 2 || len(fake.secrets) != 0 {
+		t.Fatalf("reports %+v secrets %v", fake.reports, fake.secrets)
+	}
+	failed, live := fake.reports[0], fake.reports[1]
+	if failed.Status != "failed" || failed.Error != "environments are off on this host (cycle-dev)" || len(failed.Services) != 0 {
+		t.Fatalf("with an environment: %+v", failed)
+	}
+	if live.Status != "live" || live.HostManifestID != "hmf_2" || live.Capacity == nil || live.Capacity.SlotsTotal != 2 {
+		t.Fatalf("without: %+v", live)
+	}
+}
+
+// A host without a sandbox driver takes no run: it reports no slots.
+func TestAHostWithoutASandboxDriverReportsNoSlots(t *testing.T) {
+	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
+	a, _ := setup(t, fake, &docker{})
+	a.MaxSlots = 4
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	last := fake.reports[len(fake.reports)-1]
+	if last.Capacity == nil || last.Capacity.SlotsTotal != 0 || last.Capacity.SlotsUsed != 0 {
+		t.Fatalf("capacity %+v", last.Capacity)
+	}
+}

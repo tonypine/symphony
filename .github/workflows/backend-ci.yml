@@ -119,7 +119,8 @@ jobs:
         run: time mix hex.audit
 
   # The host agent (host_agent/, Go): formatted, vetted, its tests (the shared contract fixtures
-  # among them) and its cross-compile for both architectures cloud-init downloads.
+  # among them) and its cross-compile for the Linux architectures cloud-init downloads and for macOS
+  # hosts (darwin/arm64).
   host-agent:
     name: host agent
     needs: changes

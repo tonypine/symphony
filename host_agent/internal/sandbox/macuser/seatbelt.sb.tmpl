@@ -1,0 +1,26 @@
+;; The Seatbelt profile of the Symphony sandbox in {{q .Home}} (sandbox/macuser), applied by
+;; sandbox-exec to its runner and everything the runner starts, or to one of its desktop jobs.
+(version 1)
+(allow default)
+
+;; Files: nothing is read or written outside the paths below. A path's metadata (stat) stays
+;; readable everywhere, which looking a path up needs; a file's content and a folder's listing do not.
+(deny file-read* file-write* (subpath "/"))
+(allow file-read-metadata)
+(allow file-read* (literal "/"){{range .Reads}} (subpath {{q .}}){{end}})
+(allow file-write*{{range .Writes}} (subpath {{q .}}){{end}})
+
+;; Network: out only to the sandbox's own egress proxy on the loopback (no DNS: the proxy resolves
+;; names); in only on the runner's control socket.
+(deny network*)
+(allow network-outbound (remote tcp "localhost:{{.ProxyPort}}"))
+{{- if .ControlDir}}
+(allow network-bind network-inbound (local unix-socket (subpath {{q .ControlDir}})))
+{{- end}}
+{{- if .DesktopSocket}}
+(allow network-outbound (remote unix-socket (path-literal {{q .DesktopSocket}})))
+{{- end}}
+{{- if .Loopback}}
+;; A desktop job: its test runner and the app under test talk over the loopback.
+(allow network* (local tcp "localhost:*") (remote tcp "localhost:*"))
+{{- end}}

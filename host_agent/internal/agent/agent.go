@@ -42,7 +42,10 @@ type Agent struct {
 	Sandboxes sandbox.Driver
 	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
 	MaxSlots int
-	Log      *log.Logger
+	// EnvironmentsOff: the host runs no environments (macOS hosts): a manifest is not applied, and
+	// one that holds an environment is reported failed.
+	EnvironmentsOff bool
+	Log             *log.Logger
 
 	client        *channel.Client
 	commandStream *commands.Stream
@@ -134,11 +137,15 @@ func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
 }
 
 // Pass fetches the manifest, converges on it and reports. A new manifest is reported applying
-// first, and its secrets are read again.
+// first, and its secrets are read again. With EnvironmentsOff nothing is applied.
 func (a *Agent) Pass(ctx context.Context) {
 	m, err := a.client.Manifest(ctx)
 	if err != nil {
 		a.Log.Printf("manifest: %v", err)
+		return
+	}
+	if a.EnvironmentsOff {
+		a.reportWithoutEnvironments(ctx, m)
 		return
 	}
 	changed := m.ID != a.lastManifest
@@ -163,6 +170,21 @@ func (a *Agent) Pass(ctx context.Context) {
 		report.Services = map[string]string{}
 	} else {
 		report.Status, report.Error = Status(report.Services)
+	}
+	a.report(ctx, report)
+}
+
+// reportWithoutEnvironments reports a pass of a host that runs no environments: live, or failed
+// naming the environments it was given.
+func (a *Agent) reportWithoutEnvironments(ctx context.Context, m manifest.Manifest) {
+	report := manifest.Report{Status: manifest.StatusLive, HostManifestID: m.ID, Services: map[string]string{}}
+	if len(m.Projects) > 0 {
+		names := make([]string, 0, len(m.Projects))
+		for _, project := range m.Projects {
+			names = append(names, project.Name)
+		}
+		sort.Strings(names)
+		report.Status, report.Error = manifest.StatusFailed, "environments are off on this host ("+strings.Join(names, ", ")+")"
 	}
 	a.report(ctx, report)
 }
@@ -193,9 +215,11 @@ func Status(services map[string]string) (status, cause string) {
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
-	report.Capacity = &manifest.Capacity{
-		SlotsTotal: capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB),
-		SlotsUsed:  a.runs.SlotsUsed(),
+	// A host without a sandbox driver takes no run.
+	report.Capacity = &manifest.Capacity{}
+	if a.Sandboxes != nil {
+		report.Capacity.SlotsTotal = capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
+		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
 	}
 	report.AgentVersion = a.Version
 	if err := a.client.Report(ctx, report); err != nil {

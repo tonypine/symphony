@@ -1,0 +1,205 @@
+package desktop
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func newJobs(t *testing.T) (*Jobs, string) {
+	t.Helper()
+	dir := t.TempDir()
+	return &Jobs{Lock: &Lock{Path: filepath.Join(dir, "symphony-desktop.lock"), Holder: "test"}, MaxTimeout: time.Minute}, dir
+}
+
+// A job notes when it starts and ends in log; two jobs overlapping would interleave the lines.
+func noting(log, name string) Job {
+	return Job{
+		Argv:    []string{"/bin/sh", "-c", `echo "start $1" >> "$2"; sleep 0.3; echo "end $1" >> "$2"; echo "done $1"`, "sh", name, log},
+		Timeout: 10 * time.Second,
+	}
+}
+
+func TestTwoDesktopJobsRunOneAfterTheOtherUnderTheLock(t *testing.T) {
+	jobs, dir := newJobs(t)
+	// A second Jobs on the same lock file stands for another process on the host (QA's runner).
+	other := &Jobs{Lock: &Lock{Path: jobs.Lock.Path, Holder: "qa"}, MaxTimeout: time.Minute}
+	log := filepath.Join(dir, "log")
+
+	var wait sync.WaitGroup
+	results := make([]Result, 2)
+	for i, runner := range []*Jobs{jobs, other} {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			result, err := runner.Run(context.Background(), noting(log, []string{"a", "b"}[i]))
+			if err != nil {
+				t.Error(err)
+			}
+			results[i] = result
+		}()
+	}
+	wait.Wait()
+
+	data, _ := os.ReadFile(log)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "start ") || lines[1] != "end"+lines[0][len("start"):] ||
+		!strings.HasPrefix(lines[2], "start ") || lines[3] != "end"+lines[2][len("start"):] {
+		t.Fatalf("the jobs overlapped: %q", lines)
+	}
+	if results[0].Status != 0 || results[0].Output != "done a\n" || results[1].Output != "done b\n" {
+		t.Fatalf("results %+v", results)
+	}
+}
+
+func TestAJobWaitsForTheLockHeldByTheCIAndQADesktopLockScript(t *testing.T) {
+	script, err := filepath.Abs("../../../scripts/ci/desktop-lock.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(script); err != nil {
+		t.Skip("no desktop-lock.sh beside the agent")
+	}
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("no perl")
+	}
+	jobs, dir := newJobs(t)
+	held := filepath.Join(dir, "held")
+	command := exec.Command("bash", script, "--wait", "1", "--limit", "1", "--", "/bin/sh", "-c", `touch "$1"; sleep 0.6`, "sh", held)
+	command.Env = append(os.Environ(), "DESKTOP_LOCK_FILE="+jobs.Lock.Path, "DESKTOP_LOCK_DIR="+dir, "GITHUB_ACTIONS=")
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(held); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the script never took the lock")
+		}
+	}
+	began := time.Now()
+	if _, err := jobs.Run(context.Background(), Job{Argv: []string{"/usr/bin/true"}, Timeout: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(began); waited < 300*time.Millisecond {
+		t.Fatalf("the job ran beside the script's command (waited %s)", waited)
+	}
+	if err := command.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAJobPastItsTimeoutIsStoppedAndAnswers124(t *testing.T) {
+	jobs, _ := newJobs(t)
+	began := time.Now()
+	result, err := jobs.Run(context.Background(), Job{Argv: []string{"/bin/sh", "-c", "echo before; sleep 5"}, Timeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != 124 || !result.TimedOut || result.Output != "before\n" || time.Since(began) > 3*time.Second {
+		t.Fatalf("result %+v after %s", result, time.Since(began))
+	}
+	// The lock was given back.
+	if _, err := jobs.Run(context.Background(), Job{Argv: []string{"/usr/bin/true"}, Timeout: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAJobsStatusAndTheTailOfItsOutputComeBack(t *testing.T) {
+	jobs, _ := newJobs(t)
+	jobs.MaxOutput = 8
+	result, err := jobs.Run(context.Background(), Job{Argv: []string{"/bin/sh", "-c", "printf 0123456789abcdef; echo err >&2; exit 3"}, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != 3 || result.Output != "cdeferr\n" {
+		t.Fatalf("result %+v", result)
+	}
+	if _, err := jobs.Run(context.Background(), Job{Argv: []string{"/nowhere/at-all"}, Timeout: time.Second}); err == nil {
+		t.Fatal("a job that cannot start answered")
+	}
+}
+
+func TestAJobWaitingForTheLockEndsWithItsContext(t *testing.T) {
+	jobs, _ := newJobs(t)
+	release, err := jobs.Lock.Take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	holder, _ := os.ReadFile(jobs.Lock.Path)
+	if !strings.Contains(string(holder), "runner=test\n") || strings.Contains(string(holder), "pgid=") {
+		t.Fatalf("holder %q", holder)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := jobs.Run(ctx, Job{Argv: []string{"/usr/bin/true"}, Timeout: time.Second}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPostRunDesktopRunsThePreparedJob(t *testing.T) {
+	jobs, _ := newJobs(t)
+	var asked Request
+	handler := Handler(jobs, func(request Request) (Job, error) {
+		asked = request
+		if request.Cwd != "/Users/symphony-run-x/repo" {
+			return Job{}, errors.New("the cwd is outside the sandbox")
+		}
+		return Job{Argv: append([]string{"/bin/echo"}, request.Argv...), Timeout: request.TimeoutDuration()}, nil
+	})
+
+	post := func(path, body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body)))
+		return recorder
+	}
+	ok := post("/run/desktop", `{"argv":["xcodebuild","test"],"cwd":"/Users/symphony-run-x/repo","timeout":60}`)
+	var result Result
+	if ok.Code != http.StatusOK || json.Unmarshal(ok.Body.Bytes(), &result) != nil || result.Output != "xcodebuild test\n" || result.Status != 0 {
+		t.Fatalf("ok %d %s", ok.Code, ok.Body)
+	}
+	if asked.TimeoutDuration() != time.Minute {
+		t.Fatalf("timeout %s", asked.TimeoutDuration())
+	}
+	for _, refused := range []struct {
+		path, body string
+		code       int
+	}{
+		{"/run/desktop", `{"argv":["x"],"cwd":"/etc","timeout":60}`, http.StatusUnprocessableEntity},
+		{"/run/desktop", `{"argv":[],"cwd":"/Users/symphony-run-x/repo","timeout":60}`, http.StatusUnprocessableEntity},
+		{"/run/desktop", `{"argv":["x"],"cwd":"/Users/symphony-run-x/repo","timeout":0}`, http.StatusUnprocessableEntity},
+		{"/run/desktop", `{not json`, http.StatusBadRequest},
+		{"/run/other", `{}`, http.StatusNotFound},
+	} {
+		if got := post(refused.path, refused.body); got.Code != refused.code {
+			t.Fatalf("%s %s: %d %s", refused.path, refused.body, got.Code, got.Body)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/run/desktop", nil))
+	if recorder.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET %d", recorder.Code)
+	}
+}
+
+func TestATimeoutAboveTheMostIsCut(t *testing.T) {
+	jobs, _ := newJobs(t)
+	jobs.MaxTimeout = 200 * time.Millisecond
+	began := time.Now()
+	result, err := jobs.Run(context.Background(), Job{Argv: []string{"/bin/sleep", "5"}, Timeout: time.Hour})
+	if err != nil || result.Status != 124 || time.Since(began) > 3*time.Second {
+		t.Fatalf("result %+v %v after %s", result, err, time.Since(began))
+	}
+}

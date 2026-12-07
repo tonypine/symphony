@@ -1,7 +1,9 @@
 // Package egress is the only way out of a sandbox: an HTTP CONNECT proxy, in the host agent's
 // process, that tunnels a sandbox's connection only to a host on that sandbox's allowlist. One
-// proxy serves every sandbox: it listens on each sandbox network's gateway address (Listen) and
-// tells sandboxes apart by the address a connection comes from (Allow).
+// proxy serves every sandbox. On Linux it listens on each sandbox network's gateway address (Listen)
+// and tells sandboxes apart by the address a connection comes from (Allow). On macOS every sandbox
+// connects from 127.0.0.1, so each has a listener of its own on the loopback (ListenAllowing), which
+// only that sandbox may reach (its Seatbelt profile), and the listener says what it allows.
 //
 // The proxy resolves names itself, so a sandbox needs no DNS, and it only tunnels: a request that
 // is not CONNECT is refused, so nothing in clear text leaves a sandbox.
@@ -85,6 +87,9 @@ type Proxy struct {
 	mu         sync.Mutex
 	allowlists map[string][]string
 	listeners  map[string]net.Listener
+	// listenerAllowlists are the allowlists of the listeners of their own, by the address each
+	// listens on.
+	listenerAllowlists map[string][]string
 }
 
 const dialTimeout = 30 * time.Second
@@ -93,10 +98,11 @@ const dialTimeout = 30 * time.Second
 func New(logger *log.Logger) *Proxy {
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	return &Proxy{
-		Dial:       dialer.DialContext,
-		Log:        logger,
-		allowlists: map[string][]string{},
-		listeners:  map[string]net.Listener{},
+		Dial:               dialer.DialContext,
+		Log:                logger,
+		allowlists:         map[string][]string{},
+		listeners:          map[string]net.Listener{},
+		listenerAllowlists: map[string][]string{},
 	}
 }
 
@@ -121,10 +127,26 @@ func (p *Proxy) Allows(source, target string) bool {
 	if err != nil || host == "" || port == "" {
 		return false
 	}
-	host = strings.ToLower(host)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, entry := range p.allowlists[source] {
+	return allows(p.allowlists[source], host, port)
+}
+
+// ListenerAllows says whether a connection to the listener of its own on address may CONNECT to
+// target ("host:port").
+func (p *Proxy) ListenerAllows(address, target string) bool {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return allows(p.listenerAllowlists[address], host, port)
+}
+
+func allows(allowlist []string, host, port string) bool {
+	host = strings.ToLower(host)
+	for _, entry := range allowlist {
 		if matches(entry, host, port) {
 			return true
 		}
@@ -163,30 +185,71 @@ func (p *Proxy) Listen(address string) (string, error) {
 	return listener.Addr().String(), nil
 }
 
-// Close stops every listener Listen opened.
+// ListenAllowing serves the proxy on address with an allowlist of its own: a connection to that
+// listener, whatever its source, may reach hosts and nothing else. It answers the address it listens
+// on (address with port 0 takes a free port); listening again on that address keeps the listener
+// and sets its allowlist anew.
+func (p *Proxy) ListenAllowing(address string, hosts []string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.listenerAllowlists[address]; ok {
+		p.listenerAllowlists[address] = append([]string(nil), hosts...)
+		return address, nil
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return "", err
+	}
+	actual := listener.Addr().String()
+	p.listeners[actual] = listener
+	p.listenerAllowlists[actual] = append([]string(nil), hosts...)
+	go func() { _ = p.serve(listener, actual) }()
+	return actual, nil
+}
+
+// CloseListener stops the listener of its own on address and takes its allowlist away.
+func (p *Proxy) CloseListener(address string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.listenerAllowlists[address]; !ok {
+		return
+	}
+	delete(p.listenerAllowlists, address)
+	if listener, ok := p.listeners[address]; ok {
+		listener.Close()
+		delete(p.listeners, address)
+	}
+}
+
+// Close stops every listener Listen and ListenAllowing opened.
 func (p *Proxy) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for address, listener := range p.listeners {
 		listener.Close()
 		delete(p.listeners, address)
+		delete(p.listenerAllowlists, address)
 	}
 }
 
-// Serve handles the connections listener accepts until it closes.
-func (p *Proxy) Serve(listener net.Listener) error {
+// Serve handles the connections listener accepts until it closes, each judged by its source.
+func (p *Proxy) Serve(listener net.Listener) error { return p.serve(listener, "") }
+
+// serve handles listener's connections, judged by the allowlist of the listener of its own on
+// ownAddress, or by their source when it is empty.
+func (p *Proxy) serve(listener net.Listener, ownAddress string) error {
 	for {
 		connection, err := listener.Accept()
 		if err != nil {
 			return err
 		}
-		go p.handle(connection)
+		go p.handle(connection, ownAddress)
 	}
 }
 
 const requestTimeout = 10 * time.Second
 
-func (p *Proxy) handle(connection net.Conn) {
+func (p *Proxy) handle(connection net.Conn, ownAddress string) {
 	defer connection.Close()
 	source, _, _ := net.SplitHostPort(connection.RemoteAddr().String())
 	_ = connection.SetReadDeadline(time.Now().Add(requestTimeout))
@@ -200,8 +263,12 @@ func (p *Proxy) handle(connection net.Conn) {
 		return
 	}
 	target := request.Host
-	if !p.Allows(source, target) {
-		p.Log.Printf("egress: refused %s → %s", source, target)
+	allowed, who := p.Allows(source, target), source
+	if ownAddress != "" {
+		allowed, who = p.ListenerAllows(ownAddress, target), "listener "+ownAddress
+	}
+	if !allowed {
+		p.Log.Printf("egress: refused %s → %s", who, target)
 		respond(connection, http.StatusForbidden)
 		return
 	}

@@ -258,7 +258,7 @@ ticket's repository; a data-losing step is refused unless the call says `confirm
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
 host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`
-and `answer`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself; reachable only over the tailnet
+and `answer`, each acked by `POST /agent/commands/:id/ack`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`); reachable only over the tailnet
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
 `capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
 `slots_used`: tickets with a sandbox on the host).
@@ -274,7 +274,30 @@ Symphony host of `api_url`, the runtimes' registries, the spec's `egress` and th
 iptables fence (INPUT, commented with the sandbox's name) lets the network reach the host only at the
 proxy; a host without iptables makes no sandbox. A ticket runs one runner at a time: a `run.start` sent
 again is done once started, a new run waits while another runner of its ticket is up, and a `run.stop` or
-`run.remove` for a run its ticket moved on from leaves the sandbox alone.
+`run.remove` for a run its ticket moved on from leaves the sandbox alone. A host without a sandbox
+driver reports no slots.
+
+On macOS (`sandbox/macuser`) a sandbox is a user, `symphony-run-<ticket>`: hidden, not an admin, no
+password and no shell; its home (0700) is the workspace, shared by ACL with the console user for desktop
+jobs. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
+`as-user` helper drops to the user), under `taskpolicy -c utility` and a Seatbelt profile
+(`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders) that reads
+nothing outside the home, the system and developer tools (`/usr`, `/System`, `/Library/Apple`,
+`/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release and
+mise's shared installs, writes nothing outside the home and the user's own temporary folders under
+`/var/folders` (0700 each, xcrun's cache), reaches only its own
+egress proxy listener on `127.0.0.1` (one listener per sandbox, with the sandbox's allowlist: every
+sandbox connects from the loopback) and listens only in its control folder. Limits of the kind: the
+CPU limit is a scheduling clamp, not a count of cores, and memory is left to macOS. Credentials reach
+the runner only through the environment the agent starts `launchctl` with, never a command line or a
+file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `symphony-run-*` user) and
+its home. A command that needs the desktop is a **desktop job**: the runner posts
+`{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket; the agent
+runs it as the console user, in a folder of the sandbox's home, under the sandbox's profile opened to
+that user's developer folders and the loopback, one at a time under the host's desktop lock, a
+flock(2) on `/var/run/symphony-desktop.lock` that `scripts/ci/desktop-lock.sh` takes too
+(`DESKTOP_LOCK_FILE`), and answers its output and status. A macOS host runs no environments: a
+manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated
 once; the invariants (a record never holds a secret; a host knows no repository; a revision is immutable;

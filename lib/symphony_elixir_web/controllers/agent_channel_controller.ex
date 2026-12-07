@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}]}
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?} -> {"host_id", "reported_at"}
-      GET  /agent/binary/:arch   (amd64, arm64)                  -> the agent's binary
+      GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64)    -> the agent's binary
 
   Enrolment trades the single-use token cloud-init carried for the agent's credential, answered
   once; every other call but the binary's needs that credential (`SymphonyElixirWeb.Plugs.AgentCredential`).

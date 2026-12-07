@@ -1,5 +1,6 @@
 // Package machine reads what the host is and how much of it is in use, from /proc and the root
-// filesystem, for the report.
+// filesystem, for the report. A Mac has no /proc: its memory comes from the kernel, and its CPU and
+// memory use are not read.
 package machine
 
 import (
@@ -46,6 +47,8 @@ func (s *Sampler) Read() Figures {
 		file.Close()
 		figures.RAMGB = round(float64(total) / (1 << 20))
 		figures.RAMUsedMB = round(float64(total-available) / (1 << 10))
+	} else if total, ok := totalMemory(); ok {
+		figures.RAMGB = round(float64(total) / (1 << 30))
 	}
 	if file, err := os.Open(s.Proc + "/stat"); err == nil {
 		now, ok := ParseStat(file)
