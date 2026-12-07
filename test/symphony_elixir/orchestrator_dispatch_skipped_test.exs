@@ -333,6 +333,28 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       refute MapSet.member?(state.claimed, "on-host")
     end
 
+    test "a ticket whose run lives on a host is not retried: its claim is released, and the poll lists it held" do
+      on_host = issue("retry-on-host", "MT-RHOST", "In Progress")
+      record!(on_host)
+      :ok = RunStore.put_run_spec("run-retry-on-host", %{run_id: "run-retry-on-host", host_id: "hst_1", ticket: %{repo_key: "default", issue_id: "retry-on-host"}})
+      on_exit(fn -> RunStore.delete_run_spec("run-retry-on-host") end)
+
+      state = %{orchestrator_state() | claimed: MapSet.new(["retry-on-host"])}
+      metadata = %{identifier: "MT-RHOST", repo_key: "default", continuation: true, delay_type: :continuation}
+      fetcher = fn ["retry-on-host"] -> {:ok, [on_host]} end
+      result = fn -> Orchestrator.handle_retry_issue_for_test(state, "retry-on-host", 1, metadata, fetcher) end
+      log = capture_log(fn -> send(self(), {:result, result.()}) end)
+
+      assert_received {:result, {:noreply, state}}
+      assert state.running == %{}
+      assert state.retry_attempts == %{}
+      refute MapSet.member?(state.claimed, "retry-on-host")
+      assert log =~ "Not dispatching issue_id=retry-on-host issue_identifier=MT-RHOST again: its run works on host hst_1; releasing its claim"
+
+      state = Orchestrator.dispatch_chosen_issues_for_test([on_host], state)
+      assert %{gate: :host_run} = state.dispatch_skipped["retry-on-host"]
+    end
+
     test "a run its recreated host lost ends as lost: its ticket is no longer held, and its waiting task learns the run ended" do
       lost = issue("lost", "MT-LOST", "In Progress")
       record!(lost)
