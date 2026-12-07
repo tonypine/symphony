@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Conductor.Message, as: ConductorMessage
   alias SymphonyElixir.Conductor.Tree, as: ConductorTree
   alias SymphonyElixir.Config.{Cache, Schema}
-  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, Order, Queue, Settings, Settle, Slots}
+  alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
@@ -4870,10 +4870,11 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # A run that goes to a host's sandbox waits for a manifest, a host of its kind and a free slot
-  # there (`SymphonyElixir.Dispatch.HostHold`).
+  # A ticket whose run lives or waits on a host is not dispatched again
+  # (`SymphonyElixir.Dispatch.HostRunHold`). A run that goes to a host's sandbox waits for a
+  # manifest, a host of its kind and a free slot there (`SymphonyElixir.Dispatch.HostHold`).
   defp host_hold(repo_key, %Issue{} = issue, terminal_states) do
-    case HostHold.reason(issue, repo_key, terminal_states: terminal_states) do
+    case HostRunHold.reason(issue.id) || HostHold.reason(issue, repo_key, terminal_states: terminal_states) do
       {reason, gate} -> open_gate(reason, gate)
       nil -> nil
     end
@@ -7595,11 +7596,14 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A retry already read again when Symphony's pause was set waits for a slot with its attempt, as
   # one held for a slot does: the first pass after the lift dispatches it. The pause of the issue's
-  # repository releases its claim. Nil when neither holds it.
+  # repository releases its claim, and so does a run of the ticket that lives or waits on a host
+  # (`SymphonyElixir.Dispatch.HostRunHold`): the decision on that run's end dispatches the next.
+  # Nil when none holds it.
   defp pause_held_retry(%State{} = state, %Issue{} = issue, attempt, metadata) do
     cond do
       operator_paused?(state) -> wait_for_lift(state, issue, attempt, metadata)
       reason = repository_pause_reason(issue) -> release_for_repository_pause(state, issue, reason)
+      hold = HostRunHold.reason(issue.id) -> release_for_host_run(state, issue, elem(hold, 0))
       true -> nil
     end
   end
@@ -7611,6 +7615,11 @@ defmodule SymphonyElixir.Orchestrator do
   # A paused repository's ticket finishes its run and is not dispatched again: its claim is released,
   # and each poll lists it under `dispatch_skipped` with the pause's line until the repository resumes.
   defp release_for_repository_pause(%State{} = state, %Issue{} = issue, reason) do
+    Logger.info("Not dispatching #{issue_context(issue)} again: #{reason}; releasing its claim")
+    release_issue_claim(state, issue.id)
+  end
+
+  defp release_for_host_run(%State{} = state, %Issue{} = issue, reason) do
     Logger.info("Not dispatching #{issue_context(issue)} again: #{reason}; releasing its claim")
     release_issue_claim(state, issue.id)
   end

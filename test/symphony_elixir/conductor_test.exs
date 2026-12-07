@@ -980,10 +980,10 @@ defmodule SymphonyElixir.ConductorTest do
         {:ok, [answer(%{"instructions" => "Leave it."})], 10}
       end
 
-      parking = %{stage: "Rework", head: "abc1234", why: "its last 2 turns changed nothing"}
+      parking = %{stage: "Rework", head: "abc1234", why: "its run changed nothing"}
       assert Conductor.before_park(ctx.issue, "default", parking, turn: turn, settings: @on) == {:none, "Leave it."}
       assert_received {:turn, "before_park", prompt}
-      assert prompt =~ "its last 2 turns changed nothing"
+      assert prompt =~ "its run changed nothing"
       assert prompt =~ "Symphony is about to pause the ticket and ask the person"
 
       # The same park on the same head asks the person: no second turn.
@@ -999,7 +999,7 @@ defmodule SymphonyElixir.ConductorTest do
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [ctx.issue])
       Application.put_env(:symphony_elixir, :memory_tracker_recipient, self())
       move = %{"stage" => "In Progress", "reason" => "Every finding is answered."}
-      parking = %{stage: "Code Review", head: "abc1234", why: "its last 2 turns changed nothing"}
+      parking = %{stage: "Code Review", head: "abc1234", why: "its run changed nothing"}
 
       capture_log(fn -> assert Conductor.before_park(ctx.issue, "default", parking, turn: turn({:ok, [answer(%{"move" => move})], 10}), settings: @on) == :moved end)
       assert_received {:memory_tracker_state_update, _id, "In Progress"}

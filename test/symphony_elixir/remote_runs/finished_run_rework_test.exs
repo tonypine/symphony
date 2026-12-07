@@ -164,7 +164,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunReworkTest do
     test "is parked again, never handed back" do
       {:ok, _event} = TicketEvents.record("default", "issue-progress", "phase.entered", %{to: "Rework", from: "Code Review"})
       ticket = {:ticket, "default", "issue-progress"}
-      {:ok, question} = Questions.ask(ticket, IdlePark.hold_question_attrs("TP-1", "Rework", 2))
+      {:ok, question} = Questions.ask(ticket, IdlePark.hold_question_attrs("TP-1", "Rework", :changed_nothing))
       {:ok, _answered} = Questions.answer(ticket, question.id, SymphonyElixir.DispatchLoop.option_label(:unblock), by: Pauses.director())
 
       capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) end)

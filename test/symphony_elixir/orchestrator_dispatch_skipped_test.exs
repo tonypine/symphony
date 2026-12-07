@@ -311,6 +311,26 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert %{kind: "working", word: "Starting", cause: "The implementation run is starting."} = situation(state, "claimed", "Todo")
     end
 
+    test "a ticket whose run lives on a host, or whose run's end waits on GitHub, is not dispatched again" do
+      on_host = issue("on-host", "MT-HOST", "In Progress")
+      :ok = SymphonyElixir.RunStore.put_run_spec("run-on-host", %{run_id: "run-on-host", host_id: "hst_1", ticket: %{repo_key: "default", issue_id: "on-host"}})
+      on_exit(fn -> SymphonyElixir.RunStore.delete_run_spec("run-on-host") end)
+
+      awaiting = issue("awaiting", "MT-AWAIT", "In Progress")
+      record!(awaiting)
+
+      for {type, payload} <- [{"run.finished", %{outcome: "passed"}}, {"run.awaiting", %{reason: "CI runs on the run's head", head: "sha-1", handed_off: true}}] do
+        {:ok, _event} = SymphonyElixir.TicketEvents.record("default", "awaiting", type, Map.put(payload, :run_id, "run-awaiting"), run_id: "run-awaiting")
+      end
+
+      state = Orchestrator.dispatch_chosen_issues_for_test([on_host, awaiting], orchestrator_state())
+
+      assert %{gate: :host_run, reason: "its run works on host hst_1"} = state.dispatch_skipped["on-host"]
+      assert %{gate: :host_run_awaiting, reason: "its run's end waits on GitHub: CI runs on the run's head"} = state.dispatch_skipped["awaiting"]
+      assert %{kind: "waiting_for_ci", word: "Waiting on GitHub"} = situation(state, "awaiting", "In Progress")
+      refute MapSet.member?(state.claimed, "on-host")
+    end
+
     test "MOT-70: an epic held for its sub-tickets waits on them, never for a slot" do
       subs = [%{id: "s1", identifier: "MT-71", state: "Done"}, %{id: "s2", identifier: "MT-72", state: "In Progress"}]
       parent = epic("epic", "MT-70", subs)

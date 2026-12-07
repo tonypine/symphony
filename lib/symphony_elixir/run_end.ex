@@ -129,7 +129,25 @@ defmodule SymphonyElixir.RunEnd do
         :continue -> issue |> end_remote_walk(run_end, run_context) |> with_wait_cause(issue, run_end, run_context)
         decided -> decided
       end
+      |> park_overdue(issue, run_context)
     end
+  end
+
+  # A run whose end waited on GitHub past its bound (`park_waiting`) is parked, as a run that changed
+  # nothing is, rather than waiting on.
+  defp park_overdue({:continue, cause}, %Issue{} = issue, %{opts: opts} = run_context) do
+    if Keyword.get(opts, :park_waiting, false), do: park_waited(issue, cause, run_context), else: {:continue, cause}
+  end
+
+  defp park_overdue({:error, {:ci_pending, _wait}} = waiting, %Issue{} = issue, %{opts: opts} = run_context) do
+    if Keyword.get(opts, :park_waiting, false), do: park_waited(issue, "CI runs on the run's head", run_context), else: waiting
+  end
+
+  defp park_overdue(decided, _issue, _run_context), do: decided
+
+  defp park_waited(%Issue{} = issue, cause, run_context) do
+    Logger.info("Parking #{issue_context(issue)}: its run's end waited on GitHub past its bound (#{cause})")
+    park_idle_run(issue, %{run_context | parkable: true, park_cause: {:waited, cause}})
   end
 
   defp with_wait_cause(:continue, %Issue{} = issue, run_end, run_context), do: {:continue, remote_wait_cause(issue, run_end, run_context)}
@@ -239,7 +257,8 @@ defmodule SymphonyElixir.RunEnd do
       workspace: nil,
       worker_host: nil,
       codex_update_recipient: nil,
-      parkable: head == start_head
+      parkable: head == start_head,
+      park_cause: :changed_nothing
     }
   end
 
@@ -1183,8 +1202,8 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
-  defp conduct_before_park(%Issue{} = issue, %{opts: opts, progress: progress}) do
-    parking = %{stage: issue.state, head: Map.get(progress, :head), why: "its last #{@max_empty_turns} turns changed nothing"}
+  defp conduct_before_park(%Issue{} = issue, %{opts: opts, progress: progress} = run_context) do
+    parking = %{stage: issue.state, head: Map.get(progress, :head), why: park_why(park_cause(run_context))}
     Keyword.get(opts, :park_conductor, &Conductor.before_park/3).(issue, run_repo_key(issue, opts), parking)
   end
 
@@ -1192,8 +1211,14 @@ defmodule SymphonyElixir.RunEnd do
     forget_rework_base(issue, run_context.opts)
     committed = commit_parked_work(issue, run_context)
     pushed = push_parked_work(issue, run_context)
-    park_idle_issue(issue, {committed, pushed}, parked_head(committed, pushed, run_context), run_context.opts)
+    park_idle_issue(issue, park_cause(run_context), {committed, pushed}, run_context)
   end
+
+  # Why a run is parked: it changed nothing, or its end waited on GitHub past its bound.
+  defp park_cause(run_context), do: Map.get(run_context, :park_cause, :changed_nothing)
+
+  defp park_why(:changed_nothing), do: "its run changed nothing"
+  defp park_why({:waited, wait}), do: "its run's end waited on GitHub past its hour: #{wait}"
 
   # The head the park leaves on the branch, which the hold reads the PR against, so its own push is
   # no new head. A push that failed changed nothing on origin, so it leaves none the watcher could read.
@@ -1321,14 +1346,12 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
-  defp park_idle_issue(%Issue{} = issue, saved, left_head, opts) do
-    Logger.warning(
-      "Parking #{issue_context(issue)} where it is, in #{issue.state}, after #{@max_empty_turns} turns with no new commit, file change or state change" <>
-        idle_park_pr_note(issue, opts)
-    )
+  defp park_idle_issue(%Issue{} = issue, cause, saved, %{opts: opts} = run_context) do
+    left_head = parked_head(elem(saved, 0), elem(saved, 1), run_context)
+    Logger.warning("Parking #{issue_context(issue)} where it is, in #{issue.state}: #{park_why(cause)}" <> idle_park_pr_note(issue, opts))
 
     repo_key = run_repo_key(issue, opts)
-    run_park(fn -> park_issue(issue, {repo_key, left_head}, saved, opts) end)
+    run_park(fn -> park_issue(issue, {repo_key, left_head}, cause, saved, opts) end)
   end
 
   # The park is one unit the run's stop never cuts: a person can stop the run while Linear takes the
@@ -1348,14 +1371,14 @@ defmodule SymphonyElixir.RunEnd do
   # The ticket keeps its phase (TP-1175): a hold, not a move, stops its runs, so the PR and CI watcher
   # keeps it and lifts the hold when its PR changes. The hold is written before Linear is asked, so a
   # note that fails leaves the ticket held.
-  defp park_issue(%Issue{id: issue_id} = issue, {repo_key, left_head}, saved, opts) do
+  defp park_issue(%Issue{id: issue_id} = issue, {repo_key, left_head}, cause, saved, opts) do
     label = "parking #{issue_context(issue)} where it is"
     ticket = {:ticket, repo_key, issue_id}
-    :ok = IdlePark.hold(ticket, issue.identifier || issue_id, issue.state, @max_empty_turns, PrWatch.watch(issue_id), left_head, Keyword.get(opts, :run_id))
+    :ok = IdlePark.hold(ticket, issue.identifier || issue_id, issue.state, cause, PrWatch.watch(issue_id), left_head, Keyword.get(opts, :run_id))
 
-    :ok = RuleActions.record(repo_key, issue_id, "Idle park", "paused", "#{@max_empty_turns} turns in #{issue.state} changed nothing, so it was held where it is")
+    :ok = RuleActions.record(repo_key, issue_id, "Idle park", "paused", "In #{issue.state}, #{park_why(cause)}, so it was held where it is")
 
-    case with_linear_retry(fn -> Tracker.create_comment(issue_id, idle_park_note(issue.state, saved)) end, label, opts) do
+    case with_linear_retry(fn -> Tracker.create_comment(issue_id, idle_park_note(issue.state, cause, saved)) end, label, opts) do
       :ok -> :ok
       {:error, reason} -> {:error, {:idle_park_failed, reason}}
     end
@@ -1370,11 +1393,17 @@ defmodule SymphonyElixir.RunEnd do
   # The note says what the park saved: the commit it made of the uncommitted changes and the push
   # of the branch, or that there was nothing to commit or push, so it never claims work is on origin
   # when it is not.
-  defp idle_park_note(phase, {committed, pushed}) do
+  defp idle_park_note(phase, cause, {committed, pushed}) do
     """
-    Symphony parked this issue where it is, in #{phase}: the agent's last #{@max_empty_turns} turns made no new commit, no change to its files and no state change, so another turn would repeat them. #{parked_commit_note(committed)} #{parked_push_note(pushed)} Symphony keeps watching its pull request and continues when the pull request gets a new commit or its checks report. Answer its question in the Inbox, or Unblock it in the Director app, to run it again where it stopped.
+    Symphony parked this issue where it is, in #{phase}: #{parked_cause_note(cause)} #{parked_commit_note(committed)} #{parked_push_note(pushed)} Symphony keeps watching its pull request and continues when the pull request gets a new commit or its checks report. Answer its question in the Inbox, or Unblock it in the Director app, to run it again where it stopped.
     """
   end
+
+  defp parked_cause_note(:changed_nothing),
+    do: "its run made no new commit, no change to its files and no state change, so another run would repeat it."
+
+  defp parked_cause_note({:waited, wait}),
+    do: "its run's end waited on GitHub for an hour and nothing was decided (#{wait})."
 
   defp parked_commit_note({:committed, sha}), do: "Symphony committed the workspace's uncommitted changes as `#{sha}` (`WIP: parked by Symphony`)."
   defp parked_commit_note(:nothing), do: "The workspace had no uncommitted changes, so nothing was committed."

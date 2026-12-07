@@ -1016,14 +1016,14 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), %{ci: :pending})}})
       assert {:ok, _summary} = Repo.poll(pid)
 
-      :ok = IdlePark.hold(ticket, "TP-1", "In Progress", 2, watch(repo_key, "1"))
+      :ok = IdlePark.hold(ticket, "TP-1", "In Progress", :changed_nothing, watch(repo_key, "1"))
 
       # Still running: it stays held and watched, and the report lists it with the reason.
       assert {:ok, _summary} = Repo.poll(pid)
       assert %{decision: %{rule: "R4"}} = watch(repo_key, "1")
       assert [%{id: question_id}] = Questions.open(ticket)
 
-      assert [%{issue_identifier: "TP-1", bound: "no_progress", since: %DateTime{}, rule: "R4", reason: "No progress: the last 2 turns in In Progress" <> _rest}] =
+      assert [%{issue_identifier: "TP-1", bound: "no_progress", since: %DateTime{}, rule: "R4", reason: "No progress: the run in In Progress" <> _rest}] =
                PrWatch.silent_waits(repo_key: repo_key)
 
       # The checks report: the hold lifts, the question is withdrawn, the report no longer lists it.
@@ -1043,7 +1043,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert {:ok, _summary} = Repo.poll(pid)
 
       # The park pushed "sha-wip" after the watcher read "sha-1".
-      :ok = IdlePark.hold(ticket, "TP-1", "In Progress", 2, watch(repo_key, "1"), "sha-wip")
+      :ok = IdlePark.hold(ticket, "TP-1", "In Progress", :changed_nothing, watch(repo_key, "1"), "sha-wip")
       assert [%{id: question_id}] = Questions.open(ticket)
 
       for held_read <- [%{ci: :green}, %{ci: :pending, head_sha: "sha-wip"}] do
@@ -1066,13 +1066,13 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), %{ci: :pending})}})
       assert {:ok, _summary} = Repo.poll(pid)
 
-      :ok = IdlePark.hold(ticket, "TP-1", "In Progress", 2, watch(repo_key, "1"))
+      :ok = IdlePark.hold(ticket, "TP-1", "In Progress", :changed_nothing, watch(repo_key, "1"))
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), %{ci: :pending, head_sha: "a-new-head"})}})
       assert {:ok, _summary} = Repo.poll(pid)
       assert {:ok, nil} = Pauses.get(ticket)
 
       # An identifier the question's plain-words check refuses: only the reason holds it.
-      capture_log(fn -> :ok = IdlePark.hold(ticket, "`TP-1`", "In Progress", 2, nil) end)
+      capture_log(fn -> :ok = IdlePark.hold(ticket, "`TP-1`", "In Progress", :changed_nothing, nil) end)
       assert Questions.open(ticket) == []
       record = TicketState.normalize(RunStore.get_ticket_state("1"))
 

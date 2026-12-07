@@ -84,8 +84,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
     test "ends as Symphony read the run's end" do
       ends = [
-        {{:awaiting, "sha-head", "CI runs on the run's head"}, {:error, {:ci_pending, %{sha: "sha-head", runs: []}}}},
-        {{:awaiting, nil, "The run's head could not be read from its clone"}, {:error, {:host_run_awaiting, "The run's head could not be read from its clone"}}},
+        {{:awaiting, "sha-head", "CI runs on the run's head"}, :ok},
+        {{:awaiting, nil, "The run's head could not be read from its clone"}, :ok},
         {{:failed, "{:linear, :down}"}, {:error, {:host_run_undecided, "{:linear, :down}"}}},
         {{:ended, "failed", "step tests failed"}, {:error, {:host_run_ended, "failed", "step tests failed"}}},
         {{:ended, "stopped", nil}, {:error, {:host_run_ended, "stopped", nil}}}

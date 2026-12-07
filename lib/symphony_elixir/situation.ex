@@ -825,6 +825,13 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
 
+  # A ticket whose run lives or waits on a host (`SymphonyElixir.Dispatch.HostRunHold`).
+  defp skipped(:host_run, skip, _ctx), do: base("working", "Working on a host", skip_cause(skip), "Symphony decides what comes next when the run ends.", skip[:since])
+
+  defp skipped(:host_run_awaiting, skip, _ctx) do
+    base("waiting_for_ci", "Waiting on GitHub", skip_cause(skip), "Symphony decides what comes next when GitHub reports, within the hour.", skip[:since])
+  end
+
   # The run was due and did not start, for a reason the pass could not tell apart.
   defp skipped(_gate, skip, _ctx) do
     base("unknown", "Not started", skip_cause(skip), "Symphony tries again on its next poll.", skip[:since])

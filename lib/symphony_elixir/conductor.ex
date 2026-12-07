@@ -244,7 +244,7 @@ defmodule SymphonyElixir.Conductor do
     "after_rework" => "a rework run handed off; Code Review or QA judges it again next",
     "before_merge" => "QA passed or was skipped; the pull request merges next",
     "during_run" => "a run is working on the ticket now",
-    "before_park" => "the run's last turns changed nothing; Symphony parks the ticket and asks the person next, unless you route it"
+    "before_park" => "the run changed nothing, or its end waited on GitHub past its hour; Symphony parks the ticket and asks the person next, unless you route it"
   }
   @review_kinds ["code_review", "qa"]
   @blocked_qa "after_qa_blocked"
@@ -503,8 +503,8 @@ defmodule SymphonyElixir.Conductor do
   end
 
   @doc """
-  The turn before the idle park asks the person (`SymphonyElixir.AgentRunner`): the run's last
-  turns changed nothing, and the ticket is about to be paused with a question. Its facts say so
+  The turn before the idle park asks the person (`SymphonyElixir.RunEnd`): the run changed nothing,
+  or its end waited on GitHub past its hour, and the ticket is about to be paused with a question. Its facts say so
   (`parking`: the stage and why), with the checks and their proofs and the last runs; its answer may
   move the ticket through the same guarded path as any turn's move, prove a check from QA's own
   record, or leave it, and the park then asks. One turn per park: none runs when a turn at this

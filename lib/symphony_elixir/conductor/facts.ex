@@ -193,7 +193,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     "before_merge" =>
       "QA passed or was skipped; the pull request merges next. When checks of the plan are still open (`open_checks`), prove each one the record of a QA pass already proves (`prove`, naming the QA event it rests on), and say in your instructions what is still missing for the others: the ticket goes to Rework with them.",
     "before_park" =>
-      "The run's last turns changed nothing, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
+      "The run changed nothing, or its end waited on GitHub past its hour, and Symphony is about to pause the ticket and ask the person (`parking` says the stage and why). Route it when you can: move it to the stage it belongs in, or prove a check QA's own record proves (`prove`). Leave it, and the person is asked.",
     "during_run" => "A run is working on the ticket now; its live state is under `live`."
   }
   @problem_heading ~r/\A(problem|why|context|background|summary|goal|what)\b/i

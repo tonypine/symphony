@@ -14,8 +14,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   which tells the waiting task (`notify_end/2`), so nothing is polled:
 
     * the run's end decided, or decided before → `:ok`;
-    * a run waiting on GitHub with its head → `{:error, {:ci_pending, ...}}`, which the orchestrator
-      retries after CI, bounded per commit (`SymphonyElixir.CiWait`);
+    * a run whose end waits (on GitHub, or a Linear that refused the decision) → `:ok` as well: the
+      run ended, and its ticket is not dispatched again while it waits
+      (`SymphonyElixir.Dispatch.HostRunHold`); the decision, once made, dispatches its next run;
     * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`.
 
   Once dispatched, the orchestrator is told the run's host (`{:host_run, issue_id, %{host_id: ...}}`),
@@ -144,8 +145,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   defp result(:decided), do: :ok
   defp result(:skipped), do: :ok
-  defp result({:awaiting, head, _reason}) when is_binary(head), do: {:error, {:ci_pending, %{sha: head, runs: []}}}
-  defp result({:awaiting, nil, reason}), do: {:error, {:host_run_awaiting, reason}}
+  defp result({:awaiting, _head, _reason}), do: :ok
   defp result({:failed, error}), do: {:error, {:host_run_undecided, error}}
   defp result({:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
 end

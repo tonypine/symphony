@@ -23,6 +23,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report}
 
   @pr_url "https://github.com/example/repo/pull/337"
+  @now_ms 1_791_000_000_000
+  @rate_limited {:error, {:linear_rate_limited, 1_791_000_030_000}}
   @pending_checks [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
   @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
   @red_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]
@@ -259,6 +261,193 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     end
   end
 
+  describe "a run's wait" do
+    # A run that pushed a head of a ticket with no PR waits on GitHub.
+    defp finish_awaiting!(opts \\ []) do
+      assert finish_remote_run!("In Progress", [start_head: "sha-old", head: "sha-new", pr_url: nil] ++ opts) == :awaiting
+      [finished] = FinishedRun.awaiting()
+      finished
+    end
+
+    test "is recorded once while what it waits on stays the same, and again when it changes" do
+      finished = finish_awaiting!()
+      assert %{reason: "The ticket has no open pull request", head: "sha-new", since: %DateTime{}} = finished
+
+      assert FinishedRun.decide(finished, github: ProgressGitHub) == :awaiting
+      assert "issue-progress" |> TicketEvents.query(types: ["run.awaiting"]) |> length() == 1
+
+      assert FinishedRun.decide(%{finished | reason: "CI runs on the run's head"}, github: ProgressGitHub) == :awaiting
+      assert "issue-progress" |> TicketEvents.query(types: ["run.awaiting"]) |> length() == 2
+      # The bound runs from the first wait, not the newest.
+      assert FinishedRun.awaiting_of("issue-progress").since == finished.since
+    end
+
+    test "past its bound parks the run with a question that says what it waited on" do
+      finished = finish_awaiting!()
+
+      capture_log(fn -> assert FinishedRun.decide(finished, github: ProgressGitHub, wait_bound_ms: 0) == :decided end)
+
+      assert [%{title: "TP-337 is paused in In Progress: its run's end waited on GitHub for an hour"}] = Questions.open({:ticket, "default", "issue-progress"})
+      assert_received {:memory_tracker_comment, "issue-progress", note}
+      assert note =~ "its run's end waited on GitHub for an hour and nothing was decided (The ticket has no open pull request)."
+      assert FinishedRun.awaiting() == []
+    end
+
+    test "on CI past its bound parks the run as well" do
+      pr_head("sha-new", @pending_checks)
+      assert finish_remote_run!("CI Fix", start_head: "sha-new") == :awaiting
+      [finished] = FinishedRun.awaiting()
+
+      capture_log(fn -> assert FinishedRun.decide(finished, github: ProgressGitHub, wait_bound_ms: 0) == :decided end)
+
+      assert [%{title: "TP-337 is paused in CI Fix: its run's end waited on GitHub for an hour"}] = Questions.open({:ticket, "default", "issue-progress"})
+    end
+
+    test "that passed its bound while Symphony was stopped is parked at startup" do
+      finish_awaiting!()
+
+      capture_log(fn -> FinishedRun.redecide_awaiting(github: ProgressGitHub, now: fn -> DateTime.add(DateTime.utc_now(), 2, :hour) end) end)
+
+      assert [%{title: "TP-337 is paused in In Progress: its run's end waited on GitHub for an hour"}] = Questions.open({:ticket, "default", "issue-progress"})
+    end
+
+    test "is decided again once its bound is due, once however often startup decides it" do
+      opts = [github: ProgressGitHub, wait_bound_ms: 300]
+      finish_awaiting!(runner_opts: opts)
+
+      capture_log(fn ->
+        FinishedRun.redecide_awaiting(opts)
+        FinishedRun.redecide_awaiting(opts)
+        assert_receive {:memory_tracker_comment, "issue-progress", "Symphony parked this issue" <> _rest}, 5_000
+        refute_receive {:memory_tracker_comment, "issue-progress", _second}, 500
+      end)
+    end
+
+    test "ends its bound when a newer run of the ticket took over" do
+      finish_awaiting!(runner_opts: [wait_bound_ms: 200])
+      newer_run!()
+
+      refute_receive {:memory_tracker_comment, "issue-progress", _note}, 600
+    end
+  end
+
+  defp newer_run! do
+    payload = %{run_id: "run-newer", host_id: "hst_1", kind: "implementation"}
+    {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", payload, run_id: "run-newer")
+  end
+
+  describe "a decision Linear refuses" do
+    defp linear_wait_opts do
+      parent = self()
+      [linear_retry_opts: [now_ms_fun: fn -> @now_ms end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]]
+    end
+
+    test "waits a rate limit out on its move in its task, then decides" do
+      pr_head("sha-rework")
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
+
+      opts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", runner_opts: linear_wait_opts()]
+      capture_log(fn -> assert finish_remote_run!("Rework", opts) == :decided end)
+
+      assert_received {:linear_wait_slept, 30_000}
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "waits a rate limit out on its park's note, then parks" do
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
+
+      opts = [start_head: "sha-same", pr_url: nil, runner_opts: linear_wait_opts()]
+      capture_log(fn -> assert finish_remote_run!("In Progress", opts) == :decided end)
+
+      assert_received {:linear_wait_slept, 30_000}
+      assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue where it is" <> _rest}
+    end
+
+    test "still rate-limited when its wait runs out is deferred until the limit resets, then decided" do
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
+      parent = self()
+      sleep = &send(parent, {:linear_wait_slept, &1})
+      runner_opts = [linear_retry_opts: [max_wait_ms: 0, now_ms_fun: fn -> @now_ms end, sleep_fun: sleep]]
+
+      capture_log(fn ->
+        assert finish_remote_run!("In Progress", start_head: "sha-same", pr_url: nil, runner_opts: runner_opts) == :awaiting
+        assert_receive {:linear_wait_slept, 30_000}, 5_000
+        eventually(fn -> match?({"run.decided", %{result: "decided"}}, remote_decision()) end)
+      end)
+
+      assert [%{payload: %{reason: "Linear's rate limit holds the decision until it resets"}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
+      # The park the first decision made holds the ticket; the second reads its hold.
+      assert [%{title: "TP-337 is paused in In Progress: its run changed nothing"}] = Questions.open({:ticket, "default", "issue-progress"})
+    end
+
+    test "with no reset is deferred a minute, and not decided again once another run took over" do
+      unavailable = {:error, {:linear_api_status, 503, "down"}}
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [unavailable])
+      parent = self()
+
+      sleep = fn ms ->
+        newer_run!()
+        send(parent, {:linear_wait_slept, ms})
+      end
+
+      runner_opts = [linear_retry_opts: [max_wait_ms: 0, sleep_fun: sleep]]
+
+      capture_log(fn ->
+        assert finish_remote_run!("In Progress", start_head: "sha-same", pr_url: nil, runner_opts: runner_opts) == :awaiting
+        assert_receive {:linear_wait_slept, 60_000}, 5_000
+        Process.sleep(200)
+      end)
+
+      assert {"run.awaiting", %{reason: "Linear did not answer; the decision is made again in a minute"}} = remote_decision()
+    end
+  end
+
+  describe "a decision that raises" do
+    test "is recorded failed with what it raised" do
+      pr_head("sha-new")
+
+      opts = [start_head: "sha-old", head: "sha-new", runner_opts: [head_sync: :not_a_list]]
+      capture_log(fn -> assert finish_remote_run!("In Progress", opts) == :failed end)
+
+      assert {"run.decided", %{result: "failed", error: error}} = remote_decision()
+      assert error =~ ":raised"
+    end
+  end
+
+  describe "a decision made" do
+    test "dispatches the ticket's next run at once" do
+      if Process.whereis(SymphonyElixir.Orchestrator) == nil do
+        Process.register(self(), SymphonyElixir.Orchestrator)
+        pr_head("sha-new")
+
+        assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :decided
+        assert_received {:"$gen_cast", {:request_refresh, "default", :now}}
+      end
+    end
+
+    test "of a passed run whose review comments can't be completed logs so" do
+      spec = %{ticket: %{repo_key: "default", issue_id: "issue-none"}, steps: []}
+
+      log =
+        capture_log(fn ->
+          run_store_table_unreadable(:symphony_run_store_pr_reviews, fn ->
+            :ok = FinishedRun.start("run-comments", spec, %{outcome: "passed"})
+            Process.sleep(500)
+          end)
+        end)
+
+      assert log =~ "Ticket issue-none's review comments were not completed after run run-comments"
+    end
+
+    test "that could not start its task logs so" do
+      spec = %{ticket: %{repo_key: "default", issue_id: "issue-progress"}, steps: [%{id: "handoff"}]}
+
+      log = capture_log(fn -> assert FinishedRun.start("run-no-task", spec, %{outcome: "passed"}, task_supervisor: :no_such_supervisor) == :ok end)
+
+      assert log =~ "A remote run's decision could not be started"
+    end
+  end
+
   describe "the orchestrator's task waiting on the run" do
     # Waits on `run_id` as the run's task does (`SymphonyElixir.RemoteRuns.HostRun`).
     defp wait_on(run_id) do
@@ -320,13 +509,30 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert FinishedRun.decide(finished) == :skipped
     end
 
-    test "a ticket whose ledger and record can't be read is decided failed, and the unrecorded decision is logged" do
+    test "a ticket whose run events can't be read is not decided: its waiting task is told it failed" do
+      finished = %{run_id: "run-none", repo_key: "default", issue_id: "issue-none", handed_off: true, payload: %{outcome: "passed"}}
+      {:ok, _owner} = Registry.register(HostRun, "run-none", nil)
+
+      log = capture_log(fn -> assert run_store_table_unreadable(:symphony_run_store_ticket_events, fn -> FinishedRun.decide(finished) end) == :skipped end)
+
+      assert log =~ "The end of run run-none of ticket issue-none was not decided: its events could not be read"
+      assert_received {HostRun, "run-none", {:failed, "The ticket's run events could not be read"}}
+    end
+
+    test "a ticket with no record is decided failed" do
       finished = %{run_id: "run-none", repo_key: "default", issue_id: "issue-none", handed_off: true, payload: %{outcome: "passed"}}
 
-      log = capture_log(fn -> assert run_store_table_unreadable(:symphony_run_store_ticket_events, fn -> FinishedRun.decide(finished) end) == :failed end)
+      log = capture_log(fn -> assert FinishedRun.decide(finished) == :failed end)
 
       assert log =~ "could not decide the end of run run-none"
-      assert log =~ "The decision on run run-none was not recorded (run.decided)"
+    end
+
+    test "a decision whose record is refused is logged" do
+      finished = %{run_id: "run-refused", repo_key: "", issue_id: "issue-none", handed_off: true, payload: %{outcome: "passed"}}
+
+      log = capture_log(fn -> assert FinishedRun.decide(finished) == :failed end)
+
+      assert log =~ "The decision on run run-refused was not recorded (run.decided)"
     end
 
     test "with the tickets unreadable, no run is waiting" do
@@ -739,24 +945,29 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     test "with no head the clone could read moves nothing, and waits on its ticket's PR" do
       pr_head(nil, @green_checks)
 
-      assert finish_remote_run!("In Progress", handed_off: false) == :awaiting
+      run_id = wait_on("run-no-head")
+      assert finish_remote_run!("In Progress", handed_off: false, run_id: run_id) == :awaiting
       assert {"run.awaiting", %{reason: "The run's head could not be read from its clone"}} = remote_decision()
+      assert_received {HostRun, ^run_id, {:awaiting, nil, _reason}}
       refute_received {:memory_tracker_state_update, _issue_id, _state}
 
       # No head to match: GitHub's next report on the ticket's PR decides it again; another PR's does not.
       FinishedRun.redecide_reported(%{head: nil, pr_urls: ["https://github.com/example/repo/pull/1"]}, github: ProgressGitHub)
-      assert awaiting_count() == 1
+      refute_received {HostRun, ^run_id, _end}
       FinishedRun.redecide_reported(%{head: nil, pr_urls: [@pr_url]}, github: ProgressGitHub)
-      assert awaiting_count() == 2
+      assert_received {HostRun, ^run_id, {:awaiting, nil, _reason}}
+      assert awaiting_count() == 1
     end
 
     test "with no head and no PR, is decided again at startup only" do
-      assert finish_remote_run!("In Progress", handed_off: false, pr_url: nil) == :awaiting
+      run_id = wait_on("run-no-pr")
+      assert finish_remote_run!("In Progress", handed_off: false, pr_url: nil, run_id: run_id) == :awaiting
+      assert_received {HostRun, ^run_id, {:awaiting, nil, _reason}}
 
       FinishedRun.redecide_reported(%{head: nil, pr_urls: [@pr_url]}, github: ProgressGitHub)
-      assert awaiting_count() == 1
+      refute_received {HostRun, ^run_id, _end}
       FinishedRun.redecide_awaiting(github: ProgressGitHub)
-      assert awaiting_count() == 2
+      assert_received {HostRun, ^run_id, {:awaiting, nil, _reason}}
     end
 
     test "landing on a green pushed head is left to the Merging flow" do

@@ -743,6 +743,14 @@ defmodule SymphonyElixir.SituationTest do
                compute(record(), [], gate_skip(:no_free_slot, "every host that takes its runs is full"))
     end
 
+    test "a ticket whose run lives on a host works there; one whose run's end waits waits on GitHub" do
+      assert %{kind: "working", word: "Working on a host", cause: "Its run works on host h1.", since: @later} =
+               compute(record(), [], gate_skip(:host_run, "its run works on host h1"))
+
+      assert %{kind: "waiting_for_ci", word: "Waiting on GitHub", cause: "Its run's end waits on GitHub: CI runs on the run's head."} =
+               compute(record(), [], gate_skip(:host_run_awaiting, "its run's end waits on GitHub: CI runs on the run's head"))
+    end
+
     test "a claim on a retry that waits on Linear says so, and when it starts again" do
       facts = gate_skip(:claimed, "claimed by a retry or a Linear update in flight")
       waiting = %{facts | retrying: %{@id => %{attempt: 1, error: "waiting for Linear: :timeout\nmore", delay_type: :linear_wait, due_at: @later}}}

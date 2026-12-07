@@ -19,10 +19,10 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
   defp issue(identifier, state), do: %Issue{id: "issue-#{identifier}", identifier: identifier, title: "Add the export", description: "Export the table", state: state}
 
-  defp start_run(issue, run_id) do
+  defp start_run(issue, run_id, recipient \\ nil, opts \\ []) do
     Task.async(fn ->
       try do
-        AgentRunner.run(on_ticket_record(issue), nil, run_id: run_id)
+        AgentRunner.run(on_ticket_record(issue), recipient, [run_id: run_id] ++ opts)
       catch
         :exit, reason -> {:exited, reason}
       end
@@ -45,11 +45,29 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     end
   end
 
-  test "a run waiting on CI for its head ends as the orchestrator retries after CI" do
+  test "a run whose end waits on CI for its head ends: its ticket's gate holds it, not the run" do
     task = start_run(issue("TP-CI", "In Progress"), "run-ci")
     assert_receive {:host_dispatched, "run-ci", _ticket, :implementation, _spec}, 5_000
 
     :ok = HostRun.notify_end("run-ci", {:awaiting, "sha-head", "CI runs on the run's head"})
-    assert Task.await(task, 5_000) == {:exited, {:ci_pending, %{sha: "sha-head", runs: []}}}
+    assert Task.await(task, 5_000) == :ok
+  end
+
+  test "a run's claim of a Todo ticket Linear rate-limits tells the orchestrator it waits, then goes to its host" do
+    rate_limited = {:error, {:linear_rate_limited, 1_791_000_030_000}}
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [rate_limited])
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result) end)
+    parent = self()
+    linear_retry_opts = [now_ms_fun: fn -> 1_791_000_000_000 end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]
+
+    task = start_run(issue("TP-CLAIM", "Todo"), "run-claim", self(), linear_retry_opts: linear_retry_opts)
+
+    # The orchestrator hears of the wait before the run goes to its host, so its stall check holds off.
+    assert_receive {:linear_wait, "issue-TP-CLAIM", 30_000}, 5_000
+    assert_receive {:linear_wait_slept, 30_000}
+    assert_receive {:host_dispatched, "run-claim", _ticket, :implementation, _spec}, 5_000
+
+    :ok = HostRun.notify_end("run-claim", :decided)
+    assert Task.await(task, 5_000) == :ok
   end
 end
