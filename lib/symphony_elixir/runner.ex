@@ -24,7 +24,7 @@ defmodule SymphonyElixir.Runner do
   cannot be written) is a run that could not start.
   """
 
-  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, Walk}
+  alias SymphonyElixir.Runner.{DesktopJobs, ReportBuffer, RunApiClient, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path>"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Runner do
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )
 
-      walk_options = [run_token: read_run_token] ++ Keyword.get(options, :walk_options, [])
+      walk_options = [run_token: read_run_token, desktop_socket: DesktopJobs.socket_path(control_path)] ++ Keyword.get(options, :walk_options, [])
       walk = Keyword.get(options, :walk, fn spec -> Walk.run(spec, walk_options) end)
 
       result =

@@ -335,7 +335,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
       run_token: nil,
       report_buffer: context.names.buffer,
       run_api: context.names.client,
-      answers: context.names.answers
+      answers: context.names.answers,
+      # No host agent serves one here: the Window tests step would run in the QA VM.
+      desktop_socket: Path.join(context.root, "desktop.sock")
     ]
   end
 

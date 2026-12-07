@@ -94,6 +94,7 @@ defmodule SymphonyElixir.QaDriverTest do
       ship: &unpack/2,
       put: &put_copy/3,
       tunnel: fn _ports -> open_tunnel() end,
+      hold_desktop: fn -> {:ok, nil} end,
       cleanup: fn dir -> File.rm_rf!(dir) && :ok end
     }
   end
@@ -386,6 +387,41 @@ defmodule SymphonyElixir.QaDriverTest do
       assert %{tunnel: tunnel} = :sys.get_state(driver)
       assert is_port(tunnel)
       assert QaDriver.host_ports(nil) == {:ok, []}
+    end
+
+    test "takes the QA host's desktop lock with the VM and gives it back when the pass ends, or says it stayed busy", %{worktree: worktree} do
+      test = self()
+
+      hold = fn ->
+        desktop = Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, args: ["-c", "exec 2>/dev/null; read line; exit 3"]])
+        send(test, {:desktop, desktop})
+        {:ok, desktop}
+      end
+
+      driver = start_driver(worktree, host: Map.put(host(), :hold_desktop, hold))
+      assert :ok = QaDriver.take_vm(driver, ticket: "TP-1")
+      assert_received {:desktop, desktop}
+      # Taken once a pass: a second ask keeps the one held.
+      assert :ok = QaDriver.take_vm(driver, ticket: "TP-1")
+      refute_received {:desktop, _again}
+      QaDriver.stop(driver)
+      assert Port.info(desktop) == nil
+
+      # A lock session that ends during the pass is dropped, not given back twice.
+      driver = start_driver(worktree, host: Map.put(host(), :hold_desktop, hold))
+      assert :ok = QaDriver.take_vm(driver, ticket: "TP-1")
+      assert_received {:desktop, desktop}
+
+      assert capture_log(fn ->
+               Port.command(desktop, "end\n")
+               wait_until(fn -> :sys.get_state(driver).desktop == nil end)
+             end) =~ "lost the QA host's desktop lock status=3"
+
+      QaDriver.stop(driver)
+
+      busy = fn -> {:error, "Desktop busy for 30 min"} end
+      driver = start_driver(worktree, host: Map.put(host(), :hold_desktop, busy))
+      assert {:error, {:qa_host_desktop_busy, "Desktop busy for 30 min"}} = QaDriver.take_vm(driver, ticket: "TP-1")
     end
 
     test "lists the qa tools and needs a driver" do
@@ -2768,6 +2804,7 @@ defmodule SymphonyElixir.QaDriverTest do
         helper: fn dir -> send(test, {:helper, dir}) && {:ok, @helper} end,
         appearance_library: fn dir -> send(test, {:appearance_library, dir}) && {:ok, dir <> "/appearance/symphony-qa-appearance.dylib"} end,
         tunnel: fn ports -> send(test, {:tunnel, ports}) && Map.get(overrides, :tunnel, &open_tunnel/0).() end,
+        hold_desktop: fn -> {:ok, nil} end,
         cleanup: fn dir -> send(test, {:cleanup, dir}) && :ok end
       })
     end

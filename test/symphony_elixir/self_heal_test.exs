@@ -143,6 +143,7 @@ defmodule SymphonyElixir.SelfHealTest do
         {{:qa_host_missing_tool, ["go"]}, "worker_host"},
         {{:qa_worker, "qa_worker_unsafe"}, "worker_host"},
         {{:qa_host_tool_check_failed, "exit status 255"}, "worker_host"},
+        {{:qa_host_desktop_busy, "Desktop busy for 30 min"}, "worker_host"},
         {"no QA playbook applies to this change", "qa_playbook"},
         {"QA cannot run on the remote worker \"worker-1\"", "worker_host"},
         {"something else entirely", "qa_environment"},

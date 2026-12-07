@@ -811,6 +811,35 @@ defmodule SymphonyElixir.QaDriverRemoteTest do
       assert {:error, {:failed, ":ssh_not_found"}} = Remote.tunnel(ssh_host, [50_001])
     end
 
+    test "hold_desktop holds the desktop lock the host agent's desktop jobs take, until its port closes", %{root: root, ssh_host: ssh_host} do
+      lock = Path.join(root, "symphony-desktop.lock")
+      assert {:ok, held} = Remote.hold_desktop(ssh_host, lock_file: lock)
+      assert File.read!(lock) =~ "pid="
+
+      # A second holder (a desktop job's) waits; here past its wait, so it is refused and says why.
+      assert {:error, message} = Remote.hold_desktop(ssh_host, lock_file: lock, wait_minutes: 0.01)
+      assert message =~ "the QA host's desktop lock was not taken (exit 75)"
+      assert message =~ "Desktop busy"
+
+      # Free again once the first session ends: the next holder waits out the moment that takes.
+      Port.close(held)
+      assert {:ok, again} = Remote.hold_desktop(ssh_host, lock_file: lock, wait_minutes: 0.1)
+      Port.close(again)
+    end
+
+    test "hold_desktop reports a failed session, a host that never answers and no ssh", %{root: root, ssh_host: ssh_host} do
+      System.put_env("QA_FAKE_SSH_MODE", "fail")
+      %{hold_desktop: hold} = Remote.host(ssh_host)
+      assert {:error, message} = hold.()
+      assert message =~ "(exit 255): ssh: connect to host qa-vm port 22: Connection refused"
+
+      System.put_env("QA_FAKE_SSH_MODE", "hang")
+      assert {:error, "the QA host's desktop lock was not taken within 200 ms"} = Remote.hold_desktop(ssh_host, timeout_ms: 200)
+
+      System.put_env("PATH", Path.join(root, "empty"))
+      assert {:error, ":ssh_not_found"} = Remote.hold_desktop(ssh_host)
+    end
+
     test "cleanup removes only run directories", %{root: root, ssh_host: ssh_host} do
       assert :ok = Remote.cleanup(ssh_host, root)
       assert File.dir?(root)

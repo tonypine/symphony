@@ -389,6 +389,7 @@ defmodule SymphonyElixir.QaAgentTest do
     vm = %{
       prepare: fn _operator_home, _canary -> File.mkdir_p!(run_dir) && {:ok, run_dir} end,
       tunnel: fn _ports -> {:ok, Port.open({:spawn, "cat"}, [:binary])} end,
+      hold_desktop: fn -> {:ok, nil} end,
       ship: fn _tar, dest -> File.mkdir_p!(dest) end,
       put: fn local, dir, name ->
         dest = Path.join([dir, "files", name])
@@ -812,6 +813,7 @@ defmodule SymphonyElixir.QaAgentTest do
             {:qa_host_tunnel_failed, "ssh exited with status 255"},
             {:qa_host_missing_tool, ["go", "pg_ctl"]},
             {:qa_host_tool_check_failed, "exit status 255: Connection refused"},
+            {:qa_host_desktop_busy, "Desktop busy for 30 min"},
             {:qa_browser_mcp_unavailable, :no_npx},
             {:qa_browser_mcp_unavailable, "@playwright/mcp"},
             {:qa_browser_mcp_invalid, "command is required"},
@@ -838,6 +840,7 @@ defmodule SymphonyElixir.QaAgentTest do
                "the tunnel that forwards QA_HOST_PORTS" <> _,
                "qa_host_missing_tool: go, pg_ctl: the QA host has no `go`, `pg_ctl` on the build's PATH" <> missing_tool,
                "qa_host_tool_check_failed: could not check the QA host" <> _,
+               "qa_host_desktop_busy: the QA host's desktop stayed in use by a coding run's desktop job: Desktop busy for 30 min",
                "`npx` (Node.js) is not on Symphony's PATH" <> _,
                "`@playwright/mcp` is not installed on the Symphony host" <> _,
                "`auto_review.playbooks.web.browser_mcp` is invalid: command is required",
@@ -1998,6 +2001,7 @@ defmodule SymphonyElixir.QaAgentTest do
         kill: fn _pid -> :ok end,
         prepare: fn _operator_home, _canary -> {:ok, "/Users/qa/.symphony-qa/runs/run.abc"} end,
         tunnel: fn _ports -> {:ok, Port.open({:spawn, "cat"}, [:binary])} end,
+        hold_desktop: fn -> {:ok, nil} end,
         ship: fn _tar, dest -> send(test, {:qa_host_shipped, dest}) && :ok end,
         cleanup: fn dir -> send(test, {:qa_host_cleanup, dir}) && :ok end
       }
@@ -2262,6 +2266,7 @@ defmodule SymphonyElixir.QaAgentTest do
           {:ok, {"symphony-qa-missing-tool:go\nsymphony-qa-tools:checked\n", 0}}
         end,
         tunnel: fn _ports -> {:ok, nil} end,
+        hold_desktop: fn -> {:ok, nil} end,
         cleanup: fn _dir -> :ok end
       }
 

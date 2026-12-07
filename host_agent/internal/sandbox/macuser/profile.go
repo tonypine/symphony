@@ -15,23 +15,56 @@ var profileTemplate string
 var profileText = template.Must(template.New("seatbelt").Funcs(template.FuncMap{"q": quote}).Parse(profileTemplate))
 
 // Profile is what a sandbox's Seatbelt profile says: the home (read and written), the other paths
-// read and written, the proxy's port on the loopback, and, for the runner, its control folder (where
-// it listens) and the desktop jobs' socket; for a desktop job, the loopback open.
+// read (and started from) and written, the Mach services reached, the proxy's port on the loopback,
+// and, for the runner, its control folder (where it listens) and the desktop jobs' socket.
 type Profile struct {
 	Home          string
 	Reads         []string
 	Writes        []string
+	Services      []string
 	ControlDir    string
 	DesktopSocket string
 	ProxyPort     int
-	Loopback      bool
+}
+
+// runnerServices are the Mach services a runner and the tools it starts reach: users and groups,
+// notifications, logging, preferences, certificate trust (TLS through the proxy) and the
+// per-user temporary folder. None starts, opens or reads anything for the sandbox.
+var runnerServices = []string{
+	"com.apple.system.opendirectoryd.libinfo",
+	"com.apple.system.opendirectoryd.membership",
+	"com.apple.system.DirectoryService.libinfo_v1",
+	"com.apple.system.notification_center",
+	"com.apple.system.logger",
+	"com.apple.logd",
+	"com.apple.logd.events",
+	"com.apple.diagnosticd",
+	"com.apple.cfprefsd.daemon",
+	"com.apple.cfprefsd.agent",
+	"com.apple.trustd",
+	"com.apple.trustd.agent",
+	"com.apple.bsd.dirhelper",
+}
+
+// desktopServices are what a desktop job reaches besides: the simulators, the test manager that
+// launches a UI test's runner and the app under test (outside the job's profile), the file type
+// map xcodebuild reads (lsd.mapdb: read only; opening and launching go through
+// launchservicesd and lsd.modifydb, still denied), file events, and the power assertion
+// xcodebuild takes so the Mac does not sleep during a test.
+var desktopServices = []string{
+	"com.apple.CoreSimulator.CoreSimulatorService",
+	"com.apple.testmanagerd",
+	"com.apple.testmanagerd.control",
+	"com.apple.lsd.mapdb",
+	"com.apple.FSEvents",
+	"com.apple.PowerManagement.control",
 }
 
 // Render is profile's Seatbelt text. A path with a quote, a backslash or a line break is refused.
 func Render(profile Profile) (string, error) {
 	profile.Reads = append([]string{profile.Home}, profile.Reads...)
 	profile.Writes = append([]string{profile.Home}, profile.Writes...)
-	paths := append(append([]string{profile.ControlDir, profile.DesktopSocket}, profile.Reads...), profile.Writes...)
+	paths := append(append(append([]string{profile.ControlDir, profile.DesktopSocket}, profile.Reads...), profile.Writes...), profile.Services...)
 	for _, path := range paths {
 		if strings.ContainsAny(path, "\"\\\n\r") {
 			return "", errors.New("a sandbox path holds a quote, a backslash or a line break")
@@ -53,7 +86,7 @@ func quote(path string) string { return `"` + path + `"` }
 // Xcode, Homebrew's tools, the runner's release and mise's shared installs.
 func systemReads(runnerRoot, miseShared string) []string {
 	paths := []string{
-		"/usr", "/bin", "/sbin", "/System", "/private/etc", "/dev",
+		"/usr", "/bin", "/sbin", "/System", "/private/etc",
 		"/private/var/db/timezone", "/private/var/select", "/private/var/db/xcode_select_link",
 		"/Library/Developer", "/Library/Apple", "/Library/Preferences/com.apple.dt.Xcode.plist", "/Applications/Xcode.app", "/opt/homebrew",
 		runnerRoot, miseShared,

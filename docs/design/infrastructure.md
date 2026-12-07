@@ -278,10 +278,15 @@ again is done once started, a new run waits while another runner of its ticket i
 driver reports no slots.
 
 On macOS (`sandbox/macuser`) a sandbox is a user, `symphony-run-<ticket>`: hidden, not an admin, no
-password and no shell; its home (0700) is the workspace, shared by ACL with the console user for desktop
-jobs. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
+password and no shell, with a primary group of its own (its uid's number; never `staff`, and a number
+another group holds makes no sandbox); its home (0700) is the workspace, shared by ACL with the console
+user for desktop jobs. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
 `as-user` helper drops to the user), under `taskpolicy -c utility` and a Seatbelt profile
-(`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders) that reads
+(`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders). The profile
+denies by default: it starts processes only from what it reads, reaches a short list of Mach services
+(directory, logging, preferences read, certificate trust, the temporary folder), so no launchd job
+(`launchctl submit`), no LaunchServices (`open`), no Apple Events (`osascript`) and no securityd (the
+keychains), and it reads
 nothing outside the home, the system and developer tools (`/usr`, `/System`, `/Library/Apple`,
 `/Library/Developer`, the Xcode bundle `xcode-select` points into, Homebrew), the runner's release and
 mise's shared installs, writes nothing outside the home and the user's own temporary folders under
@@ -290,13 +295,20 @@ egress proxy listener on `127.0.0.1` (one listener per sandbox, with the sandbox
 sandbox connects from the loopback) and listens only in its control folder. Limits of the kind: the
 CPU limit is a scheduling clamp, not a count of cores, and memory is left to macOS. Credentials reach
 the runner only through the environment the agent starts `launchctl` with, never a command line or a
-file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `symphony-run-*` user) and
-its home. A command that needs the desktop is a **desktop job**: the runner posts
-`{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket; the agent
-runs it as the console user, in a folder of the sandbox's home, under the sandbox's profile opened to
-that user's developer folders and the loopback, one at a time under the host's desktop lock, a
-flock(2) on `/var/run/symphony-desktop.lock` that `scripts/ci/desktop-lock.sh` takes too
-(`DESKTOP_LOCK_FILE`), and answers its output and status. A macOS host runs no environments: a
+file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `symphony-run-*` user), its
+group and its home. A command that needs the desktop is a **desktop job**: the runner posts
+`{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket
+(`SymphonyElixir.Runner.DesktopJobs`: the runner does this for the Window tests step, by its kind, when
+the socket exists; nothing in the manifest marks it). The agent runs only the tools a window test needs,
+by absolute path (`xcodebuild`, `xcrun simctl` or `xctrace`, `swift test`; no shell or interpreter:
+anything else is refused, 422, and the step stops on its question), as the console user, in a folder of
+the sandbox's home (links followed first), under the same deny-default profile opened to that user's
+`Library/Developer` (written: DerivedData only) and SwiftPM cache, the simulators, the test manager,
+the power assertion and pseudo terminals xcodebuild needs, and its own sandbox's proxy port only. Jobs
+run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphony-desktop.lock` (the
+agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
+a QA pass on that host holds it for its whole pass and a Window tests step in the QA VM while it runs
+(`SymphonyElixir.QaDriver.Remote.hold_desktop/2`). The agent answers the job's output and status. A macOS host runs no environments: a
 manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated

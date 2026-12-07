@@ -111,6 +111,7 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
         :ok
       end
     }
+    |> Map.merge(Map.take(overrides, [:hold_desktop]))
   end
 
   defp built(sha), do: %{status: :ready, app: @app, sha: sha}
@@ -405,6 +406,56 @@ defmodule SymphonyElixir.PhaseSteps.WindowTestsTest do
       assert [%{outcome: "paused"} = paused] = completed()
       assert output(paused) =~ "fine again\n(passed)"
       assert output(paused) =~ "(could not run: the change touches what a window test covers that is off in the QA VM"
+    end
+
+    test "a remote run on a macOS host runs the tests as the host's desktop jobs, with no QA VM", ctx do
+      commit!(ctx.repo, %{"macos/Tests/pass-test.sh" => "echo desktop\n"})
+      test = self()
+
+      jobs = fn
+        %{workspace: workspace}, [%{script: "macos/Tests/pass-test.sh"}], deadline when is_integer(deadline) ->
+          send(test, {:desktop_jobs, workspace})
+          {:done, "Window tests as desktop jobs of this host, from macos/\n(passed)\n", 0}
+      end
+
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/Tests/pass-test.sh"], desktop_jobs: jobs))
+      assert_received {:desktop_jobs, workspace}
+      assert workspace == ctx.repo
+      refute_received {:built, _sha}
+      assert [%{outcome: "passed"} = passed] = completed()
+      assert output(passed) =~ "Window tests as desktop jobs of this host"
+
+      refused = fn _context, _tests, _deadline -> {:could_not_run, "the host does not run the breakable test as a desktop job: not allowed", ""} end
+      change_flaky!(ctx, "echo fine\n")
+      assert {:paused, %{id: "window_tests"}, question_id} = walk(context(ctx, ["macos/Tests/flaky-test.sh"], desktop_jobs: refused))
+      assert %{why: why} = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
+      assert why =~ "the host does not run the breakable test as a desktop job: not allowed"
+    end
+
+    test "the tests run while the QA VM's own desktop lock is held, and give it back when they end", ctx do
+      commit!(ctx.repo, %{"macos/Tests/pass-test.sh" => "echo held\n"})
+      test = self()
+
+      hold = fn ->
+        desktop = Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, args: ["-c", "read line"]])
+        send(test, {:desktop, desktop})
+        {:ok, desktop}
+      end
+
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/Tests/pass-test.sh"], opts(ctx, %{host: %{hold_desktop: hold}})))
+      assert_received {:desktop, desktop}
+      assert_received {:vm_cmd, "sh Tests/pass-test.sh", _vm_opts}
+      assert Port.info(desktop) == nil
+    end
+
+    test "a QA VM whose desktop a coding run's desktop job keeps holds the run on a question, with nothing run", ctx do
+      change_flaky!(ctx, "echo fine\n")
+      busy = %{hold_desktop: fn -> {:error, "the QA host's desktop lock was not taken (exit 75): Desktop busy for 30 min"} end}
+
+      assert {:paused, %{id: "window_tests"}, question_id} = walk(context(ctx, ["macos/Tests/flaky-test.sh"], opts(ctx, %{host: busy})))
+      assert %{why: why} = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
+      assert why =~ "the QA VM's desktop stayed in use by a coding run's desktop job"
+      refute_received {:vm_cmd, _command, _opts}
     end
 
     test "an unreachable QA VM holds the run on a question, with nothing run and nothing pushed", ctx do

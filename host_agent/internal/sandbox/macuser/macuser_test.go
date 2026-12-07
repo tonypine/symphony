@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -33,12 +35,22 @@ mkdir -p "$state/users"
 case "$tool" in
 id)
   [ -f "$state/users/$2" ] || { echo "id: $2: no such user" >&2; exit 1; }
-  case "$1" in -u) cat "$state/users/$2" ;; -g) echo 20 ;; esac
+  case "$1" in -u) cat "$state/users/$2" ;; -g) cat "$state/users/$2.gid" 2> /dev/null || echo 20 ;; esac
   exit 0 ;;
 sysadminctl)
   case "$1" in
   -addUser) echo 501 > "$state/users/$2" ;;
-  -deleteUser) rm -f "$state/users/$2" ;;
+  -deleteUser) rm -f "$state/users/$2" "$state/users/$2.gid" ;;
+  esac
+  exit 0 ;;
+dscl)
+  mkdir -p "$state/groups"
+  case "$2 $3" in
+  "-read /Groups/"*) [ -f "$state/groups/${3#/Groups/}" ] || exit 56 ;;
+  "-search /Groups") cat "$state/groups-taken" 2> /dev/null ;;
+  "-create /Groups/"*) touch "$state/groups/${3#/Groups/}" ;;
+  "-delete /Groups/"*) rm -f "$state/groups/${3#/Groups/}" ;;
+  "-create /Users/"*) [ "$4" = PrimaryGroupID ] && echo "$5" > "$state/users/${3#/Users/}.gid" ;;
   esac
   exit 0 ;;
 stat) echo admin; exit 0 ;;
@@ -164,11 +176,15 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -create /Users/" + user + " IsHidden 1",
 		"dscl . -delete /Users/" + user + " AuthenticationAuthority",
 		"dscl . -create /Users/" + user + " Password *",
-		"chown -h 501:20 " + home,
+		// A group of its own, numbered as the user, is its primary group: not staff, every account's.
+		"dscl . -search /Groups PrimaryGroupID 501",
+		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
+		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
+		"chown -h 501:501 " + home,
 		"chmod +a user:admin allow " + homeRights + " " + home,
 		"chmod +a user:" + user + " allow " + homeRights + " " + home,
-		"chown -h 501:20 " + filepath.Join(f.driver.ControlRoot, ticket),
-		"chown -h 501:20 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
+		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
+		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -223,7 +239,7 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	folders := `(subpath "` + resolve("/var/folders") + `")`
 	if !strings.Contains(string(profile), `(subpath "/Library/Preferences/com.apple.dt.Xcode.plist")`) ||
 		!strings.Contains(string(profile), `(subpath "/Library/Apple")`) ||
-		!strings.Contains(string(profile), `(subpath "/dev") `+folders) {
+		!strings.Contains(string(profile), `(allow file-write* (subpath "`+resolve(filepath.Join(f.driver.HomeRoot, user))+`") `+folders) {
 		t.Fatalf("profile %s", profile)
 	}
 
@@ -245,17 +261,17 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 	text, err := Render(Profile{
 		Home: "/Users/symphony-run-x", ControlDir: "/private/var/run/symphony/x", DesktopSocket: "/private/var/run/symphony/x/desktop.sock",
-		ProxyPort: 41001, Reads: []string{"/usr", "/opt/symphony/runner"},
+		ProxyPort: 41001, Reads: []string{"/usr", "/opt/symphony/runner"}, Services: []string{"com.apple.logd"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`(deny file-read* file-write* (subpath "/"))`,
-		`(subpath "/Users/symphony-run-x")`,
-		`(subpath "/opt/symphony/runner")`,
-		`(deny network*)`,
-		`(allow network-outbound (remote tcp "localhost:41001"))`,
+		"(deny default)",
+		`(allow process-exec (literal "/") (subpath "/Users/symphony-run-x") (subpath "/usr") (subpath "/opt/symphony/runner"))`,
+		`(allow file-write* (subpath "/Users/symphony-run-x"))`,
+		`(allow mach-lookup (global-name "com.apple.logd"))`,
+		`(allow network-outbound (remote tcp "localhost:41001") (literal "/private/var/run/syslog"))`,
 		`(allow network-bind network-inbound (local unix-socket (subpath "/private/var/run/symphony/x")))`,
 		`(allow network-outbound (remote unix-socket (path-literal "/private/var/run/symphony/x/desktop.sock")))`,
 	} {
@@ -263,7 +279,7 @@ func TestTheProfileRendersTheHomeAndDeniesEverythingElse(t *testing.T) {
 			t.Fatalf("no %s in\n%s", want, text)
 		}
 	}
-	for _, refused := range []string{`(subpath "/Users")`, `"/Users/admin`, `localhost:*`} {
+	for _, refused := range []string{`(subpath "/Users")`, `"/Users/admin`, `localhost:*`, "(allow default)", "(allow job-creation", "(allow lsopen", "(allow appleevent"} {
 		if strings.Contains(text, refused) {
 			t.Fatalf("%s in\n%s", refused, text)
 		}
@@ -288,27 +304,46 @@ func TestSeatbeltLetsTheHomeBeReadAndNothingBesideIt(t *testing.T) {
 	_ = os.MkdirAll(beside, 0o700)
 	_ = os.WriteFile(filepath.Join(home, "mine"), []byte("mine\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(beside, "sentinel"), []byte("not yours\n"), 0o600)
-	text, err := Render(Profile{Home: home, ProxyPort: 41001, Reads: systemReads("/nowhere", "/nowhere")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile := filepath.Join(root, "profile.sb")
-	_ = os.WriteFile(profile, []byte(text), 0o644)
-	run := func(argv ...string) (string, error) {
-		output, err := exec.Command("/usr/bin/sandbox-exec", append([]string{"-f", profile}, argv...)...).CombinedOutput()
-		return string(output), err
-	}
-	if output, err := run("/bin/cat", filepath.Join(home, "mine")); err != nil || output != "mine\n" {
-		t.Fatalf("the home's file: %q %v", output, err)
-	}
-	if output, err := run("/bin/cat", filepath.Join(beside, "sentinel")); err == nil || strings.Contains(output, "not yours") {
-		t.Fatalf("the file beside the home was read: %q", output)
-	}
-	if output, err := run("/bin/sh", "-c", "echo x > "+filepath.Join(beside, "written")); err == nil {
-		t.Fatalf("a file beside the home was written: %q", output)
-	}
-	if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", "22"); err == nil {
-		t.Fatalf("the loopback's port 22 was reached: %q", output)
+	// The runner's profile, and a desktop job's, with its services.
+	for kind, services := range map[string][]string{"runner": runnerServices, "desktop job": append(slices.Clone(runnerServices), desktopServices...)} {
+		text, err := Render(Profile{Home: home, ProxyPort: 41001, Reads: systemReads("/nowhere", "/nowhere"), Services: services})
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile := filepath.Join(root, "profile.sb")
+		_ = os.WriteFile(profile, []byte(text), 0o644)
+		run := func(argv ...string) (string, error) {
+			output, err := exec.Command("/usr/bin/sandbox-exec", append([]string{"-f", profile}, argv...)...).CombinedOutput()
+			return string(output), err
+		}
+		if output, err := run("/bin/sh", "-c", "cat "+filepath.Join(home, "mine")+" && echo x > "+filepath.Join(home, "written")); err != nil || output != "mine\n" {
+			t.Fatalf("%s: the home's file: %q %v", kind, output, err)
+		}
+		if output, err := run("/bin/cat", filepath.Join(beside, "sentinel")); err == nil || strings.Contains(output, "not yours") {
+			t.Fatalf("%s: the file beside the home was read: %q", kind, output)
+		}
+		if output, err := run("/bin/sh", "-c", "echo x > "+filepath.Join(beside, "written")); err == nil {
+			t.Fatalf("%s: a file beside the home was written: %q", kind, output)
+		}
+		if output, err := run("/usr/bin/nc", "-z", "-w", "2", "127.0.0.1", "22"); err == nil {
+			t.Fatalf("%s: the loopback's port 22 was reached: %q", kind, output)
+		}
+		// Nothing starts outside the profile: no launchd job, no app, no Apple Event, no keychain.
+		label := "com.symphony.sandbox-test." + strconv.Itoa(os.Getpid())
+		t.Cleanup(func() { _ = exec.Command("/bin/launchctl", "remove", label).Run() })
+		for _, escape := range [][]string{
+			{"/bin/launchctl", "submit", "-l", label, "--", "/usr/bin/touch", filepath.Join(beside, "escaped")},
+			{"/usr/bin/open", "-g", "-a", "/System/Applications/Calculator.app"},
+			{"/usr/bin/osascript", "-e", `tell application "Finder" to count windows`},
+			{"/usr/bin/security", "find-generic-password", "-s", "symphony-sandbox-test-none", "-w"},
+		} {
+			if output, err := run(escape...); err == nil {
+				t.Fatalf("%s: %v ran: %q", kind, escape, output)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(beside, "escaped")); err == nil {
+			t.Fatalf("%s: a launchd job ran outside the profile", kind)
+		}
 	}
 }
 
@@ -332,13 +367,13 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	if len(matches) != 1 {
 		t.Fatalf("spec files %v", matches)
 	}
-	want := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 20 -- " + f.driver.Tools.Taskpolicy + " -c utility " +
+	want := "launchctl asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.Taskpolicy + " -c utility " +
 		f.driver.Tools.SandboxExec + " -f " + filepath.Join(f.driver.ControlRoot, ticket+".sb") +
 		" /opt/symphony/runner/bin/symphony_runner start --spec " + matches[0] + " --control " + filepath.Join(f.driver.ControlRoot, ticket, "control.sock")
 	if launch != want {
 		t.Fatalf("launch\n%s\nwant\n%s", launch, want)
 	}
-	if !contains(argv, "chown -h 501:20 "+matches[0]) {
+	if !contains(argv, "chown -h 501:501 "+matches[0]) {
 		t.Fatalf("the spec is not the user's: %v", argv)
 	}
 	if info, _ := os.Stat(matches[0]); info.Mode().Perm() != 0o600 {
@@ -478,7 +513,7 @@ func TestRemoveCancelsTheRunnerAndDeletesTheUserAndItsHome(t *testing.T) {
 		t.Fatalf("cancel %q", line)
 	}
 	argv := f.argv(t)
-	for _, want := range []string{"pkill -KILL -U 501", "sysadminctl -deleteUser " + user} {
+	for _, want := range []string{"pkill -KILL -U 501", "sysadminctl -deleteUser " + user, "dscl . -delete /Groups/" + user} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in %v", want, argv)
 		}
@@ -516,6 +551,20 @@ func TestOnlyASandboxUserIsEverDeleted(t *testing.T) {
 	}
 }
 
+// A group number another group has is never shared: the sandbox is not made.
+func TestAUserWhoseGroupNumberIsTakenIsNotMadeASandbox(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(filepath.Join(f.state, "groups-taken"), []byte("someone\t\tPrimaryGroupID = (\n    501\n)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.Create(context.Background(), spec(t)); err == nil || !strings.Contains(err.Error(), "group 501") {
+		t.Fatalf("made: %v", err)
+	}
+	if contains(f.argv(t), "dscl . -create /Users/"+user+" PrimaryGroupID 501") {
+		t.Fatal("the user joined another's group")
+	}
+}
+
 func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
@@ -540,20 +589,54 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	}
 	status, result := post(`{"argv":["xcodebuild","test"],"cwd":"` + home + `/repo","timeout":60}`)
 	want := "desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + f.driver.Tools.SandboxExec + " -f " +
-		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb") + " xcodebuild test\n"
+		filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb") + " /usr/bin/xcodebuild test\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
 	}
+	// The console user's developer tools are read and its derived data written; nothing else of
+	// its home, no other loopback port than the sandbox's proxy, and the simulators' and test
+	// manager's services besides the runner's.
 	profile, err := os.ReadFile(filepath.Join(f.driver.ControlRoot, ticket+"@desktop-admin.sb"))
-	if err != nil || !strings.Contains(string(profile), `(subpath "`+filepath.Join(f.driver.HomeRoot, "admin", "Library", "Developer")+`")`) {
-		t.Fatalf("desktop profile %v\n%s", err, profile)
+	library := filepath.Join(f.driver.HomeRoot, "admin", "Library")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"(deny default)",
+		`(subpath "` + filepath.Join(library, "Developer") + `")`,
+		`(allow file-write* (subpath "` + resolve(home) + `") (subpath "` + resolve("/var/folders") + `") (subpath "` + filepath.Join(library, "Developer", "Xcode", "DerivedData") + `") (subpath "` + filepath.Join(library, "Caches", "org.swift.swiftpm") + `"))`,
+		`(global-name "com.apple.CoreSimulator.CoreSimulatorService")`,
+		`(global-name "com.apple.PowerManagement.control")`,
+		"(allow pseudo-tty)",
+	} {
+		if !strings.Contains(string(profile), want) {
+			t.Fatalf("no %s in\n%s", want, profile)
+		}
+	}
+	for _, refused := range []string{filepath.Join(library, "Preferences"), filepath.Join(library, "Caches") + `"`, filepath.Join(library, "Caches", "com."), `"/Library"`, `"/Applications"`, "localhost:*"} {
+		if strings.Contains(string(profile), refused) {
+			t.Fatalf("%s in\n%s", refused, profile)
+		}
 	}
 	env, _ := os.ReadFile(filepath.Join(f.state, "env"))
 	if !strings.Contains(string(env), "HOME="+filepath.Join(f.driver.HomeRoot, "admin")+"\n") || !strings.Contains(string(env), "USER=admin\n") {
 		t.Fatalf("env %s", env)
 	}
-	for _, cwd := range []string{"/Users/admin", home + "/../admin", f.driver.HomeRoot} {
-		if status, _ := post(`{"argv":["ls"],"cwd":"` + cwd + `","timeout":60}`); status != http.StatusUnprocessableEntity {
+	// The tools a window test runs, by name or path; no shell, interpreter or other tool.
+	for _, argv := range []string{`["/usr/bin/xcodebuild","-scheme","App","test"]`, `["xcrun","simctl","list"]`, `["swift","test"]`} {
+		if status, result := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`); status != http.StatusOK {
+			t.Fatalf("%s: %d %+v", argv, status, result)
+		}
+	}
+	for _, argv := range []string{`["sh","-c","id"]`, `["/bin/sh"]`, `["python3","-I","t.py"]`, `["xcrun","clang"]`, `["xcrun"]`, `["swift","build"]`, `["/tmp/xcodebuild"]`, `["ls"]`} {
+		if status, _ := post(`{"argv":` + argv + `,"cwd":"` + home + `/repo","timeout":60}`); status != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: %d", argv, status)
+		}
+	}
+	// A folder outside the home, by its path or by a link in the home, is refused.
+	_ = os.Symlink(filepath.Join(f.driver.HomeRoot, "admin"), filepath.Join(home, "out"))
+	for _, cwd := range []string{"/Users/admin", home + "/../admin", f.driver.HomeRoot, home + "/out", home + "/none"} {
+		if status, _ := post(`{"argv":["xcodebuild"],"cwd":"` + cwd + `","timeout":60}`); status != http.StatusUnprocessableEntity {
 			t.Fatalf("cwd %s: %d", cwd, status)
 		}
 	}

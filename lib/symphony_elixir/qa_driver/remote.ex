@@ -100,6 +100,14 @@ defmodule SymphonyElixir.QaDriver.Remote do
   # marker means every forward is listening.
   @tunnel_script ~s(printf 'symphony-qa-tunnel:open\\n'; exec cat > /dev/null)
 
+  # The desktop lock the QA host's coding-run desktop jobs take too (the host agent's
+  # `internal/desktop`): Symphony's CI wrapper, run there through `bash`.
+  @desktop_lock_path Path.expand("../../../scripts/ci/desktop-lock.sh", __DIR__)
+  @external_resource @desktop_lock_path
+  @desktop_lock_script File.read!(@desktop_lock_path)
+  @desktop_lock_file "/var/run/symphony-desktop.lock"
+  @desktop_held "symphony-qa-desktop:held"
+
   @kill_script """
   kill -TERM "$1" 2>/dev/null || exit 0
   i=0
@@ -125,6 +133,7 @@ defmodule SymphonyElixir.QaDriver.Remote do
       ship: &ship(ssh_host, &1, &2),
       put: &put(ssh_host, &1, &2, &3),
       tunnel: &tunnel(ssh_host, &1),
+      hold_desktop: fn -> hold_desktop(ssh_host) end,
       cleanup: &cleanup(ssh_host, &1)
     }
   end
@@ -252,6 +261,54 @@ defmodule SymphonyElixir.QaDriver.Remote do
       max(deadline - System.monotonic_time(:millisecond), 0) ->
         Port.close(port)
         {:error, {:failed, "the QA host did not open the forwards within #{timeout_ms} ms"}}
+    end
+  end
+
+  @doc """
+  Takes the QA host's desktop lock, the flock(2) on `/var/run/symphony-desktop.lock` that
+  `scripts/ci/desktop-lock.sh` holds and the host agent's desktop jobs (a coding run's window
+  tests on that host) take too, so a QA pass and a job never drive the desktop at once. Waits for
+  it while a job holds it. Returns once it is held; the returned port belongs to the caller, and
+  closing it gives the lock back (the QA host's end sees its stdin close), as does the session
+  ending however it ends.
+
+  `{:error, message}` when the lock was not free within `:wait_minutes` (30 by default) or the
+  session failed. `opts`: `:wait_minutes`, `:limit_minutes` (how long it is held at most, 240 by
+  default), and, for tests, `:lock_file` and `:timeout_ms` (how long to wait for the lock to be
+  held, the wait and 30 seconds by default).
+  """
+  @spec hold_desktop(String.t(), keyword()) :: {:ok, port()} | {:error, String.t()}
+  def hold_desktop(ssh_host, opts \\ []) do
+    wait = Keyword.get(opts, :wait_minutes, 30)
+    limit = Keyword.get(opts, :limit_minutes, 240)
+    hold = "printf '#{@desktop_held}\\n'; exec cat > /dev/null"
+
+    script =
+      "DESKTOP_LOCK_FILE=#{SSH.shell_escape(Keyword.get(opts, :lock_file, @desktop_lock_file))} exec bash -c " <>
+        Enum.map_join([@desktop_lock_script, "desktop-lock.sh", "--wait", "#{wait}", "--limit", "#{limit}", "--", "/bin/sh", "-c", hold], " ", &SSH.shell_escape/1)
+
+    case SSH.command(ssh_host, remote_command(script, []), options: ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]) do
+      {:ok, ssh, args} ->
+        port = Port.open({:spawn_executable, ssh}, [:binary, :exit_status, :stderr_to_stdout, args: args])
+        await_desktop(port, "", Keyword.get(opts, :timeout_ms, round(wait * 60_000) + @timeout_ms))
+
+      {:error, reason} ->
+        {:error, inspect(reason)}
+    end
+  end
+
+  defp await_desktop(port, buffer, timeout_ms) do
+    receive do
+      {^port, {:data, data}} ->
+        buffer = buffer <> data
+        if String.contains?(buffer, @desktop_held <> "\n"), do: {:ok, port}, else: await_desktop(port, buffer, timeout_ms)
+
+      {^port, {:exit_status, status}} ->
+        {:error, "the QA host's desktop lock was not taken (exit #{status}): #{tail(String.trim(buffer), 500)}"}
+    after
+      timeout_ms ->
+        Port.close(port)
+        {:error, "the QA host's desktop lock was not taken within #{timeout_ms} ms"}
     end
   end
 

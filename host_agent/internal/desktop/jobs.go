@@ -45,8 +45,13 @@ const (
 	DefaultMaxTimeout = time.Hour
 	DefaultMaxOutput  = 1 << 20
 	timedOutStatus    = 124
+)
+
+var (
 	// stopGrace is how long a stopped job's group has between TERM and KILL.
 	stopGrace = 5 * time.Second
+	// signalGroup sends a signal to a job's process group.
+	signalGroup = func(pgid int, signal syscall.Signal) { _ = syscall.Kill(-pgid, signal) }
 )
 
 // Jobs runs desktop jobs, one at a time on the host under Lock.
@@ -81,11 +86,18 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 	output := &tail{most: j.maxOutput()}
 	command.Stdout, command.Stderr = output, output
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The KILL waits for the grace, and is not sent once Wait returned: the group's number may be
+	// another's by then.
+	waited := make(chan struct{})
 	command.Cancel = func() error {
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGTERM)
+		signal, grace, pgid := signalGroup, stopGrace, command.Process.Pid
+		signal(pgid, syscall.SIGTERM)
 		go func() {
-			time.Sleep(stopGrace)
-			_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+			select {
+			case <-time.After(grace):
+				signal(pgid, syscall.SIGKILL)
+			case <-waited:
+			}
 		}()
 		return nil
 	}
@@ -94,6 +106,7 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		return Result{}, fmt.Errorf("the desktop job did not start: %w", err)
 	}
 	err = command.Wait()
+	close(waited)
 	result := Result{Output: output.String()}
 	var exit *exec.ExitError
 	switch {

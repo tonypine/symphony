@@ -822,6 +822,7 @@ defmodule SymphonyElixir.QaVerification do
   defp tool_cause?({:qa_worker, _code}), do: true
   defp tool_cause?({:qa_host_missing_tool, _names}), do: true
   defp tool_cause?({:qa_host_tool_check_failed, _reason}), do: true
+  defp tool_cause?({:qa_host_desktop_busy, _reason}), do: true
   defp tool_cause?({:qa_host_tunnel_failed, _reason}), do: true
   defp tool_cause?({:qa_dev_server_failed, _cause}), do: true
   defp tool_cause?({:qa_dev_server_failed, _cause, _log}), do: true

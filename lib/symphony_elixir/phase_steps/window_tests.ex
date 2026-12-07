@@ -263,7 +263,16 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
     "the change touches what a window test covers that is off in the QA VM until it passes on main there: #{names}"
   end
 
+  # A remote run on a macOS host runs them as the host's desktop jobs
+  # (`SymphonyElixir.Runner.DesktopJobs`); any other, in the QA VM.
   defp run_tests(context, tests, opts, deadline) do
+    case Keyword.get(opts, :desktop_jobs) do
+      nil -> run_in_vm(context, tests, opts, deadline)
+      run -> run.(context, tests, deadline)
+    end
+  end
+
+  defp run_in_vm(context, tests, opts, deadline) do
     git = Keyword.get(opts, :git, &default_git/2)
 
     with {:ok, plan} <- plan(context, opts),
@@ -336,9 +345,33 @@ defmodule SymphonyElixir.PhaseSteps.WindowTests do
     :ok = DevServerLease.acquire(server, key, %{pid: me, issue_id: context.issue_id, ticket: Map.get(context, :identifier), use: @use}, heartbeat_ms: 30_000)
 
     try do
-      fun.()
+      hold_desktop(plan, opts, fun)
     after
       DevServerLease.release(server, me)
+    end
+  end
+
+  # The QA host's own desktop lock too, which a coding run's desktop jobs there take
+  # (`Remote.hold_desktop/2`): none on a test's host.
+  defp hold_desktop(plan, opts, fun) do
+    host = Keyword.get(opts, :host, &Remote.host/1).(plan.worker_host)
+
+    case Map.get(host, :hold_desktop) do
+      nil ->
+        fun.()
+
+      hold ->
+        case hold.() do
+          {:ok, desktop} ->
+            try do
+              fun.()
+            after
+              Port.close(desktop)
+            end
+
+          {:error, reason} ->
+            {:could_not_run, "the QA VM's desktop stayed in use by a coding run's desktop job: #{reason}", ""}
+        end
     end
   end
 

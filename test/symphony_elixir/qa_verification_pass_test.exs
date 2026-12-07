@@ -437,6 +437,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
           {{:qa_worker, "qa_worker_unsafe"}, "worker_host"},
           {{:qa_host_missing_tool, ["go"]}, "worker_host"},
           {{:qa_host_tool_check_failed, "exit status 2"}, "worker_host"},
+          {{:qa_host_desktop_busy, "Desktop busy for 30 min"}, "worker_host"},
           {{:qa_host_tunnel_failed, "ssh exited with status 255"}, "qa_environment"},
           {{:qa_dev_server_failed, :health_timeout}, "dev_server"},
           {{:qa_dev_server_failed, {:dev_server_exit, 1}, "FATAL"}, "dev_server"}

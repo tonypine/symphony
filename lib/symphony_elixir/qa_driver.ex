@@ -455,6 +455,8 @@ defmodule SymphonyElixir.QaDriver do
           required(:ship) => (Path.t(), String.t() -> :ok | {:error, String.t()}),
           required(:put) => (Path.t(), String.t(), String.t() -> {:ok, String.t()} | {:error, String.t()}),
           required(:tunnel) => ([pos_integer()] -> {:ok, port()} | {:error, {:port_taken | :failed, String.t()}}),
+          # The QA host's desktop lock, shared with the host agent's desktop jobs.
+          optional(:hold_desktop) => (-> {:ok, port()} | {:error, String.t()}),
           required(:cleanup) => (String.t() -> :ok)
         }
   @type helper_result :: {:ok, Path.t()} | {:error, term()}
@@ -673,18 +675,21 @@ defmodule SymphonyElixir.QaDriver do
   Takes the QA VM for this pass: the lease on the QA host's desktop (`DevServerLease`, key
   `{worker_host, :desktop}`), held by the driver until it stops, so a run's Window tests step
   (`SymphonyElixir.PhaseSteps.WindowTests`) never drives windows there during the pass, and the pass
-  waits while one does. `:ok` at once without a driver or when the QA host was refused. `opts`:
-  `:issue_id` and `:ticket` (the pass's ticket, which `DevServerLease.waiting/2` names), and
-  `acquire/4`'s `:heartbeat` and `:heartbeat_ms`.
+  waits while one does. Then the QA host's own desktop lock (`Remote.hold_desktop/2`), which a
+  coding run's desktop jobs on that host take too, also held until the driver stops:
+  `{:error, {:qa_host_desktop_busy, reason}}` when it was not free in time. `:ok` at once without
+  a driver or when the QA host was refused. `opts`: `:issue_id` and `:ticket` (the pass's ticket,
+  which `DevServerLease.waiting/2` names), and `acquire/4`'s `:heartbeat` and `:heartbeat_ms`.
   """
-  @spec take_vm(pid() | nil, keyword()) :: :ok
+  @spec take_vm(pid() | nil, keyword()) :: :ok | {:error, {:qa_host_desktop_busy, String.t()}}
   def take_vm(nil, _opts), do: :ok
 
   def take_vm(driver, opts) when is_pid(driver) do
     case GenServer.call(driver, :config) do
       %{host_dir: dir, worker_host: worker_host} = config when is_binary(dir) ->
         holder = %{pid: driver, issue_id: Keyword.get(opts, :issue_id), ticket: Keyword.get(opts, :ticket), use: "QA pass"}
-        DevServerLease.acquire(config.dev_server_lease, {worker_host, :desktop}, holder, opts)
+        :ok = DevServerLease.acquire(config.dev_server_lease, {worker_host, :desktop}, holder, opts)
+        GenServer.call(driver, :hold_desktop, :infinity)
 
       _refused ->
         :ok
@@ -2528,7 +2533,7 @@ defmodule SymphonyElixir.QaDriver do
     }
 
     state = %{config: host_dirs(config, worker_host), build: nil, ignored: %{}, apps: %{}, helper: nil, stub: nil}
-    state = Map.merge(state, %{target_resize: nil, launched_app?: false, checked_app?: false, host_ports: pick_host_ports(), tunnel: nil, tunnel_error: nil, checkouts: []})
+    state = Map.merge(state, %{target_resize: nil, launched_app?: false, checked_app?: false, host_ports: pick_host_ports(), tunnel: nil, tunnel_error: nil, checkouts: [], desktop: nil})
     state = Map.merge(state, %{pair: nil, pair_launches: %{}, feed: nil, dev_server: nil, environment_fault: nil})
     # QA roots by number: 1 is the pass's first, and each fresh_root launch adds the next.
     state = Map.merge(state, %{roots: %{1 => Map.get(state.config, :qa_root)}, last_root: 1})
@@ -2612,6 +2617,16 @@ defmodule SymphonyElixir.QaDriver do
 
   @impl true
   def handle_call(:config, _from, state), do: {:reply, state.config, state}
+
+  # Asked only with a QA host, whose functions hold it.
+  def handle_call(:hold_desktop, _from, %{desktop: nil} = state) do
+    case state.config.host.hold_desktop.() do
+      {:ok, desktop} -> {:reply, :ok, %{state | desktop: desktop}}
+      {:error, reason} -> {:reply, {:error, {:qa_host_desktop_busy, reason}}, state}
+    end
+  end
+
+  def handle_call(:hold_desktop, _from, state), do: {:reply, :ok, state}
 
   def handle_call(:host_ports, _from, %{tunnel_error: nil} = state), do: {:reply, {:ok, state.host_ports}, state}
   def handle_call(:host_ports, _from, state), do: {:reply, {:error, state.tunnel_error}, state}
@@ -2742,6 +2757,12 @@ defmodule SymphonyElixir.QaDriver do
     {:noreply, %{state | tunnel: nil}}
   end
 
+  # The desktop lock's session ended during the pass (the QA host went away): nothing to give back.
+  def handle_info({port, {:exit_status, status}}, %{desktop: port} = state) do
+    Logger.warning("QA driver lost the QA host's desktop lock status=#{status}")
+    {:noreply, %{state | desktop: nil}}
+  end
+
   # The feed stopped during the pass: the next release_pair launch starts it again.
   def handle_info({port, {:exit_status, status}}, %{feed: %{port: port}} = state) do
     Logger.warning("QA driver update feed exited status=#{status}")
@@ -2765,6 +2786,7 @@ defmodule SymphonyElixir.QaDriver do
     if state.pair_launches != %{}, do: stop_strays(state.config)
     if state.stub, do: OpenRouter.Stub.stop(state.stub.pid)
     if state.tunnel && Port.info(state.tunnel), do: Port.close(state.tunnel)
+    if state.desktop && Port.info(state.desktop), do: Port.close(state.desktop)
     if state.config.host_dir, do: state.config.host.cleanup.(state.config.host_dir)
     File.rm_rf(state.config.scratch_dir)
     :ok

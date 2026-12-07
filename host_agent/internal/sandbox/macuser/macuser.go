@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,6 +170,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 			return box, err
 		}
 	}
+	if user, err = d.ownGroup(ctx, user); err != nil {
+		return box, err
+	}
 	home := d.home(ticket)
 	made, err := d.ownedDir(ctx, home, user)
 	if err != nil {
@@ -202,7 +206,8 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	profile, err := Render(Profile{
 		Home:          resolve(home),
 		Reads:         append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders"), control),
-		Writes:        []string{"/dev", resolve("/var/folders"), control},
+		Writes:        []string{resolve("/var/folders"), control},
+		Services:      runnerServices,
 		ControlDir:    control,
 		DesktopSocket: filepath.Join(control, desktopSocket),
 		ProxyPort:     port,
@@ -240,6 +245,35 @@ func (d *Driver) addUser(ctx context.Context, ticket string) (account, error) {
 		err = fmt.Errorf("user %s is not there after sysadminctl made it", name)
 	}
 	return user, err
+}
+
+// ownGroup makes the user's primary group a group of its own, named and numbered as the user, so a
+// file another account's group may read is not the sandbox's to read (staff is every account's). A
+// number another group has is refused: the sandbox is not made.
+func (d *Driver) ownGroup(ctx context.Context, user account) (account, error) {
+	if user.gid == user.uid {
+		return user, nil
+	}
+	record := "/Groups/" + user.name
+	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-read", record, "PrimaryGroupID"); err != nil {
+		taken, err := d.run(ctx, d.Tools.Dscl, ".", "-search", "/Groups", "PrimaryGroupID", user.uid)
+		if err != nil {
+			return user, err
+		}
+		if strings.TrimSpace(string(taken)) != "" {
+			return user, fmt.Errorf("group %s is another group's: %s gets no group of its own", user.uid, user.name)
+		}
+		for _, attribute := range [][]string{{"PrimaryGroupID", user.uid}, {"RealName", user.name}, {"Password", "*"}} {
+			if _, err := d.run(ctx, d.Tools.Dscl, append([]string{".", "-create", record}, attribute...)...); err != nil {
+				return user, err
+			}
+		}
+	}
+	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", "/Users/"+user.name, "PrimaryGroupID", user.uid); err != nil {
+		return user, err
+	}
+	user.gid = user.uid
+	return user, nil
 }
 
 // lookup is the user's ids, found false when there is no such user.
@@ -418,14 +452,45 @@ func (d *Driver) Close() {
 	}
 }
 
+// desktopCommands are the commands a desktop job may be, by name and absolute path: the tools
+// window tests run, each with the subcommands it may run (none listed: any). No shell and no
+// interpreter: a job never runs a line of its own.
+var desktopCommands = map[string]struct {
+	path        string
+	subcommands []string
+}{
+	"xcodebuild": {path: "/usr/bin/xcodebuild"},
+	"xcrun":      {path: "/usr/bin/xcrun", subcommands: []string{"simctl", "xctrace"}},
+	"swift":      {path: "/usr/bin/swift", subcommands: []string{"test"}},
+}
+
+// desktopCommand is argv with its command's absolute path, or why it is not a desktop job's.
+func desktopCommand(argv []string) ([]string, error) {
+	for _, command := range desktopCommands {
+		if argv[0] != command.path && argv[0] != filepath.Base(command.path) {
+			continue
+		}
+		if command.subcommands != nil && (len(argv) < 2 || !slices.Contains(command.subcommands, argv[1])) {
+			break
+		}
+		return append([]string{command.path}, argv[1:]...), nil
+	}
+	return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild, xcrun simctl or xctrace, swift test)", strings.Join(argv, " "))
+}
+
 // prepareDesktopJob makes a runner's request a job of the console user, in a folder of the
-// sandbox's home, under the sandbox's profile opened to the console user's developer folders and
-// the loopback.
+// sandbox's home, under the sandbox's profile opened to the console user's developer tools and
+// derived data, and the Mach services a test run on the desktop reaches.
 func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	return func(request desktop.Request) (desktop.Job, error) {
-		home := d.home(ticket)
-		cwd := filepath.Clean(request.Cwd)
-		if !filepath.IsAbs(request.Cwd) || (cwd != home && !strings.HasPrefix(cwd, home+"/")) {
+		command, err := desktopCommand(request.Argv)
+		if err != nil {
+			return desktop.Job{}, err
+		}
+		home := resolve(d.home(ticket))
+		// The folder's links followed first: one inside the home may point anywhere.
+		cwd, err := filepath.EvalSymlinks(request.Cwd)
+		if err != nil || !filepath.IsAbs(request.Cwd) || (cwd != home && !strings.HasPrefix(cwd, home+"/")) {
 			return desktop.Job{}, fmt.Errorf("the desktop job's folder %q is outside the sandbox's home", request.Cwd)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
@@ -441,11 +506,11 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		consoleHome := filepath.Join(d.HomeRoot, console.name)
 		library := func(folder string) string { return resolve(filepath.Join(consoleHome, "Library", folder)) }
 		profile, err := Render(Profile{
-			Home:      resolve(home),
-			Reads:     append(systemReads(d.RunnerRoot, d.MiseShared), "/Library", "/Applications", resolve("/var/folders"), library("Developer"), library("Caches"), library("Preferences")),
-			Writes:    []string{"/dev", resolve("/var/folders"), library("Developer"), library("Caches")},
+			Home:      home,
+			Reads:     append(systemReads(d.RunnerRoot, d.MiseShared), resolve("/var/folders"), library("Developer"), library("Caches/org.swift.swiftpm")),
+			Writes:    []string{resolve("/var/folders"), library("Developer/Xcode/DerivedData"), library("Caches/org.swift.swiftpm")},
+			Services:  append(slices.Clone(runnerServices), desktopServices...),
 			ProxyPort: port,
-			Loopback:  true,
 		})
 		if err != nil {
 			return desktop.Job{}, err
@@ -457,7 +522,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		argv = append(argv, console.uid, console.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
 		env := append([]string{"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8"}, proxyEnv(port)...)
-		return desktop.Job{Argv: append(argv, request.Argv...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration()}, nil
+		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration()}, nil
 	}
 }
 
@@ -627,13 +692,20 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	return nil
 }
 
-// deleteUser deletes a sandbox's user, and refuses any other.
+// deleteUser deletes a sandbox's user and its group, and refuses any other.
 func (d *Driver) deleteUser(ctx context.Context, name string) error {
 	ticket, isSandbox := strings.CutPrefix(name, userPrefix)
 	if !isSandbox || sandbox.CheckName(ticket) != nil {
 		return fmt.Errorf("%q is not a sandbox's user: it is never deleted", name)
 	}
-	_, err := d.run(ctx, d.Tools.Sysadminctl, "-deleteUser", name)
+	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-deleteUser", name); err != nil {
+		return err
+	}
+	// Its group, when it has one.
+	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Groups/"+name, "PrimaryGroupID"); err != nil {
+		return nil
+	}
+	_, err := d.run(ctx, d.Tools.Dscl, ".", "-delete", "/Groups/"+name)
 	return err
 }
 

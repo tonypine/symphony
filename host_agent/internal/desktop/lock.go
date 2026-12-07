@@ -31,6 +31,20 @@ type Lock struct {
 }
 
 // Take waits for the lock until ctx ends, and answers the function that gives it back.
+// Ensure makes the lock file when it is not there, readable by all (0644), so a QA pass that is not
+// root opens it and takes the same lock; a file there is kept as it is.
+func (l *Lock) Ensure() error {
+	file, err := os.OpenFile(l.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("the desktop lock: %w", err)
+	}
+	defer file.Close()
+	return file.Chmod(0o644)
+}
+
 func (l *Lock) Take(ctx context.Context) (release func(), err error) {
 	file, err := os.OpenFile(l.Path, os.O_RDWR|os.O_CREATE, 0o644)
 	writable := err == nil

@@ -2028,6 +2028,9 @@ defmodule SymphonyElixir.QaAgent do
       "qa_host_missing_tool: #{Enum.join(names, ", ")}: the QA host has no #{Enum.map_join(names, ", ", &"`#{&1}`")} on the build's PATH, " <>
         "which the macos_app playbook `requires`; provision it with Symphony's scripts/qa-vm/provision.sh"
 
+  def blocked_reason({:qa_host_desktop_busy, reason}),
+    do: "qa_host_desktop_busy: the QA host's desktop stayed in use by a coding run's desktop job: #{reason}"
+
   def blocked_reason({:qa_host_tool_check_failed, reason}),
     do: "qa_host_tool_check_failed: could not check the QA host for the tools the macos_app playbook `requires`: #{reason}"
 

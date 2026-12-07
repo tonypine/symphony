@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -201,5 +202,54 @@ func TestATimeoutAboveTheMostIsCut(t *testing.T) {
 	result, err := jobs.Run(context.Background(), Job{Argv: []string{"/bin/sleep", "5"}, Timeout: time.Hour})
 	if err != nil || result.Status != 124 || time.Since(began) > 3*time.Second {
 		t.Fatalf("result %+v %v after %s", result, err, time.Since(began))
+	}
+}
+
+// A job whose group ended on TERM is never sent the delayed KILL: its group's number may be
+// another's by then.
+func TestAGroupThatEndedIsNotKilledLater(t *testing.T) {
+	jobs, _ := newJobs(t)
+	var mu sync.Mutex
+	var signals []string
+	previousSignal, previousGrace := signalGroup, stopGrace
+	t.Cleanup(func() { signalGroup, stopGrace = previousSignal, previousGrace })
+	stopGrace = 100 * time.Millisecond
+	signalGroup = func(pgid int, signal syscall.Signal) {
+		mu.Lock()
+		signals = append(signals, signal.String())
+		mu.Unlock()
+		_ = syscall.Kill(-pgid, signal)
+	}
+	result, err := jobs.Run(context.Background(), Job{Argv: []string{"/bin/sleep", "10"}, Timeout: 100 * time.Millisecond})
+	if err != nil || !result.TimedOut {
+		t.Fatalf("%+v %v", result, err)
+	}
+	time.Sleep(3 * stopGrace)
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(signals, ",") != "terminated" {
+		t.Fatalf("signals %v", signals)
+	}
+}
+
+// The agent makes the lock file at start, readable by all, so a QA pass that is not root takes it
+// too; one there is kept.
+func TestEnsureMakesTheLockFileReadableByAll(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "symphony-desktop.lock")
+	previous := syscall.Umask(0o077)
+	defer syscall.Umask(previous)
+	lock := &Lock{Path: path}
+	if err := lock.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("%v %v", info, err)
+	}
+	_ = os.WriteFile(path, []byte("runner=qa\n"), 0o644)
+	if err := lock.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := os.ReadFile(path); string(text) != "runner=qa\n" {
+		t.Fatalf("lock file rewritten: %q", text)
 	}
 }

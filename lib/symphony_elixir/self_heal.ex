@@ -784,6 +784,7 @@ defmodule SymphonyElixir.SelfHeal do
   # The QA host lacks a tool the playbook needs: Symphony's provisioning script installs it.
   defp component_for({:qa_host_missing_tool, _names}), do: @worker_host
   defp component_for({:qa_host_tool_check_failed, _reason}), do: @worker_host
+  defp component_for({:qa_host_desktop_busy, _reason}), do: @worker_host
   defp component_for(reason) when is_binary(reason), do: binary_component(reason)
   defp component_for(_cause), do: @default_component
 

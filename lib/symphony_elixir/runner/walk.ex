@@ -34,7 +34,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, DesktopJobs, Git, Mcp, Prepare, ReportBuffer, RunApiClient}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.Workspace
 
@@ -52,8 +52,10 @@ defmodule SymphonyElixir.Runner.Walk do
   workspace: spec, options; `Prepare.run/2` by default), `harness` (a module with
   `start_session/2`, `run_turn/4` and `stop_session/1`, `SymphonyElixir.ClaudeCode.AppServer` by
   default), `session_options` (more options for its sessions), `run_token` (reads the token,
-  `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), and the runner's
-  processes: `report_buffer`, `run_api` and `answers`.
+  `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
+  (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
+  exists, the Window tests step runs its tests as desktop jobs), and the runner's processes:
+  `report_buffer`, `run_api` and `answers`.
   """
   @spec run(map(), keyword()) :: result()
   def run(spec, options) do
@@ -160,9 +162,17 @@ defmodule SymphonyElixir.Runner.Walk do
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       prompt: spec["prompt"] || "",
       session_id: get_in(spec, ["session", "resume_id"]),
+      window_tests_opts: window_tests_opts(Keyword.get(options, :desktop_socket)),
       spec: spec
     }
   end
+
+  # On a macOS host the agent serves the desktop socket, and the Window tests run as its desktop jobs.
+  defp window_tests_opts(socket) when is_binary(socket) do
+    if File.exists?(socket), do: [desktop_jobs: &DesktopJobs.run(socket, &1, &2, &3)], else: []
+  end
+
+  defp window_tests_opts(nil), do: []
 
   defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
 
