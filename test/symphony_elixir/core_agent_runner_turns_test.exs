@@ -161,7 +161,7 @@ defmodule SymphonyElixir.CoreAgentRunnerTurnsTest do
 
       put_ticket_phase("default", "issue-continue", "In Progress")
 
-      assert :ok = AgentRunner.run(on_ticket_record(issue), nil)
+      assert :ok = AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       lines = File.read!(trace_file) |> String.split("\n", trim: true)
 

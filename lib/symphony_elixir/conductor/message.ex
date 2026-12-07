@@ -102,7 +102,7 @@ defmodule SymphonyElixir.Conductor.Message do
   alias SymphonyElixir.TicketEvents.Event
 
   @junction "message"
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @steer_max 5_500
   @plan_changed "The ticket's plan changed while you work. The plan below replaces the one you were working from: work from this version, and its checks, from now on."
   @grooming "grooming"

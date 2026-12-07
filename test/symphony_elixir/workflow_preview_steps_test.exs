@@ -82,7 +82,7 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
 
     Snapshot.assert_snapshot!(Path.join("workflow_preview", "ticket_tools.md"), sections)
     assert sections =~ "## implementation\n\n" <> "- `ticket_events`"
-    assert [_implementation, _rework, _ci_fix] = Regex.scan(~r/This run follows a step list: Symphony runs its build, checks and tests itself/, sections)
+    assert [_implementation, _rework, _ci_fix, _review_feedback] = Regex.scan(~r/This run follows a step list: Symphony runs its build, checks and tests itself/, sections)
   end
 
   test "removing a step from symphony.yml changes the next preview", %{workflow: workflow} do

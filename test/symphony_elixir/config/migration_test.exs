@@ -546,6 +546,40 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert Migration.migrate_file(path) == {:ok, [], nil}
     end
 
+    test "the review-feedback phase, a coding kind's now, is removed and the file loads", %{root: root} do
+      path = Path.join(root, "symphony.yml")
+
+      File.write!(path, """
+      issues:
+        provider: memory
+      execution:
+        harnesses:
+          codex:
+            command: codex app-server
+      runs:
+        default: { harness: codex, provider: openai, model: gpt-test }
+      phases:
+        landing:
+          steps:
+            - {id: land, title: Land it, mode: delegated}
+        review_feedback:
+          steps:
+            - {id: answer, title: Answer the comments, mode: delegated}
+      repositories:
+        - key: web
+          workflow: WORKFLOW.md
+      """)
+
+      assert {:error, {:invalid_symphony_config, _refused}} = path |> YamlElixir.read_from_file!() |> SystemSchema.parse()
+
+      assert {:ok, [note], _backup} = Migration.migrate_file(path)
+      assert note =~ "removed `phases.review_feedback` from your settings: a review-feedback run writes code on a host"
+
+      document = YamlElixir.read_from_file!(path)
+      assert Map.keys(document["phases"]) == ["landing"]
+      assert {:ok, _config} = SystemSchema.parse(document)
+    end
+
     test "a concurrency block holding only the removed limits is left empty and loads", %{root: root} do
       path = Path.join(root, "symphony.yml")
 

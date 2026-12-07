@@ -62,7 +62,7 @@ defmodule SymphonyElixir.RunKind do
   # The kinds no dispatch classifies to, which take no step list.
   @stepless_kinds [:conductor]
   # The kinds that write code, which follow Symphony's central step list (`SymphonyElixir.StepList`).
-  @coding_kinds [:implementation, :rework, :ci_fix]
+  @coding_kinds [:implementation, :rework, :ci_fix, :review_feedback]
 
   @landing_state "merging"
   @rework_state "rework"
@@ -93,7 +93,8 @@ defmodule SymphonyElixir.RunKind do
 
   @doc """
   The run kinds Symphony sends to a host's sandbox (`SymphonyElixir.RemoteRuns.Dispatcher`) rather
-  than running them on the Mac: the coding kinds, whose runner walks their step list there.
+  than running them on the Mac: the coding kinds (Implementation, Rework, CI Fix and Review
+  Feedback), whose runner walks their step list there.
   """
   @spec host_kinds() :: [t()]
   def host_kinds, do: @coding_kinds

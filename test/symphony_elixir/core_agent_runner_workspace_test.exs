@@ -717,7 +717,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       :ok = SymphonyElixir.TicketPullRequest.record_created("default", issue.id, "https://github.test/org/repo/pull/8", nil)
 
       assert :ok =
-               AgentRunner.run(on_ticket_record(issue), nil)
+               AgentRunner.run(on_ticket_record(issue), nil, run_profile: local_run_profile())
 
       assert {:ok, workspace} =
                SymphonyElixir.PathSafety.canonicalize(Path.join([workspace_root, "default", "RSM-REWORK"]))

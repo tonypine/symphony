@@ -70,7 +70,6 @@ public enum SettingsUIManifest {
         "phases.qa.playbooks",
         "phases.qa.stepped",
         "phases.qa.steps",
-        "phases.review_feedback.steps",
         "reports.cadence",
         "reports.model",
         "reports.triggers.ci_fix_loop",

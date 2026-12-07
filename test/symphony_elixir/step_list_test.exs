@@ -30,6 +30,7 @@ defmodule SymphonyElixir.StepListTest do
 
   test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check after the wider tests" do
     assert ["findings", "code" | _rest] = ids(StepList.steps(:rework, symphony()))
+    assert StepList.steps(:review_feedback, symphony()) == StepList.steps(:rework, symphony())
 
     ci_fix = ids(StepList.steps(:ci_fix, symphony()))
     assert hd(ci_fix) == "fix"
@@ -170,8 +171,9 @@ defmodule SymphonyElixir.StepListTest do
   end
 
   test "only the coding kinds have the central list" do
-    assert StepList.kinds() == [:implementation, :rework, :ci_fix]
+    assert StepList.kinds() == [:implementation, :rework, :ci_fix, :review_feedback]
     assert StepList.coding_kind?(:rework)
+    assert StepList.coding_kind?(:review_feedback)
     refute StepList.coding_kind?(:qa)
   end
 end

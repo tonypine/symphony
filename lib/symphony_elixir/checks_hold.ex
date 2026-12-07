@@ -19,7 +19,7 @@ defmodule SymphonyElixir.ChecksHold do
   alias SymphonyElixir.TicketEvents.Event
 
   @key "checks_unproved:"
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @changes ["plan.written", "check.waived"]
   @waived_by_person "The person waived it: two runs in a row could not prove it."
   @waived_on_merge "The person waived it: the pull request merged before it was proved."

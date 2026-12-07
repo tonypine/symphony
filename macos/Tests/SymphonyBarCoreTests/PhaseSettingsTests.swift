@@ -58,7 +58,7 @@ final class PhaseSettingsTests: XCTestCase {
             XCTAssertEqual(PhaseDefaults.steps(for: kind), [], "\(kind)")
             XCTAssertEqual(settings[kind], .defaults(for: kind), "\(kind)")
         }
-        XCTAssertEqual(PhaseKind.allCases.map(\.rawValue), ["landing", "code_review", "epic_review", "review_feedback", "qa"])
+        XCTAssertEqual(PhaseKind.allCases.map(\.rawValue), ["landing", "code_review", "epic_review", "qa"])
         XCTAssertEqual(PhaseDefaults.ciOnlyChecks.first?.name, "dialyzer")
         XCTAssertEqual(PhaseDefaults.ciOnlyChecks.last?.name, "macos checks › Test update, restart and rollback")
     }
@@ -82,11 +82,11 @@ final class PhaseSettingsTests: XCTestCase {
             PhaseStep(stepID: "lint", mode: .machine, commands: [StepCommand(run: "mix credo")]),
         ]
         XCTAssertEqual(
-            PhasePreview.text(kind: .reviewFeedback, list: PhaseSteps(steps: steps, isDefault: false)),
+            PhasePreview.text(kind: .codeReview, list: PhaseSteps(steps: steps, isDefault: false)),
             """
             ## Steps
 
-            A review_feedback run follows these steps (symphony.yml, `phases.review_feedback.steps`):
+            A code_review run follows these steps (symphony.yml, `phases.code_review.steps`):
 
             1. `code` code · delegated
             2. `build` build · machine · times out after 1500 ms · on failure returns to `code`

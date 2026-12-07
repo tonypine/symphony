@@ -18,13 +18,12 @@ public enum PhaseSettingsError: LocalizedError, Equatable {
 }
 
 /// A run kind that takes a step list under `phases`, as `symphony.yml` names it, in `SymphonyElixir.RunKind`'s
-/// order: every kind Symphony runs but the coding kinds (Implementation, Rework, CI Fix), whose step list is
+/// order: every kind Symphony runs but the coding kinds (Implementation, Rework, CI Fix, Review Feedback), whose step list is
 /// Symphony's own (`SymphonyElixir.StepList`), with the commands of the repository's manifest.
 public enum PhaseKind: String, CaseIterable, Identifiable {
     case landing
     case codeReview = "code_review"
     case epicReview = "epic_review"
-    case reviewFeedback = "review_feedback"
     case qa
 
     public var id: String { rawValue }
@@ -34,7 +33,6 @@ public enum PhaseKind: String, CaseIterable, Identifiable {
         case .landing: return "Landing"
         case .codeReview: return "Code review"
         case .epicReview: return "Epic review"
-        case .reviewFeedback: return "Review feedback"
         case .qa: return "QA"
         }
     }

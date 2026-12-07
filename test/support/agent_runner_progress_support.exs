@@ -86,7 +86,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   # push and PR tool hooks already emitted the handoff signal for, as a run that pushed it would.
   # `run_kind` runs the ticket as a run of that kind, as the orchestrator's `:run_profile` would, so a
   # list under `phases` (`symphony_steps`) applies to a ticket in a coding state; with none, the run
-  # is a `review_feedback` run (`SymphonyElixir.TestSupport.local_run_profile/0`), which ends on this
+  # is a `landing` run (`SymphonyElixir.TestSupport.local_run_profile/0`), which ends on this
   # Mac as every run here does.
   def run_issue!(state, opts) do
     heads = Keyword.fetch!(opts, :heads)

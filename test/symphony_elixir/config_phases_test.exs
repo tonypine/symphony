@@ -73,7 +73,7 @@ defmodule SymphonyElixir.ConfigPhasesTest do
 
     test "names the kinds phases takes: every run kind but the Conductor's and the coding kinds" do
       assert "code_review" in Phases.kinds()
-      assert Phases.kinds() == SymphonyElixir.RunKind.names() -- ["conductor", "implementation", "rework", "ci_fix"]
+      assert Phases.kinds() == SymphonyElixir.RunKind.names() -- ["conductor", "implementation", "rework", "ci_fix", "review_feedback"]
       assert Phases.kind("conductor") == nil
       assert Phases.kind("code_review") == :code_review
       assert Phases.kind(:qa) == :qa

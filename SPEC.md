@@ -5166,7 +5166,7 @@ Protocol source of truth:
 
 ### 10.0 Where a Run Executes
 
-In the Elixir implementation, a coding run (`implementation`, `rework`, `ci_fix`) executes on a
+In the Elixir implementation, a coding run (`implementation`, `rework`, `ci_fix`, `review_feedback`) executes on a
 host's sandbox, never on the Mac; every other kind runs on the Mac under the contract below.
 
 - The orchestrator's agent task claims the ticket, builds the run's first-turn prompt (the prompt a

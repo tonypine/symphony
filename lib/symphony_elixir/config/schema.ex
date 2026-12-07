@@ -2160,7 +2160,7 @@ defmodule SymphonyElixir.Config.Schema do
     `prompt`) or a `delegated` step (work the agent does in its session and reports itself); the
     step model is `SymphonyElixir.TicketEvents.Types`'s.
 
-    The coding kinds (Implementation, Rework, CI Fix) are not `phases`' to set: they follow
+    The coding kinds (Implementation, Rework, CI Fix, Review Feedback) are not `phases`' to set: they follow
     Symphony's central list (`SymphonyElixir.StepList`), with the commands of the repository's
     manifest. A kind the file doesn't set has no steps (`default_steps/1`). A step list is refused at
     load, naming the step, when a step's `on_fail` names a step

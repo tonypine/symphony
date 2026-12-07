@@ -109,7 +109,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @max_qa_passes 10
   @max_blocked_steps 4
   @step_text_max 500
-  @coding_kinds ["implementation", "rework"]
+  @coding_kinds ["implementation", "rework", "review_feedback"]
   @qa_blocked "after_qa_blocked"
   @grooming "grooming"
   @tree_junctions ["sub_ticket_ended", "final_check"]

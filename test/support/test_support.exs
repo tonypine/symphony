@@ -431,12 +431,12 @@ defmodule SymphonyElixir.TestSupport do
   end
 
   @doc """
-  The run profile of a `review_feedback` run under the test's workflow: a kind that runs on this Mac.
+  The run profile of a `landing` run under the test's workflow: a kind that runs on this Mac.
   The coding kinds go to a host's sandbox (`SymphonyElixir.RunKind.host_kinds/0`), so a test of
   what a run does in its workspace here (its turns, its tools, how it ends) runs the ticket as this
   kind, passed to `SymphonyElixir.AgentRunner.run/3` as `run_profile`.
   """
-  def local_run_profile, do: hd(SymphonyElixir.Config.runs(SymphonyElixir.Config.settings!(), :review_feedback))
+  def local_run_profile, do: hd(SymphonyElixir.Config.runs(SymphonyElixir.Config.settings!(), :landing))
 
   @doc """
   Puts the ticket `issue_id`'s record in Symphony's store, belonging to `repo_key` (the test's

@@ -168,6 +168,13 @@ defmodule SymphonyElixir.Config.Migration do
       ticket: "feat/remote-runs",
       release: "0.0.1.1223",
       why: "coding steps are central; commands come from the repo manifest"
+    }),
+    Map.merge(@rename_defaults, %{
+      key: "phases.review_feedback",
+      to: nil,
+      ticket: "feat/remote-runs",
+      release: "0.0.1.1223",
+      why: "a review-feedback run writes code on a host, so its steps are central; commands come from the repo manifest"
     })
   ]
 

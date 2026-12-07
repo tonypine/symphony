@@ -1,8 +1,9 @@
 defmodule SymphonyElixir.StepList do
   @moduledoc """
-  The step list an Implementation, Rework or CI Fix run follows (`kinds/0`): Symphony's own, the
-  same for every repository, which no repository and no `symphony.yml` can change. A repository
-  supplies only the commands, through its manifest's boxes (`SymphonyElixir.RepoManifest`).
+  The step list an Implementation, Rework, CI Fix or Review Feedback run follows (`kinds/0`):
+  Symphony's own, the same for every repository, which no repository and no `symphony.yml` can
+  change. A repository supplies only the commands, through its manifest's boxes
+  (`SymphonyElixir.RepoManifest`).
 
   An Implementation run prepares the workspace (`prepare`: the toolchain's `install` and `prepare`
   commands), writes the code (`code`, delegated), runs the code loop's fast checks on the changed
@@ -13,8 +14,9 @@ defmodule SymphonyElixir.StepList do
   of a repository whose manifest declares a desktop app (`window_tests`, `desktop_app?/1`), the
   plan's checks (`plan_checks`) and the handoff (`handoff`, delegated). Every machine step returns
   to `code` on failure. A Rework run reads the open findings first (`findings`) and enters at
-  `code`; a CI Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after
-  the wider tests (`failed_check`), and hands off with no plan check, as before.
+  `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
+  Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after the wider
+  tests (`failed_check`), and hands off with no plan check, as before.
 
   A step bound to a box runs when an entry of that box applies to the changed files on the run's
   host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
@@ -41,7 +43,7 @@ defmodule SymphonyElixir.StepList do
   }
   @tier_words %{last_failures: "last failures", changed: "changed tests", related: "related tests"}
 
-  @doc "The run kinds that follow the central list: Implementation, Rework and CI Fix."
+  @doc "The run kinds that follow the central list: Implementation, Rework, CI Fix and Review Feedback."
   @spec kinds() :: [RunKind.t()]
   def kinds, do: RunKind.coding_kinds()
 
@@ -55,7 +57,7 @@ defmodule SymphonyElixir.StepList do
   """
   @spec steps(RunKind.t(), RepoManifest.t()) :: [Step.t()]
   def steps(:implementation, %RepoManifest{} = manifest), do: [prepare() | coding_steps(manifest, "code")]
-  def steps(:rework, %RepoManifest{} = manifest), do: [findings() | coding_steps(manifest, "code")]
+  def steps(kind, %RepoManifest{} = manifest) when kind in [:rework, :review_feedback], do: [findings() | coding_steps(manifest, "code")]
   def steps(:ci_fix, %RepoManifest{} = manifest), do: ci_fix_steps(manifest)
 
   @doc """

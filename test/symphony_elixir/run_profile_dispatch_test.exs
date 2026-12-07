@@ -311,7 +311,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       assert %{run_kind: "implementation", effort: "medium"} = plan_run
     end
 
-    test "names the PR comment a review_feedback run answers", ctx do
+    test "names the PR comment a review_feedback run answers, and sends the run to a host", ctx do
+      SymphonyElixir.HostDispatchDouble.install()
       write_profile_workflow!(ctx)
       issue = issue("issue-profile-review", "MT-PROFILE-3", %{state: "In Progress"})
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [issue])
@@ -337,7 +338,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
       log =
         capture_log(fn ->
           send(pid, :run_poll_cycle)
-          assert [_first | _rest] = wait_for_argv_lines(ctx.argv_trace, 1)
+          assert_receive {:host_dispatched, _run_id, %{issue_id: "issue-profile-review"}, :review_feedback, _opts}, 10_000
           wait_for_run("issue-profile-review")
         end)
 
@@ -347,8 +348,8 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
   end
 
   describe "AgentRunner.run/3" do
-    test "a plain sub-ticket gets the agent effort, and a continuation turn keeps the run's profile", ctx do
-      write_profile_workflow!(ctx, max_turns: 2)
+    test "a run with no profile of its kind gets the agent effort, and a continuation turn keeps the run's profile", ctx do
+      write_profile_workflow!(ctx, max_turns: 2, agent_run_profiles: %{})
       workspace = Path.join([ctx.test_root, "workspaces", "MT-CONT"])
       File.mkdir_p!(workspace)
       run_issue = issue("issue-continuation", "MT-CONT", %{state: "In Progress"})
@@ -362,7 +363,7 @@ defmodule SymphonyElixir.RunProfileDispatchTest do
 
       # A config edit mid-run does not change the profile of the running run.
       assert [_first] = wait_for_argv_lines(ctx.argv_trace, 1)
-      write_profile_workflow!(ctx, max_turns: 2, agent_effort: "low")
+      write_profile_workflow!(ctx, max_turns: 2, agent_run_profiles: %{}, agent_effort: "low")
       File.rm!(gate)
 
       assert :ok = Task.await(run, 30_000)
