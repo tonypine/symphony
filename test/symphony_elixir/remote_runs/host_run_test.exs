@@ -16,7 +16,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
   end
 
   defp run_opts(run_id, extra \\ []) do
-    [run_id: run_id, repo_key: "default", settings: Config.settings!(), run_profile: %{kind: :implementation}] ++ extra
+    Keyword.merge([run_id: run_id, repo_key: "default", settings: Config.settings!(), run_profile: %{kind: :implementation}], extra)
   end
 
   defp read_events, do: @issue.id |> RunStore.list_ticket_events(types: ["message.read"]) |> List.wrap()
@@ -45,11 +45,26 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert ticket == %{repo_key: "default", issue_id: "issue-host", identifier: "TP-900"}
       assert opts[:run_id] == "run-host-1"
       assert opts[:phase] == "In Progress"
-      assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1"))
+      # The first turn's prompt of a coding run on this Mac, which named no step list: each step's
+      # section comes from the runner.
+      assert opts[:prompt] == FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: false))
+      refute opts[:prompt] =~ "This run follows a step list"
+      assert FirstTurnPrompt.build(@issue, run_opts("run-host-1", step_runner: true)) =~ "This run follows a step list"
       assert %{summary: "Export", text: "Add a CSV export"} = opts[:plan]
       assert opts[:plan] == TicketPlan.current(@issue.id)
 
       :ok = HostRun.notify_end("run-host-1", :decided)
+      assert Task.await(task) == :ok
+    end
+
+    test "carries the harness, model and effort of the kind's runs entry, for the runner to start its agent with" do
+      profile = %{kind: :implementation, harness: "claude", provider: "anthropic", model: "claude-test-model", effort: "high"}
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-agent", run_profile: profile)) end)
+
+      assert_receive {:host_dispatched, "run-host-agent", _ticket, :implementation, opts}
+      assert opts[:agent] == %{harness: "claude", model: "claude-test-model", effort: "high"}
+
+      :ok = HostRun.notify_end("run-host-agent", :decided)
       assert Task.await(task) == :ok
     end
 

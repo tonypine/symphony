@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
-  # The sandbox's clone as a remote run leaves it (SymphonyElixir.Runner.WorkspaceFacts): a failed
-  # run's work is committed and pushed, a stopped run's committed only, a passed run's left as it is,
-  # and the facts Symphony decides from are read after.
+  # The sandbox's clone as a remote run leaves it (SymphonyElixir.Runner.WorkspaceFacts): a failed or
+  # passed run's uncommitted work is committed and pushed, a stopped run's committed only, and the
+  # facts Symphony decides from are read after.
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Runner.WorkspaceFacts
@@ -26,20 +26,19 @@ defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
     %{workspace: workspace, origin: origin, start_head: start_head, clone: clone}
   end
 
-  test "a passed run's clone is read as it is: nothing committed, nothing pushed", %{clone: clone, start_head: start_head, workspace: workspace} do
+  test "a passed run's pushed head is read as it is; what it left uncommitted is committed and pushed", %{clone: clone, start_head: start_head, workspace: workspace, origin: origin} do
     commit_file!(workspace, "a.txt", "a\n")
-    File.write!(Path.join(workspace, "loose.txt"), "loose\n")
+    git!(workspace, ["push", "-q", "origin", "tp-1-change"])
+    handed_off = head!(workspace)
 
+    assert %{clean: true, unpushed_commits: 0, head: ^handed_off, pushed_head: ^handed_off} = WorkspaceFacts.leave(clone, "passed", start_head)
+
+    File.write!(Path.join(workspace, "loose.txt"), "loose\n")
     facts = WorkspaceFacts.leave(clone, "passed", start_head)
 
-    assert facts == %{
-             start_head: start_head,
-             head: head!(workspace),
-             pushed_head: start_head,
-             clean: false,
-             unpushed_commits: 1,
-             took_base: false
-           }
+    assert %{clean: true, unpushed_commits: 0, took_base: false} = facts
+    assert facts.head != handed_off and facts.pushed_head == facts.head
+    assert origin |> git!(["rev-parse", "refs/heads/tp-1-change"]) |> String.trim() == facts.head
   end
 
   test "a failed run's work is committed and pushed, so it is never only in the sandbox", %{clone: clone, start_head: start_head, workspace: workspace, origin: origin} do

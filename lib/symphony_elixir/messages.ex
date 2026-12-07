@@ -185,8 +185,9 @@ defmodule SymphonyElixir.Messages do
 
   @doc """
   The messages of the ticket `issue_id` the run `run_id` is given as new (`for_run/2`), read from
-  the store and recorded as read by no one: the caller records them (`record_read/4`) once the run
-  has them. None on a ticket whose messages the Conductor answers, or when the store can't be read.
+  the store. Reading them records nothing: the caller records them as read (`record_read/4`) once
+  the run has them. None on a ticket whose messages the Conductor answers, or when the store can't
+  be read.
   """
   @spec unread_for_run(String.t(), String.t() | nil) :: [Event.t()]
   def unread_for_run(issue_id, run_id) when is_binary(issue_id) do

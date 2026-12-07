@@ -40,7 +40,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   @doc """
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
-  worktree's), `prompt`, `plan`, `phase`, `resume_id`, `credentials` (names),
+  worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
   `egress`, `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, the run image of this
   build's runner tree, `BuildInfo.run_image/1`; none for a macOS host) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
@@ -262,6 +262,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       runner_tree: runner_tree,
       prompt: opts[:prompt],
       plan: opts[:plan],
+      agent: Keyword.get(opts, :agent, %{}),
       phase: opts[:phase],
       resume_id: opts[:resume_id],
       egress: Keyword.get(opts, :egress, []),

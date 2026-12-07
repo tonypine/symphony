@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{PhaseSteps, RepoManifest, StepList}
+  alias SymphonyElixir.{AgentProcesses, PhaseSteps, RepoManifest, StepList}
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Walk}
   alias SymphonyElixir.TicketEvents.Event
@@ -152,6 +152,61 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped", "head" => ^parked, "workspace" => workspace}} = List.last(ReportBuffer.journal(context.names.buffer))
     assert workspace == %{"start_head" => head, "head" => parked, "clean" => true, "unpushed_commits" => 1, "took_base" => false}
+  end
+
+  test "a stop waits for the agent's process group to exit before it commits the run's work", context do
+    server = start_agent_processes(context, [])
+    os_pid = stop_with_agent_running(context, server)
+
+    assert {_output, status} = System.cmd("kill", ["-0", Integer.to_string(os_pid)], stderr_to_stdout: true)
+    assert status != 0
+  end
+
+  test "a stop whose agent outlives the wait says so, and commits the run's work all the same", context do
+    # A tracker that never sees the group exit.
+    server = start_agent_processes(context, signal: fn _os_pid, _signal -> {"", 0} end)
+
+    log =
+      capture_log(fn ->
+        os_pid = stop_with_agent_running(context, server, harness_exit_ms: 100)
+        System.cmd("kill", ["-KILL", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      end)
+
+    assert log =~ "Runner walk of run run-1 stopped while its agent process groups still ran"
+    assert context.workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
+  end
+
+  defp start_agent_processes(context, options) do
+    server = :"walk_agent_processes_#{System.unique_integer([:positive])}"
+    start_supervised!({AgentProcesses, [name: server, ledger_path: Path.join(context.root, "#{server}.json"), grace_ms: 200] ++ options}, id: server)
+    server
+  end
+
+  # Walks to the code step, whose agent leaves a process that outlives its pipes until its group is
+  # signalled, then stops the walk; answers the agent's OS pid.
+  defp stop_with_agent_running(context, server, options \\ []) do
+    test = self()
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "half-done.txt"), "work\n")
+      port = Port.open({:spawn_executable, System.find_executable("sh")}, [:binary, args: ["-c", "trap '' HUP; sleep 30"]])
+      :ok = AgentProcesses.track(port, workspace: session.workspace, server: server)
+      {:os_pid, os_pid} = Port.info(port, :os_pid)
+      send(test, {:working, os_pid})
+      Process.sleep(:infinity)
+    end
+
+    walk_options = walk_options(context, script) ++ [agent_processes: server] ++ options
+    task = Task.async(fn -> Walk.run(context.spec, walk_options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+    assert_receive {:working, os_pid}, 5_000
+
+    capture_log(fn ->
+      send_line(context.control, %{type: "stop"})
+      assert Task.await(task, 5_000) == {:stopped, "code"}
+    end)
+
+    os_pid
   end
 
   test "a machine step's question resumes it as the answer says: again, back to the code, or on past it", context do
@@ -305,6 +360,23 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     only_prepare = Enum.filter(context.spec["steps"], &(&1["id"] == "prepare"))
     assert run_walk(%{context | spec: %{context.spec | "steps" => only_prepare}}, nil) == {:done, :handed_off}
+  end
+
+  test "the agent starts with the spec's model and effort; a spec naming another harness than Claude Code fails at prepare", context do
+    spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+    spec = Map.put(spec, "agent", %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"})
+
+    script = fn "code", _prompt, session, _turn_options ->
+      assert session.options[:run_profile] == %{model: "claude-test-model", effort: "high"}
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+    assert_received {:turn, "code", nil, _prompt}
+
+    codex = put_in(spec, ["agent", "harness"], "codex")
+    assert {:failed, "prepare", reason} = run_walk(%{context | spec: codex}, nil)
+    assert reason == "The runner runs Claude Code only, and the run's agent is codex: set runs.implementation.harness to claude."
   end
 
   test "a ticket whose last run stopped mid-step goes on at that step, resuming its session", context do

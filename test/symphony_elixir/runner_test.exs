@@ -310,6 +310,28 @@ defmodule SymphonyElixir.RunnerTest do
     refute Process.whereis(SymphonyElixir.Runner.Application)
   end
 
+  test "the runner's tree tracks its agent's processes, unless the BEAM already does", context do
+    tracker = :"runner_agent_processes_#{System.unique_integer([:positive])}"
+
+    options = [
+      directory: context.root,
+      control_path: context.socket,
+      api_url: "https://symphony.test/api/v1/runs/run-1",
+      run_token: fn -> @fake_run_token end,
+      on_end: fn _outcome -> :ok end
+    ]
+
+    {:ok, supervisor} = Runner.Application.start(:normal, [agent_processes: tracker] ++ options)
+    assert is_pid(Process.whereis(tracker))
+    :ok = Supervisor.stop(supervisor)
+    refute Process.whereis(tracker)
+
+    # Symphony's own tracker, as in these tests, is the one the runner's agent is tracked by.
+    {:ok, supervisor} = Runner.Application.start(:normal, options)
+    refute Enum.any?(Supervisor.which_children(supervisor), fn {id, _pid, _type, _modules} -> id == SymphonyElixir.AgentProcesses end)
+    :ok = Supervisor.stop(supervisor)
+  end
+
   test "main ends the BEAM with the run's status and says why on stderr", context do
     test = self()
     halt = fn status -> send(test, {:halt, status}) end

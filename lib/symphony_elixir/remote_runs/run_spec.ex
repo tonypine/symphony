@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.RemoteRuns.RunSpec do
   @moduledoc """
   What Symphony hands a runner in a remote sandbox to run a ticket: the ticket and repository it
-  works on, the run `kind` and its prompt and plan, the repository's manifest, the central step
+  works on, the run `kind` and its prompt and plan, the agent that runs it (`agent`: the harness,
+  model and effort of the kind's `runs.<kind>` entry, `SymphonyElixir.Config.Runs`), the repository's manifest, the central step
   list for the kind (`SymphonyElixir.StepList`), the sandbox's limits and egress, the image and
   runner tree it runs from, the dependency caches its lockfiles key, the NAMES of the credentials the runner asks Symphony for, and the
   session to resume. It carries no secret: a credential's value is fetched by the runner, and the
@@ -30,6 +31,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             kind: nil,
             prompt: nil,
             plan: nil,
+            agent: %{harness: nil, model: nil, effort: nil},
             manifest: %{},
             steps: [],
             limits: %{},
@@ -51,6 +53,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           kind: RunKind.t(),
           prompt: String.t() | nil,
           plan: map() | nil,
+          agent: %{harness: String.t() | nil, model: String.t() | nil, effort: String.t() | nil},
           manifest: map(),
           steps: [map()],
           limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
@@ -79,7 +82,8 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   (the repository's base, which the run's branch is compared with and merges into) and `limits`
   (`cpus`, `memory_mb`) are required. `runner_tree` defaults to this build's
   (`BuildInfo.runner_tree/0`) and `image` to that tree's run image (`BuildInfo.run_image/1`); a
-  run on a macOS host has none (`image: nil`). `prompt`, `plan`, `egress`,
+  run on a macOS host has none (`image: nil`). `prompt`, `plan`, `agent` (the run's `harness`,
+  `model` and `effort`; anything else it carries is left out), `egress`,
   `credentials` (names), `caches` (each lockfile's `path` and `sha256`,
   `SymphonyElixir.RemoteRuns.Lockfiles`), `resume_id`, `host_id` and `api_url` (the run's Run API address,
   `…/api/v1/runs/<run_id>`) are optional. `phase`, the ticket's phase now, tells the ticket context
@@ -96,6 +100,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       kind: kind,
       prompt: Keyword.get(opts, :prompt),
       plan: Keyword.get(opts, :plan),
+      agent: Map.merge(%{harness: nil, model: nil, effort: nil}, Map.take(Keyword.get(opts, :agent, %{}), [:harness, :model, :effort])),
       manifest: manifest.raw,
       steps: kind |> StepList.steps(manifest) |> Enum.map(&encode_step/1),
       limits: Keyword.fetch!(opts, :limits),

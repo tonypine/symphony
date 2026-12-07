@@ -10,7 +10,8 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
       and the facts say so (`unpushed_commits`).
     * `stopped` - a person stopped it: the changes are committed in the sandbox only, and the next
       run of the ticket continues from them.
-    * `passed` - the walk pushed what it handed off: the clone is read as it is.
+    * `passed` - the walk pushed what it handed off. What it left uncommitted after the handoff is
+      committed and pushed as a failed run's is, so no work stays only in the sandbox.
 
   The facts: `start_head` (the head the walk started from), `head`, `pushed_head` (the branch's head
   on Symphony's remote, as the clone last saw it), `clean`, `unpushed_commits` and `took_base` (the
@@ -41,7 +42,7 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
     read(clone, start_head)
   end
 
-  defp save(clone, "failed") do
+  defp save(clone, outcome) when outcome in ["failed", "passed"] do
     _committed = WorkspaceHead.commit_worktree(clone.workspace, nil)
     if is_binary(clone.branch) and unpushed_commits(clone) > 0, do: push(clone)
     :ok
@@ -51,8 +52,6 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
     _committed = WorkspaceHead.commit_worktree(clone.workspace, nil)
     :ok
   end
-
-  defp save(_clone, _passed), do: :ok
 
   # A refused push is a fact the facts carry (`unpushed_commits`), not an error of the run's end.
   defp push(clone) do
@@ -83,6 +82,8 @@ defmodule SymphonyElixir.Runner.WorkspaceFacts do
 
   defp pushed_head(_clone), do: nil
 
+  # A clone whose changes can't be read is not clean: Symphony then never takes the run for one
+  # that changed nothing.
   defp clean?(clone), do: match?(%{changed_files: 0}, WorkspaceHead.progress(clone.workspace, nil))
 
   defp unpushed_commits(clone) do

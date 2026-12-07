@@ -55,7 +55,13 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
 
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1", prompt: "Fix it.", credentials: ["CLAUDE_CODE_OAUTH_TOKEN"]) == {:ok, "run-1"}
+      assert Dispatcher.dispatch(@ticket, :implementation,
+               run_id: "run-1",
+               prompt: "Fix it.",
+               credentials: ["CLAUDE_CODE_OAUTH_TOKEN"],
+               agent: %{harness: "claude", model: "claude-test-model", effort: "low"}
+             ) ==
+               {:ok, "run-1"}
 
       assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1", spec: spec, run_token: token, caches: caches}}
       assert RunToken.verify("run-1", token) == :ok
@@ -66,6 +72,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{host_id: ^host_id, kind: "implementation", caches: ^caches, credentials: ["CLAUDE_CODE_OAUTH_TOKEN"], prompt: "Fix it."} = spec
       assert spec.repo == %{git_url: "https://symphony.test/api/v1/runs/run-1/git", base_commit: base_commit, branch: "auto/SY-1", base_branch: "main"}
       assert spec.api_url == "https://symphony.test/api/v1/runs/run-1"
+      assert spec.agent == %{harness: "claude", model: "claude-test-model", effort: "low"}
       assert spec.limits == %{cpus: 2, memory_mb: 4096}
       assert spec.runner_tree == BuildInfo.runner_tree()
       assert spec.image == "ghcr.io/tonypine/symphony-run:" <> BuildInfo.runner_tree()

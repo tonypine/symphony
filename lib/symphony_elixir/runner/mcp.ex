@@ -44,7 +44,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   `base_branch`, the `report_buffer` they record to and `secrets`, which reads a secret the manifest
   names from the runner's environment (`secret_reader/1`). The harness launches with the runner's
   own `settings` (`harness_settings/0`), never Symphony's config, which the sandbox does not have,
-  and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
+  with the `model` and `effort` the spec's `agent` names (`run_profile`), and its CLI gets the credentials the spec names (`credential_variables`) from the runner's
   environment as it starts. Options: `run_api` and `report_buffer`.
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
@@ -67,9 +67,14 @@ defmodule SymphonyElixir.Runner.Mcp do
       report_buffer: forwarding.report_buffer,
       secrets: secret_reader(spec),
       settings: harness_settings(),
+      run_profile: run_profile(spec["agent"]),
       credential_variables: List.wrap(spec["credentials"])
     ]
   end
+
+  # The harness launches with `--model` and `--effort` for what the spec names; none for what it leaves out.
+  defp run_profile(%{} = agent), do: %{model: agent["model"], effort: agent["effort"]} |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  defp run_profile(_none), do: %{}
 
   @doc """
   The settings a harness session launches with in the runner: Claude Code (`claude` on the

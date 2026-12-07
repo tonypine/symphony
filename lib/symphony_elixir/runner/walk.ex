@@ -30,6 +30,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   require Logger
 
+  alias SymphonyElixir.AgentProcesses
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.RemoteSink
@@ -52,6 +53,8 @@ defmodule SymphonyElixir.Runner.Walk do
   ended. Options: `workspace` (`Prepare.default_workspace/0` by default), `prepare` (sets up the
   workspace: spec, options; `Prepare.run/2` by default), `harness` (a module with
   `start_session/2`, `run_turn/4` and `stop_session/1`, `SymphonyElixir.ClaudeCode.AppServer` by
+  default), `agent_processes` (the server tracking the harness's OS processes, which a stop waits
+  on, `SymphonyElixir.AgentProcesses` by default, for up to `harness_exit_ms`, 10 seconds by
   default), `session_options` (more options for its sessions), `run_token` (reads the token,
   `t:SymphonyElixir.Runner.Git.run_token/0`: the walk holds no token itself), `desktop_socket`
   (the host agent's desktop socket, `SymphonyElixir.Runner.DesktopJobs.socket_path/1`: when it
@@ -68,6 +71,7 @@ defmodule SymphonyElixir.Runner.Walk do
       Task.async(fn ->
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
+             :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)) do
           send(walker, {__MODULE__, :start_head, head(context)})
           context = Map.merge(context, %{manifest: manifest, walker: walker})
@@ -96,6 +100,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
       {__MODULE__, :stop} ->
         Task.shutdown(task, :brutal_kill)
+        await_harness_exit(context)
         Logger.info("Runner walk of run #{context.run_id} stopped at step #{step_id}")
         report_finished(context, "stopped", nil)
         {:stopped, step_id}
@@ -103,6 +108,18 @@ defmodule SymphonyElixir.Runner.Walk do
       {ref, result} when ref == task.ref ->
         Process.demonitor(ref, [:flush])
         finish(result, context)
+    end
+  end
+
+  # Killing the walk closes the harness's pipes; its process group is stopped after
+  # (`SymphonyElixir.AgentProcesses`). The stopped run's work is committed once it is gone, so the
+  # agent writes nothing after the commit.
+  defp await_harness_exit(context) do
+    workspace = Path.basename(context.workspace)
+    exited = AgentProcesses.await_exit(workspace, server: context.agent_processes, timeout_ms: context.harness_exit_ms)
+
+    with {:error, {:still_running, groups}} <- exited do
+      Logger.warning("Runner walk of run #{context.run_id} stopped while its agent process groups still ran pgids=#{inspect(groups)}")
     end
   end
 
@@ -149,6 +166,14 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # The runner starts Claude Code: a spec whose `agent` names another harness cannot run here.
+  defp harness_named(spec) do
+    case get_in(spec, ["agent", "harness"]) do
+      harness when harness in [nil, "claude"] -> :ok
+      harness -> {:failed, @prepare_step, "The runner runs Claude Code only, and the run's agent is #{harness}: set runs.#{spec["kind"]}.harness to claude."}
+    end
+  end
+
   defp prepared(:ok), do: :ok
   defp prepared({:error, step, output}), do: {:failed, step, output}
 
@@ -177,6 +202,8 @@ defmodule SymphonyElixir.Runner.Walk do
       run_api: Keyword.get(options, :run_api, RunApiClient),
       answers: Keyword.get(options, :answers, Answers),
       harness: Keyword.get(options, :harness, AppServer),
+      agent_processes: Keyword.get(options, :agent_processes, AgentProcesses),
+      harness_exit_ms: Keyword.get(options, :harness_exit_ms, 10_000),
       session_options: Keyword.get(options, :session_options, []),
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
       prompt: spec["prompt"] || "",

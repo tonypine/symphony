@@ -98,6 +98,14 @@ defmodule SymphonyElixir.Runner.McpTest do
     assert Mcp.session_options(@spec_map, "code")[:base_branch] == "main"
   end
 
+  test "session options start the agent with the model and effort the spec names, and with neither when it names none" do
+    agent = %{"harness" => "claude", "model" => "claude-test-model", "effort" => "high"}
+
+    assert Mcp.session_options(Map.put(@spec_map, "agent", agent), "code")[:run_profile] == %{model: "claude-test-model", effort: "high"}
+    assert Mcp.session_options(Map.put(@spec_map, "agent", %{agent | "effort" => nil}), "code")[:run_profile] == %{model: "claude-test-model"}
+    assert Mcp.session_options(@spec_map, "code")[:run_profile] == %{}
+  end
+
   test "only a secret the manifest names is read from the runner's environment, never the run token or a credential the spec names" do
     unique = System.unique_integer([:positive])
     repository_secret = "RUNNER_MCP_SECRET_#{unique}"

@@ -60,7 +60,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     # The run's messages are read now and recorded as read only once a host has the run: a dispatch
     # that fails leaves them for the next run.
     messages = Messages.unread_for_run(issue.id, run_id)
-    dispatch_opts = [run_id: run_id, prompt: prompt(issue, Keyword.put(opts, :messages, messages)), plan: TicketPlan.current(issue.id), phase: issue.state]
+    dispatch_opts = [run_id: run_id, prompt: prompt(issue, Keyword.put(opts, :messages, messages)), plan: TicketPlan.current(issue.id), phase: issue.state, agent: agent(run_profile)]
 
     case dispatcher().dispatch(ticket, run_profile.kind, dispatch_opts) do
       {:ok, ^run_id} ->
@@ -113,10 +113,15 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @spec dispatcher() :: module()
   def dispatcher, do: Application.get_env(:symphony_elixir, :host_dispatcher, Dispatcher)
 
+  # The runner starts its agent as the kind's `runs.<kind>` entry says: harness, model and effort.
+  defp agent(run_profile), do: Map.take(run_profile, [:harness, :model, :effort])
+
   # The prompt is rendered with the run's own settings: its harness, its command and their defaults.
+  # It is the first turn's prompt of a coding run on this Mac (`step_runner: false`): the runner adds
+  # each step's own section (`SymphonyElixir.PhaseSteps.prompt_section/3`) at every turn.
   defp prompt(issue, opts) do
     settings = run_settings(Keyword.fetch!(opts, :settings), Keyword.fetch!(opts, :run_profile))
-    FirstTurnPrompt.build(issue, Keyword.put(opts, :settings, settings))
+    FirstTurnPrompt.build(issue, opts |> Keyword.put(:settings, settings) |> Keyword.put_new(:step_runner, false))
   end
 
   defp run_settings(settings, %Config.Runs.Run{} = run), do: Config.for_run(settings, run)
