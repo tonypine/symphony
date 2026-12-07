@@ -5,6 +5,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
 
       GET  /agent/commands            (Last-Event-ID: <id>?)  -> text/event-stream
       POST /agent/commands/:id/ack                           -> {"id"}
+      POST /agent/commands/:id/decline  {"reason"}            -> {"id"}
 
   The agent holds the stream open. Each command is one message, its `id:` the command's id and its
   `data:` the command as JSON (`id`, `type`, `run_id` and the fields of its type). On connect come
@@ -14,10 +15,12 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
   seconds keeps an idle stream open through Tailscale Serve. A second stream of the same host ends
   the first; a write that fails ends the response and the host's connection.
 
-  The agent acks a command once its driver accepted it; an acked command is not sent again. Both
-  need the agent's credential (`SymphonyElixirWeb.Plugs.AgentCredential`), and the router keeps
-  Phoenix from logging them (`log: false`). A refusal is `{"error": {"code", "message"}}`: `404` for
-  a command the host has not waiting, `422` for an id that is not a command's.
+  The agent acks a command once its driver accepted it, and declines one no runner on the host will
+  take, saying why (`reason`: a steer for a run the host no longer runs); either way the command is
+  not sent again (`SymphonyElixir.RemoteRuns.Control.decline/3`). All need the agent's credential
+  (`SymphonyElixirWeb.Plugs.AgentCredential`), and the router keeps Phoenix from logging them
+  (`log: false`). A refusal is `{"error": {"code", "message"}}`: `404` for a command the host has not
+  waiting, `422` for an id that is not a command's or a decline without a reason.
   """
 
   use Phoenix.Controller, formats: [:json]
@@ -49,6 +52,20 @@ defmodule SymphonyElixirWeb.AgentCommandStreamController do
     else
       {:error, :not_found} -> refuse(conn, 404, :not_found)
       _not_an_id -> refuse(conn, 422, :invalid_command_id)
+    end
+  end
+
+  @spec decline(Conn.t(), map()) :: Conn.t()
+  def decline(conn, %{"id" => id} = params) do
+    with {command_id, ""} <- Integer.parse(id),
+         reason when is_binary(reason) and reason != "" <- Map.get(params, "reason"),
+         {:ok, command} <- Control.decline(conn.assigns.host.id, command_id, reason) do
+      json(conn, %{id: command.id})
+    else
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+      {_command_id, _rest} -> refuse(conn, 422, :invalid_command_id)
+      :error -> refuse(conn, 422, :invalid_command_id)
+      _no_reason -> refuse(conn, 422, :missing_reason)
     end
   end
 

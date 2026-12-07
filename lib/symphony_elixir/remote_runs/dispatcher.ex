@@ -27,7 +27,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.{AgentUrl, CommandStream}
-  alias SymphonyElixir.RemoteRuns.{Lockfiles, Placement, RunSpec, RunToken, TicketContext}
+  alias SymphonyElixir.RemoteRuns.{Control, Lockfiles, Placement, RunSpec, RunToken, TicketContext}
 
   # A sandbox's share of its host: a host agent's slot is sized for it.
   @default_limits %{cpus: 2, memory_mb: 4096}
@@ -182,13 +182,15 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   @doc """
   Cleans up after run `run_id` once its `run.finished` was applied: revokes its token, forgets its
-  spec (its host's slot is free) and how far its reports were applied.
+  spec (its host's slot is free) and how far its reports were applied, and records the steers its
+  runner never took as undelivered (`Control.drop_pending_steers/2`).
   """
   @spec finish(String.t()) :: :ok
   def finish(run_id) when is_binary(run_id) do
     :ok = RunToken.revoke(run_id)
     :ok = RunStore.delete_run_spec(run_id)
     :ok = RunStore.delete_run_reports(run_id)
+    :ok = Control.drop_pending_steers(run_id)
   end
 
   defp place(%{repo_key: repo_key} = ticket, opts \\ []) do

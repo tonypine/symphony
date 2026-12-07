@@ -332,25 +332,44 @@ func TestASteerReachesTheRunnerOnce(t *testing.T) {
 	}
 }
 
-func TestASteerNoRunnerCanTakeIsAckedAndOneThatFailsIsNot(t *testing.T) {
+func TestASteerNoRunnerCanTakeIsDeclinedSayingWhyAndOneThatFailsIsRefused(t *testing.T) {
 	ctx := context.Background()
+	declinedWith := func(err error) string {
+		var declined *commands.Declined
+		if !errors.As(err, &declined) {
+			t.Fatalf("not declined: %v", err)
+		}
+		return declined.Reason
+	}
 
 	runs, driver, _, logs := newRuns(t, t.TempDir())
-	if err := runs.Handle(ctx, steer(t, "run-unknown", "steer-1")); err != nil {
-		t.Fatalf("unknown run: %v", err)
+	if why := declinedWith(runs.Handle(ctx, steer(t, "run-unknown", "steer-1"))); why != "no runner of the run on this host" {
+		t.Fatalf("unknown run: %q", why)
 	}
-	if len(driver.calls) != 0 || !strings.Contains(logs.String(), "steer steer-1 for run run-unknown dropped") {
+	if len(driver.calls) != 0 || !strings.Contains(logs.String(), "steer steer-1 for run run-unknown declined") {
 		t.Fatalf("calls %v logs %q", driver.calls, logs.String())
 	}
 
-	runs, driver, _, logs = newRuns(t, t.TempDir())
+	// A run its ticket moved on from is declined too.
+	runs, driver, _, _ = newRuns(t, t.TempDir())
+	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
+	driver.state = sandbox.StateIdle
+	_ = runs.Handle(ctx, start(t, "run-2", secondRunSpec))
+	driver.state = sandbox.StateRunning
+	if why := declinedWith(runs.Handle(ctx, steer(t, "run-1", "steer-1"))); why != "no runner of the run on this host" || len(driver.delivered) != 0 {
+		t.Fatalf("superseded: %q %v", why, driver.delivered)
+	}
+
+	runs, driver, _, _ = newRuns(t, t.TempDir())
 	_ = runs.Handle(ctx, start(t, "run-1", runSpec))
 	driver.state = sandbox.StateStopped
-	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err != nil || len(driver.delivered) != 0 {
-		t.Fatalf("stopped: %v %v", err, driver.delivered)
+	if why := declinedWith(runs.Handle(ctx, steer(t, "run-1", "steer-1"))); why != "the run's sandbox is stopped" || len(driver.delivered) != 0 {
+		t.Fatalf("stopped: %q %v", why, driver.delivered)
 	}
-	if !strings.Contains(logs.String(), "the sandbox is stopped") {
-		t.Fatalf("logs %q", logs.String())
+	// A declined steer is not remembered as delivered: sent again once a runner is up, it reaches it.
+	driver.state = sandbox.StateRunning
+	if err := runs.Handle(ctx, steer(t, "run-1", "steer-1")); err != nil || len(driver.delivered) != 1 {
+		t.Fatalf("again: %v %v", err, driver.delivered)
 	}
 
 	runs, driver, _, _ = newRuns(t, t.TempDir())

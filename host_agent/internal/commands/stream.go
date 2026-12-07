@@ -1,17 +1,19 @@
 // Package commands is the agent's side of the host's command stream on Symphony's agent channel:
 // GET /agent/commands, a server-sent events stream of what Symphony sends the runs placed on this
-// host (run.start, run.stop, run.remove, answer), and POST /agent/commands/<id>/ack once a command
-// was accepted.
+// host (run.start, run.stop, run.remove, run.steer, answer), POST /agent/commands/<id>/ack once a
+// command was accepted, and POST /agent/commands/<id>/decline with the reason once the handler
+// declined it (Decline: no runner on the host will take it).
 //
 // The stream is held open and reconnected with backoff when it drops, resuming with
-// Last-Event-ID after the last command handled. A command handled but whose ack failed is acked
-// again on the next connection without being handled twice. A command the handler refuses is
-// logged and not acked: Symphony keeps it, and sends it again to a stream that connects without
-// Last-Event-ID (the agent's next start).
+// Last-Event-ID after the last command handled. A command handled but whose ack or decline failed
+// is answered again on the next connection without being handled twice. A command the handler
+// refuses (any other error) is logged and not acked: Symphony keeps it, and sends it again to a
+// stream that connects without Last-Event-ID (the agent's next start).
 package commands
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,10 +46,23 @@ type Stream struct {
 	MaxBackoff time.Duration
 	Log        *log.Logger
 
-	// lastEventID is the last command handled, or refused; acceptedID one handled whose ack failed.
+	// lastEventID is the last command handled, or refused; acceptedID one handled whose answer
+	// failed, and outcome what the handler said of it (nil, or a *Declined).
 	lastEventID int64
 	acceptedID  int64
+	outcome     error
 }
+
+// Declined is a handler's answer to a command no runner on the host will take: Symphony is told
+// why, and does not send the command again.
+type Declined struct {
+	Reason string
+}
+
+func (d *Declined) Error() string { return "declined: " + d.Reason }
+
+// Decline is the handler's answer to a command it declines, saying why.
+func Decline(reason string) error { return &Declined{Reason: reason} }
 
 const ackTimeout = 30 * time.Second
 
@@ -147,30 +162,46 @@ func (s *Stream) dispatch(ctx context.Context, data string, handler func(Command
 		return nil
 	}
 	if command.ID != s.acceptedID {
-		if err := handler(command); err != nil {
+		err := handler(command)
+		var declined *Declined
+		if err != nil && !errors.As(err, &declined) {
 			s.Log.Printf("command %d (%s, run %s) refused: %v", command.ID, command.Type, command.RunID, err)
 			s.lastEventID = command.ID
 			return nil
 		}
-		s.acceptedID = command.ID
+		s.acceptedID, s.outcome = command.ID, err
 	}
-	if err := s.ack(ctx, command.ID); err != nil {
-		return fmt.Errorf("ack %d: %w", command.ID, err)
+	if err := s.answer(ctx, command.ID, s.outcome); err != nil {
+		return fmt.Errorf("answer %d: %w", command.ID, err)
 	}
 	s.lastEventID = command.ID
 	return nil
 }
 
-// ack tells Symphony the command was accepted. One Symphony no longer holds (404) was acked before.
-func (s *Stream) ack(ctx context.Context, id int64) error {
+// answer tells Symphony the command was accepted (a nil outcome) or declined, and why. One
+// Symphony no longer holds (404) was answered before.
+func (s *Stream) answer(ctx context.Context, id int64, outcome error) error {
 	ctx, cancel := context.WithTimeout(ctx, ackTimeout)
 	defer cancel()
 	path := "/commands/" + strconv.FormatInt(id, 10) + "/ack"
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+path, nil)
+	var body io.Reader
+	var declined *Declined
+	if errors.As(outcome, &declined) {
+		path = "/commands/" + strconv.FormatInt(id, 10) + "/decline"
+		reason, err := json.Marshal(map[string]string{"reason": declined.Reason})
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(reason)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.BaseURL+path, body)
 	if err != nil {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+s.Credential)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	response, err := s.HTTP.Do(request)
 	if err != nil {
 		return err

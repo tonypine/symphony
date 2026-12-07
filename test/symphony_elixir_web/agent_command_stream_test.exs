@@ -1,7 +1,7 @@
 defmodule SymphonyElixirWeb.AgentCommandStreamTest do
   # A host's command stream over the agent channel (SymphonyElixirWeb.AgentCommandStreamController):
   # the agent holds `GET /agent/commands` open and acks each command with `POST /agent/commands/:id/ack`,
-  # as the Go agent (`host_agent/internal/commands`) does.
+  # or declines it with `POST /agent/commands/:id/decline`, as the Go agent (`host_agent/internal/commands`) does.
   use SymphonyElixir.TestSupport
 
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
@@ -59,6 +59,24 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
 
   defp ack(id, credential) do
     build_conn() |> put_req_header("authorization", "Bearer " <> credential) |> post("/agent/commands/#{id}/ack", %{})
+  end
+
+  defp decline(id, credential, body) do
+    build_conn() |> put_req_header("authorization", "Bearer " <> credential) |> post("/agent/commands/#{id}/decline", body)
+  end
+
+  test "a declined command is not sent again; a decline needs a reason and a command's id", %{host_id: host_id, credential: credential} do
+    {:ok, id} = CommandStream.send(host_id, %{type: "run.stop", run_id: "run-1"})
+
+    assert %{"error" => %{"code" => "missing_reason"}} = decline(id, credential, %{}) |> json_response(422)
+    assert %{"error" => %{"code" => "missing_reason"}} = decline(id, credential, %{"reason" => ""}) |> json_response(422)
+    assert %{"error" => %{"code" => "invalid_command_id"}} = decline("one", credential, %{"reason" => "gone"}) |> json_response(422)
+    assert %{"error" => %{"code" => "invalid_command_id"}} = decline("1x", credential, %{"reason" => "gone"}) |> json_response(422)
+
+    log = capture_log(fn -> assert %{"id" => ^id} = decline(id, credential, %{"reason" => "no runner of the run on this host"}) |> json_response(200) end)
+    assert log =~ "The host declined command #{id} (run.stop): no runner of the run on this host"
+    assert %{"error" => %{"code" => "not_found"}} = decline(id, credential, %{"reason" => "gone"}) |> json_response(404)
+    assert {:ok, []} = CommandStream.connect(host_id, nil)
   end
 
   test "a command sent while the agent is disconnected comes on connect, and once acked never again", %{port: port, host_id: host_id, credential: credential} do

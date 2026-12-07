@@ -722,6 +722,58 @@ defmodule SymphonyElixir.RunStore do
     end
   end
 
+  @doc """
+  Keeps `pending`, a steer sent to remote run `run_id` that its host's agent has not answered yet
+  (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), after the ones already kept: it is sent again
+  from here at startup and when the host connects, until the agent acks or declines it or the run ends.
+  """
+  @spec put_pending_steer(String.t(), %{required(:steer_id) => String.t(), optional(atom()) => term()}) ::
+          :ok | {:error, term()}
+  def put_pending_steer(run_id, %{steer_id: steer_id} = pending) when is_binary(run_id) and is_binary(steer_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        kept = Enum.reject(read_pending_steers(run_id), &(&1.steer_id == steer_id))
+        :mnesia.write({@totals_table, pending_steers_key(run_id), kept ++ [pending]})
+      end)
+    end
+  end
+
+  @doc "Takes the steer `steer_id` of remote run `run_id` off the pending ones (`put_pending_steer/2`): it, or nil when none is kept."
+  @spec take_pending_steer(String.t(), String.t()) :: map() | nil | {:error, term()}
+  def take_pending_steer(run_id, steer_id) when is_binary(run_id) and is_binary(steer_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        {taken, kept} = Enum.split_with(read_pending_steers(run_id), &(&1.steer_id == steer_id))
+        write_pending_steers(run_id, kept)
+        List.first(taken)
+      end)
+    end
+  end
+
+  @doc "Takes every pending steer of remote run `run_id` (`put_pending_steer/2`), in the order they were sent: the run ended."
+  @spec take_pending_steers(String.t()) :: [map()] | {:error, term()}
+  def take_pending_steers(run_id) when is_binary(run_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        taken = read_pending_steers(run_id)
+        :mnesia.delete({@totals_table, pending_steers_key(run_id)})
+        taken
+      end)
+    end
+  end
+
+  @doc "The pending steers of every remote run (`put_pending_steer/2`), by run id."
+  @spec list_pending_steers() :: %{String.t() => [map()]} | {:error, term()}
+  def list_pending_steers do
+    with :ok <- ensure_started() do
+      transaction(fn ->
+        @totals_table
+        |> :mnesia.select([{{@totals_table, {:pending_steers, :"$1"}, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+        |> Map.new()
+      end)
+    end
+  end
+
   @doc "The record of run `run_id` in any repository, nil when there is none."
   @spec find_run(String.t()) :: map() | nil | {:error, term()}
   def find_run(run_id) when is_binary(run_id) do
@@ -3876,6 +3928,17 @@ defmodule SymphonyElixir.RunStore do
   end
 
   defp answers_delivered_key(run_id), do: {:answers_delivered, run_id}
+  defp pending_steers_key(run_id), do: {:pending_steers, run_id}
+
+  defp read_pending_steers(run_id) do
+    case :mnesia.read(@totals_table, pending_steers_key(run_id)) do
+      [{@totals_table, _key, pending}] when is_list(pending) -> pending
+      _none -> []
+    end
+  end
+
+  defp write_pending_steers(run_id, []), do: :mnesia.delete({@totals_table, pending_steers_key(run_id)})
+  defp write_pending_steers(run_id, pending), do: :mnesia.write({@totals_table, pending_steers_key(run_id), pending})
 
   defp read_run_token_digest(run_id) do
     case :mnesia.read(@totals_table, run_token_key(run_id)) do

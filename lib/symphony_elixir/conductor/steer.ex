@@ -16,7 +16,11 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   A run on a host (`SymphonyElixir.RunKind.host_kinds/0`) has no queue here: `deliver/2` sends its
   steer down the host's command stream (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), and its
-  runner opens the agent's next turn with it; a steer for one that ended is refused, saying so.
+  runner opens the agent's next turn with it; a steer for one that ended is refused, saying so. It
+  is recorded once its host answers it: delivered at the run's next turn, or undelivered with the
+  reason (`record_undelivered/3`) when the host declines it or the run ends first; a steer that names
+  the Conductor turn that asked for it (`asked_by`) is then also said on the ticket as not done
+  (`SymphonyElixir.Conductor.Tree.not_done/5`), which the Conductor's next turn reads.
 
   The queue and the live turns live in a table the watch owns; without the watch, or with
   `conductor.watch.enabled` off, nothing here reads or writes anything and every prompt is
@@ -25,6 +29,7 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   require Logger
 
+  alias SymphonyElixir.Conductor.Tree
   alias SymphonyElixir.{Config, PromptSafety, RunKind, TicketEvents}
   alias SymphonyElixir.RemoteRuns.Control
 
@@ -39,6 +44,8 @@ defmodule SymphonyElixir.Conductor.Steer do
   @typedoc """
   A queued steer: its text, when it was asked for, what made the watch look, and the ticket. A steer
   that carries a plan version (`plan_version`) delivers that version of the ticket's plan to the run.
+  `asked_by` names the Conductor turn that asked for it (its junction and the run id its not-done
+  notes are keyed by), where a steer a run on a host never takes is said as not done.
   """
   @type steer :: %{
           required(:text) => String.t(),
@@ -46,7 +53,8 @@ defmodule SymphonyElixir.Conductor.Steer do
           required(:trigger) => String.t(),
           required(:repo_key) => String.t(),
           required(:issue_id) => String.t(),
-          optional(:plan_version) => non_neg_integer()
+          optional(:plan_version) => non_neg_integer(),
+          optional(:asked_by) => %{junction: String.t(), run_id: String.t()}
         }
 
   @doc "Creates the table, owned by the calling process (the watch); a table that exists is kept."
@@ -191,8 +199,27 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   @doc "Records `steer` on the run `run_id`'s ticket as a `conductor.steer`, with how it was `delivered` (nil: never)."
   @spec record(steer(), String.t(), map() | nil) :: :ok
-  def record(steer, run_id, delivered) do
-    payload = %{text: steer.text, when: steer.when, trigger: steer.trigger, delivered: delivered, plan_version: Map.get(steer, :plan_version)}
+  def record(steer, run_id, delivered), do: write(steer, run_id, %{delivered: delivered})
+
+  @doc """
+  Records `steer` on the run `run_id`'s ticket as a `conductor.steer` never delivered, saying `why`
+  (`undelivered`), and, when it names the Conductor turn that asked for it (`asked_by`), says on the
+  ticket that the steer was not done (`Tree.not_done/5`).
+  """
+  @spec record_undelivered(steer(), String.t(), String.t()) :: :ok
+  def record_undelivered(steer, run_id, why) when is_binary(why) do
+    :ok = write(steer, run_id, %{undelivered: String.slice(why, 0, 500)})
+
+    case Map.get(steer, :asked_by) do
+      %{junction: junction, run_id: asked_by} -> Tree.not_done(steer.repo_key, steer.issue_id, junction, asked_by, ["`steer` was not delivered: #{why}"])
+      nil -> :ok
+    end
+
+    :ok
+  end
+
+  defp write(steer, run_id, outcome) do
+    payload = Map.merge(%{text: steer.text, when: steer.when, trigger: steer.trigger, plan_version: Map.get(steer, :plan_version)}, outcome)
     payload = payload |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
 
     case TicketEvents.record(steer.repo_key, steer.issue_id, "conductor.steer", payload, run_id: run_id) do

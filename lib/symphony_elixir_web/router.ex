@@ -72,6 +72,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/host_vm/enrolment", AgentChannelController, :host_vm_enrolment, log: false)
     get("/commands", AgentCommandStreamController, :index, log: false)
     post("/commands/:id/ack", AgentCommandStreamController, :ack, log: false)
+    post("/commands/:id/decline", AgentCommandStreamController, :decline, log: false)
   end
 
   # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of

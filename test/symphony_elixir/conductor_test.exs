@@ -1279,6 +1279,14 @@ defmodule SymphonyElixir.ConductorTest do
       assert {:ok, _command} = Control.acknowledge(host_id, id)
       assert [%{run_id: ^run_id, payload: %{when: "now", trigger: "step_failed", delivered: %{how: "next_turn"}}}] = steers(ctx.issue_id)
 
+      # The host's agent declines one no runner of the run will take: undelivered, with its reason.
+      assert Conductor.watch(run, "step_failed", turn: turn) == :ok
+      assert_receive {CommandStream, :command, %{id: declined, type: "run.steer"}}
+      assert {:ok, _command} = Control.decline(host_id, declined, "no runner of the run on this host")
+      assert [_delivered, %{run_id: ^run_id, payload: %{undelivered: "no runner of the run on this host"} = payload}] = steers(ctx.issue_id)
+      refute Map.has_key?(payload, :delivered)
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: no runner of the run on this host"))
+
       :ok = RunStore.delete_run_spec(run_id)
       assert Conductor.watch(run, "step_failed", turn: turn) == :ok
       refute_receive {CommandStream, :command, _command}

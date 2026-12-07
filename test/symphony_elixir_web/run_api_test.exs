@@ -5,6 +5,7 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
+  alias SymphonyElixir.Conductor.Facts
   alias SymphonyElixir.{DirectorMoves, Inbox, Paths, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
@@ -262,6 +263,86 @@ defmodule SymphonyElixirWeb.RunApiTest do
       :ok = RunStore.put_run_spec("run-1", spec)
       assert {:ok, []} = Control.connect(host_id, nil)
       assert_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id, answer: %{option: 1, label: "Run both for a week"}}}
+    end
+
+    defp pending_steer(repo_key, text) do
+      asked_by = %{junction: "during_run", run_id: "run-1"}
+      %{text: text, when: "next_turn", trigger: "step_failed", repo_key: repo_key, issue_id: @issue_id, asked_by: asked_by}
+    end
+
+    defp steers, do: [types: ["conductor.steer"], limit: :all] |> then(&TicketEvents.query(@issue_id, &1)) |> Enum.map(& &1.payload)
+
+    test "a steer the host's agent did not answer is sent again at startup and when its stream connects after a restart, and recorded once acked",
+         %{repo_key: repo_key, host_id: host_id} do
+      assert :ok = Control.send_steer("run-1", pending_steer(repo_key, "Read the build error first."))
+
+      # The command stream is in memory: a restart loses the steer, and startup sends it again from the store.
+      restart_command_stream()
+      assert :ok = Control.resend_pending_steers()
+      assert {:ok, [%{type: "run.steer", run_id: "run-1", steer_id: steer_id, text: "Read the build error first."} = command]} = Control.connect(host_id, nil)
+      assert Map.keys(command) |> Enum.sort() == [:id, :run_id, :steer_id, :text, :type]
+      # Sent again on connect while it waits, it is kept once.
+      refute_receive {CommandStream, :command, _command}
+
+      # Restarted again with no startup pass, the connect sends it.
+      restart_command_stream()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      assert_receive {CommandStream, :command, %{id: id, type: "run.steer", steer_id: ^steer_id}}
+      assert steers() == []
+
+      assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id)
+      assert [%{text: "Read the build error first.", delivered: %{how: "next_turn"}}] = steers()
+
+      # Acked, it is sent no more; acked again (a lost ack), it is recorded once.
+      restart_command_stream()
+      assert :ok = Control.resend_pending_steers()
+      assert {:ok, []} = Control.connect(host_id, nil)
+      refute_receive {CommandStream, :command, _command}
+      {:ok, again} = CommandStream.send(host_id, %{type: "run.steer", run_id: "run-1", steer_id: steer_id, text: "Read the build error first."})
+      assert {:ok, _command} = Control.acknowledge(host_id, again)
+      {:ok, again} = CommandStream.send(host_id, %{type: "run.steer", run_id: "run-1", steer_id: steer_id, text: "Read the build error first."})
+      assert {:ok, _command} = Control.decline(host_id, again, "no runner of the run on this host")
+      assert length(steers()) == 1
+    end
+
+    test "a steer pending for a run that ended while Symphony was stopped is recorded undelivered at startup, saying so", %{repo_key: repo_key} do
+      assert :ok = Control.send_steer("run-1", pending_steer(repo_key, "Keep the parser."))
+      spec = RunStore.get_run_spec("run-1")
+      :ok = RunStore.delete_run_spec("run-1")
+
+      restart_command_stream()
+      assert :ok = Control.resend_pending_steers()
+      assert [%{text: "Keep the parser.", undelivered: "the run ended before its runner took it"} = steer] = steers()
+      refute Map.has_key?(steer, :delivered)
+      assert Enum.any?(notes(), &(&1 =~ "`steer` was not delivered: the run ended before its runner took it"))
+
+      # Nothing pends any more; a steer with no Conductor turn behind it is recorded with no note.
+      :ok = RunStore.put_run_spec("run-1", spec)
+      assert :ok = Control.send_steer("run-1", Map.delete(pending_steer(repo_key, "Keep the lexer."), :asked_by))
+      assert :ok = Control.drop_pending_steers("run-1")
+      assert :ok = Control.drop_pending_steers("run-1")
+      assert [_parser, %{text: "Keep the lexer.", undelivered: _why}] = steers()
+      assert length(Enum.filter(notes(), &(&1 =~ "`steer` was not delivered"))) == 1
+    end
+
+    defp notes, do: for(%{type: "note", payload: %{text: text}} <- Facts.events(@issue_id), do: text)
+
+    test "a steer the store cannot keep is refused, and pending steers it cannot read are logged", %{repo_key: repo_key, host_id: host_id} do
+      steer = pending_steer(repo_key, "x")
+      assert {:refused, "Symphony could not keep it: " <> _reason} = run_specs_unreadable(fn -> Control.send_steer("run-1", steer) end)
+
+      log = capture_log(fn -> assert :ok = run_specs_unreadable(fn -> Control.resend_pending_steers() end) end)
+      assert log =~ "Symphony could not read the pending steers"
+      log = capture_log(fn -> assert :ok = run_specs_unreadable(fn -> Control.drop_pending_steers("run-1") end) end)
+      assert log =~ "Symphony could not read the pending steers of run run-1"
+
+      # An ack whose steer cannot be read is still taken.
+      assert :ok = Control.send_steer("run-1", pending_steer(repo_key, "Read the build error first."))
+      assert {:ok, [%{id: id}]} = Control.connect(host_id, nil)
+      acknowledge = fn -> assert {:ok, %{id: ^id}} = Control.acknowledge(host_id, id) end
+      log = capture_log(fn -> run_specs_unreadable(acknowledge) end)
+      assert log =~ "Symphony could not read steer steer-"
+      assert steers() == []
     end
 
     defp restart_command_stream do

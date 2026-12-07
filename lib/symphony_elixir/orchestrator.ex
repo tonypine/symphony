@@ -85,7 +85,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
   alias SymphonyElixir.QaDriver.DevServerLease
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun}
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, FinishedRun, HostRun}
   alias SymphonyElixir.Routing.PollLog
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixir.TicketEvents.{EchoCleanup, RunEnds}
@@ -217,7 +217,8 @@ defmodule SymphonyElixir.Orchestrator do
       update_hold_cache: %{blockers: %{}, included: %{}},
       # Each repository's base commit, by repo key, as the last poll read it from Symphony's clone
       # (`SymphonyElixir.RemoteRuns.Dispatcher.base_commit/1`), nil when it could not: the dispatch
-      # gate of a run that goes to a host reads it, so no gate read runs git (`host_hold/4`).
+      # gate of a run that goes to a host reads it, so no gate read runs git (`host_hold/4`). The base
+      # a gate reads can be up to one poll old: a push to it since is seen at the next poll.
       base_commits: %{},
       slot_waiting: %{},
       dispatch_skipped: %{},
@@ -396,6 +397,9 @@ defmodule SymphonyElixir.Orchestrator do
     # Once per boot: a remote run whose end waited on GitHub is decided again, as what it waited on
     # may have come while Symphony was stopped (`SymphonyElixir.RemoteRuns.FinishedRun`).
     FinishedRun.start_redecide_awaiting()
+    # Once per boot: the steers sent to runs on hosts that no agent answered go down their hosts'
+    # streams again, as the commands kept in memory are gone (`SymphonyElixir.RemoteRuns.Control`).
+    :ok = Control.resend_pending_steers()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
     schedule_snapshot_publish(config.observability.snapshot_publish_ms)

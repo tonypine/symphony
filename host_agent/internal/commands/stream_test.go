@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -33,7 +34,12 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/agent/commands/") {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.acks = append(s.acks, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/agent/commands/"), "/ack"))
+		answer := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/agent/commands/"), "/ack")
+		if strings.HasSuffix(answer, "/decline") {
+			body, _ := io.ReadAll(r.Body)
+			answer += " " + string(body)
+		}
+		s.acks = append(s.acks, answer)
 		if s.ackStatus != 0 {
 			status := s.ackStatus
 			s.ackStatus = 0
@@ -98,6 +104,7 @@ type recorder struct {
 	mu      sync.Mutex
 	handled []Command
 	refuse  map[string]bool
+	decline map[string]string
 }
 
 func (r *recorder) handle(command Command) error {
@@ -106,6 +113,9 @@ func (r *recorder) handle(command Command) error {
 	r.handled = append(r.handled, command)
 	if r.refuse[command.Type] {
 		return errors.New("no driver for it")
+	}
+	if why, ok := r.decline[command.Type]; ok {
+		return Decline(why)
 	}
 	return nil
 }
@@ -181,6 +191,26 @@ func TestARefusedCommandIsLoggedAndNotAcked(t *testing.T) {
 	}
 }
 
+func TestADeclinedCommandIsAnsweredWithItsReasonOnceEvenWhenTheAnswerFailsFirst(t *testing.T) {
+	fake := &symphony{ackStatus: http.StatusBadGateway, serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, event(6, "run.steer"))
+		return true
+	}}
+	handler := &recorder{decline: map[string]string{"run.steer": "no runner of the run on this host"}}
+	_, cancel, done := start(t, fake, handler.handle)
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 2 })
+	cancel()
+	<-done
+	want := `6/decline {"reason":"no runner of the run on this host"}`
+	if _, acks := fake.seen(); acks[0] != want || acks[1] != want {
+		t.Fatalf("answers %q", acks)
+	}
+	if ids := handler.ids(); fmt.Sprint(ids) != "[6]" {
+		t.Fatalf("handled %v", ids)
+	}
+}
+
 func TestAFailedAckReconnectsAndAcksAgainWithoutHandlingTwice(t *testing.T) {
 	fake := &symphony{ackStatus: http.StatusBadGateway, serve: func(_ int, w http.ResponseWriter) bool {
 		_, _ = fmt.Fprint(w, event(5, "run.remove"))
@@ -199,7 +229,7 @@ func TestAFailedAckReconnectsAndAcksAgainWithoutHandlingTwice(t *testing.T) {
 	if ids := handler.ids(); fmt.Sprint(ids) != "[5]" {
 		t.Fatalf("handled %v", ids)
 	}
-	if !strings.Contains(logs.String(), "ack 5: POST /commands/5/ack: 502") {
+	if !strings.Contains(logs.String(), "answer 5: POST /commands/5/ack: 502") {
 		t.Fatalf("logs %q", logs.String())
 	}
 }

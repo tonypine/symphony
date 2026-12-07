@@ -17,8 +17,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   Ids rise per host, and start from the clock in microseconds, so a restart's ids stay above the
   ones the agent saw before it. The commands are kept in memory: a restart loses the ones not yet
-  acked. Answers survive it, as the stored answers they are
-  (`SymphonyElixir.RemoteRuns.Control.connect/2`).
+  acked. Answers and steers survive it, as the stored answers and pending steers they are
+  (`SymphonyElixir.RemoteRuns.Control.connect/2`, `SymphonyElixir.RemoteRuns.Control.resend_pending_steers/0`).
   """
 
   use GenServer

@@ -257,7 +257,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   Conductor's watch gave a running run (`SymphonyElixir.Conductor.Watch`), under that run's
   `run_id`: its `text` (at most 1,500 characters), when it asked for it (`when`: `next_turn`, `now`
   or `stop`), what made it look (`trigger`) and how and when it reached the run (`delivered`: `how`,
-  `next_turn`, `now` or `stopped`, and `at`).
+  `next_turn`, `now` or `stopped`, and `at`), or why it never did (`undelivered`, at most 500
+  characters: a run on a host whose agent declined it, or that ended first).
 
   `brief.written` is an agent's, in an implementation, rework or review-feedback run: what the ticket
   does and why, in a person's words (`text`, at most 1,200 characters), and its walkthrough as the
@@ -1055,7 +1056,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [text: {:string, 6_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
-      optional: [delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string}, plan_version: :non_neg_integer] ++ @signal,
+      optional:
+        [
+          delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string},
+          undelivered: {:string, 500},
+          plan_version: :non_neg_integer
+        ] ++ @signal,
       idempotency: :writer
     },
     "brief.written" => %{

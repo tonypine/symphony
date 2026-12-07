@@ -1780,6 +1780,7 @@ defmodule SymphonyElixir.Conductor do
 
   defp steer_run(%{message: text, when: moment}, plan, %{run: run, trigger: trigger}) do
     steer = %{text: text, when: moment, trigger: trigger, repo_key: plan.repo_key, issue_id: plan.issue_id}
+    steer = Map.put(steer, :asked_by, %{junction: plan.junction, run_id: run.run_id})
 
     case Steer.deliver(run, steer) do
       :ok -> :ok

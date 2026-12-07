@@ -708,7 +708,8 @@ without listing them, and what Symphony refused or did not carry out of an answe
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
 `conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
-made it look and how and when it was `delivered`; `conductor.watch` in `docs/configuration.md`),
+made it look and how and when it was `delivered`, or why it never was, `undelivered`;
+`conductor.watch` in `docs/configuration.md`),
 `ask.recorded` (the machine's or a person's: what a person asked for, word for word and never
 rewritten, with its `source`, `linear`, `message` or `parent`, and the parent ticket or message it
 came `from`), `plan.written` (machine only: one version of a groomed ticket's plan, with its
@@ -5198,8 +5199,11 @@ host's sandbox, never on the Mac; every other kind runs on the Mac under the con
   committed in the sandbox once the agent's process group has exited.
 - The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the
   run's runner, which opens the agent's next turn with it; it never interrupts a turn there. It is
-  recorded as delivered once the host's agent acks it. A steer for a run that has ended, or that no
-  host holds yet, is refused, and the ticket says so in a status note the Conductor reads.
+  stored as pending when sent and sent again at startup and on each connect of the host's agent
+  until the agent answers it. It is recorded as delivered once the agent acks it, and as undelivered,
+  with the reason, when the agent declines it (`POST /agent/commands/:id/decline`: no runner of the
+  run will take it) or the run ends first. A steer for a run that has ended, or that no host holds
+  yet, is refused. Each steer not delivered is said in a status note the Conductor reads.
 
 ### 10.1 Launch Contract
 

@@ -3923,16 +3923,22 @@ cut to 3,000 characters) and may answer:
 
 A ticket's coding run works on a host, so its steer goes down the host's command stream (a
 `run.steer` command) to the run's runner, which opens the agent's next turn with it: on a host,
-`now` waits for the next turn as well. It is recorded as delivered once the host's agent acks it. A
-steer for a run on a host that has ended, or that no host holds yet, is not delivered: the ticket
-says so in a status note, which the Conductor's next turn reads (`earlier_tries`).
+`now` waits for the next turn as well. The steer is stored as pending when it is sent, so a restart
+does not lose it: it goes down the host's stream again at startup and whenever the host's agent
+connects, until the agent answers it. It is recorded as delivered once the agent acks it. The agent
+declines a steer no runner of the run will take (the run's ticket moved on to another run, or its
+sandbox is not running), saying why, and a steer still pending when the run ends is not delivered
+either: both are recorded without `delivered`, with the reason (`undelivered`). A steer for a run
+on a host that has ended, or that no host holds yet, is not delivered. In each case the ticket says
+so in a status note, which the Conductor's next turn reads (`earlier_tries`), and a plan the steer
+carried counts as a rewrite of the code.
 
 A QA step blocked for a cause earlier passes already reported gets no steer to try again: the watch
 leaves it, and the turn after the pass (`after_qa_blocked`) routes the ticket.
 
 Each steer is recorded as it reaches the run, a `conductor.steer` event under the run's `run_id` with
 its text, `when`, `trigger` and how and when it was delivered; one the run never reached is recorded
-without `delivered` once the run ends. The Mac app shows it inside the run's group as "Conductor
+without `delivered` once the run ends, and with why (`undelivered`) for a run on a host. The Mac app shows it inside the run's group as "Conductor
 steered" with the message. A watch turn's update is never empty: one plain sentence of at most 140
 characters when it neither steers nor stops, a short markdown message when it does. Its
 `conductor.update` event carries `watch`: `run_id` (the watched run), `trigger`, `steered`, `when`

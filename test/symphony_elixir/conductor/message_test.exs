@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming, Message, Steer}
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.Control
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher}
   alias SymphonyElixir.{TicketPlan, TicketState}
 
   @on %Schema.Conductor{enabled: true}
@@ -427,12 +427,31 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert [%{payload: %{plan_version: 2}}, %{payload: %{plan_version: 3}}] = events(ctx.issue_id, "conductor.steer")
       assert TicketJourney.outdated(ctx.issue_id) == nil
 
+      # The host's agent declines the next one (its runner is gone): recorded undelivered with the
+      # agent's reason, said on the ticket, and the plan is a rewrite of the code.
+      assert turn.(rewrite, running: working.(:implementation)) == :ok
+      assert_receive {CommandStream, :command, %{id: third, type: "run.steer"} = command}
+      refute Map.has_key?(command, :steer)
+      assert {:ok, _command} = Control.decline(host_id, third, "the run's sandbox is stopped")
+      assert [_first, _second, %{payload: declined}] = events(ctx.issue_id, "conductor.steer")
+      assert %{plan_version: _version, undelivered: "the run's sandbox is stopped"} = declined
+      refute Map.has_key?(declined, :delivered)
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: the run's sandbox is stopped"))
+      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
+
+      # One still pending when the run ends is recorded undelivered as it ends.
+      assert turn.(rewrite, running: working.(:implementation)) == :ok
+      assert_receive {CommandStream, :command, %{type: "run.steer"}}
+      assert :ok = Dispatcher.finish(run_id)
+      assert %{payload: %{undelivered: "the run ended before its runner took it"}} = List.last(events(ctx.issue_id, "conductor.steer"))
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: the run ended before its runner took it"))
+      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
+
       # The run ended on its host: the steer is refused, the ticket says so, and the plan is a
       # rewrite of the code.
-      :ok = RunStore.delete_run_spec(run_id)
       assert turn.(rewrite, running: working.(:implementation)) == :ok
       refute_receive {CommandStream, :command, _command}
-      assert length(events(ctx.issue_id, "conductor.steer")) == 2
+      assert length(events(ctx.issue_id, "conductor.steer")) == 4
       assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
       assert TicketJourney.outdated(ctx.issue_id) == :rewritten
 
@@ -440,7 +459,25 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert turn.(rewrite, running: working.(:code_review)) == :ok
       assert turn.(rewrite, []) == :ok
       assert Steer.turn_prompt(run_id, false, fn -> "own" end) == "own"
-      assert length(events(ctx.issue_id, "conductor.steer")) == 2
+      assert length(events(ctx.issue_id, "conductor.steer")) == 4
+    end
+
+    test "a plan steer queued for a run here that ends before its next turn leaves the plan a rewrite of the code", ctx do
+      conductor_on!()
+      Steer.create_table()
+      run_id = "run-here-#{ctx.n}"
+      put_dispatch("default", ctx.issue_id, kind: :implementation, run_id: run_id)
+      # A pull request's run works here whatever its profile's kind.
+      profile = %{harness: "codex", kind: :implementation}
+      working = fn _id -> %{run_id: run_id, issue_id: ctx.issue_id, run_kind: :pr, run_profile: profile} end
+
+      assert answer(ctx.record, say!(ctx.issue_id), opts(%{"message" => reply(%{"plan" => answered_plan()})}, running: working)) == :ok
+      assert [{_key, [%{plan_version: 2}]}] = :ets.lookup(:symphony_conductor_steer, {:queue, run_id})
+
+      :ok = Steer.drop(run_id)
+      assert [%{payload: dropped}] = events(ctx.issue_id, "conductor.steer")
+      refute Map.has_key?(dropped, :delivered)
+      assert TicketJourney.outdated(ctx.issue_id) == :rewritten
     end
 
     test "a stop ends the working run and says why; one that stops nothing is only logged", ctx do

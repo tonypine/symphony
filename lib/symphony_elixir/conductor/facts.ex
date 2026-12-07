@@ -965,7 +965,7 @@ defmodule SymphonyElixir.Conductor.Facts do
         at: iso8601(event.at),
         text: cut(payload(event, :text), @text_max)
       }
-      |> Map.merge(drop_nil(%{route: payload(event, :route), when: payload(event, :when), trigger: payload(event, :trigger)}))
+      |> Map.merge(drop_nil(%{route: payload(event, :route), when: payload(event, :when), trigger: payload(event, :trigger), undelivered: payload(event, :undelivered)}))
     end)
   end
 

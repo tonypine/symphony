@@ -573,10 +573,11 @@ defmodule SymphonyElixir.Conductor.Message do
     end
   end
 
-  # A steer the run can't take (a run on a host that ended) is said on the ticket as not done.
+  # A steer the run can't take (a run on a host that ended, or whose host declines it later) is said
+  # on the ticket as not done.
   defp deliver(asked, version, run, plan, run_id) do
     with %{} = steer <- steer_to(asked, version, coding_run?(run), plan),
-         {:refused, why} <- Steer.deliver(run, steer) do
+         {:refused, why} <- Steer.deliver(run, Map.put(steer, :asked_by, %{junction: @junction, run_id: run_id})) do
       Tree.not_done(plan.repo_key, plan.issue_id, @junction, run_id, ["`steer` was not delivered: #{why}"])
     end
 
