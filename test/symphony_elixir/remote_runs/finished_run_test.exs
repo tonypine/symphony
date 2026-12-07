@@ -19,6 +19,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     TicketState
   }
 
+  alias SymphonyElixir.Dispatch.HostRunHold
   alias SymphonyElixir.PrWatch.Attempts
   alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report}
 
@@ -979,7 +980,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       refute_received {:memory_tracker_state_update, _issue_id, _state}
       assert {"run.awaiting", %{reason: "CI passed on the run's head; the ticket waits where it is", ends_on: "next_run"}} = remote_decision()
       # The ticket's landing run is not held behind the wait.
-      assert SymphonyElixir.Dispatch.HostRunHold.reason("issue-progress") == nil
+      assert HostRunHold.reason("issue-progress") == nil
     end
   end
 

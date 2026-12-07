@@ -65,7 +65,7 @@ still uses an account) is the message.
 | `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url`, else this Mac's tailnet name (`agent_url.ex`); with none, `422` `no_agent_url`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
-| `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost |
+| `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost, each run ended as `lost` |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
 
 **Agent channel** (`lib/symphony_elixir_web/controllers/agent_channel_controller.ex`), the host agent's
@@ -180,7 +180,7 @@ the step's event), never the agent:
 - the machine reports but its host VM has been silent past the staleness window (Placement's 180 s; 900 s for
   a VM that never reported, its first boot) → `vm.restart` on the machine's command stream;
 - still silent 300 s after the restart → `vm.recreate` once, the run sandboxes the host held recorded as lost
-  (`lost_run_ids`);
+  (`lost_run_ids`), each run ended with a `run.finished` of outcome `lost`, as its runner's own end would be;
 - then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
   ends the episode (`infrastructure.host_recovered`).
 

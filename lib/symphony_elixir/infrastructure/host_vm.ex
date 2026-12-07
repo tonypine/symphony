@@ -12,7 +12,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   - the VM's agent silent beyond the staleness window (`SymphonyElixir.RemoteRuns.Placement`'s)
     while the machine reports → restart, once per silence;
   - still silent a boot window after that restart → recreate, once: the VM holds nothing to keep,
-    and the runs whose sandboxes it held are recorded as lost on the step's event;
+    and the runs whose sandboxes it held are recorded as lost on the step's event, each ended with
+    a `run.finished` of outcome `lost` (`SymphonyElixir.RemoteRuns.Report.lost/2`) so its ticket goes on;
   - then Symphony waits: the VM's agent reporting again, started after the step, ends the recovery.
   - The machine silent: nothing can act, and the host reads "Machine offline".
   - A step the machine's agent could not carry out comes back with its next report
@@ -29,9 +30,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   (`SymphonyElixir.DirectorMoves.recover_host/3`).
   """
 
+  require Logger
+
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, Store}
-  alias SymphonyElixir.RemoteRuns.Placement
+  alias SymphonyElixir.RemoteRuns.{Placement, Report}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
   # The VM's name on the machine and its host's name in Symphony.
@@ -160,7 +163,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @spec after_machine_report(String.t(), command() | nil, DateTime.t()) :: :ok
   def after_machine_report(machine_id, command, %DateTime{} = now) when is_binary(machine_id) do
     case Store.write(fn -> decide_and_record(machine_id, command, now) end) do
-      {:ok, {host, step, reason}, _events} -> send_step(host, step, reason)
+      {:ok, {host, step, reason, lost_run_ids}, _events} -> carry_out(host, step, reason, lost_run_ids)
       {:ok, :none, _events} -> :ok
     end
   end
@@ -211,8 +214,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
         end
       end)
 
-    with {:ok, {host, step, reason}, _events} <- write do
-      send_step(host, step, reason)
+    with {:ok, {host, step, reason, lost_run_ids}, _events} <- write do
+      carry_out(host, step, reason, lost_run_ids)
       {:ok, host}
     end
   end
@@ -221,13 +224,24 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     recovery = %{"step" => Atom.to_string(step), "at" => DateTime.to_iso8601(now), "by" => by, "reason" => reason}
     {:ok, host} = Store.update(Host, host.id, %{recovery: recovery}, now)
     payload = %{host_id: host.id, machine_id: host.machine_id, step: recovery["step"], by: by, reason: reason}
-    payload = if step == :recreate, do: Map.put(payload, :lost_run_ids, run_ids_on(host.id)), else: payload
-    {:ok, {host, step, reason}, [event("infrastructure.host_vm_recovery", payload, now) | events]}
+    lost_run_ids = if step == :recreate, do: run_ids_on(host.id), else: []
+    payload = if step == :recreate, do: Map.put(payload, :lost_run_ids, lost_run_ids), else: payload
+    {:ok, {host, step, reason, lost_run_ids}, [event("infrastructure.host_vm_recovery", payload, now) | events]}
   end
 
-  defp send_step(host, step, reason) do
+  # Once the step is recorded: the runs it loses end as lost, as their runners' own ends would
+  # (`SymphonyElixir.RemoteRuns.Report.lost/2`), so their tickets go on; then the step is sent.
+  defp carry_out(host, step, reason, lost_run_ids) do
+    Enum.each(lost_run_ids, &end_lost_run(&1, host))
     {:ok, _id} = CommandStream.send(host.machine_id, %{type: "vm.#{step}", host_id: host.id, reason: reason})
     :ok
+  end
+
+  defp end_lost_run(run_id, host) do
+    case Report.lost(run_id, "Host #{host.name} was recreated, and the run's sandbox with it.") do
+      {:ok, _applied} -> :ok
+      {:error, reason} -> Logger.warning("Lost run #{run_id} of recreated host #{host.id} was not ended as lost: #{inspect(reason)}")
+    end
   end
 
   # The runs whose sandboxes the host held: a recreate loses them.

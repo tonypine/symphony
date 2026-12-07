@@ -3,6 +3,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
 
   alias SymphonyElixir.{
     CiWait,
+    Infrastructure,
     Pauses,
     Questions,
     RunStore,
@@ -17,6 +18,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.PrWatch.{Competitors, Sweep}
   alias SymphonyElixir.QaDriver.DevServerLease
+  alias SymphonyElixir.RemoteRuns.HostRun
 
   @waiting "Waiting on sub-tickets"
   @active_states ["Todo", "In Progress", "Merging", "Rework", @waiting]
@@ -331,6 +333,33 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       refute MapSet.member?(state.claimed, "on-host")
     end
 
+    test "a run its recreated host lost ends as lost: its ticket is no longer held, and its waiting task learns the run ended" do
+      lost = issue("lost", "MT-LOST", "In Progress")
+      record!(lost)
+      :ok = RunStore.put_run(%{repo_key: "default", run_id: "run-lost", issue_id: "lost", issue_identifier: "MT-LOST"})
+
+      {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: machine}} = Infrastructure.enrol_host(token, %{name: "tony-pc", agent_version: "0.3.0", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id)
+      :ok = RunStore.put_run_spec("run-lost", %{run_id: "run-lost", host_id: host.id, ticket: %{repo_key: "default", issue_id: "lost"}})
+      on_exit(fn -> RunStore.delete_run_spec("run-lost") end)
+
+      held = Orchestrator.dispatch_chosen_issues_for_test([lost], orchestrator_state())
+      assert %{gate: :host_run} = held.dispatch_skipped["lost"]
+
+      # The orchestrator's task that waits on the run.
+      {:ok, _owner} = Registry.register(HostRun, "run-lost", nil)
+      {:ok, _host} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
+
+      assert_receive {HostRun, "run-lost", {:ended, "lost", error}}, 5_000
+      assert error =~ "was recreated"
+      assert [%{payload: %{outcome: "lost"}}] = TicketEvents.query("lost", types: ["run.finished"])
+
+      state = Orchestrator.dispatch_chosen_issues_for_test([lost], orchestrator_state())
+      refute Map.get(state.dispatch_skipped, "lost")[:gate] in [:host_run, :host_run_awaiting]
+      refute situation(state, "lost", "In Progress").word == "Working on a host"
+    end
+
     test "a run's end that only the ticket's next run ends lets that run start: landing on a green head, CI Fix on a red one, a closed PR's run", ctx do
       write_skipped_workflow!(ctx, tracker_active_states: @active_states ++ ["CI Fix"], max_concurrent_agents: 5)
       SymphonyElixir.HostDispatchDouble.install()
@@ -346,7 +375,9 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
         record!(ticket)
         run_id = "run-#{ticket.id}"
 
-        for {type, payload} <- [{"run.finished", %{outcome: "passed"}}, {"run.awaiting", %{reason: reason, head: "sha-1", handed_off: false, ends_on: "next_run"}}] do
+        awaiting = %{reason: reason, head: "sha-1", handed_off: false, ends_on: "next_run"}
+
+        for {type, payload} <- [{"run.finished", %{outcome: "passed"}}, {"run.awaiting", awaiting}] do
           {:ok, _event} = SymphonyElixir.TicketEvents.record("default", ticket.id, type, Map.put(payload, :run_id, run_id), run_id: run_id)
         end
       end

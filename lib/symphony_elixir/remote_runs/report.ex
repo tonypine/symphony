@@ -111,6 +111,32 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end)
   end
 
+  @doc """
+  Ends run `run_id`, whose sandbox is gone with its host (a recreated host VM), as its runner's own
+  end would: a `run.finished` with outcome `lost` and `error`, applied next in line after what the
+  runner reported (`apply/2`), so its spec is forgotten and its ticket's waiting task told. A run
+  Symphony has no record of only has its spec forgotten.
+  """
+  @spec lost(String.t(), String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def lost(run_id, error) when is_binary(run_id) and is_binary(error) do
+    seq =
+      case RunStore.get_run_reports(run_id) do
+        %{applied_through: applied} -> applied + 1
+        _none -> 1
+      end
+
+    report = %{"seq" => seq, "type" => "run.finished", "payload" => %{"outcome" => "lost", "error" => error}}
+
+    case __MODULE__.apply(run_id, [report]) do
+      {:error, :unknown_run} ->
+        :ok = Dispatcher.finish(run_id)
+        {:error, :unknown_run}
+
+      result ->
+        result
+    end
+  end
+
   # The run's stay on its host ends once its `run.finished` is applied, and Symphony decides what
   # comes after it (`FinishedRun`) from what the run's spec said, read before the spec is forgotten.
   defp finished({:ok, applied}, run_id, pending) do

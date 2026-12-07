@@ -5175,9 +5175,14 @@ host's sandbox, never on the Mac; every other kind runs on the Mac under the con
   the central step list, the ticket's plan and the agent the run starts: the `harness`, `model` and
   `effort` of `runs.<kind>`. The runner starts Claude Code with that model and effort; a spec
   naming another harness fails at its prepare step.
-- While a ticket's run has a live spec on a host, or its run's end waits on GitHub
-  (`run.awaiting`), the ticket is never dispatched again. The status reads "Working on a host" or
-  "Waiting on GitHub".
+- While a ticket's run has a live spec on a host, or its run's end waits on an outside event
+  (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
+  The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
+  ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
+  comments to answer) holds nothing: the ticket's phase dispatches that run.
+- A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
+  `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
+  fails as any failed run does.
 - Symphony decides what comes next from the runner's `run.finished` report: it records
   `run.decided` (the gate lifts and the queue is read at once), `run.awaiting` (recorded again
   only when its reason or head changes) or a failure. A wait is decided again on each GitHub report

@@ -602,10 +602,12 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [text: {:string, 2_000}, data: :map] ++ @signal,
       idempotency: :writer
     },
+    # A remote run's end, as its runner reports it; `lost` is Symphony's own, for a run whose
+    # sandbox went with its host (`SymphonyElixir.RemoteRuns.Report.lost/2`).
     "run.finished" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled)}],
+      required: [run_id: :string, outcome: {:enum, ~w(passed failed stopped cancelled lost)}],
       optional: [head: :string, error: {:string, 2_000}, workspace: @run_workspace] ++ @signal,
       idempotency: {:fields, [:run_id]}
     },

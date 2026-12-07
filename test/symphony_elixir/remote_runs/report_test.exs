@@ -108,6 +108,23 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert [%{payload: %{outcome: "stopped"}}] = events(["run.finished"])
   end
 
+  test "a run its host lost ends as lost, next in line after what its runner reported; a run with no record only has its spec forgotten" do
+    {token, _digest} = RunToken.mint(@run_id)
+    ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+    :ok = RunStore.put_run_spec(@run_id, %{run_id: @run_id, host_id: "hst_1", ticket: ticket})
+
+    assert Report.apply(@run_id, [report(1)]) == {:ok, 1}
+    assert Report.lost(@run_id, "Host h1 was recreated.") == {:ok, 2}
+
+    assert RunToken.verify(@run_id, token) == :error
+    assert RunStore.get_run_spec(@run_id) == nil
+    assert [%{payload: %{outcome: "lost", error: "Host h1 was recreated."}, run_id: @run_id}] = events(["run.finished"])
+
+    :ok = RunStore.put_run_spec("run-unknown", %{run_id: "run-unknown", host_id: "hst_1"})
+    assert Report.lost("run-unknown", "Host h1 was recreated.") == {:error, :unknown_run}
+    assert RunStore.get_run_spec("run-unknown") == nil
+  end
+
   test "an artifact is kept in the artifact store and put on the report's event" do
     bytes = "test output\n"
     artifact_meta = %{"kind" => "step_output", "label" => "Tests", "extension" => ".txt"}
