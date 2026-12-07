@@ -344,7 +344,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       report_buffer: context.names.buffer,
       run_api: context.names.client,
       answers: context.names.answers,
-      # No host agent serves one here: the Window tests step would run in the QA VM.
+      # No host agent serves one here: the Window tests step could not run.
       desktop_socket: Path.join(context.root, "desktop.sock")
     ]
   end

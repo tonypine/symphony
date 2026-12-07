@@ -294,8 +294,11 @@ driver reports no slots.
 
 On macOS (`sandbox/macuser`) a sandbox is a user, `symphony-run-<ticket>`: hidden, not an admin, no
 password and no shell, with a primary group of its own (its uid's number; never `staff`, and a number
-another group holds makes no sandbox); its home (0700) is the workspace, shared by ACL with the console
-user for desktop jobs. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
+another group holds makes no sandbox); its home (0700) is the workspace. The desktop user, `symphony-desktop`, has an
+inherit-only ACL entry on it (what is made in the home carries its rights, the home itself gives it
+nothing, so nothing in the home is reached) and the home's own search right only while one of the
+sandbox's desktop jobs holds the desktop lock: the agent adds it when the job starts and takes it back
+when the job ends, and at its own start takes it back from every sandbox's home. The runner starts as that user in its launchd domain (`launchctl asuser`, then the agent's own
 `as-user` helper drops to the user), under `taskpolicy -c utility` and a Seatbelt profile
 (`sandbox-exec -f`, `macuser/seatbelt.sb.tmpl`, root's, beside the control folders). The profile
 denies by default: it starts processes only from what it reads, reaches a short list of Mach services
@@ -314,24 +317,31 @@ file. `run.remove` deletes the user (`sysadminctl -deleteUser`, only ever a `sym
 group and its home. A command that needs the desktop is a **desktop job**: the runner posts
 `{argv, cwd, timeout}` to `POST /run/desktop` on `desktop.sock` beside its control socket
 (`SymphonyElixir.Runner.DesktopJobs`: the runner does this for the Window tests step, by its kind, when
-the socket exists; nothing in the manifest marks it). The agent runs only the tools a window test needs,
-by absolute path (`xcodebuild`; `xcrun simctl` `list`, `boot`, `shutdown` or `erase`; `xcrun xctrace`
-`list` or `version`; `swift test`; no shell, no interpreter and no subcommand that launches a program,
-such as `simctl spawn`, `launch`, `install` or `openurl` or `xctrace record --launch`: anything else is
-refused, 422, and the step stops on its question), as the console user, in a folder of the sandbox's
-home (links followed first). The agent adds the build's folders itself, all in the sandbox's home
-(`.symphony-desktop/`): xcodebuild's `-derivedDataPath`, `-clonedSourcePackagesDirPath` and
-`-packageCachePath`, swift test's `--cache-path`, `--config-path` and `--security-path`, and
-`CFFIXED_USER_HOME` (`.symphony-desktop/home`), the home Foundation gives the job, where xcodebuild
+the socket exists; nothing in the manifest marks it). A window test is XCUITest, and the agent runs
+only that: `/usr/bin/xcodebuild test -project <project>` with the options a window test passes
+(`-scheme`, `-destination`, `-configuration`, `-testPlan`, `-only-testing`, `-skip-testing`, `-quiet`),
+the project in the sandbox's repo (relative to the job's folder, links followed). No shell, no
+interpreter, no other xcodebuild action, workspace, test bundle, result bundle or build setting:
+anything else is refused, 422, and the step stops on its question. It runs as `symphony-desktop`, the
+host's desktop user (a standard user, hidden, logged in automatically, with no keychain items, and
+the test runner's Accessibility grant; `scripts/qa-vm/provision.sh` makes it), in a folder of the
+sandbox's home (links followed first), and only while that user is the console user: with anyone
+else at the desktop, or no one, the job is refused. The agent adds the build's folders itself, all in
+the sandbox's home (`.symphony-desktop/`): xcodebuild's `-derivedDataPath`,
+`-clonedSourcePackagesDirPath` and `-packageCachePath`, and `CFFIXED_USER_HOME` (`.symphony-desktop/home`), the home Foundation gives the job, where xcodebuild
 keeps SwiftPM's manifest cache, which no flag moves; a job that sets one of the flags is refused. The job runs under the same deny-default profile, which opens nothing of
 the console user's home: the sandbox's home, `/var/folders`, the simulators, the test manager, the
 power assertion and pseudo terminals xcodebuild needs, and its own sandbox's proxy port only. What the
 test manager and the simulators start (a UI test runner, the app under test, a simulator's processes)
-runs as the console user outside the profile. Jobs
+runs as `symphony-desktop` outside the profile: it reaches the job's sandbox's home and no other
+(above), and its network is held by pf (an anchor `scripts/qa-vm/provision.sh` installs, keyed on the
+user: TCP and UDP out only on the loopback, where the egress proxy listens). Limits: a process it left
+running outlives the job's grant but keeps what it already opened, and pf filters ICMP by no user. Jobs
 run one at a time under the host's desktop lock, a flock(2) on `/var/run/symphony-desktop.lock` (the
 agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`DESKTOP_LOCK_FILE`):
-a QA pass on that host holds it for its whole pass and a Window tests step in the QA VM while it runs
-(`SymphonyElixir.QaDriver.Remote.hold_desktop/2`). The agent answers the job's output and status. A macOS host runs no environments: a
+a QA pass on that host holds it for its whole pass (`SymphonyElixir.QaDriver.Remote.hold_desktop/2`),
+and launches its app and driver in `symphony-desktop`'s session (`launchctl asuser`, then
+`sudo -u symphony-desktop`) from the QA user's SSH. Window tests run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
 manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated

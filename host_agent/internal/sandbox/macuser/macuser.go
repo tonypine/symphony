@@ -9,10 +9,11 @@
 // control socket. The CPU share is lowered with `taskpolicy -c utility` (a scheduling clamp, not a
 // count of cores); macOS has no memory limit for a process tree, so the memory limit is not applied.
 //
-// A command that needs the desktop (window tests, the simulators) is a desktop job: the runner asks
-// for it on the socket beside its control socket (POST /run/desktop), and the agent runs it as the
-// console user, under the same profile opened to that user's developer folders and the loopback,
-// one at a time under the host's desktop lock (package desktop).
+// A window test (xcodebuild test, XCUITest) needs the desktop, so it is a desktop job: the runner
+// asks for it on the socket beside its control socket (POST /run/desktop), and the agent runs it as
+// symphony-desktop (DesktopUser), the standard user logged in at the desktop that holds no secrets,
+// under the same profile with the test services besides, one at a time under the host's desktop
+// lock (package desktop). With anyone else at the desktop the job is refused.
 //
 // A credential reaches the runner only in its environment: the agent starts `launchctl asuser`
 // with exactly the run's variables, which pass from process to process (the agent's own `as-user`,
@@ -128,9 +129,11 @@ const (
 	desktopSocket = "desktop.sock"
 	proxyPortFile = "proxy-port"
 	runnerLog     = "runner.log"
-	// homeRights are what the console user (for desktop jobs) and the sandbox user have on the
-	// home and everything made in it later.
-	homeRights     = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit"
+	// folderRights are what the sandbox user, and the desktop user while a desktop job of the
+	// sandbox runs, have on a folder of the home.
+	folderRights = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity"
+	// homeRights are what the sandbox user has on the home and everything made in it later.
+	homeRights     = folderRights + ",file_inherit,directory_inherit"
 	controlTimeout = 10 * time.Second
 	searchPath     = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 )
@@ -314,23 +317,71 @@ func (d *Driver) ownedDir(ctx context.Context, dir string, user account) (made b
 	return made, err
 }
 
-// shareHome lets the console user (who runs the desktop jobs) and the user work on whatever is
-// made in the home, either of them.
+// shareHome lets the user work on whatever is made in the home, the desktop user's desktop jobs
+// too, and lets everything made in it carry the desktop user's rights (desktopInherited) without
+// giving it the home itself: it reaches nothing in the home but while one of the sandbox's desktop
+// jobs runs (openHome).
 func (d *Driver) shareHome(ctx context.Context, home string, user account) error {
-	names := []string{user.name}
-	if console, found, err := d.consoleUser(ctx); err != nil {
-		return err
-	} else if found {
-		names = append([]string{console.name}, names...)
-	} else {
-		d.Log.Printf("sandbox %s: no one at the desktop, so its desktop jobs cannot open the home", user.name)
-	}
-	for _, name := range names {
-		if _, err := d.run(ctx, d.Tools.Chmod, "+a", "user:"+name+" allow "+homeRights, home); err != nil {
+	for _, entry := range []string{"user:" + user.name + " allow " + homeRights, desktopInherited} {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// The desktop user's entries on a sandbox's home. desktopInherited stays: it is inherited by what
+// is made in the home (only_inherit), and gives nothing on the home itself, so without the home's
+// search right nothing in it is reached. desktopOpen is that right, the home's only, which the
+// desktop user holds while one of the sandbox's desktop jobs runs, under the desktop lock.
+var (
+	desktopInherited = "user:" + DesktopUser + " allow " + homeRights + ",only_inherit"
+	desktopOpen      = "user:" + DesktopUser + " allow " + folderRights
+)
+
+// openHome gives the desktop user the sandbox's home for one desktop job, once the job holds the
+// desktop lock and the desktop user is still the one at the desktop, and answers how to take it
+// back, which the job does when it ends.
+func (d *Driver) openHome(ticket, home string) func() (func(), error) {
+	return func() (func(), error) {
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		if console, found, err := d.consoleUser(ctx); err != nil {
+			return nil, err
+		} else if !found || console.name != DesktopUser {
+			return nil, fmt.Errorf("%s left the desktop before the job ran", DesktopUser)
+		}
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", desktopOpen, home); err != nil {
+			return nil, err
+		}
+		return func() {
+			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+			defer cancel()
+			if _, err := d.run(ctx, d.Tools.Chmod, "-a", desktopOpen, home); err != nil {
+				d.Log.Printf("sandbox %s: the desktop user keeps the home after its desktop job: %v", userName(ticket), err)
+			}
+		}, nil
+	}
+}
+
+// CloseHomes takes back from the desktop user every sandbox's home a desktop job had open when the
+// agent last stopped (openHome), and the whole home sandboxes made before the job-only grant gave
+// it. The agent runs it at start, before it serves any desktop job.
+func (d *Driver) CloseHomes(ctx context.Context) {
+	entries, err := os.ReadDir(d.HomeRoot)
+	if err != nil {
+		d.Log.Printf("sandboxes' homes: %v", err)
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) {
+			continue
+		}
+		home := filepath.Join(d.HomeRoot, entry.Name())
+		// An entry the home does not have is not an error: chmod says so, and nothing is left open.
+		_, _ = d.run(ctx, d.Tools.Chmod, "-a", desktopOpen, home)
+		_, _ = d.run(ctx, d.Tools.Chmod, "-a", "user:"+DesktopUser+" allow "+homeRights, home)
+	}
 }
 
 // consoleUser is the user logged in at the desktop, found false when no one is.
@@ -454,59 +505,104 @@ func (d *Driver) Close() {
 	}
 }
 
-// A desktop job may be only one of these commands, by name or absolute path. No shell and no
-// interpreter: a job never runs a line of its own. xcrun runs only simctl and xctrace, each with
-// the subcommands below alone: none of them starts a program of the job's choosing, which
-// launchd_sim (simctl spawn, launch, install, openurl) or Instruments (xctrace record --launch)
-// would start as the console user outside the job's profile.
-const (
-	xcodebuildPath = "/usr/bin/xcodebuild"
-	xcrunPath      = "/usr/bin/xcrun"
-	swiftPath      = "/usr/bin/swift"
-)
+// DesktopUser is the account desktop jobs run as: a standard user that logs in at the desktop by
+// itself and holds no secrets (scripts/qa-vm/provision.sh makes it). A job is refused while anyone
+// else is at the desktop.
+const DesktopUser = "symphony-desktop"
 
-var (
-	// list and the device's life: boot (its own system, no app), shutdown and erase.
-	simctlSubcommands = []string{"list", "boot", "shutdown", "erase"}
-	// What is installed, and the version.
-	xctraceSubcommands = []string{"list", "version"}
-)
+// A desktop job is only a window test: xcodebuild test on a project in the sandbox's repo, with the
+// options a window test passes. No shell and no interpreter: a job never runs a line of its own, and
+// no other tool, whose programs would start as the desktop user outside the job's profile.
+const xcodebuildPath = "/usr/bin/xcodebuild"
+
+type xcodebuildOption struct {
+	name  string
+	value bool
+}
+
+// xcodebuildOptions are the options a window test passes, each with its value or not; a value may
+// also follow the name after "=" or ":" (-only-testing:Tests/Class).
+var xcodebuildOptions = []xcodebuildOption{
+	{"-project", true}, {"-scheme", true}, {"-destination", true}, {"-configuration", true}, {"-testPlan", true},
+	{"-only-testing", true}, {"-skip-testing", true}, {"-quiet", false},
+}
 
 // desktopState is the folder of the sandbox's home where its desktop jobs keep what xcodebuild
-// and SwiftPM keep in the console user's Library otherwise (derived data, package checkouts and
-// caches, SwiftPM's configuration and security): one ticket's jobs never read or seed another's.
+// keeps in the desktop user's Library otherwise (derived data, package checkouts and caches): one
+// ticket's jobs never read or seed another's.
 const desktopState = ".symphony-desktop"
 
 // desktopLibraryHome is the home, under desktopState, that Foundation takes for the job's
 // (CFFIXED_USER_HOME): xcodebuild keeps SwiftPM's manifest cache, package collections and its HTTP
 // cache in that home's Library, and no flag moves them. The simulators' device set is the
-// simulator service's, so it stays the console user's.
+// simulator service's, so it stays the desktop user's.
 const desktopLibraryHome = "home"
 
-// desktopCommand is argv as the job runs it: its command's absolute path, and for xcodebuild and
-// swift test the sandbox's own folders under home, or why it is not a desktop job's. A line that
-// sets one of those folders itself is refused, never quietly overridden.
-func desktopCommand(argv []string, home string) ([]string, error) {
-	state := func(folder string) string { return filepath.Join(home, desktopState, folder) }
-	switch {
-	case is(argv[0], xcodebuildPath):
-		return own(append([]string{xcodebuildPath}, argv[1:]...), 1, []string{
-			"-derivedDataPath", state("DerivedData"),
-			"-clonedSourcePackagesDirPath", state("SourcePackages"),
-			"-packageCachePath", state("PackageCache"),
-		})
-	case is(argv[0], xcrunPath) && len(argv) >= 3 && (argv[1] == "simctl" && slices.Contains(simctlSubcommands, argv[2]) ||
-		argv[1] == "xctrace" && slices.Contains(xctraceSubcommands, argv[2])):
-		return append([]string{xcrunPath}, argv[1:]...), nil
-	case is(argv[0], swiftPath) && len(argv) >= 2 && argv[1] == "test":
-		return own(append([]string{swiftPath}, argv[1:]...), 2, []string{
-			"--cache-path", state("swiftpm-cache"),
-			"--config-path", state("swiftpm-config"),
-			"--security-path", state("swiftpm-security"),
-		})
+// desktopCommand is argv as the job runs it from cwd: xcodebuild by its absolute path, with the
+// sandbox's own folders under home, or why it is not a desktop job's. The project must be in the
+// sandbox's repo (under home, its links followed). A line that sets one of the sandbox's folders
+// itself is refused, never quietly overridden.
+func desktopCommand(argv []string, home, cwd string) ([]string, error) {
+	if len(argv) < 2 || !is(argv[0], xcodebuildPath) || argv[1] != "test" {
+		return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
 	}
-	return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild; xcrun simctl %s; xcrun xctrace %s; swift test)",
-		strings.Join(argv, " "), strings.Join(simctlSubcommands, ", "), strings.Join(xctraceSubcommands, ", "))
+	state := func(folder string) string { return filepath.Join(home, desktopState, folder) }
+	command, err := own(append([]string{xcodebuildPath}, argv[1:]...), 2, []string{
+		"-derivedDataPath", state("DerivedData"),
+		"-clonedSourcePackagesDirPath", state("SourcePackages"),
+		"-packageCachePath", state("PackageCache"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var projects []string
+	for i := 2; i < len(argv); i++ {
+		name, value, joined := optionWord(argv[i])
+		option := slices.IndexFunc(xcodebuildOptions, func(o xcodebuildOption) bool { return o.name == name })
+		switch {
+		case !strings.HasPrefix(argv[i], "-"):
+			return nil, fmt.Errorf("%q is not a command a desktop job runs (xcodebuild test -project <a project in the sandbox's repo>)", strings.Join(argv, " "))
+		case option < 0 || joined && !xcodebuildOptions[option].value:
+			names := make([]string, 0, len(xcodebuildOptions))
+			for _, o := range xcodebuildOptions {
+				names = append(names, o.name)
+			}
+			return nil, fmt.Errorf("the desktop job passes xcodebuild %s, which a window test does not (%s)", name, strings.Join(names, ", "))
+		case xcodebuildOptions[option].value && !joined:
+			if i+1 >= len(argv) {
+				return nil, fmt.Errorf("the desktop job's xcodebuild %s has no value", name)
+			}
+			i++
+			value = argv[i]
+		}
+		if name == "-project" {
+			projects = append(projects, value)
+		}
+	}
+	switch len(projects) {
+	case 0:
+		return nil, errors.New("the desktop job names no -project: it runs xcodebuild test on a project in the sandbox's repo")
+	case 1:
+	default:
+		return nil, errors.New("the desktop job names more than one -project")
+	}
+	project := projects[0]
+	if !filepath.IsAbs(project) {
+		project = filepath.Join(cwd, project)
+	}
+	if resolved, err := filepath.EvalSymlinks(project); err != nil || !strings.HasPrefix(resolved, home+"/") {
+		return nil, fmt.Errorf("the desktop job's project %q is not in the sandbox's repo", projects[0])
+	}
+	return command, nil
+}
+
+// optionWord splits an xcodebuild word into the option's name and the value joined to it by "="
+// or ":", if any.
+func optionWord(word string) (name, value string, joined bool) {
+	if at := strings.IndexAny(word, "=:"); at > 0 {
+		return word[:at], word[at+1:], true
+	}
+	return word, "", false
 }
 
 func is(name, path string) bool { return name == path || name == filepath.Base(path) }
@@ -524,20 +620,23 @@ func own(argv []string, at int, flags []string) ([]string, error) {
 	return append(append(slices.Clone(argv[:at]), flags...), argv[at:]...), nil
 }
 
-// prepareDesktopJob makes a runner's request a job of the console user, in a folder of the
-// sandbox's home, under the sandbox's profile with the Mach services a test run on the desktop
-// reaches besides, and nothing of the console user's home.
+// prepareDesktopJob makes a runner's request a job of the desktop user (DesktopUser), in a folder
+// of the sandbox's home, under the sandbox's profile with the Mach services a test run on the
+// desktop reaches besides, and nothing of the desktop user's home. It is refused while anyone else
+// is at the desktop: the jobs never run as an account that holds anything. The desktop user reaches
+// the sandbox's home only while the job runs (openHome): what the test runner launches through
+// launchd runs outside the profile, so no other sandbox's home is ever open to it.
 func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 	return func(request desktop.Request) (desktop.Job, error) {
 		home := resolve(d.home(ticket))
-		command, err := desktopCommand(request.Argv, home)
-		if err != nil {
-			return desktop.Job{}, err
-		}
 		// The folder's links followed first: one inside the home may point anywhere.
 		cwd, err := filepath.EvalSymlinks(request.Cwd)
 		if err != nil || !filepath.IsAbs(request.Cwd) || (cwd != home && !strings.HasPrefix(cwd, home+"/")) {
 			return desktop.Job{}, fmt.Errorf("the desktop job's folder %q is outside the sandbox's home", request.Cwd)
+		}
+		command, err := desktopCommand(request.Argv, home, cwd)
+		if err != nil {
+			return desktop.Job{}, err
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
@@ -548,9 +647,12 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		if !found {
 			return desktop.Job{}, errors.New("no one is logged in at the desktop")
 		}
+		if console.name != DesktopUser {
+			return desktop.Job{}, fmt.Errorf("the desktop belongs to %q, not %s: desktop jobs run only as %s", console.name, DesktopUser, DesktopUser)
+		}
 		port := d.proxyPort(ticket)
 		consoleHome := filepath.Join(d.HomeRoot, console.name)
-		// Nothing of the console user's home: the job's derived data and packages are the sandbox's
+		// Nothing of the desktop user's home: the job's derived data and packages are the sandbox's
 		// own (desktopCommand), so no ticket reads another's outputs or seeds its build.
 		profile, err := Render(Profile{
 			Home:      home,
@@ -572,7 +674,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			"HOME=" + consoleHome, "USER=" + console.name, "LOGNAME=" + console.name, "PATH=" + searchPath, "LANG=en_US.UTF-8",
 			"CFFIXED_USER_HOME=" + filepath.Join(home, desktopState, desktopLibraryHome),
 		}, proxyEnv(port)...)
-		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration()}, nil
+		return desktop.Job{Argv: append(argv, command...), Dir: cwd, Env: env, Timeout: request.TimeoutDuration(), Open: d.openHome(ticket, home)}, nil
 	}
 }
 

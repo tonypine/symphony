@@ -454,7 +454,7 @@ defmodule SymphonyElixir.QuestionsTest do
     end
 
     test "a question a step asked is never one Unblock answers, even with an option Unblock's questions share (TP-1569)" do
-      request = WindowTests.question(%{identifier: "TP-1"}, :base, "the scroll test fails on main too")
+      request = WindowTests.question(%{identifier: "TP-1"}, :desktop, "the host refused the scroll test")
       assert Enum.any?(request.options, &(&1.label == "Run it again"))
 
       {:ok, question} = Questions.ask(@ticket, request, asked_by: %{kind: :symphony, name: "Symphony"}, step: "window_tests")

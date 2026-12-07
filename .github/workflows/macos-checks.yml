@@ -418,6 +418,15 @@ jobs:
           time sandbox-exec -p "$profile" swift test --disable-sandbox --build-system native --scratch-path "$build"
           $store save "$SYMPHONY_CI_REF" sandbox
 
+      # The window tests are XCUITest classes in UITests/ (macos/Tests/window-tests.json); XcodeGen
+      # makes their project, which is generated, never committed.
+      - name: Make the window tests' project
+        if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.driver }}
+        working-directory: macos
+        run: |
+          command -v xcodegen > /dev/null 2>&1 || brew install xcodegen
+          xcodegen generate --spec UITests/project.yml --quiet
+
       # QA's `appearance` launch: the library Symphony injects turns an ordinary AppKit app
       # dark or light whatever this runner's appearance.
       - name: Test the QA appearance library
@@ -425,7 +434,7 @@ jobs:
         working-directory: macos
         shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
         timeout-minutes: 25
-        run: time sh Tests/qa-appearance-test.sh
+        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaAppearanceTests
 
       # `qa_scroll`: the QA driver scrolls a SwiftUI ScrollView that loads pages at its end and a
       # List to their last rows, and by a delta, in a fixture app with a window.
@@ -434,7 +443,7 @@ jobs:
         working-directory: macos
         shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
         timeout-minutes: 25
-        run: time python3 -I Tests/qa-scroll-test.py
+        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaScrollTests
 
       # `qa_key`: the QA driver's ⌘ shortcuts reach a fixture app's menu (Back, Inbox, Settings,
       # Close), and a plain key still types into the focused field.
@@ -443,7 +452,7 @@ jobs:
         working-directory: macos
         shell: bash ../scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
         timeout-minutes: 25
-        run: time python3 -I Tests/qa-key-test.py
+        run: time xcodebuild test -project UITests/SymphonyWindowTests.xcodeproj -scheme SymphonyWindowTests -only-testing:SymphonyWindowTests/QaKeyTests
 
       - name: Tidy the build cache
         if: ${{ always() }}

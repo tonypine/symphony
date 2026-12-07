@@ -146,9 +146,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   the answer's key order. Symphony never writes a machine `note` to carry a step's output: what a
   step answered and why it failed live on its `step.completed`. A `paused` step may say why too
   (`reason`). The Window tests step's (`SymphonyElixir.PhaseSteps.WindowTests.details/1`), failed
-  or paused, names in `failures` each test that failed in the QA VM, at most 10: its `script` and
-  `title` (up to 500), its `exit_status`, the last lines it `printed` (up to 1,200) and, when it ran
-  again on the base branch, the same there (`base`).
+  or paused, names in `failures` each test that failed, at most 10: its `script` and `title` (up to
+  500), its `exit_status`, the last lines it `printed` (up to 1,200) and, in events of releases
+  that ran it again on the base branch, the same there (`base`).
   Symphony's check of the QA seed and fixtures before QA (`SymphonyElixir.QaState`, step
   `qa_state`) puts its result in `qa_state`: for each QA check (`check_id`, at most 30) its `status`
   (`held`, `missing`, or `unjudged` when the check names no state) and each path it names, with

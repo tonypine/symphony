@@ -2,8 +2,9 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   @moduledoc """
   A remote run's Window tests on a macOS host (`SymphonyElixir.PhaseSteps.WindowTests`): the
   sandbox cannot reach the desktop, so each test runs as a desktop job of the host agent, which runs
-  it as the user logged in at the desktop, under the sandbox's profile, while it holds the host's
-  desktop lock (the one a QA pass on that host takes too).
+  it as the desktop user `symphony-desktop` (and refuses while anyone else is at the desktop), under
+  the sandbox's profile, while it holds the host's desktop lock (the one a QA pass on that host
+  takes too).
 
   The runner knows a step must run this way by its kind: the Window tests step
   (`SymphonyElixir.Config.Schema.Phases.window_tests_command/0`), on a macOS host whose agent
@@ -14,18 +15,16 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   Each selected test's `run` line is split into its words and sent to `POST /run/desktop` on the
   socket as `{argv, cwd, timeout}`, with the workspace's `macos/` as `cwd` and what is left of the
   step's time as `timeout`; the job's output and exit status are the test's. The host runs only
-  the commands a window test needs (`xcodebuild`, `xcrun simctl` or `xctrace`, `swift test`): a
-  test whose line it refuses (422), or a socket that does not answer, could not run, and the step
-  stops on its question rather than pass.
+  what a window test is, `xcodebuild test -project <a project in the sandbox's repo>` (the XCUITest
+  project the manifest's prepare makes with XcodeGen, `macos/UITests`): a test whose line it
+  refuses (422), or a socket that does not answer, could not run, and the step stops on its
+  question rather than pass. With no `SYMPHONY_QA_APP` the Director's window tests launch the
+  Symphony.app their scheme builds in `macos/build`.
   """
 
   @socket "desktop.sock"
   @output_limit 16_000
   @slack_ms 30_000
-
-  @typedoc "How the tests ended, as `WindowTests` reads a run of them."
-  @type result ::
-          {:done, String.t(), non_neg_integer()} | {:timeout, String.t()} | {:could_not_run, String.t(), String.t()}
 
   @doc "The desktop socket the host agent serves beside the runner's control socket `control_path`."
   @spec socket_path(Path.t()) :: Path.t()
@@ -34,18 +33,19 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   @doc """
   Runs `tests` (`t:SymphonyElixir.PhaseSteps.WindowTests.entry/0`) one after the other as desktop
   jobs through `socket`, from the workspace's `macos/`, until `deadline` (monotonic milliseconds),
-  and answers with every test's output: `{:done, output, 0}` when all passed, the first failing
-  test's status otherwise. `options`: `req_options` (more options for `Req`, for tests).
+  and answers each test with its exit status and what it printed, and every test's output
+  (`t:SymphonyElixir.PhaseSteps.WindowTests.ran/0`). `options`: `req_options` (more options for
+  `Req`, for tests).
   """
-  @spec run(Path.t(), map(), [map()], integer(), keyword()) :: result()
+  @spec run(Path.t(), map(), [map()], integer(), keyword()) :: SymphonyElixir.PhaseSteps.WindowTests.ran()
   def run(socket, context, tests, deadline, options \\ []) do
     cwd = Path.join(context.workspace, "macos")
-    run_each(socket, cwd, tests, deadline, options, "Window tests as desktop jobs of this host, from macos/\n", 0)
+    run_each(socket, cwd, tests, deadline, options, "Window tests as desktop jobs of this host, from macos/\n", [])
   end
 
-  defp run_each(_socket, _cwd, [], _deadline, _options, output, status), do: {:done, output, status}
+  defp run_each(_socket, _cwd, [], _deadline, _options, output, results), do: {:ok, Enum.reverse(results), output}
 
-  defp run_each(socket, cwd, [test | rest], deadline, options, output, status) do
+  defp run_each(socket, cwd, [test | rest], deadline, options, output, results) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 1_000)
     output = output <> "\n== #{test.script} (in macos/: #{test.run})\n"
 
@@ -54,8 +54,9 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
         {:timeout, output <> printed(result) <> "(#{test.script} gave no result before the step's timeout)\n"}
 
       {:ok, 200, %{"status" => test_status} = result} when is_integer(test_status) ->
-        output = output <> printed(result) <> status_line(test_status)
-        run_each(socket, cwd, rest, deadline, options, output, if(status == 0, do: test_status, else: status))
+        printed = printed(result)
+        output = output <> printed <> status_line(test_status)
+        run_each(socket, cwd, rest, deadline, options, output, [{test, test_status, printed} | results])
 
       {:ok, 422, body} ->
         {:could_not_run, "the host does not run the #{test.title} as a desktop job: #{error(body)}", output}

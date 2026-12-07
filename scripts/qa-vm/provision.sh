@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gives a QA VM (`auto_review.worker_host`) the toolchain project QA passes build with: Go,
-# Postgres 18's server binaries, jq and minisign. Run it from the Symphony Mac; it runs itself on the VM over
+# Postgres 18's server binaries, jq, minisign and xcodegen, and the desktop user window tests run as. Run it from the Symphony Mac; it runs itself on the VM over
 # SSH, as the QA user, and needs that user's passwordless sudo for the links in /usr/local/bin.
 #
 #   * Go from the official go.dev darwin-arm64 package, under /usr/local/go. The version is the
@@ -13,6 +13,27 @@
 #   * jq, from Homebrew when the VM has none.
 #   * minisign, from Homebrew when the VM has none: the QA release pair's build signs the update
 #     with it (qa_build_release_pair).
+#   * xcodegen, from Homebrew when the VM has none: the window tests' Xcode project is made from
+#     macos/UITests/project.yml before they run.
+#   * The desktop user, symphony-desktop: the console user window tests (XCUITest, `xcodebuild
+#     test`) run as, the only user a desktop job runs as. A standard user, hidden from the login
+#     window, logged in automatically at boot (its password is random, made on the VM, kept only in
+#     /etc/kcpassword for the auto-login and never printed), with no keychain items added. Developer
+#     mode and UI automation are on for it (DevToolsSecurity, the _developer group,
+#     automationmodetool), and the window tests' runner
+#     (com.tonypine.symphony.SymphonyWindowTests.xctrunner) gets the Accessibility and Screen
+#     Recording grants in the system TCC database. Writing that database needs SIP off or Full Disk
+#     Access for sshd: when it can't, the script says so and the grants are given once by hand in
+#     System Settings › Privacy & Security, logged in as symphony-desktop. The auto-login takes
+#     effect at the next boot: restart the VM once after the first run.
+#   * symphony-desktop's network: a pf anchor (com.apple/symphony.desktop, which the system's
+#     pf.conf already evaluates through its com.apple/* anchor) lets its TCP and UDP out only on the
+#     loopback, where the host agent's egress proxy listens, and refuses everything else, so a
+#     desktop job's test code, which runs outside the sandbox's profile, has the network policy of
+#     a sandboxed run. A LaunchDaemon loads it and turns pf on at every boot. `--desktop-pf-rules`
+#     prints the rules.
+#   * The QA user's ~/.symphony-qa, where QA passes unpack and launch their app, is shared with
+#     symphony-desktop: QA passes run their app and driver in its desktop session.
 #
 # Each tool is linked into /usr/local/bin, and ~/.zshenv puts /usr/local/bin first on the PATH,
 # so a non-login SSH shell (the one the QA build and the QA host check run in) finds it. Running it
@@ -25,12 +46,13 @@
 #
 # Usage:
 #   scripts/qa-vm/provision.sh [--go-version 1.26] admin@<host>
+#   scripts/qa-vm/provision.sh --desktop-pf-rules
 #
 # Exit status: 0 provisioned, 1 a step failed, 2 a bad argument, 3 the VM holds push credentials.
 set -eu
 
 usage() {
-  echo "usage: $0 [--go-version <major.minor[.patch]>] <user@host>" >&2
+  echo "usage: $0 [--go-version <major.minor[.patch]>] <user@host> | --desktop-pf-rules" >&2
   exit 2
 }
 
@@ -38,7 +60,150 @@ valid_go_version() {
   printf '%s\n' "$1" | grep -Eq '^1\.[0-9]+(\.[0-9]+)?$'
 }
 
+# The pf rules of symphony-desktop's anchor: its TCP and UDP leave only on the loopback (the
+# host agent's egress proxy is there), everything else it sends is refused at once.
+desktop_pf_rules() {
+  cat <<'RULES'
+pass out quick on lo0 proto { tcp udp } from any to any user symphony-desktop
+block return out quick proto { tcp udp } from any to any user symphony-desktop
+RULES
+}
+
 # -- On the VM ---------------------------------------------------------------------------------
+
+# The desktop user window tests run as (symphony-desktop): created once, then kept as it is.
+desktop_user() {
+  user=symphony-desktop
+  runner=com.tonypine.symphony.SymphonyWindowTests.xctrunner
+
+  # A password made here and never printed: the auto-login reads it from /etc/kcpassword, and no
+  # person logs in as this user. Made only while the auto-login is not this user's yet.
+  auto_login=$(sudo -n defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null || true)
+  if id "$user" >/dev/null 2>&1 && [ "$auto_login" = "$user" ] && sudo -n test -s /etc/kcpassword; then
+    note_skipped "user $user" "present, logged in automatically"
+  else
+    password=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-24)
+    if id "$user" >/dev/null 2>&1; then
+      sudo -n sysadminctl -resetPasswordFor "$user" -newPassword "$password" >/dev/null 2>&1
+    else
+      # Not -admin: a standard user.
+      sudo -n sysadminctl -addUser "$user" -fullName "Symphony desktop" -password "$password" -home "/Users/$user" >/dev/null 2>&1
+      sudo -n createhomedir -c -u "$user" >/dev/null 2>&1 || true
+    fi
+    id "$user" >/dev/null 2>&1 || { echo "error: could not create the user $user" >&2; exit 1; }
+    # /etc/kcpassword: the password XORed with the loginwindow key, padded to a multiple of 12.
+    printf '%s' "$password" | sudo -n perl -e '
+      my @key = (0x7D, 0x89, 0x52, 0x23, 0xD2, 0xBC, 0xDD, 0xEA, 0xA3, 0xB9, 0x1F);
+      local $/; my @bytes = unpack("C*", <STDIN>);
+      my $length = (int(@bytes / 12) + 1) * 12;
+      my $out = join "", map { chr(($_ < @bytes ? $bytes[$_] : 0) ^ $key[$_ % @key]) } 0 .. $length - 1;
+      umask 077; open(my $file, ">", "/etc/kcpassword") or die "kcpassword: $!"; binmode $file; print $file $out; close $file;'
+    unset password
+    sudo -n chmod 600 /etc/kcpassword
+    sudo -n defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser "$user"
+    note_installed "user $user, logged in automatically from the next boot"
+  fi
+
+  if [ "$(dscl . -read "/Users/$user" IsHidden 2>/dev/null | awk '{print $2}')" = 1 ]; then
+    note_skipped "$user hidden" "present"
+  else
+    sudo -n dscl . -create "/Users/$user" IsHidden 1
+    note_installed "$user hidden from the login window"
+  fi
+
+  if dseditgroup -o checkmember -m "$user" _developer >/dev/null 2>&1; then
+    note_skipped "$user in _developer" "present"
+  else
+    sudo -n dseditgroup -o edit -a "$user" -t user _developer
+    note_installed "$user in _developer"
+  fi
+  if DevToolsSecurity -status 2>/dev/null | grep -q enabled; then
+    note_skipped "developer mode" "on"
+  else
+    sudo -n DevToolsSecurity -enable >/dev/null
+    note_installed "developer mode"
+  fi
+  if automationmodetool 2>/dev/null | grep -q 'does not require'; then
+    note_skipped "UI automation without authentication" "on"
+  else
+    sudo -n automationmodetool enable-automationmode-without-authentication >/dev/null 2>&1 || true
+    note_installed "UI automation without authentication"
+  fi
+
+  # The runner is signed ad hoc, so its code changes with every build: the grant names its bundle
+  # identifier, which is the window tests' own.
+  tcc="/Library/Application Support/com.apple.TCC/TCC.db"
+  csreq_file=$(mktemp)
+  printf 'identifier "%s"\n' "$runner" | csreq -r- -b "$csreq_file"
+  csreq=$(xxd -p "$csreq_file" | tr -d '\n')
+  rm -f "$csreq_file"
+  for service in kTCCServiceAccessibility kTCCServiceScreenCapture; do
+    if sudo -n sqlite3 "$tcc" "SELECT 1 FROM access WHERE service = '$service' AND client = '$runner' AND auth_value = 2" 2>/dev/null | grep -q 1; then
+      note_skipped "$service for the window tests' runner" "granted"
+    elif sudo -n sqlite3 "$tcc" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$runner', 0, 2, 4, 1, X'$csreq', 0, CAST(strftime('%s', 'now') AS INTEGER))" 2>/dev/null; then
+      note_installed "$service for the window tests' runner"
+    else
+      echo "note: the system TCC database can't be written here (SIP); grant $service to $runner by hand in System Settings, logged in as $user"
+    fi
+  done
+
+  desktop_network "$user"
+  desktop_qa_folder "$user"
+}
+
+# symphony-desktop's pf anchor, loaded now and by a LaunchDaemon at every boot.
+desktop_network() {
+  user=$1
+  anchor=com.apple/symphony.desktop
+  rules=/etc/pf.anchors/symphony.desktop
+  daemon=/Library/LaunchDaemons/com.symphony.desktop-pf.plist
+  wanted=$(desktop_pf_rules)
+  if [ "$(sudo -n cat "$rules" 2>/dev/null)" = "$wanted" ] && sudo -n test -f "$daemon"; then
+    note_skipped "$user network (pf)" "present"
+  else
+    printf '%s\n' "$wanted" | sudo -n tee "$rules" >/dev/null
+    sudo -n chmod 644 "$rules"
+    sudo -n tee "$daemon" >/dev/null <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.symphony.desktop-pf</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/sh</string><string>-c</string><string>/sbin/pfctl -a $anchor -f $rules &amp;&amp; /sbin/pfctl -E</string></array>
+  <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+PLIST
+    sudo -n chmod 644 "$daemon"
+    note_installed "$user network (pf), loopback only"
+  fi
+  # Loaded now too, not only from the next boot.
+  sudo -n pfctl -a "$anchor" -f "$rules" >/dev/null 2>&1 && sudo -n pfctl -E >/dev/null 2>&1 ||
+    echo "note: pf did not load $rules now; it loads at the next boot"
+}
+
+# The QA user's ~/.symphony-qa, where QA passes unpack their app: symphony-desktop, whose desktop
+# session the app and its driver run in, reads and writes it, and the QA user what it makes there.
+# The QA user's home itself gives symphony-desktop only the way through.
+desktop_qa_folder() {
+  user=$1
+  rights=list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit
+  mkdir -p "$HOME/.symphony-qa/runs"
+  if ls -led "$HOME" | grep -q "user:$user allow search"; then
+    note_skipped "$user through ~" "present"
+  else
+    sudo -n chmod +a "user:$user allow search" "$HOME"
+    note_installed "$user through ~"
+  fi
+  if ls -led "$HOME/.symphony-qa" | grep -q "user:$user allow list"; then
+    note_skipped "~/.symphony-qa shared with $user" "present"
+  else
+    sudo -n chmod -R +a "user:$user allow $rights" "$HOME/.symphony-qa"
+    sudo -n chmod -R +a "user:$(id -un) allow $rights" "$HOME/.symphony-qa"
+    note_installed "~/.symphony-qa shared with $user"
+  fi
+}
 
 remote() {
   go_version=$1
@@ -100,6 +265,14 @@ remote() {
   fi
   if [ ! -e /usr/local/bin/minisign ] && [ -x /opt/homebrew/bin/minisign ]; then link minisign /opt/homebrew/bin/minisign; fi
 
+  if [ -x /opt/homebrew/bin/xcodegen ] || [ -x /usr/local/bin/xcodegen ]; then
+    note_skipped xcodegen "present"
+  else
+    "$brew" install --quiet xcodegen
+    note_installed xcodegen
+  fi
+  if [ ! -e /usr/local/bin/xcodegen ] && [ -x /opt/homebrew/bin/xcodegen ]; then link xcodegen /opt/homebrew/bin/xcodegen; fi
+
   if "$brew" list --versions postgresql@18 >/dev/null 2>&1; then
     note_skipped postgresql@18 "present"
   else
@@ -152,11 +325,19 @@ remote() {
     note_installed "~/.zshenv PATH"
   fi
 
+  desktop_user
+
   echo "installed:${installed:- nothing}"
   echo "skipped:${skipped:- nothing}"
 }
 
 # -- On the Symphony Mac -----------------------------------------------------------------------
+
+if [ "${1:-}" = "--desktop-pf-rules" ]; then
+  [ $# -eq 1 ] || usage
+  desktop_pf_rules
+  exit 0
+fi
 
 if [ "${1:-}" = "--remote" ]; then
   [ $# -eq 2 ] || usage
@@ -184,5 +365,5 @@ ssh $ssh_opts "$host" /bin/sh -s -- --remote "$go_version" < "$0"
 # A fresh SSH session, so the versions come from the PATH a non-login shell gets.
 echo "symphony-qa-provision:begin host=$host"
 # shellcheck disable=SC2086
-ssh $ssh_opts "$host" 'for tool in go pg_ctl initdb jq minisign; do command -v "$tool" >/dev/null || { echo "missing: $tool"; exit 1; }; done; go version; pg_ctl --version; initdb --version; jq --version; minisign -v'
+ssh $ssh_opts "$host" 'for tool in go pg_ctl initdb jq minisign xcodegen; do command -v "$tool" >/dev/null || { echo "missing: $tool"; exit 1; }; done; go version; pg_ctl --version; initdb --version; jq --version; minisign -v; xcodegen --version; id symphony-desktop'
 echo "symphony-qa-provision:end"

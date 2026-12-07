@@ -3,9 +3,11 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"runtime"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
@@ -33,7 +35,12 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger) sandbox.Driver {
 		if err := jobs.Lock.Ensure(); err != nil {
 			logger.Printf("the desktop lock file: %v", err)
 		}
-		return macuser.New(proxy, jobs, executable, logger)
+		driver := macuser.New(proxy, jobs, executable, logger)
+		// Startup is a trigger: a home a desktop job had open when the agent stopped is closed now.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		driver.CloseHomes(ctx)
+		return driver
 	}
 	return nil
 }

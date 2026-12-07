@@ -16,11 +16,16 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
 
   @manifest %{
     "tests" => [
-      %{"script" => "macos/Tests/qa-scroll-test.py", "title" => "scrolling test", "run" => "python3 -I Tests/qa-scroll-test.py", "covers" => ["priv/qa_driver/**"]},
       %{
-        "script" => "macos/Tests/qa-key-test.py",
+        "script" => "macos/UITests/SymphonyWindowTests/QaScrollTests.swift",
+        "title" => "scrolling test",
+        "run" => "xcodebuild test -only-testing:SymphonyWindowTests/QaScrollTests",
+        "covers" => ["priv/qa_driver/**"]
+      },
+      %{
+        "script" => "macos/UITests/SymphonyWindowTests/QaKeyTests.swift",
         "title" => "key test",
-        "run" => "python3 -I Tests/qa-key-test.py",
+        "run" => "xcodebuild test -only-testing:SymphonyWindowTests/QaKeyTests",
         "covers" => ["priv/qa_driver/**"],
         "off" => "it fails on main there"
       }
@@ -195,7 +200,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert [{:coverage, ["lib/app/thing.ex"]}] = FailedCheck.plan(%{name: "coverage report"}, {:ok, job(%{annotations: annotations})}, changes())
     end
 
-    test "any other red job runs the failed steps it knows, its window tests in the QA VM, and names those it can't" do
+    test "any other red job runs the failed steps it knows, its window tests as desktop jobs, and names those it can't" do
       steps = [
         "Run tests",
         "Test update, restart and rollback",
@@ -207,8 +212,9 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert [
                {:shell, "cd macos && swift test"},
                {:ci_only, "checks / macos checks › Test update, restart and rollback", _why},
-               {:window, "macos/Tests/qa-scroll-test.py"},
-               {:unknown, "the window tests manifest declares no macos/Tests/qa-appearance-test.sh, which the step Test the QA appearance library of checks / macos checks runs"},
+               {:window, "macos/UITests/SymphonyWindowTests/QaScrollTests.swift"},
+               {:unknown,
+                "the window tests manifest declares no macos/UITests/SymphonyWindowTests/QaAppearanceTests.swift, which the step Test the QA appearance library of checks / macos checks runs"},
                {:unknown, "Symphony has no way to run the step Set up mise tools of checks / macos checks outside GitHub"}
              ] = FailedCheck.plan(%{name: "checks / macos checks"}, {:ok, job(%{failed_steps: steps})}, changes())
 
@@ -441,7 +447,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "Symphony could not read the result of lint on GitHub (:no_job)"
     end
 
-    test "a failed window test runs in the QA VM, never on the host, and the VM's result is the step's" do
+    test "a failed window test runs as a desktop job, never on Symphony's host, and its result is the step's" do
       checks = [%{name: "checks / macos checks", job_id: "7"}]
       jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling", "Test the QA driver's key shortcuts"]})}
       test = self()
@@ -457,8 +463,8 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       run = fn answer -> FailedCheck.run(context(checks, jobs, %{opts: [window_tests: vm.(answer)]}), 60_000, shell) end
 
       assert {:ok, {output, 0}} = run.({:ok, {"scrolled", 0}})
-      assert_received {:vm, "TP-88", ["macos/Tests/qa-scroll-test.py"], ["macos/Tests/qa-key-test.py"]}
-      assert output =~ "its failed window test, macos/Tests/qa-scroll-test.py, in the QA VM"
+      assert_received {:vm, "TP-88", ["macos/UITests/SymphonyWindowTests/QaScrollTests.swift"], ["macos/UITests/SymphonyWindowTests/QaKeyTests.swift"]}
+      assert output =~ "its failed window test, macos/UITests/SymphonyWindowTests/QaScrollTests.swift, as a desktop job"
       assert output =~ "scrolled\n"
 
       assert {:ok, {output, 1}} = run.({:ok, {"Broken by this change", 1}})
@@ -467,10 +473,10 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert {:ask, output, %{title: "vm"}} = run.({:ask, "(could not run: off)\n", %{title: "vm"}})
       assert output =~ "(could not run: off)\n"
 
-      # The real Window tests step: a test that is off in the QA VM is never run, and the run stops.
+      # The real Window tests step: a test that is off is never run, and the run stops.
       context = context(checks, %{"7" => job(%{failed_steps: ["Test the QA driver's key shortcuts"]})})
       assert {:ask, output, question} = FailedCheck.run(context, 60_000, shell)
-      assert output =~ "off in the QA VM"
+      assert output =~ "off until it passes on main"
       assert question.title == "TP-88: a window test this change needs is turned off"
     end
   end

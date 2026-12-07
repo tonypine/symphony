@@ -21,6 +21,13 @@ defmodule SymphonyElixir.QaDriver.Remote do
   Symphony's private state (it runs as the operator), and one that holds push
   credentials of its own (a private key in `~/.ssh`, GitHub CLI credentials, a
   global git credential helper or a forwarded SSH agent).
+
+  The app a pass launches (`launch/3`) and the driver's commands (`call_helper/4`) run in the GUI
+  session of the QA host's desktop user, `symphony-desktop`, the user logged in at its desktop
+  (`scripts/qa-vm/provision.sh` makes it, and gives it the QA user's `~/.symphony-qa`): from the QA
+  user's SSH session, `sudo -n launchctl asuser <its uid> sudo -n -u symphony-desktop`. The QA user
+  has no desktop of its own. This is the interim shape until the QA tools' design replaces the
+  driver.
   """
 
   alias SymphonyElixir.QaDriver.Host
@@ -108,6 +115,9 @@ defmodule SymphonyElixir.QaDriver.Remote do
   @desktop_lock_file "/var/run/symphony-desktop.lock"
   @desktop_held "symphony-qa-desktop:held"
 
+  # The QA host's desktop user: the app and the driver run in its GUI session.
+  @desktop_user "symphony-desktop"
+
   @kill_script """
   kill -TERM "$1" 2>/dev/null || exit 0
   i=0
@@ -167,14 +177,23 @@ defmodule SymphonyElixir.QaDriver.Remote do
   user's environment for the command.
   """
   @spec cmd(String.t(), String.t(), [String.t()], keyword()) :: {:ok, {String.t(), integer()}} | {:error, term()}
-  def cmd(ssh_host, executable, args, opts) do
+  def cmd(ssh_host, executable, args, opts), do: cmd_in(ssh_host, & &1, executable, args, opts)
+
+  defp cmd_in(ssh_host, session, executable, args, opts) do
     env = for {name, value} <- Keyword.get(opts, :remote_env, []), do: "#{name}=#{value}"
-    script = ~s(cd "$1" || exit 125; shift; exec env "$@")
+    script = session.(~s(cd "$1" || exit 125; shift; exec env "$@"))
     run(ssh_host, script, [Keyword.get(opts, :cd) || "." | env ++ [executable | args]], Keyword.take(opts, [:timeout_ms, :output_limit]))
   end
 
+  # `script`, run with its arguments in the desktop user's GUI session (`launchctl asuser`), as
+  # that user, from the QA user's SSH session. A QA host without the desktop user exits 125.
+  defp in_desktop(script) do
+    "uid=$(id -u #{@desktop_user}) || exit 125; exec sudo -n launchctl asuser \"$uid\" sudo -n -u #{@desktop_user} /bin/sh -c " <>
+      SSH.shell_escape(script) <> ~s( sh "$@")
+  end
+
   @doc """
-  Starts `executable` on the QA host. The returned port belongs to the caller
+  Starts `executable` on the QA host, in the desktop user's GUI session. The returned port belongs to the caller
   and carries the app's output and exit status like a local launch. Options:
   `:cd`, `:env` (only these variables reach the app), `:args` (the app's
   arguments), `:reverse_forwards` (`{remote, local}` addresses the app's SSH
@@ -185,7 +204,7 @@ defmodule SymphonyElixir.QaDriver.Remote do
   @spec launch(String.t(), String.t(), keyword()) :: {:ok, port(), pos_integer()} | {:error, term()}
   def launch(ssh_host, executable, opts) do
     env = for {name, value} <- Keyword.get(opts, :env) || [], value != false, do: "#{name}=#{value}"
-    script = ~s(cd "$1" || exit 125; shift; printf 'symphony-qa-pid:%s\\n' "$$"; exec env "$@")
+    script = in_desktop(~s(cd "$1" || exit 125; shift; printf 'symphony-qa-pid:%s\\n' "$$"; exec env "$@"))
 
     forwards = Keyword.get(opts, :reverse_forwards, [])
     ssh_opts = if forwards == [], do: [], else: [reverse_forwards: forwards, options: ["-o", "ExitOnForwardFailure=yes"]]
@@ -312,10 +331,10 @@ defmodule SymphonyElixir.QaDriver.Remote do
     end
   end
 
-  @doc "Asks a process on the QA host to quit, then kills it and its children."
+  @doc "Asks a process the desktop user runs on the QA host (`launch/3`) to quit, then kills it and its children."
   @spec kill(String.t(), pos_integer()) :: :ok
   def kill(ssh_host, pid) do
-    run(ssh_host, @kill_script, [Integer.to_string(pid)], [])
+    run(ssh_host, ~s(exec sudo -n -u #{@desktop_user} /bin/sh -c #{SSH.shell_escape(@kill_script)} sh "$1"), [Integer.to_string(pid)], [])
     :ok
   end
 
@@ -367,11 +386,11 @@ defmodule SymphonyElixir.QaDriver.Remote do
   end
 
   @doc """
-  Runs one helper command on the QA host. The helper holds no grant of its
-  own: commands started over SSH use the grant on `sshd-keygen-wrapper`.
+  Runs one helper command on the QA host, in the desktop user's GUI session, where the app it
+  drives runs. Options as `cmd/4`.
   """
   @spec call_helper(String.t(), String.t(), [String.t()], keyword()) :: SymphonyElixir.QaDriver.cmd_result()
-  def call_helper(ssh_host, helper, args, opts), do: cmd(ssh_host, helper, args, opts)
+  def call_helper(ssh_host, helper, args, opts), do: cmd_in(ssh_host, &in_desktop/1, helper, args, opts)
 
   @doc "Copies a regular file from the QA host and removes it there."
   @spec read(String.t(), String.t()) :: {:ok, binary()} | {:error, term()}

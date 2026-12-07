@@ -43,7 +43,7 @@ defmodule SymphonyElixir.PhaseSteps do
   - a step that ends `failed` says why on its `step.completed` (`reason`, `failure_reason/1`): the
     command that ended it, how it ended and the last line it printed. A command of Symphony's own
     may say more: the Window tests step's `step.completed`, failed or paused, names the tests that
-    failed in the QA VM in its `reason` and keeps them, with what each printed, in `failures`
+    failed in its `reason` and keeps them, with what each printed, in `failures`
     (`SymphonyElixir.PhaseSteps.WindowTests.details/1`);
   - a Question a step paused on is the step's, never one the Director's Unblock answers
     (`SymphonyElixir.Questions.held_question?/1`), even when an option shares a label with one: any
@@ -55,7 +55,7 @@ defmodule SymphonyElixir.PhaseSteps do
   any code is written. A step that runs only that holds on to the run's slot. The failed-check
   command of a CI Fix run (`Phases.failed_check_command/0`, `SymphonyElixir.PhaseSteps.FailedCheck`)
   runs again what failed on GitHub, read from the check's own result, running its shell lines
-  through the step's runner and its window tests in the QA VM; a run sent for no failed check skips
+  through the step's runner and its window tests as the host's desktop jobs; a run sent for no failed check skips
   it. A walk may bring
   commands of its own the same way (`builtins` in the context): the QA pass's
   (`Phases.qa_commands/0`, `SymphonyElixir.QaAgent.Steps`) run with the QA host the pass holds, one
@@ -619,7 +619,6 @@ defmodule SymphonyElixir.PhaseSteps do
   # A command of Symphony's own may say more of how it ended than its output (the Window tests
   # step's failing tests, `WindowTests.details/1`): fields its `step.completed` carries.
   defp details({:ok, done, %{} = details}), do: {{:ok, done}, details}
-  defp details({:ask, text, request, %{} = details}), do: {{:ask, text, request}, details}
   defp details(result), do: {result, %{}}
 
   defp run_command(command, context, env, timeout_ms) do
