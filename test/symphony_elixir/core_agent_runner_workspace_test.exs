@@ -672,7 +672,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
     end
   end
 
-  test "agent runner syncs the worktree to the remote PR head for a reviewer-comment rework" do
+  test "agent runner syncs the worktree to the remote PR head when a PR review record names its head branch" do
     test_root =
       Path.join(
         System.tmp_dir!(),
@@ -722,7 +722,7 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       assert {:ok, workspace} =
                SymphonyElixir.PathSafety.canonicalize(Path.join([workspace_root, "default", "RSM-REWORK"]))
 
-      # The reviewer-comment rework lands on origin/feature-head, not trunk.
+      # The run lands on origin/feature-head, not trunk.
       assert File.exists?(Path.join(workspace, "PR_HEAD.md"))
       assert git!(workspace, ["rev-parse", "HEAD"]) == pr_head_sha
     after

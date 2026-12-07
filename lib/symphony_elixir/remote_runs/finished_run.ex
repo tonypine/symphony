@@ -318,7 +318,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   defp linear_retry_opts(opts, label), do: opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.put(:label, label)
 
   # The note a park owes when Linear refused it (`SymphonyElixir.RunEnd`'s idle park).
-  defp owed_note({:idle_park_failed, {:owed_note, note}, _reason}), do: note
+  # Cut to the bound `run.awaiting` keeps it at, so a long note never fails the record.
+  defp owed_note({:idle_park_failed, {:owed_note, note}, _reason}), do: String.slice(note, 0, 4_000)
   defp owed_note(_reason), do: nil
 
   defp redecide_after(finished, wait_ms, opts) do
