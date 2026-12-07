@@ -1542,9 +1542,11 @@ defmodule SymphonyElixir.AgentRunner do
   path is removed.
 
   The run made no progress when its head is the one it started from. Such a run, and a CI Fix run
-  that only took the base in, counts as one idle turn: it waits on CI the way an idle turn does, and
-  what the idle rules decide (a handoff, a wait, the park) is decided at once, as the run has no
-  turn left. A head GitHub has not attached to the PR yet is read once, never waited on in process.
+  that only took the base in, counts as one idle turn: it waits on CI the way an idle turn does. As
+  the run has no turn left, what the idle rules decide (a handoff, a wait) is decided at once for
+  every run; only a run that made no progress is parked. A run whose list does not end on the
+  `handoff` step and whose PR is already on its head hands off as a quiet in-app turn does. A head
+  GitHub has not attached to the PR yet is read once, never waited on in process.
   The park commits nothing: the runner committed and pushed a failed run's work in the sandbox, and
   a passed run's commits no remote has stay there.
 
@@ -1570,16 +1572,17 @@ defmodule SymphonyElixir.AgentRunner do
   # An idle run's answered Rework hands its head back with the answer as the reason (TP-1596), ahead
   # of the handoff step's own handoff, as an in-app run idles out before it reaches that step.
   defp end_remote_walk(%Issue{} = issue, run_end, %{progress: progress} = run_context) do
-    idle? = progress.empty_turns > 0 and progress.head == progress.start_head
-
     cond do
-      answer = if(idle?, do: rework_answer(issue, run_context)) ->
+      answer = idle_rework_answer(issue, run_context) ->
         hand_off_answered_rework(issue, answer, run_context)
 
-      run_end.handed_off and machine_head_handed_off?(issue, run_context) ->
+      handed_off_by_step?(issue, run_end, run_context) ->
         hand_off_handed_machine_head(issue, progress.head, run_context)
 
-      idle? ->
+      quiet_on_pr_head?(issue, run_end, run_context) ->
+        with {:done, _issue} <- hand_off_quiet_pr_head(issue, issue, run_context), do: :ok
+
+      is_binary(progress.head) ->
         end_idle_run(issue, run_context)
 
       true ->
@@ -1587,6 +1590,16 @@ defmodule SymphonyElixir.AgentRunner do
         :continue
     end
   end
+
+  defp idle_rework_answer(%Issue{} = issue, %{progress: progress} = run_context) do
+    if progress.empty_turns > 0 and progress.head == progress.start_head, do: rework_answer(issue, run_context)
+  end
+
+  defp handed_off_by_step?(%Issue{} = issue, run_end, run_context),
+    do: run_end.handed_off and machine_head_handed_off?(issue, run_context)
+
+  defp quiet_on_pr_head?(%Issue{} = issue, run_end, run_context),
+    do: not run_end.handed_off and post_pr_quiet_continuation?(issue, issue, run_context)
 
   # The clone is in the sandbox, so every read of it answers from the run's end.
   defp remote_run_opts(%Issue{} = issue, run_end, opts) do
@@ -1602,12 +1615,16 @@ defmodule SymphonyElixir.AgentRunner do
       workspace_base_reader: fn _workspace, _host, _start_head, _base_ref -> Map.get(run_end, :took_base) == true end,
       workspace_unpushed_head_reader: fn _workspace, _host -> if unpushed?, do: head end,
       workspace_committer: fn _workspace, _host -> :nothing end,
-      workspace_pusher: fn _workspace, _host, _repo -> if unpushed?, do: {:error, :unpushed_in_sandbox}, else: :nothing end,
+      workspace_pusher: fn _workspace, _host, _repo -> pushed_in_sandbox(unpushed?) end,
       head_sync: head_sync
     )
     |> put_ci_failure(issue)
     |> put_pr_conflict(issue)
   end
+
+  # The runner pushed what it could; commits it could not push stay in the sandbox.
+  defp pushed_in_sandbox(true = _unpushed?), do: {:error, :unpushed_in_sandbox}
+  defp pushed_in_sandbox(false = _unpushed?), do: :nothing
 
   defp remote_run_context(%Issue{} = issue, run_end, opts) do
     head = Map.get(run_end, :head)
@@ -1623,7 +1640,14 @@ defmodule SymphonyElixir.AgentRunner do
       empty_turns: if(idle?, do: 1, else: 0)
     }
 
-    %{opts: opts, progress: progress, workspace: nil, worker_host: nil, codex_update_recipient: nil}
+    %{
+      opts: opts,
+      progress: progress,
+      workspace: nil,
+      worker_host: nil,
+      codex_update_recipient: nil,
+      parkable: head == start_head
+    }
   end
 
   defp hand_off_machine_head(%Issue{} = issue, %{opts: opts} = run_context) do
@@ -2911,6 +2935,12 @@ defmodule SymphonyElixir.AgentRunner do
   # the ticket is not paused and the park asks nothing. One that did not route it (no move, a move
   # the guard refused, a failed turn, the Conductor off) leaves the park as it was. One turn per
   # park: a ticket that idles again on the same head after it is parked with the question.
+  # A remote run that made progress is never parked: it waits on GitHub instead (`decide_after_remote_run/3`).
+  defp park_idle_run(%Issue{} = issue, %{parkable: false} = run_context) do
+    forget_rework_base_outside_rework(issue, run_context.opts)
+    :continue
+  end
+
   defp park_idle_run(%Issue{} = issue, run_context) do
     case conduct_before_park(issue, run_context) do
       routed when routed in [:moved, :held] ->

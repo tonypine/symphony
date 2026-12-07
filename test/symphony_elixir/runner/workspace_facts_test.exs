@@ -84,9 +84,13 @@ defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
   end
 
   test "a clone that can't be read gives what is known: no heads, not clean, nothing counted" do
-    clone = %{workspace: Path.join(System.tmp_dir!(), "no-such-clone-#{System.unique_integer([:positive])}"), branch: "b", base_branch: "main", run_token: nil}
+    missing = Path.join(System.tmp_dir!(), "no-such-clone-#{System.unique_integer([:positive])}")
 
-    assert WorkspaceFacts.leave(clone, "failed", nil) == %{clean: false, unpushed_commits: 0, took_base: false}
+    for branch <- ["b", nil] do
+      clone = %{workspace: missing, branch: branch, base_branch: "main", run_token: nil}
+
+      assert WorkspaceFacts.leave(clone, "failed", nil) == %{clean: false, unpushed_commits: 0, took_base: false}
+    end
   end
 
   defp commit_file!(workspace, name, content) do

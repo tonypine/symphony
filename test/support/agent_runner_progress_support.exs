@@ -11,6 +11,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.PrWatchSupport
+  alias SymphonyElixir.RemoteRuns.{FinishedRun, Report}
+  alias SymphonyElixir.RunStore
   alias SymphonyElixir.TicketPullRequest
   alias SymphonyElixir.Workflow
 
@@ -218,7 +220,7 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
   `opts`: `start_head` and `head` (the head the walk started from and ended on, `head` defaulting to
   `start_head`), `pushed_head` (default `head`), `clean`, `unpushed_commits`, `took_base`,
   `handed_off` (the list ends on the `handoff` step, true by default), `outcome` (`passed`), and
-  `run_issue!/2`'s `pr_url`, `handoff`, `issue` and `runner_opts`.
+  `run_issue!/2`'s `pr_url`, `handoff`, `issue`, `repos`, `auto_review` and `runner_opts`.
   """
   def finish_remote_run!(state, opts) do
     start_head = Keyword.get(opts, :start_head)
@@ -231,7 +233,8 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
     write_workflow_file!(Workflow.workflow_file_path(),
       tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"],
       max_turns: 3,
-      auto_review: %{enabled: true}
+      auto_review: Keyword.get(opts, :auto_review, %{enabled: true}),
+      repos: Keyword.get(opts, :repos)
     )
 
     issue = Keyword.get(opts, :issue, %Issue{id: "issue-progress", identifier: "TP-337", title: "Leave Rework", description: "Fix the PR", state: state, repo_key: "default"})
@@ -251,13 +254,21 @@ defmodule SymphonyElixir.AgentRunnerProgressSupport do
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
-    :ok = SymphonyElixir.RunStore.put_run(%{repo_key: "default", run_id: run_id, issue_id: "issue-progress", issue_identifier: issue.identifier, started_at: DateTime.utc_now()})
+    :ok =
+      RunStore.put_run(%{
+        repo_key: "default",
+        run_id: run_id,
+        issue_id: "issue-progress",
+        issue_identifier: issue.identifier,
+        started_at: DateTime.utc_now()
+      })
+
     payload = %{"run_id" => run_id, "outcome" => Keyword.get(opts, :outcome, "passed"), "workspace" => workspace} |> then(&if(head, do: Map.put(&1, "head", head), else: &1))
-    {:ok, 1} = SymphonyElixir.RemoteRuns.Report.apply(run_id, [%{"seq" => 1, "type" => "run.finished", "payload" => payload}])
+    {:ok, 1} = Report.apply(run_id, [%{"seq" => 1, "type" => "run.finished", "payload" => payload}])
     [%{payload: recorded}] = SymphonyElixir.TicketEvents.query("issue-progress", types: ["run.finished"], limit: :all) |> Enum.filter(&(&1.run_id == run_id))
 
     finished = %{run_id: run_id, repo_key: "default", issue_id: "issue-progress", handed_off: Keyword.get(opts, :handed_off, true), payload: recorded}
-    SymphonyElixir.RemoteRuns.FinishedRun.decide(finished, [github: ProgressGitHub] ++ Keyword.get(opts, :runner_opts, []))
+    FinishedRun.decide(finished, [github: ProgressGitHub] ++ Keyword.get(opts, :runner_opts, []))
   end
 
   @doc "The decision `finish_remote_run!/2` recorded for the ticket's newest remote run: its type and payload."

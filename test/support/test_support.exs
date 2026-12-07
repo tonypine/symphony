@@ -71,6 +71,7 @@ defmodule SymphonyElixir.TestSupport do
           ticket_dispatches: 1,
           ticket_records_unreadable: 1,
           run_specs_unreadable: 1,
+          run_store_table_unreadable: 2,
           unix_socket_bind_probe: 0,
           unix_socket_bind_probe: 1,
           unix_socket_bind_supported?: 0,
@@ -503,15 +504,24 @@ defmodule SymphonyElixir.TestSupport do
 
   # Runs `fun` while the store can't read the runs on hosts' specs (their table, the totals, is
   # gone), as a store refusal looks to every reader, then puts the table and its rows back.
-  def run_specs_unreadable(fun) do
-    table = :symphony_run_store_totals
+  def run_specs_unreadable(fun), do: run_store_table_unreadable(:symphony_run_store_totals, fun)
+
+  @doc "Runs `fun` with the run store's mnesia `table` gone, so every read of it fails; the table and its rows come back after."
+  def run_store_table_unreadable(table, fun) do
+    create_opts = [
+      attributes: :mnesia.table_info(table, :attributes),
+      type: :mnesia.table_info(table, :type),
+      index: :mnesia.table_info(table, :index),
+      disc_copies: [node()]
+    ]
+
     rows = :mnesia.dirty_select(table, [{:_, [], [:"$_"]}])
     {:atomic, :ok} = :mnesia.delete_table(table)
 
     try do
       fun.()
     after
-      {:atomic, :ok} = :mnesia.create_table(table, attributes: [:key, :record], disc_copies: [node()])
+      {:atomic, :ok} = :mnesia.create_table(table, create_opts)
       Enum.each(rows, &:mnesia.dirty_write/1)
     end
   end

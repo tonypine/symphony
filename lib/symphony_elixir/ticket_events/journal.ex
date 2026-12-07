@@ -55,6 +55,8 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "run.prepared" => "run",
     "agent.event" => "run",
     "run.finished" => "run",
+    "run.awaiting" => "run",
+    "run.decided" => "run",
     "git.pushed" => "run",
     "git.push_failed" => "run",
     "run.changed" => "run",

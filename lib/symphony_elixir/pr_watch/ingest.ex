@@ -32,11 +32,11 @@ defmodule SymphonyElixir.PrWatch.Ingest do
 
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.CiWait
-  alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.{MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
+  alias SymphonyElixir.RemoteRuns.FinishedRun
 
   @registry SymphonyElixir.Repo.Registry
   @failure_conclusions ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]

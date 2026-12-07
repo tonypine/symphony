@@ -5,14 +5,20 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   use SymphonyElixir.TestSupport
   import SymphonyElixir.AgentRunnerProgressSupport
 
-  alias SymphonyElixir.{Handoff, Pauses, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.AgentRunnerProgressSupport.ProgressGitHub
+  alias SymphonyElixir.{Handoff, Pauses, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.{FinishedRun, Report}
 
   @pr_url "https://github.com/example/repo/pull/337"
   @pending_checks [%{name: "backend-ci", status: "IN_PROGRESS", conclusion: nil}]
   @green_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS"}]
   @red_checks [%{name: "backend-ci", status: "COMPLETED", conclusion: "FAILURE"}]
+  @env_keys [
+    :progress_agent_recipient,
+    :progress_pr_head_result,
+    :memory_tracker_update_issue_state_result,
+    :memory_tracker_create_comment_result
+  ]
 
   setup do
     Application.put_env(:symphony_elixir, :progress_agent_recipient, self())
@@ -23,9 +29,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     on_exit(fn ->
       RunStore.delete_ticket_state("issue-progress")
 
-      for key <- [:progress_agent_recipient, :progress_pr_head_result, :memory_tracker_update_issue_state_result, :memory_tracker_create_comment_result] do
-        Application.delete_env(:symphony_elixir, key)
-      end
+      Enum.each(@env_keys, &Application.delete_env(:symphony_elixir, &1))
     end)
 
     :ok
@@ -142,7 +146,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     write_workflow_file!(Workflow.workflow_file_path(), tracker_active_states: ["Todo", "In Progress", "Merging", "Rework"])
     on_ticket_record(%Issue{id: "issue-progress", identifier: "TP-337", state: "In Progress", repo_key: "default"})
     SymphonyElixir.TestSupport.put_ticket_phase("default", "issue-progress", "In Progress")
-    :ok = RunStore.put_run(%{repo_key: "default", run_id: run_id, issue_id: "issue-progress", issue_identifier: "TP-337", started_at: DateTime.utc_now()})
+    run = %{repo_key: "default", run_id: run_id, issue_id: "issue-progress", issue_identifier: "TP-337"}
+    :ok = RunStore.put_run(Map.put(run, :started_at, DateTime.utc_now()))
     spec = %{run_id: run_id, ticket: %{repo_key: "default", issue_id: "issue-progress", identifier: "TP-337"}, steps: [%{id: "code"}, %{id: "handoff"}]}
     :ok = RunStore.put_run_spec(run_id, spec)
 
@@ -200,6 +205,571 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     end
   end
 
+  describe "a decision the store can't back" do
+    test "a run decided once is not decided again" do
+      pr_head("sha-new")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :decided
+      {"run.decided", %{run_id: run_id}} = remote_decision()
+      run_finished = "issue-progress" |> TicketEvents.query(types: ["run.finished"]) |> List.last()
+
+      finished = %{run_id: run_id, repo_key: "default", issue_id: "issue-progress", handed_off: true, payload: run_finished.payload}
+
+      assert FinishedRun.decide(finished) == :skipped
+    end
+
+    test "a ticket whose ledger and record can't be read is decided failed, and the unrecorded decision is logged" do
+      finished = %{run_id: "run-none", repo_key: "default", issue_id: "issue-none", handed_off: true, payload: %{outcome: "passed"}}
+
+      log = capture_log(fn -> assert run_store_table_unreadable(:symphony_run_store_ticket_events, fn -> FinishedRun.decide(finished) end) == :failed end)
+
+      assert log =~ "could not decide the end of run run-none"
+      assert log =~ "The decision on run run-none was not recorded (run.decided)"
+    end
+
+    test "with the tickets unreadable, no run is waiting" do
+      read_awaiting = fn -> run_store_table_unreadable(:symphony_run_store_ticket_index, &FinishedRun.awaiting/0) end
+      log = capture_log(fn -> assert read_awaiting.() == [] end)
+
+      assert log =~ "The runs waiting on GitHub could not be read"
+    end
+  end
+
+  describe "a CI Fix run with checks running on the head it started on (TP-1175)" do
+    test "ends in a wait on CI: no hold, no move" do
+      pending = [%{name: "macos-e2e", status: "QUEUED", conclusion: nil, url: "https://ci/1"}, %{name: "specs", status: "COMPLETED", conclusion: "SUCCESS"}]
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-same", pending)
+
+      capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :awaiting end)
+
+      assert {"run.awaiting", %{reason: "CI runs on the run's head", head: "sha-same"}} = remote_decision()
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+      assert {:ok, nil} = Pauses.get({:ticket, "default", "issue-progress"})
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+  end
+
+  describe "a CI Fix run whose work was taking the base branch in (TP-1587)" do
+    test "ends in a wait on CI for its head: no park, no question" do
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-merged")
+
+      facts = [start_head: "sha-start", head: "sha-merged", took_base: true, repos: designed_repos()]
+      log = capture_log(fn -> assert finish_remote_run!("CI Fix", facts) == :awaiting end)
+
+      assert log =~ "its work took the base branch in, waiting for CI on its head sha-merged"
+      assert {"run.awaiting", %{reason: "CI runs on the run's head", head: "sha-merged"}} = remote_decision()
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+      assert {:ok, nil} = Pauses.get({:ticket, "default", "issue-progress"})
+    end
+
+    test "a run with work of its own is left to GitHub, and one whose head never moved is parked" do
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-merged")
+
+      facts = [start_head: "sha-start", head: "sha-merged", repos: designed_repos()]
+      capture_log(fn -> assert finish_remote_run!("CI Fix", facts) == :awaiting end)
+      refute_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue" <> _note}
+
+      capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-merged", repos: designed_repos()) == :decided end)
+      assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue where it is" <> _note}
+    end
+
+    test "a head with commits no remote has is not waited on as CI's" do
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-merged")
+
+      facts = [start_head: "sha-start", head: "sha-merged", took_base: true, unpushed_commits: 1, pushed_head: "sha-start"]
+      capture_log(fn -> assert finish_remote_run!("CI Fix", [repos: designed_repos()] ++ facts) == :awaiting end)
+
+      assert {"run.awaiting", %{reason: "GitHub has not picked the run's head up, or CI runs on it"}} = remote_decision()
+    end
+  end
+
+  describe "a run whose pushed head GitHub has not attached to its PR yet (TP-1422)" do
+    @stale_red {:ok, %{commit_sha: "sha-dirty", head_ref_name: "auto/TP-337", base_ref_name: "main", checks: @red_checks}}
+    @picked_up {:ok, %{commit_sha: "sha-fixed", head_ref_name: "auto/TP-337", base_ref_name: "main", checks: @pending_checks}}
+
+    setup do
+      :ok = put_pending_conflict()
+    end
+
+    test "waits for GitHub instead of parking while the PR head lags the branch it pushed, and hands off once GitHub picks it up" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, @stale_red)
+
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-dirty", head: "sha-fixed", handoff: "sha-fixed") == :awaiting end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      refute log =~ "Parking"
+
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, @picked_up)
+      log = capture_log(fn -> FinishedRun.redecide_head("sha-fixed", github: ProgressGitHub) end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert log =~ "CI is running on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+    end
+
+    test "a run that changed nothing on a head GitHub lags behind waits for it, saying so" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, @stale_red)
+
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-fixed", handed_off: false) == :awaiting end)
+
+      assert log =~ "Not parking issue_id=issue-progress issue_identifier=TP-337; waiting for GitHub to pick up its pushed head sha-fixed on its PR"
+      notes = "issue-progress" |> TicketEvents.query(types: ["note"]) |> Enum.map(& &1.payload.text)
+      assert ["Waiting for GitHub to pick up sha-fixe: the branch is at it, but PR #337 still shows sha-dirt"] = Enum.filter(notes, &(&1 =~ "GitHub"))
+    end
+
+    test "still parks when the branch is not at the run's head either: the PR is right, the head is not pushed" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, @stale_red)
+
+      facts = [start_head: "sha-fixed", pushed_head: "sha-dirty", handed_off: false]
+      capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :decided end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue where it is" <> _note}
+    end
+  end
+
+  describe "a CI-fix run that pushes nothing" do
+    test "on an approved PR goes back to Merging once CI on its head is green" do
+      :ok = put_pending_ci_failure(approved: true)
+      pr_head("sha-same", @green_checks)
+
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same") == :decided end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Merging"}
+      assert_received {:memory_tracker_comment, "issue-progress", "Symphony moved this issue back to Merging: " <> note}
+      assert note =~ "CI on the PR head `sha-same` is green, so the approval still covers the PR and auto-merge turns back on"
+      refute log =~ "Parking"
+      assert_signal("handoff", %{to: "Merging", kind: :ci_fix, head: "sha-same", move: true})
+    end
+
+    test "on a PR that was not approved, or whose head is not the commit that failed, goes to the post-PR state once CI on its head is green" do
+      for failure <- [[approved: false], [approved: true, commit_sha: "sha-red"]] do
+        :ok = put_pending_ci_failure(failure)
+        pr_head("sha-same", @green_checks)
+
+        log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same", handoff: "sha-same") == :decided end)
+
+        assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+        refute_received {:memory_tracker_comment, "issue-progress", "Symphony moved" <> _note}
+        assert log =~ "CI is green on issue_id=issue-progress issue_identifier=TP-337's PR head sha-same after a CI fix run with no new commit; moving to Code Review"
+      end
+    end
+
+    test "waits while CI on its head runs, then goes back to Merging once it is green" do
+      :ok = put_pending_ci_failure(approved: true)
+      pr_head("sha-same", @pending_checks)
+
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same") == :awaiting end)
+      assert log =~ "Not parking issue_id=issue-progress issue_identifier=TP-337; waiting for CI on its pushed head sha-same"
+
+      pr_head("sha-same", @green_checks)
+      capture_log(fn -> FinishedRun.redecide_head("sha-same", github: ProgressGitHub) end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Merging"}
+    end
+
+    test "is still parked when the check on its head is still red, has no checks or is not the PR head" do
+      for {sha, checks} <- [{"sha-same", @red_checks}, {"sha-same", []}, {"sha-other", @green_checks}] do
+        :ok = put_pending_ci_failure(approved: true)
+        pr_head(sha, checks)
+        lift_pause()
+
+        capture_log(fn -> finish_remote_run!("In Progress", start_head: "sha-same", pushed_head: if(sha == "sha-other", do: "sha-other", else: "sha-same")) end)
+
+        assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue where it is" <> _note}
+        refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      end
+    end
+
+    test "in Rework after a CI failure moves to Code Review on a green or running head, without a question" do
+      for checks <- [@green_checks, @pending_checks] do
+        :ok = put_pending_ci_failure(approved: false)
+        pr_head("sha-same", checks)
+
+        assert finish_remote_run!("Rework", start_head: "sha-same") == :decided
+
+        assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+        assert Questions.open({:ticket, "default", "issue-progress"}) == []
+        assert_handoff_recorded("sha-same", "pushed_pr_head")
+        assert RunStore.get_rework_base("default", "issue-progress") == nil
+      end
+    end
+
+    test "in Rework with unresolved reviewer comments keeps the no-progress guard on a green head" do
+      :ok = put_pending_ci_failure(approved: false)
+      put_pending_review()
+      pr_head("sha-same", @green_checks)
+
+      capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-same") end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert [%{title: "TP-337 is paused in Rework: " <> _why}] = Questions.open({:ticket, "default", "issue-progress"})
+    end
+
+    test "records the run's decision failed when its move back to Merging or to the post-PR state fails" do
+      pr_head("sha-same", @green_checks)
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+
+      for approved <- [true, false] do
+        :ok = put_pending_ci_failure(approved: approved)
+        capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same", handoff: "sha-same") == :failed end)
+        assert {"run.decided", %{result: "failed", error: error}} = remote_decision()
+        assert error =~ "green_fix_handoff_failed"
+      end
+    end
+  end
+
+  describe "a CI Fix run that returns to its origin" do
+    test "a repair returns to the origin it came from, clearing it" do
+      for origin <- ["Code Review", "Merging"] do
+        :ok = put_pending_ci_failure(approved: true)
+        :ok = SymphonyElixir.CiFix.record_origin("default", "issue-progress", origin)
+        pr_head("sha-same", @green_checks)
+
+        capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :decided end)
+
+        assert_received {:memory_tracker_state_update, "issue-progress", ^origin}
+        assert SymphonyElixir.CiFix.origin("issue-progress") == nil
+      end
+    end
+
+    test "a repair that pushed a new head returns to its origin with the approval re-bound to it" do
+      :ok = put_pending_ci_failure(approved: true)
+      :ok = SymphonyElixir.CiFix.record_origin("default", "issue-progress", "Code Review")
+      :ok = put_verdict("default", "issue-progress", "code_review", "sha-same", "approve")
+      pr_head("sha-new", @green_checks)
+
+      assert finish_remote_run!("CI Fix", start_head: "sha-same", head: "sha-new", repos: designed_repos()) == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert [%{head_sha: "sha-new", outcome: "approve"} | _] = Handoff.verdicts("default", "issue-progress", "code_review")
+      assert_signal("ci fix return", %{to: "Code Review", kind: :ci_fix, head: "sha-new", move: true})
+    end
+
+    test "a repair that lost its origin goes to the post-PR state rather than guessing" do
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-same", @green_checks)
+
+      log = capture_log(fn -> finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert log =~ "No CI Fix origin recorded for issue_id=issue-progress issue_identifier=TP-337"
+    end
+  end
+
+  describe "a merge-conflict run that pushes nothing" do
+    test "on an approved PR goes back to Merging once it is mergeable and green" do
+      :ok = put_pending_conflict(approved: true, head_sha: "sha-same")
+      put_green_pr_head("MERGEABLE")
+
+      capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same") == :decided end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Merging"}
+      assert_received {:memory_tracker_comment, "issue-progress", "Symphony moved this issue back to Merging: " <> note}
+      assert note =~ "the merge conflict run found nothing to resolve and pushed no commit"
+    end
+
+    test "goes to the post-PR state when the PR was not approved, or its head is not the one that conflicted" do
+      for {approved, conflict_head} <- [{false, "sha-same"}, {true, "sha-dirty"}] do
+        :ok = put_pending_conflict(approved: approved, head_sha: conflict_head)
+        put_green_pr_head("MERGEABLE")
+
+        capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-same", handoff: "sha-same") == :decided end)
+
+        assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+        refute_received {:memory_tracker_comment, "issue-progress", "Symphony moved" <> _note}
+      end
+    end
+
+    test "is still parked while the PR conflicts or GitHub has not worked out whether it does, even with a CI failure pending too" do
+      for {mergeable, ci_failure?} <- [{"CONFLICTING", false}, {"UNKNOWN", false}, {"CONFLICTING", true}] do
+        :ok = put_pending_conflict(approved: true, head_sha: "sha-same")
+        if ci_failure?, do: :ok = put_pending_ci_failure(approved: true)
+        put_green_pr_head(mergeable)
+        lift_pause()
+
+        capture_log(fn -> finish_remote_run!("In Progress", start_head: "sha-same") end)
+
+        assert_received {:memory_tracker_comment, "issue-progress", "Symphony parked this issue where it is" <> _note}
+        refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      end
+    end
+  end
+
+  describe "a fix run that pushed a commit and then waits on CI" do
+    test "in Rework moves to Code Review while CI on its pushed head runs or once it is green" do
+      for {checks, ci} <- [{@pending_checks, "running"}, {@green_checks, "green"}] do
+        :ok = put_pending_ci_failure(approved: false)
+        pr_head("sha-fixed", checks)
+
+        log = capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-same", head: "sha-fixed", handoff: "sha-fixed") == :decided end)
+
+        assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+        assert RunStore.get_rework_base("default", "issue-progress") == nil
+        assert log =~ "CI is #{ci} on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+      end
+    end
+
+    test "in Rework moves on when an earlier run of the rework pushed the head" do
+      :ok = put_pending_ci_failure(approved: false)
+      :ok = RunStore.put_rework_base("default", "issue-progress", "sha-same")
+      pr_head("sha-fixed", @green_checks)
+
+      assert finish_remote_run!("Rework", start_head: "sha-fixed", handoff: "sha-fixed") == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "outside Rework moves to Code Review through the pushed-head hand-off" do
+      :ok = put_pending_ci_failure(approved: true)
+      pr_head("sha-fixed", @pending_checks)
+
+      assert finish_remote_run!("In Progress", start_head: "sha-same", head: "sha-fixed", handoff: "sha-fixed") == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "is not moved when its pushed head is red" do
+      for state <- ["Rework", "In Progress"] do
+        :ok = put_pending_ci_failure(approved: false)
+        pr_head("sha-fixed", @red_checks)
+
+        capture_log(fn -> finish_remote_run!(state, start_head: "sha-same", head: "sha-fixed") end)
+
+        refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      end
+    end
+
+    test "records the decision failed when its move to Code Review fails, keeping the rework base" do
+      :ok = put_pending_ci_failure(approved: false)
+      pr_head("sha-fixed", @green_checks)
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+
+      capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-same", head: "sha-fixed") == :failed end)
+
+      assert {"run.decided", %{error: error}} = remote_decision()
+      assert error =~ "pushed_head_handoff_failed"
+      assert RunStore.get_rework_base("default", "issue-progress") == "sha-same"
+    end
+  end
+
+  describe "a run on an issue whose PR is already open" do
+    setup do
+      :ok = put_pending_conflict()
+    end
+
+    test "moves to Code Review as soon as CI runs on the head it pushed" do
+      pr_head("sha-fixed", @pending_checks)
+
+      facts = [start_head: "sha-dirty", head: "sha-fixed", handoff: "sha-fixed", handed_off: false]
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :decided end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert log =~ "CI is running on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+      refute log =~ "Parking"
+      assert_signal("handoff", %{to: "Code Review", reason: "with CI running on its pushed head", head: "sha-fixed", move: true})
+    end
+
+    test "waits on GitHub for the checks of the head it pushed to show up, then moves to Code Review" do
+      pr_head("sha-fixed")
+
+      assert finish_remote_run!("In Progress", start_head: "sha-dirty", head: "sha-fixed", handoff: "sha-fixed", handed_off: false) == :awaiting
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+
+      pr_head("sha-fixed", @pending_checks)
+      capture_log(fn -> FinishedRun.redecide_head("sha-fixed", github: ProgressGitHub) end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "without the retired auto_review block moves to Code Review as soon as its pushed head is green" do
+      pr_head("sha-fixed", @green_checks)
+      facts = [start_head: "sha-dirty", head: "sha-fixed", handoff: "sha-fixed", handed_off: false, auto_review: nil]
+
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :decided end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert log =~ "CI is green on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+    end
+
+    test "hands off as CI running, not green, while a rerun of its pushed head's failed jobs is starting" do
+      passed = [%{name: "backend-ci", status: "COMPLETED", conclusion: "SUCCESS", run_id: "987"}]
+      ci_status = %{commit_sha: "sha-fixed", checks: passed, workflow_runs: [%{id: "987", status: "QUEUED", conclusion: nil}]}
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, ci_status})
+      facts = [start_head: "sha-dirty", head: "sha-fixed", handoff: "sha-fixed", handed_off: false, auto_review: nil]
+
+      log = capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :decided end)
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert log =~ "CI is running on issue_id=issue-progress issue_identifier=TP-337's pushed head sha-fixed on its PR; moving to Code Review"
+      refute log =~ "CI is green"
+    end
+
+    test "is parked when it pushed nothing, and waits on GitHub when its head is red, has no checks or is not the PR head" do
+      capture_log(fn ->
+        pr_head("sha-same", @green_checks)
+        assert finish_remote_run!("In Progress", start_head: "sha-same", handed_off: false) == :decided
+        assert idle_parked?()
+
+        for pr_head_result <- [
+              {:ok, %{commit_sha: "sha-fixed", checks: @red_checks}},
+              {:ok, %{commit_sha: "sha-fixed", checks: []}},
+              {:ok, %{commit_sha: "sha-dirty", checks: @green_checks}},
+              {:ok, %{commit_sha: "sha-dirty", checks: @pending_checks}},
+              {:error, :gh_unavailable}
+            ] do
+          lift_pause()
+          Application.put_env(:symphony_elixir, :progress_pr_head_result, pr_head_result)
+
+          assert finish_remote_run!("In Progress", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) == :awaiting
+          refute idle_parked?()
+        end
+      end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "with no head the clone could read moves nothing" do
+      pr_head(nil, @green_checks)
+
+      assert finish_remote_run!("In Progress", handed_off: false) == :awaiting
+
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+    end
+
+    test "landing on a green pushed head is left to the Merging flow" do
+      pr_head("sha-fixed", @green_checks)
+
+      capture_log(fn -> finish_remote_run!("Merging", start_head: "sha-dirty", head: "sha-fixed", handed_off: false) end)
+
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+    end
+  end
+
+  describe "an In Progress run whose PR is already on its head" do
+    test "hands off to Code Review" do
+      pr_head("sha-pushed")
+
+      assert finish_remote_run!("In Progress", start_head: "sha-pushed", handed_off: false, repos: designed_repos()) == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert_signal("handoff", %{to: "Code Review", reason: "with its PR already on its head", head: "sha-pushed", move: true})
+    end
+
+    test "hands nothing off when its PR head can't be read" do
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, {:error, :unavailable})
+
+      capture_log(fn -> finish_remote_run!("In Progress", start_head: "sha-pushed", handed_off: false, repos: designed_repos()) end)
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+    end
+
+    test "records the decision failed when the move fails" do
+      pr_head("sha-pushed")
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+
+      facts = [start_head: "sha-pushed", handed_off: false, repos: designed_repos()]
+      capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :failed end)
+
+      assert {"run.decided", %{error: error}} = remote_decision()
+      assert error =~ "pushed_pr_head_handoff_failed"
+    end
+  end
+
+  describe "a Rework a person answered a question in, whose run changes nothing (TP-1596)" do
+    @reading %{
+      title: "How to read check c3",
+      question: "Should PR #337 go back to Code Review as it is?",
+      why: "The check reads two ways.",
+      if_unanswered: "The ticket waits.",
+      recommendation_reason: "The code already does it.",
+      options: [%{label: "Back to Code Review unchanged", effect: "PR #337 goes back to Code Review.", recommended: true}, %{label: "Change it", effect: "The rework changes it."}]
+    }
+
+    @answer_reason "after the answer “Back to Code Review unchanged”"
+
+    test "hands its unchanged PR head back to Code Review with the answer as the reason, with no park and no second question" do
+      entered_rework!()
+      answered!()
+
+      assert finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert_signal("handoff", %{to: "Code Review", reason: @answer_reason, head: "sha-rework", move: true})
+      assert_handoff_recorded("sha-rework", "answered_rework")
+      refute idle_parked?()
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+      assert RunStore.get_rework_base("default", "issue-progress") == nil
+    end
+
+    test "a handoff the run's handoff step emitted for the head is kept, and the move still carries the answer" do
+      entered_rework!()
+      answered!()
+
+      assert finish_remote_run!("Rework", start_head: "sha-rework", handoff: "sha-rework") == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      assert_signal("handoff", %{to: "Code Review", reason: @answer_reason, head: "sha-rework", move: true})
+      refute Enum.any?(ticket_signals("issue-progress"), &match?(%{name: "handoff", details: %{source: "answered_rework"}}, &1))
+    end
+
+    test "an answer from before the ticket last entered Rework parks the run as before" do
+      answered!()
+      entered_rework!()
+
+      capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) end)
+
+      refute_received {:memory_tracker_state_update, _issue_id, "Code Review"}
+      assert idle_parked?()
+    end
+
+    test "with uncommitted edits, or the PR on another head, the run is not handed back" do
+      entered_rework!()
+      answered!()
+
+      capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false, clean: false) end)
+      refute_received {:memory_tracker_state_update, _issue_id, "Code Review"}
+
+      pr_head("sha-other")
+      capture_log(fn -> finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) end)
+      refute_received {:memory_tracker_state_update, _issue_id, "Code Review"}
+    end
+
+    test "records the decision failed when its move to Code Review fails" do
+      entered_rework!()
+      answered!()
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+
+      capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) == :failed end)
+
+      assert {"run.decided", %{error: error}} = remote_decision()
+      assert error =~ "rework_handoff_failed"
+    end
+
+    defp entered_rework! do
+      {:ok, _event} = TicketEvents.record("default", "issue-progress", "phase.entered", %{to: "Rework", from: "Code Review"})
+    end
+
+    defp answered! do
+      ticket = {:ticket, "default", "issue-progress"}
+      {:ok, question} = Questions.ask(ticket, @reading, request: true)
+      {:ok, _answered} = Questions.answer(ticket, question.id, "Back to Code Review unchanged", by: Pauses.director())
+    end
+  end
+
+  defp idle_parked? do
+    case Pauses.get({:ticket, "default", "issue-progress"}) do
+      {:ok, %{reasons: reasons}} -> Enum.any?(reasons, &match?(%{waits_on: %{condition: "idle_park"}}, &1))
+      _no_pause -> false
+    end
+  end
+
+  defp put_green_pr_head(mergeable), do: Application.put_env(:symphony_elixir, :progress_pr_head_result, {:ok, %{commit_sha: "sha-same", mergeable: mergeable, checks: @green_checks}})
+
+  defp lift_pause, do: Pauses.clear_reasons({:ticket, "default", "issue-progress"}, fn _reason -> true end, by: Pauses.director())
+
   defp put_pending_review do
     :ok =
       RunStore.put_pr_review(%{
@@ -222,7 +792,4 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       true -> Process.sleep(20) && assert_eventually(check, tries - 1)
     end
   end
-
-  # Keeps the module attributes the ported scenarios below share in use.
-  def checks, do: {@pending_checks, @green_checks, @red_checks}
 end

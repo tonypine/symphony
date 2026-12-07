@@ -39,14 +39,17 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   that names no ticket decides nothing.
   """
   @spec start(String.t(), map() | nil, map(), keyword()) :: :ok
-  def start(run_id, spec, payload, opts \\ [])
+  def start(run_id, spec, payload, opts \\ []) do
+    case spec do
+      %{ticket: %{repo_key: repo_key, issue_id: issue_id}} when is_binary(repo_key) and is_binary(issue_id) ->
+        handed_off = ends_on_handoff?(spec)
+        finished = %{run_id: run_id, repo_key: repo_key, issue_id: issue_id, handed_off: handed_off, payload: payload}
+        in_task(fn -> decide(finished, opts) end)
 
-  def start(run_id, %{ticket: %{repo_key: repo_key, issue_id: issue_id}} = spec, payload, opts) when is_binary(repo_key) and is_binary(issue_id) do
-    finished = %{run_id: run_id, repo_key: repo_key, issue_id: issue_id, handed_off: ends_on_handoff?(spec), payload: payload}
-    in_task(fn -> decide(finished, opts) end)
+      _no_ticket ->
+        :ok
+    end
   end
-
-  def start(_run_id, _spec, _payload, _opts), do: :ok
 
   @doc """
   Decides the end of `finished` and records it (see the moduledoc). `opts` go to
@@ -82,12 +85,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @spec start_redecide_head(String.t()) :: :ok
   def start_redecide_head(head) when is_binary(head), do: in_task(fn -> redecide_head(head) end)
 
+  # SymphonyElixir.TaskSupervisor sets no limit on its children: a start only fails with it down.
   defp in_task(fun) do
-    case Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fun) do
-      {:ok, _task} -> :ok
-      {:error, reason} -> Logger.warning("Remote runs waiting on GitHub were not decided again reason=#{inspect(reason)}")
-    end
-
+    {:ok, _task} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fun)
     :ok
   end
 
@@ -114,9 +114,13 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   # The run is still the ticket's newest and nothing decided it yet.
   defp still_open(%{issue_id: issue_id, run_id: run_id}) do
     case TicketEvents.query(issue_id, types: @types, limit: :all) do
-      events when is_list(events) -> if newest_run(events) in [run_id, nil] and not decided?(events, run_id), do: :open, else: :closed
+      events when is_list(events) -> open_or_closed(events, run_id)
       {:error, _reason} -> :open
     end
+  end
+
+  defp open_or_closed(events, run_id) do
+    if newest_run(events) in [run_id, nil] and not decided?(events, run_id), do: :open, else: :closed
   end
 
   defp decide_on_record(%{issue_id: issue_id} = finished, opts) do
@@ -145,15 +149,15 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp record(:ok, finished), do: recorded(finished, "run.decided", %{result: "decided"}, :decided)
   defp record(:continue, finished), do: awaiting(finished, "GitHub has not picked the run's head up, or CI runs on it")
-  defp record({:error, {:ci_pending, wait}}, finished), do: awaiting(finished, "CI runs on #{Map.get(wait, :sha) || Map.get(wait, :commit_sha)}")
+  defp record({:error, {:ci_pending, wait}}, finished), do: awaiting(finished, "CI runs on the run's head", Map.get(wait, :sha) || Map.get(wait, :commit_sha))
 
   defp record({:error, reason}, finished) do
     Logger.warning("Symphony could not decide the end of run #{finished.run_id} of ticket #{finished.issue_id}: #{inspect(reason)}")
     recorded(finished, "run.decided", %{result: "failed", error: String.slice(inspect(reason), 0, 2_000)}, :failed)
   end
 
-  defp awaiting(finished, reason) do
-    payload = %{handed_off: finished.handed_off, head: run_head(finished), reason: reason} |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  defp awaiting(finished, reason, head \\ nil) do
+    payload = %{handed_off: finished.handed_off, head: head || run_head(finished), reason: reason} |> Map.reject(fn {_key, value} -> is_nil(value) end)
     recorded(finished, "run.awaiting", payload, :awaiting)
   end
 
@@ -171,7 +175,17 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
          false <- decided?(events, run_id),
          %{} = waiting <- newest(events, "run.awaiting", run_id),
          %{} = run_finished <- newest(events, "run.finished", run_id) do
-      [%{run_id: run_id, repo_key: run_finished.repo_key, issue_id: issue_id, handed_off: field(waiting.payload, :handed_off) == true, payload: run_finished.payload}]
+      handed_off = field(waiting.payload, :handed_off) == true
+
+      [
+        %{
+          run_id: run_id,
+          repo_key: run_finished.repo_key,
+          issue_id: issue_id,
+          handed_off: handed_off,
+          payload: run_finished.payload
+        }
+      ]
     else
       _not_waiting -> []
     end
@@ -194,5 +208,4 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   defp ends_on_handoff?(_spec), do: false
 
   defp field(map, key) when is_map(map), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
-  defp field(_other, _key), do: nil
 end

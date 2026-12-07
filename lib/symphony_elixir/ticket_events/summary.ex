@@ -213,6 +213,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {"Branch push to GitHub failed", [text(payload, :branch)]}
   defp summary("run.finished", payload, _event), do: {"Run finished" <> suffix(": ", words(text(payload, :outcome))), [text(payload, :error)]}
+  defp summary("run.awaiting", payload, _event), do: {"Waiting on GitHub after the run", [text(payload, :reason), short_sha(text(payload, :head))]}
+  defp summary("run.decided", %{result: "failed"}, _event), do: {"Symphony could not decide after the run", []}
+  defp summary("run.decided", _payload, _event), do: {"Symphony decided after the run", []}
 
   defp summary("run.ended", payload, _event) do
     title = "#{run_name(payload)} ended" <> suffix(": ", words(text(payload, :exit)))
