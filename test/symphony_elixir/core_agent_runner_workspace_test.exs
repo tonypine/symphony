@@ -500,8 +500,8 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
       ]
     }
 
-    claude_prompt = AgentRunner.build_first_turn_prompt(issue, settings: claude_settings)
-    codex_prompt = AgentRunner.build_first_turn_prompt(issue, settings: codex_settings)
+    claude_prompt = FirstTurnPrompt.build(issue, settings: claude_settings)
+    codex_prompt = FirstTurnPrompt.build(issue, settings: codex_settings)
 
     # Claude keeps the full rendered prompt regardless of size — the compact bootstrap is
     # Codex-only because Claude's transport doesn't share the Codex stdio soft limit.
@@ -534,8 +534,8 @@ defmodule SymphonyElixir.CoreAgentRunnerWorkspaceTest do
     end
 
     issue = %Issue{id: "issue-own", identifier: "ISSUE-OWN", title: "Overlap", state: "Rework", repo_key: "default"}
-    assert AgentRunner.build_first_turn_prompt(issue, []) =~ "- ISSUE-OTHER (QA) https://github.com/example/repo/pull/11: lib/b.ex"
-    refute AgentRunner.build_first_turn_prompt(%{identifier: "NO-ID", title: "No id"}, []) =~ "Open pull requests"
+    assert FirstTurnPrompt.build(issue, []) =~ "- ISSUE-OTHER (QA) https://github.com/example/repo/pull/11: lib/b.ex"
+    refute FirstTurnPrompt.build(%{identifier: "NO-ID", title: "No id"}, []) =~ "Open pull requests"
   end
 
   test "agent runner forwards timestamped codex updates to recipient" do

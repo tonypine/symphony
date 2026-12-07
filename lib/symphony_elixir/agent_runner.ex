@@ -21,13 +21,12 @@ defmodule SymphonyElixir.AgentRunner do
     Conductor.Steer,
     Config,
     DecisionRequest,
-    Decisions,
     DependencyAudit,
     DependencyGate,
     Dispatch.DependsOn,
     EpicReview,
+    FirstTurnPrompt,
     GitHub.PullRequest,
-    InstructionsHold,
     LeftoverProcesses,
     Linear.Issue,
     Linear.TransientRetry,
@@ -70,9 +69,6 @@ defmodule SymphonyElixir.AgentRunner do
   @session_key {__MODULE__, :agent_session}
   # The session the current agent turn started, kept for a turn that fails before returning it.
   @turn_session_key {__MODULE__, :turn_session}
-  # Fallback when settings are unavailable; the effective value comes from
-  # `agent.codex_stdio_prompt_soft_limit` (see Config.Schema.Execution).
-  @codex_stdio_prompt_soft_limit_fallback 65_536
   @tmp_dir_prefix "symphony-run-"
 
   @type worker_host :: String.t() | nil
@@ -781,13 +777,7 @@ defmodule SymphonyElixir.AgentRunner do
       # conflict) up front so every turn of the run sees the same snapshot as
       # the first-turn prompt, even if the pending records get completed
       # mid-run.
-      run_opts =
-        opts
-        |> put_reviewer_comments(issue)
-        |> put_ci_failure(issue)
-        |> put_pr_conflict(issue)
-        |> put_ticket_state(issue)
-        |> put_decisions(issue)
+      run_opts = FirstTurnPrompt.put_prompt_context(opts, issue)
 
       # The prompt says the run walks a step list only when it does.
       walk = new_walk(Keyword.fetch!(opts, :run_profile))
@@ -1577,28 +1567,7 @@ defmodule SymphonyElixir.AgentRunner do
     end
   end
 
-  # Exposed as a public seam so the agent-kind gating around compact-prompt fallback can be
-  # regression-tested without spinning up a full agent runtime. Internal callers go through
-  # `build_turn_prompt/4`.
-  @doc false
-  @spec build_first_turn_prompt(map(), keyword()) :: String.t()
-  def build_first_turn_prompt(issue, opts) do
-    build_turn_prompt(issue, opts, 1, Keyword.get(opts, :max_turns, 1))
-  end
-
-  defp build_turn_prompt(issue, opts, 1, _max_turns) do
-    prompt_opts =
-      opts
-      |> put_reviewer_comments(issue)
-      |> put_ci_failure(issue)
-      |> put_pr_conflict(issue)
-      |> put_open_pr_overlap(issue)
-      |> put_ticket_state(issue)
-      |> put_decisions(issue)
-
-    prompt = render_prompt(issue, prompt_opts)
-    maybe_compact_codex_initial_prompt(prompt, issue, prompt_opts)
-  end
+  defp build_turn_prompt(issue, opts, 1, _max_turns), do: FirstTurnPrompt.build(issue, opts)
 
   defp build_turn_prompt(_issue, opts, turn_number, max_turns) do
     agent_name =
@@ -1618,70 +1587,8 @@ defmodule SymphonyElixir.AgentRunner do
     """
   end
 
-  # Instructions that fail to render while the running build is behind its base branch on the files
-  # the rendering must agree with were written for the build that has them: the run exits as
-  # `{:instructions_behind, behind}`, which the orchestrator holds for the update instead of retrying
-  # (`SymphonyElixir.InstructionsHold`). On a current build, or when the compare fails, the error
-  # stays the run's failure. `opts[:instructions_check]` replaces `InstructionsHold.check/1`.
-  defp render_prompt(issue, opts) do
-    PromptBuilder.build_prompt(issue, opts)
-  rescue
-    error ->
-      if render_error?(error) do
-        check = Keyword.get(opts, :instructions_check, &InstructionsHold.check/1)
-
-        case check.(Keyword.get(opts, :repo_key)) do
-          {:ok, %{commit: _commit} = behind} ->
-            message = Exception.message(error)
-            Logger.warning("Instructions did not render on a build behind main for #{issue_context(issue)}: #{message}")
-            exit({:instructions_behind, Map.put(behind, :error, String.slice(message, 0, 500))})
-
-          _current_or_unknown ->
-            reraise error, __STACKTRACE__
-        end
-      else
-        reraise error, __STACKTRACE__
-      end
-  end
-
-  defp render_error?(%Solid.RenderError{}), do: true
-  defp render_error?(%RuntimeError{message: "template_" <> _rest}), do: true
-  defp render_error?(_error), do: false
-
   defp agent_kind_from_settings(%{execution: %{harness: harness}}), do: harness
   defp agent_kind_from_settings(_settings), do: nil
-
-  defp maybe_compact_codex_initial_prompt(prompt, issue, opts) when is_binary(prompt) do
-    limit = codex_stdio_prompt_soft_limit(opts)
-
-    if codex_agent?(opts) and byte_size(prompt) > limit do
-      Logger.warning("Codex initial prompt exceeded stdio soft limit; using compact bootstrap prompt issue_identifier=#{issue_identifier(issue)} bytes=#{byte_size(prompt)} limit=#{limit}")
-
-      PromptBuilder.build_compact_prompt(issue, opts)
-    else
-      prompt
-    end
-  end
-
-  defp codex_stdio_prompt_soft_limit(opts) do
-    case Keyword.get(opts, :settings) do
-      %{execution: %{codex_stdio_prompt_soft_limit: limit}} when is_integer(limit) and limit > 0 -> limit
-      _settings -> @codex_stdio_prompt_soft_limit_fallback
-    end
-  end
-
-  defp codex_agent?(opts) do
-    opts
-    |> Keyword.get(:settings)
-    |> agent_kind_from_settings()
-    |> case do
-      "codex" -> true
-      :codex -> true
-      _kind -> false
-    end
-  end
-
-  defp issue_identifier(%Issue{identifier: identifier}), do: identifier || "unknown"
 
   defp audit_prompt_sent(issue, run_id, prompt, turn_number, max_turns, agent_module, opts) do
     issue
@@ -1703,27 +1610,11 @@ defmodule SymphonyElixir.AgentRunner do
     |> Keyword.merge(extra)
   end
 
-  defp put_reviewer_comments(opts, issue) when is_list(opts) do
-    if Keyword.has_key?(opts, :reviewer_comments) do
-      opts
-    else
-      Keyword.put(opts, :reviewer_comments, pending_reviewer_comments(issue, opts))
-    end
-  end
-
   defp pending_reviewer_comments(%Issue{id: issue_id} = issue, opts) when is_binary(issue_id) do
     PrReviewPoller.pending_reviewer_comments(issue_id, pending_lookup_opts(issue, opts))
   end
 
   defp pending_reviewer_comments(_issue, _opts), do: []
-
-  defp put_ci_failure(opts, issue) when is_list(opts) do
-    if Keyword.has_key?(opts, :ci_failure) do
-      opts
-    else
-      Keyword.put(opts, :ci_failure, pending_ci_failure(issue, opts))
-    end
-  end
 
   defp pending_ci_failure(%Issue{id: issue_id} = issue, opts) when is_binary(issue_id) do
     PrWatch.pending_ci_failure(issue_id, pending_lookup_opts(issue, opts))
@@ -1731,47 +1622,11 @@ defmodule SymphonyElixir.AgentRunner do
 
   defp pending_ci_failure(_issue, _opts), do: nil
 
-  defp put_pr_conflict(opts, issue) when is_list(opts) do
-    if Keyword.has_key?(opts, :pr_conflict) do
-      opts
-    else
-      Keyword.put(opts, :pr_conflict, pending_pr_conflict(issue, opts))
-    end
-  end
-
   defp pending_pr_conflict(%Issue{id: issue_id} = issue, opts) when is_binary(issue_id) do
     PrWatch.pending_pr_conflict(issue_id, pending_lookup_opts(issue, opts))
   end
 
   defp pending_pr_conflict(_issue, _opts), do: nil
-
-  defp put_open_pr_overlap(opts, %Issue{id: issue_id} = issue) when is_binary(issue_id) do
-    Keyword.put_new_lazy(opts, :open_pr_overlap, fn ->
-      PrWatch.open_pr_overlap(issue_id, pending_lookup_opts(issue, opts))
-    end)
-  end
-
-  defp put_open_pr_overlap(opts, _issue), do: opts
-
-  defp put_ticket_state(opts, issue) when is_list(opts) do
-    if Keyword.has_key?(opts, :ticket_state) do
-      opts
-    else
-      Keyword.put(opts, :ticket_state, pending_ticket_state(issue))
-    end
-  end
-
-  # The decisions the prompt renders come from the ticket's store record, not from its description.
-  defp put_decisions(opts, issue) do
-    if Keyword.has_key?(opts, :decisions) do
-      opts
-    else
-      Keyword.put(opts, :decisions, Decisions.stored(issue, repo_key: Keyword.get(opts, :repo_key)))
-    end
-  end
-
-  defp pending_ticket_state(%Issue{id: issue_id}) when is_binary(issue_id), do: RunStore.get_ticket_state(issue_id)
-  defp pending_ticket_state(_issue), do: nil
 
   defp pending_lookup_opts(%Issue{}, opts) do
     case Keyword.get(opts, :repo_key) do
